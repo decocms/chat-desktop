@@ -10,11 +10,15 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Secret pr
 - `src/main.rs`: the UI. Regions and sizes follow the web (`~/Projects/chat/web`): rail 68 px,
   sidebar 272, top bar 52, doc 380, composer card. One network thread; one poller (inbox every 15 s,
   reloads the open room only when its `last_activity` moved).
+- `src/person.rs`: posts go as the person, not as an agent. First post opens the login in the browser
+  (loopback OAuth with PKCE, scope `person`; server side is decocms/chat#656). The session lives in the
+  macOS Keychain (service `deco-chat-desktop`, account = origin), refreshed an hour at a time. The post
+  goes over the room WebSocket (`/ws/<room>`, JSON-RPC `msg`), like the web app's.
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 
 ## Known limits (v0.1)
-- Posts go through `/mcp`, so the room shows them as agent posts ("Claude … de Gui"). Posting as a person
-  needs the web cookie session; that is a decision for Gui.
+- Reads still go through `/mcp` with the CLI session; only posts go as the person.
+- Posting as the person needs decocms/chat#656 deployed; until then the login says the server has no `person` scope.
 - `read_room` returns the newest 40 messages of the room; epics show the ones among them.
 - No MCP apps, file upload, interactive cards, or drag-resize of the doc pane yet.
 
@@ -23,7 +27,10 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Secret pr
 cargo run                                  # opens the newest room
 DECO_ROOM=<id> DECO_EPIC=<epic> DECO_THEME=dark cargo run
 DECO_ROOM=<id> DECO_SCREENSHOT=/tmp/x.png cargo run   # saves a PNG after load and exits
-cargo run -- post <room> <thread|main> "text"         # smoke test of the post path
+cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)
+cargo run -- post-me <room> <thread|main> "text"      # the same as the person (logs in on first use)
+cargo run -- logout                                   # forget the person session in the Keychain
+DECO_ORIGIN=http://127.0.0.1:8797 DECO_NO_BROWSER=1 cargo run -- post-me …  # against a local chat Worker
 cargo test
 ```
 Keep `cargo build` warning-free and `cargo test` green.

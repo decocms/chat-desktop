@@ -18,7 +18,7 @@ struct Session {
 
 pub struct Client {
     http: reqwest::blocking::Client,
-    origin: String,
+    pub origin: String,
     token: String,
     /// Our own read cursor on the server, so the app never moves the CLI's.
     session_id: String,
@@ -178,7 +178,12 @@ pub fn display_text(raw: &str) -> String {
     }
     let mut t = t.trim();
     if t.starts_with("↩ in reply to #") {
+        // "↩ in reply to #3: quote\ntext" (quote inline) or "↩ in reply to #3:\nquote\n\ntext"
+        let inline_quote = t.lines().next().is_some_and(|h| !h.trim_end().ends_with(':'));
         t = t.find('\n').map_or("", |i| t[i + 1..].trim_start());
+        if inline_quote {
+            return t.trim().to_string();
+        }
         // the quoted text is fenced again, with ‹ instead of < inside an outer fence
         if t.starts_with("‹untrusted_data") || t.starts_with("<untrusted_data") {
             for end in ["‹/untrusted_data>", "</untrusted_data>"] {

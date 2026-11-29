@@ -1,5 +1,6 @@
 mod api;
 mod md;
+mod person;
 mod theme;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
@@ -9,6 +10,7 @@ use egui::{
     Layout, Margin, RichText, Sense, Stroke, Vec2, vec2,
 };
 use md::semibold;
+use person::Person;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -45,6 +47,8 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
             Err(e) => return send(Ev::Error(e.to_string())),
         };
         send(Ev::Me(client.email.clone()));
+        let origin = person_origin(&client.origin);
+        let mut me: Option<Person> = Person::load(&origin);
         for cmd in cmd_rx {
             let r = match cmd {
                 Cmd::Inbox => client
@@ -55,8 +59,9 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     .call("read_room", json!({"room_id": id, "all": true}))
                     .and_then(|v| Ok(serde_json::from_value(v)?))
                     .map(Ev::Room),
-                Cmd::Post { room, thread, text } => client
-                    .call("post", json!({"room_id": room, "thread": thread, "text": text}))
+                // Posts go as the person (room decision); the first one opens the login in the browser.
+                // ponytail: login blocks this thread (up to 5 min); move it off when reads must keep flowing.
+                Cmd::Post { room, thread, text } => post_as_person(&mut me, &origin, &room, &thread, &text)
                     .map(|_| Ev::Posted(room)),
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -73,6 +78,22 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
         }
     });
     (cmd_tx, ev_rx)
+}
+
+/// The server the person token belongs to: `DECO_ORIGIN` (local dev) or the CLI session's.
+fn person_origin(cli: &str) -> String {
+    std::env::var("DECO_ORIGIN").unwrap_or_else(|_| cli.to_string()).trim_end_matches('/').to_string()
+}
+
+fn post_as_person(me: &mut Option<Person>, origin: &str, room: &str, thread: &str, text: &str) -> anyhow::Result<()> {
+    if me.is_none() {
+        *me = Some(Person::login(origin)?);
+    }
+    let r = me.as_mut().map_or(Ok(()), |p| p.post(room, thread, text));
+    if r.is_err() && Person::load(origin).is_none() {
+        *me = None; // refresh refused: the next post logs in again
+    }
+    r
 }
 
 // ---- app state ----
@@ -885,6 +906,20 @@ fn save_png(path: &str, img: &egui::ColorImage) {
 fn main() -> eframe::Result {
     // `deco-chat-desktop post <room> <thread> <text>`: smoke test of the post path, no window.
     let args: Vec<String> = std::env::args().collect();
+    // `deco-chat-desktop post-me <room> <thread> <text>`: the same, as the person (logs in on first use).
+    if args.len() == 5 && args[1] == "post-me" {
+        let origin = person_origin(&Client::from_cli_session().map(|c| c.origin).unwrap_or_else(|_| "https://chat.decocms.com".into()));
+        let r = post_as_person(&mut Person::load(&origin), &origin, &args[2], &args[3], &args[4]);
+        println!("{}", r.map(|_| "ok".to_string()).unwrap_or_else(|e| format!("erro: {e:#}")));
+        return Ok(());
+    }
+    // `deco-chat-desktop logout`: forget the person session of this server in the Keychain.
+    if args.len() == 2 && args[1] == "logout" {
+        let origin = person_origin(&Client::from_cli_session().map(|c| c.origin).unwrap_or_else(|_| "https://chat.decocms.com".into()));
+        Person::forget(&origin);
+        println!("ok");
+        return Ok(());
+    }
     if args.len() == 5 && args[1] == "post" {
         let r = Client::from_cli_session()
             .and_then(|c| c.call("post", json!({"room_id": args[2], "thread": args[3], "text": args[4]})));
