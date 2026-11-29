@@ -1,6 +1,7 @@
 mod api;
 mod apps;
 mod md;
+mod native_app;
 mod person;
 mod theme;
 
@@ -11,6 +12,7 @@ use egui::{
     Layout, Margin, RichText, Sense, Stroke, Vec2, vec2,
 };
 use md::semibold;
+use native_app::NativeApp;
 use person::Person;
 use serde_json::json;
 use std::sync::Arc;
@@ -25,6 +27,7 @@ enum Cmd {
     Room(String),
     Post { room: String, thread: String, text: String },
     App { room: String, name: String },
+    Tool(native_app::Call),
 }
 
 enum Ev {
@@ -33,6 +36,7 @@ enum Ev {
     Room(Room),
     Posted(String),
     App { name: String, html: String },
+    Tool(native_app::Call, Result<serde_json::Value, String>),
     Error(String),
 }
 
@@ -67,6 +71,10 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                 Cmd::Post { room, thread, text } => post_as_person(&mut me, &origin, &room, &thread, &text)
                     .map(|_| Ev::Posted(room)),
                 Cmd::App { room, name } => apps::fetch_html(&client, &room, &name).map(|html| Ev::App { name, html }),
+                Cmd::Tool(c) => {
+                    let r = client.call(&c.name, c.args.clone()).map_err(|e| format!("{e:#}"));
+                    Ok(Ev::Tool(c, r))
+                }
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
         }
@@ -126,6 +134,10 @@ struct App {
     app: Option<OpenApp>,
     /// `DECO_OPEN_APP=<name>`: open that room app once the room loads (screenshot hook).
     auto_app: Option<String>,
+    /// A native app (JSON spec drawn by egui) in the doc pane; exclusive with `app`.
+    native: Option<NativeApp>,
+    /// (frames, total) of the native app's render time; printed once at 100 frames.
+    bench: (u32, Duration),
 }
 
 struct OpenApp {
@@ -151,7 +163,7 @@ impl App {
             tx.send(Cmd::Room(id.clone())).ok();
         }
         let view = std::env::var("DECO_EPIC").map(View::Epic).unwrap_or(View::Main);
-        Self {
+        let mut app = Self {
             tx,
             rx,
             me: String::new(),
@@ -167,6 +179,25 @@ impl App {
             screenshot: std::env::var("DECO_SCREENSHOT").ok().map(|p| (p, Instant::now())),
             app: None,
             auto_app: std::env::var("DECO_OPEN_APP").ok(),
+            native: None,
+            bench: (0, Duration::ZERO),
+        };
+        if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
+            app.open_native(&name);
+        }
+        app
+    }
+
+    fn open_native(&mut self, name: &str) {
+        let Some((a, calls)) = NativeApp::open(name) else {
+            self.error = Some(format!("app nativo desconhecido: {name}"));
+            return;
+        };
+        self.app = None;
+        self.show_doc = true;
+        self.native = Some(a);
+        for c in calls {
+            self.tx.send(Cmd::Tool(c)).ok();
         }
     }
 
@@ -183,6 +214,7 @@ impl App {
     fn open_app(&mut self, name: &str) {
         let Some(room) = self.room_id.clone() else { return };
         self.show_doc = true;
+        self.native = None;
         self.app = Some(OpenApp { name: name.into(), html: None, view: None, rect: egui::Rect::NOTHING, since: Instant::now() });
         self.tx.send(Cmd::App { room, name: name.into() }).ok();
     }
@@ -233,6 +265,11 @@ impl App {
                 Ev::App { name, html } => {
                     if let Some(a) = self.app.as_mut().filter(|a| a.name == name) {
                         a.html = Some(html);
+                    }
+                }
+                Ev::Tool(c, r) => {
+                    if let Some(a) = self.native.as_mut() {
+                        a.finish(c, r);
                     }
                 }
                 Ev::Error(e) => {
@@ -456,6 +493,16 @@ impl App {
             .resizable(false)
             .frame(Frame::new().fill(p.sidebar).inner_margin(8).stroke(Stroke::new(1.0, p.border)))
             .show(ui, |ui| {
+                egui::Panel::bottom("sidebar_footer").show_separator_line(false).frame(Frame::new().inner_margin(Margin::symmetric(0, 4))).show(ui, |ui| {
+                    if nav_row(ui, self.native.is_some(), p, |ui| {
+                        ui.label(RichText::new("▶").color(p.muted_fg));
+                        ui.label("Abrir Salas com novidades");
+                    })
+                    .clicked()
+                    {
+                        self.open_native("rooms-news");
+                    }
+                });
                 let Some(room) = self.room.clone() else {
                     ui.add_space(12.0);
                     ui.label(RichText::new("Carregando…").color(p.muted_fg));
@@ -560,6 +607,9 @@ impl App {
         if self.app.is_some() {
             return self.app_pane(ui, p, frame);
         }
+        if self.native.is_some() {
+            return self.native_pane(ui, p);
+        }
         let doc = match self.current_epic() {
             Some(e) => e.doc.clone().unwrap_or_default(),
             None => self.room.as_ref().map(|r| r.doc.clone()).unwrap_or_default(),
@@ -601,6 +651,47 @@ impl App {
                     });
                 });
             });
+    }
+
+    fn native_pane(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let mut calls = vec![];
+        let mut close = false;
+        egui::CentralPanel::default_margins()
+            .frame(Frame::new().fill(p.background).stroke(Stroke::new(1.0, p.border)))
+            .show(ui, |ui| {
+                let Some(a) = self.native.as_mut() else { return };
+                Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&a.title).font(semibold(14.0)));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = ui.button("Fechar").clicked());
+                    });
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().id_salt("native").auto_shrink(false).show(ui, |ui| {
+                    Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                        ui.set_max_width(ui.clip_rect().width() - 32.0);
+                        let t = Instant::now();
+                        calls = a.ui(ui, p);
+                        if a.loaded {
+                            self.bench.0 += 1;
+                            self.bench.1 += t.elapsed();
+                        }
+                    });
+                });
+            });
+        if cfg!(debug_assertions) || std::env::var_os("DECO_BENCH").is_some() {
+            match self.bench.0 {
+                ..100 => ui.ctx().request_repaint(), // keep frames coming until the sample is full
+                100 => eprintln!("native app: {:?}/frame (avg of 100)", self.bench.1 / 100),
+                _ => {}
+            }
+        }
+        if close {
+            self.native = None;
+        }
+        for c in calls {
+            self.tx.send(Cmd::Tool(c)).ok();
+        }
     }
 
     fn app_pane(&mut self, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame) {
@@ -848,7 +939,14 @@ impl App {
                 std::process::exit(0);
             }
         }
-        if let Some(a) = &self.app {
+        if let Some(n) = &self.native {
+            // drawn by egui itself: its own screenshot works, once the first tool call is back
+            if n.loaded && self.room.is_some() && t0.elapsed() > Duration::from_secs(1) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(200));
+            }
+        } else if let Some(a) = &self.app {
             // egui's screenshot has no webview pixels: capture the window's screen region instead.
             if a.view.is_some() && a.since.elapsed() > Duration::from_secs(3) {
                 let r = ctx.input(|i| i.viewport().outer_rect).unwrap_or(egui::Rect::ZERO) * ctx.zoom_factor();

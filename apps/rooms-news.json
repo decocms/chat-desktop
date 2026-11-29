@@ -1,0 +1,33 @@
+{
+  "title": "Salas com novidades",
+  "root": "card",
+  "onOpen": "refresh",
+  "state": { "filter": "todas", "q": "", "rooms": [] },
+  "elements": {
+    "card": { "type": "Card", "props": { "subtitle": "Suas salas, pelo inbox do deco.chat" }, "children": ["controls", "summary", "error", "rooms"] },
+    "controls": { "type": "Section", "props": {}, "children": ["filter", "search", "actions"] },
+    "filter": { "type": "Select", "props": { "label": "Mostrar", "bind": "/filter", "options": [ { "label": "Todas", "value": "todas" }, { "label": "Só com novas", "value": "novas" } ] } },
+    "search": { "type": "TextInput", "props": { "label": "Buscar", "placeholder": "Nome da sala", "bind": "/q" } },
+    "actions": { "type": "Actions", "props": {}, "children": ["refresh"] },
+    "refresh": { "type": "Button", "props": { "label": "Atualizar", "style": "primary", "action": { "callTool": { "name": "inbox", "args": {}, "into": "/rooms", "pick": "/rooms" } } } },
+    "summary": { "type": "Fields", "props": {}, "children": ["total", "news"] },
+    "total": { "type": "Field", "props": { "label": "Salas", "value": { "$count": "/rooms" } } },
+    "news": { "type": "Field", "props": { "label": "Com novas", "value": { "$count": "/rooms", "where": { "field": "new_messages", "gt": 0 } } } },
+    "error": { "type": "Text", "visible": { "$state": "/_error" }, "props": { "content": "Erro: ${/_error}", "style": "muted" } },
+    "rooms": {
+      "type": "Table",
+      "props": {
+        "rows": { "$state": "/rooms" },
+        "columns": [
+          { "header": "Sala", "field": "title" },
+          { "header": "Novas", "field": "new_messages", "width": 48 },
+          { "header": "Última atividade", "field": "last_activity", "format": "datetime", "width": 112 }
+        ],
+        "where": [
+          { "field": "new_messages", "gt": 0, "when": { "eq": [{ "$state": "/filter" }, "novas"] } },
+          { "field": "title", "contains": { "$state": "/q" } }
+        ]
+      }
+    }
+  }
+}
