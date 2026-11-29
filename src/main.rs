@@ -1,0 +1,902 @@
+mod api;
+mod md;
+mod theme;
+
+use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
+use chrono::{DateTime, Local};
+use egui::{
+    Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Key,
+    Layout, Margin, RichText, Sense, Stroke, Vec2, vec2,
+};
+use md::semibold;
+use serde_json::json;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
+use theme::{DARK, LIGHT, Palette};
+
+// ---- network: one worker thread, one bounded poller ----
+
+enum Cmd {
+    Inbox,
+    Room(String),
+    Post { room: String, thread: String, text: String },
+}
+
+enum Ev {
+    Me(String),
+    Inbox(Vec<RoomRef>),
+    Room(Room),
+    Posted(String),
+    Error(String),
+}
+
+fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
+    let (cmd_tx, cmd_rx) = channel::<Cmd>();
+    let (ev_tx, ev_rx) = channel::<Ev>();
+    let poll_tx = cmd_tx.clone();
+    std::thread::spawn(move || {
+        let send = |e: Ev| {
+            let _ = ev_tx.send(e);
+            ctx.request_repaint();
+        };
+        let client = match Client::from_cli_session() {
+            Ok(c) => Arc::new(c),
+            Err(e) => return send(Ev::Error(e.to_string())),
+        };
+        send(Ev::Me(client.email.clone()));
+        for cmd in cmd_rx {
+            let r = match cmd {
+                Cmd::Inbox => client
+                    .call("inbox", json!({}))
+                    .and_then(|v| Ok(serde_json::from_value(v["rooms"].clone())?))
+                    .map(Ev::Inbox),
+                Cmd::Room(id) => client
+                    .call("read_room", json!({"room_id": id, "all": true}))
+                    .and_then(|v| Ok(serde_json::from_value(v)?))
+                    .map(Ev::Room),
+                Cmd::Post { room, thread, text } => client
+                    .call("post", json!({"room_id": room, "thread": thread, "text": text}))
+                    .map(|_| Ev::Posted(room)),
+            };
+            send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
+        }
+    });
+    // ponytail: inbox poll every 15 s (4 calls/min, flat); upgrade to the wss hub
+    // (`/mcp?wire=jsonrpc`) when instant delivery matters.
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(Duration::from_secs(15));
+            if poll_tx.send(Cmd::Inbox).is_err() {
+                break;
+            }
+        }
+    });
+    (cmd_tx, ev_rx)
+}
+
+// ---- app state ----
+
+#[derive(Clone, PartialEq)]
+enum View {
+    Main,
+    Epic(String),
+}
+
+struct App {
+    tx: Sender<Cmd>,
+    rx: Receiver<Ev>,
+    me: String,
+    rooms: Vec<RoomRef>,
+    room_id: Option<String>,
+    room: Option<Room>,
+    view: View,
+    draft: String,
+    search: String,
+    show_doc: bool,
+    error: Option<String>,
+    sending: bool,
+    screenshot: Option<(String, Instant)>,
+}
+
+impl App {
+    fn new(cc: &eframe::CreationContext) -> Self {
+        install_fonts(&cc.egui_ctx);
+        match std::env::var("DECO_THEME").as_deref() {
+            Ok("dark") => cc.egui_ctx.set_theme(egui::ThemePreference::Dark),
+            Ok("light") => cc.egui_ctx.set_theme(egui::ThemePreference::Light),
+            _ => {}
+        }
+        let (tx, rx) = spawn_worker(cc.egui_ctx.clone());
+        tx.send(Cmd::Inbox).ok();
+        let room_id = std::env::var("DECO_ROOM").ok();
+        if let Some(id) = &room_id {
+            tx.send(Cmd::Room(id.clone())).ok();
+        }
+        let view = std::env::var("DECO_EPIC").map(View::Epic).unwrap_or(View::Main);
+        Self {
+            tx,
+            rx,
+            me: String::new(),
+            rooms: vec![],
+            room_id,
+            room: None,
+            view,
+            draft: String::new(),
+            search: String::new(),
+            show_doc: true,
+            error: None,
+            sending: false,
+            screenshot: std::env::var("DECO_SCREENSHOT").ok().map(|p| (p, Instant::now())),
+        }
+    }
+
+    fn open_room(&mut self, id: &str) {
+        if self.room_id.as_deref() != Some(id) {
+            self.room_id = Some(id.to_string());
+            self.room = None;
+            self.view = View::Main;
+        }
+        self.tx.send(Cmd::Room(id.to_string())).ok();
+    }
+
+    fn drain(&mut self) {
+        while let Ok(ev) = self.rx.try_recv() {
+            match ev {
+                Ev::Me(e) => self.me = e,
+                Ev::Inbox(rooms) => {
+                    // Reload the open room only when its activity moved.
+                    let changed = |r: &RoomRef| {
+                        self.rooms
+                            .iter()
+                            .find(|o| o.room_id == r.room_id)
+                            .is_none_or(|o| o.last_activity != r.last_activity)
+                    };
+                    let reload = self
+                        .room_id
+                        .as_ref()
+                        .and_then(|id| rooms.iter().find(|r| &r.room_id == id))
+                        .is_some_and(|r| !self.rooms.is_empty() && changed(r));
+                    if self.room_id.is_none() {
+                        if let Some(first) = rooms.first() {
+                            self.room_id = Some(first.room_id.clone());
+                            self.tx.send(Cmd::Room(first.room_id.clone())).ok();
+                        }
+                    }
+                    self.rooms = rooms;
+                    if reload {
+                        if let Some(id) = self.room_id.clone() {
+                            self.tx.send(Cmd::Room(id)).ok();
+                        }
+                    }
+                }
+                Ev::Room(r) => {
+                    if self.room_id.as_deref() == Some(&r.room_id) {
+                        self.room = Some(r);
+                        self.error = None;
+                    }
+                }
+                Ev::Posted(room) => {
+                    self.sending = false;
+                    self.tx.send(Cmd::Room(room)).ok();
+                }
+                Ev::Error(e) => {
+                    self.sending = false;
+                    self.error = Some(e);
+                }
+            }
+        }
+    }
+
+    fn send_draft(&mut self) {
+        let text = self.draft.trim().to_string();
+        let Some(room) = self.room_id.clone() else { return };
+        if text.is_empty() || self.sending {
+            return;
+        }
+        let thread = match &self.view {
+            View::Main => "main".to_string(),
+            View::Epic(id) => id.clone(),
+        };
+        self.sending = true;
+        self.draft.clear();
+        self.tx.send(Cmd::Post { room, thread, text }).ok();
+    }
+}
+
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    fonts.font_data.insert(
+        "inter".into(),
+        Arc::new(FontData::from_static(include_bytes!("../assets/Inter-Regular.ttf"))),
+    );
+    fonts.font_data.insert(
+        "inter-semibold".into(),
+        Arc::new(FontData::from_static(include_bytes!("../assets/Inter-SemiBold.ttf"))),
+    );
+    // Agent marks (✻ ✦ ◎ ▲ ◉) and arrows: Inter lacks them; the system's Menlo has them.
+    // ponytail: macOS path only; bundle a symbols font when Linux/Windows land.
+    if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Menlo.ttc") {
+        fonts.font_data.insert("symbols".into(), Arc::new(FontData::from_owned(bytes)));
+        fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("symbols".into());
+    }
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "inter".into());
+    let mut semi = vec!["inter-semibold".to_string()];
+    semi.extend(fallback);
+    fonts.families.insert(FontFamily::Name("semibold".into()), semi);
+    ctx.set_fonts(fonts);
+}
+
+fn palette(ctx: &egui::Context) -> Palette {
+    if ctx.theme() == egui::Theme::Dark { DARK } else { LIGHT }
+}
+
+fn apply_visuals(ctx: &egui::Context, p: &Palette) {
+    let mut v = if ctx.theme() == egui::Theme::Dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    v.panel_fill = p.background;
+    v.window_fill = p.card;
+    v.extreme_bg_color = p.muted;
+    v.override_text_color = Some(p.foreground);
+    v.hyperlink_color = p.link;
+    v.selection.bg_fill = p.input;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
+    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+        w.corner_radius = CornerRadius::same(10);
+    }
+    v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    v.widgets.hovered.weak_bg_fill = p.sidebar_accent;
+    v.widgets.active.weak_bg_fill = p.sidebar_accent;
+    v.widgets.hovered.bg_stroke = Stroke::NONE;
+    ctx.set_visuals(v);
+    ctx.all_styles_mut(|s| {
+        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.0));
+        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
+        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
+    });
+}
+
+// ---- small painters ----
+
+fn avatar(ui: &mut egui::Ui, name: &str, size: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let c = rect.center();
+    ui.painter().circle_filled(c, size / 2.0, theme::person_color(name));
+    ui.painter().text(
+        c,
+        egui::Align2::CENTER_CENTER,
+        theme::initials(name),
+        semibold(size * 0.38),
+        Color32::WHITE,
+    );
+    resp
+}
+
+fn agent_tile(ui: &mut egui::Ui, via: &str, human: &str, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+    let (glyph, bg, fg) = theme::agent_glyph(via);
+    ui.painter().rect_filled(rect, 14.0, bg);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(20.0), fg);
+    // the person it speaks for, 20 px at the bottom right with a background ring
+    let c = rect.right_bottom() + vec2(-4.0, -4.0);
+    ui.painter().circle_filled(c, 12.0, p.background);
+    ui.painter().circle_filled(c, 10.0, theme::person_color(human));
+    ui.painter().text(c, egui::Align2::CENTER_CENTER, theme::initials(human), semibold(8.0), Color32::WHITE);
+}
+
+fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
+    Frame::new()
+        .fill(bg)
+        .corner_radius(6.0)
+        .inner_margin(Margin::symmetric(5, 1))
+        .show(ui, |ui| ui.label(RichText::new(text).size(11.0).color(fg)));
+}
+
+fn local_time(at: &str) -> Option<DateTime<Local>> {
+    DateTime::parse_from_rfc3339(at).ok().map(|t| t.with_timezone(&Local))
+}
+
+fn nav_row(ui: &mut egui::Ui, selected: bool, p: &Palette, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
+    let w = ui.available_width();
+    let resp = Frame::new()
+        .fill(if selected { p.sidebar_accent } else { Color32::TRANSPARENT })
+        .corner_radius(10.0)
+        .inner_margin(Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.set_min_width(w - 16.0);
+            ui.horizontal(|ui| {
+                ui.set_min_height(28.0);
+                add(ui)
+            });
+        })
+        .response
+        .interact(Sense::click());
+    if resp.hovered() && !selected {
+        ui.painter().rect_filled(resp.rect, 10.0, p.sidebar_accent.gamma_multiply(0.6));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+// ---- the frame ----
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.drain();
+        let p = palette(&ctx);
+        apply_visuals(&ctx, &p);
+        self.rail(ui, &p);
+        self.sidebar(ui, &p);
+        self.top_bar(ui, &p);
+        let mut rest = ui.available_rect_before_wrap();
+        if self.show_doc {
+            // ponytail: fixed 380 px like the web default; add the drag handle when asked.
+            let w = 380.0_f32.min(rest.width() - 320.0).max(260.0);
+            let doc = egui::Rect::from_min_max(egui::pos2(rest.max.x - w, rest.min.y), rest.max);
+            rest.max.x = doc.min.x;
+            let mut doc_ui = ui.new_child(egui::UiBuilder::new().id_salt("doc_ui").max_rect(doc));
+            doc_ui.set_clip_rect(doc);
+            self.doc_pane(&mut doc_ui, &p);
+        }
+        let mut chat = ui.new_child(egui::UiBuilder::new().id_salt("chat_ui").max_rect(rest));
+        chat.set_clip_rect(rest);
+        self.composer(&mut chat, &p);
+        self.messages(&mut chat, &p);
+        self.maybe_screenshot(&ctx);
+    }
+}
+
+impl App {
+    fn rail(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        egui::Panel::left("rail")
+            .exact_size(68.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(p.sidebar).inner_margin(Margin { left: 8, right: 8, top: 8, bottom: 12 }))
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    // logo
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                    ui.painter().rect_filled(r, 14.0, p.primary);
+                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "d", semibold(18.0), p.primary_fg);
+                    ui.add_space(7.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(24.0, 1.0), Sense::hover());
+                    ui.painter().rect_filled(r, 0.0, p.border);
+                    ui.add_space(8.0);
+                    egui::ScrollArea::vertical().id_salt("rail").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 10.0;
+                        let rooms = self.rooms.clone();
+                        for r in &rooms {
+                            let selected = self.room_id.as_deref() == Some(&r.room_id);
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+                            let painter = ui.painter();
+                            if selected {
+                                painter.rect_stroke(rect.expand(3.0), 16.0, Stroke::new(2.0, p.foreground), egui::StrokeKind::Outside);
+                            }
+                            painter.rect_filled(rect, 14.0, theme::person_color(&r.room_id));
+                            painter.text(rect.center(), egui::Align2::CENTER_CENTER, theme::initials(&r.title), semibold(13.0), Color32::WHITE);
+                            if r.new_messages > 0 && !selected {
+                                let c = rect.right_top() + vec2(-2.0, 2.0);
+                                painter.circle_filled(c, 8.0, p.brand);
+                                let n = if r.new_messages > 99 { "99+".into() } else { r.new_messages.to_string() };
+                                painter.text(c, egui::Align2::CENTER_CENTER, n, semibold(9.0), p.brand_fg);
+                            }
+                            if resp.on_hover_text(&r.title).clicked() {
+                                self.open_room(&r.room_id);
+                            }
+                        }
+                    });
+                });
+            });
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        egui::Panel::left("sidebar")
+            .exact_size(272.0)
+            .resizable(false)
+            .frame(Frame::new().fill(p.sidebar).inner_margin(8).stroke(Stroke::new(1.0, p.border)))
+            .show(ui, |ui| {
+                let Some(room) = self.room.clone() else {
+                    ui.add_space(12.0);
+                    ui.label(RichText::new("Carregando…").color(p.muted_fg));
+                    return;
+                };
+                ui.spacing_mut().item_spacing.y = 2.0;
+                nav_row(ui, false, p, |ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                    ui.painter().rect_filled(r, 6.0, theme::person_color(&room.room_id));
+                    ui.label(RichText::new(&room.title).font(semibold(14.0)));
+                });
+                ui.add_space(16.0);
+                let main_count = room.messages.iter().filter(|m| m.epic_id.as_deref().is_none_or(|e| e == "main")).count();
+                if nav_row(ui, self.view == View::Main, p, |ui| {
+                    ui.label(RichText::new("#").color(p.muted_fg));
+                    ui.label("Sala principal");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(main_count.to_string()).size(12.0).color(p.muted_fg));
+                    });
+                })
+                .clicked()
+                {
+                    self.view = View::Main;
+                }
+                ui.add_space(24.0);
+                ui.label(RichText::new("Épicos").size(12.0).color(p.muted_fg));
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().id_salt("epics").show(ui, |ui| {
+                    for e in room.epics.iter().filter(|e| !e.archived) {
+                        let selected = self.view == View::Epic(e.id.clone());
+                        let done = e.tasks.iter().filter(|t| t.done).count();
+                        if nav_row(ui, selected, p, |ui| {
+                            let owner = e.owner.as_deref().map(|o| split_from(o).0).unwrap_or("?");
+                            avatar(ui, owner, 20.0);
+                            let label = if selected { RichText::new(&e.title).font(semibold(14.0)) } else { RichText::new(&e.title) };
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if !e.tasks.is_empty() {
+                                    ui.label(RichText::new(format!("{done}/{}", e.tasks.len())).size(12.0).color(p.muted_fg));
+                                }
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    ui.add(egui::Label::new(label).truncate());
+                                });
+                            });
+                        })
+                        .clicked()
+                        {
+                            self.view = View::Epic(e.id.clone());
+                        }
+                    }
+                });
+            });
+    }
+
+    fn current_epic(&self) -> Option<&Epic> {
+        let View::Epic(id) = &self.view else { return None };
+        self.room.as_ref()?.epics.iter().find(|e| &e.id == id)
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        egui::Panel::top("top")
+            .exact_size(52.0)
+            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 20, right: 12, top: 0, bottom: 0 }).stroke(Stroke::new(1.0, p.border)))
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    match self.current_epic() {
+                        Some(e) => {
+                            let owner = e.owner.as_deref().map(|o| split_from(o).0).unwrap_or("?").to_string();
+                            let title = e.title.clone();
+                            avatar(ui, &owner, 24.0);
+                            ui.label(RichText::new(title).font(semibold(14.0)));
+                        }
+                        None => {
+                            ui.label(RichText::new("Sala principal").font(semibold(14.0)));
+                        }
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let doc_btn = ui.add(
+                            egui::Button::new(RichText::new("▤").size(16.0))
+                                .min_size(Vec2::splat(32.0))
+                                .fill(if self.show_doc { p.sidebar_accent } else { Color32::TRANSPARENT }),
+                        );
+                        if doc_btn.on_hover_text("Doc").clicked() {
+                            self.show_doc = !self.show_doc;
+                        }
+                        ui.add_space(8.0);
+                        let w = if ui.memory(|m| m.has_focus(egui::Id::from("search"))) { 240.0 } else { 176.0 };
+                        Frame::new().fill(p.muted).corner_radius(10.0).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.search)
+                                    .id(egui::Id::from("search"))
+                                    .hint_text("Buscar")
+                                    .frame(Frame::NONE)
+                                    .desired_width(w),
+                            );
+                        });
+                    });
+                });
+            });
+    }
+
+    fn doc_pane(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let doc = match self.current_epic() {
+            Some(e) => e.doc.clone().unwrap_or_default(),
+            None => self.room.as_ref().map(|r| r.doc.clone()).unwrap_or_default(),
+        };
+        egui::CentralPanel::default_margins()
+            .frame(Frame::new().fill(p.background).stroke(Stroke::new(1.0, p.border)))
+            .show(ui, |ui| {
+                Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Doc").font(semibold(14.0)));
+                    });
+                });
+                ui.separator();
+                egui::ScrollArea::vertical().id_salt("doc").auto_shrink(false).show(ui, |ui| {
+                    Frame::new().inner_margin(Margin::symmetric(20, 12)).show(ui, |ui| {
+                        if doc.trim().is_empty() {
+                            ui.label(RichText::new("Sem doc ainda.").color(p.muted_fg));
+                        } else {
+                            ui.set_max_width(ui.clip_rect().width() - 48.0);
+                            md::render(ui, &doc, p);
+                        }
+                    });
+                });
+            });
+    }
+
+    fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let placeholder = match self.current_epic() {
+            Some(e) => format!("Responder em {}", e.title),
+            None => "Mensagem para a sala".to_string(),
+        };
+        egui::Panel::bottom("composer")
+            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 16, top: 4, bottom: 16 }))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                if let Some(err) = &self.error {
+                    ui.label(RichText::new(err).size(12.0).color(Color32::from_rgb(0xdf, 0x22, 0x25)));
+                }
+                let id = egui::Id::from("composer");
+                let focused = ui.memory(|m| m.has_focus(id));
+                // Enter sends, Shift+Enter breaks the line (as in the web composer).
+                if focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+                    self.send_draft();
+                }
+                Frame::new()
+                    .fill(p.card)
+                    .corner_radius(18.0)
+                    .stroke(Stroke::new(1.0, if focused { p.input } else { p.border }))
+                    .shadow(egui::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(if focused { 20 } else { 13 }) })
+                    .inner_margin(Margin::symmetric(14, 12))
+                    .show(ui, |ui| {
+                        ui.set_min_height(96.0);
+                        ui.add(
+                            egui::TextEdit::multiline(&mut self.draft)
+                                .id(id)
+                                .hint_text(placeholder)
+                                .frame(Frame::NONE)
+                                .desired_rows(3)
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
+                            let ready = !self.draft.trim().is_empty() && !self.sending;
+                            let btn = egui::Button::new(RichText::new(if self.sending { "…" } else { "↑" }).font(semibold(15.0)).color(p.primary_fg))
+                                .fill(if ready { p.primary } else { p.subtle_fg })
+                                .corner_radius(16.0)
+                                .min_size(Vec2::splat(32.0));
+                            if ui.add_enabled(ready, btn).clicked() {
+                                self.send_draft();
+                            }
+                        });
+                    });
+            });
+    }
+
+    fn messages(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let Some(room) = self.room.clone() else {
+            egui::CentralPanel::default().show(ui, |_ui| {});
+            return;
+        };
+        let view_epic = match &self.view {
+            View::Main => "main".to_string(),
+            View::Epic(id) => id.clone(),
+        };
+        let q = self.search.to_lowercase();
+        let msgs: Vec<&Message> = room
+            .messages
+            .iter()
+            .filter(|m| m.epic_id.as_deref().unwrap_or("main") == view_epic)
+            .filter(|m| q.is_empty() || m.text.to_lowercase().contains(&q) || m.from.to_lowercase().contains(&q))
+            .collect();
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(p.background).inner_margin(Margin::symmetric(24, 0)))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("messages")
+                    .auto_shrink(false)
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        let row_w = ui.clip_rect().width() - 12.0;
+                        ui.set_max_width(row_w);
+                        ui.add_space(12.0);
+                        if msgs.is_empty() {
+                            ui.label(RichText::new("Nada por aqui nas últimas 40 mensagens.").color(p.muted_fg));
+                        }
+                        let mut prev: Option<&Message> = None;
+                        for m in &msgs {
+                            let cont = prev.is_some_and(|pm| continues(pm, m));
+                            self.message_row(ui, &room, m, cont, row_w, p);
+                            prev = Some(m);
+                        }
+                        ui.add_space(12.0);
+                    });
+            });
+    }
+
+    fn message_row(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, cont: bool, row_w: f32, p: &Palette) {
+        let (human, _email) = split_from(&m.from);
+        let via = m.from_agent.clone().unwrap_or_else(|| "claude".into());
+        let is_vibe = m.from == "@vibe";
+        let agent = m.by_agent || is_vibe;
+        let time = local_time(&m.at);
+        let hhmm = time.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
+        if !cont {
+            ui.add_space(12.0);
+        }
+        let row = Frame::new()
+            .inner_margin(Margin { left: 12, right: 12, top: if cont { 2 } else { 4 }, bottom: 2 })
+            .corner_radius(10.0)
+            .show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 16.0;
+                    if cont {
+                        ui.allocate_exact_size(vec2(40.0, 1.0), Sense::hover());
+                    } else if is_vibe {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                        ui.painter().rect_filled(rect, 14.0, theme::agent_glyph("gemini").1);
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "✦", FontId::proportional(20.0), Color32::WHITE);
+                    } else if agent {
+                        agent_tile(ui, &via, human, p);
+                    } else {
+                        avatar(ui, human, 40.0);
+                    }
+                    ui.vertical(|ui| {
+                        ui.set_max_width(row_w - 24.0 - 56.0);
+                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                        if !cont {
+                            ui.horizontal(|ui| {
+                                if is_vibe {
+                                    ui.label(RichText::new("@vibe").font(semibold(14.0)));
+                                } else if agent {
+                                    let name_color = if theme::agent_glyph(&via).0 == "✻" { p.claude_name } else { p.foreground };
+                                    ui.label(RichText::new(format!("{} de {}", pretty_model(&via), human)).font(semibold(14.0)).color(name_color));
+                                    badge(ui, "agent", p.muted_fg, p.muted);
+                                } else {
+                                    ui.label(RichText::new(human).font(semibold(14.0)));
+                                }
+                                let r = ui.label(RichText::new(&hhmm).size(12.0).color(p.muted_fg));
+                                if let Some(t) = time {
+                                    r.on_hover_text(t.format("%d/%m/%Y %H:%M").to_string());
+                                }
+                            });
+                        }
+                        if let Some(rid) = m.reply_to {
+                            ui.label(RichText::new(format!("↩ #{rid}")).size(12.0).color(p.muted_fg));
+                        }
+                        let text = display_text(&m.text);
+                        if agent {
+                            md::render(ui, &text, p);
+                        } else {
+                            ui.add(egui::Label::new(RichText::new(text).size(14.0)).wrap());
+                        }
+                        if let Some(card) = &m.card {
+                            card_view(ui, card, p);
+                        }
+                        if !m.files.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                for f in &m.files {
+                                    let name = f["name"].as_str().unwrap_or("arquivo");
+                                    Frame::new().fill(p.muted).corner_radius(10.0).stroke(Stroke::new(1.0, p.border)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                                        ui.label(RichText::new(name).size(13.0));
+                                    });
+                                }
+                            });
+                        }
+                        if let Some(rx) = &m.reactions {
+                            ui.horizontal(|ui| {
+                                for (emoji, who) in rx {
+                                    let n = who.as_array().map_or(0, |a| a.len());
+                                    Frame::new().fill(p.muted).corner_radius(99.0).inner_margin(Margin::symmetric(8, 2)).show(ui, |ui| {
+                                        ui.label(RichText::new(format!("{emoji} {n}")).size(12.0));
+                                    });
+                                }
+                            });
+                        }
+                        if self.view == View::Main {
+                            for e in room.epics.iter().filter(|e| e.from_message_id == Some(m.id)) {
+                                if thread_card(ui, room, e, p).clicked() {
+                                    self.view = View::Epic(e.id.clone());
+                                }
+                            }
+                        }
+                    });
+                });
+            });
+        let r = row.response;
+        if ui.rect_contains_pointer(r.rect) {
+            ui.painter().rect_filled(r.rect, 10.0, p.accent.gamma_multiply(0.35));
+            if cont {
+                ui.painter().text(
+                    r.rect.left_top() + vec2(12.0, 5.0),
+                    egui::Align2::LEFT_TOP,
+                    &hhmm,
+                    FontId::proportional(11.0),
+                    p.subtle_fg,
+                );
+            }
+        }
+    }
+
+    fn maybe_screenshot(&mut self, ctx: &egui::Context) {
+        let Some((path, t0)) = self.screenshot.clone() else { return };
+        for ev in ctx.input(|i| i.raw.events.clone()) {
+            if let egui::Event::Screenshot { image, .. } = ev {
+                save_png(&path, &image);
+                std::process::exit(0);
+            }
+        }
+        if self.room.is_some() && t0.elapsed() > Duration::from_secs(6) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+    }
+}
+
+/// Same rule as web/features/chat/model.ts: same author and kind, < 5 min, not a reply.
+fn continues(a: &Message, b: &Message) -> bool {
+    let close = match (local_time(&a.at), local_time(&b.at)) {
+        (Some(x), Some(y)) => (y - x).num_seconds() < 300,
+        _ => false,
+    };
+    a.from == b.from && a.by_agent == b.by_agent && close && b.reply_to.is_none() && b.card.is_none()
+}
+
+fn pretty_model(via: &str) -> String {
+    // "claude-opus-5-5" -> "Claude Opus 5.5"
+    let parts: Vec<&str> = via.split(['-', ' ']).collect();
+    let mut out: Vec<String> = vec![];
+    let mut nums: Vec<&str> = vec![];
+    for w in parts {
+        if w.chars().all(|c| c.is_ascii_digit()) {
+            nums.push(w);
+        } else {
+            let mut c = w.chars();
+            out.push(c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default());
+        }
+    }
+    if !nums.is_empty() {
+        out.push(nums.join("."));
+    }
+    out.join(" ")
+}
+
+fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::Response {
+    let done = e.tasks.iter().filter(|t| t.done).count();
+    let replies = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(&e.id)).count();
+    let w = ui.available_width().min(560.0);
+    let resp = Frame::new()
+        .fill(p.background)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(14.0)
+        .inner_margin(12)
+        .show(ui, |ui| {
+            ui.set_width(w - 26.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let owner = e.owner.as_deref().map(|o| split_from(o).0).unwrap_or("?");
+                avatar(ui, owner, 32.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new(&e.title).font(semibold(14.0)));
+                    let mut line = String::new();
+                    if e.archived {
+                        line.push_str("✓ concluído · ");
+                    }
+                    if !e.tasks.is_empty() {
+                        line.push_str(&format!("{done}/{} tarefas · ", e.tasks.len()));
+                    }
+                    line.push_str(&format!("{replies} respostas"));
+                    ui.label(RichText::new(line).size(12.0).color(p.muted_fg));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new("→").color(p.muted_fg));
+                });
+            });
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.hovered() {
+        ui.painter().rect_filled(resp.rect, 14.0, p.accent.gamma_multiply(0.5));
+    }
+    resp
+}
+
+/// The web's card catalog, minimum: title/subtitle, Text, Fields, Table rows. Buttons shown, not wired.
+fn card_view(ui: &mut egui::Ui, card: &serde_json::Value, p: &Palette) {
+    let els = &card["elements"];
+    let root = &els[card["root"].as_str().unwrap_or("")];
+    Frame::new()
+        .fill(p.card)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(14.0)
+        .inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 16 })
+        .show(ui, |ui| {
+            ui.set_max_width(576.0);
+            if let Some(t) = root["props"]["title"].as_str() {
+                ui.label(RichText::new(t).font(semibold(15.0)));
+            }
+            if let Some(s) = root["props"]["subtitle"].as_str() {
+                ui.label(RichText::new(s).size(12.0).color(p.muted_fg));
+            }
+            fn walk(ui: &mut egui::Ui, els: &serde_json::Value, node: &serde_json::Value, p: &Palette, depth: u8) {
+                if depth > 6 {
+                    return;
+                }
+                let props = &node["props"];
+                match node["type"].as_str().unwrap_or("") {
+                    "Text" => {
+                        let t = props["text"].as_str().or(props["content"].as_str()).unwrap_or("");
+                        let rt = RichText::new(t);
+                        ui.label(match props["variant"].as_str() {
+                            Some("bold") => rt.font(semibold(14.0)),
+                            Some("muted") => rt.color(p.muted_fg),
+                            Some("code") => rt.monospace().size(12.0),
+                            _ => rt,
+                        });
+                    }
+                    "Field" => {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(props["label"].as_str().unwrap_or("")).size(12.0).color(p.muted_fg));
+                            let v = props["value"].as_str().map(String::from).unwrap_or_else(|| props["value"].to_string());
+                            ui.label(RichText::new(v).font(semibold(15.0)));
+                        });
+                    }
+                    "Button" | "LinkButton" => {
+                        let _ = ui.button(props["label"].as_str().unwrap_or("…"));
+                    }
+                    "Divider" => {
+                        ui.separator();
+                    }
+                    _ => {}
+                }
+                if let Some(kids) = node["children"].as_array() {
+                    let grid = node["type"] == "Fields";
+                    let draw = |ui: &mut egui::Ui| {
+                        for k in kids {
+                            if let Some(id) = k.as_str() {
+                                walk(ui, els, &els[id], p, depth + 1);
+                            }
+                        }
+                    };
+                    if grid { ui.horizontal_wrapped(|ui| draw(ui)); } else { draw(ui); }
+                }
+            }
+            ui.add_space(8.0);
+            if let Some(kids) = root["children"].as_array() {
+                for k in kids {
+                    if let Some(id) = k.as_str() {
+                        walk(ui, els, &els[id], p, 0);
+                    }
+                }
+            }
+        });
+}
+
+fn save_png(path: &str, img: &egui::ColorImage) {
+    let Ok(f) = std::fs::File::create(path) else { return };
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(f), img.size[0] as u32, img.size[1] as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    if let Ok(mut w) = enc.write_header() {
+        let _ = w.write_image_data(img.as_raw());
+    }
+}
+
+fn main() -> eframe::Result {
+    // `deco-chat-desktop post <room> <thread> <text>`: smoke test of the post path, no window.
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() == 5 && args[1] == "post" {
+        let r = Client::from_cli_session()
+            .and_then(|c| c.call("post", json!({"room_id": args[2], "thread": args[3], "text": args[4]})));
+        println!("{}", r.map(|v| v.to_string()).unwrap_or_else(|e| format!("erro: {e:#}")));
+        return Ok(());
+    }
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("deco.chat")
+            .with_inner_size([1360.0, 860.0])
+            .with_min_inner_size([900.0, 560.0]),
+        ..Default::default()
+    };
+    eframe::run_native("deco.chat", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}

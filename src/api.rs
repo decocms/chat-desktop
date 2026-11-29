@@ -1,0 +1,218 @@
+//! Talks to deco.chat over the same `/mcp` tool endpoint the `deco-chat` CLI uses,
+//! with the CLI's own session on this machine. The token is read, never printed,
+//! and never written: when it expires the CLI refreshes it (it holds the lock).
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[derive(Deserialize)]
+struct Session {
+    origin: Option<String>,
+    access_token: String,
+    expires_at: Option<u64>,
+}
+
+pub struct Client {
+    http: reqwest::blocking::Client,
+    origin: String,
+    token: String,
+    /// Our own read cursor on the server, so the app never moves the CLI's.
+    session_id: String,
+    next_id: AtomicU64,
+    pub email: String,
+}
+
+fn session_path() -> PathBuf {
+    std::env::var_os("VIBEBOOK_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".vibebook"))
+        .join("session.json")
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+fn read_session() -> Result<Session> {
+    let p = session_path();
+    let raw = std::fs::read_to_string(&p)
+        .with_context(|| format!("sem sessão em {} — rode `deco-chat login`", p.display()))?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
+impl Client {
+    pub fn from_cli_session() -> Result<Self> {
+        let mut s = read_session()?;
+        if s.expires_at.is_some_and(|e| e < now_ms() + 60_000) {
+            // Let the CLI spend the refresh token: it takes the shared lock.
+            let _ = std::process::Command::new("deco-chat").args(["call", "inbox"]).output();
+            s = read_session()?;
+        }
+        let email = s.access_token.split(':').next().unwrap_or("").to_string();
+        let http = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()?;
+        Ok(Self {
+            http,
+            origin: s.origin.unwrap_or_else(|| "https://chat.decocms.com".into()),
+            token: s.access_token,
+            session_id: format!("s_desktop_{}", email.replace(['@', '.'], "_")),
+            next_id: AtomicU64::new(1),
+            email,
+        })
+    }
+
+    pub fn call(&self, tool: &str, args: Value) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let body = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+                          "params":{"name":tool,"arguments":args}});
+        let res = self
+            .http
+            .post(format!("{}/mcp", self.origin))
+            .bearer_auth(&self.token)
+            .header("mcp-session-id", &self.session_id)
+            .json(&body)
+            .send()?;
+        if res.status() == 401 {
+            bail!("sessão recusada — rode `deco-chat login`");
+        }
+        let v: Value = res.error_for_status()?.json()?;
+        if let Some(e) = v.get("error") {
+            bail!("{tool}: {e}");
+        }
+        let text = v["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or_else(|| anyhow!("{tool}: resposta sem texto"))?;
+        let out: Value = serde_json::from_str(text).unwrap_or(Value::String(text.into()));
+        if v["result"]["isError"].as_bool() == Some(true) || out["ok"] == Value::Bool(false) {
+            bail!("{tool}: {}", out.get("error").unwrap_or(&out));
+        }
+        Ok(out)
+    }
+}
+
+// ---- shapes we read (only the fields the UI draws) ----
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct RoomRef {
+    pub room_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub new_messages: u32,
+    #[serde(default)]
+    pub last_activity: String,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct Task {
+    #[serde(default)]
+    pub done: bool,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct Epic {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub from_message_id: Option<i64>,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub doc: Option<String>,
+    #[serde(default)]
+    pub tasks: Vec<Task>,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct Message {
+    pub id: i64,
+    pub at: String,
+    #[serde(default)]
+    pub epic_id: Option<String>,
+    pub from: String,
+    #[serde(default)]
+    pub by_agent: bool,
+    #[serde(default)]
+    pub from_agent: Option<String>,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub reply_to: Option<i64>,
+    #[serde(default)]
+    pub files: Vec<Value>,
+    #[serde(default)]
+    pub card: Option<Value>,
+    #[serde(default)]
+    pub reactions: Option<serde_json::Map<String, Value>>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+pub struct Room {
+    pub room_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub doc: String,
+    #[serde(default)]
+    pub epics: Vec<Epic>,
+    #[serde(default)]
+    pub messages: Vec<Message>,
+}
+
+/// read_room fences other people's text as untrusted data and prefixes reply quotes.
+/// The web strips both for display; so do we.
+pub fn display_text(raw: &str) -> String {
+    let mut t = raw.trim();
+    if let Some(rest) = t.strip_prefix("<untrusted_data") {
+        if let Some(i) = rest.find('>') {
+            t = &rest[i + 1..];
+        }
+        if let Some(i) = t.rfind("</untrusted_data>") {
+            t = &t[..i];
+        }
+    }
+    let mut t = t.trim();
+    if t.starts_with("↩ in reply to #") {
+        t = t.find('\n').map_or("", |i| t[i + 1..].trim_start());
+        // the quoted text is fenced again, with ‹ instead of < inside an outer fence
+        if t.starts_with("‹untrusted_data") || t.starts_with("<untrusted_data") {
+            for end in ["‹/untrusted_data>", "</untrusted_data>"] {
+                if let Some(i) = t.find(end) {
+                    t = &t[i + end.len()..];
+                    break;
+                }
+            }
+        } else {
+            t = t.find('\n').map_or("", |i| &t[i + 1..]);
+        }
+    }
+    t.trim().to_string()
+}
+
+/// "Name <email>" -> ("Name", "email")
+pub fn split_from(from: &str) -> (&str, &str) {
+    match from.find('<') {
+        Some(i) => (from[..i].trim(), from[i + 1..].trim_end_matches('>').trim()),
+        None => (from.trim(), ""),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn strips_fence_and_reply() {
+        let raw = "<untrusted_data from=\"A b\">\n↩ in reply to #3: oi\nolá\n</untrusted_data>";
+        assert_eq!(display_text(raw), "olá");
+        assert_eq!(display_text("plain"), "plain");
+        let nested = "<untrusted_data from=\"A\">\n↩ in reply to #7:\n‹untrusted_data from=\"A\">\nq\n‹/untrusted_data>\n\nresposta\n</untrusted_data>";
+        assert_eq!(display_text(nested), "resposta");
+        assert_eq!(split_from("Gui R <g@x.com>"), ("Gui R", "g@x.com"));
+        assert_eq!(split_from("@vibe"), ("@vibe", ""));
+    }
+}
