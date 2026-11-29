@@ -1,4 +1,5 @@
 mod api;
+mod apps;
 mod md;
 mod person;
 mod theme;
@@ -23,6 +24,7 @@ enum Cmd {
     Inbox,
     Room(String),
     Post { room: String, thread: String, text: String },
+    App { room: String, name: String },
 }
 
 enum Ev {
@@ -30,6 +32,7 @@ enum Ev {
     Inbox(Vec<RoomRef>),
     Room(Room),
     Posted(String),
+    App { name: String, html: String },
     Error(String),
 }
 
@@ -63,6 +66,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                 // ponytail: login blocks this thread (up to 5 min); move it off when reads must keep flowing.
                 Cmd::Post { room, thread, text } => post_as_person(&mut me, &origin, &room, &thread, &text)
                     .map(|_| Ev::Posted(room)),
+                Cmd::App { room, name } => apps::fetch_html(&client, &room, &name).map(|html| Ev::App { name, html }),
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
         }
@@ -118,6 +122,18 @@ struct App {
     error: Option<String>,
     sending: bool,
     screenshot: Option<(String, Instant)>,
+    /// The room app open over the doc pane; its webview lives only while this is Some.
+    app: Option<OpenApp>,
+    /// `DECO_OPEN_APP=<name>`: open that room app once the room loads (screenshot hook).
+    auto_app: Option<String>,
+}
+
+struct OpenApp {
+    name: String,
+    html: Option<String>,
+    view: Option<wry::WebView>,
+    rect: egui::Rect,
+    since: Instant,
 }
 
 impl App {
@@ -149,6 +165,8 @@ impl App {
             error: None,
             sending: false,
             screenshot: std::env::var("DECO_SCREENSHOT").ok().map(|p| (p, Instant::now())),
+            app: None,
+            auto_app: std::env::var("DECO_OPEN_APP").ok(),
         }
     }
 
@@ -157,8 +175,16 @@ impl App {
             self.room_id = Some(id.to_string());
             self.room = None;
             self.view = View::Main;
+            self.app = None;
         }
         self.tx.send(Cmd::Room(id.to_string())).ok();
+    }
+
+    fn open_app(&mut self, name: &str) {
+        let Some(room) = self.room_id.clone() else { return };
+        self.show_doc = true;
+        self.app = Some(OpenApp { name: name.into(), html: None, view: None, rect: egui::Rect::NOTHING, since: Instant::now() });
+        self.tx.send(Cmd::App { room, name: name.into() }).ok();
     }
 
     fn drain(&mut self) {
@@ -195,14 +221,25 @@ impl App {
                     if self.room_id.as_deref() == Some(&r.room_id) {
                         self.room = Some(r);
                         self.error = None;
+                        if let Some(name) = self.auto_app.take() {
+                            self.open_app(&name);
+                        }
                     }
                 }
                 Ev::Posted(room) => {
                     self.sending = false;
                     self.tx.send(Cmd::Room(room)).ok();
                 }
+                Ev::App { name, html } => {
+                    if let Some(a) = self.app.as_mut().filter(|a| a.name == name) {
+                        a.html = Some(html);
+                    }
+                }
                 Ev::Error(e) => {
                     self.sending = false;
+                    if self.app.as_ref().is_some_and(|a| a.html.is_none()) {
+                        self.app = None; // the app failed to load: back to the doc
+                    }
                     self.error = Some(e);
                 }
             }
@@ -341,7 +378,7 @@ fn nav_row(ui: &mut egui::Ui, selected: bool, p: &Palette, add: impl FnOnce(&mut
 // ---- the frame ----
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.drain();
         let p = palette(&ctx);
@@ -357,7 +394,9 @@ impl eframe::App for App {
             rest.max.x = doc.min.x;
             let mut doc_ui = ui.new_child(egui::UiBuilder::new().id_salt("doc_ui").max_rect(doc));
             doc_ui.set_clip_rect(doc);
-            self.doc_pane(&mut doc_ui, &p);
+            self.doc_pane(&mut doc_ui, &p, frame);
+        } else {
+            self.app = None; // hiding the doc pane closes its app (the webview would float over the chat)
         }
         let mut chat = ui.new_child(egui::UiBuilder::new().id_salt("chat_ui").max_rect(rest));
         chat.set_clip_rect(rest);
@@ -517,7 +556,10 @@ impl App {
             });
     }
 
-    fn doc_pane(&mut self, ui: &mut egui::Ui, p: &Palette) {
+    fn doc_pane(&mut self, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame) {
+        if self.app.is_some() {
+            return self.app_pane(ui, p, frame);
+        }
         let doc = match self.current_epic() {
             Some(e) => e.doc.clone().unwrap_or_default(),
             None => self.room.as_ref().map(|r| r.doc.clone()).unwrap_or_default(),
@@ -537,10 +579,72 @@ impl App {
                             ui.label(RichText::new("Sem doc ainda.").color(p.muted_fg));
                         } else {
                             ui.set_max_width(ui.clip_rect().width() - 48.0);
-                            md::render(ui, &doc, p);
+                            // `[[app:room/<name>]]` lines become buttons, the rest is Markdown.
+                            let mut chunk = String::new();
+                            let mut open = None;
+                            for line in doc.lines() {
+                                let Some(name) = apps::doc_marker(line) else {
+                                    chunk.push_str(line);
+                                    chunk.push('\n');
+                                    continue;
+                                };
+                                md::render(ui, &std::mem::take(&mut chunk), p);
+                                if ui.add(egui::Button::new(format!("▶ Abrir {name}")).fill(p.muted).stroke(Stroke::new(1.0, p.border))).clicked() {
+                                    open = Some(name.to_string());
+                                }
+                            }
+                            md::render(ui, &chunk, p);
+                            if let Some(name) = open {
+                                self.open_app(&name);
+                            }
                         }
                     });
                 });
+            });
+    }
+
+    fn app_pane(&mut self, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame) {
+        let zoom = ui.ctx().zoom_factor();
+        egui::CentralPanel::default_margins()
+            .frame(Frame::new().fill(p.background).stroke(Stroke::new(1.0, p.border)))
+            .show(ui, |ui| {
+                let mut close = false;
+                Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let name = self.app.as_ref().map(|a| a.name.clone()).unwrap_or_default();
+                        ui.label(RichText::new(name).font(semibold(14.0)));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = ui.button("Fechar").clicked());
+                    });
+                });
+                ui.separator();
+                let rect = ui.available_rect_before_wrap();
+                let Some(a) = self.app.as_mut() else { return };
+                if close {
+                    self.app = None; // dropping the WebView removes it from the window
+                    return;
+                }
+                match (&a.view, a.html.take()) {
+                    (None, Some(html)) => match apps::open(frame, html, apps::bounds(rect, zoom)) {
+                        Ok(v) => {
+                            a.view = Some(v);
+                            a.rect = rect;
+                            a.since = Instant::now();
+                        }
+                        Err(e) => {
+                            self.error = Some(format!("app: {e}"));
+                            self.app = None;
+                        }
+                    },
+                    (Some(v), _) if a.rect != rect => {
+                        let _ = v.set_bounds(apps::bounds(rect, zoom));
+                        a.rect = rect;
+                    }
+                    (None, None) => {
+                        ui.add_space(12.0);
+                        ui.label(RichText::new("  Carregando app…").color(p.muted_fg));
+                    }
+                    _ => {}
+                }
             });
     }
 
@@ -688,8 +792,8 @@ impl App {
                         } else {
                             ui.add(egui::Label::new(RichText::new(text).size(14.0)).wrap());
                         }
-                        if let Some(card) = &m.card {
-                            card_view(ui, card, p);
+                        if let Some(name) = m.card.as_ref().and_then(|c| card_view(ui, c, p)) {
+                            self.open_app(&name);
                         }
                         if !m.files.is_empty() {
                             ui.horizontal_wrapped(|ui| {
@@ -744,7 +848,16 @@ impl App {
                 std::process::exit(0);
             }
         }
-        if self.room.is_some() && t0.elapsed() > Duration::from_secs(6) {
+        if let Some(a) = &self.app {
+            // egui's screenshot has no webview pixels: capture the window's screen region instead.
+            if a.view.is_some() && a.since.elapsed() > Duration::from_secs(3) {
+                let r = ctx.input(|i| i.viewport().outer_rect).unwrap_or(egui::Rect::ZERO) * ctx.zoom_factor();
+                let region = format!("-R{},{},{},{}", r.min.x, r.min.y, r.width(), r.height());
+                let _ = std::process::Command::new("screencapture").args(["-x", &region, &path]).status();
+                std::process::exit(0);
+            }
+            ctx.request_repaint_after(Duration::from_millis(200));
+        } else if self.room.is_some() && t0.elapsed() > Duration::from_secs(6) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
         } else {
             ctx.request_repaint_after(Duration::from_millis(200));
@@ -822,8 +935,10 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
     resp
 }
 
-/// The web's card catalog, minimum: title/subtitle, Text, Fields, Table rows. Buttons shown, not wired.
-fn card_view(ui: &mut egui::Ui, card: &serde_json::Value, p: &Palette) {
+/// The web's card catalog, minimum: title/subtitle, Text, Fields, Table rows. Buttons shown, not wired,
+/// except a room app's link (`#app:room/<name>`): returns its name when clicked.
+fn card_view(ui: &mut egui::Ui, card: &serde_json::Value, p: &Palette) -> Option<String> {
+    let mut open = None;
     let els = &card["elements"];
     let root = &els[card["root"].as_str().unwrap_or("")];
     Frame::new()
@@ -839,7 +954,7 @@ fn card_view(ui: &mut egui::Ui, card: &serde_json::Value, p: &Palette) {
             if let Some(s) = root["props"]["subtitle"].as_str() {
                 ui.label(RichText::new(s).size(12.0).color(p.muted_fg));
             }
-            fn walk(ui: &mut egui::Ui, els: &serde_json::Value, node: &serde_json::Value, p: &Palette, depth: u8) {
+            fn walk(ui: &mut egui::Ui, els: &serde_json::Value, node: &serde_json::Value, p: &Palette, depth: u8, open: &mut Option<String>) {
                 if depth > 6 {
                     return;
                 }
@@ -863,7 +978,10 @@ fn card_view(ui: &mut egui::Ui, card: &serde_json::Value, p: &Palette) {
                         });
                     }
                     "Button" | "LinkButton" => {
-                        let _ = ui.button(props["label"].as_str().unwrap_or("…"));
+                        let app = props["url"].as_str().and_then(apps::card_link);
+                        if ui.button(props["label"].as_str().unwrap_or("…")).clicked() && app.is_some() {
+                            *open = app.map(String::from);
+                        }
                     }
                     "Divider" => {
                         ui.separator();
@@ -872,10 +990,10 @@ fn card_view(ui: &mut egui::Ui, card: &serde_json::Value, p: &Palette) {
                 }
                 if let Some(kids) = node["children"].as_array() {
                     let grid = node["type"] == "Fields";
-                    let draw = |ui: &mut egui::Ui| {
+                    let mut draw = |ui: &mut egui::Ui| {
                         for k in kids {
                             if let Some(id) = k.as_str() {
-                                walk(ui, els, &els[id], p, depth + 1);
+                                walk(ui, els, &els[id], p, depth + 1, open);
                             }
                         }
                     };
@@ -886,11 +1004,12 @@ fn card_view(ui: &mut egui::Ui, card: &serde_json::Value, p: &Palette) {
             if let Some(kids) = root["children"].as_array() {
                 for k in kids {
                     if let Some(id) = k.as_str() {
-                        walk(ui, els, &els[id], p, 0);
+                        walk(ui, els, &els[id], p, 0, &mut open);
                     }
                 }
             }
         });
+    open
 }
 
 fn save_png(path: &str, img: &egui::ColorImage) {

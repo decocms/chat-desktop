@@ -20,13 +20,17 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Secret pr
 - Reads still go through `/mcp` with the CLI session; only posts go as the person.
 - Posting as the person needs decocms/chat#656 deployed; until then the login says the server has no `person` scope.
 - `read_room` returns the newest 40 messages of the room; epics show the ones among them.
-- No MCP apps, file upload, interactive cards, or drag-resize of the doc pane yet.
+- Room apps (`apps/<name>.html`, from `[[app:room/<name>]]` doc lines and app_open cards) open in a WKWebView
+  over the doc pane (`src/apps.rs`, crate `wry`, child of eframe's window). Untrusted: null origin, no IPC, no token,
+  no navigation or new windows. No MCP Apps bridge yet (apps that read/post the room show empty).
+- No connection (non-room) MCP apps, file upload, interactive cards, or drag-resize of the doc pane yet.
 
 ## Run
 ```bash
 cargo run                                  # opens the newest room
 DECO_ROOM=<id> DECO_EPIC=<epic> DECO_THEME=dark cargo run
 DECO_ROOM=<id> DECO_SCREENSHOT=/tmp/x.png cargo run   # saves a PNG after load and exits
+DECO_ROOM=<id> DECO_EPIC=<epic> DECO_OPEN_APP=<name> DECO_SCREENSHOT=/tmp/x.png cargo run  # opens a room app; screencapture (needs Screen Recording)
 cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)
 cargo run -- post-me <room> <thread|main> "text"      # the same as the person (logs in on first use)
 cargo run -- logout                                   # forget the person session in the Keychain
