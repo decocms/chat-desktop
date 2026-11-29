@@ -14,6 +14,8 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Secret pr
   (loopback OAuth with PKCE, scope `person`; server side is decocms/chat#656). The session lives in the
   macOS Keychain (service `deco-chat-desktop`, account = origin), refreshed an hour at a time. The post
   goes over the room WebSocket (`/ws/<room>`, JSON-RPC `msg`), like the web app's.
+- `src/native_app.rs`: native apps, a JSON UI spec (the web card catalog + json-render state/bindings/inputs/actions)
+  drawn by egui, no webview. Built-in specs in `apps/*.json`; callTool is limited to read-only tools.
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 
 ## Known limits (v0.1)
@@ -31,6 +33,7 @@ cargo run                                  # opens the newest room
 DECO_ROOM=<id> DECO_EPIC=<epic> DECO_THEME=dark cargo run
 DECO_ROOM=<id> DECO_SCREENSHOT=/tmp/x.png cargo run   # saves a PNG after load and exits
 DECO_ROOM=<id> DECO_EPIC=<epic> DECO_OPEN_APP=<name> DECO_SCREENSHOT=/tmp/x.png cargo run  # opens a room app; screencapture (needs Screen Recording)
+DECO_NATIVE_APP=rooms-news cargo run                 # native app in the doc pane (debug prints its render time)
 cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)
 cargo run -- post-me <room> <thread|main> "text"      # the same as the person (logs in on first use)
 cargo run -- logout                                   # forget the person session in the Keychain
