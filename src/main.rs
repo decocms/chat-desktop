@@ -39,6 +39,8 @@ enum Cmd {
     Spec { room: String, name: String, key: Option<String> },
     /// A `$file` state (`data/<name>.json`).
     File { room: String, file: String, key: Option<String> },
+    /// A room write through /mcp (set_task_status, add_task, update_thread); the room reloads after it.
+    Write { room: String, tool: &'static str, args: serde_json::Value },
 }
 
 enum Ev {
@@ -98,6 +100,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     let r = room_file(&client, &room, &file).map_err(|e| format!("{e:#}"));
                     Ok(Ev::File { key, r })
                 }
+                Cmd::Write { room, tool, args } => client.call(tool, args).map(|_| Ev::Posted(room)),
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
         }
@@ -187,6 +190,8 @@ struct App {
     hits: Hits,
     probe: Option<Probe>,
     frames_loaded: u32,
+    /// The doc's "nova task" field.
+    new_task: String,
 }
 
 enum DocApp {
@@ -253,6 +258,7 @@ impl App {
             hits: Hits::new(),
             probe: Probe::from_env(),
             frames_loaded: 0,
+            new_task: String::new(),
         };
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
@@ -478,6 +484,43 @@ impl App {
         self.draft.clear();
         self.tx.send(Cmd::Post { room, thread, text }).ok();
     }
+
+    /// A room write over /mcp; the room reloads when it lands. The bench's probe records it instead.
+    fn write(&mut self, tool: &'static str, mut args: serde_json::Value) {
+        if let Some(p) = self.probe.as_mut() {
+            p.sent = Some(format!("{tool} {args}")); // the bench never writes
+            return;
+        }
+        let Some(room) = self.room_id.clone() else { return };
+        args["room_id"] = json!(room);
+        self.tx.send(Cmd::Write { room, tool, args }).ok();
+    }
+
+    /// Applies a tasks-block action: at once on screen, then on the server.
+    fn task_act(&mut self, act: TaskAct) {
+        let View::Epic(epic) = self.view.clone() else { return };
+        match act {
+            TaskAct::Toggle(id, done) => {
+                if let Some(t) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)).and_then(|e| e.tasks.iter_mut().find(|t| t.id == id)) {
+                    t.done = done;
+                }
+                self.write("set_task_status", json!({"task_id": id, "status": if done { "done" } else { "todo" }}));
+            }
+            TaskAct::Add(title) => self.write("add_task", json!({"epic_id": epic, "title": title})),
+            TaskAct::Status(status) => {
+                if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
+                    e.status = status.into();
+                }
+                self.write("update_thread", json!({"epic_id": epic, "status": status}));
+            }
+        }
+    }
+}
+
+enum TaskAct {
+    Toggle(String, bool),
+    Add(String),
+    Status(&'static str),
 }
 
 fn install_fonts(ctx: &egui::Context) {
@@ -707,6 +750,7 @@ impl App {
 
     /// DECO_PROBE: start the script once the room is drawn, then judge the state and exit.
     fn run_probe(&mut self, ctx: &egui::Context) {
+        let task_done = self.current_epic().and_then(|e| e.tasks.first()).is_some_and(|t| t.done);
         let Some(p) = self.probe.as_mut() else { return };
         ctx.request_repaint();
         if self.room.is_none() {
@@ -715,11 +759,15 @@ impl App {
             }
             return;
         }
+        if !p.started() && Self::resizing(ctx) {
+            return; // the bench's checks run at DECO_SIZE, as its screenshots
+        }
         self.frames_loaded += 1;
         if !p.started() {
             if self.frames_loaded > 30 && p.start(&self.hits) {
                 p.before = match p.name.as_str() {
                     "messages_scroll" => self.msg_scroll,
+                    "task_toggle" => task_done as u8 as f32,
                     _ => self.doc_w,
                 };
             } else if self.frames_loaded > 600 {
@@ -745,6 +793,11 @@ impl App {
             "composer_enter_sends" => (p.sent.as_deref() == Some("enviado pelo bench"), format!("sent: {:?}, draft: {:?}", p.sent, self.draft)),
             "composer_shift_enter_newline" => (self.draft == "a\nb" && p.sent.is_none(), format!("draft: {:?}, sent: {:?}", self.draft, p.sent)),
             "epic_open_from_sidebar" | "thread_card_opens" => (!main, format!("view: {}", if main { "main" } else { "thread" })),
+            "task_toggle" => {
+                // flipped on screen and written (the reference server may have it either way when this runs)
+                let flipped = task_done != (p.before == 1.0);
+                (flipped && p.sent.as_deref().is_some_and(|s| s.starts_with("set_task_status")), format!("first task done: {} → {task_done}, write: {:?}", p.before == 1.0, p.sent))
+            }
             "message_hover_toolbar" => (self.hits.contains_key("msg_toolbar"), "no hover toolbar drawn".to_string()),
             other => (false, format!("unknown probe {other}")),
         };
@@ -930,32 +983,42 @@ impl App {
         if self.native.is_some() {
             return self.native_pane(ui, p);
         }
-        let doc = match self.current_epic() {
-            Some(e) => e.doc.clone().unwrap_or_default(),
+        let epic = self.current_epic().cloned();
+        let doc = match &epic {
+            Some(e) => tasks_slot(e.doc.as_deref().unwrap_or_default()),
             None => self.room.as_ref().map(|r| r.doc.clone()).unwrap_or_default(),
         };
-        let (mut calls, mut want, mut settled) = (vec![], vec![], false);
+        let (mut calls, mut want, mut settled, mut act) = (vec![], vec![], false, None);
         egui::CentralPanel::default_margins()
             .frame(Frame::new().fill(p.background).stroke(Stroke::new(1.0, p.border)))
             .show(ui, |ui| {
-                Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                // The web's doc bar: the doc's name (the thread's title, or the room's), 47 px and a rule.
+                let name = epic.as_ref().map(|e| e.title.clone()).or_else(|| self.room.as_ref().map(|r| r.title.clone())).unwrap_or_default();
+                Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Doc").font(semibold(14.0)));
+                        ui.set_height(47.0);
+                        ui.label(RichText::new(name).size(14.0));
                     });
                 });
-                ui.separator();
+                let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().rect_filled(rule, 0.0, p.border);
                 egui::ScrollArea::vertical().id_salt("doc").auto_shrink(false).show(ui, |ui| {
-                    Frame::new().inner_margin(Margin::symmetric(20, 12)).show(ui, |ui| {
+                    Frame::new().inner_margin(Margin { left: 16, right: 16, top: 28, bottom: 12 }).show(ui, |ui| {
                         if doc.trim().is_empty() {
                             ui.label(RichText::new("Sem doc ainda.").color(p.muted_fg));
                         } else {
-                            ui.set_max_width(ui.clip_rect().width() - 48.0);
+                            ui.set_max_width(ui.clip_rect().width() - 40.0);
                             // `[[app:room/<name>]]` lines: the room's `apps/<name>.json` drawn right here,
                             // else a button that opens `apps/<name>.html`. The rest is Markdown.
                             let t0 = Instant::now();
                             let mut chunk = String::new();
                             let mut open = None;
                             for line in doc.lines() {
+                                if let (TASKS_SLOT, Some(e)) = (line, &epic) {
+                                    md::render(ui, &std::mem::take(&mut chunk), p);
+                                    act = tasks_block(ui, e, &mut self.new_task, &mut self.hits, p);
+                                    continue;
+                                }
                                 let Some(name) = apps::doc_marker(line) else {
                                     chunk.push_str(line);
                                     chunk.push('\n');
@@ -1007,6 +1070,9 @@ impl App {
                     });
                 });
             });
+        if let Some(a) = act {
+            self.task_act(a);
+        }
         for (c, key) in calls {
             self.tx.send(Cmd::Tool(c, Some(key))).ok();
         }
@@ -1198,12 +1264,27 @@ impl App {
                         let row_w = ui.clip_rect().width() - 12.0;
                         ui.set_max_width(row_w);
                         ui.add_space(12.0);
+                        if let Some(e) = self.current_epic() {
+                            let origin = e.from_message_id.and_then(|id| room.messages.iter().find(|m| m.id == id));
+                            if let Some(o) = origin.cloned() {
+                                self.thread_origin(ui, &room, &o, msgs.len(), row_w, p);
+                            }
+                        }
                         if msgs.is_empty() {
                             ui.label(RichText::new("Nada por aqui nas últimas 40 mensagens.").color(p.muted_fg));
                         }
+                        let today = Local::now().date_naive();
                         let mut prev: Option<&Message> = None;
                         for m in &msgs {
-                            let cont = prev.is_some_and(|pm| continues(pm, m));
+                            let day = local_time(&m.at).map(|t| t.date_naive());
+                            let new_day = prev.is_none_or(|pm| local_time(&pm.at).map(|t| t.date_naive()) != day);
+                            if let (true, Some(d)) = (new_day, day) {
+                                day_divider(ui, &day_label(d, today), p);
+                            }
+                            let cont = !new_day && prev.is_some_and(|pm| continues(pm, m));
+                            if !cont {
+                                ui.add_space(12.0);
+                            }
                             self.message_row(ui, &room, m, cont, row_w, p);
                             prev = Some(m);
                         }
@@ -1220,9 +1301,6 @@ impl App {
         let agent = m.by_agent || is_vibe;
         let time = local_time(&m.at);
         let hhmm = time.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
-        if !cont {
-            ui.add_space(12.0);
-        }
         let row = Frame::new()
             .inner_margin(Margin { left: 12, right: 12, top: if cont { 2 } else { 4 }, bottom: 2 })
             .corner_radius(10.0)
@@ -1320,24 +1398,68 @@ impl App {
         }
     }
 
+    /// A thread's first block (web Chat.svelte `data-chat-origin`): the message it came from in a card,
+    /// then "N respostas" and "ver na sala principal ↩".
+    fn thread_origin(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, replies: usize, row_w: f32, p: &Palette) {
+        ui.add_space(12.0);
+        let mut back = false;
+        Frame::new()
+            .fill(theme::mix(p.background, p.muted, 0.3))
+            .stroke(Stroke::new(1.0, p.border))
+            .corner_radius(16.0)
+            .outer_margin(Margin { left: 12, right: 12, top: 0, bottom: 0 })
+            .show(ui, |ui| {
+                ui.set_width(row_w - 26.0);
+                ui.add_space(4.0);
+                self.message_row(ui, room, m, false, row_w - 26.0, p);
+                ui.add_space(4.0);
+                let (line, _) = ui.allocate_exact_size(vec2(row_w - 26.0, 1.0), Sense::hover());
+                ui.painter().rect_filled(line, 0.0, p.border);
+                Frame::new().inner_margin(Margin { left: 12, right: 12, top: 4, bottom: 4 }).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(28.0);
+                        let n = if replies == 1 { "1 resposta".to_string() } else { format!("{replies} respostas") };
+                        ui.label(RichText::new(n).size(12.0).color(p.muted_fg));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let b = ui.add(egui::Button::new(RichText::new("ver na sala principal ↩").size(14.0).color(p.muted_fg)).frame(false));
+                            back = b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                        });
+                    });
+                });
+            });
+        ui.add_space(4.0);
+        if back {
+            self.go(View::Main);
+        }
+    }
+
+    /// A window manager may resize a new window: ask for DECO_SIZE again until the window has it.
+    /// True while it doesn't (screenshots and probes wait for it).
+    fn resizing(ctx: &egui::Context) -> bool {
+        let Some(want) = std::env::var("DECO_SIZE").ok().and_then(|s| {
+            s.split_once('x').and_then(|(w, h)| Some(vec2(w.parse().ok()?, h.parse().ok()?)))
+        }) else {
+            return false;
+        };
+        let have = ctx.input(|i| i.viewport().inner_rect).map_or(Vec2::ZERO, |r| r.size());
+        // screencapture needs the window on screen: put it at a known spot of the main display
+        let at = egui::pos2(40.0, 60.0);
+        let outer = ctx.input(|i| i.viewport().outer_rect).map_or(at, |r| r.min);
+        if std::env::var_os("DECO_SCREENCAPTURE").is_some() && (outer - at).length() > 1.0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(at));
+        }
+        if (have - want).length() > 1.0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return true;
+        }
+        false
+    }
+
     fn maybe_screenshot(&mut self, ctx: &egui::Context) {
         let Some((path, t0)) = self.screenshot.clone() else { return };
-        // A window manager may resize a new window: ask for DECO_SIZE again until the window has it.
-        if let Some(want) = std::env::var("DECO_SIZE").ok().and_then(|s| {
-            s.split_once('x').and_then(|(w, h)| Some(vec2(w.parse().ok()?, h.parse().ok()?)))
-        }) {
-            let have = ctx.input(|i| i.viewport().inner_rect).map_or(Vec2::ZERO, |r| r.size());
-            // screencapture needs the window on screen: put it at a known spot of the main display
-            let at = egui::pos2(40.0, 60.0);
-            let outer = ctx.input(|i| i.viewport().outer_rect).map_or(at, |r| r.min);
-            if std::env::var_os("DECO_SCREENCAPTURE").is_some() && (outer - at).length() > 1.0 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(at));
-            }
-            if (have - want).length() > 1.0 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
-                ctx.request_repaint_after(Duration::from_millis(100));
-                return;
-            }
+        if Self::resizing(ctx) {
+            return;
         }
         for ev in ctx.input(|i| i.raw.events.clone()) {
             if let egui::Event::Screenshot { image, .. } = ev {
@@ -1373,6 +1495,175 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
+}
+
+/// Where a thread's doc draws its tasks (web documents/preview.ts): its "## Tarefas" heading (and the list
+/// under it) or a "[[tarefas]]" line, else right after the first paragraph.
+const TASKS_SLOT: &str = "\u{1}tasks";
+
+fn tasks_slot(doc: &str) -> String {
+    let lines: Vec<&str> = doc.lines().collect();
+    let item = |l: &str| {
+        let t = l.trim_start();
+        t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") || t.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    let mut out: Vec<&str> = vec![];
+    let marker = lines.iter().position(|l| {
+        let t = l.trim().to_lowercase();
+        t == "## tarefas" || t == "[[tarefas]]"
+    });
+    if let Some(i) = marker {
+        out.extend(&lines[..i]);
+        out.push(TASKS_SLOT);
+        let mut j = i + 1;
+        if lines[i].trim_start().starts_with("##") {
+            while j < lines.len() && lines[j].trim().is_empty() {
+                j += 1;
+            }
+            while j < lines.len() && item(lines[j]) {
+                j += 1;
+            }
+        }
+        out.extend(&lines[j..]);
+        return out.join("\n");
+    }
+    let mut in_par = false;
+    for (i, l) in lines.iter().enumerate() {
+        let t = l.trim();
+        let plain = !t.is_empty() && !t.starts_with('#') && !item(l) && !t.starts_with("```") && !t.starts_with('>') && !t.starts_with('|');
+        if in_par && !plain {
+            out.extend(&lines[..i]);
+            out.push(TASKS_SLOT);
+            out.extend(&lines[i..]);
+            return out.join("\n");
+        }
+        in_par |= plain;
+    }
+    out.extend(&lines);
+    out.push(TASKS_SLOT);
+    out.join("\n")
+}
+
+/// The web's tasks block (web/features/tasks/TaskList.svelte): "Tarefas  done/n" with a progress bar,
+/// one row per task (checkbox, title, owner), then the "nova task" field with a round `+`.
+fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, hits: &mut Hits, p: &Palette) -> Option<TaskAct> {
+    let mut act = None;
+    let done = e.tasks.iter().filter(|t| t.done).count();
+    ui.add_space(12.0);
+    Frame::new().inner_margin(Margin::symmetric(12, 0)).show(ui, |ui| {
+        let w = ui.available_width();
+        ui.set_width(w);
+        ui.spacing_mut().item_spacing = vec2(12.0, 0.0);
+        ui.horizontal(|ui| {
+            ui.set_min_height(24.0);
+            ui.label(RichText::new("Tarefas").font(semibold(14.0)));
+            if !e.tasks.is_empty() {
+                Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(99.0).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
+                    ui.label(RichText::new(format!("{done}/{}", e.tasks.len())).font(semibold(12.0)));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (bar, _) = ui.allocate_exact_size(vec2(96.0, 4.0), Sense::hover());
+                    ui.painter().rect_filled(bar, 2.0, p.sidebar_accent);
+                    let mut fill = bar;
+                    fill.set_width(bar.width() * done as f32 / e.tasks.len() as f32);
+                    ui.painter().rect_filled(fill, 2.0, p.primary);
+                });
+            }
+        });
+        ui.add_space(17.0);
+        for t in &e.tasks {
+            let top = ui.cursor().min;
+            // checkbox: 16 px, its centre on the title's line
+            let check = egui::Rect::from_min_size(top + vec2(0.0, 2.0), Vec2::splat(16.0));
+            let r = ui.interact(check.expand(4.0), egui::Id::new(("task", &t.id)), Sense::click());
+            hits.entry("task_check".into()).or_insert(check);
+            if t.done {
+                ui.painter().rect_filled(check, 4.0, p.primary);
+                icons::paint(ui.painter(), check, Icon::Check, 12.0, p.primary_fg);
+            } else {
+                ui.painter().rect_stroke(check, 4.0, Stroke::new(1.0, if r.hovered() { p.subtle_fg } else { p.input }), egui::StrokeKind::Inside);
+            }
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Feita").clicked() {
+                act = Some(TaskAct::Toggle(t.id.clone(), !t.done));
+            }
+            let text_x = 26.0;
+            let mut title = RichText::new(&t.title).size(14.0);
+            if t.done {
+                title = title.strikethrough().color(p.muted_fg);
+            }
+            let galley = egui::WidgetText::from(title).into_galley(ui, Some(egui::TextWrapMode::Wrap), w - text_x, FontId::proportional(14.0));
+            let th = galley.size().y.max(20.0);
+            ui.painter().galley(top + vec2(text_x, (20.0 - galley.size().y).max(0.0) / 2.0), galley, p.foreground);
+            let owner = t.owner.as_deref().map(|o| split_from(o).0.to_string()).unwrap_or_else(|| "sem dono".into());
+            let og = ui.painter().layout_no_wrap(owner, FontId::proportional(12.0), p.muted_fg);
+            let oy = top.y + th + 4.0 + 12.0;
+            let ox = top.x + text_x + 4.0;
+            let ow = og.size().x;
+            ui.painter().galley(pos2(ox, oy - og.size().y / 2.0), og, p.muted_fg);
+            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(ox + ow + 12.0, oy), Vec2::splat(12.0)), Icon::ChevronDown, 12.0, p.muted_fg);
+            ui.allocate_exact_size(vec2(w, th + 28.0), Sense::hover());
+            ui.add_space(16.0);
+        }
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 7.0;
+            let mut submit = false;
+            Frame::new().stroke(Stroke::new(1.0, p.input)).corner_radius(10.0).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                ui.visuals_mut().weak_text_color = Some(p.subtle_fg);
+                let f = ui.add(
+                    egui::TextEdit::singleline(new_task)
+                        .hint_text(RichText::new("nova task").size(15.0))
+                        .font(FontId::proportional(15.0))
+                        .frame(Frame::NONE)
+                        .margin(Margin::ZERO)
+                        .desired_width(w - 33.0 - 7.0 - 26.0),
+                );
+                submit = f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            });
+            let (rect, plus) = ui.allocate_exact_size(Vec2::splat(33.0), Sense::click());
+            ui.painter().circle_stroke(rect.center(), 16.0, Stroke::new(1.0, p.input));
+            icons::paint(ui.painter(), rect, Icon::Plus, 16.0, p.foreground);
+            submit |= plus.on_hover_text("Adicionar tarefa").clicked();
+            if submit && !new_task.trim().is_empty() {
+                act = Some(TaskAct::Add(std::mem::take(new_task).trim().to_string()));
+            }
+        });
+    });
+    ui.add_space(12.0);
+    act
+}
+
+/// The web's day divider (Chat.svelte `data-day-divider`): a rule, the day in 12 px medium muted, a rule.
+fn day_divider(ui: &mut egui::Ui, label: &str, p: &Palette) {
+    ui.add_space(12.0);
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
+    let text = ui.painter().layout_no_wrap(label.to_string(), semibold(12.0), p.muted_fg);
+    let (x0, x1) = (rect.left() + 12.0, rect.right() - 12.0);
+    let c = rect.center();
+    let half = text.size().x / 2.0 + 12.0;
+    let y = c.y.round() + 0.5;
+    ui.painter().line_segment([pos2(x0, y), pos2(c.x - half, y)], Stroke::new(1.0, p.border));
+    ui.painter().line_segment([pos2(c.x + half, y), pos2(x1, y)], Stroke::new(1.0, p.border));
+    ui.painter().galley(c - text.size() / 2.0, text, p.muted_fg);
+}
+
+/// "Hoje", "Ontem", else "quarta, 18 de nov." (with the year when it isn't this year), as web model.ts dayLabel.
+fn day_label(d: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    use chrono::Datelike;
+    if d == today {
+        return "Hoje".into();
+    }
+    if today.pred_opt() == Some(d) {
+        return "Ontem".into();
+    }
+    const WEEK: [&str; 7] = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"];
+    const MONTH: [&str; 12] = ["jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."];
+    let mut s = format!("{}, {} de {}", WEEK[d.weekday().num_days_from_monday() as usize], d.day(), MONTH[d.month0() as usize]);
+    if d.year() != today.year() {
+        s.push_str(&format!(" de {}", d.year()));
+    }
+    s
 }
 
 /// Same rule as web/features/chat/model.ts: same author and kind, < 5 min, not a reply.
@@ -1574,4 +1865,29 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("deco.chat", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TASKS_SLOT, day_label, tasks_slot};
+
+    #[test]
+    fn tasks_go_where_the_web_puts_them() {
+        let s = |d: &str| tasks_slot(d).replace(TASKS_SLOT, "@");
+        assert_eq!(s("# T\n\n**Objetivo:** x.\n\n## Contexto\n- a"), "# T\n\n**Objetivo:** x.\n@\n\n## Contexto\n- a");
+        assert_eq!(s("# T\n\n## Tarefas\n\n- [ ] a\n- b\n\n## Fim"), "# T\n\n@\n\n## Fim");
+        assert_eq!(s("oi\n[[tarefas]]\nfim"), "oi\n@\nfim");
+        assert_eq!(s("# só título"), "# só título\n@");
+    }
+    use chrono::NaiveDate;
+
+    #[test]
+    fn day_labels() {
+        let d = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let today = d(2026, 11, 29);
+        assert_eq!(day_label(today, today), "Hoje");
+        assert_eq!(day_label(d(2026, 11, 28), today), "Ontem");
+        assert_eq!(day_label(d(2026, 11, 18), today), "quarta, 18 de nov.");
+        assert_eq!(day_label(d(2025, 1, 6), today), "segunda, 6 de jan. de 2025");
+    }
 }

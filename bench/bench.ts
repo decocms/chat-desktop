@@ -455,6 +455,14 @@ const CHECKS: Check[] = [
     await card.click(); await page.waitForTimeout(400);
     return inThread(page);
   } },
+  { id: "task_toggle", title: "Clicking a task's checkbox in the thread's doc toggles it", web: async (page) => {
+    await page.goto(url(EPIC), { waitUntil: "networkidle" });
+    const box = page.locator('[data-task] [data-slot="checkbox"]').first();
+    const before = await box.getAttribute("data-state");
+    await box.click(); await page.waitForTimeout(600);
+    const after = await box.getAttribute("data-state");
+    return !!before && !!after && before !== after;
+  } },
   { id: "message_hover_toolbar", title: "Hovering a message shows its action toolbar", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
     await page.locator("[data-chat-message]").last().hover(); await page.waitForTimeout(300);
@@ -467,7 +475,7 @@ async function webCheck(c: Check) {
   try { return await c.web(page); } catch { return false; } finally { await page.context().close(); }
 }
 async function desktopCheck(c: Check) {
-  const s = { w: 1360, h: 860, theme: "light" as const, epic: c.id.startsWith("back_") || c.id === "thread_back_button" ? EPIC : undefined };
+  const s = { w: 1360, h: 860, theme: "light" as const, epic: c.id.startsWith("back_") || c.id === "thread_back_button" || c.id === "task_toggle" ? EPIC : undefined };
   const out = await run(desktopEnv(s, { DECO_PROBE: c.id }), 40000);
   const line = out.split("\n").reverse().find((l) => l.startsWith("{") && l.includes('"probe"'));
   if (!line) return { pass: false, detail: `no probe answer (${lastRun})` };

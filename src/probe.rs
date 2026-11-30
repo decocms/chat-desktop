@@ -92,6 +92,7 @@ impl Probe {
                 .concat()
             }),
             "epic_open_from_sidebar" => at("epic_row").map(click),
+            "task_toggle" => at("task_check").map(click),
             "thread_card_opens" => at("thread_card").map(click),
             "message_hover_toolbar" => at("message").map(|m| vec![vec![Event::PointerMoved(m)], vec![], vec![]]),
             _ => Some(vec![]),

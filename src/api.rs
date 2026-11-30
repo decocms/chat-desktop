@@ -110,7 +110,13 @@ pub struct RoomRef {
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct Task {
     #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
     pub done: bool,
+    #[serde(default)]
+    pub owner: Option<String>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -119,6 +125,9 @@ pub struct Epic {
     pub title: String,
     #[serde(default)]
     pub archived: bool,
+    /// todo, doing, review, done (or dismissed).
+    #[serde(default)]
+    pub status: String,
     #[serde(default)]
     pub from_message_id: Option<i64>,
     #[serde(default)]
