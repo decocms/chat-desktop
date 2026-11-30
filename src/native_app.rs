@@ -12,6 +12,8 @@
 //! - `onOpen`: the id of a Button whose action runs once when the app opens.
 //! - `state: {"$file": "data/<name>.json", …}`: the initial state comes from that room file (docs/card-charts.md).
 //! - Charts: LineChart, AreaChart, BarChart, Stat, Sparkline (src/chart.rs).
+//! - `$state` pointers may hold `${/ptr}` templates (a file's precomputed views); Segmented, Card `aside`, Text `warn`,
+//!   Table columns with `align`/`sub`/`format` and `children` tree rows (docs/card-charts.md §3).
 
 use crate::chart::{self, Chart, Kind};
 use crate::md::semibold;
@@ -151,7 +153,9 @@ impl Scope<'_> {
             Value::String(s) if s.contains("${") => Value::String(self.template(s)),
             Value::Object(o) => {
                 if let Some(p) = o.get("$state").and_then(Value::as_str) {
-                    return self.state.pointer(p).cloned().unwrap_or(Value::Null);
+                    // a pointer may hold templates: {"$state": "/periods/${/period}/daily"}
+                    let p = if p.contains("${") { self.template(p) } else { p.to_string() };
+                    return self.state.pointer(&p).cloned().unwrap_or(Value::Null);
                 }
                 if let Some(f) = o.get("$item").and_then(Value::as_str) {
                     return self.item.map_or(Value::Null, |(_, it)| field(it, f));
@@ -393,10 +397,25 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 12.0;
-                    if !s("title").is_empty() {
-                        ui.label(RichText::new(s("title")).font(semibold(15.0)));
+                    let head = |ui: &mut Ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if !s("title").is_empty() {
+                            ui.label(RichText::new(s("title")).font(semibold(15.0)));
+                        }
+                        label(ui, &s("subtitle"), p);
+                    };
+                    // `aside`: an element id drawn at the right of the title (a Segmented, a Button)
+                    match props["aside"].as_str() {
+                        Some(a) => {
+                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                draw(ui, els, a, sc, p, depth + 1, out);
+                                ui.with_layout(Layout::top_down(Align::Min), head);
+                            });
+                        }
+                        None => {
+                            ui.vertical(head);
+                        }
                     }
-                    label(ui, &s("subtitle"), p);
                     children(ui, els, el, sc, p, depth, out);
                 });
         }
@@ -415,6 +434,7 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             ui.add(egui::Label::new(match props["style"].as_str() {
                 Some("bold") => rt.font(semibold(14.0)),
                 Some("muted") => rt.color(p.muted_fg),
+                Some("warn") => rt.size(12.0).color(p.bad),
                 Some("code") => rt.monospace().size(12.0),
                 _ => rt,
             }).wrap());
@@ -425,12 +445,22 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
                 // Stat tiles: equal columns, as many as fit at ~150 pt
                 let cols = ((ui.available_width() / 150.0) as usize).clamp(1, 4).min(kids.len());
                 ui.spacing_mut().item_spacing.y = 8.0;
-                for row in kids.chunks(cols) {
+                // The tiles of a row share one height: last frame's tallest content.
+                for (ri, row) in kids.chunks(cols).enumerate() {
+                    let key = ui.id().with((id, ri));
+                    let h = ui.data(|d| d.get_temp::<f32>(key)).unwrap_or(0.0);
+                    let mut tallest = 0f32;
                     ui.columns(cols, |cs| {
                         for (c, k) in cs.iter_mut().zip(row) {
+                            c.data_mut(|d| d.insert_temp(chart::STAT_MIN.into(), h));
                             draw(c, els, k, sc, p, depth + 1, out);
+                            tallest = tallest.max(c.data_mut(|d| d.remove_temp::<f32>(chart::STAT_H.into())).unwrap_or(0.0));
                         }
                     });
+                    ui.data_mut(|d| d.insert_temp(key, tallest));
+                    if tallest != h {
+                        ui.ctx().request_repaint();
+                    }
                 }
             } else {
                 ui.horizontal_wrapped(|ui| {
@@ -528,6 +558,28 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
                 out.writes.push((bind, json!(on)));
             }
         }
+        "Segmented" => {
+            // a row of pills, one per option; the chosen one is filled (the HTML apps' 7d/14d/30d)
+            let bind = s("bind");
+            let cur = sc.state.pointer(&bind).cloned().unwrap_or_default();
+            let mut opts: Vec<&Value> = props["options"].as_array().into_iter().flatten().collect();
+            // `horizontal` runs right to left inside a right-to-left parent (a Card's aside)
+            if ui.layout().prefer_right_to_left() {
+                opts.reverse();
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().button_padding = vec2(11.0, 3.0);
+                for o in opts {
+                    let on = o["value"] == cur;
+                    let (fill, fg, line) = if on { (p.foreground, p.card, p.foreground) } else { (Color32::TRANSPARENT, p.foreground, p.border) };
+                    let b = egui::Button::new(RichText::new(text(&o["label"])).size(12.5).color(fg)).fill(fill).stroke(Stroke::new(1.0, line)).corner_radius(99.0);
+                    if ui.add(b).clicked() && !on {
+                        out.writes.push((bind.clone(), o["value"].clone()));
+                    }
+                }
+            });
+        }
         "List" => {
             let items = props["items"].as_array().cloned().unwrap_or_default();
             let name = props["as"].as_str().unwrap_or("item");
@@ -553,53 +605,103 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
     }
 }
 
+struct Cell {
+    text: String,
+    sub: String,
+    color: Option<Color32>,
+    italic: bool,
+}
+
+/// One cell of a `columns` table: `format` (datetime, number, compact, percent, currency, delta) applies to numbers;
+/// text shows as is (muted and italic in a number column: "sem base"). `delta` is signed and coloured by `good`.
+fn cell(r: &Value, c: &Value, p: &Palette) -> Cell {
+    let v = field(r, c["field"].as_str().unwrap_or(""));
+    let sub = c["sub"].as_str().map(|f| text(&field(r, f))).unwrap_or_default();
+    let f = c["format"].as_str().unwrap_or("");
+    let (text, color, italic) = match (f, v.as_f64()) {
+        ("datetime", _) => (crate::local_time(&text(&v)).map_or(text(&v), |t| t.format("%d/%m %H:%M").to_string()), None, false),
+        ("delta", Some(d)) => {
+            let good = (d > 0.0) != (c["good"] == "down");
+            (chart::fmt_delta(d), (d != 0.0).then_some(if good { p.good } else { p.bad }), false)
+        }
+        ("number" | "compact" | "percent" | "currency", Some(x)) => (chart::fmt(x, chart::Fmt::of(c)), None, false),
+        (_, None) if v.is_null() => (String::new(), None, false),
+        ("", _) => (text(&v), None, false),
+        _ => (text(&v), Some(p.muted_fg), true),
+    };
+    Cell { text, sub, color, italic }
+}
+
 /// The card's `headers`+`rows` (lists of text), or `columns`+`rows` of objects filtered by `where`.
+/// A row with a `children` list is a branch: drawn bold on a muted band, its children under it.
 fn table(ui: &mut Ui, props: &Value, sc: Scope, p: &Palette) {
     let cols = props["columns"].as_array().cloned().unwrap_or_default();
     let rows = props["rows"].as_array().cloned().unwrap_or_default();
-    let (heads, cells): (Vec<String>, Vec<Vec<String>>) = if cols.iter().any(|c| c.get("field").is_some()) {
-        let cell = |r: &Value, c: &Value| {
-            let v = field(r, c["field"].as_str().unwrap_or(""));
-            match c["format"].as_str() {
-                Some("datetime") => crate::local_time(&text(&v)).map_or(text(&v), |t| t.format("%d/%m %H:%M").to_string()),
-                _ => text(&v),
+    let plain = |t: String| Cell { text: t, sub: String::new(), color: None, italic: false };
+    let (heads, cells): (Vec<String>, Vec<(bool, Vec<Cell>)>) = if cols.iter().any(|c| c.get("field").is_some()) {
+        let mut body = vec![];
+        for r in rows.iter().filter(|r| sc.matches(props.get("where"), r)) {
+            let kids = r["children"].as_array();
+            body.push((kids.is_some(), cols.iter().map(|c| cell(r, c, p)).collect()));
+            for k in kids.into_iter().flatten().filter(|k| sc.matches(props.get("where"), k)) {
+                body.push((false, cols.iter().map(|c| cell(k, c, p)).collect()));
             }
-        };
-        let body = rows.iter().filter(|r| sc.matches(props.get("where"), r)).map(|r| cols.iter().map(|c| cell(r, c)).collect());
-        (cols.iter().map(|c| text(&c["header"])).collect(), body.collect())
+        }
+        (cols.iter().map(|c| text(&c["header"])).collect(), body)
     } else {
         let heads = props["headers"].as_array().or(props["columns"].as_array()).into_iter().flatten();
-        let body = rows.iter().map(|r| r.as_array().into_iter().flatten().map(text).collect());
+        let body = rows.iter().map(|r| (false, r.as_array().into_iter().flatten().map(|v| plain(text(v))).collect()));
         (heads.map(|h| text(h.get("label").unwrap_or(h))).collect(), body.collect())
     };
     let gap = 8.0;
     let total = ui.available_width();
-    let n = heads.len().max(cells.first().map_or(0, Vec::len)).max(1);
+    let n = heads.len().max(cells.first().map_or(0, |c| c.1.len())).max(1);
     let fixed: Vec<Option<f32>> = (0..n).map(|i| cols.get(i).and_then(|c| c["width"].as_f64()).map(|w| w as f32)).collect();
     let free = fixed.iter().filter(|w| w.is_none()).count().max(1) as f32;
     let flex = ((total - fixed.iter().flatten().sum::<f32>() - gap * (n - 1) as f32) / free).max(40.0);
     let widths: Vec<f32> = fixed.iter().map(|w| w.unwrap_or(flex)).collect();
-    let row = |ui: &mut Ui, cells: &[String], head: bool| {
+    let right: Vec<bool> = (0..n).map(|i| cols.get(i).is_some_and(|c| c["align"] == "right")).collect();
+    let row = |ui: &mut Ui, cells: &[Cell], head: bool, bold: bool| {
+        let h = if cells.iter().any(|c| !c.sub.is_empty()) { 40.0 } else { 26.0 };
+        if bold {
+            let r = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), h));
+            ui.painter().rect_filled(r.expand2(vec2(0.0, 1.0)), 0.0, p.muted);
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for (i, w) in widths.iter().enumerate() {
-                let t = cells.get(i).cloned().unwrap_or_default();
-                let rt = if head { RichText::new(t).size(12.0).color(p.muted_fg) } else { RichText::new(t).size(13.0) };
-                ui.allocate_ui_with_layout(vec2(*w, 24.0), Layout::left_to_right(Align::Center), |ui| {
+                let c = cells.get(i);
+                let t = c.map(|c| c.text.clone()).unwrap_or_default();
+                let mut rt = RichText::new(t);
+                rt = if head { rt.size(12.0).color(p.muted_fg) } else if bold { rt.font(semibold(13.0)) } else { rt.size(13.0) };
+                if let Some(col) = c.and_then(|c| c.color) {
+                    rt = rt.color(col);
+                }
+                if c.is_some_and(|c| c.italic) {
+                    rt = rt.italics();
+                }
+                let align = if right[i] { Align::Max } else { Align::Min };
+                ui.allocate_ui_with_layout(vec2(*w, h), Layout::top_down(align), |ui| {
                     ui.set_width(*w);
+                    ui.set_min_height(h);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.add_space(4.0);
                     ui.add(egui::Label::new(rt).truncate());
+                    if let Some(sub) = c.map(|c| &c.sub).filter(|s| !s.is_empty()) {
+                        ui.add(egui::Label::new(RichText::new(sub).size(11.0).color(p.muted_fg)).truncate());
+                    }
                 });
             }
         });
     };
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        row(ui, &heads, true);
-        for r in cells.iter().take(MAX_ROWS) {
+        row(ui, &heads.into_iter().map(plain).collect::<Vec<_>>(), true, false);
+        for (bold, r) in cells.iter().take(MAX_ROWS) {
             let y = ui.cursor().min.y;
             ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0, p.border));
             ui.add_space(2.0);
-            row(ui, r, false);
+            row(ui, r, false, *bold);
         }
         if cells.is_empty() {
             label(ui, "Nada aqui.", p);
@@ -630,6 +732,10 @@ mod tests {
         assert_eq!(si.resolve(&json!({"$item": "n"})), json!(3));
         assert_eq!(sc.resolve(&json!({"$item": "n"})), Value::Null);
 
+        // a pointer with a template (the period switch of apps/gastos.json)
+        let per = json!({"period": "7d", "periods": {"7d": {"sub": "sete"}}});
+        assert_eq!(Scope { state: &per, item: None }.resolve(&json!({"$state": "/periods/${/period}/sub"})), json!("sete"));
+
         assert!(sc.cond(&json!({"$state": "/q"})));
         assert!(!sc.cond(&json!({"$state": "/n"})));
         assert!(sc.cond(&json!({"$cond": {"eq": [{"$state": "/f"}, "novas"]}})));
@@ -651,6 +757,21 @@ mod tests {
         assert_eq!(app.state["a"]["b"], 1);
         assert!(app.run("x", &json!({"callTool": {"name": "post"}})).is_none());
         assert!(app.state["_error"].is_string());
+    }
+
+    #[test]
+    fn table_cells() {
+        let p = crate::theme::LIGHT;
+        let r = json!({"usd": 11.61, "d": 0.25, "s": "sem base", "share": 0.275, "name": "D1", "price": "US$ 1,00 / 1M"});
+        let c = |col: Value| cell(&r, &col, &p);
+        assert_eq!(c(json!({"field": "usd", "format": "currency", "currency": "USD"})).text, "US$ 11,61");
+        let d = c(json!({"field": "d", "format": "delta", "good": "down"}));
+        assert_eq!((d.text.as_str(), d.color), ("+25%", Some(p.bad)));
+        let s = c(json!({"field": "s", "format": "delta"}));
+        assert!(s.italic && s.text == "sem base");
+        assert_eq!(c(json!({"field": "share", "format": "percent"})).text, "28%");
+        assert_eq!(c(json!({"field": "name", "sub": "price"})).sub, "US$ 1,00 / 1M");
+        assert_eq!(c(json!({"field": "missing", "format": "currency"})).text, "");
     }
 
     #[test]

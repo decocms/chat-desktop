@@ -41,6 +41,7 @@ DECO_ROOM=<id> DECO_EPIC=<epic> DECO_OPEN_APP=<name> DECO_SCREENSHOT=/tmp/x.png 
 DECO_NATIVE_APP=rooms-news cargo run                 # native app in the doc pane (debug prints its render time)
 DECO_NATIVE_APP=<name> DECO_ROOM=<id> cargo run       # a room's apps/<name>.json in the pane
 DECO_LOCAL_FILES=<dir> DECO_ROOM=<id> DECO_EPIC=<epic> cargo run  # apps/*.json and data/*.json from <dir>, not the room
+DECO_DOC_APP=<name> DECO_ROOM=<id> DECO_EPIC=<epic> DECO_SCREENSHOT=/tmp/x.png cargo run  # the doc scrolled to that inline app
 cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)
 cargo run -- post-me <room> <thread|main> "text"      # the same as the person (logs in on first use)
 cargo run -- logout                                   # forget the person session in the Keychain

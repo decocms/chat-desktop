@@ -734,6 +734,10 @@ impl App {
                                 match self.doc_apps.get_mut(name) {
                                     Some(DocApp::App(a)) => {
                                         ui.add_space(6.0);
+                                        // `DECO_DOC_APP=<name>`: keep that app at the top of the doc (screenshot hook)
+                                        if std::env::var("DECO_DOC_APP").is_ok_and(|n| n == name) {
+                                            ui.scroll_to_rect(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(1.0, 1.0)), Some(egui::Align::TOP));
+                                        }
                                         calls.extend(a.ui(ui, p).into_iter().map(|c| (c, name.to_string())));
                                         ui.add_space(6.0);
                                     }

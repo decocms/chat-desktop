@@ -138,6 +138,8 @@ pub struct Chart {
     pub domain: (Option<f64>, Option<f64>),
     pub legend: bool,
     pub height: f32,
+    /// BarChart `baseline: {field, label}`: a dashed reference mark on each bar (the period before).
+    pub baseline: Option<Series>,
 }
 
 fn num(v: &Value) -> Option<f64> {
@@ -181,6 +183,11 @@ impl Chart {
             fmt: Fmt::of(p),
             domain: (dom(0), dom(1)),
             height: p["height"].as_f64().map_or(200.0, |h| h.clamp(120.0, 480.0) as f32),
+            baseline: p["baseline"]["field"].as_str().filter(|_| kind == Kind::Bar).map(|f| Series {
+                label: p["baseline"]["label"].as_str().unwrap_or(f).to_string(),
+                slot: 0,
+                values: data.iter().map(|r| num(&r[f])).collect(),
+            }),
         })
     }
 
@@ -255,6 +262,15 @@ fn legend(ui: &mut Ui, c: &Chart, p: &Palette) {
                 ui.label(egui::RichText::new(&s.label).size(12.0).color(p.muted_fg));
             });
         }
+        if let Some(b) = &c.baseline {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+                let y = r.center().y;
+                ui.painter().add(Shape::dashed_line(&[pos2(r.min.x, y), pos2(r.max.x, y)], Stroke::new(2.0, p.muted_fg), 3.0, 2.0));
+                ui.label(egui::RichText::new(&b.label).size(12.0).color(p.muted_fg));
+            });
+        }
     });
 }
 
@@ -314,6 +330,9 @@ fn plot(ui: &mut Ui, c: &Chart, p: &Palette) {
     let spans = c.spans();
     let vals = spans.iter().flatten().flatten();
     let (mut lo, mut hi) = vals.fold((0f64, f64::MIN), |(a, b), &(x, y)| (a.min(x.min(y)), b.max(x.max(y))));
+    if let Some(b) = &c.baseline {
+        hi = b.values.iter().flatten().fold(hi, |a, v| a.max(*v));
+    }
     if hi == f64::MIN {
         hi = 1.0;
     }
@@ -403,6 +422,14 @@ fn plot(ui: &mut Ui, c: &Chart, p: &Palette) {
                 }
             }
         }
+        if let Some(b) = &c.baseline {
+            let half = (band * 0.4).max(thick / 2.0 + 2.0);
+            for (i, v) in b.values.iter().enumerate() {
+                let Some(v) = v else { continue };
+                let y = y_of(*v, plot_r).round();
+                painter.add(Shape::dashed_line(&[pos2(x_of(i) - half, y), pos2(x_of(i) + half, y)], Stroke::new(2.0, p.muted_fg), 3.0, 2.0));
+            }
+        }
     } else {
         for (si, sp) in spans.iter().enumerate() {
             let col = p.series[c.series[si].slot];
@@ -459,7 +486,11 @@ fn plot(ui: &mut Ui, c: &Chart, p: &Palette) {
         let rows: Vec<_> = c
             .series
             .iter()
-            .map(|s| (p.series[s.slot], s.label.clone(), s.values[i].map_or("—".into(), |v| fmt(v, c.fmt))))
+            .chain(&c.baseline)
+            .map(|s| {
+                let key = if c.baseline.as_ref().is_some_and(|b| std::ptr::eq(b, s)) { p.muted_fg } else { p.series[s.slot] };
+                (key, s.label.clone(), s.values[i].map_or("—".into(), |v| fmt(v, c.fmt)))
+            })
             .collect();
         tooltip(ui, h, &c.xs[i], &rows, p);
     }
@@ -570,7 +601,15 @@ pub struct Stat {
     pub delta_label: String,
     pub good_down: bool,
     pub trend: Vec<Option<f64>>,
+    /// A muted line under the value ("sem base", "US$ 0,69/dia").
+    pub note: String,
+    /// `progress: {value, max}`: the tile shows "value / max" over a meter.
+    pub progress: Option<(Option<f64>, f64)>,
 }
+
+/// Temp data between a Fields grid and its Stat tiles: the row's height in, the tile's own height out.
+pub const STAT_MIN: &str = "stat_min";
+pub const STAT_H: &str = "stat_h";
 
 impl Stat {
     pub fn parse(p: &Value) -> Stat {
@@ -582,21 +621,32 @@ impl Stat {
             delta_label: crate::native_app::text(&p["deltaLabel"]),
             good_down: p["good"] == "down",
             trend: p["trend"].as_array().map(|a| a.iter().take(60).map(num).collect()).unwrap_or_default(),
+            note: crate::native_app::text(&p["note"]),
+            progress: num(&p["progress"]["max"]).filter(|m| *m > 0.0).map(|m| (num(&p["progress"]["value"]).or(num(&p["value"])), m)),
         }
     }
 }
 
 pub fn stat(ui: &mut Ui, s: &Stat, p: &Palette) {
+    let min_h = ui.data_mut(|d| d.remove_temp::<f32>(STAT_MIN.into())).unwrap_or(0.0);
     egui::Frame::new()
         .fill(p.card)
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(12.0)
-        .inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 8 })
+        .inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 10 })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
+            let top = ui.cursor().min.y;
             ui.add(egui::Label::new(egui::RichText::new(&s.label).size(12.0).color(p.muted_fg)).truncate());
-            ui.label(egui::RichText::new(s.value.map_or("—".into(), |v| fmt(v, s.fmt))).font(semibold(22.0)).color(p.foreground));
+            let v = s.progress.map_or(s.value, |(v, _)| v);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(egui::RichText::new(v.map_or("—".into(), |v| fmt(v, s.fmt))).font(semibold(18.0)).color(p.foreground));
+                if let Some((_, max)) = s.progress {
+                    ui.add(egui::Label::new(egui::RichText::new(format!("/ {}", fmt(max, Fmt::Number))).size(12.0).color(p.muted_fg)).truncate());
+                }
+            });
             if let Some(d) = s.delta {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -609,14 +659,33 @@ pub fn stat(ui: &mut Ui, s: &Stat, p: &Palette) {
                         ui.painter().add(Shape::convex_polygon(vec![a, b, t], col, Stroke::NONE));
                     }
                     ui.label(egui::RichText::new(fmt_delta(d)).font(semibold(12.0)).color(col));
-                        });
+                });
             }
             if !s.delta_label.is_empty() {
                 ui.add(egui::Label::new(egui::RichText::new(&s.delta_label).size(11.5).color(p.muted_fg)).truncate());
             }
+            if !s.note.is_empty() {
+                ui.add(egui::Label::new(egui::RichText::new(&s.note).size(11.5).color(p.muted_fg)).truncate());
+            }
+            if let Some((v, max)) = s.progress {
+                // the meter: the track is a light step of the fill's hue
+                ui.add_space(4.0);
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
+                ui.painter().rect_filled(r, 2.0, p.series[0].gamma_multiply(0.18));
+                let f = (v.unwrap_or(0.0) / max).clamp(0.0, 1.0) as f32;
+                if f > 0.0 {
+                    let w = (r.width() * f).max(4.0);
+                    ui.painter().rect_filled(egui::Rect::from_min_size(r.min, vec2(w, r.height())), 2.0, p.series[0]);
+                }
+            }
             if s.trend.len() > 1 {
                 ui.add_space(2.0);
                 sparkline(ui, &s.trend, 26.0, p);
+            }
+            let used = ui.cursor().min.y - top;
+            ui.data_mut(|d| d.insert_temp(STAT_H.into(), used));
+            if used < min_h {
+                ui.add_space(min_h - used);
             }
         });
 }
@@ -669,6 +738,10 @@ mod tests {
         assert!(c.legend);
         assert_eq!(c.spans()[1], [Some((1.0, 3.0)), None]);
         assert!(Chart::parse(Kind::Line, &json!({"data": [], "x": "d", "series": []})).is_err());
+        let b = Chart::parse(Kind::Bar, &json!({"data": [{"d": 1, "a": 1, "p": 2}], "x": "d", "series": [{"field": "a"}], "baseline": {"field": "p", "label": "antes"}})).unwrap();
+        assert_eq!(b.baseline.map(|s| (s.label, s.values)), Some(("antes".into(), vec![Some(2.0)])));
+        let st = Stat::parse(&json!({"label": "k", "progress": {"value": 2.25, "max": 250}, "note": "n"}));
+        assert_eq!((st.progress, st.note.as_str()), (Some((Some(2.25), 250.0)), "n"));
         let rows: Vec<_> = (0..61).map(|i| json!({"x": i, "v": i})).collect();
         assert!(Chart::parse(Kind::Bar, &json!({"data": rows, "x": "x", "series": [{"field": "v"}]})).is_err());
     }
