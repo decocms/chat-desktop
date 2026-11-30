@@ -218,6 +218,9 @@ await commands(other, [say("main", "Uma sala a mais para o rail."), { ...say("ma
 // The other room's icon, set as the web's room settings do (raw PNG body, same origin): the rail draws it on both sides.
 const iconRes = await fetch(`${base}/api/books/${other}/icon`, { method: "POST", headers: { origin: base, "content-type": "image/png" }, body: readFileSync(join(ROOT, "assets/emoji/1f44d.png")) });
 if (!iconRes.ok) throw new Error(`room icon ${iconRes.status}`);
+// ana's profile photo, uploaded as the web's settings do (raw PNG body, same origin): her messages draw it on both sides.
+const photoRes = await fetch(`${base}/api/me/avatar`, { method: "POST", headers: { origin: base, "content-type": "image/png" }, body: readFileSync(join(ROOT, "assets/icon.png")) });
+if (!photoRes.ok) throw new Error(`profile photo ${photoRes.status}`);
 // Writes (the write_* checks) happen in a room of their own, so the captured room and the other checks stay as seeded.
 const WEPIC = "a11ce0de";
 const wroom = await newRoom("Sala de escrita");
@@ -565,6 +568,11 @@ const CHECKS: Check[] = [
   { id: "room_icon_rail", title: "The rail draws a room's icon (not its marble) when it has one", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
     const img = page.locator('[data-room-cover="icon"] img').first();
+    return img.waitFor({ timeout: 5000 }).then(() => img.evaluate((e: HTMLImageElement) => e.complete && e.naturalWidth > 0), () => false);
+  } },
+  { id: "author_photo", title: "A message author with a profile photo is drawn with it (not the generated face)", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    const img = page.locator('[data-chat-message] [data-avatar="person"] img[src*="/api/avatar/"]').first();
     return img.waitFor({ timeout: 5000 }).then(() => img.evaluate((e: HTMLImageElement) => e.complete && e.naturalWidth > 0), () => false);
   } },
   { id: "older_on_scroll", title: "Scrolling to the top loads older messages", web: async (page) => {

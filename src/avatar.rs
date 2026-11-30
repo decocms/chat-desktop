@@ -1,7 +1,7 @@
-//! A person's generated face, as the web draws it without a picture (web/lib/components/boring.ts `beam`, from
+//! A person's photo when they have one (web PersonAvatar.svelte), else their generated face (web/lib/components/boring.ts `beam`, from
 //! Boring Avatars, MIT): the same email gives the same face on both. Rasterized once per (email, pixel size) into a
 //! texture kept in egui's memory. Rooms get the `marble` tile (blurred brand-colour shapes) the same way, or their
-//! icon when they have one (fetched as the person, cached by room and version in memory and on disk).
+//! icon when they have one. Photos and icons are fetched as the person, cached by path and version in memory and on disk.
 
 use egui::{Color32, ColorImage, Context, Painter, Pos2, Rect, TextureHandle, TextureOptions, vec2};
 use std::collections::HashMap;
@@ -230,7 +230,8 @@ fn blur(m: &mut [f32], px: usize, sigma: f32) {
 /// A room's tile in `rect`, rounded by `radius` (points): its icon (`(room id, version)`) once fetched, else the
 /// marble its title draws (web rooms/RoomAvatar.svelte). True when the icon was drawn.
 pub fn paint_room(ctx: &Context, painter: &Painter, rect: Rect, title: &str, radius: f32, icon: Option<(&str, u64)>) -> bool {
-    if let Some(tex) = icon.and_then(|(room, v)| icon_texture(ctx, room, v)) {
+    let path = |room: &str| format!("/api/books/{}/icon", room.chars().filter(char::is_ascii_alphanumeric).collect::<String>());
+    if let Some(tex) = icon.and_then(|(room, v)| texture(ctx, &path(room), v)) {
         // object-fit: cover, clipped to the rounded square, with the web's hairline so a white logo keeps its edge
         let [w, h] = tex.size().map(|n| n as f32);
         let (sx, sy) = if w > h { (h / w, 1.0) } else { (1.0, w / h) };
@@ -273,24 +274,53 @@ fn paint_marble(ctx: &Context, painter: &Painter, rect: Rect, title: &str, radiu
     painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
 }
 
-// ---- room icons: `/api/books/<id>/icon?v=<version>` as the person, kept in memory and on disk ----
+// ---- pictures: room icons (`/api/books/<id>/icon`) and people's photos (`/api/avatar/<email>`), `?v=<version>`,
+// fetched as the person, kept in memory and on disk ----
 
 enum Slot {
     Fetching,
     Decoded(ColorImage),
     Ready(TextureHandle),
-    /// Retried a minute later (a brief negative cache: no retry storm, and no icon lost for the session).
+    /// Retried a minute later (a brief negative cache: no retry storm, and no picture lost for the session).
     Failed(Instant),
 }
 
+/// (API path without the query, version)
 type Key = (String, u64);
-static ICONS: Mutex<Option<HashMap<Key, Slot>>> = Mutex::new(None);
+static IMAGES: Mutex<Option<HashMap<Key, Slot>>> = Mutex::new(None);
 static QUEUE: OnceLock<Mutex<Sender<(Key, Context)>>> = OnceLock::new();
+/// email (trimmed, lowercased) → picture version, from the room sockets' `avatars` and /api/me (PersonAvatar's `version`).
+static VERSIONS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
-/// The icon's texture when it is here; otherwise asks the icon thread for it once (the marble stays meanwhile).
-fn icon_texture(ctx: &Context, room: &str, v: u64) -> Option<TextureHandle> {
-    let key = (room.to_string(), v);
-    let mut g = ICONS.lock().unwrap_or_else(|e| e.into_inner());
+fn avatar_key(email: &str) -> String {
+    email.trim().to_lowercase()
+}
+
+/// Picture versions learnt from a room (`avatars`) or /api/me. Merged: a version only moves forward.
+// ponytail: a removed photo stays until restart (rooms list only members with one); clear on absence if that matters.
+pub fn learn<'a>(pairs: impl IntoIterator<Item = (&'a str, u64)>) {
+    let mut g = VERSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
+    for (email, v) in pairs {
+        if v > 0 {
+            let e = map.entry(avatar_key(email)).or_default();
+            *e = (*e).max(v);
+        }
+    }
+}
+
+/// /api/me's versions: yours, and your friends', requests' and the people you share rooms with.
+pub fn learn_me(me: &serde_json::Value) {
+    let one = |p: &'_ serde_json::Value| -> Option<(String, u64)> { Some((p["email"].as_str()?.to_string(), p["avatar"].as_f64()? as u64)) };
+    let lists = ["friends", "requests", "people"].iter().filter_map(|k| me[*k].as_array()).flatten();
+    let all: Vec<(String, u64)> = std::iter::once(me).chain(lists).filter_map(one).collect();
+    learn(all.iter().map(|(e, v)| (e.as_str(), *v)));
+}
+
+/// The picture's texture when it is here; otherwise asks the fetch thread for it once (the fallback stays meanwhile).
+fn texture(ctx: &Context, path: &str, v: u64) -> Option<TextureHandle> {
+    let key = (path.to_string(), v);
+    let mut g = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
     let map = g.get_or_insert_with(HashMap::new);
     match map.remove(&key) {
         Some(Slot::Ready(t)) => {
@@ -298,7 +328,9 @@ fn icon_texture(ctx: &Context, room: &str, v: u64) -> Option<TextureHandle> {
             return Some(t);
         }
         Some(Slot::Decoded(img)) => {
-            let t = ctx.load_texture(format!("icon-{room}-{v}"), img, TextureOptions::LINEAR);
+            // mipmapped: a 128 px photo drawn at 16–40 pt stays smooth
+            let opts = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
+            let t = ctx.load_texture(format!("img-{path}-{v}"), img, opts);
             map.insert(key, Slot::Ready(t.clone()));
             return Some(t);
         }
@@ -315,12 +347,12 @@ fn icon_texture(ctx: &Context, room: &str, v: u64) -> Option<TextureHandle> {
     map.insert(key.clone(), Slot::Fetching);
     let q = QUEUE.get_or_init(|| {
         let (tx, rx) = channel::<(Key, Context)>();
-        // one thread for every icon, one request at a time: a rail of 50 rooms is at most 50 GETs, once per version
+        // one thread for every picture, one request at a time: each (path, version) is fetched once per session
         std::thread::spawn(move || {
-            for ((room, v), ctx) in rx {
-                let slot = fetch_icon(&room, v).map_or(Slot::Failed(Instant::now()), Slot::Decoded);
-                if let Some(m) = ICONS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-                    m.insert((room, v), slot);
+            for ((path, v), ctx) in rx {
+                let slot = fetch(&path, v).map_or(Slot::Failed(Instant::now()), Slot::Decoded);
+                if let Some(m) = IMAGES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    m.insert((path, v), slot);
                 }
                 ctx.request_repaint();
             }
@@ -331,17 +363,18 @@ fn icon_texture(ctx: &Context, room: &str, v: u64) -> Option<TextureHandle> {
     None
 }
 
-/// From the disk cache (`<cache>/deco-chat-desktop/icons/<room>-<version>`), else the server (saved there once it decodes).
-fn fetch_icon(room: &str, v: u64) -> Option<ColorImage> {
-    let safe: String = room.chars().filter(char::is_ascii_alphanumeric).collect();
-    let file = dirs::cache_dir().map(|d| d.join("deco-chat-desktop/icons").join(format!("{safe}-{v}")));
-    if let Some(img) = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| crate::emoji::decode(&b)) {
+/// From the disk cache (`<cache>/deco-chat-desktop/images/<path>-<version>`), else the server (saved there once it
+/// decodes). A photo comes back square and round, 128 px.
+fn fetch(path: &str, v: u64) -> Option<ColorImage> {
+    let photo = path.starts_with("/api/avatar/");
+    let decode = |b: &[u8]| if photo { round_photo(b) } else { crate::emoji::decode(b) };
+    let name = format!("{}-{v}", path.trim_start_matches('/').replace('/', "_"));
+    let file = dirs::cache_dir().map(|d| d.join("deco-chat-desktop/images").join(name));
+    if let Some(img) = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| decode(&b)) {
         return Some(img);
     }
-    let bytes = crate::person::get_bytes(&crate::jobs::origin(), &format!("/api/books/{safe}/icon?v={v}"))
-        .map_err(|e| eprintln!("ícone da sala {safe}: {e:#}"))
-        .ok()?;
-    let img = crate::emoji::decode(&bytes)?;
+    let bytes = crate::person::get_bytes(&crate::jobs::origin(), &format!("{path}?v={v}")).map_err(|e| eprintln!("{path}: {e:#}")).ok()?;
+    let img = decode(&bytes)?;
     if let Some(f) = file {
         let _ = f.parent().map(std::fs::create_dir_all);
         let _ = std::fs::write(f, &bytes);
@@ -349,9 +382,40 @@ fn fetch_icon(room: &str, v: u64) -> Option<ColorImage> {
     Some(img)
 }
 
-/// The face of `email` (trimmed, lowercased, as the web seeds it), round, in `rect`.
-pub fn paint(ctx: &Context, painter: &Painter, rect: Rect, email: &str) {
-    let key = email.trim().to_lowercase();
+/// object-fit: cover into a 128 px square, clipped to its circle (½ px of anti-aliasing).
+fn round_photo(bytes: &[u8]) -> Option<ColorImage> {
+    const N: u32 = 128;
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let side = img.width().min(img.height());
+    if side == 0 {
+        return None;
+    }
+    let sq = image::imageops::crop_imm(&img, (img.width() - side) / 2, (img.height() - side) / 2, side, side).to_image();
+    let mut img = image::imageops::resize(&sq, N, N, image::imageops::FilterType::Triangle);
+    let c = N as f32 / 2.0;
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let d = ((x as f32 + 0.5 - c).powi(2) + (y as f32 + 0.5 - c).powi(2)).sqrt();
+        p[3] = (p[3] as f32 * (c - d + 0.5).clamp(0.0, 1.0)).round() as u8;
+    }
+    Some(ColorImage::from_rgba_unmultiplied([N as usize; 2], img.as_raw()))
+}
+
+/// encodeURIComponent (the web's avatarUrl).
+fn encode(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// A person, as the web's PersonAvatar: their photo when they have one (a version learnt from a room or /api/me) and
+/// it is here, else the face their email draws (trimmed, lowercased, as the web seeds it), round, in `rect`.
+/// True when the photo was drawn.
+pub fn paint(ctx: &Context, painter: &Painter, rect: Rect, email: &str) -> bool {
+    let key = avatar_key(email);
+    let v = VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key).copied());
+    let uv = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
+    if let Some(tex) = v.and_then(|v| texture(ctx, &format!("/api/avatar/{}", encode(&key)), v)) {
+        painter.image(tex.id(), rect, uv, Color32::WHITE);
+        return true;
+    }
     let px = (rect.width() * ctx.pixels_per_point()).round().max(4.0) as usize;
     let id = egui::Id::new(("beam", &key, px));
     let tex = ctx.data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
@@ -359,7 +423,8 @@ pub fn paint(ctx: &Context, painter: &Painter, rect: Rect, email: &str) {
         ctx.data_mut(|d| d.insert_temp(id, t.clone()));
         t
     });
-    painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+    painter.image(tex.id(), rect, uv, Color32::WHITE);
+    false
 }
 
 #[cfg(test)]
@@ -383,5 +448,20 @@ mod tests {
         assert_eq!((unit(n * 2, 8, 1), unit(n * 2, 8, 2), unit(n * 2, 360, 1)), (-4.0, 4.0, -124.0));
         assert_eq!((unit(n * 3, 8, 1), unit(n * 3, 8, 2), unit(n * 3, 360, 1)), (-6.0, -6.0, -6.0));
         assert!((unit(n * 3, 4, 0) / 10.0 - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn photo_urls_and_versions() {
+        assert_eq!(encode("ana.b+x@example.test"), "ana.b%2Bx%40example.test");
+        learn_me(&serde_json::json!({"email": "Me@X.test", "avatar": 3, "friends": [{"email": "f@x.test", "avatar": null}], "people": [{"email": "p@x.test", "avatar": 7}]}));
+        learn([("me@x.test", 2)]);
+        let g = VERSIONS.lock().unwrap();
+        let m = g.as_ref().unwrap();
+        assert_eq!((m.get("me@x.test"), m.get("f@x.test"), m.get("p@x.test")), (Some(&3), None, Some(&7)));
+        // a 3×2 image becomes a round 128 px square: corners clear, centre opaque
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(3, 2, image::Rgba([200, 10, 10, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let img = round_photo(&png).unwrap();
+        assert_eq!((img.size, img.pixels[0].a(), img.pixels[64 * 128 + 64].a()), ([128, 128], 0, 255));
     }
 }

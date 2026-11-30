@@ -771,11 +771,10 @@ fn cube(painter: &egui::Painter, c: egui::Pos2, r: f32) {
     painter.add(mesh);
 }
 
-/// A person's face (the web's PersonAvatar without a picture: the generated face of their email).
-fn face(ui: &mut egui::Ui, email: &str, size: f32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    avatar::paint(ui.ctx(), ui.painter(), rect, email);
-    resp
+/// A person (the web's PersonAvatar: their photo, else the generated face of their email). The rect when the photo was drawn.
+fn face(ui: &mut egui::Ui, email: &str, size: f32) -> Option<egui::Rect> {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    avatar::paint(ui.ctx(), ui.painter(), rect, email).then_some(rect)
 }
 
 /// (name, email) of a `from` ("Name <email>" or a bare email): the room's name for them, else the email's local part,
@@ -1846,6 +1845,7 @@ impl App {
         }
         let body_w = row_w - 24.0 - 56.0;
         let mut copy = None;
+        let mut photo = None;
         let hover_bg = ui.painter().add(egui::Shape::Noop);
         let row = Frame::new()
             .inner_margin(Margin { left: 12, right: 12, top: if cont { 2 } else { 4 }, bottom: 0 })
@@ -1861,7 +1861,7 @@ impl App {
                     } else if agent {
                         agent_tile(ui, &via, &email, p);
                     } else {
-                        face(ui, &email, 40.0);
+                        photo = face(ui, &email, 40.0);
                     }
                     ui.vertical(|ui| {
                         ui.set_max_width(body_w);
@@ -1944,6 +1944,9 @@ impl App {
             });
         let r = row.response;
         self.hits.insert("message".into(), r.rect);
+        if let Some(rect) = photo {
+            self.hits.insert("author_photo".into(), rect);
+        }
         // the bar is its own layer on top: test the pointer itself (rect_contains_pointer is false under another layer)
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let in_bar = self.toolbar.is_some_and(|(id, bar)| id == m.id && pointer.is_some_and(|p| bar.contains(p)));

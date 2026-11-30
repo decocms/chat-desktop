@@ -384,6 +384,13 @@ pub fn probe_verdict(name: &str, room: Option<&Room>, thread: &str, before: f32,
             }
             (drawn, format!("live: {live}, a rail tile drawn with its room's icon: {drawn}"))
         }
+        "author_photo" => {
+            let drawn = hits.contains_key("author_photo");
+            if !drawn && !waited {
+                return None; // the picture thread is fetching it
+            }
+            (drawn, format!("live: {live}, a message author drawn with their photo: {drawn}"))
+        }
         _ => return Some(None),
     };
     Some(Some(v))
