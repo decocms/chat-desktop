@@ -71,7 +71,8 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
         };
         send(Ev::Me(client.email.clone()));
         let origin = person_origin(&client.origin);
-        let mut me: Option<Person> = Person::load(&origin);
+        // The Keychain is read at the first post, not at start: reading never touches it.
+        let mut me: Option<Person> = None;
         for cmd in cmd_rx {
             let r = match cmd {
                 Cmd::Inbox => client
@@ -134,7 +135,10 @@ fn person_origin(cli: &str) -> String {
 
 fn post_as_person(me: &mut Option<Person>, origin: &str, room: &str, thread: &str, text: &str) -> anyhow::Result<()> {
     if me.is_none() {
-        *me = Some(Person::login(origin)?);
+        *me = Some(match Person::load(origin) {
+            Some(p) => p,
+            None => Person::login(origin)?,
+        });
     }
     let r = me.as_mut().map_or(Ok(()), |p| p.post(room, thread, text));
     if r.is_err() && Person::load(origin).is_none() {
@@ -144,6 +148,21 @@ fn post_as_person(me: &mut Option<Person>, origin: &str, room: &str, thread: &st
 }
 
 // ---- app state ----
+
+const CACHE_KEY: &str = "cache";
+
+/// What the next launch draws before the network answers: the inbox and the open room, for the account they belong to.
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Cache {
+    me: String,
+    rooms: Vec<RoomRef>,
+    room: Option<Room>,
+}
+
+/// Not for the bench or scripted runs: their test rooms must not replace the person's.
+fn cache_on() -> bool {
+    ["VIBEBOOK_HOME", "DECO_PROBE", "DECO_SCREENSHOT", "DECO_ORIGIN"].iter().all(|k| std::env::var_os(k).is_none())
+}
 
 #[derive(Clone, PartialEq)]
 enum View {
@@ -197,6 +216,9 @@ struct App {
     toolbar: Option<(i64, egui::Rect)>,
     /// The sidebar's thread filter: "mine", "open" or "done".
     filter: &'static str,
+    /// DECO_FRAMES: the UI's time per frame.
+    frame_times: Vec<Duration>,
+    born: Instant,
 }
 
 enum DocApp {
@@ -228,18 +250,21 @@ impl App {
         }
         let (tx, rx) = spawn_worker(cc.egui_ctx.clone());
         tx.send(Cmd::Inbox).ok();
-        let room_id = std::env::var("DECO_ROOM").ok();
+        // The last inbox and room, drawn on the first frame while the network refreshes them (herdr's snapshot).
+        let cache: Cache = cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, CACHE_KEY)).unwrap_or_default();
+        let room_id = std::env::var("DECO_ROOM").ok().or_else(|| cache.room.as_ref().map(|r| r.room_id.clone()));
         if let Some(id) = &room_id {
             tx.send(Cmd::Room(id.clone())).ok();
         }
+        let room = cache.room.filter(|r| Some(&r.room_id) == room_id.as_ref());
         let view = std::env::var("DECO_EPIC").map(View::Epic).unwrap_or(View::Main);
         let mut app = Self {
             tx,
             rx,
-            me: String::new(),
-            rooms: vec![],
+            me: cache.me,
+            rooms: cache.rooms,
             room_id,
-            room: None,
+            room,
             view,
             draft: String::new(),
             search: String::new(),
@@ -264,6 +289,8 @@ impl App {
             new_task: String::new(),
             toolbar: None,
             filter: "open",
+            frame_times: vec![],
+            born: Instant::now(),
         };
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
@@ -392,7 +419,14 @@ impl App {
     fn drain(&mut self) {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
-                Ev::Me(e) => self.me = e,
+                Ev::Me(e) => {
+                    if !self.me.is_empty() && self.me != e {
+                        // another account than the cached one: drop its rooms
+                        self.rooms.clear();
+                        self.room = None;
+                    }
+                    self.me = e;
+                }
                 Ev::Inbox(rooms) => {
                     // Reload the open room only when its activity moved.
                     let changed = |r: &RoomRef| {
@@ -752,6 +786,56 @@ fn window_drag(ui: &mut egui::Ui, rect: egui::Rect, id: &str) {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let t0 = Instant::now();
+        self.frame(ui, frame);
+        self.time_frames(ui.ctx(), t0.elapsed());
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if cache_on() && !self.me.is_empty() {
+            eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room: self.room.clone() });
+        }
+    }
+
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let (Some(_), Some(m)) = (std::env::var_os("DECO_FRAMES"), self.hits.get("messages")) {
+            // scroll the message list back and forth: the layout work a real scroll does
+            let dy = if (self.frame_times.len() / 20) % 2 == 0 { 40.0 } else { -40.0 };
+            raw.events.push(egui::Event::PointerMoved(m.center()));
+            raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, dy), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE });
+        }
+        if let Some(p) = self.probe.as_mut().filter(|p| p.started()) {
+            match p.next() {
+                Some(events) => raw.events.extend(events),
+                None => p.left = p.left.saturating_sub(1),
+            }
+        }
+    }
+}
+
+impl App {
+    /// `DECO_FRAMES=<n>`: once the room is drawn, time n frames of the UI (repainting, scrolling the messages up and
+    /// down by 40 pt a frame), print the median, p90 and max, and exit.
+    fn time_frames(&mut self, ctx: &egui::Context, took: Duration) {
+        let Some(n) = std::env::var("DECO_FRAMES").ok().and_then(|v| v.parse::<usize>().ok()) else { return };
+        ctx.request_repaint();
+        if self.room.is_none() || self.born.elapsed() > Duration::from_secs(60) {
+            return;
+        }
+        if self.frame_times.is_empty() {
+            println!("first frame with the room: {:?} after start", self.born.elapsed());
+        }
+        self.frame_times.push(took);
+        if self.frame_times.len() == n + 30 {
+            let mut t: Vec<Duration> = self.frame_times[30..].to_vec(); // past the first layouts and textures
+            t.sort();
+            let at = |q: f32| t[((t.len() - 1) as f32 * q) as usize];
+            println!("frames: {} · median {:?} · p90 {:?} · max {:?}", t.len(), at(0.5), at(0.9), t[t.len() - 1]);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close); // a normal close: eframe saves the cache
+        }
+    }
+
+    fn frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.drain();
         self.back_input(&ctx);
@@ -801,15 +885,6 @@ impl eframe::App for App {
         ui.painter().rect_stroke(surface, 16.0, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
         self.run_probe(&ctx);
         self.maybe_screenshot(&ctx);
-    }
-
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
-        if let Some(p) = self.probe.as_mut().filter(|p| p.started()) {
-            match p.next() {
-                Some(events) => raw.events.extend(events),
-                None => p.left = p.left.saturating_sub(1),
-            }
-        }
     }
 }
 

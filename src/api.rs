@@ -3,7 +3,7 @@
 //! and never written: when it expires the CLI refreshes it (it holds the lock).
 
 use anyhow::{Context, Result, anyhow, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -97,7 +97,7 @@ impl Client {
 
 // ---- shapes we read (only the fields the UI draws) ----
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct RoomRef {
     pub room_id: String,
     pub title: String,
@@ -105,7 +105,7 @@ pub struct RoomRef {
     pub last_activity: String,
 }
 
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct Task {
     #[serde(default)]
     pub id: String,
@@ -117,7 +117,7 @@ pub struct Task {
     pub owner: Option<String>,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct Epic {
     pub id: String,
     pub title: String,
@@ -136,7 +136,7 @@ pub struct Epic {
     pub tasks: Vec<Task>,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct Message {
     pub id: i64,
     pub at: String,
@@ -165,7 +165,7 @@ pub struct Message {
     pub reactions: Option<serde_json::Map<String, Value>>,
 }
 
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct Room {
     pub room_id: String,
     pub title: String,
