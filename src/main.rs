@@ -3,6 +3,8 @@ mod apps;
 mod avatar;
 mod chart;
 mod icons;
+mod live;
+mod live_ui;
 mod md;
 mod native_app;
 mod person;
@@ -42,6 +44,10 @@ enum Cmd {
     File { room: String, file: String, key: Option<String> },
     /// A room write through /mcp (set_task_status, add_task, update_thread); the room reloads after it.
     Write { room: String, tool: &'static str, args: serde_json::Value },
+    /// Live only: the open room's page of `thread` before message `before` (scrolled to the top).
+    Older { thread: String, before: Option<i64> },
+    /// Live only: the thread on screen (the server reads it for you).
+    Thread(String),
 }
 
 enum Ev {
@@ -73,8 +79,40 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
         let origin = person_origin(&client.origin);
         // The Keychain is read at the first post, not at start: reading never touches it.
         let mut me: Option<Person> = None;
+        // With a person session the open room and the rail come live over the sockets (src/live.rs); else /mcp polls.
+        let live = live_person(&origin).map(|p| {
+            let (tx, ctx) = (ev_tx.clone(), ctx.clone());
+            live::spawn(p, move |o| {
+                let _ = tx.send(match o {
+                    live::Out::Room(r) => Ev::Room(r),
+                    live::Out::Rooms(r) => Ev::Inbox(r),
+                    live::Out::Error(e) => Ev::Error(e),
+                });
+                ctx.request_repaint();
+            })
+        });
         for cmd in cmd_rx {
-            let r = match cmd {
+            let r = match (cmd, &live) {
+                (Cmd::Inbox, Some(_)) => continue,
+                (Cmd::Room(id), Some(l)) => {
+                    l.open(&id);
+                    continue;
+                }
+                (Cmd::Older { thread, before }, l) => {
+                    if let Some(l) = l {
+                        l.older(&thread, before);
+                    }
+                    continue;
+                }
+                (Cmd::Thread(t), l) => {
+                    if let Some(l) = l {
+                        l.thread(&t);
+                    }
+                    continue;
+                }
+                (cmd, _) => cmd,
+            };
+            let r = match r {
                 Cmd::Inbox => client
                     .call("inbox", json!({}))
                     .and_then(|v| Ok(serde_json::from_value(v["rooms"].clone())?))
@@ -103,6 +141,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     Ok(Ev::File { key, r })
                 }
                 Cmd::Write { room, tool, args } => client.call(tool, args).map(|_| Ev::Posted(room)),
+                Cmd::Older { .. } | Cmd::Thread(_) => continue, // handled above
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
         }
@@ -131,6 +170,16 @@ fn room_file(c: &Client, room: &str, file: &str) -> anyhow::Result<String> {
 /// The server the person token belongs to: `DECO_ORIGIN` (local dev) or the CLI session's.
 fn person_origin(cli: &str) -> String {
     std::env::var("DECO_ORIGIN").unwrap_or_else(|_| cli.to_string()).trim_end_matches('/').to_string()
+}
+
+/// The person session that makes the app live. A normal launch may read the Keychain for it; scripted runs (the
+/// bench, screenshots, probes) only use `DECO_PERSON_FILE`, else they stay on /mcp. `DECO_LIVE=0` forces /mcp.
+fn live_person(origin: &str) -> Option<Person> {
+    let file = std::env::var_os("DECO_PERSON_FILE").is_some();
+    if std::env::var("DECO_LIVE").as_deref() == Ok("0") || !(file || cache_on()) {
+        return None;
+    }
+    Person::load(origin)
 }
 
 fn post_as_person(me: &mut Option<Person>, origin: &str, room: &str, thread: &str, text: &str) -> anyhow::Result<()> {
@@ -919,6 +968,10 @@ impl App {
     /// DECO_PROBE: start the script once the room is drawn, then judge the state and exit.
     fn run_probe(&mut self, ctx: &egui::Context) {
         let task_done = self.current_epic().and_then(|e| e.tasks.first()).is_some_and(|t| t.done);
+        let thread = match &self.view {
+            View::Main => "main".to_string(),
+            View::Epic(id) => id.clone(),
+        };
         let Some(p) = self.probe.as_mut() else { return };
         ctx.request_repaint();
         if self.room.is_none() {
@@ -936,8 +989,9 @@ impl App {
                 p.before = match p.name.as_str() {
                     "messages_scroll" => self.msg_scroll,
                     "task_toggle" => task_done as u8 as f32,
-                    _ => self.doc_w,
+                    name => live_ui::probe_before(name, self.room.as_ref(), &thread).unwrap_or(self.doc_w),
                 };
+                println!("probe-ready"); // the bench posts its live message after this line
             } else if self.frames_loaded > 600 {
                 p.report(false, "a target of this check is not on screen");
             }
@@ -967,7 +1021,11 @@ impl App {
                 (flipped && p.sent.as_deref().is_some_and(|s| s.starts_with("set_task_status")), format!("first task done: {} → {task_done}, write: {:?}", p.before == 1.0, p.sent))
             }
             "message_hover_toolbar" => { let t = self.hits.contains_key("msg_toolbar"); (t, if t { "toolbar drawn over the hovered message" } else { "no hover toolbar drawn" }.to_string()) }
-            other => (false, format!("unknown probe {other}")),
+            other => match live_ui::probe_verdict(other, self.room.as_ref(), &thread, p.before, &self.hits, self.frames_loaded > 1500) {
+                None => return, // waiting on the socket
+                Some(Some(v)) => v,
+                Some(None) => (false, format!("unknown probe {other}")),
+            },
         };
         if self.screenshot.is_some() {
             return; // DECO_PROBE + DECO_SCREENSHOT: a picture of the state after the script instead of the verdict
@@ -1012,6 +1070,7 @@ impl App {
                         let (row, resp) = ui.allocate_exact_size(vec2(68.0, 36.0), Sense::click());
                         let tile = egui::Rect::from_center_size(row.center(), Vec2::splat(36.0));
                         avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.title, 11.0);
+                        live_ui::unread_badge(ui.painter(), tile, r, selected, p, &mut self.hits);
                         if selected {
                             let bar = egui::Rect::from_min_size(pos2(row.left(), row.center().y - 12.0), vec2(3.0, 24.0));
                             ui.painter().rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, p.foreground);
@@ -1097,7 +1156,9 @@ impl App {
                         }
                         let cy = row.top() + 20.0 - if e.tasks.is_empty() { 2.0 } else { 0.0 };
                         avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(l + 21.0, cy), Vec2::splat(24.0)), &person(e.owner.as_deref().unwrap_or("")).1);
-                        let font = if selected { semibold(14.0) } else { FontId::proportional(14.0) };
+                        // live: a thread with a line you haven't seen reads bolder (web EpicTree data-epic-unread)
+                        let unread = room.live.as_ref().is_some_and(|l| l.unread.contains(&e.id));
+                        let font = if selected || unread { semibold(14.0) } else { FontId::proportional(14.0) };
                         let mut job = egui::text::LayoutJob::simple_singleline(e.title.clone(), font, p.foreground);
                         job.wrap = egui::text::TextWrapping::truncate_at_width(r - 30.0 - (l + 44.0));
                         let g = ui.fonts_mut(|f| f.layout_job(job));
@@ -1178,10 +1239,8 @@ impl App {
         let y = row(2);
         let c = pos2(x + 14.0, y);
         avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(c, Vec2::splat(28.0)), &self.me);
-        let dot = c + vec2(10.0, 9.0);
-        ui.painter().circle_filled(dot, 6.0, p.muted);
-        ui.painter().circle_filled(dot, 4.5, p.brand);
-        text(ui, y, &self.me, "Online");
+        let status = live_ui::presence_dot(ui.painter(), c + vec2(10.0, 9.0), room, &self.me, p, &mut self.hits);
+        text(ui, y, &self.me, status);
         let _ = w;
     }
 
@@ -1614,7 +1673,8 @@ impl App {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.add_space(12.0);
                         if let Some(e) = self.current_epic() {
-                            let origin = e.from_message_id.and_then(|id| room.messages.iter().find(|m| m.id == id));
+                            let live_origins = room.live.iter().flat_map(|l| l.origins.iter());
+                            let origin = e.from_message_id.and_then(|id| room.messages.iter().chain(live_origins).find(|m| m.id == id));
                             if let Some(o) = origin.cloned() {
                                 self.thread_origin(ui, &room, &o, msgs.len(), row_w, p);
                             }
@@ -1627,6 +1687,8 @@ impl App {
                         // last message that isn't its own (web chat/model.ts messageFooters). Other readers: not in read_room.
                         let me = self.me.clone();
                         let seen_at = msgs.iter().rev().find(|m| !(m.by_agent && person(&m.from).1 == me)).map(|m| m.id);
+                        // Live: every agent's acks and receipts (web messageFooters) instead of your own agent's face.
+                        let footers = live_ui::footers(&room, &view_epic);
                         let mut prev: Option<&Message> = None;
                         for m in &msgs {
                             let day = local_time(&m.at).map(|t| t.date_naive());
@@ -1636,7 +1698,9 @@ impl App {
                             }
                             let cont = !new_day && prev.is_some_and(|pm| continues(pm, m));
                             self.message_row(ui, &room, m, cont, row_w, false, p);
-                            if seen_at == Some(m.id) && !me.is_empty() {
+                            if let (Some(f), Some(live)) = (footers.get(&m.id), &room.live) {
+                                live_ui::footer(ui, f, live, row_w, p, &mut self.hits);
+                            } else if seen_at == Some(m.id) && !me.is_empty() && room.live.is_none() {
                                 // under a thread card the row keeps a gap instead of pulling up into it (web mt-1.5)
                                 if self.view == View::Main && room.epics.iter().any(|e| e.from_message_id == Some(m.id)) {
                                     ui.add_space(14.0); // mt-1.5 + the card's own margin
@@ -1645,18 +1709,34 @@ impl App {
                             }
                             prev = Some(m);
                         }
-                        if let Some(e) = self.current_epic() {
+                        if room.live.is_some() {
+                            let w = live_ui::workers(&room, &view_epic);
+                            if let Some((kind, _, email)) = w.first() {
+                                let names: Vec<&str> = w.iter().map(|w| w.1.as_str()).collect();
+                                let verb = if w.len() == 1 { "está" } else { "estão" };
+                                working_banner(ui, kind, format!("{} {verb} trabalhando nisso", names.join(", ")), email, row_w, p);
+                                ui.ctx().request_repaint_after(Duration::from_secs(30));
+                            }
+                        } else if let Some(e) = self.current_epic() {
                             // The web's fallback when no ack says who works (chat/model.ts threadWorkers): the thread's
                             // last agent message, under 3 minutes old.
                             let last = msgs.iter().rev().find(|m| m.by_agent);
                             let age = last.and_then(|m| local_time(&m.at)).map(|t| (Local::now() - t).num_seconds());
                             if let (true, Some(m), Some(age @ 0..180)) = (e.status != "done", last, age) {
-                                working_banner(ui, m, row_w, p);
+                                let via = m.from_agent.as_deref().unwrap_or("");
+                                let (name, email) = person(&m.from);
+                                working_banner(ui, via, format!("{} de {name} está trabalhando nisso", agent_base(via)), &email, row_w, p);
                                 ui.ctx().request_repaint_after(Duration::from_secs((180 - age) as u64));
                             }
                         }
                         ui.add_space(12.0);
                     });
+                if room.live.as_ref().is_some_and(|l| l.thread != view_epic) {
+                    self.tx.send(Cmd::Thread(view_epic.clone())).ok();
+                }
+                if let Some((thread, before)) = live_ui::wants_older(ui.ctx(), &room, &view_epic, out.state.offset.y, self.msg_scroll) {
+                    self.tx.send(Cmd::Older { thread, before }).ok();
+                }
                 self.msg_scroll = out.state.offset.y;
             });
     }
@@ -1707,11 +1787,16 @@ impl App {
                                     ("@vibe".to_string(), p.foreground)
                                 } else if agent {
                                     let c = if theme::agent_glyph(&via).0 == "✻" { p.claude_name } else { p.foreground };
-                                    (format!("{} de {}", agent_base(&via), name), c)
+                                    // live gives the agent's own name (claude-2, Claude Opus 5.5); read_room only its family
+                                    let base = m.via.clone().unwrap_or_else(|| agent_base(&via).to_string());
+                                    (format!("{base} de {name}"), c)
                                 } else {
                                     (name.clone(), p.foreground)
                                 };
                                 ui.label(RichText::new(label).font(semibold(14.0)).color(color));
+                                if m.tag.as_deref() == Some("done") {
+                                    live_ui::badge(ui, "entregue", p.success, p);
+                                }
                                 let r = ui.label(RichText::new(&hhmm).size(12.0).color(p.muted_fg));
                                 if let Some(t) = time {
                                     ui.add_space(-4.0);
@@ -1722,10 +1807,15 @@ impl App {
                             ui.add_space(-2.0);
                         }
                         let text = display_text(&m.text);
-                        if agent || is_vibe {
+                        if m.deleted {
+                            ui.label(RichText::new("Mensagem apagada").size(14.0).italics().color(p.muted_fg));
+                        } else if agent || is_vibe {
                             md::chat(ui, &text, p);
                         } else if !text.is_empty() {
                             ui.add(egui::Label::new(RichText::new(&text).size(14.0).line_height(Some(24.0))).wrap());
+                        }
+                        if m.edited && !m.deleted {
+                            ui.label(RichText::new("(editada)").size(12.0).color(p.muted_fg));
                         }
                         copy = Some(text);
                         if let Some(name) = m.card.as_ref().and_then(|c| card_view(ui, c, p)) {
@@ -2191,14 +2281,11 @@ fn receipt_row(ui: &mut egui::Ui, email: &str, row_w: f32, p: &Palette) {
 
 /// "<agent> de <pessoa> está trabalhando nisso" (web Chat.svelte `data-chat-working`): a full block in the agent's
 /// colour, its mark in a 32 px squircle with the person's face on the corner, and a ✻ at the right.
-fn working_banner(ui: &mut egui::Ui, m: &Message, row_w: f32, p: &Palette) {
-    let via = m.from_agent.clone().unwrap_or_default();
-    let (name, email) = person(&m.from);
-    let (glyph, bg, fg) = theme::agent_glyph(&via);
+fn working_banner(ui: &mut egui::Ui, via: &str, text: String, email: &str, row_w: f32, p: &Palette) {
+    let (glyph, bg, fg) = theme::agent_glyph(via);
     let bg = if glyph == "✻" && ui.visuals().dark_mode { p.claude_name } else { bg }; // --vb-agent-claude, dark
     ui.add_space(16.0);
     // the text wraps between the tile and the spinner, and the block grows with it (py-3)
-    let text = format!("{} de {name} está trabalhando nisso", agent_base(&via));
     let mut job = egui::text::LayoutJob::simple(text, FontId::proportional(14.0), fg, row_w - 24.0 - 16.0 - 32.0 - 12.0 - 12.0 - 14.0 - 16.0);
     job.wrap.max_width = job.wrap.max_width.max(40.0);
     let g = ui.fonts_mut(|f| f.layout_job(job));

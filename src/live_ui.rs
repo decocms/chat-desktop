@@ -1,0 +1,410 @@
+//! What only the live room gives, drawn as the web draws it: the footer under a message (web chat/MessageFooter.svelte:
+//! ack lines "✻ claude-2 de ana está fazendo isso · agora", and the readers' faces with ✓/✓✓), who is working in a
+//! thread (chat/model.ts threadWorkers), the rail's unread badges (rooms/RoomAvatar.svelte), your presence dot, the
+//! older-page request when the list is scrolled to the top, and the bench checks of all that.
+
+use crate::api::{Message, Room, RoomRef};
+use crate::live::{Ack, Extra, Receipt, agent_of};
+use crate::md::semibold;
+use crate::probe::Hits;
+use crate::theme::{self, Palette};
+use egui::{Color32, FontId, Rect, Sense, Vec2, pos2, vec2};
+use std::collections::{HashMap, HashSet};
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+fn ts(m: &Message) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(&m.at).map_or(0, |t| t.timestamp_millis())
+}
+
+fn thread_of(m: &Message) -> &str {
+    m.epic_id.as_deref().unwrap_or("main")
+}
+
+fn email_of(m: &Message) -> String {
+    crate::person(&m.from).1
+}
+
+/// "Claude Opus 5.5" from "claude-opus-5-5" (web chat/model.ts prettyModel); anything else as it is.
+pub fn pretty_model(v: &str) -> String {
+    let parts: Vec<&str> = v.split('-').collect();
+    match parts.as_slice() {
+        ["claude", fam @ ("opus" | "sonnet" | "haiku" | "fable"), a, b, rest @ ..]
+            if a.parse::<u32>().is_ok() && b.parse::<u32>().is_ok() && rest.len() <= 1 =>
+        {
+            format!("Claude {}{} {a}.{b}", fam[..1].to_uppercase(), &fam[1..])
+        }
+        _ => v.to_string(),
+    }
+}
+
+/// "agora", "5 min", "2 h", "3 d" (web room-scope controller `ago`).
+fn ago(ts: i64) -> String {
+    let m = ((now_ms() - ts) as f64 / 60000.0).round() as i64;
+    match m {
+        ..1 => "agora".into(),
+        1..60 => format!("{m} min"),
+        60..1440 => format!("{} h", (m as f64 / 60.0).round()),
+        _ => format!("{} d", (m as f64 / 1440.0).round()),
+    }
+}
+
+pub struct Status {
+    ack: Ack,
+    /// blocked, doing, done or waiting (an idle ack is a face: `passed`).
+    kind: &'static str,
+    owners: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct Footer {
+    statuses: Vec<Status>,
+    /// (receipt, read): read = it read this message, else it got it.
+    readers: Vec<(Receipt, bool)>,
+    /// Agents that looked and did nothing (idle acks): a face beside the readers.
+    passed: Vec<Ack>,
+}
+
+/// The web's messageFooters for one thread: each agent's latest ack under its message, each reader's face (people and
+/// agents) under the last message of someone else they saw, one "seen" per run of messages from the same person.
+pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
+    let Some(live) = &room.live else { return HashMap::new() };
+    let now = now_ms();
+    let mut out: HashMap<i64, Footer> = HashMap::new();
+    let (mut latest, mut seen) = (HashSet::new(), HashSet::new());
+    let mut acks = live.acks.clone();
+    acks.sort_by_key(|a| -a.ts);
+    for ack in acks {
+        let key = (ack.msg_id, agent_of(&ack.name, &ack.who), ack.email.clone());
+        if !latest.insert(key.clone()) || ack.status == "dismissed" {
+            continue;
+        }
+        let owners: Vec<String> = room
+            .epics
+            .iter()
+            .filter(|e| e.from_message_id == Some(ack.msg_id) && !e.archived)
+            .flat_map(|e| e.tasks.iter().filter(|t| !t.done).filter_map(|t| t.owner.as_deref().map(|o| crate::person(o).0)))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let kind = match ack.status.as_str() {
+            "blocked" => "blocked",
+            "doing" if now - ack.ts < 20 * 60_000 => "doing",
+            "done" => "done",
+            _ if !owners.is_empty() => "waiting",
+            _ => "idle",
+        };
+        seen.insert(key);
+        let f = out.entry(ack.msg_id).or_default();
+        if kind == "idle" {
+            f.passed.push(ack);
+        } else {
+            f.statuses.push(Status { ack, kind, owners });
+        }
+    }
+    let list: Vec<&Message> = room.messages.iter().filter(|m| thread_of(m) == thread && m.tag.as_deref() != Some("fire")).collect();
+    let mut readers: Vec<Receipt> = vec![];
+    for r in &live.receipts {
+        match readers.iter_mut().find(|o| agent_of(&o.name, &o.who) == agent_of(&r.name, &r.who) && o.email == r.email) {
+            Some(o) => (o.read, o.delivered) = (o.read.max(r.read), o.delivered.max(r.delivered)),
+            None => readers.push(r.clone()),
+        }
+    }
+    for r in readers {
+        // your own read point is not news to you; nobody's face sits on their own message
+        if r.person && r.email == live.me {
+            continue;
+        }
+        let upto = r.read.max(r.delivered);
+        let own = |m: &Message| email_of(m) == r.email && m.by_agent != r.person;
+        let Some(m) = list.iter().rev().find(|m| m.id <= upto && !own(m)) else { continue };
+        if seen.contains(&(m.id, agent_of(&r.name, &r.who), r.email.clone())) {
+            continue;
+        }
+        let read = r.read >= m.id;
+        out.entry(m.id).or_default().readers.push((r, read));
+    }
+    // one "seen" per run: readers and passed move to the run's last message (statuses stay where they are)
+    for w in list.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if !crate::continues(a, b) {
+            continue;
+        }
+        let Some(from) = out.get_mut(&a.id) else { continue };
+        let (readers, passed) = (std::mem::take(&mut from.readers), std::mem::take(&mut from.passed));
+        if from.statuses.is_empty() {
+            out.remove(&a.id);
+        }
+        let to = out.entry(b.id).or_default();
+        let has = |to: &Footer, who: &str, email: &str| {
+            to.readers.iter().any(|(r, _)| agent_of(&r.name, &r.who) == who && r.email == email) || to.passed.iter().any(|p| agent_of(&p.name, &p.who) == who && p.email == email)
+        };
+        for (r, _) in readers {
+            if !has(to, &agent_of(&r.name, &r.who), &r.email) {
+                let read = r.read >= b.id;
+                to.readers.push((r, read));
+            }
+        }
+        for p in passed {
+            if !has(to, &agent_of(&p.name, &p.who), &p.email) {
+                to.passed.push(p);
+            }
+        }
+    }
+    for f in out.values_mut() {
+        f.readers.sort_by_key(|(r, read)| (!read, !r.person));
+    }
+    out
+}
+
+/// The footer row under a message (web MessageFooter): ack lines, then up to 3 faces (readers, then agents that
+/// passed), "+N", and the ✓ / ✓✓ pill tucked at the last face's bottom right, at the row's right.
+pub fn footer(ui: &mut egui::Ui, f: &Footer, live: &Extra, row_w: f32, p: &Palette, hits: &mut Hits) {
+    let who = |name: &Option<String>, model: &str, email: &str| format!("{} de {}", name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(model)), live.name(email));
+    ui.add_space(-4.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
+    ui.add_space(3.0);
+    let painter = ui.painter();
+    let y = rect.center().y;
+    let mut x = rect.right() - 12.0 - 4.0;
+    // (email, agent kind or None for a person)
+    let mut faces: Vec<(String, Option<String>)> = f.readers.iter().map(|(r, _)| (r.email.clone(), (!r.person).then(|| r.kind.clone().unwrap_or_else(|| r.who.clone())))).collect();
+    for a in &f.passed {
+        if !f.readers.iter().any(|(r, _)| agent_of(&r.name, &r.who) == agent_of(&a.name, &a.who) && r.email == a.email) {
+            faces.push((a.email.clone(), Some(a.kind.clone().unwrap_or_else(|| a.who.clone()))));
+        }
+    }
+    if !faces.is_empty() {
+        let right = x;
+        let check = (!f.readers.is_empty()).then(|| {
+            let read = f.readers.iter().any(|r| r.1);
+            let g = painter.layout_no_wrap(if read { "✓✓" } else { "✓" }.into(), semibold(8.0), p.muted_fg);
+            let w = (g.size().x + 7.0).max(14.0);
+            x -= w;
+            (Rect::from_min_size(pos2(x, y), vec2(w, 14.0)), g)
+        });
+        let more = faces.len().saturating_sub(3);
+        let shown = faces.len().min(3) + (more > 0) as usize;
+        // the last face's center sits 4 pt left of the check's edge (-ml-1); each earlier one 14 pt further (-ml-1.5)
+        let last = if check.is_some() { x - 4.0 + 4.0 } else { x - 10.0 };
+        let first = last - 14.0 * (shown - 1) as f32;
+        for (i, (email, kind)) in faces.iter().take(3).enumerate() {
+            let c = pos2(first + 14.0 * i as f32, y);
+            painter.circle_filled(c, 12.0, p.background);
+            crate::avatar::paint(ui.ctx(), painter, Rect::from_center_size(c, Vec2::splat(20.0)), email);
+            if let Some(k) = kind {
+                let (glyph, bg, fg) = theme::agent_glyph(k);
+                let mc = c + vec2(-8.0, 8.0);
+                painter.circle_filled(mc, 6.5, p.background);
+                painter.circle_filled(mc, 5.0, bg);
+                painter.text(mc, egui::Align2::CENTER_CENTER, glyph, FontId::proportional(6.0), fg);
+            }
+        }
+        if more > 0 {
+            let c = pos2(last, y);
+            painter.circle_filled(c, 12.0, p.background);
+            painter.circle_filled(c, 10.0, p.muted);
+            painter.text(c, egui::Align2::CENTER_CENTER, format!("+{more}"), FontId::proportional(9.0), p.muted_fg);
+        }
+        if let Some((r, g)) = check {
+            painter.rect_filled(r.expand(2.0), 9.0, p.background);
+            painter.rect_filled(r, 7.0, p.muted);
+            painter.galley(r.center() - g.size() / 2.0, g, p.muted_fg);
+        }
+        x = first - 12.0;
+        let faces_rect = Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom()));
+        hits.insert("receipt".into(), faces_rect);
+        if ui.rect_contains_pointer(faces_rect) {
+            let mut lines: Vec<String> = f
+                .readers
+                .iter()
+                .map(|(r, read)| {
+                    let name = if r.person { live.name(&r.email) } else { who(&r.name, &r.who, &r.email) };
+                    format!("{name} · {}", if *read { "leu" } else if r.person { "leu em parte" } else { "recebeu" })
+                })
+                .collect();
+            lines.extend(f.passed.iter().map(|a| format!("{} · parou · {}", who(&a.name, &a.who, &a.email), ago(a.ts))));
+            resp.on_hover_text(lines.join("\n"));
+        }
+        x -= 8.0;
+    }
+    for s in f.statuses.iter().rev() {
+        let a = &s.ack;
+        let name = who(&a.name, &a.who, &a.email);
+        let (text, color) = match s.kind {
+            "blocked" => (format!("⏸ {name} espera você no terminal{} · {}", a.note.as_deref().map(|n| format!(": {n}")).unwrap_or_default(), ago(a.ts)), p.series[3]),
+            "doing" => (format!("{} {name} está fazendo isso · {}", theme::agent_glyph(a.kind.as_deref().unwrap_or(&a.who)).0, ago(a.ts)), p.muted_fg),
+            "done" => (format!("✓ {name} fez isso"), p.muted_fg),
+            _ => (format!("⏳ aguardando {}", s.owners.join(", ")), p.muted_fg),
+        };
+        let g = ui.painter().layout_no_wrap(text, FontId::proportional(12.0), color);
+        x -= g.size().x;
+        let r = Rect::from_min_size(pos2(x, y - g.size().y / 2.0), g.size());
+        hits.insert("ack_line".into(), r);
+        ui.painter().galley(r.min, g, color);
+        x -= 8.0;
+    }
+}
+
+/// Who works in this thread (web threadWorkers): agents with a fresh "doing" ack on its messages; in an epic with no
+/// ack, its last agent message under 3 minutes old (unless the latest ack closed it). (kind, "claude-2 de ana", email).
+// ponytail: leaves out work moved from the main thread into an epic (ackEpic); add when agents start doing that here.
+pub fn workers(room: &Room, thread: &str) -> Vec<(String, String, String)> {
+    let Some(live) = &room.live else { return vec![] };
+    let now = now_ms();
+    let epic = room.epics.iter().find(|e| e.id == thread);
+    if epic.is_some_and(|e| e.archived) {
+        return vec![];
+    }
+    let branched: HashSet<i64> = room.epics.iter().filter(|e| Some(&e.id) != epic.map(|e| &e.id)).filter_map(|e| e.from_message_id).collect();
+    let mut ids: HashSet<i64> = room.messages.iter().chain(live.origins.iter()).filter(|m| thread_of(m) == thread && !branched.contains(&m.id)).map(|m| m.id).collect();
+    ids.extend(epic.and_then(|e| e.from_message_id));
+    let mut acks: Vec<&Ack> = live.acks.iter().filter(|a| ids.contains(&a.msg_id)).collect();
+    acks.sort_by_key(|a| -a.ts);
+    let mut keys = HashSet::new();
+    acks.retain(|a| keys.insert((a.msg_id, agent_of(&a.name, &a.who), a.email.clone())));
+    let label = |name: &Option<String>, who: &str, email: &str| format!("{} de {}", name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(who)), live.name(email));
+    let mut out: Vec<(String, String, String)> = vec![];
+    let mut seen = HashSet::new();
+    for a in acks.iter().filter(|a| a.status == "doing" && now - a.ts < 20 * 60_000) {
+        if seen.insert((agent_of(&a.name, &a.who), a.email.clone())) {
+            out.push((a.kind.clone().unwrap_or_else(|| a.who.clone()), label(&a.name, &a.who, &a.email), a.email.clone()));
+        }
+    }
+    if !out.is_empty() || epic.is_none() || acks.iter().find(|a| a.status != "dismissed").is_some_and(|a| a.status == "done") || acks.first().is_some_and(|a| a.status == "dismissed") {
+        return out;
+    }
+    match room.messages.iter().rev().find(|m| thread_of(m) == thread && m.by_agent) {
+        Some(m) if m.tag.as_deref() != Some("done") && now - ts(m) < 3 * 60_000 => {
+            let email = email_of(m);
+            vec![(m.from_agent.clone().unwrap_or_default(), format!("{} de {}", m.via.clone().unwrap_or_else(|| "Agent".into()), live.name(&email)), email)]
+        }
+        _ => vec![],
+    }
+}
+
+/// The web's small Badge (studio/badge.ts, size sm): a card-white pill with an edge, its tone a 6 px dot before the text.
+pub fn badge(ui: &mut egui::Ui, text: &str, tone: Color32, p: &Palette) {
+    let g = ui.painter().layout_no_wrap(text.into(), FontId::proportional(11.0), p.foreground);
+    let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 6.0 + 4.0 + 12.0, 18.0), Sense::hover());
+    ui.painter().rect_filled(rect, 9.0, p.card);
+    ui.painter().rect_stroke(rect, 9.0, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    ui.painter().circle_filled(pos2(rect.left() + 9.0, rect.center().y), 3.0, tone);
+    ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
+}
+
+/// The web's unread badge at a rail tile's top right: people wrote = a red pill with the count, only agents = a dot.
+pub fn unread_badge(painter: &egui::Painter, tile: Rect, r: &RoomRef, selected: bool, p: &Palette, hits: &mut Hits) {
+    if selected {
+        return;
+    }
+    let red = p.bad;
+    let ring = p.sidebar;
+    match r.unread.as_deref() {
+        Some("human") if r.fresh > 0 => {
+            let n = if r.fresh > 99 { "99+".to_string() } else { r.fresh.to_string() };
+            let g = painter.layout_no_wrap(n, semibold(10.0), Color32::WHITE);
+            let w = (g.size().x + 8.0).max(16.0);
+            let pill = Rect::from_min_size(pos2(tile.right() + 6.0 - w, tile.top() - 6.0), vec2(w, 16.0));
+            painter.rect_filled(pill.expand(2.0), 10.0, ring);
+            painter.rect_filled(pill, 8.0, red);
+            painter.galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
+            hits.insert("unread_pill".into(), pill);
+        }
+        Some("human" | "agent") => {
+            let off = if r.unread.as_deref() == Some("human") { 6.0 } else { 4.0 };
+            let c = pos2(tile.right() + off - 5.0, tile.top() - off + 5.0);
+            painter.circle_filled(c, 7.0, ring);
+            painter.circle_filled(c, 5.0, red);
+            hits.insert("unread_pill".into(), Rect::from_center_size(c, Vec2::splat(10.0)));
+        }
+        _ => {}
+    }
+}
+
+/// Your status dot (the sidebar foot): lime while the room socket has you online, muted while it reconnects.
+pub fn presence_dot(painter: &egui::Painter, c: egui::Pos2, room: &Room, me: &str, p: &Palette, hits: &mut Hits) -> &'static str {
+    let online = room.live.as_ref().is_none_or(|l| l.connected && l.online.iter().any(|e| e == me || e == &l.me));
+    painter.circle_filled(c, 6.0, p.muted);
+    painter.circle_filled(c, 4.5, if online { p.brand } else { p.subtle_fg });
+    if online && room.live.is_some() {
+        hits.insert("presence".into(), Rect::from_center_size(c, Vec2::splat(9.0)));
+    }
+    if online { "Online" } else { "Reconectando…" }
+}
+
+/// The page to ask for: when the list was scrolled up to its top (or the open thread has only its newest few), the
+/// 100 messages of this thread before the oldest here. Once per (thread, oldest).
+pub fn wants_older(ctx: &egui::Context, room: &Room, thread: &str, offset: f32, prev: f32) -> Option<(String, Option<i64>)> {
+    let live = room.live.as_ref()?;
+    if !live.connected || live.complete.contains(thread) {
+        return None;
+    }
+    let mine: Vec<i64> = room.messages.iter().filter(|m| thread_of(m) == thread).map(|m| m.id).collect();
+    let at_top = offset <= 1.0 && prev > offset;
+    if !(at_top || mine.len() < 20) {
+        return None;
+    }
+    let before = mine.iter().min().copied();
+    let key = egui::Id::new(("older", thread, before));
+    if ctx.data(|d| d.get_temp::<bool>(key)).is_some() {
+        return None;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, true));
+    Some((thread.to_string(), before))
+}
+
+// ---- bench checks (src/probe.rs, bench/bench.ts) ----
+
+/// The number a live check compares against: the newest message id (live_message), messages in the view (older).
+pub fn probe_before(name: &str, room: Option<&Room>, thread: &str) -> Option<f32> {
+    let room = room?;
+    match name {
+        "live_message" => Some(room.messages.iter().map(|m| m.id).max().unwrap_or(0) as f32),
+        "older_on_scroll" => Some(room.messages.iter().filter(|m| thread_of(m) == thread).count() as f32),
+        _ => None,
+    }
+}
+
+/// None while the check still waits on the network; else its verdict. Unknown checks: Some(None).
+pub fn probe_verdict(name: &str, room: Option<&Room>, thread: &str, before: f32, hits: &Hits, waited: bool) -> Option<Option<(bool, String)>> {
+    let live = room.and_then(|r| r.live.as_ref()).is_some();
+    let v = match name {
+        "live_message" => {
+            let newest = room.map_or(0, |r| r.messages.iter().map(|m| m.id).max().unwrap_or(0));
+            if newest as f32 <= before && !waited {
+                return None;
+            }
+            let text = room.and_then(|r| r.messages.iter().find(|m| m.id == newest)).map(|m| crate::api::display_text(&m.text)).unwrap_or_default();
+            (live && newest as f32 > before, format!("live: {live}, newest #{before} → #{newest} {text:?}"))
+        }
+        "older_on_scroll" => {
+            let n = room.map_or(0, |r| r.messages.iter().filter(|m| thread_of(m) == thread).count());
+            if n as f32 <= before && !waited {
+                return None;
+            }
+            (n as f32 > before, format!("messages in the thread: {before} → {n}"))
+        }
+        "receipts_drawn" => (hits.contains_key("receipt"), format!("live: {live}, reader faces drawn: {}", hits.contains_key("receipt"))),
+        "acks_drawn" => (hits.contains_key("ack_line"), format!("live: {live}, ack line drawn: {}", hits.contains_key("ack_line"))),
+        "presence_drawn" => (hits.contains_key("presence"), format!("live: {live}, online dot drawn: {}", hits.contains_key("presence"))),
+        "unread_pill" => (hits.contains_key("unread_pill"), format!("live: {live}, unread badge drawn: {}", hits.contains_key("unread_pill"))),
+        _ => return Some(None),
+    };
+    Some(Some(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn models_and_ages() {
+        assert_eq!(pretty_model("claude-opus-5-5"), "Claude Opus 5.5");
+        assert_eq!(pretty_model("claude-sonnet-4-5-20250929"), "Claude Sonnet 4.5");
+        assert_eq!(pretty_model("claude-2"), "claude-2");
+        assert_eq!(ago(now_ms()), "agora");
+        assert_eq!(ago(now_ms() - 5 * 60_000), "5 min");
+    }
+}
