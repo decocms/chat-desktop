@@ -1,0 +1,30 @@
+[package]
+name = "deco-chat-gpui"
+version = "0.1.0"
+edition = "2024"
+
+# Its own workspace: the egui app at the repo root keeps its lockfile and target dir.
+[workspace]
+
+[[bin]]
+name = "deco-chat-gpui"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = "0.12.0"
+anyhow = "1.0.105"
+async-channel = "2"
+base64 = "0.23.1"
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+dirs = "7.0.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "form", "rustls"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.2"
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
+opt-level = 2

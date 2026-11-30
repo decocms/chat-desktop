@@ -105,6 +105,25 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   (its `$file` data too); without the `.json` it stays a button that opens `apps/<name>.html`. A doc with
   dashboards gets half the window (up to 720 pt). Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
 
+## GPUI build (branch `gpui`, experimental)
+`gpui/` is a second app on GPUI (crate `gpui-kit` 0.12: Metal, Core Text text and colour emoji, the display's own
+refresh rate), to compare with the egui app. Its own Cargo workspace and lockfile; Rust 1.100.1 (`gpui/rust-toolchain.toml`).
+- Shares the data layer by path (`#[path = "../../src/…"]`): `api.rs` (shapes), `person.rs` (session, same file as the
+  egui app's), `live.rs` (room and person sockets), `i18n.rs`. What `live.rs` needs from egui modules is in `gpui/src/shims.rs`.
+- `gpui/src/chat.rs`: the window (rail, sidebar of threads, top bar, messages, composer, doc pane, login, theme).
+  `rows.rs`: a thread's messages as rows (built once per room update) and how one is drawn. `images.rs`: photos and
+  room icons, one fetch thread. `theme.rs`: the same tokens as `src/theme.rs`.
+- Live only (needs the person session; the login opens the browser). Not there yet: cards (a placeholder box),
+  images and file viewer, reactions and other writes besides posting, older pages on scroll-up, ⌘K, Ctrl+Tab, People,
+  the offline cache, the generated faces and marbles (a tinted initial stands in).
+- Frame pacing: GPUI's 30 fps Low Power and 60 fps thermal caps are off (`main.rs`); `DECO_FPS=1` redraws every frame
+  and prints the frames per second (118–119 on a 120 Hz display, release build).
+```bash
+cd gpui && cargo run --release                      # or scripts/bundle-gpui.sh → gpui/target/deco.chat GPUI.app
+DECO_ROOM=<id> DECO_EPIC=<epic> DECO_THEME=dark cargo run --release
+DECO_FIXTURE=<read_room.json> cargo run --release   # one room from a saved read_room answer: no session, no network
+```
+
 ## Known limits (v0.1)
 - Without a person session reads go through `/mcp` with the CLI session (40 newest messages, no receipts/acks/presence).
 - Live: waits badges and busy ✻ on rail tiles (from /api/me) are not drawn yet; your agent's @name (read_room `you_are`) is
