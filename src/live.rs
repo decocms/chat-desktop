@@ -239,6 +239,10 @@ struct WEpic {
     from_msg: Option<i64>,
     #[serde(default)]
     status: Option<String>,
+    #[serde(default)]
+    pinned: Option<bool>,
+    #[serde(default)]
+    created: Option<f64>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -309,6 +313,8 @@ impl Wire {
                     owner: owner(&e.owner),
                     doc: self.docs.get(&e.id).cloned(),
                     tasks: e.tasks.iter().map(|t| Task { id: t.id.clone(), title: t.title.clone(), done: t.done, owner: owner(&t.owner) }).collect(),
+                    pinned: e.pinned.unwrap_or(false),
+                    created: e.created,
                 })
                 .collect(),
             messages: self.messages.iter().filter(shown).map(|m| self.message(m, &by_id)).collect(),

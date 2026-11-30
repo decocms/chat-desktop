@@ -1384,11 +1384,11 @@ impl App {
                 egui::ScrollArea::vertical().id_salt("epics").auto_shrink(false).show(&mut mid_ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     let done = |e: &Epic| e.archived || e.status == "done" || e.status == "dismissed";
-                    for e in room.epics.iter().filter(|e| match filter {
+                    for e in Epic::sidebar_order(room.epics.iter().filter(|e| match filter {
                         "mine" => !done(e) && e.owner.as_deref().is_some_and(|o| person(o).1 == me),
                         "done" => done(e),
                         _ => !done(e),
-                    }) {
+                    })) {
                         let selected = self.view == View::Epic(e.id.clone());
                         let (row, resp) = ui.allocate_exact_size(vec2(mid.width(), if e.tasks.is_empty() { 36.0 } else { 40.0 }), Sense::click());
                         let row = egui::Rect::from_min_max(pos2(l, row.top()), pos2(r, row.bottom()));

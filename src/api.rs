@@ -174,6 +174,23 @@ pub struct Epic {
     pub doc: Option<String>,
     #[serde(default)]
     pub tasks: Vec<Task>,
+    /// Pinned to the top of the sidebar (web `epic.pinned`).
+    #[serde(default)]
+    pub pinned: bool,
+    /// When it was made (ms); the sidebar lists the newest first, like the web's byCreated.
+    #[serde(default)]
+    pub created: Option<f64>,
+}
+
+impl Epic {
+    /// The web sidebar's order (navigation/model.ts sidebarEpics): pinned in their order, then the newest made first;
+    /// without `created` (an older server), the reverse of the server's order.
+    pub fn sidebar_order<'a>(epics: impl Iterator<Item = &'a Epic>) -> Vec<&'a Epic> {
+        let (mut pinned, mut rest): (Vec<_>, Vec<_>) = epics.enumerate().partition(|(_, e)| e.pinned);
+        rest.sort_by(|(i, a), (j, b)| b.created.unwrap_or(0.0).total_cmp(&a.created.unwrap_or(0.0)).then(j.cmp(i)));
+        pinned.append(&mut rest);
+        pinned.into_iter().map(|(_, e)| e).collect()
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -297,5 +314,18 @@ mod tests {
         assert_eq!(display_text(nested), "resposta");
         assert_eq!(split_from("Gui R <g@x.com>"), ("Gui R", "g@x.com"));
         assert_eq!(split_from("@vibe"), ("@vibe", ""));
+    }
+
+    #[test]
+    fn sidebar_order_is_pinned_then_newest() {
+        let e = |id: &str, pinned: bool, created: Option<f64>| Epic {
+            id: id.into(), title: id.into(), archived: false, status: String::new(), from_message_id: None, owner: None,
+            doc: None, tasks: vec![], pinned, created,
+        };
+        let v = [e("a", false, Some(1.0)), e("p", true, Some(0.5)), e("b", false, Some(3.0)), e("c", false, Some(2.0))];
+        let ids: Vec<&str> = Epic::sidebar_order(v.iter()).iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["p", "b", "c", "a"]);
+        let old = [e("x", false, None), e("y", false, None)];
+        assert_eq!(Epic::sidebar_order(old.iter())[0].id, "y");
     }
 }
