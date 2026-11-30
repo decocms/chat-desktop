@@ -176,3 +176,23 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
 - Cards: a "Sala de cards" room with one thread per card of `bench/cards.json` (states `card-<name>`; `data/demo.json`
   uploaded with `upload_file`), the check `card_set_state` and the write `write_card_reply`.
 - `bench/GAPS.md`: the prioritized gap list, one subagent task per item.
+- `bench/ref.ts`: the reference Worker (export, start, stop) and the seeding helpers; `bench/mem.ts` uses them too.
+
+## Memory bench (desktop vs Tauri-equivalent vs Chrome)
+```bash
+DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/mem.ts [--runs 3] [--label x] [--only desktop,webview,chrome]
+bun bench/mem.ts --render <label>          # re-render a report from its report.json
+```
+- Builds `target/deco.chat.app` (scripts/bundle.sh) and `examples/webview.rs` (wry WKWebView + winit, what Tauri runs on
+  macOS), runs its own reference export (`bench/out/web-ref-mem`) on 127.0.0.1:8815 (`DECO_MEM_PORT`) and seeds one room:
+  a doc, 60 messages, a thread, 4 PNGs 2880×1800 (drawn by the script) in the last message. Window 1360×860.
+- Per run, one client after the other (desktop, webview, Chrome headless (the new headless, page 1360×860 at scale 2) with a temp profile and fake media
+  devices): launch, 40 s to load and settle, 30 s idle sampled every 3 s with `footprint` + `ps`; then it is stopped and
+  its processes waited out. The desktop gets a temp `HOME` (no app state or image cache shared with yours).
+- Nothing takes the keyboard: scripted desktop runs (`!cache_on()`: VIBEBOOK_HOME, DECO_PROBE, DECO_SCREENSHOT,
+  DECO_ORIGIN) and the webview open as accessory apps (no Dock icon, never frontmost, window not key).
+- WebKit's helpers (children of launchd) are attributed by responsible pid: the webview example runs its shell as a
+  child that is its own responsible process (`responsibility_spawnattrs_setdisclaim`), so other apps' WebKit never counts.
+- Output: `bench/out/mem/<label>/{report.html,report.json}`: medians (min–max) of footprint, renderer-only, peak, idle CPU,
+  threads, processes, disk; the desktop's footprint categories (MALLOC / IOSurface / IOAccelerator); one line per run
+  appended to `bench/mem-history.jsonl` (committed: the report's history chart).

@@ -27,9 +27,7 @@ block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSURL", "NSString"] }
-
-[dev-dependencies]
-# examples/webview.rs (bench/mem.ts, the Tauri-equivalent shell): already in the tree through eframe
+# Already in the tree through eframe: scripted runs open as an accessory app (main.rs), and examples/webview.rs.
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 
 [profile.release]
