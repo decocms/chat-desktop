@@ -16,6 +16,11 @@ check passes or the named region's score went up, with the side-by-side PNG. Pri
 |---|---|---|---|---|---|---|---|---|---|
 | before (feat/native-apps) | **35** | 46.7 | 22.7 | 32.5 | 33.1 | 42.6 | 52.6 | 16.6 | 49.2 |
 | after (this branch) | **69** | 46.5 | 90.9 | 25.7 | 33.2 | 44.7 | 52.6 | 16.6 | 49.2 |
+| r1-0 (web in pt-BR, Shift+Enter) | **71** | 46.3 | 95.5 | 25.7 | 32.5 | 44.4 | 52.6 | 15.8 | 48.9 |
+| r1-5 (round 1: items 0–5 done) | **82** | 67.9 | 95.7 | 25.7 | 40.8 | 96.9 | 63 | 98.4 | 78.5 |
+
+Round 1 (2026-11-30) did P0 items 0–5 below: the web reference now runs in pt-BR, so text compares like for like.
+Item 2 is short of its bar (`epic-light` messages 37.8, wanted 50): what is left there is items 8 and 9.
 
 Per state, visual (before → after): main-light 63.2 → 62.9, main-dark 65.1 → 64.8, epic-light 27.4 → 27.4, epic-dark 29.8 → 29.8, main-nodoc 62.7 → 62.4, epic-narrow 31.9 → 31.9.
 
