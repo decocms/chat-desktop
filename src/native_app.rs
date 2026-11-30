@@ -78,12 +78,33 @@ fn ago(iso: &str) -> Option<String> {
 struct Scope<'a> {
     state: &'a Value,
     item: Option<(&'a str, &'a Value)>,
+    /// Drawn as a message card (web CardView), not as an app.
+    card: Option<CardCx<'a>>,
+}
+
+/// A message card's answer state: its buttons are your reply while it is `actionable`; `picked` is the answer given.
+#[derive(Clone, Copy)]
+pub struct CardCx<'a> {
+    pub actionable: bool,
+    pub picked: Option<&'a str>,
 }
 
 #[derive(Default)]
 struct Out {
     writes: Vec<(String, Value)>,
     clicks: Vec<(String, Value)>,
+    card: CardOut,
+}
+
+/// What a message card asks of the room: a reply to post, a place to go (a LinkButton's `#…` url), and where its
+/// first answer button is (the bench's probe target).
+#[derive(Default)]
+pub struct CardOut {
+    pub answer: Option<String>,
+    pub link: Option<String>,
+    pub answer_rect: Option<egui::Rect>,
+    /// The last setState button drawn (the bench's `card_set_state` target).
+    pub set_rect: Option<egui::Rect>,
 }
 
 fn truthy(v: &Value) -> bool {
@@ -253,6 +274,24 @@ impl NativeApp {
         (app, calls)
     }
 
+    /// A message card as the server stores it: an element's `dyn` (its props as given, with bindings) is what draws,
+    /// else its normalized props (shared/card.ts cardOf). No `onOpen`: cards never call tools.
+    pub fn from_card(card: &Value) -> Self {
+        let mut spec = card.clone();
+        spec["onOpen"] = Value::Null;
+        for el in spec["elements"].as_object_mut().into_iter().flat_map(|o| o.values_mut()) {
+            if let Some(d) = el.get("dyn").filter(|d| d.is_object()).cloned() {
+                el["props"] = d;
+            }
+        }
+        Self::from_spec("card", spec).0
+    }
+
+    /// This viewer's state (inputs and setState write here).
+    pub fn state(&self) -> &Value {
+        &self.state
+    }
+
     /// The room file to read for `$file`, while it is not read yet.
     pub fn file_request(&self) -> Option<&str> {
         self.file.as_ref().filter(|(_, s)| *s == FileStatus::Loading).map(|(f, _)| f.as_str())
@@ -287,7 +326,7 @@ impl NativeApp {
     }
 
     fn scope(&self) -> Scope<'_> {
-        Scope { state: &self.state, item: None }
+        Scope { state: &self.state, item: None, card: None }
     }
 
     fn run(&mut self, el: &str, action: &Value) -> Option<Call> {
@@ -329,9 +368,22 @@ impl NativeApp {
 
     /// Draws the app; state changes land now and show on the next frame. Returns tool calls to send.
     pub fn ui(&mut self, ui: &mut Ui, p: &Palette) -> Vec<Call> {
+        self.show(ui, p, None).0
+    }
+
+    /// Draws a message card: setState runs here, in this viewer's copy; reply buttons and `#…` links come back.
+    pub fn card_ui(&mut self, ui: &mut Ui, p: &Palette, cx: CardCx) -> CardOut {
+        self.show(ui, p, Some(cx)).1
+    }
+
+    fn show(&mut self, ui: &mut Ui, p: &Palette, cx: Option<CardCx>) -> (Vec<Call>, CardOut) {
         let mut out = Out::default();
         let root = self.spec["root"].as_str().unwrap_or("");
-        draw(ui, &self.spec["elements"], root, self.scope(), p, 0, &mut out);
+        let sc = Scope { card: cx, ..self.scope() };
+        ui.scope(|ui| {
+            ui.spacing_mut().button_padding = vec2(12.0, 6.0);
+            draw(ui, &self.spec["elements"], root, sc, p, 0, &mut out)
+        });
         if let Some((f, st)) = &self.file {
             let line = match st {
                 FileStatus::Loading => format!("Carregando {f}…"),
@@ -346,11 +398,13 @@ impl NativeApp {
         for (k, v) in out.writes {
             set(&mut self.state, &k, v);
         }
-        let calls = out.clicks.into_iter().filter_map(|(el, a)| self.run(&el, &a)).collect();
+        // a card runs setState only (web CardView): no tool calls from a message
+        let card = cx.is_some();
+        let calls = out.clicks.into_iter().filter(|(_, a)| !card || a.get("callTool").is_none()).filter_map(|(el, a)| self.run(&el, &a)).collect();
         if changed {
             ui.ctx().request_repaint();
         }
-        calls
+        (calls, out.card)
     }
 }
 
@@ -389,41 +443,70 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
     let s = |k: &str| text(&props[k]);
     match el["type"].as_str().unwrap_or("") {
         "Card" => {
-            Frame::new()
-                .fill(p.card)
-                .stroke(Stroke::new(1.0, p.border))
-                .corner_radius(14.0)
-                .inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 16 })
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing.y = 12.0;
-                    let head = |ui: &mut Ui| {
-                        ui.spacing_mut().item_spacing.y = 2.0;
-                        if !s("title").is_empty() {
-                            ui.label(RichText::new(s("title")).font(semibold(15.0)));
+            // web CardView: the title, the content, then each Actions in a muted footer band of its own
+            let kids: Vec<&str> = el["children"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let (foot, body): (Vec<&str>, Vec<&str>) = kids.iter().partition(|k| els[**k]["type"] == "Actions");
+            let has_head = !s("title").is_empty() || !s("subtitle").is_empty() || props["aside"].is_string();
+            Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(14.0).show(ui, |ui| {
+                // a message card is at most 36rem wide (web max-w-[36rem])
+                let w = if sc.card.is_some() { ui.available_width().min(574.0) } else { ui.available_width() };
+                ui.set_width(w);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if has_head {
+                    Frame::new().inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 4 }).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let head = |ui: &mut Ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            if !s("title").is_empty() {
+                                ui.add(egui::Label::new(RichText::new(s("title")).font(semibold(15.0))).wrap());
+                            }
+                            label(ui, &s("subtitle"), p);
+                        };
+                        // `aside`: an element id drawn at the right of the title (a Segmented, a Button)
+                        match props["aside"].as_str() {
+                            Some(a) => {
+                                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                                    draw(ui, els, a, sc, p, depth + 1, out);
+                                    ui.with_layout(Layout::top_down(Align::Min), head);
+                                });
+                            }
+                            None => {
+                                ui.vertical(head);
+                            }
                         }
-                        label(ui, &s("subtitle"), p);
-                    };
-                    // `aside`: an element id drawn at the right of the title (a Segmented, a Button)
-                    match props["aside"].as_str() {
-                        Some(a) => {
-                            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                                draw(ui, els, a, sc, p, depth + 1, out);
-                                ui.with_layout(Layout::top_down(Align::Min), head);
-                            });
+                    });
+                }
+                if !body.is_empty() {
+                    let top = if has_head { 8 } else { 16 };
+                    Frame::new().inner_margin(Margin { left: 16, right: 16, top, bottom: 16 }).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing.y = 12.0;
+                        for k in &body {
+                            draw(ui, els, k, sc, p, depth + 1, out);
                         }
-                        None => {
-                            ui.vertical(head);
-                        }
-                    }
-                    children(ui, els, el, sc, p, depth, out);
-                });
+                    });
+                }
+                for (i, k) in foot.iter().enumerate() {
+                    let round = if i + 1 == foot.len() { 13 } else { 0 };
+                    let band = Frame::new()
+                        .fill(p.muted.gamma_multiply(0.4))
+                        .corner_radius(egui::CornerRadius { nw: 0, ne: 0, sw: round, se: round })
+                        .inner_margin(Margin::symmetric(16, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            draw(ui, els, k, sc, p, depth + 1, out);
+                        })
+                        .response
+                        .rect;
+                    ui.painter().hline(band.x_range(), band.top(), Stroke::new(1.0, p.border));
+                }
+            });
         }
         "Section" => {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 if !s("title").is_empty() {
-                    ui.label(RichText::new(s("title")).font(semibold(13.0)));
+                    ui.add(egui::Label::new(RichText::new(s("title")).font(semibold(14.0))).wrap());
                 }
                 children(ui, els, el, sc, p, depth, out);
             });
@@ -463,23 +546,49 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
                     }
                 }
             } else {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                    children(ui, els, el, sc, p, depth, out);
+                // web: a grid of two equal columns (one for a single Field), gap 24 × 12; text wraps in its column
+                let cols = kids.len().clamp(1, 2);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(24.0, 12.0);
+                    for row in kids.chunks(cols) {
+                        ui.columns(cols, |cs| {
+                            for (c, k) in cs.iter_mut().zip(row) {
+                                draw(c, els, k, sc, p, depth + 1, out);
+                            }
+                        });
+                    }
                 });
             }
         }
         "Field" => {
-            Frame::new().fill(p.muted).corner_radius(10.0).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-                ui.set_min_width(96.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    label(ui, &s("label"), p);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(s("value")).font(semibold(18.0)));
-                        label(ui, &[s("delta"), s("trend")].join(" "), p);
+            // web: label (xs, muted) over the value (wraps), a delta badge, the trend under it
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
+                if !s("label").is_empty() {
+                    ui.add(egui::Label::new(RichText::new(s("label")).font(semibold(12.0)).color(p.muted_fg)).wrap());
+                }
+                let delta = s("delta");
+                if delta.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(s("value")).size(14.0).line_height(Some(20.0))).wrap());
+                } else {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(egui::Label::new(RichText::new(s("value")).size(14.0).line_height(Some(20.0))).wrap());
+                        let d = delta.trim_start();
+                        let col = if d.is_empty() || d.starts_with(['0', '±', '=']) {
+                            p.muted_fg
+                        } else if d.starts_with(['-', '−', '↓']) == (props["good"] == "down") {
+                            p.good
+                        } else {
+                            p.bad
+                        };
+                        Frame::new().fill(col.gamma_multiply(0.12)).corner_radius(6.0).inner_margin(Margin::symmetric(6, 1)).show(ui, |ui| {
+                            ui.label(RichText::new(&delta).font(semibold(12.0)).color(col));
+                        });
                     });
-                });
+                }
+                if !s("trend").is_empty() {
+                    ui.add(egui::Label::new(RichText::new(s("trend")).size(12.0).color(p.muted_fg)).wrap());
+                }
             });
         }
         "Table" => table(ui, &props, sc, p),
@@ -487,23 +596,19 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             ui.separator();
         }
         "Actions" => {
-            ui.horizontal(|ui| children(ui, els, el, sc, p, depth, out));
+            // web: flex-wrap, gap 8, buttons of size sm (px 12)
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                ui.spacing_mut().button_padding = vec2(12.0, 6.0);
+                children(ui, els, el, sc, p, depth, out)
+            });
         }
+        "Button" if sc.card.is_some() => card_button(ui, id, &props, sc.card.unwrap(), p, out),
         "Button" => {
             let busy = truthy(&sc.state.pointer(&format!("/_busy/{id}")).cloned().unwrap_or_default());
-            let (fill, fg) = match props["style"].as_str() {
-                Some("primary") => (p.primary, p.primary_fg),
-                Some("danger") => (Color32::from_rgb(0xdf, 0x22, 0x25), Color32::WHITE),
-                _ => (p.muted, p.foreground),
-            };
+            let (fill, fg) = button_colors(&props, p);
             ui.horizontal(|ui| {
-                ui.spacing_mut().button_padding = vec2(14.0, 6.0);
-                let b = egui::Button::new(RichText::new(s("label")).font(semibold(13.0)).color(fg))
-                    .fill(fill)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(10.0)
-                    .min_size(vec2(0.0, 32.0));
-                if ui.add_enabled(!busy, b).clicked() {
+                if ui.add_enabled(!busy, outline(&s("label"), fill, fg, p)).clicked() {
                     out.clicks.push((id.to_string(), props["action"].clone()));
                 }
                 if busy {
@@ -512,9 +617,20 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             });
         }
         "LinkButton" => {
-            // ponytail: http(s) links only; the room's `#m…`/`#app:` places are not wired here.
-            if s("url").starts_with("http") {
-                ui.hyperlink_to(s("label"), s("url"));
+            // web: an outline button; http(s) opens the browser (↗), a room place (`#e…`, `#app:room/…`) goes there (→)
+            let url = s("url");
+            let web = url.starts_with("https://") || url.starts_with("http://");
+            let room_place = url.starts_with('#') && sc.card.is_some();
+            if web || room_place {
+                let label = format!("{}  {}", s("label"), if web { "↗" } else { "→" });
+                let (fill, fg) = button_colors(&props, p);
+                if ui.add(outline(&label, fill, fg, p)).on_hover_text(&url).clicked() {
+                    if web {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
+                    } else {
+                        out.card.link = Some(url);
+                    }
+                }
             }
         }
         "Select" => {
@@ -584,7 +700,7 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             let items = props["items"].as_array().cloned().unwrap_or_default();
             let name = props["as"].as_str().unwrap_or("item");
             for it in items.iter().take(MAX_ROWS) {
-                children(ui, els, el, Scope { state: sc.state, item: Some((name, it)) }, p, depth, out);
+                children(ui, els, el, Scope { item: Some((name, it)), ..sc }, p, depth, out);
             }
         }
         t @ ("LineChart" | "AreaChart" | "BarChart") => {
@@ -597,11 +713,74 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
         "Stat" => chart::stat(ui, &chart::Stat::parse(&props), p),
         "Sparkline" => {
             let f = s("field");
-            let vals: Vec<Option<f64>> = props["data"].as_array().into_iter().flatten().take(366).map(|v| field(v, &f).as_f64()).collect();
+            // `values`: a stored card's normalized numbers; else `data` rows and their `field`
+            let src = props["values"].as_array().or(props["data"].as_array());
+            let vals: Vec<Option<f64>> = src.into_iter().flatten().take(366).map(|v| field(v, &f).as_f64()).collect();
             chart::sparkline(ui, &vals, props["height"].as_f64().map_or(32.0, |h| h.clamp(24.0, 80.0) as f32), p);
         }
         "Chart" | "Image" => label(ui, &format!("({} ainda não desenhado no app nativo)", el["type"].as_str().unwrap_or("")), p),
         _ => children(ui, els, el, sc, p, depth, out),
+    }
+}
+
+/// (fill, text) of a Button/LinkButton `style`: primary, danger, else the web's outline (card colour, a border).
+fn button_colors(props: &Value, p: &Palette) -> (Color32, Color32) {
+    match props["style"].as_str() {
+        Some("primary") => (p.primary, p.primary_fg),
+        Some("danger") => (Color32::from_rgb(0xdf, 0x22, 0x25), Color32::WHITE),
+        _ => (p.card, p.foreground),
+    }
+}
+
+/// The web's button size sm: 32 tall, 10 radius, 13 semibold, a border; long labels wrap.
+fn outline(label: &str, fill: Color32, fg: Color32, p: &Palette) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(label).font(semibold(13.0)).color(fg))
+        .wrap()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, p.border))
+        .corner_radius(10.0)
+        .min_size(vec2(0.0, 32.0))
+}
+
+/// A message card's Button (web CardView): `setState` runs in this viewer's card; `callTool` is shown but off (the web
+/// runs no tools from messages); else its `reply`, `value` or label is your answer while the card waits for one, and
+/// once answered the picked one shows ✓.
+fn card_button(ui: &mut Ui, id: &str, props: &Value, cx: CardCx, p: &Palette, out: &mut Out) {
+    let label = text(&props["label"]);
+    let action = &props["action"];
+    let (fill, fg) = button_colors(props, p);
+    if action.is_object() && action.get("reply").is_none() {
+        let tool = action.get("callTool").is_some();
+        let r = ui.add_enabled(!tool, outline(&label, fill, fg, p));
+        if tool {
+            r.on_disabled_hover_text(crate::i18n::tr("Ferramentas ainda não rodam no app"));
+        } else {
+            out.card.set_rect = Some(r.rect);
+            if r.clicked() {
+                out.clicks.push((id.to_string(), action.clone()));
+            }
+        }
+        return;
+    }
+    let value = [text(&action["reply"]), text(&props["value"]), label.clone()].into_iter().find(|v| !v.is_empty()).unwrap_or_default();
+    if cx.actionable {
+        let r = ui.add(outline(&label, fill, fg, p));
+        out.card.answer_rect.get_or_insert(r.rect);
+        if r.clicked() {
+            out.card.answer = Some(value);
+        }
+    } else {
+        // answered (or not yours to answer): a quiet chip, the picked one with ✓ on the primary colour
+        let picked = cx.picked == Some(value.as_str());
+        let (line, fg, t) = if picked { (p.primary, p.foreground, format!("✓ {label}")) } else { (p.border, p.muted_fg, label) };
+        let b = egui::Button::new(RichText::new(t).size(13.0).color(fg))
+            .wrap()
+            .fill(if picked { p.primary.gamma_multiply(0.1) } else { Color32::TRANSPARENT })
+            .stroke(Stroke::new(1.0, line))
+            .corner_radius(10.0)
+            .min_size(vec2(0.0, 32.0))
+            .sense(egui::Sense::hover());
+        ui.add(b);
     }
 }
 
@@ -632,6 +811,70 @@ fn cell(r: &Value, c: &Value, p: &Palette) -> Cell {
     Cell { text, sub, color, italic }
 }
 
+/// A message card's table as the web's CardTable: every cell bordered, the header row muted and semibold, text wraps
+/// (12 × 8 padding). Column widths follow each column's longest text (web table auto layout), at least 48 pt.
+/// ponytail: no "Abrir em tela cheia" dialog; the table is always inline.
+fn card_table(ui: &mut Ui, heads: &[String], rows: &[(bool, Vec<Cell>)], p: &Palette) {
+    let n = heads.len().max(rows.iter().map(|r| r.1.len()).max().unwrap_or(0)).max(1);
+    let total = ui.available_width();
+    let longest: Vec<f32> = (0..n)
+        .map(|i| {
+            let body = rows.iter().filter_map(|r| r.1.get(i)).map(|c| c.text.chars().count()).max().unwrap_or(0);
+            (heads.get(i).map_or(0, |h| h.chars().count()).max(body) as f32).clamp(4.0, 40.0)
+        })
+        .collect();
+    // a column is never narrower than its longest word (the web breaks lines between words)
+    let word = |i: usize| {
+        let cells = heads.get(i).into_iter().chain(rows.iter().filter_map(|r| r.1.get(i)).map(|c| &c.text));
+        cells.flat_map(|t| t.split_whitespace()).map(|w| w.chars().count()).max().unwrap_or(0) as f32 * 8.0 + 26.0
+    };
+    let sum: f32 = longest.iter().sum();
+    let widths: Vec<f32> = longest.iter().enumerate().map(|(i, l)| (total * l / sum).max(word(i)).max(48.0)).collect();
+    // ponytail: wider than the card when the words don't fit; scroll when real tables need it
+    let over = widths.iter().sum::<f32>() - total;
+    let widths: Vec<f32> = if over > 0.0 {
+        let slack: f32 = widths.iter().enumerate().map(|(i, w)| w - word(i).max(48.0)).sum();
+        widths.iter().enumerate().map(|(i, w)| w - (w - word(i).max(48.0)) * (over / slack.max(1.0)).min(1.0)).collect()
+    } else {
+        widths
+    };
+    let line = Stroke::new(1.0, p.border);
+    let row = |ui: &mut Ui, cells: Vec<(String, Option<Color32>)>, head: bool| {
+        let top = ui.cursor().min;
+        // each cell sized by its own wrapped text; the row is as tall as the tallest
+        let galleys: Vec<_> = widths
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let (t, c) = cells.get(i).cloned().unwrap_or_default();
+                let font = if head { semibold(14.0) } else { egui::FontId::proportional(14.0) };
+                ui.painter().layout(t, font, c.unwrap_or(p.foreground), w - 24.0)
+            })
+            .collect();
+        let h = galleys.iter().map(|g| g.size().y).fold(0.0, f32::max) + 16.0;
+        let r = egui::Rect::from_min_size(top, vec2(widths.iter().sum(), h));
+        ui.allocate_rect(r, egui::Sense::hover());
+        if head {
+            ui.painter().rect_filled(r, 0.0, p.muted);
+        }
+        let mut x = top.x;
+        for (g, w) in galleys.into_iter().zip(&widths) {
+            ui.painter().galley(egui::pos2(x + 12.0, top.y + 8.0), g, p.foreground);
+            ui.painter().rect_stroke(egui::Rect::from_min_size(egui::pos2(x, top.y), vec2(*w, h)), 0.0, line, egui::StrokeKind::Middle);
+            x += w;
+        }
+    };
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if !heads.is_empty() {
+            row(ui, heads.iter().map(|h| (h.clone(), None)).collect(), true);
+        }
+        for (_, r) in rows.iter().take(MAX_ROWS) {
+            row(ui, r.iter().map(|c| (c.text.clone(), c.color)).collect(), false);
+        }
+    });
+}
+
 /// The card's `headers`+`rows` (lists of text), or `columns`+`rows` of objects filtered by `where`.
 /// A row with a `children` list is a branch: drawn bold on a muted band, its children under it.
 fn table(ui: &mut Ui, props: &Value, sc: Scope, p: &Palette) {
@@ -653,6 +896,9 @@ fn table(ui: &mut Ui, props: &Value, sc: Scope, p: &Palette) {
         let body = rows.iter().map(|r| (false, r.as_array().into_iter().flatten().map(|v| plain(text(v))).collect()));
         (heads.map(|h| text(h.get("label").unwrap_or(h))).collect(), body.collect())
     };
+    if sc.card.is_some() {
+        return card_table(ui, &heads, &cells, p);
+    }
     let gap = 8.0;
     let total = ui.available_width();
     let n = heads.len().max(cells.first().map_or(0, |c| c.1.len())).max(1);
@@ -716,7 +962,7 @@ mod tests {
     #[test]
     fn bindings() {
         let state = json!({"q": "ab", "n": 0, "rooms": [{"t": "Abc", "new": 2}, {"t": "xyz", "new": 0}], "f": "novas"});
-        let sc = Scope { state: &state, item: None };
+        let sc = Scope { state: &state, item: None, card: None };
         assert_eq!(sc.resolve(&json!({"$state": "/q"})), json!("ab"));
         assert_eq!(sc.resolve(&json!({"$state": "/missing"})), Value::Null);
         assert_eq!(sc.resolve(&json!({"a": ["${/q}-${/n}", "${/nope}!"]})), json!({"a": ["ab-0", "!"]}));
@@ -727,14 +973,14 @@ mod tests {
         assert_eq!(sc.resolve(&json!({"$count": "/rooms", "where": rule})), json!(1));
 
         let it = json!({"title": "Sala", "n": 3});
-        let si = Scope { state: &state, item: Some(("item", &it)) };
+        let si = Scope { state: &state, item: Some(("item", &it)), card: None };
         assert_eq!(si.resolve(&json!("${item.title} (${item.n}) ${/q}")), json!("Sala (3) ab"));
         assert_eq!(si.resolve(&json!({"$item": "n"})), json!(3));
         assert_eq!(sc.resolve(&json!({"$item": "n"})), Value::Null);
 
         // a pointer with a template (the period switch of apps/gastos.json)
         let per = json!({"period": "7d", "periods": {"7d": {"sub": "sete"}}});
-        assert_eq!(Scope { state: &per, item: None }.resolve(&json!({"$state": "/periods/${/period}/sub"})), json!("sete"));
+        assert_eq!(Scope { state: &per, item: None, card: None }.resolve(&json!({"$state": "/periods/${/period}/sub"})), json!("sete"));
 
         assert!(sc.cond(&json!({"$state": "/q"})));
         assert!(!sc.cond(&json!({"$state": "/n"})));
@@ -793,5 +1039,108 @@ mod tests {
         let (named, _) = NativeApp::from_spec("x", json!({"root": "c", "state": {"$file": "../etc/x.json"}, "elements": {}}));
         assert_eq!(named.file_request(), None);
         assert!(valid_file("data/painel-1.json") && !valid_file("data/a/b.json") && !valid_file("apps/x.json"));
+    }
+
+    fn ctx() -> egui::Context {
+        let c = egui::Context::default();
+        crate::install_fonts(&c);
+        c
+    }
+
+    /// One frame of a message card at 600 pt (a chat column), with these input events; the text drawn (with each
+    /// galley's rect) and what the card asks of the room.
+    fn frame(ctx: &egui::Context, app: &mut NativeApp, cx: CardCx, events: Vec<egui::Event>) -> (Vec<(String, egui::Rect)>, CardOut) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 1400.0))),
+            events,
+            ..Default::default()
+        };
+        let mut got = CardOut::default();
+        let mut out = ctx.run_ui(input, |ui| got = app.card_ui(ui, &crate::theme::LIGHT, cx));
+        out.textures_delta.clear();
+        let texts = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()))),
+                _ => None,
+            })
+            .collect();
+        (texts, got)
+    }
+
+    /// The cards of bench/cards.json as the server stores them (bench/cards.stored.json, made by the web's cardOf).
+    #[test]
+    fn message_cards_draw_like_the_web() {
+        let stored: Value = serde_json::from_str(include_str!("../bench/cards.stored.json")).unwrap();
+        let file = serde_json::from_str::<Value>(include_str!("../bench/cards.json")).unwrap()["file"].to_string();
+        let cx = CardCx { actionable: false, picked: None };
+        let draw = |name: &str, setup: &dyn Fn(&mut NativeApp)| {
+            let ctx = ctx();
+            let mut app = NativeApp::from_card(&stored[name]);
+            setup(&mut app);
+            frame(&ctx, &mut app, cx, vec![]);
+            frame(&ctx, &mut app, cx, vec![]).0
+        };
+        let has = |t: &[(String, egui::Rect)], s: &str| t.iter().any(|(x, _)| x.contains(s));
+        let none = |_: &mut NativeApp| {};
+
+        // two long Fields split the card: each column ~half of it, the text wraps inside (it was ~0 wide)
+        let t = draw("columns", &none);
+        let col = |s: &str| t.iter().find(|(x, _)| x.starts_with(s)).unwrap().1;
+        let (a, b) = (col("Clicar numa"), col("Prompts de apps"));
+        assert!(b.width() > 200.0 && a.width() > 200.0 && b.left() > a.right(), "{a:?} {b:?}");
+        assert!(has(&t, "Epic") && has(&t, "Commit"));
+
+        // charts from the stored (normalized) props
+        let t = draw("area", &none);
+        assert!(has(&t, "LLMs") && has(&t, "Router") && has(&t, "US$ 3,48") && has(&t, "vs 7 dias antes"), "{t:?}");
+        assert!(!t.iter().any(|(x, _)| x.contains("series precisa") || x.contains("ainda não")));
+        assert!(has(&draw("bars", &none), "Durable Objects"));
+
+        // the table: $count and `where` (Toggle `gt`, Select `eq` with `when`, search `contains`)
+        let t = draw("table", &none);
+        assert!(t.iter().any(|(x, _)| x == "8") && has(&t, "títulos (Haiku)"));
+        let t = draw("table", &|a| set(&mut a.state, "/caros", json!(true)));
+        assert!(t.iter().any(|(x, _)| x == "6") && !has(&t, "títulos (Haiku)"));
+        let t = draw("table", &|a| {
+            set(&mut a.state, "/ramo", json!("Modelos"));
+            set(&mut a.state, "/q", json!("haiku"));
+        });
+        assert!(t.iter().any(|(x, _)| x == "2") && has(&t, "router (Haiku)") && !has(&t, "D1 ·"));
+
+        // $file: the room file's keys over the inline state, and the "Atualizado …" footer
+        let mut app = NativeApp::from_card(&stored["file"]);
+        assert_eq!(app.file_request(), Some("data/demo.json"));
+        app.file_loaded(Ok(file));
+        let t = frame(&ctx(), &mut app, cx, vec![]).0;
+        assert!(has(&t, "Total no arquivo: US$ 12.5") && has(&t, "Atualizado") && has(&t, "Cloudflare"), "{t:?}");
+    }
+
+    #[test]
+    fn card_buttons_switch_tabs_and_reply() {
+        let stored: Value = serde_json::from_str(include_str!("../bench/cards.stored.json")).unwrap();
+        let ctx = ctx();
+        let mut app = NativeApp::from_card(&stored["tabs"]);
+        let cx = CardCx { actionable: true, picked: None };
+        let click = |r: egui::Rect| {
+            let pos = r.center();
+            let b = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            vec![egui::Event::PointerMoved(pos), b(true), b(false)]
+        };
+        let (t, out) = frame(&ctx, &mut app, cx, vec![]);
+        assert!(t.iter().any(|(x, _)| x.contains("Modelos custaram")) && !t.iter().any(|(x, _)| x.contains("O maior custo")));
+        // setState: "Cloudflare" switches the tab in this viewer's card
+        let tab = t.iter().find(|(x, _)| x == "Cloudflare").unwrap().1;
+        frame(&ctx, &mut app, cx, click(tab));
+        let (t, _) = frame(&ctx, &mut app, cx, vec![]);
+        assert!(t.iter().any(|(x, _)| x.contains("O maior custo")) && !t.iter().any(|(x, _)| x.contains("Modelos custaram")));
+        // reply: the action's text is the answer to post
+        let (_, got) = frame(&ctx, &mut app, cx, click(out.answer_rect.unwrap()));
+        assert_eq!(got.answer.as_deref(), Some("Gostei das demos: quero esses gráficos no app de gastos."));
+        // answered: no button, the picked one shows ✓
+        let done = CardCx { actionable: false, picked: Some("Gostei das demos: quero esses gráficos no app de gastos.") };
+        let (t, got) = frame(&ctx, &mut app, done, vec![]);
+        assert!(got.answer_rect.is_none() && t.iter().any(|(x, _)| x.starts_with("✓ Gostei")));
     }
 }

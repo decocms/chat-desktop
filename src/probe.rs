@@ -158,6 +158,7 @@ impl Probe {
             "new_room_dialog" => Some([tap("rail_new"), wait(3), text("Sala criada pelo bench"), wait(1), enter(), wait(3)].concat()),
             "new_dm_dialog" => Some([tap("rail_home"), wait(3), tap("new_dm"), wait(3), text("bia@example.test"), wait(3), tap("dm_person"), wait(3), text("oi"), tap("dm_send"), wait(3)].concat()),
             "people_panel" => Some([tap("people_button"), wait(4)].concat()),
+            "card_set_state" => Some([tap("card_set"), wait(4)].concat()),
             "pins_panel" => Some([tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
             "files_panel" => Some([tap("more"), wait(3), tap("more_files"), wait(3), tap("file_tile"), wait(3)].concat()),
             w if w.starts_with("write_") => Some(crate::actions::probe_script(w)),

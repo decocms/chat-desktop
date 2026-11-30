@@ -1,0 +1,113 @@
+{
+  "_": "Message cards for the bench and src/native_app.rs tests: the shapes of the deco-chat-product demos (chat #663/#666) and of the 'No ar' card with two long Fields, with sample data. `file` is uploaded as the room file data/demo.json.",
+  "file": {
+    "updated_at": "2026-11-30T02:33:54Z",
+    "total": 12.5,
+    "daily": [
+      {"dia": "2026-11-01", "cloudflare": 0.2}, {"dia": "2026-11-02", "cloudflare": 0.4}, {"dia": "2026-11-03", "cloudflare": 0.3},
+      {"dia": "2026-11-04", "cloudflare": 0.9}, {"dia": "2026-11-05", "cloudflare": 1.1}, {"dia": "2026-11-06", "cloudflare": 0.8},
+      {"dia": "2026-11-07", "cloudflare": 1.4}, {"dia": "2026-11-08", "cloudflare": 1.2}, {"dia": "2026-11-09", "cloudflare": 1.9},
+      {"dia": "2026-11-10", "cloudflare": 2.1}, {"dia": "2026-11-11", "cloudflare": 2.2}
+    ]
+  },
+  "cards": [
+    {
+      "name": "columns",
+      "text": "Deploy",
+      "card": {"root": "c", "elements": {
+        "c": {"type": "Card", "props": {"title": "🚀 No ar · 1a2b3c4"}, "children": ["f", "a"]},
+        "f": {"type": "Fields", "props": {}, "children": ["f1", "f2"]},
+        "f1": {"type": "Field", "props": {"label": "Opções de agent", "value": "Clicar numa opção não apaga mais o que você digitou: a opção vai na primeira linha e seu texto fica embaixo."}, "children": []},
+        "f2": {"type": "Field", "props": {"label": "Sugestões de prompt", "value": "Prompts de apps e painéis vazios entram depois do seu texto, sem substituir."}, "children": []},
+        "a": {"type": "Actions", "props": {}, "children": ["b1", "b2"]},
+        "b1": {"type": "LinkButton", "props": {"label": "Epic", "url": "#ebe7c4b3e"}, "children": []},
+        "b2": {"type": "LinkButton", "props": {"label": "Commit", "url": "https://github.com/decocms/chat"}, "children": []}
+      }}
+    },
+    {
+      "name": "area",
+      "text": "Demo 1: AreaChart empilhado + Stat com delta e sparkline.",
+      "card": {"root": "c", "elements": {
+        "c": {"type": "Card", "props": {"title": "Gastos com IA · 14 dias"}, "children": ["f", "ch"]},
+        "f": {"type": "Fields", "props": {}, "children": ["s1", "s2", "s3"]},
+        "s1": {"type": "Stat", "props": {"label": "Total 14 dias", "value": 3.48, "format": "currency", "currency": "USD", "trend": [0.05, 0.1, 0.08, 0.2, 0.15, 0.3, 0.22, 0.25, 0.18, 0.35, 0.4, 0.28, 0.45, 0.42]}, "children": []},
+        "s2": {"type": "Stat", "props": {"label": "Últimos 7 dias", "value": 1.57, "format": "currency", "currency": "USD", "delta": 0.83, "deltaLabel": "vs 7 dias antes", "good": "down"}, "children": []},
+        "s3": {"type": "Stat", "props": {"label": "Média por dia (7d)", "value": 0.224, "format": "currency", "currency": "USD"}, "children": []},
+        "ch": {"type": "AreaChart", "props": {"title": "US$ por dia", "x": "dia", "stack": true, "format": "currency", "currency": "USD", "height": 220,
+          "series": [{"field": "LLMs"}, {"field": "Jev"}, {"field": "Router"}],
+          "data": [
+            {"dia": "2026-11-17", "LLMs": 0.02, "Jev": 0.01, "Router": 0.02}, {"dia": "2026-11-18", "LLMs": 0.05, "Jev": 0.03, "Router": 0.02},
+            {"dia": "2026-11-19", "LLMs": 0.04, "Jev": 0.02, "Router": 0.02}, {"dia": "2026-11-20", "LLMs": 0.12, "Jev": 0.05, "Router": 0.03},
+            {"dia": "2026-11-21", "LLMs": 0.08, "Jev": 0.04, "Router": 0.03}, {"dia": "2026-11-22", "LLMs": 0.18, "Jev": 0.08, "Router": 0.04},
+            {"dia": "2026-11-23", "LLMs": 0.12, "Jev": 0.06, "Router": 0.04}, {"dia": "2026-11-24", "LLMs": 0.15, "Jev": 0.06, "Router": 0.04},
+            {"dia": "2026-11-25", "LLMs": 0.1, "Jev": 0.05, "Router": 0.03}, {"dia": "2026-11-26", "LLMs": 0.2, "Jev": 0.1, "Router": 0.05},
+            {"dia": "2026-11-27", "LLMs": 0.24, "Jev": 0.11, "Router": 0.05}, {"dia": "2026-11-28", "LLMs": 0.16, "Jev": 0.08, "Router": 0.04},
+            {"dia": "2026-11-29", "LLMs": 0.27, "Jev": 0.12, "Router": 0.06}, {"dia": "2026-11-30", "LLMs": 0.25, "Jev": 0.11, "Router": 0.06}
+          ]}, "children": []}
+      }}
+    },
+    {
+      "name": "bars",
+      "text": "Demo 2: BarChart horizontal.",
+      "card": {"root": "c", "elements": {
+        "c": {"type": "Card", "props": {"title": "Cloudflare · US$ por recurso (30 dias)"}, "children": ["b"]},
+        "b": {"type": "BarChart", "props": {"x": "recurso", "series": [{"field": "US$"}], "horizontal": true, "format": "currency", "currency": "USD", "height": 260,
+          "data": [
+            {"recurso": "D1 · linhas escritas", "US$": 5.63}, {"recurso": "Durable Objects · linhas lidas", "US$": 2.05},
+            {"recurso": "Workers · requisições", "US$": 1.2}, {"recurso": "R2 · armazenamento", "US$": 0.62},
+            {"recurso": "KV · leituras", "US$": 0.31}, {"recurso": "D1 · linhas lidas", "US$": 0.12}
+          ]}, "children": []}
+      }}
+    },
+    {
+      "name": "table",
+      "text": "Demo 3: tabela filtrável.",
+      "card": {"root": "c",
+        "state": {"ramo": "", "q": "", "caros": false, "rows": [
+          {"ramo": "Cloudflare", "folha": "D1 · linhas escritas", "preco": "US$ 1,00 / 1M", "usd": 5.63, "usdText": "US$ 5,63"},
+          {"ramo": "Fixos", "folha": "Workers Paid (base)", "preco": "US$ 5 / mês", "usd": 5.0, "usdText": "US$ 5,00"},
+          {"ramo": "Cloudflare", "folha": "Durable Objects · linhas lidas", "preco": "US$ 0,001 / 1M", "usd": 2.05, "usdText": "US$ 2,05"},
+          {"ramo": "Modelos", "folha": "classify (DeepSeek)", "preco": "por token", "usd": 1.9, "usdText": "US$ 1,90"},
+          {"ramo": "Modelos", "folha": "router (Haiku)", "preco": "por token", "usd": 0.4, "usdText": "US$ 0,40"},
+          {"ramo": "Cloudflare", "folha": "KV · leituras", "preco": "US$ 0,50 / 1M", "usd": 0.31, "usdText": "US$ 0,31"},
+          {"ramo": "Cloudflare", "folha": "D1 · linhas lidas", "preco": "US$ 0,001 / 1M", "usd": 0.04, "usdText": "US$ 0,04"},
+          {"ramo": "Modelos", "folha": "títulos (Haiku)", "preco": "por token", "usd": 0.02, "usdText": "US$ 0,02"}
+        ]},
+        "elements": {
+        "c": {"type": "Card", "props": {"title": "Todas as folhas de gasto (30 dias)"}, "children": ["sel", "q", "tg", "n", "t"]},
+        "sel": {"type": "Select", "props": {"label": "Ramo", "bind": "/ramo", "options": [{"label": "Todos", "value": ""}, {"label": "Cloudflare", "value": "Cloudflare"}, {"label": "Modelos", "value": "Modelos"}, {"label": "Fixos", "value": "Fixos"}]}, "children": []},
+        "q": {"type": "TextInput", "props": {"label": "Buscar", "placeholder": "ex.: D1", "bind": "/q"}, "children": []},
+        "tg": {"type": "Toggle", "props": {"label": "Só acima de US$ 0,10", "bind": "/caros"}, "children": []},
+        "n": {"type": "Text", "props": {"text": {"$count": "/rows", "where": [{"field": "ramo", "eq": {"$state": "/ramo"}, "when": {"$state": "/ramo"}}, {"field": "folha", "contains": {"$state": "/q"}}, {"field": "usd", "gt": 0.1, "when": {"$state": "/caros"}}]}}, "children": []},
+        "t": {"type": "Table", "props": {"columns": [{"header": "Ramo", "field": "ramo"}, {"header": "Folha", "field": "folha"}, {"header": "Preço", "field": "preco"}, {"header": "US$", "field": "usdText"}], "rows": {"$state": "/rows"},
+          "where": [{"field": "ramo", "eq": {"$state": "/ramo"}, "when": {"$state": "/ramo"}}, {"field": "folha", "contains": {"$state": "/q"}}, {"field": "usd", "gt": 0.1, "when": {"$state": "/caros"}}]}, "children": []}
+      }}
+    },
+    {
+      "name": "file",
+      "text": "Demo 4: $file lendo data/demo.json.",
+      "card": {"root": "c", "state": {"$file": "data/demo.json", "daily": [], "total": 0}, "elements": {
+        "c": {"type": "Card", "props": {"title": "Cloudflare por dia (do arquivo)"}, "children": ["s", "l"]},
+        "s": {"type": "Text", "props": {"text": "Total no arquivo: US$ ${/total}"}, "children": []},
+        "l": {"type": "LineChart", "props": {"data": {"$state": "/daily"}, "x": "dia", "series": [{"field": "cloudflare", "label": "Cloudflare"}], "format": "currency", "currency": "USD"}, "children": []}
+      }}
+    },
+    {
+      "name": "tabs",
+      "text": "Demo 5: setState (abas) e reply.",
+      "card": {"root": "c", "state": {"aba": "ia"}, "elements": {
+        "c": {"type": "Card", "props": {"title": "Abas com setState"}, "children": ["tabs", "ia", "cf", "d", "a2"]},
+        "tabs": {"type": "Actions", "props": {}, "children": ["b1", "b2"]},
+        "b1": {"type": "Button", "props": {"label": "IA", "action": {"setState": {"/aba": "ia"}}}, "children": []},
+        "b2": {"type": "Button", "props": {"label": "Cloudflare", "action": {"setState": {"/aba": "cf"}}}, "children": []},
+        "ia": {"type": "Section", "props": {"title": "IA"}, "children": ["iat"], "visible": {"eq": [{"$state": "/aba"}, "ia"]}},
+        "iat": {"type": "Text", "props": {"text": "Modelos custaram US$ 3,48 em 30 dias; o maior é classify."}, "children": []},
+        "cf": {"type": "Section", "props": {"title": "Cloudflare"}, "children": ["cft"], "visible": {"eq": [{"$state": "/aba"}, "cf"]}},
+        "cft": {"type": "Text", "props": {"text": "O maior custo é D1 linhas escritas (US$ 5,63 em 30 dias)."}, "children": []},
+        "d": {"type": "Divider", "props": {}, "children": []},
+        "a2": {"type": "Actions", "props": {}, "children": ["r"]},
+        "r": {"type": "Button", "props": {"label": "Gostei, quero isso no app de gastos", "style": "primary", "action": {"reply": "Gostei das demos: quero esses gráficos no app de gastos."}}, "children": []}
+      }}
+    }
+  ]
+}

@@ -27,6 +27,14 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   memory + disk cache (`~/Library/Caches/deco-chat-desktop/images/`), 1-minute negative cache. Live only (read_room has no versions).
 - `src/native_app.rs`: native apps, a JSON UI spec (the web card catalog + json-render state/bindings/inputs/actions)
   drawn by egui, no webview. Built-in specs in `apps/*.json`; callTool is limited to read-only tools.
+  Message cards use the same engine (`NativeApp::from_card` + `card_ui`, web CardView, chat #663/#666): one per message
+  in `App::cards` with this viewer's own state; an element's stored `dyn` (props with bindings) draws, else its normalized
+  props (charts as `labels`/`series[].values`, Sparkline `values`, Table `headers`/`rows`). Card layout as the web's: title,
+  body, each Actions in a muted footer band, Fields in 2 equal columns, bordered table. Buttons: `setState` runs locally,
+  `callTool` is shown off, else `reply`/`value`/label is your answer (`card_answer`); LinkButton `#e…`/`#doc`/`#app:room/…`
+  go there, http opens the browser. `$file` loads with key `m:<id>` (CLI session, like room apps).
+  Fixtures: `bench/cards.json` (raw) and `bench/cards.stored.json` (what the server stores: regenerate with the chat
+  checkout's `shared/card.ts` `cardOf` when the catalog changes); unit tests render them headless.
 - `src/composer.rs`: the web's composer. `+` menu (native open panel, `src/mac.rs`), drop on the window, ⌘V of an image
   (`mac.rs` watches ⌘V: egui-winit drops it when the clipboard has no text). Files upload at once as the person
   (`POST /api/books/<id>/files`, raw body + `x-filename`) and show as chips; the message carries their ids (`msg.files`).
@@ -73,6 +81,8 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 - Arquivos lists the files of the messages read_room gives (newest 40), not the room's whole file list; People has no
   presence (read_room has none). The home's list is the inbox's rooms with news, not the web's "waits".
 - Dates ("Hoje", weekdays) stay Portuguese; emoji inside message text are monochrome.
+- Message cards: no "Abrir em tela cheia" for tables, no `#m<id>` scroll-to-message; a `$file` card needs the CLI session.
+  The web collapses "🚀 No ar" deploy cards into a quiet line; the desktop draws them as cards.
 
 ## Run
 ```bash
@@ -131,4 +141,6 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
 - Writes: `write_*` checks run in a room of their own; each seeds a target, does the write on the web and on the
   desktop (`DECO_PROBE=write_…`, `DECO_PROBE_MSG=<id>`; only these probes really send, and only to a loopback origin),
   then reads the room's state as ana to check it landed.
+- Cards: a "Sala de cards" room with one thread per card of `bench/cards.json` (states `card-<name>`; `data/demo.json`
+  uploaded with `upload_file`), the check `card_set_state` and the write `write_card_reply`.
 - `bench/GAPS.md`: the prioritized gap list, one subagent task per item.

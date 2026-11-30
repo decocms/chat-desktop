@@ -898,7 +898,7 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         "write_thread_status" => [at("status_pill"), wait(3), at("status_review"), wait(3)].concat(),
         "write_choice" => [at("choice_0"), wait(3), at("composer"), enter(), wait(3)].concat(),
         "write_choice_multi" => [at("choice_0"), wait(20), at("choice_1"), wait(3), at("composer"), enter(), wait(3)].concat(),
-        "write_card_answer" => [at("card_answer"), wait(3)].concat(),
+        "write_card_answer" | "write_card_reply" => [at("card_answer"), wait(3)].concat(),
         "write_permission" => [at("perm_aprovar"), wait(3), at("confirm_ok"), wait(3)].concat(),
         "write_poll_vote" => [at("vote_0"), wait(3)].concat(),
         "write_poll_close" => [at("poll_close"), wait(3), at("confirm_ok"), wait(3)].concat(),

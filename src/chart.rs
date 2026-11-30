@@ -149,6 +149,38 @@ fn num(v: &Value) -> Option<f64> {
 impl Chart {
     /// Props as resolved from the spec; the same limits as shared/card.ts.
     pub fn parse(kind: Kind, p: &Value) -> Result<Chart, String> {
+        // a message card as the server stores it (shared/card.ts seriesChart): `labels` + `series[{label, slot, values}]`
+        if let Some(labels) = p["labels"].as_array() {
+            let series: Vec<Series> = p["series"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .take(8)
+                .enumerate()
+                .map(|(i, s)| Series {
+                    label: crate::native_app::text(&s["label"]),
+                    slot: s["slot"].as_u64().map_or(i, |n| n as usize % 8),
+                    values: s["values"].as_array().into_iter().flatten().map(num).collect(),
+                })
+                .collect();
+            if series.is_empty() {
+                return Err("series precisa de 1 a 8 itens".into());
+            }
+            let dom = |i: usize| num(&p["yDomain"][i]);
+            return Ok(Chart {
+                kind,
+                title: crate::native_app::text(&p["title"]),
+                xs: labels.iter().map(crate::native_app::text).collect(),
+                legend: p["legend"].as_bool().unwrap_or(series.len() > 1),
+                series,
+                stack: p["stack"].as_bool().unwrap_or(false),
+                horizontal: kind == Kind::Bar && p["horizontal"].as_bool().unwrap_or(false),
+                fmt: Fmt::of(p),
+                domain: (dom(0), dom(1)),
+                height: p["height"].as_f64().map_or(200.0, |h| h.clamp(120.0, 480.0) as f32),
+                baseline: None,
+            });
+        }
         let data = p["data"].as_array().map(Vec::as_slice).unwrap_or_default();
         let cap = if kind == Kind::Bar { 60 } else { 366 };
         if data.len() > cap {

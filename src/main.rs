@@ -287,6 +287,9 @@ struct App {
     bench: (u32, Duration),
     /// The doc's inline apps (`[[app:room/<name>]]` with an `apps/<name>.json`), by name, for the open room.
     doc_apps: HashMap<String, DocApp>,
+    /// Message cards by message id, with the card they were built from (a rewritten card starts over): each keeps
+    /// this viewer's own state (inputs, setState), like the web's CardView. Key `m:<id>` for their `$file` read.
+    cards: HashMap<i64, (serde_json::Value, NativeApp)>,
     /// (frames, total) of the doc pane's render time once its apps are loaded.
     doc_bench: (u32, Duration),
     /// Where back goes: (room, view) before each navigation. Back = ⌘[, the mouse back button, a two-finger swipe right.
@@ -383,6 +386,7 @@ impl App {
             native: None,
             bench: (0, Duration::ZERO),
             doc_apps: HashMap::new(),
+            cards: HashMap::new(),
             doc_bench: (0, Duration::ZERO),
             history: vec![],
             swipe: 0.0,
@@ -444,6 +448,7 @@ impl App {
     fn app_for(&mut self, key: &Option<String>) -> Option<&mut NativeApp> {
         match key {
             None => self.native.as_mut(),
+            Some(k) if k.starts_with("m:") => self.cards.get_mut(&k[2..].parse::<i64>().ok()?).map(|(_, a)| a),
             Some(k) => match self.doc_apps.get_mut(k) {
                 Some(DocApp::App(a)) => Some(a),
                 _ => None,
@@ -462,8 +467,38 @@ impl App {
             self.view = View::Main;
             self.app = None;
             self.doc_apps.clear();
+            self.cards.clear();
         }
         self.tx.send(Cmd::Room(id.to_string())).ok();
+    }
+
+    /// A message's card (web CardView), drawn by the native app engine with this viewer's own state; its `$file` is
+    /// read once, when the card is first drawn.
+    fn card_ui(&mut self, ui: &mut egui::Ui, id: i64, card: &serde_json::Value, cx: native_app::CardCx, p: &Palette) -> native_app::CardOut {
+        if self.cards.get(&id).is_none_or(|(c, _)| c != card) {
+            let a = NativeApp::from_card(card);
+            if let (Some(file), Some(room)) = (a.file_request(), self.room_id.clone()) {
+                self.tx.send(Cmd::File { room, file: file.into(), key: Some(format!("m:{id}")) }).ok();
+            }
+            self.cards.insert(id, (card.clone(), a));
+        }
+        let (_, a) = self.cards.get_mut(&id).expect("just inserted");
+        a.card_ui(ui, p, cx)
+    }
+
+    /// A card's LinkButton to a room place: `#app:room/<name>` opens that app, `#e<id>` that thread, `#doc` the doc.
+    /// ponytail: `#m<id>` (a message) and `#doc:<epic>` go to the thread view only; scroll-to-message when asked.
+    fn card_link(&mut self, url: &str) {
+        if let Some(name) = apps::card_link(url) {
+            self.open_app(name);
+        } else if let Some(e) = url.strip_prefix("#e") {
+            self.go(View::Epic(e.to_string()));
+        } else if let Some(e) = url.strip_prefix("#doc:") {
+            self.go(View::Epic(e.to_string()));
+            self.show_doc = true;
+        } else if url == "#doc" {
+            self.show_doc = true;
+        }
     }
 
     /// A view change inside the room that back can undo.
@@ -682,7 +717,7 @@ enum TaskAct {
     Assign(String, String),
 }
 
-fn install_fonts(ctx: &egui::Context) {
+pub(crate) fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
         "inter".into(),
@@ -1116,6 +1151,15 @@ impl App {
                 // flipped on screen and written (the reference server may have it either way when this runs)
                 let flipped = task_done != (p.before == 1.0);
                 (flipped && p.sent.as_deref().is_some_and(|s| s.starts_with("task.toggle")), format!("first task done: {} → {task_done}, write: {:?}", p.before == 1.0, p.sent))
+            }
+            "card_set_state" => {
+                // a card whose state moved off its initial one (its `$file` keys aside)
+                let changed = self.cards.values().any(|(c, a)| {
+                    let mut init = c["state"].as_object().cloned().unwrap_or_default();
+                    init.remove("$file");
+                    a.state().as_object().is_some_and(|s| init.iter().any(|(k, v)| s.get(k) != Some(v)))
+                });
+                (changed, format!("a card's state changed after the click: {changed}"))
             }
             "message_hover_toolbar" => { let t = self.hits.contains_key("msg_toolbar"); (t, if t { "toolbar drawn over the hovered message" } else { "no hover toolbar drawn" }.to_string()) }
             w if w.starts_with("write_") => match actions::write_verdict(&self.error, self.acts.done, p.sent.as_deref(), p.missing, self.frames_loaded > 1500) {
@@ -1911,13 +1955,21 @@ impl App {
                         }
                         copy = Some(text);
                         let (actionable, picked) = (self.can_answer(room, m), actions::answer_of(room, m).map(|a| display_text(&a.text)));
-                        if actionable && m.card.is_some() {
-                            self.hits.remove("card_answer"); // the newest card's first button
-                        }
-                        match m.card.as_ref().and_then(|c| card_view(ui, c, actionable, picked.as_deref(), &mut self.hits, p)) {
-                            Some(CardAct::App(name)) => self.open_app(&name),
-                            Some(CardAct::Answer(v)) => self.card_answer(m, &v),
-                            None => {}
+                        if let Some(card) = &m.card {
+                            ui.add_space(6.0); // web pt-1.5
+                            let out = self.card_ui(ui, m.id, card, native_app::CardCx { actionable, picked: picked.as_deref() }, p);
+                            if let Some(r) = out.answer_rect {
+                                self.hits.insert("card_answer".into(), r); // the newest card's first button
+                            }
+                            if let Some(r) = out.set_rect {
+                                self.hits.insert("card_set".into(), r);
+                            }
+                            if let Some(v) = out.answer {
+                                self.card_answer(m, &v);
+                            }
+                            if let Some(l) = out.link {
+                                self.card_link(&l);
+                            }
                         }
                         if let Some(c) = &m.choices {
                             self.choices(ui, room, m, c, p);
@@ -2447,105 +2499,6 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
         ui.painter().rect_filled(resp.rect, 14.0, p.accent.gamma_multiply(0.5));
     }
     resp
-}
-
-enum CardAct {
-    App(String),
-    Answer(String),
-}
-
-/// The web's card catalog, minimum: title/subtitle, Text, Fields, Table rows. A Button answers the card (its value,
-/// else its label, posted as your reply: web CardView) while it is yours to answer; `picked` is the answer given.
-/// A room app's link (`#app:room/<name>`) opens it.
-fn card_view(ui: &mut egui::Ui, card: &serde_json::Value, actionable: bool, picked: Option<&str>, hits: &mut Hits, p: &Palette) -> Option<CardAct> {
-    let mut open = None;
-    let els = &card["elements"];
-    let root = &els[card["root"].as_str().unwrap_or("")];
-    Frame::new()
-        .fill(p.card)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(14.0)
-        .inner_margin(Margin { left: 16, right: 16, top: 14, bottom: 16 })
-        .show(ui, |ui| {
-            ui.set_max_width(576.0);
-            if let Some(t) = root["props"]["title"].as_str() {
-                ui.label(RichText::new(t).font(semibold(15.0)));
-            }
-            if let Some(s) = root["props"]["subtitle"].as_str() {
-                ui.label(RichText::new(s).size(12.0).color(p.muted_fg));
-            }
-            let cx = (actionable, picked);
-            fn walk(ui: &mut egui::Ui, els: &serde_json::Value, node: &serde_json::Value, p: &Palette, depth: u8, open: &mut Option<CardAct>, cx: (bool, Option<&str>), hits: &mut Hits) {
-                if depth > 6 {
-                    return;
-                }
-                let props = &node["props"];
-                match node["type"].as_str().unwrap_or("") {
-                    "Text" => {
-                        let t = props["text"].as_str().or(props["content"].as_str()).unwrap_or("");
-                        let rt = RichText::new(t);
-                        ui.label(match props["variant"].as_str() {
-                            Some("bold") => rt.font(semibold(14.0)),
-                            Some("muted") => rt.color(p.muted_fg),
-                            Some("code") => rt.monospace().size(12.0),
-                            _ => rt,
-                        });
-                    }
-                    "Field" => {
-                        ui.vertical(|ui| {
-                            ui.label(RichText::new(props["label"].as_str().unwrap_or("")).size(12.0).color(p.muted_fg));
-                            let v = props["value"].as_str().map(String::from).unwrap_or_else(|| props["value"].to_string());
-                            ui.label(RichText::new(v).font(semibold(15.0)));
-                        });
-                    }
-                    "LinkButton" => {
-                        let app = props["url"].as_str().and_then(apps::card_link);
-                        if ui.button(props["label"].as_str().unwrap_or("…")).clicked() && app.is_some() {
-                            *open = app.map(|a| CardAct::App(a.into()));
-                        }
-                    }
-                    "Button" => {
-                        let label = props["label"].as_str().unwrap_or("…");
-                        let value = props["value"].as_str().filter(|v| !v.is_empty()).unwrap_or(label);
-                        let (actionable, picked) = cx;
-                        let chosen = picked == Some(value);
-                        let text = if chosen { format!("✓ {label}") } else { label.to_string() };
-                        let b = egui::Button::new(RichText::new(text).color(if chosen { p.primary_fg } else { p.foreground }));
-                        let r = ui.add_enabled(actionable || chosen, if chosen { b.fill(p.primary) } else { b });
-                        if actionable {
-                            hits.entry("card_answer".into()).or_insert(r.rect);
-                        }
-                        if r.clicked() && actionable {
-                            *open = Some(CardAct::Answer(value.to_string()));
-                        }
-                    }
-                    "Divider" => {
-                        ui.separator();
-                    }
-                    _ => {}
-                }
-                if let Some(kids) = node["children"].as_array() {
-                    let grid = node["type"] == "Fields";
-                    let mut draw = |ui: &mut egui::Ui| {
-                        for k in kids {
-                            if let Some(id) = k.as_str() {
-                                walk(ui, els, &els[id], p, depth + 1, open, cx, hits);
-                            }
-                        }
-                    };
-                    if grid { ui.horizontal_wrapped(|ui| draw(ui)); } else { draw(ui); }
-                }
-            }
-            ui.add_space(8.0);
-            if let Some(kids) = root["children"].as_array() {
-                for k in kids {
-                    if let Some(id) = k.as_str() {
-                        walk(ui, els, &els[id], p, 0, &mut open, cx, hits);
-                    }
-                }
-            }
-        });
-    open
 }
 
 fn save_png(path: &str, img: &egui::ColorImage) {
