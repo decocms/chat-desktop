@@ -4,6 +4,10 @@
 // score 100·(…) capped at 79 while any critical check fails.
 //
 //   DECO_BENCH_WEB=<chat checkout with node_modules> bun bench/bench.ts [--label before] [--only a,b] [--no-checks]
+//   DECO_BENCH_PORT=8799 (default 8798: another run may hold it), DECO_BENCH_REF=main (default HEAD of the checkout)
+//
+// The desktop runs live (src/live.rs) with a person token minted here into bench/out/.home/person.json (0600,
+// DECO_PERSON_FILE): never the Keychain. DECO_LIVE=0 makes it read over /mcp as before.
 //
 // Writes bench/out/<label>/{report.json,report.md,<state>.png (web | desktop | diff)}.
 // Test data only: a local chat Worker (DEV_EMAIL, loopback) with seeded rooms; no real token, no Keychain.
@@ -18,10 +22,12 @@ const opt = (n: string) => (args.includes(`--${n}`) ? args[args.indexOf(`--${n}`
 const label = opt("label") ?? "latest";
 const only = opt("only")?.split(",");
 const OUT = join(ROOT, "bench/out", label);
-const PORT = Number(process.env.DECO_BENCH_PORT ?? 8798); // another port when a second bench runs at the same time
+const PORT = Number(process.env.DECO_BENCH_PORT ?? 8798);
+const WEB_REF = process.env.DECO_BENCH_REF ?? "HEAD";
 const base = process.env.DECO_BENCH_ORIGIN ?? `http://127.0.0.1:${PORT}`;
 const WEB_SRC = process.env.DECO_BENCH_WEB;
-const REF = join(ROOT, "bench/out/web-ref"); // our own copy of the web at the checkout's HEAD
+// our own copy of the web at the checkout's HEAD (or DECO_BENCH_REF)
+const REF = join(ROOT, WEB_REF === "HEAD" ? "bench/out/web-ref" : `bench/out/web-ref-${WEB_REF.replace(/\W/g, "_")}`);
 mkdirSync(OUT, { recursive: true });
 
 // ---------- reference Worker ----------
@@ -35,7 +41,7 @@ if (!(await up())) {
   if (!WEB_SRC && !existsSync(join(REF, "package.json"))) throw new Error(`nothing at ${base}: set DECO_BENCH_WEB to a decocms/chat checkout with node_modules`);
   if (!existsSync(join(REF, "package.json"))) {
     mkdirSync(REF, { recursive: true });
-    await $`git -C ${WEB_SRC!} archive HEAD | tar -x -C ${REF}`;
+    await $`git -C ${WEB_SRC} archive ${WEB_REF} | tar -x -C ${REF}`;
     await $`ln -s ${join(WEB_SRC, "node_modules")} ${join(REF, "node_modules")}`;
     const wr = readFileSync(join(REF, "wrangler.jsonc"), "utf8").replace(/8797/g, String(PORT));
     writeFileSync(join(REF, "wrangler.jsonc"), wr);
@@ -128,9 +134,14 @@ const EPIC = "be7c4b3e"; // the room picks 8 hex chars
 const other = await newRoom("Outra sala de teste");
 const room = await newRoom("Sala de bench");
 const token = await agentToken(page0);
-const agent = async (name: string, a: Record<string, unknown>) => {
+// The person's own token (scope person, decocms/chat#656): the desktop reads and posts live as ana with it. A server
+// without that scope grants `rooms` instead; on loopback it still acts as DEV_EMAIL on /api and /ws.
+const personTok = (await agentToken(page0, "person offline_access").catch(() => null)) ?? { access_token: token, scope: "rooms" };
+// A second agent of ana (another @name): its read is a face under the messages (the first one's ack hides its own).
+const token2 = await agentToken(page0, "rooms", "Parity bench 2");
+const agent = async (name: string, a: Record<string, unknown>, tok = token) => {
   const r = await fetch(`${base}/mcp`, {
-    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    method: "POST", headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: a } }),
   });
   const j = (await r.json()) as any;
@@ -143,18 +154,18 @@ const http = {
 };
 for (const r of [room, other]) await switchOn(r, () => agent("open_doc", { room_id: r }), http);
 /** A loopback OAuth/PKCE agent token (scope rooms), the flow of decocms/chat scripts/test-mcp.ts testAgent. */
-async function agentToken(page: any) {
+async function agentToken(page: any, scope = "rooms", client = "Parity bench"): Promise<any> {
   // plain fetch: Playwright's APIRequest breaks on redirects under Bun
   const redirect = `${base}/verification-callback`;
   const reg = await fetch(`${base}/oauth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
-    client_name: "Parity bench", redirect_uris: [redirect], grant_types: ["authorization_code"],
+    client_name: scope === "rooms" ? client : `${client} (person)`, redirect_uris: [redirect], grant_types: ["authorization_code", "refresh_token"],
     response_types: ["code"], token_endpoint_auth_method: "none",
   }) });
   const { client_id } = await reg.json();
   const b64 = (u: Uint8Array) => Buffer.from(u).toString("base64url");
   const verifier = b64(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = b64(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
-  const params = new URLSearchParams({ response_type: "code", client_id, redirect_uri: redirect, scope: "rooms",
+  const params = new URLSearchParams({ response_type: "code", client_id, redirect_uri: redirect, scope,
     code_challenge: challenge, code_challenge_method: "S256", state: "bench" });
   await page.goto(`${base}/authorize?${params}`);
   const handle = await page.locator('input[name="handle"]').getAttribute("value");
@@ -167,7 +178,8 @@ async function agentToken(page: any) {
   const t = await fetch(`${base}/oauth/token`, { method: "POST", body: new URLSearchParams({
     grant_type: "authorization_code", code, redirect_uri: redirect, client_id, code_verifier: verifier,
   }) });
-  return ((await t.json()) as { access_token: string }).access_token;
+  const tok = (await t.json()) as { access_token: string; refresh_token?: string; expires_in?: number; scope?: string };
+  return scope === "rooms" ? tok.access_token : { client_id, ...tok };
 }
 const say = (thread: string, text: string) => ({ t: "msg", thread, text, client_id: crypto.randomUUID() });
 await commands(room, [
@@ -202,15 +214,26 @@ const files = [
 await commands(other, [say("main", "Uma sala a mais para o rail."), { ...say("main", "Arquivos do bench"), files }]);
 await ctx0.close();
 console.log(`seeded: room ${room}, other ${other}, epic ${EPIC}`);
+// Live data: her agent is on the message the epic came from (ack lines, the working banner), news in the other room
+// after ana last had it open (the rail's unread badge; page0 had it open until now, which reads what arrives), and a
+// second agent of hers that read the room (a face under the messages: the first one's ack line stands for its own).
+await agent("ack", { room_id: room, message_id: anchor, model: "claude-2", status: "doing" });
+await agent("post", { room_id: other, thread: "main", text: "Novidade na outra sala." });
+// A new agent starts off in the room, and at its top (nothing new): switched on, its second read is "visto".
+await switchOn(room, () => agent("open_doc", { room_id: room }, token2), http);
+for (let i = 0; i < 2; i++) await agent("read_room", { room_id: room }, token2);
 
 // Desktop reads with the test agent's token, from a scratch VIBEBOOK_HOME (never ~/.vibebook).
 const home = join(ROOT, "bench/out/.home");
 mkdirSync(home, { recursive: true });
 writeFileSync(join(home, "session.json"), JSON.stringify({ origin: base, access_token: token, expires_at: Date.now() + 86_400_000 }));
-// The person's session for writes (uploads, posts) in a 0600 file, never the Keychain. The local Worker takes the
-// person from DEV_EMAIL on loopback, so the token is a placeholder.
 const personFile = join(home, "person.json");
-writeFileSync(personFile, JSON.stringify({ origin: base, client_id: "bench", access_token: "bench-local", refresh_token: "", expires_at: 4102444800 }), { mode: 0o600 });
+rmSync(personFile, { force: true });
+writeFileSync(personFile, JSON.stringify({
+  origin: base, client_id: personTok.client_id, access_token: personTok.access_token, refresh_token: personTok.refresh_token ?? "",
+  expires_at: Math.floor(Date.now() / 1000) + (personTok.expires_in ?? 3600),
+}), { mode: 0o600 });
+console.log(`person token: scope "${personTok.scope ?? "?"}"${/\bperson\b/.test(personTok.scope ?? "") ? "" : " (this server has no person scope: ana by DEV_EMAIL)"}`);
 
 // ---------- states ----------
 type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean };
@@ -268,17 +291,26 @@ const BIN = join(ROOT, "target/debug/deco-chat-desktop");
 function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc">, extra: Record<string, string> = {}) {
   return {
     // pt-BR like the web reference (the desktop picks its words by the locale)
-    ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", DECO_PERSON_FILE: personFile,
-    VIBEBOOK_HOME: home, DECO_ORIGIN: base, DECO_ROOM: room, DECO_THEME: s.theme,
+    ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: room, DECO_THEME: s.theme,
     DECO_SIZE: `${s.w}x${s.h}`, ...(s.epic ? { DECO_EPIC: s.epic } : {}), ...(s.doc === false ? { DECO_DOC: "0" } : {}), ...extra,
   };
 }
 let lastRun = "";
-async function run(env: Record<string, string | undefined>, ms = 45000) {
+async function run(env: Record<string, string | undefined>, ms = 45000, onLine?: (line: string) => unknown) {
   const p = Bun.spawn([BIN], { env, stdout: "pipe", stderr: "pipe" });
   let timedOut = false;
   const t = setTimeout(() => ((timedOut = true), p.kill()), ms);
-  const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  const read = async () => {
+    let all = "";
+    const dec = new TextDecoder();
+    for await (const chunk of p.stdout as any) {
+      const text = dec.decode(chunk, { stream: true });
+      all += text;
+      if (onLine) for (const l of text.split("\n")) if (l.trim()) await onLine(l.trim());
+    }
+    return all;
+  };
+  const [out, err] = await Promise.all([read(), new Response(p.stderr).text()]);
   const code = await p.exited;
   clearTimeout(t);
   lastRun = `exit ${code}${timedOut ? " (killed at timeout)" : ""}: ${err.trim().split("\n").slice(-2).join(" | ")}`;
@@ -571,6 +603,40 @@ const CHECKS: Check[] = [
     await page.locator("[data-view='files'] [data-file-id]").first().click(); await page.waitForTimeout(800);
     return page.locator("[data-file-viewer]").first().isVisible();
   } },
+  // Live (src/live.rs): what only the room socket as the person gives.
+  { id: "live_message", title: "A new message shows up without a reload", critical: true, web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-chat-message]").first().waitFor({ timeout: 15000 });
+    const text = `Ao vivo no web ${Date.now()}`;
+    await agent("post", { room_id: room, thread: "main", text });
+    return page.locator("[data-chat-message]", { hasText: text }).first().waitFor({ timeout: 10000 }).then(() => true, () => false);
+  } },
+  { id: "receipts_drawn", title: "Readers' faces (receipts) under the last message they got", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    return (await page.locator("[data-reader-read]").count()) > 0;
+  } },
+  { id: "acks_drawn", title: "An agent's ack line (\"está fazendo isso\") under its message", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    return (await page.locator("[data-ack-state]").count()) > 0;
+  } },
+  { id: "presence_drawn", title: "Your online dot", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    return page.locator('[data-status-dot="online"]').first().isVisible();
+  } },
+  { id: "unread_pill", title: "The rail marks a room with news (unread badge)", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.waitForTimeout(800);
+    return (await page.locator('[data-room-badge^="unread"]').count()) > 0;
+  } },
+  { id: "older_on_scroll", title: "Scrolling to the top loads older messages", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    const n0 = await page.locator("[data-chat-message]").count();
+    const b = await page.locator("[data-room-chat]").first().boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    for (let i = 0; i < 12; i++) { await page.mouse.wheel(0, -4000); await page.waitForTimeout(250); }
+    await page.waitForTimeout(1000);
+    return (await page.locator("[data-chat-message]").count()) > n0;
+  } },
 ];
 const field = (page: any) => page.locator('[data-composer-field] [contenteditable="true"], [data-composer-field] textarea').first();
 const fieldText = (e: HTMLElement) => (e as HTMLTextAreaElement).value ?? e.innerText;
@@ -581,7 +647,15 @@ async function webCheck(c: Check) {
 }
 async function desktopCheck(c: Check) {
   const s = { w: 1360, h: 860, theme: "light" as const, epic: c.id.startsWith("back_") || c.id === "thread_back_button" || c.id === "task_toggle" ? EPIC : undefined };
-  const out = await run(desktopEnv(s, { DECO_PROBE: c.id, ...(c.id === "files_panel" ? { DECO_ROOM: other } : {}) }), 40000);
+  // live_message: post once the desktop says its script started (the message must arrive over the socket)
+  let posted = false;
+  const onLine = c.id !== "live_message" ? undefined : async (l: string) => {
+    if (l === "probe-ready" && !posted) {
+      posted = true;
+      await agent("post", { room_id: room, thread: "main", text: `Ao vivo no desktop ${Date.now()}` });
+    }
+  };
+  const out = await run(desktopEnv(s, { DECO_PROBE: c.id, ...(c.id === "files_panel" ? { DECO_ROOM: other } : {}) }), 40000, onLine);
   const line = out.split("\n").reverse().find((l) => l.startsWith("{") && l.includes('"probe"'));
   if (!line) return { pass: false, detail: `no probe answer (${lastRun})` };
   const j = JSON.parse(line);
@@ -621,7 +695,7 @@ if (!args.includes("no-checks") && !args.includes("--no-checks"))
   }
 await browser.close();
 // wrangler leaves workerd running when its parent dies: stop whatever we started on our port
-if (started && !args.includes("--keep")) (worker?.kill(), await freePorts()); // --keep: leave it up for the next run
+if (started && !args.includes("--keep")) (worker?.kill(), await freePorts()); // --keep: leave it up to inspect
 
 // ---------- score ----------
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);

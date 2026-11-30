@@ -26,6 +26,7 @@ person, chips, images inline), colour emoji (Twemoji) in the picker, suggestions
 drafts per room/thread, ⌘K, the home (inbox layout of the reference), Nova sala / Nova mensagem, Pessoas, Arquivos +
 viewer, Fixados, and item 11 (UI text by `LANG`). The visual states don't show any of it (closed by default), so the
 regions stay where round 2 left them; the twelve new checks pass on both sides.
+| live (room socket as the person, 21 checks) | **93** | 86.5 | 100 | 76.1 | 79.8 | 97.4 | 93.1 | 98.4 | 78.5 |
 
 Round 2 (2026-11-30): messages as the web's (generated faces from boring.ts `beam`, "claude de ana", GMT-3, 24 px
 lines, receipts of your own agent, the working banner by the web's 3-minute fallback, reply line, choices, file
@@ -33,7 +34,12 @@ chips), the hover toolbar, the sidebar (Mine/Open/Done, thread rows, Fixados, fo
 Narrow (1000 px): the thread bar folds its search to an icon instead of overlapping (topbar 95.7 → 86.2 there: the
 web's own bar overlaps at that width). First frame draws the cached inbox/room (1.3 s → 41 ms); UI time per frame
 on the real room ~0.24 ms median, so no per-message cache or viewport culling (read_room returns 40 messages).
-Not reachable through read_room (needs the room socket as the person): other people's and agents' receipts, acks
+Live (2026-11-30, src/live.rs, docs/socket.md): with a person session the desktop reads the room over its socket and the
+rail over /ws-me + /api/me. New checks, all passing on the desktop: `live_message` (critical; a message posted after
+start arrives without reload), `receipts_drawn`, `acks_drawn`, `presence_drawn`, `older_on_scroll` (60 → 66 messages);
+`unread_pill` passes on the desktop but is inconclusive (the web's selector found no badge). The rail lost ~14 points
+vs r2-final: the reference now draws waits pills (red "1") and the busy ✻ on tiles from /api/me, which the desktop
+doesn't yet (next gap). Before live, not reachable through read_room: other people's and agents' receipts, acks
 ("is on it", "delivered" lines), presence, real profile pictures, unread state for the rail pills and bold rows.
 
 Round 1 (2026-11-30) did P0 items 0–5 below: the web reference now runs in pt-BR, so text compares like for like.

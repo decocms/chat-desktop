@@ -114,6 +114,8 @@ impl Probe {
             "doc_toggle_button" => at("doc_toggle").map(click),
             "thread_back_button" => at("thread_back").map(click),
             "messages_scroll" => messages.map(|m| wheel(m, vec2(0.0, 600.0))),
+            // up past the first loaded message: the live list asks the socket for the page before it
+            "older_on_scroll" => messages.map(|m| [wheel(m, vec2(0.0, 30000.0)), vec![vec![]; 4], wheel(m, vec2(0.0, 30000.0))].concat()),
             "composer_enter_sends" => at("composer").map(|c| {
                 [click(c), vec![vec![Event::Text("enviado pelo bench".into())]], key(Key::Enter, Modifiers::NONE)].concat()
             }),
