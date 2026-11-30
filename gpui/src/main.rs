@@ -18,6 +18,7 @@ mod chat;
 mod images;
 mod rows;
 mod shims;
+mod shot;
 mod theme;
 
 pub use shims::{avatar, composer};
@@ -47,7 +48,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::centered(None, size(px(1360.), px(860.)), cx)),
             window_min_size: Some(size(px(720.), px(480.))),
-            titlebar: Some(TitlebarOptions { title: Some("deco.chat".into()), appears_transparent: true, traffic_light_position: Some(point(px(14.), px(18.))) }),
+            titlebar: Some(TitlebarOptions { title: Some("deco.chat".into()), appears_transparent: true, traffic_light_position: Some(point(px(9.), px(9.))) }),
             // The display's own rate (120 Hz on ProMotion) also in Low Power Mode and under thermal pressure, where
             // GPUI's defaults drop to 30 and 60 fps. An inactive window keeps its 30 fps default.
             low_power_frame_interval: None,

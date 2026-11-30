@@ -25,15 +25,22 @@ fn format(b: &[u8]) -> Option<ImageFormat> {
 
 impl Images {
     /// `done(path, bytes)` runs on the fetch thread for each picture that came.
-    pub fn new(origin: String, done: impl Fn(String, Vec<u8>) + Send + 'static) -> Self {
+    pub fn new(origin: String, done: impl Fn(String, Vec<u8>) + Send + Sync + 'static) -> Self {
         let (ask, rx) = channel::<String>();
-        std::thread::spawn(move || {
-            while let Ok(path) = rx.recv() {
-                if let Ok(bytes) = crate::person::get_bytes(&origin, &path) {
-                    done(path, bytes);
+        // four at a time: a room's faces and the rail's icons come together
+        let (rx, done) = (Arc::new(std::sync::Mutex::new(rx)), Arc::new(done));
+        for _ in 0..4 {
+            let (rx, done, origin) = (rx.clone(), done.clone(), origin.clone());
+            std::thread::spawn(move || {
+                loop {
+                    let next = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok(path) = next else { return };
+                    if let Ok(bytes) = crate::person::get_bytes(&origin, &path) {
+                        done(path, bytes);
+                    }
                 }
-            }
-        });
+            });
+        }
         Self { map: RefCell::new(HashMap::new()), ask }
     }
 

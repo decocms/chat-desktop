@@ -110,12 +110,21 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 refresh rate), to compare with the egui app. Its own Cargo workspace and lockfile; Rust 1.100.1 (`gpui/rust-toolchain.toml`).
 - Shares the data layer by path (`#[path = "../../src/…"]`): `api.rs` (shapes), `person.rs` (session, same file as the
   egui app's), `live.rs` (room and person sockets), `i18n.rs`. What `live.rs` needs from egui modules is in `gpui/src/shims.rs`.
-- `gpui/src/chat.rs`: the window (rail, sidebar of threads, top bar, messages, composer, doc pane, login, theme).
-  `rows.rs`: a thread's messages as rows (built once per room update) and how one is drawn. `images.rs`: photos and
-  room icons, one fetch thread. `theme.rs`: the same tokens as `src/theme.rs`.
-- Live only (needs the person session; the login opens the browser). Not there yet: cards (a placeholder box),
-  images and file viewer, reactions and other writes besides posting, older pages on scroll-up, ⌘K, Ctrl+Tab, People,
-  the offline cache, the generated faces and marbles (a tinted initial stands in).
+- `gpui/src/chat.rs`: the window, drawn as the egui app draws it: the rail (cube, 36 px tiles, unread dots, the three
+  buttons), then one rounded surface with the sidebar (room bar, Mine / Open / Done, thread rows with owner, task bar
+  and status, Fixados, the foot card), the top bar (search, status pill, Doc and Pessoas pills), messages, composer and
+  the doc pane (its bar, a thread's tasks at "## Tarefas"). `rows.rs`: a thread's messages as rows (built once per room
+  update: day rule, reply line, agent tile, thread card, file chips, ack lines, readers, the working banner) and how
+  one is drawn. `images.rs`: photos and room icons, four fetch threads. `theme.rs`: the same tokens as `src/theme.rs`.
+  `shot.rs`: `DECO_SCREENSHOT=<png>` saves the app's own window (no Screen Recording permission needed; the display
+  must be awake) and quits; `DECO_SHOT_WAIT_MS` (default 4000).
+- Every list is virtualized: the rail and the sidebar on GPUI's `list`, the messages on the kit's `MessageScroller`.
+- Live only (needs the person session; the login opens the browser). Drawn but not wired yet (each marked `ponytail:`
+  in the code): the search field, the status pill and "Marcar feito", Pessoas, ⋮, the rail's three buttons, the
+  composer's `+` / emoji / microphone, the doc bar's versions / edit / expand, task checkboxes. Not there yet: cards
+  (a placeholder box; a ```card fence shows as code), images and the file viewer, reactions and other writes besides
+  posting, older pages on scroll-up, ⌘K, Ctrl+Tab, the offline cache, the generated faces and marbles (a tinted
+  initial stands in), your agent's real state in the foot (from acks and receipts only).
 - Frame pacing: GPUI's 30 fps Low Power and 60 fps thermal caps are off (`main.rs`); `DECO_FPS=1` redraws every frame
   and prints the frames per second (118–119 on a 120 Hz display, release build).
 ```bash
