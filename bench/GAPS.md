@@ -18,6 +18,16 @@ check passes or the named region's score went up, with the side-by-side PNG. Pri
 | after (this branch) | **69** | 46.5 | 90.9 | 25.7 | 33.2 | 44.7 | 52.6 | 16.6 | 49.2 |
 | r1-0 (web in pt-BR, Shift+Enter) | **71** | 46.3 | 95.5 | 25.7 | 32.5 | 44.4 | 52.6 | 15.8 | 48.9 |
 | r1-5 (round 1: items 0–5 done) | **82** | 67.9 | 95.7 | 25.7 | 40.8 | 96.9 | 63 | 98.4 | 78.5 |
+| r2-final (round 2: items 6–10, 12, 15, 22) | **94** | 87.4 | 100 | 90.5 | 80.3 | 97.4 | 94.1 | 98.4 | 78.5 |
+
+Round 2 (2026-11-30): messages as the web's (generated faces from boring.ts `beam`, "claude de ana", GMT-3, 24 px
+lines, receipts of your own agent, the working banner by the web's 3-minute fallback, reply line, choices, file
+chips), the hover toolbar, the sidebar (Mine/Open/Done, thread rows, Fixados, foot card) and the rail (marble tiles).
+Narrow (1000 px): the thread bar folds its search to an icon instead of overlapping (topbar 95.7 → 86.2 there: the
+web's own bar overlaps at that width). First frame draws the cached inbox/room (1.3 s → 41 ms); UI time per frame
+on the real room ~0.24 ms median, so no per-message cache or viewport culling (read_room returns 40 messages).
+Not reachable through read_room (needs the room socket as the person): other people's and agents' receipts, acks
+("is on it", "delivered" lines), presence, real profile pictures, unread state for the rail pills and bold rows.
 
 Round 1 (2026-11-30) did P0 items 0–5 below: the web reference now runs in pt-BR, so text compares like for like.
 Item 2 is short of its bar (`epic-light` messages 37.8, wanted 50): what is left there is items 8 and 9.
