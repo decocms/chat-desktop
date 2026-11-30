@@ -1332,8 +1332,25 @@ impl App {
                 }
                 let icon = self.rooms.iter().find(|x| x.room_id == room.room_id).and_then(|x| x.icon).map(|v| (room.room_id.as_str(), v));
                 avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), &room.title, 7.0, icon);
-                ui.painter().text(pos2(l + 40.0, head.center().y), egui::Align2::LEFT_CENTER, &room.title, semibold(14.0), p.foreground);
-                if h.clicked() {
+                // share: copies the room's link (the web's URL)
+                let share = egui::Rect::from_center_size(pos2(r - 16.0, head.center().y), Vec2::splat(28.0));
+                let mut title = egui::text::LayoutJob::single_section(room.title.clone(), egui::TextFormat::simple(semibold(14.0), p.foreground));
+                title.wrap = egui::text::TextWrapping::truncate_at_width(share.left() - 4.0 - (l + 40.0));
+                let galley = ui.painter().layout_job(title);
+                ui.painter().galley(pos2(l + 40.0, head.center().y - galley.size().y / 2.0), galley, p.foreground);
+                let s = ui.interact(share, egui::Id::new("room_share"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let copied_id = egui::Id::new("room_share_copied");
+                let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|t| ui.input(|i| i.time) - t < 1.5);
+                let s = s.on_hover_text(i18n::tr(if copied { "Link copiado" } else { "Copiar link da sala" }));
+                if s.hovered() {
+                    ui.painter().rect_filled(share, 6.0, p.muted);
+                }
+                icons::paint(ui.painter(), share, Icon::Share, 16.0, if s.hovered() { p.foreground } else { p.muted_fg });
+                if s.clicked() {
+                    ui.ctx().copy_text(format!("{}/b/{}", jobs::origin(), room.room_id));
+                    let now = ui.input(|i| i.time);
+                    ui.ctx().data_mut(|d| d.insert_temp(copied_id, now));
+                } else if h.clicked() {
                     self.go(View::Main);
                 }
                 ui.painter().rect_filled(egui::Rect::from_min_max(pos2(full.left(), full.top() + 51.0), pos2(full.right(), full.top() + 52.0)), 0.0, p.border);

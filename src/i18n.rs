@@ -8,6 +8,8 @@ use std::sync::OnceLock;
 const TABLE: &[(&str, &str)] = &[
     // shell
     ("Carregando…", "Loading…"),
+    ("Copiar link da sala", "Copy link to room"),
+    ("Link copiado", "Link copied"),
     ("Sala principal", "Main room"),
     ("Fixados", "Pinned"),
     ("Fixar site, repo ou app", "Pin a site, repo or app"),
