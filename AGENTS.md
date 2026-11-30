@@ -117,6 +117,21 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   `/api/books/<id>/agents` `callable`), then you (photo, full name from /api/me, Online / Reconectando… / Offline).
   Clicking you opens Tema (the web's Settings → Dispositivo): automatic / light / dark, kept in eframe storage
   (`theme`); `DECO_THEME` overrides it for the run. The "Salas com novidades" demo is only `DECO_NATIVE_APP=rooms-news`.
+- `src/notify.rs`: native notifications (macOS), fed by what the rail already has, no count of its own. Dock badge
+  (NSDockTile, set only when it changes): the cube's red number (every /api/me wait, the web tab title's `(N)`), else "•"
+  while a rail room has news from people (not the open room, not a muted one). What alerts is the web's
+  (notifications/policy.ts) and the server's pushes (src/book.ts `notify`): never your own lines, quiet lines or an agent's
+  line not for you. The open room's lines → a banner while the window is not focused; focused, the chime (NSSound "Glass")
+  when the line is in another thread or names you. A new /api/me wait (m ask, a/b your agent, r answer to your Home ask,
+  t task to review; e… open threads are not news) and `/ws-me` `alert {book}` (a mention or DM in a room you don't have
+  open) → a banner unless you look at that very thread (then the chime); an alert takes its words from a new wait or the
+  room's warm socket, else "Nova mensagem pra você" after 2.5 s. Each message once (room + id); what was there at launch,
+  the state a room opens with and lines older than 2 min are baselines, not news. Banners: UNUserNotificationCenter
+  (`src/mac.rs`; crate objc2-user-notifications, needs the .app's bundle id: `cargo run` chimes instead), permission asked
+  on the first banner, a newer banner of the same room+thread replaces the older; a click brings the app forward on that
+  room and thread. Preferences under Tema in the account menu (Banners / Som / Número no Dock) and per room on the rail's
+  right click (Silenciar notificações: no banner, no sound; its waits still count), in eframe storage `notify`. Runs in
+  `App::logic`, which eframe also calls while the window is minimized or covered (no `ui` pass then). Off in scripted runs.
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
@@ -190,6 +205,7 @@ DECO_SIDE=people DECO_ROOM=<id> cargo run              # opens on the People pan
 DECO_AGENTS_OPEN=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the foot's agent picker held open
 DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab panel held open (DECO_PROBE=room_switcher checks keys)
 DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
+HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_NOTIFY_DEMO=1 "target/deco.chat Desktop.app/Contents/MacOS/deco-chat-desktop"  # sample waits: Dock badge 3, two banners; prints both at 5 s (no account touched)
 DECO_SWITCH_BENCH=1 <live env> cargo run --release     # prints ms from click to messages drawn: first visit, visited, visited
 DECO_CACHE_DIR=<dir> <live env> DECO_FRAMES=20 cargo run  # writes the room cache there; then a dead DECO_ORIGIN = the offline launch
 cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)

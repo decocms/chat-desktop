@@ -20,6 +20,7 @@ mod login;
 mod live_ui;
 mod md;
 mod native_app;
+mod notify;
 mod palette;
 mod blur;
 mod bridge;
@@ -103,8 +104,10 @@ enum Ev {
     Live(bool),
     /// The live channel is up (true) or can't connect (false: offline).
     Online(bool),
-    /// What waits on you in all rooms (/api/me waits): the cube's red number.
-    Waiting(u32),
+    /// What waits on you in all rooms (/api/me waits): the cube's red number is how many.
+    Waiting(Vec<api::Wait>),
+    /// Something in a room you don't have open is for you (`/ws-me` alert): notify.rs.
+    Alert { book: String, title: String },
 }
 
 fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
@@ -136,7 +139,8 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Done(m) => Ev::Done(m),
                     live::Out::Agents(b) => Ev::Agents(b),
                     live::Out::Online(on) => Ev::Online(on),
-                    live::Out::Waiting(n) => Ev::Waiting(n),
+                    live::Out::Waiting(w) => Ev::Waiting(w),
+                    live::Out::Alert { book, title } => Ev::Alert { book, title },
                 });
                 ctx.request_repaint();
             })
@@ -402,6 +406,8 @@ struct App {
     switcher: switcher::Switcher,
     /// The foot's agent picker (agents.rs).
     picker: agents::Picker,
+    /// The Dock badge, banners and sound (notify.rs).
+    notify: notify::Notifier,
 }
 
 enum DocApp {
@@ -580,6 +586,7 @@ impl App {
                 ..Default::default()
             },
             picker: Default::default(),
+            notify: notify::Notifier::new(cc.storage, &cc.egui_ctx),
         };
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
@@ -760,10 +767,13 @@ impl App {
         self.tx.send(Cmd::App { room, name: name.into(), conn }).ok();
     }
 
-    fn drain(&mut self) {
+    fn drain(&mut self, here: &notify::Here) {
         while let Ok(ev) = self.rx.try_recv() {
             if let Ev::Error(e) = &ev {
                 eprintln!("error: {e}");
+            }
+            if let Ev::Room(r) = &ev {
+                self.notify.room(r, here); // the open room's lines, a warm room's words for an alert
             }
             match ev {
                 Ev::Live(on) => {
@@ -783,6 +793,7 @@ impl App {
                             self.rooms.clear();
                             self.room = None;
                             self.my_name.clear();
+                            self.notify.forget();
                         }
                         self.cache = rooms::Rooms::new(&e, cache_on());
                         if self.room.is_none() {
@@ -792,7 +803,11 @@ impl App {
                     self.me = e;
                 }
                 Ev::Online(on) => self.offline = !on,
-                Ev::Waiting(n) => self.waiting = n,
+                Ev::Waiting(w) => {
+                    self.waiting = w.len() as u32;
+                    self.notify.waits(&w, here);
+                }
+                Ev::Alert { book, title } => self.notify.alert(book, title, here),
                 Ev::Name(n) => self.my_name = n,
                 Ev::Inbox(rooms) => {
                     // Reload the open room only when its activity moved.
@@ -1152,6 +1167,14 @@ pub(crate) fn window_drag(ui: &mut egui::Ui, rect: egui::Rect, id: &str) {
 // ---- the frame ----
 
 impl eframe::App for App {
+    /// Before each frame, and also while the window is minimized or covered (eframe runs no `ui` then): the network's
+    /// events keep coming in and the Dock badge and banners keep up (notify.rs).
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let here = self.here(ctx);
+        self.drain(&here);
+        self.notify_frame(ctx, &here);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let t0 = Instant::now();
         update::tick(ui.ctx(), cache_on());
@@ -1173,6 +1196,7 @@ impl eframe::App for App {
         if cache_on() {
             eframe::set_value(storage, switcher::MRU_KEY, &self.switcher.mru);
         }
+        self.notify.save(storage);
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -1219,7 +1243,6 @@ impl App {
 
     fn frame(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.drain();
         self.back_input(&ctx);
         self.hits.clear();
         self.nav_frame(&ctx);
@@ -1298,6 +1321,31 @@ impl App {
 }
 
 impl App {
+    /// Where the person is, for notify.rs: the window's focus, the open room and thread, and whether Home covers it.
+    fn here(&self, ctx: &egui::Context) -> notify::Here {
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false) && !i.viewport().minimized.unwrap_or(false));
+        let thread = match &self.view {
+            View::Main => "main".to_string(),
+            View::Epic(id) => id.clone(),
+        };
+        notify::Here { focused, looking: !self.nav.home, room: self.room_id.clone(), thread }
+    }
+
+    /// The Dock badge and the alerts waiting for their words; a clicked banner opens its room and thread.
+    fn notify_frame(&mut self, ctx: &egui::Context, here: &notify::Here) {
+        if let Some(w) = self.notify.demo_waits() {
+            self.waiting = w.len() as u32;
+            self.notify.waits(&w, here);
+        }
+        let Some((room, thread)) = self.notify.tick(ctx, here, self.live, self.waiting, &self.rooms) else { return };
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.open_room(&room);
+        if thread != "main" {
+            self.go(View::Epic(thread));
+        }
+    }
+
     /// `DECO_SWITCH_BENCH=1`: from the first room drawn, open the rail's next room (first visit), back to the first
     /// (visited), the next again (visited); prints ms from each click to the frame that drew that room's messages, exits.
     fn switch_bench(&mut self, ctx: &egui::Context) {
@@ -1562,9 +1610,20 @@ impl App {
                             let bar = egui::Rect::from_min_size(pos2(row.left(), row.center().y - 4.0), vec2(4.0, 8.0));
                             ui.painter().rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, p.muted_fg);
                         }
-                        if resp.on_hover_text(live_ui::rail_tip(r)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        let muted = self.notify.muted(&r.room_id);
+                        let tip = if muted { format!("{}\n{}", live_ui::rail_tip(r), i18n::tr("Notificações silenciadas")) } else { live_ui::rail_tip(r) };
+                        let resp = resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if resp.clicked() {
                             self.open_room(&r.room_id);
                         }
+                        // right click: this room's banners and sound (notify.rs)
+                        resp.context_menu(|ui| {
+                            let label = if muted { "Ativar notificações" } else { "Silenciar notificações" };
+                            if ui.button(i18n::tr(label)).clicked() {
+                                self.notify.set_muted(&r.room_id, !muted);
+                                ui.close();
+                            }
+                        });
                     }
                 });
                 if moving {
@@ -1901,6 +1960,7 @@ impl App {
                     });
                 });
             });
+            self.notify.prefs_ui(ui, p, &mut self.hits);
         });
     }
 
@@ -3198,12 +3258,15 @@ fn main() -> eframe::Result {
         .unwrap_or([1360.0, 860.0]);
     // Scripted runs (the benches, screenshots, probes) never take the keyboard from the person at the Mac: no Dock icon,
     // never frontmost, the window opens without focus.
+    // `DECO_NOTIFY_DEMO=1` keeps the Dock icon (its badge is what it shows), still without taking focus.
     let scripted = !cache_on();
+    let dock = std::env::var_os("DECO_NOTIFY_DEMO").is_some();
     let opts = eframe::NativeOptions {
         event_loop_builder: scripted.then(|| -> eframe::EventLoopBuilderHook {
-            Box::new(|b| {
+            Box::new(move |b| {
                 use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-                b.with_activation_policy(ActivationPolicy::Accessory).with_activate_ignoring_other_apps(false);
+                let policy = if dock { ActivationPolicy::Regular } else { ActivationPolicy::Accessory };
+                b.with_activation_policy(policy).with_activate_ignoring_other_apps(false);
             })
         }),
         viewport: egui::ViewportBuilder::default()

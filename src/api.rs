@@ -268,6 +268,34 @@ pub struct Message {
     /// Live only: the poll this message carries (`Extra::polls`).
     #[serde(default)]
     pub poll: Option<String>,
+    /// Live only: a quiet line (no unread, no alert) and whom a line is for (a reminder): the web's countsAsUnread
+    /// and notificationPolicy read them (notify.rs).
+    #[serde(default)]
+    pub quiet: bool,
+    #[serde(default)]
+    pub for_who: Option<String>,
+}
+
+/// Live (/api/me `waits`, shared/schemas.ts MeWait): something that waits on you. `ref`: m<msg> a message that asks
+/// or names you, a/b<msg> your agent waiting on you, r<msg> an answer to your Home ask, t<task> your task in review,
+/// e<epic> an open thread of yours. The cube's red number counts them all; notify.rs turns new ones into banners.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Wait {
+    #[serde(default)]
+    pub book_id: String,
+    /// The room's title.
+    #[serde(default)]
+    pub room: String,
+    #[serde(default, rename = "ref")]
+    pub r#ref: String,
+    #[serde(default)]
+    pub thread: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub author_name: Option<String>,
+    #[serde(default)]
+    pub text: String,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]

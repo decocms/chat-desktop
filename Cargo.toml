@@ -25,8 +25,12 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication", "NSView"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSURL", "NSString", "NSGeometry"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication", "NSView", "NSApplication", "NSDockTile", "NSSound"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSURL", "NSString", "NSGeometry", "NSBundle", "NSError"] }
+# Banners (src/notify.rs, mac.rs): UNUserNotificationCenter, the one non-deprecated macOS API with a click callback.
+# The same objc2 0.6 family as above (bindings only, no new transitive crate); mac-notification-sys / notify-rust
+# compile Objective-C with the deprecated NSUserNotification and only report a click by blocking a thread.
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger"] }
 # Already in the tree through eframe: scripted runs open as an accessory app (main.rs), and examples/webview.rs.
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 
