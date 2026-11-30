@@ -196,7 +196,10 @@ impl App {
                         }
                         let icon = egui::Rect::from_center_size(pos2(inner.left() + 26.0, inner.center().y), Vec2::splat(32.0));
                         match &r.target {
-                            Target::Room(_) => crate::avatar::paint_room(ui.ctx(), ui.painter(), icon, &r.title, 9.0),
+                            Target::Room(id) => {
+                                let v = self.rooms.iter().find(|x| &x.room_id == id).and_then(|x| x.icon);
+                                crate::avatar::paint_room(ui.ctx(), ui.painter(), icon, &r.title, 9.0, v.map(|v| (id.as_str(), v)));
+                            }
                             t => {
                                 ui.painter().rect_filled(icon, 8.0, p.muted);
                                 let ic = if matches!(t, Target::Epic(..)) { Icon::Branch } else { Icon::Doc };

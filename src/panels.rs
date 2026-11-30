@@ -312,7 +312,7 @@ impl App {
                 if resp.hovered() {
                     ui.painter().rect_filled(row, 10.0, p.accent);
                 }
-                crate::avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), Vec2::splat(32.0)), &room.title, 9.0);
+                crate::avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), Vec2::splat(32.0)), &room.title, 9.0, room.icon.map(|v| (room.room_id.as_str(), v)));
                 ui.painter().text(pos2(row.left() + 50.0, row.center().y), Align2::LEFT_CENTER, &room.title, semibold(14.0), p.foreground);
                 let label = trf("{n} novas", &[("n", &room.new_messages.to_string())]);
                 ui.painter().text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, label, FontId::proportional(13.0), p.muted_fg);

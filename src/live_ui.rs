@@ -377,6 +377,13 @@ pub fn probe_verdict(name: &str, room: Option<&Room>, thread: &str, before: f32,
         "acks_drawn" => (hits.contains_key("ack_line"), format!("live: {live}, ack line drawn: {}", hits.contains_key("ack_line"))),
         "presence_drawn" => (hits.contains_key("presence"), format!("live: {live}, online dot drawn: {}", hits.contains_key("presence"))),
         "unread_pill" => (hits.contains_key("unread_pill"), format!("live: {live}, unread badge drawn: {}", hits.contains_key("unread_pill"))),
+        "room_icon_rail" => {
+            let drawn = hits.contains_key("rail_icon");
+            if !drawn && !waited {
+                return None; // the icon thread is fetching it
+            }
+            (drawn, format!("live: {live}, a rail tile drawn with its room's icon: {drawn}"))
+        }
         _ => return Some(None),
     };
     Some(Some(v))

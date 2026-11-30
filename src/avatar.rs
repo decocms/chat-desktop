@@ -1,8 +1,13 @@
 //! A person's generated face, as the web draws it without a picture (web/lib/components/boring.ts `beam`, from
 //! Boring Avatars, MIT): the same email gives the same face on both. Rasterized once per (email, pixel size) into a
-//! texture kept in egui's memory. Rooms get the `marble` tile (blurred brand-colour shapes) the same way.
+//! texture kept in egui's memory. Rooms get the `marble` tile (blurred brand-colour shapes) the same way, or their
+//! icon when they have one (fetched as the person, cached by room and version in memory and on disk).
 
 use egui::{Color32, ColorImage, Context, Painter, Pos2, Rect, TextureHandle, TextureOptions, vec2};
+use std::collections::HashMap;
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 const PALETTE: [u32; 6] = [0xd0ec1a, 0x07401a, 0xa595ff, 0xffc116, 0x69daec, 0x151042];
 
@@ -222,8 +227,24 @@ fn blur(m: &mut [f32], px: usize, sigma: f32) {
     }
 }
 
-/// A room's marble tile in `rect`, rounded by `radius` (points).
-pub fn paint_room(ctx: &Context, painter: &Painter, rect: Rect, title: &str, radius: f32) {
+/// A room's tile in `rect`, rounded by `radius` (points): its icon (`(room id, version)`) once fetched, else the
+/// marble its title draws (web rooms/RoomAvatar.svelte). True when the icon was drawn.
+pub fn paint_room(ctx: &Context, painter: &Painter, rect: Rect, title: &str, radius: f32, icon: Option<(&str, u64)>) -> bool {
+    if let Some(tex) = icon.and_then(|(room, v)| icon_texture(ctx, room, v)) {
+        // object-fit: cover, clipped to the rounded square, with the web's hairline so a white logo keeps its edge
+        let [w, h] = tex.size().map(|n| n as f32);
+        let (sx, sy) = if w > h { (h / w, 1.0) } else { (1.0, w / h) };
+        let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), vec2(sx, sy));
+        painter.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(tex.id(), uv));
+        let hairline = if ctx.theme() == egui::Theme::Dark { Color32::from_white_alpha(0x1a) } else { Color32::from_black_alpha(0x0f) };
+        painter.rect_stroke(rect, radius, egui::Stroke::new(1.0, hairline), egui::StrokeKind::Inside);
+        return true;
+    }
+    paint_marble(ctx, painter, rect, title, radius);
+    false
+}
+
+fn paint_marble(ctx: &Context, painter: &Painter, rect: Rect, title: &str, radius: f32) {
     let ppp = ctx.pixels_per_point();
     let px = (rect.width() * ppp).round().max(4.0) as usize;
     let r = radius * ppp;
@@ -250,6 +271,82 @@ pub fn paint_room(ctx: &Context, painter: &Painter, rect: Rect, title: &str, rad
         t
     });
     painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+}
+
+// ---- room icons: `/api/books/<id>/icon?v=<version>` as the person, kept in memory and on disk ----
+
+enum Slot {
+    Fetching,
+    Decoded(ColorImage),
+    Ready(TextureHandle),
+    /// Retried a minute later (a brief negative cache: no retry storm, and no icon lost for the session).
+    Failed(Instant),
+}
+
+type Key = (String, u64);
+static ICONS: Mutex<Option<HashMap<Key, Slot>>> = Mutex::new(None);
+static QUEUE: OnceLock<Mutex<Sender<(Key, Context)>>> = OnceLock::new();
+
+/// The icon's texture when it is here; otherwise asks the icon thread for it once (the marble stays meanwhile).
+fn icon_texture(ctx: &Context, room: &str, v: u64) -> Option<TextureHandle> {
+    let key = (room.to_string(), v);
+    let mut g = ICONS.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
+    match map.remove(&key) {
+        Some(Slot::Ready(t)) => {
+            map.insert(key, Slot::Ready(t.clone()));
+            return Some(t);
+        }
+        Some(Slot::Decoded(img)) => {
+            let t = ctx.load_texture(format!("icon-{room}-{v}"), img, TextureOptions::LINEAR);
+            map.insert(key, Slot::Ready(t.clone()));
+            return Some(t);
+        }
+        Some(s @ Slot::Fetching) => {
+            map.insert(key, s);
+            return None;
+        }
+        Some(Slot::Failed(at)) if at.elapsed() < Duration::from_secs(60) => {
+            map.insert(key, Slot::Failed(at));
+            return None;
+        }
+        _ => {}
+    }
+    map.insert(key.clone(), Slot::Fetching);
+    let q = QUEUE.get_or_init(|| {
+        let (tx, rx) = channel::<(Key, Context)>();
+        // one thread for every icon, one request at a time: a rail of 50 rooms is at most 50 GETs, once per version
+        std::thread::spawn(move || {
+            for ((room, v), ctx) in rx {
+                let slot = fetch_icon(&room, v).map_or(Slot::Failed(Instant::now()), Slot::Decoded);
+                if let Some(m) = ICONS.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                    m.insert((room, v), slot);
+                }
+                ctx.request_repaint();
+            }
+        });
+        Mutex::new(tx)
+    });
+    let _ = q.lock().unwrap_or_else(|e| e.into_inner()).send((key, ctx.clone()));
+    None
+}
+
+/// From the disk cache (`<cache>/deco-chat-desktop/icons/<room>-<version>`), else the server (saved there once it decodes).
+fn fetch_icon(room: &str, v: u64) -> Option<ColorImage> {
+    let safe: String = room.chars().filter(char::is_ascii_alphanumeric).collect();
+    let file = dirs::cache_dir().map(|d| d.join("deco-chat-desktop/icons").join(format!("{safe}-{v}")));
+    if let Some(img) = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| crate::emoji::decode(&b)) {
+        return Some(img);
+    }
+    let bytes = crate::person::get_bytes(&crate::jobs::origin(), &format!("/api/books/{safe}/icon?v={v}"))
+        .map_err(|e| eprintln!("ícone da sala {safe}: {e:#}"))
+        .ok()?;
+    let img = crate::emoji::decode(&bytes)?;
+    if let Some(f) = file {
+        let _ = f.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(f, &bytes);
+    }
+    Some(img)
 }
 
 /// The face of `email` (trimmed, lowercased, as the web seeds it), round, in `rect`.

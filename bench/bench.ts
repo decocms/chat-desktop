@@ -215,6 +215,9 @@ const files = [
   await upload(other, "notas.txt", "text/plain", "Notas do bench\nlinha dois\n"),
 ];
 await commands(other, [say("main", "Uma sala a mais para o rail."), { ...say("main", "Arquivos do bench"), files }]);
+// The other room's icon, set as the web's room settings do (raw PNG body, same origin): the rail draws it on both sides.
+const iconRes = await fetch(`${base}/api/books/${other}/icon`, { method: "POST", headers: { origin: base, "content-type": "image/png" }, body: readFileSync(join(ROOT, "assets/emoji/1f44d.png")) });
+if (!iconRes.ok) throw new Error(`room icon ${iconRes.status}`);
 // Writes (the write_* checks) happen in a room of their own, so the captured room and the other checks stay as seeded.
 const WEPIC = "a11ce0de";
 const wroom = await newRoom("Sala de escrita");
@@ -558,6 +561,11 @@ const CHECKS: Check[] = [
     await page.goto(url(), { waitUntil: "networkidle" });
     await page.waitForTimeout(800);
     return (await page.locator('[data-room-badge^="unread"]').count()) > 0;
+  } },
+  { id: "room_icon_rail", title: "The rail draws a room's icon (not its marble) when it has one", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    const img = page.locator('[data-room-cover="icon"] img').first();
+    return img.waitFor({ timeout: 5000 }).then(() => img.evaluate((e: HTMLImageElement) => e.complete && e.naturalWidth > 0), () => false);
   } },
   { id: "older_on_scroll", title: "Scrolling to the top loads older messages", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });

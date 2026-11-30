@@ -454,6 +454,7 @@ fn rooms(books: &[Value], seen: &HashMap<String, i64>) -> Vec<RoomRef> {
                 unread: unread.map(Into::into),
                 fresh: if unread == Some("human") { (human.max(agent) - read).max(1) as u32 } else { 0 },
                 new_messages: if unread.is_some() { (human.max(agent) - read).max(1) as u64 } else { 0 },
+                icon: b["icon"].as_f64().filter(|v| *v > 0.0).map(|v| v as u64),
                 room_id: id,
             }
         })

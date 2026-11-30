@@ -125,6 +125,9 @@ pub struct RoomRef {
     pub unread: Option<String>,
     #[serde(default)]
     pub fresh: u32,
+    /// Live (/api/me): the room icon's version (`/api/books/<id>/icon?v=<icon>`); None draws the marble.
+    #[serde(default)]
+    pub icon: Option<u64>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]

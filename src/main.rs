@@ -1135,7 +1135,9 @@ impl App {
                         let selected = !self.nav.home && self.room_id.as_deref() == Some(&r.room_id);
                         let (row, resp) = ui.allocate_exact_size(vec2(68.0, 36.0), Sense::click());
                         let tile = egui::Rect::from_center_size(row.center(), Vec2::splat(36.0));
-                        avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.title, 11.0);
+                        if avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.title, 11.0, r.icon.map(|v| (r.room_id.as_str(), v))) {
+                            self.hits.insert("rail_icon".into(), tile);
+                        }
                         live_ui::unread_badge(ui.painter(), tile, r, selected, p, &mut self.hits);
                         if selected {
                             let bar = egui::Rect::from_min_size(pos2(row.left(), row.center().y - 12.0), vec2(3.0, 24.0));
@@ -1174,7 +1176,8 @@ impl App {
                 if h.hovered() {
                     ui.painter().rect_filled(head, 8.0, p.sidebar_accent);
                 }
-                avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), &room.title, 7.0);
+                let icon = self.rooms.iter().find(|x| x.room_id == room.room_id).and_then(|x| x.icon).map(|v| (room.room_id.as_str(), v));
+                avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), &room.title, 7.0, icon);
                 ui.painter().text(pos2(l + 40.0, head.center().y), egui::Align2::LEFT_CENTER, &room.title, semibold(14.0), p.foreground);
                 if h.clicked() {
                     self.go(View::Main);
