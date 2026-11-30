@@ -1104,7 +1104,12 @@ impl App {
                 let id = egui::Id::from("composer");
                 let focused = ui.memory(|m| m.has_focus(id));
                 // Enter sends, Shift+Enter breaks the line (as in the web composer).
-                if focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter)) {
+                // Exact match: egui's consume_key ignores Shift, which made Shift+Enter send.
+                if focused && ui.input_mut(|i| {
+                    let n = i.events.len();
+                    i.events.retain(|e| !matches!(e, egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if modifiers.is_none()));
+                    i.events.len() != n
+                }) {
                     self.send_draft();
                 }
                 Frame::new()
