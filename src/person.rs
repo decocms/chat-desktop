@@ -321,9 +321,9 @@ fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
             continue;
         }
         let (body, out) = match (q("code"), q("state"), q("error")) {
-            (Some(c), Some(st), _) if st == state => ("Pronto. Pode voltar pro app.", Ok(c)),
-            (_, _, Some(e)) => ("Login cancelado.", Err(anyhow!("login recusado: {e}"))),
-            _ => ("Resposta inválida.", Err(anyhow!("callback sem code/state válidos"))),
+            (Some(c), Some(st), _) if st == state => (crate::i18n::tr("Pronto. Pode voltar pro app."), Ok(c)),
+            (_, _, Some(e)) => (crate::i18n::tr("Login cancelado."), Err(anyhow!("login recusado: {e}"))),
+            _ => (crate::i18n::tr("Resposta inválida."), Err(anyhow!("callback sem code/state válidos"))),
         };
         let page = format!("<!doctype html><meta charset=utf-8><title>deco.chat</title><p style=\"font:16px system-ui;margin:40px\">{body}</p>");
         let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());

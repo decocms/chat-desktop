@@ -13,6 +13,7 @@ mod jobs;
 #[cfg(target_os = "macos")]
 mod mac;
 mod live;
+mod login;
 mod live_ui;
 mod md;
 mod native_app;
@@ -260,8 +261,9 @@ struct App {
     tx: Sender<Cmd>,
     rx: Receiver<Ev>,
     me: String,
-    /// Reading live as the person; false shows the "Entrar" row in the sidebar foot.
+    /// Reading live as the person. A normal launch without it shows only the login screen (login.rs).
     live: bool,
+    login: login::State,
     rooms: Vec<RoomRef>,
     room_id: Option<String>,
     room: Option<Room>,
@@ -362,6 +364,7 @@ impl App {
             rx,
             me: cache.me,
             live: false,
+            login: login::State::default(),
             rooms: cache.rooms,
             room_id,
             room,
@@ -525,8 +528,13 @@ impl App {
 
     fn drain(&mut self) {
         while let Ok(ev) = self.rx.try_recv() {
+            if let Ev::Error(e) = &ev {
+                eprintln!("error: {e}");
+            }
             match ev {
                 Ev::Live(on) => {
+                    eprintln!("live: {on}");
+                    (self.login.checked, self.login.waiting, self.login.error) = (true, false, None);
                     let was = std::mem::replace(&mut self.live, on);
                     if on && !was {
                         if let Some(id) = self.room_id.clone() {
@@ -614,6 +622,10 @@ impl App {
                     if actions::WRITES.contains(&method.as_str()) {
                         self.acts.done += 1;
                     }
+                }
+                Ev::Error(e) if self.login.waiting => {
+                    self.login.waiting = false;
+                    self.login.error = Some(e);
                 }
                 Ev::Error(e) => {
                     self.sending = false;
@@ -881,7 +893,7 @@ fn status_pill(ui: &mut egui::Ui, e: &Epic, hits: &mut Hits, p: &Palette) -> Opt
 
 /// Empty chrome drags the window (the title bar is hidden); a double-click zooms, as macOS title bars do.
 /// Call before the area's widgets: those drawn after it win the pointer.
-fn window_drag(ui: &mut egui::Ui, rect: egui::Rect, id: &str) {
+pub(crate) fn window_drag(ui: &mut egui::Ui, rect: egui::Rect, id: &str) {
     let r = ui.interact(rect, egui::Id::new(id), Sense::click_and_drag());
     if r.drag_started_by(egui::PointerButton::Primary) {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -957,6 +969,17 @@ impl App {
         self.nav_frame(&ctx);
         let p = palette(&ctx);
         apply_visuals(&ctx, &p);
+        // No half-working app: a normal launch reads and writes as the person or shows the login (scripted runs keep /mcp).
+        // `DECO_LOGIN_SCREEN=1`: show it in a scripted run too (screenshots of the screen itself).
+        let gate = cache_on() || std::env::var_os("DECO_LOGIN_SCREEN").is_some();
+        if gate && !self.live && (self.login.checked || self.rooms.is_empty()) {
+            if login::screen(ui, &p, &mut self.login) {
+                self.login.waiting = true;
+                self.login.error = None;
+                self.tx.send(Cmd::Login).ok();
+            }
+            return;
+        }
         self.rail(ui, &p);
         // The room is a rounded card on the chrome colour, 7 px from the top and 6 from the right and bottom (web).
         let full = ui.available_rect_before_wrap();
@@ -1347,21 +1370,7 @@ impl App {
         let c = pos2(x + 14.0, y);
         avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(c, Vec2::splat(28.0)), &self.me);
         let status = live_ui::presence_dot(ui.painter(), c + vec2(10.0, 9.0), room, &self.me, p, &mut self.hits);
-        if self.live {
-            text(ui, y, &self.me, status);
-        } else {
-            // not signed in as the person: reads poll as the agent (no icons, receipts, presence) and writes ask to log in
-            let hit = egui::Rect::from_min_max(pos2(foot.left() + 4.0, y - 24.0), pos2(foot.right() - 4.0, y + 24.0));
-            let b = ui.interact(hit, egui::Id::new("login_row"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if b.hovered() {
-                ui.painter().rect_filled(hit, 12.0, p.sidebar_accent);
-            }
-            ui.painter().text(pos2(x + 38.0, y - 8.0), egui::Align2::LEFT_CENTER, &self.me, FontId::proportional(14.0), p.foreground);
-            ui.painter().text(pos2(x + 38.0, y + 9.0), egui::Align2::LEFT_CENTER, i18n::tr("Entrar para ver ao vivo"), FontId::proportional(12.0), p.primary);
-            if b.clicked() {
-                self.tx.send(Cmd::Login).ok();
-            }
-        }
+        text(ui, y, &self.me, status);
         let _ = w;
     }
 

@@ -155,7 +155,12 @@ const TABLE: &[(&str, &str)] = &[
     ("Cole um link (site, repo, painel…)", "Paste a link (site, repo, dashboard…)"),
     ("Nome (opcional)", "Name (optional)"),
     ("Entrar", "Sign in"),
-    ("Entrar para ver ao vivo", "Sign in to go live"),
+    ("Entrar com a deco", "Sign in with deco"),
+    ("Pronto. Pode voltar pro app.", "Done. You can go back to the app."),
+    ("Login cancelado.", "Sign-in cancelled."),
+    ("Resposta inválida.", "Invalid response."),
+    ("Suas salas e seus amigos te esperando.", "Your rooms and friends are waiting for you."),
+    ("Continue no navegador para entrar…", "Continue in the browser to sign in…"),
     ("Entre com sua conta para ver isto.", "Sign in with your account to see this."),
     ("Voltar", "Back"),
     // doc pane (web/features/documents)
@@ -216,9 +221,9 @@ fn locale() -> String {
     ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_default()
 }
 
-/// pt-BR when the locale is Portuguese (or unset: Gui's default), English otherwise.
+/// pt-BR only when the locale says Portuguese; English otherwise, also unset (an app opened from Finder has no LANG).
 fn is_english(locale: &str) -> bool {
-    !(locale.is_empty() || locale.starts_with("pt") || locale == "C" || locale == "POSIX")
+    !locale.starts_with("pt")
 }
 
 /// The UI text for this pt-BR key.
@@ -244,7 +249,7 @@ mod tests {
     #[test]
     fn picks_by_locale() {
         assert!(!is_english("pt_BR.UTF-8"));
-        assert!(!is_english(""));
+        assert!(is_english(""));
         assert!(is_english("en_US.UTF-8"));
         assert!(is_english("de_DE"));
         // every key is unique, so a lookup never hits the wrong row
