@@ -34,6 +34,14 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Secret pr
 - `src/panels.rs`: home (cube or grid on the rail), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
   dialogs, the right pane's Pessoas / Arquivos / Fixados and the file viewer (`get_file`), images under messages.
   `src/jobs.rs`: their background work (one thread per user action). Writes go as the person (`person::with`).
+- `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Atual (ao vivo) ⌄" versions, ✎ edit, ⤢ expand, ⋯ room/thread
+  doc). Editing is plain Markdown text; it saves as the person over the room socket (`doc {text, epic}` 400 ms after the
+  last key, then `doc.get`), the web's plain-text path. A change from elsewhere over unsent edits is a conflict banner
+  (Usar o atual / Manter o meu). Versions: `doc.versions` / `doc.version`; an old one opens read-only with Restaurar.
+  Mermaid blocks are their source under a "Diagrama" label.
+- `src/board.rs`: the right pane's Decisões (the room's decision log; × → `decision.del`) and Lembretes (on/off →
+  `reminder.enable`, `reminder.delete`; Novo lembrete / Editar upload `reminders/<name>.md`). Both open from ⋮. The web
+  has no separate board: a thread's tasks and status are it.
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
@@ -79,6 +87,14 @@ DECO_LIVE=0 cargo run                                  # force /mcp polling
 cargo test
 ```
 Keep `cargo build` warning-free and `cargo test` green.
+
+## Package (macOS)
+```bash
+scripts/bundle.sh          # cargo build --release → target/deco.chat.app (Info.plist, assets/AppIcon.icns)
+```
+Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's tray app. No bun, no cargo-bundle. Not signed with a
+certificate and not notarized (the linker's ad hoc signature only), so it runs on the Mac that built it; nothing is
+installed (copy it to /Applications yourself).
 
 ## Parity bench (web is the reference)
 ```bash
