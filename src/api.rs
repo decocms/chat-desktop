@@ -126,7 +126,7 @@ impl Client {
 
 // ---- shapes we read (only the fields the UI draws) ----
 
-#[derive(Deserialize, Serialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct RoomRef {
     pub room_id: String,
     pub title: String,

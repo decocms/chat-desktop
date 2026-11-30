@@ -65,6 +65,12 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 - `src/board.rs`: the right pane's Decisões (the room's decision log; × → `decision.del`) and Lembretes (on/off →
   `reminder.enable`, `reminder.delete`; Novo lembrete / Editar upload `reminders/<name>.md`). Both open from ⋮. The web
   has no separate board: a thread's tasks and status are it.
+- `src/switcher.rs`: Ctrl+Tab, the macOS ⌘Tab for rooms: hold Ctrl, Tab / Shift+Tab / arrows move, releasing Ctrl opens
+  (a tap jumps back to the previous room), Esc cancels, click opens. Rooms by recency of use in this app (eframe storage
+  `switcher_mru`), then by last activity. Its keys leave the raw input in `raw_input_hook`, before any widget sees them;
+  Ctrl's release is egui-winit's `ModifiersChanged`. `src/blur.rs`: the panel's glass, a glow paint callback that copies
+  the framebuffer behind it, dual-Kawase blurs it (1/2 → 1/8 → 1/2) and draws it in the rounded rect with a shadow
+  (~1.2 ms GPU per frame at 1360×860, `DECO_BLUR_TIME=1` prints it; only while the panel is open).
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
@@ -103,6 +109,7 @@ DECO_NATIVE_APP=<name> DECO_ROOM=<id> cargo run       # a room's apps/<name>.jso
 DECO_LOCAL_FILES=<dir> DECO_ROOM=<id> DECO_EPIC=<epic> cargo run  # apps/*.json and data/*.json from <dir>, not the room
 DECO_DOC_APP=<name> DECO_ROOM=<id> DECO_EPIC=<epic> DECO_SCREENSHOT=/tmp/x.png cargo run  # the doc scrolled to that inline app
 DECO_SIDE=people DECO_ROOM=<id> cargo run              # opens on the People pane
+DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab panel held open (DECO_PROBE=room_switcher checks keys)
 cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)
 cargo run -- post-me <room> <thread|main> "text"      # the same as the person (logs in on first use)
 cargo run -- logout                                   # forget the person session in the Keychain

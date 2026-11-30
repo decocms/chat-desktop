@@ -18,6 +18,8 @@ mod live_ui;
 mod md;
 mod native_app;
 mod palette;
+mod blur;
+mod switcher;
 mod panels;
 mod people;
 mod person;
@@ -332,6 +334,8 @@ struct App {
     /// The doc bar's editing, versions and expand (doc_edit.rs); the Decisões and Lembretes panes (board.rs).
     doc: doc_edit::DocEdit,
     board: board::Board,
+    /// Ctrl+Tab's room switcher (switcher.rs).
+    switcher: switcher::Switcher,
 }
 
 enum DocApp {
@@ -413,6 +417,11 @@ impl App {
             nav: panels::Nav::new(&cc.egui_ctx),
             doc: Default::default(),
             board: Default::default(),
+            switcher: switcher::Switcher {
+                mru: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, switcher::MRU_KEY)).unwrap_or_default(),
+                pinned: std::env::var_os("DECO_SWITCHER").is_some(),
+                ..Default::default()
+            },
         };
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
@@ -969,6 +978,9 @@ impl eframe::App for App {
             eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room: self.room.clone() });
         }
         self.comp.save(storage, &self.draft);
+        if cache_on() {
+            eframe::set_value(storage, switcher::MRU_KEY, &self.switcher.mru);
+        }
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -987,6 +999,7 @@ impl eframe::App for App {
                 None => p.left = p.left.saturating_sub(1),
             }
         }
+        self.switcher_input(raw);
     }
 }
 
@@ -1083,6 +1096,7 @@ impl App {
         self.confirms(&ctx, &p);
         self.home_over(&ctx, surface, &p);
         self.overlays(&ctx, &p);
+        self.switcher_ui(&ctx, &p);
         self.run_probe(&ctx);
         self.maybe_screenshot(&ctx);
     }
@@ -1140,6 +1154,10 @@ impl App {
                     "task_toggle" => task_done as u8 as f32,
                     name => live_ui::probe_before(name, self.room.as_ref(), &thread).unwrap_or(self.doc_w),
                 };
+                if p.name == "room_switcher" {
+                    // the room after the current one in the switcher's order: Tab, Tab, Shift+Tab lands there
+                    p.want = switcher::order(&self.rooms, &self.switcher.mru, self.room_id.as_deref()).get(1).map(|r| r.room_id.clone());
+                }
                 println!("probe-ready"); // the bench posts its live message after this line
             } else if self.frames_loaded > 600 {
                 p.report(false, "a target of this check is not on screen");
@@ -1177,6 +1195,10 @@ impl App {
                     a.state().as_object().is_some_and(|s| init.iter().any(|(k, v)| s.get(k) != Some(v)))
                 });
                 (changed, format!("a card's state changed after the click: {changed}"))
+            }
+            "room_switcher" => {
+                let ok = p.want.is_some() && self.room_id == p.want && !self.switcher.active();
+                (ok, format!("opened {:?}, expected {:?} ({} rooms)", self.room_id, p.want, self.rooms.len()))
             }
             "message_hover_toolbar" => { let t = self.hits.contains_key("msg_toolbar"); (t, if t { "toolbar drawn over the hovered message" } else { "no hover toolbar drawn" }.to_string()) }
             "write_open_org" => match people::org_verdict(&self.nav, self.frames_loaded > 1500) {

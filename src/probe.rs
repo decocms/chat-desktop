@@ -21,6 +21,8 @@ pub struct Probe {
     pub sent: Option<String>,
     /// A Click/Hover target that never appeared.
     pub missing: Option<&'static str>,
+    /// What the check expects to find (the room the switcher should open).
+    pub want: Option<String>,
 }
 
 /// A file the probe drops on the window, as winit would.
@@ -43,6 +45,8 @@ pub enum Step {
     Click(&'static str),
     /// Moves the pointer onto a target (a message, to bring up its hover toolbar).
     Hover(&'static str),
+    /// Modifiers held from now on (Ctrl down, then up), as egui-winit reports them: no key event, a ModifiersChanged.
+    Mods(Modifiers),
 }
 
 pub fn steps(frames: Vec<Vec<Event>>) -> Vec<Step> {
@@ -90,7 +94,7 @@ fn wheel(at: Pos2, delta: Vec2) -> Vec<Vec<Event>> {
 impl Probe {
     pub fn from_env() -> Option<Self> {
         let name = std::env::var("DECO_PROBE").ok()?;
-        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None })
+        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None })
     }
 
     pub fn started(&self) -> bool {
@@ -160,6 +164,12 @@ impl Probe {
             "people_panel" => Some([tap("people_button"), wait(4)].concat()),
             "card_set_state" => Some([tap("card_set"), wait(4)].concat()),
             "pins_panel" => Some([tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
+            // Ctrl held: Tab, Tab, Shift+Tab, release → the room after the current one (switcher.rs)
+            "room_switcher" => {
+                let ctrl = Modifiers::CTRL;
+                let tab = |m| steps(key(Key::Tab, m));
+                Some([vec![Step::Mods(ctrl)], tab(ctrl), wait(2), tab(ctrl), wait(2), tab(ctrl | Modifiers::SHIFT), wait(3), vec![Step::Mods(Modifiers::NONE)], wait(4)].concat())
+            }
             "files_panel" => Some([tap("more"), wait(3), tap("more_files"), wait(3), tap("file_tile"), wait(3)].concat()),
             w if w.starts_with("write_") => Some(crate::actions::probe_script(w)),
             // the doc side (doc_edit.rs, board.rs): these write to the bench's local room, as the web's checks do
@@ -189,9 +199,10 @@ impl Probe {
     pub fn next(&mut self, hits: &Hits) -> Option<Vec<Event>> {
         let frames = self.frames.as_mut()?;
         let step = frames.pop_front()?;
-        let (Step::Click(name) | Step::Hover(name)) = step.clone() else {
-            let Step::Frame(e) = step else { unreachable!() };
-            return Some(e);
+        let name = match step.clone() {
+            Step::Frame(e) => return Some(e),
+            Step::Mods(m) => return Some(vec![Event::ModifiersChanged(m)]),
+            Step::Click(name) | Step::Hover(name) => name,
         };
         match hits.get(name).filter(|r| r.is_positive()) {
             Some(r) if matches!(step, Step::Hover(_)) => {
