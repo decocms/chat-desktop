@@ -317,9 +317,12 @@ pub fn rail_badges(painter: &egui::Painter, tile: Rect, edge: f32, r: &RoomRef, 
         // size-4 on the sidebar's fill, -bottom-1.5 -left-1.5; the ✻ text-xs in agent-claude, turning
         let c = pos2(tile.left() + 2.0, tile.bottom() - 2.0);
         painter.circle_filled(c, 8.0, p.sidebar);
-        let g = painter.layout_no_wrap("✻".into(), FontId::proportional(12.0), p.agent_claude);
-        let at = c - g.rect.size() / 2.0;
-        painter.add(egui::epaint::TextShape::new(at, g, p.agent_claude).with_angle_and_anchor(spin * std::f32::consts::TAU, egui::Align2::CENTER_CENTER));
+        // drawn as 8 spokes around `c`, not the font's glyph: a rotated glyph turns around its text box, off its own centre
+        let a0 = spin * std::f32::consts::TAU;
+        for k in 0..4 {
+            let d = Vec2::angled(a0 + k as f32 * std::f32::consts::FRAC_PI_4) * 4.5;
+            painter.line_segment([c - d, c + d], egui::Stroke::new(1.7, p.agent_claude));
+        }
         hits.insert("rail_busy".into(), Rect::from_center_size(c, Vec2::splat(16.0)));
     }
     if r.call.is_some() {
