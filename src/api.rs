@@ -19,7 +19,8 @@ struct Session {
 pub struct Client {
     http: reqwest::blocking::Client,
     pub origin: String,
-    token: String,
+    /// Re-read from the CLI's session file on a 401: the CLI refreshes it about hourly, after this client was made.
+    token: std::sync::Mutex<String>,
     /// Our own read cursor on the server, so the app never moves the CLI's.
     session_id: String,
     next_id: AtomicU64,
@@ -59,7 +60,7 @@ impl Client {
         Ok(Self {
             http,
             origin: s.origin.unwrap_or_else(|| "https://chat.decocms.com".into()),
-            token: s.access_token,
+            token: std::sync::Mutex::new(s.access_token),
             session_id: format!("s_desktop_{}", email.replace(['@', '.'], "_")),
             next_id: AtomicU64::new(1),
             email,
@@ -71,7 +72,7 @@ impl Client {
         Self {
             http: reqwest::blocking::Client::new(),
             origin: "https://chat.decocms.com".into(),
-            token: String::new(),
+            token: std::sync::Mutex::new(String::new()),
             session_id: String::new(),
             next_id: AtomicU64::new(1),
             email: String::new(),
@@ -100,7 +101,8 @@ impl Client {
     }
 
     fn rpc(&self, tool: &str, args: Value) -> Result<Value> {
-        if self.token.is_empty() {
+        let token = self.token.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if token.is_empty() {
             bail!("{tool}: needs the deco-chat CLI's session — run `deco-chat login`");
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -109,12 +111,16 @@ impl Client {
         let res = self
             .http
             .post(format!("{}/mcp", self.origin))
-            .bearer_auth(&self.token)
+            .bearer_auth(&token)
             .header("mcp-session-id", &self.session_id)
             .json(&body)
             .send()?;
         if res.status() == 401 {
-            bail!("sessão recusada — rode `deco-chat login`");
+            // the CLI has likely refreshed the token since: take the new one (refreshing it if near expiry) and retry once
+            let fresh = Self::from_cli_session().ok().map(|c| c.token.into_inner().unwrap_or_default()).filter(|t| *t != token);
+            let Some(fresh) = fresh else { bail!("sessão recusada — rode `deco-chat login`") };
+            *self.token.lock().unwrap_or_else(|e| e.into_inner()) = fresh;
+            return self.rpc(tool, args);
         }
         let v: Value = res.error_for_status()?.json()?;
         if let Some(e) = v.get("error") {
