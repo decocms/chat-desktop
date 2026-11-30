@@ -25,6 +25,8 @@ mod panels;
 mod people;
 mod person;
 mod probe;
+mod rooms;
+mod skeleton;
 mod theme;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
@@ -70,10 +72,14 @@ enum Cmd {
     Write { room: String, tool: &'static str, args: serde_json::Value },
     /// The "Entrar" button: log the person in (browser), then go live without a relaunch.
     Login,
+    /// Live only: keep these rooms' sockets warm (peeks), newest first.
+    Warm(Vec<String>),
 }
 
 enum Ev {
     Me(String),
+    /// Your full name (/api/me).
+    Name(String),
     Inbox(Vec<RoomRef>),
     Room(Room),
     Posted(String),
@@ -88,6 +94,8 @@ enum Ev {
     Agents(String),
     /// Reading live as the person (true) or polling /mcp as the agent (false).
     Live(bool),
+    /// The live channel is up (true) or can't connect (false: offline).
+    Online(bool),
 }
 
 fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
@@ -112,11 +120,13 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
             live::spawn(p, move |o| {
                 let _ = tx.send(match o {
                     live::Out::Me(e) => Ev::Me(e),
+                    live::Out::Name(n) => Ev::Name(n),
                     live::Out::Room(r) => Ev::Room(r),
                     live::Out::Rooms(r) => Ev::Inbox(r),
                     live::Out::Error(e) => Ev::Error(e),
                     live::Out::Done(m) => Ev::Done(m),
                     live::Out::Agents(b) => Ev::Agents(b),
+                    live::Out::Online(on) => Ev::Online(on),
                 });
                 ctx.request_repaint();
             })
@@ -150,6 +160,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                 }
                 (Cmd::RoomCmd { cmd, .. }, Some(l)) => {
                     l.send(cmd);
+                    continue;
+                }
+                (Cmd::Warm(ids), l) => {
+                    if let Some(l) = l {
+                        l.warm(ids);
+                    }
                     continue;
                 }
                 (cmd, _) => cmd,
@@ -197,7 +213,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                 Cmd::Write { room, tool, args } => client.call(tool, args).map(|_| Ev::Posted(room)),
                 // ponytail: not live, the command opens its own socket on this thread (up to 15 s)
                 Cmd::RoomCmd { room, cmd } => person::with(&origin, |p| p.command(&room, "main", cmd)).map(|_| Ev::Posted(room)),
-                Cmd::Older { .. } | Cmd::Thread(_) => continue, // handled above
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) => continue, // handled above
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
         }
@@ -249,12 +265,27 @@ fn live_person(origin: &str) -> Option<Person> {
 
 const CACHE_KEY: &str = "cache";
 
-/// What the next launch draws before the network answers: the inbox and the open room, for the account they belong to.
+/// What the next launch draws before the network answers: the rail and which room was open, for the account they
+/// belong to (the rooms themselves are in rooms.rs's disk cache).
 #[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
 struct Cache {
     me: String,
     rooms: Vec<RoomRef>,
-    room: Option<Room>,
+    room_id: Option<String>,
+    /// Your full name (/api/me), for the sidebar foot.
+    name: String,
+}
+
+const THEME_KEY: &str = "theme";
+
+/// "auto" (the system's), "light" or "dark": the web's Tema (Settings → Dispositivo).
+fn set_theme(ctx: &egui::Context, theme: &str) {
+    ctx.set_theme(match theme {
+        "light" => egui::ThemePreference::Light,
+        "dark" => egui::ThemePreference::Dark,
+        _ => egui::ThemePreference::System,
+    });
 }
 
 /// Not for the bench or scripted runs: their test rooms must not replace the person's.
@@ -272,12 +303,20 @@ struct App {
     tx: Sender<Cmd>,
     rx: Receiver<Ev>,
     me: String,
+    /// Your full name (/api/me); the email until it is known.
+    my_name: String,
     /// Reading live as the person. A normal launch without it shows only the login screen (login.rs).
     live: bool,
     login: login::State,
     rooms: Vec<RoomRef>,
     room_id: Option<String>,
     room: Option<Room>,
+    /// Every visited room (memory LRU + disk), drawn on the click's frame while the socket refreshes it (rooms.rs).
+    cache: rooms::Rooms,
+    /// The live channel can't connect (no network): the foot says "Offline" and the rest is the cache.
+    offline: bool,
+    /// The Tema control's choice ("auto", "light", "dark"), kept in eframe storage.
+    theme: String,
     view: View,
     draft: String,
     search: String,
@@ -314,6 +353,10 @@ struct App {
     hits: Hits,
     probe: Option<Probe>,
     frames_loaded: u32,
+    /// `DECO_SWITCH_BENCH=1`: the room switch being timed (room, clicked at), the step, and when the next one is due.
+    switch: Option<(String, Instant)>,
+    switch_step: u8,
+    switch_due: Option<Instant>,
     /// The doc's "nova task" field.
     new_task: String,
     /// The message whose hover toolbar is up, and the toolbar's rect (the pointer may move onto it, above the row).
@@ -360,30 +403,38 @@ struct OpenApp {
 impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         install_fonts(&cc.egui_ctx);
-        match std::env::var("DECO_THEME").as_deref() {
-            Ok("dark") => cc.egui_ctx.set_theme(egui::ThemePreference::Dark),
-            Ok("light") => cc.egui_ctx.set_theme(egui::ThemePreference::Light),
-            _ => {}
-        }
         let (tx, rx) = spawn_worker(cc.egui_ctx.clone());
         tx.send(Cmd::Inbox).ok();
-        // The last inbox and room, drawn on the first frame while the network refreshes them (herdr's snapshot).
+        // The last rail and room, drawn on the first frame while the network refreshes them (herdr's snapshot).
         let cache: Cache = cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, CACHE_KEY)).unwrap_or_default();
-        let room_id = std::env::var("DECO_ROOM").ok().or_else(|| cache.room.as_ref().map(|r| r.room_id.clone()));
+        let saved = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(THEME_KEY)).unwrap_or_else(|| "auto".into());
+        let theme = std::env::var("DECO_THEME").ok().filter(|t| t == "light" || t == "dark").unwrap_or(saved);
+        set_theme(&cc.egui_ctx, &theme);
+        let room_id = std::env::var("DECO_ROOM").ok().or(cache.room_id);
         if let Some(id) = &room_id {
             tx.send(Cmd::Room(id.clone())).ok();
         }
-        let room = cache.room.filter(|r| Some(&r.room_id) == room_id.as_ref());
+        let mut rooms_cache = rooms::Rooms::new(&cache.me, cache_on());
+        let room = room_id.as_deref().and_then(|id| rooms_cache.take(id));
+        let warm: Vec<String> = cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<Vec<String>>(s, switcher::MRU_KEY)).unwrap_or_default();
+        let warm: Vec<String> = warm.into_iter().filter(|r| Some(r) != room_id.as_ref()).take(live::PEEKS).collect();
+        if !warm.is_empty() {
+            tx.send(Cmd::Warm(warm)).ok();
+        }
         let view = std::env::var("DECO_EPIC").map(View::Epic).unwrap_or(View::Main);
         let mut app = Self {
             tx,
             rx,
             me: cache.me,
+            my_name: cache.name,
             live: false,
             login: login::State::default(),
             rooms: cache.rooms,
             room_id,
             room,
+            cache: rooms_cache,
+            offline: false,
+            theme,
             view,
             draft: String::new(),
             search: String::new(),
@@ -406,6 +457,9 @@ impl App {
             hits: Hits::new(),
             probe: Probe::from_env(),
             frames_loaded: 0,
+            switch: None,
+            switch_step: 0,
+            switch_due: None,
             new_task: String::new(),
             toolbar: None,
             filter: "open",
@@ -481,13 +535,25 @@ impl App {
                 self.history.push((old, self.view.clone()));
             }
             self.room_id = Some(id.to_string());
-            self.room = None;
+            self.swap_room(id);
             self.view = View::Main;
             self.app = None;
             self.doc_apps.clear();
             self.cards.clear();
         }
         self.tx.send(Cmd::Room(id.to_string())).ok();
+    }
+
+    /// The open room goes to the cache and `id` comes out of it as it was last seen (None: never seen, the skeleton).
+    fn swap_room(&mut self, id: &str) {
+        if let Some(old) = self.room.take() {
+            self.cache.put(old, true);
+        }
+        self.room = self.cache.take(id);
+        // a snapshot, not a connection: nothing is sent on it until the room's socket hands the room back
+        if let Some(l) = self.room.as_mut().and_then(|r| r.live.as_mut()) {
+            l.connected = false;
+        }
     }
 
     /// A message's card (web CardView), drawn by the native app engine with this viewer's own state; its `$file` is
@@ -535,7 +601,7 @@ impl App {
             Some((room, view)) => {
                 if self.room_id.as_deref() != Some(&room) {
                     self.room_id = Some(room.clone());
-                    self.room = None;
+                    self.swap_room(&room);
                     self.app = None;
                     self.tx.send(Cmd::Room(room)).ok();
                 }
@@ -599,13 +665,22 @@ impl App {
                     }
                 }
                 Ev::Me(e) => {
-                    if !self.me.is_empty() && self.me != e {
-                        // another account than the cached one: drop its rooms
-                        self.rooms.clear();
-                        self.room = None;
+                    if self.me != e {
+                        if !self.me.is_empty() {
+                            // another account than the cached one: drop its rooms (its disk cache stays under its email)
+                            self.rooms.clear();
+                            self.room = None;
+                            self.my_name.clear();
+                        }
+                        self.cache = rooms::Rooms::new(&e, cache_on());
+                        if self.room.is_none() {
+                            self.room = self.room_id.as_deref().and_then(|id| self.cache.take(id)); // the account is known now
+                        }
                     }
                     self.me = e;
                 }
+                Ev::Online(on) => self.offline = !on,
+                Ev::Name(n) => self.my_name = n,
                 Ev::Inbox(rooms) => {
                     // Reload the open room only when its activity moved.
                     let changed = |r: &RoomRef| {
@@ -632,13 +707,14 @@ impl App {
                         }
                     }
                 }
+                // `DECO_SKELETON=1`: never take the room (screenshots of the skeleton)
+                Ev::Room(_) if std::env::var_os("DECO_SKELETON").is_some() => {}
+                Ev::Room(r) if self.room_id.as_deref() != Some(&r.room_id) => self.cache.put(r, true), // a warm room
                 Ev::Room(r) => {
-                    if self.room_id.as_deref() == Some(&r.room_id) {
-                        self.room = Some(r);
-                        self.error = None;
-                        if let Some(name) = self.auto_app.take() {
-                            self.open_app(&name);
-                        }
+                    self.room = Some(r);
+                    self.error = None;
+                    if let Some(name) = self.auto_app.take() {
+                        self.open_app(&name);
                     }
                 }
                 Ev::Posted(room) => {
@@ -976,8 +1052,13 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if cache_on() && !self.me.is_empty() {
-            eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room: self.room.clone() });
+            let room_id = self.room_id.clone();
+            eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room_id, name: self.my_name.clone() });
         }
+        if cache_on() && std::env::var_os("DECO_THEME").is_none() {
+            storage.set_string(THEME_KEY, self.theme.clone());
+        }
+        self.cache.save(self.room.as_ref());
         self.comp.save(storage, &self.draft);
         if cache_on() {
             eframe::set_value(storage, switcher::MRU_KEY, &self.switcher.mru);
@@ -1087,6 +1168,7 @@ impl App {
             chat.set_clip_rect(rest);
             self.composer(&mut chat, &p);
             self.messages(&mut chat, &p);
+            self.switch_bench(&ctx);
         }
         if let Some((doc, max)) = handle {
             self.doc_handle(ui, doc, max, &p);
@@ -1104,6 +1186,39 @@ impl App {
 }
 
 impl App {
+    /// `DECO_SWITCH_BENCH=1`: from the first room drawn, open the rail's next room (first visit), back to the first
+    /// (visited), the next again (visited); prints ms from each click to the frame that drew that room's messages, exits.
+    fn switch_bench(&mut self, ctx: &egui::Context) {
+        if std::env::var_os("DECO_SWITCH_BENCH").is_none() {
+            return;
+        }
+        ctx.request_repaint();
+        let drawn = self.room.as_ref().is_some_and(|r| Some(&r.room_id) == self.room_id.as_ref());
+        if let Some((id, t)) = self.switch.as_ref().filter(|_| drawn) {
+            let kind = ["first visit", "visited", "visited"][self.switch_step as usize - 1];
+            println!("switch {kind} {id}: {:.1} ms", t.elapsed().as_secs_f64() * 1000.0);
+            self.switch = None;
+            self.switch_due = Some(Instant::now() + Duration::from_millis(1500));
+        }
+        let Some(first) = self.rooms.first().map(|r| r.room_id.clone()) else { return };
+        let Some(a) = self.history.first().map(|h| h.0.clone()).or_else(|| self.room_id.clone()) else { return };
+        let Some(b) = self.rooms.iter().map(|r| r.room_id.clone()).find(|r| *r != a).or(Some(first)) else { return };
+        if self.switch.is_some() || !drawn || self.switch_due.is_some_and(|d| Instant::now() < d) {
+            if self.switch_due.is_none() {
+                self.switch_due = Some(Instant::now() + Duration::from_millis(1500));
+            }
+            return;
+        }
+        let next = match self.switch_step {
+            0 | 2 => b,
+            1 => a,
+            _ => std::process::exit(0),
+        };
+        self.switch_step += 1;
+        self.switch = Some((next.clone(), Instant::now()));
+        self.open_room(&next);
+    }
+
     /// The doc pane's left edge: 8 px wide, drags the width (the web's range input `data-room-width`).
     fn doc_handle(&mut self, ui: &mut egui::Ui, doc: egui::Rect, max: f32, p: &Palette) {
         let rect = egui::Rect::from_min_max(egui::pos2(doc.min.x - 4.0, doc.min.y), egui::pos2(doc.min.x + 4.0, doc.max.y));
@@ -1321,8 +1436,13 @@ impl App {
                 let full = ui.max_rect();
                 let (l, r) = (full.left() + 9.0, full.right() - 8.0);
                 window_drag(ui, egui::Rect::from_min_size(full.min - vec2(0.0, 8.0), vec2(full.width(), 8.0)), "sidebar_drag");
-                let Some(room) = self.room.clone() else {
-                    ui.painter().text(pos2(l + 8.0, full.top() + 26.0), egui::Align2::LEFT_CENTER, i18n::tr("Carregando…"), FontId::proportional(13.0), p.muted_fg);
+                // a room never seen: its frame with the name the rail knows, skeleton rows for its threads
+                let loading = self.room.is_none();
+                let Some(room) = self.room.clone().or_else(|| {
+                    let id = self.room_id.clone()?;
+                    let title = self.rooms.iter().find(|r| r.room_id == id).map(|r| r.title.clone()).unwrap_or_default();
+                    Some(Room { room_id: id, title, ..Default::default() })
+                }) else {
                     return;
                 };
                 // the room's bar: marble, name; opens the main thread
@@ -1332,13 +1452,19 @@ impl App {
                     ui.painter().rect_filled(head, 8.0, p.sidebar_accent);
                 }
                 let icon = self.rooms.iter().find(|x| x.room_id == room.room_id).and_then(|x| x.icon).map(|v| (room.room_id.as_str(), v));
-                avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), &room.title, 7.0, icon);
                 // share: copies the room's link (the web's URL)
                 let share = egui::Rect::from_center_size(pos2(r - 16.0, head.center().y), Vec2::splat(28.0));
-                let mut title = egui::text::LayoutJob::single_section(room.title.clone(), egui::TextFormat::simple(semibold(14.0), p.foreground));
-                title.wrap = egui::text::TextWrapping::truncate_at_width(share.left() - 4.0 - (l + 40.0));
-                let galley = ui.painter().layout_job(title);
-                ui.painter().galley(pos2(l + 40.0, head.center().y - galley.size().y / 2.0), galley, p.foreground);
+                if room.title.is_empty() {
+                    let c = skeleton::ink(ui.ctx(), p);
+                    ui.painter().rect_filled(egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), 6.0, c);
+                    ui.painter().rect_filled(egui::Rect::from_min_size(pos2(l + 40.0, head.center().y - 6.0), vec2(128.0, 12.0)), 6.0, c);
+                } else {
+                    avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), &room.title, 7.0, icon);
+                    let mut title = egui::text::LayoutJob::single_section(room.title.clone(), egui::TextFormat::simple(semibold(14.0), p.foreground));
+                    title.wrap = egui::text::TextWrapping::truncate_at_width(share.left() - 4.0 - (l + 40.0));
+                    let galley = ui.painter().layout_job(title);
+                    ui.painter().galley(pos2(l + 40.0, head.center().y - galley.size().y / 2.0), galley, p.foreground);
+                }
                 let s = ui.interact(share, egui::Id::new("room_share"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let copied_id = egui::Id::new("room_share_copied");
                 let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|t| ui.input(|i| i.time) - t < 1.5);
@@ -1373,10 +1499,14 @@ impl App {
                     }
                 }
                 // the foot: your agent and you, in a muted card
-                let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 160.0), pos2(r, full.bottom() - 8.0));
+                let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0), pos2(r, full.bottom() - 8.0));
                 self.sidebar_foot(ui, foot, &room, p);
                 // threads, then pinned, scrolling between the tabs and the foot
                 let mid = egui::Rect::from_min_max(pos2(full.left(), seg.bottom() + 8.0), pos2(full.right(), foot.top() - 8.0));
+                if loading {
+                    skeleton::threads(ui.painter(), l, r, mid.top(), skeleton::ink(ui.ctx(), p));
+                    return;
+                }
                 let mut mid_ui = ui.new_child(egui::UiBuilder::new().id_salt("sidebar_mid").max_rect(mid));
                 mid_ui.set_clip_rect(mid);
                 let me = self.me.clone();
@@ -1454,44 +1584,141 @@ impl App {
             });
     }
 
-    /// The sidebar's foot (web UserCenter): the native "Salas com novidades" app, your agent, you with a lime
-    /// "online" dot. Rows of 28 px tiles in a muted card.
+    /// The sidebar's foot (web UserCenter: room-sidebar/Sidebar.svelte): a card with your agent (agents/AgentFoot.svelte:
+    /// its mark and status dot, "Seu agent" over how it is, ⌃⌄ lists your agents) and you (app-navigation/AccountRow:
+    /// photo, full name, Online; the web's row opens Settings, here the Tema control).
     fn sidebar_foot(&mut self, ui: &mut egui::Ui, foot: egui::Rect, room: &Room, p: &Palette) {
-        ui.painter().rect_filled(foot, 16.0, p.muted);
-        let (x, w) = (foot.left() + 14.0, foot.width());
-        let row = |i: usize| foot.top() + [30.0, 84.0, 134.0][i];
-        let text = |ui: &mut egui::Ui, y: f32, title: &str, sub: &str| {
-            ui.painter().text(pos2(x + 38.0, y - 8.0), egui::Align2::LEFT_CENTER, title, FontId::proportional(14.0), p.foreground);
-            ui.painter().text(pos2(x + 38.0, y + 9.0), egui::Align2::LEFT_CENTER, sub, FontId::proportional(12.0), p.muted_fg);
+        ui.painter().rect_filled(foot, 12.0, theme::mix(p.sidebar, p.sidebar_accent, 0.5));
+        if let Some(id) = self.room_id.clone() {
+            self.people_reads(&id); // /api/books/<id>/agents, as People
+        }
+        let me = self.me.clone();
+        let agents = self.nav.agents.as_ref().filter(|(r, _)| Some(r) == self.room_id.as_ref()).map(|(_, v)| v.clone());
+        let rows = agents.as_ref().map(|v| people::agent_rows(v, &me, &me)).unwrap_or_default();
+        // 1: your agent (AgentFoot's `foot`): none / off / down / working / listening
+        let agent = egui::Rect::from_min_max(foot.min + vec2(4.0, 4.0), pos2(foot.right() - 4.0, foot.top() + 52.0));
+        let resp = ui.interact(agent, egui::Id::new("agent_foot"), Sense::click());
+        self.hits.insert("agent_foot".into(), agent);
+        let listening: Vec<&people::AgentRow> = rows.iter().filter(|r| r.listening).collect();
+        let busy = room.live.as_ref().is_some_and(|l| l.acks.iter().any(|a| a.email == me && a.status == "doing"));
+        let (status, dot) = match (rows.is_empty(), listening.len(), rows.iter().any(|r| r.on)) {
+            (true, _, _) => (i18n::tr("não conectado").to_string(), None),
+            (_, 0, false) => (i18n::tr("desligado nesta sala").to_string(), Some(p.muted_fg)),
+            (_, 0, true) => (i18n::tr("computador offline").to_string(), Some(p.series[3])),
+            _ if busy => (i18n::tr("trabalhando").to_string(), Some(p.brand)),
+            (_, 1, _) => (
+                match listening[0].ctx {
+                    Some(c) => format!("{} · {c}%", i18n::tr("ouvindo")),
+                    None => i18n::tr("ouvindo").to_string(),
+                },
+                Some(p.brand),
+            ),
+            (_, n, _) => (i18n::trf("{n} ouvindo", &[("n", &n.to_string())]), Some(p.brand)),
         };
-        // 1: rooms with news (a native app)
-        let y = row(0);
-        let tile = egui::Rect::from_center_size(pos2(x + 14.0, y), Vec2::splat(28.0));
-        let hit = egui::Rect::from_min_max(pos2(foot.left() + 4.0, y - 24.0), pos2(foot.right() - 4.0, y + 24.0));
-        let news = ui.interact(hit, egui::Id::new("news_row"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        if news.hovered() || self.native.is_some() {
-            ui.painter().rect_filled(hit, 12.0, p.sidebar_accent);
+        if resp.hovered() {
+            ui.painter().rect_filled(agent, 8.0, p.sidebar_accent);
         }
-        ui.painter().rect_filled(tile, 8.0, p.sidebar_accent);
-        icons::paint(ui.painter(), tile, Icon::Grid, 16.0, p.muted_fg);
-        text(ui, y, i18n::tr("Salas com novidades"), i18n::tr("app nativo"));
-        if news.clicked() {
-            self.open_native("rooms-news");
+        let tile = egui::Rect::from_center_size(pos2(agent.left() + 24.0, agent.center().y), Vec2::splat(28.0));
+        let lead = listening.first().copied().or_else(|| rows.iter().find(|r| r.on));
+        match (lead, dot) {
+            (Some(a), Some(dot)) => {
+                let (glyph, bg, fg) = theme::agent_glyph(&a.via);
+                ui.painter().rect_filled(tile, 8.0, bg);
+                ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(14.0), fg);
+                let c = tile.right_bottom() - vec2(3.0, 3.0);
+                ui.painter().circle_filled(c, 6.0, p.sidebar);
+                ui.painter().circle_filled(c, 4.5, dot);
+            }
+            _ => {
+                dashed_round_rect(ui.painter(), tile, 8.0, Stroke::new(1.5, p.muted_fg));
+                ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, "✻", FontId::proportional(13.0), p.muted_fg);
+            }
         }
-        // 2: your agent: its @name here (read_room's you_are)
-        let y = row(1);
-        let tile = egui::Rect::from_center_size(pos2(x + 14.0, y), Vec2::splat(28.0));
-        dashed_round_rect(ui.painter(), tile, 8.0, Stroke::new(1.0, p.muted_fg));
-        ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, "✻", FontId::proportional(13.0), p.muted_fg);
-        let name = room.you_are.as_ref().and_then(|y| y["name"].as_str()).unwrap_or("agent");
-        text(ui, y, i18n::tr("Seu agent"), name);
-        // 3: you
-        let y = row(2);
-        let c = pos2(x + 14.0, y);
+        let tx = tile.right() + 10.0;
+        let title = if listening.len() > 1 { i18n::tr("Seus agents") } else { i18n::tr("Seu agent") };
+        ui.painter().text(pos2(tx, agent.center().y - 8.0), egui::Align2::LEFT_CENTER, title, FontId::proportional(14.0), p.foreground);
+        let sub_c = if dot == Some(p.series[3]) { p.series[3] } else { p.muted_fg };
+        ui.painter().text(pos2(tx, agent.center().y + 9.0), egui::Align2::LEFT_CENTER, &status, FontId::proportional(12.0), sub_c);
+        if rows.is_empty() {
+            // the web's "Conectar" (its setup popover; here the row's list says what is missing)
+            let g = ui.painter().layout_no_wrap(i18n::tr("Conectar").into(), semibold(12.5), p.primary_fg);
+            let pill = egui::Rect::from_min_max(pos2(agent.right() - 8.0 - g.size().x - 24.0, agent.center().y - 13.0), pos2(agent.right() - 8.0, agent.center().y + 13.0));
+            ui.painter().rect_filled(pill, 13.0, p.primary);
+            ui.painter().galley(pill.center() - g.size() / 2.0, g, p.primary_fg);
+        } else {
+            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(agent.right() - 18.0, agent.center().y), Vec2::splat(16.0)), Icon::ChevronsUpDown, 16.0, p.muted_fg);
+        }
+        egui::Popup::menu(&resp.on_hover_cursor(egui::CursorIcon::PointingHand)).width(260.0).show(|ui| {
+            ui.label(RichText::new(i18n::tr("Seus agents")).size(12.0).color(p.muted_fg));
+            if rows.is_empty() {
+                ui.label(RichText::new(i18n::tr("Nenhum agent aqui ainda")).color(p.muted_fg));
+            }
+            for r in &rows {
+                let name = r.name.as_ref().map(|n| format!("@{n}")).unwrap_or_else(|| "agent".into());
+                let what = if r.listening { i18n::tr("ouvindo") } else if !r.on { i18n::tr("desligado") } else { "—" };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(theme::agent_glyph(&r.via).0).color(p.claude_name));
+                    ui.label(RichText::new(format!("{name} {}", r.repo.as_deref().unwrap_or(""))).color(p.foreground));
+                    ui.label(RichText::new(what).size(12.0).color(p.muted_fg));
+                });
+            }
+        });
+        // 2: you
+        let you = egui::Rect::from_min_max(pos2(foot.left() + 4.0, agent.bottom() + 2.0), pos2(foot.right() - 4.0, agent.bottom() + 46.0));
+        let resp = ui.interact(you, egui::Id::new("account_row"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        self.hits.insert("account_row".into(), you);
+        if resp.hovered() {
+            ui.painter().rect_filled(you, 8.0, p.sidebar_accent);
+        }
+        let c = pos2(you.left() + 24.0, you.center().y);
         avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(c, Vec2::splat(28.0)), &self.me);
-        let status = live_ui::presence_dot(ui.painter(), c + vec2(10.0, 9.0), room, &self.me, p, &mut self.hits);
-        text(ui, y, &self.me, status);
-        let _ = w;
+        let status = live_ui::presence_dot(ui.painter(), c + vec2(10.0, 10.0), room, &self.me, self.offline, p, &mut self.hits);
+        let name = if !self.my_name.is_empty() {
+            self.my_name.clone()
+        } else {
+            room.live.as_ref().map(|l| l.name(&me)).filter(|n| n.contains(' ')).unwrap_or_else(|| me.clone())
+        };
+        let mut job = egui::text::LayoutJob::simple_singleline(name, FontId::proportional(14.0), p.foreground);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(you.right() - c.x - 30.0);
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        ui.painter().galley(pos2(c.x + 24.0, you.center().y - 8.0 - g.size().y / 2.0), g, p.foreground);
+        ui.painter().text(pos2(c.x + 24.0, you.center().y + 9.0), egui::Align2::LEFT_CENTER, i18n::tr(status), FontId::proportional(12.0), p.muted_fg);
+        self.theme_menu(&resp, p);
+    }
+
+    /// The web's Tema (Settings → Dispositivo): automatic (the system's), light, dark, a segmented row of icons.
+    /// `DECO_THEME_MENU=1` holds it open (screenshots).
+    fn theme_menu(&mut self, resp: &egui::Response, p: &Palette) {
+        let mut popup = egui::Popup::menu(resp).width(220.0);
+        if std::env::var_os("DECO_THEME_MENU").is_some() {
+            popup = popup.open(true);
+        }
+        popup.show(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(i18n::tr("Tema")).color(p.foreground));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    Frame::new().fill(p.muted).corner_radius(8.0).inner_margin(Margin::same(2)).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        // right to left: dark, light, automatic
+                        for (value, icon, tip) in [("dark", Icon::Moon, "Tema escuro"), ("light", Icon::Sun, "Tema claro"), ("auto", Icon::Contrast, "Tema automático (do sistema)")] {
+                            let (r, b) = ui.allocate_exact_size(vec2(32.0, 26.0), Sense::click());
+                            let on = self.theme == value;
+                            if on {
+                                ui.painter().rect(r, 6.0, p.background, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
+                            } else if b.hovered() {
+                                ui.painter().rect_filled(r, 6.0, p.sidebar_accent);
+                            }
+                            icons::paint(ui.painter(), r, icon, 16.0, if on || b.hovered() { p.foreground } else { p.muted_fg });
+                            self.hits.insert(format!("theme_{value}"), r);
+                            if b.on_hover_text(i18n::tr(tip)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
+                                self.theme = value.to_string();
+                                set_theme(ui.ctx(), value);
+                            }
+                        }
+                    });
+                });
+            });
+        });
     }
 
     fn current_epic(&self) -> Option<&Epic> {
@@ -1504,7 +1731,8 @@ impl App {
     /// thread's task count), Pessoas and ⋮.
     fn top_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let epic = self.current_epic().cloned();
-        let room_title = self.room.as_ref().map(|r| r.title.clone()).unwrap_or_default();
+        // a room still loading: the name the rail knows
+        let room_title = self.room.as_ref().map(|r| r.title.clone()).or_else(|| self.rooms.iter().find(|r| Some(&r.room_id) == self.room_id.as_ref()).map(|r| r.title.clone())).unwrap_or_default();
         let mut act = None;
         egui::Panel::top("top")
             .exact_size(52.0)
@@ -1663,6 +1891,12 @@ impl App {
         }
         if self.native.is_some() {
             return self.native_pane(ui, p);
+        }
+        if self.room.is_none() && self.room_id.is_some() {
+            egui::CentralPanel::default_margins().frame(Frame::new().fill(p.background).stroke(Stroke::new(1.0, p.border))).show(ui, |ui| {
+                skeleton::doc(ui.painter(), ui.max_rect(), skeleton::ink(ui.ctx(), p));
+            });
+            return;
         }
         let epic = self.doc_epic();
         let raw = match &epic {
@@ -1860,7 +2094,12 @@ impl App {
 
     fn messages(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let Some(room) = self.room.clone() else {
-            egui::CentralPanel::default().show(ui, |_ui| {});
+            let title = self.room_id.as_ref().and_then(|id| self.rooms.iter().find(|r| &r.room_id == id)).map(|r| r.title.clone()).unwrap_or_default();
+            egui::CentralPanel::default().frame(Frame::new().fill(p.background).inner_margin(Margin::symmetric(24, 0))).show(ui, |ui| {
+                if self.room_id.is_some() {
+                    skeleton::messages(ui.painter(), ui.max_rect(), &title, skeleton::ink(ui.ctx(), p), p);
+                }
+            });
             return;
         };
         let view_epic = match &self.view {
@@ -2200,7 +2439,7 @@ impl App {
                 std::process::exit(0);
             }
             ctx.request_repaint_after(Duration::from_millis(200));
-        } else if self.room.is_some() && t0.elapsed() > Duration::from_secs(6) {
+        } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some()) && t0.elapsed() > Duration::from_secs(6) {
             if std::env::var_os("DECO_SCREENCAPTURE").is_some() {
                 let r = ctx.input(|i| i.viewport().outer_rect).unwrap_or(egui::Rect::ZERO);
                 let region = format!("-R{},{},{},{}", r.min.x, r.min.y, r.width(), r.height());

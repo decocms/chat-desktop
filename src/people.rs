@@ -204,7 +204,7 @@ impl App {
     }
 
     /// The reads People needs for the open room, once per room (live only: they go as the person).
-    fn people_reads(&mut self, room: &str) {
+    pub(crate) fn people_reads(&mut self, room: &str) {
         if !self.live {
             return;
         }
