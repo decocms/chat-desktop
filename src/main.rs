@@ -648,6 +648,60 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::R
     resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A 24 px rounded-full chip (the web's ghost xs button): icon, semibold 12 px label, optional trailing chevron.
+fn pill(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, trail: Option<Icon>, fg: Color32, bg: Color32, p: &Palette) -> egui::Response {
+    let r = Frame::new()
+        .fill(bg)
+        .corner_radius(99.0)
+        .inner_margin(Margin::symmetric(8, 0))
+        .show(ui, |ui| {
+            ui.set_height(24.0);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if let Some(i) = icon {
+                    icons::icon(ui, i, 14.0, fg);
+                }
+                ui.label(RichText::new(label).font(semibold(12.0)).color(fg));
+                if let Some(i) = trail {
+                    icons::icon(ui, i, 14.0, fg.gamma_multiply(0.7));
+                }
+            });
+        })
+        .response
+        .interact(Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if r.hovered() && bg == Color32::TRANSPARENT {
+        ui.painter().rect_filled(r.rect, 99.0, fg.gamma_multiply(0.12));
+    }
+    let _ = p;
+    r
+}
+
+/// The thread's status pill (web room-sidebar/model.ts epicStatusLooks); a click opens the four states.
+fn status_pill(ui: &mut egui::Ui, e: &Epic, p: &Palette) -> Option<TaskAct> {
+    const STATES: [(&str, &str); 4] = [("todo", "A fazer"), ("doing", "Fazendo"), ("review", "Requer ação"), ("done", "Feito")];
+    let current = if e.status == "dismissed" { "done" } else { e.status.as_str() };
+    let label = STATES.iter().find(|s| s.0 == current).map_or("A fazer", |s| s.1);
+    let (icon, fg, bg) = match current {
+        "doing" => (Icon::Circle, p.series[3], theme::mix(p.background, p.series[3], 0.15)),
+        "review" => (Icon::Circle, p.series[6], theme::mix(p.background, p.series[6], 0.15)),
+        "done" => (Icon::CircleCheck, p.success, theme::mix(p.background, p.success, 0.15)),
+        _ => (Icon::Circle, p.muted_fg, p.muted),
+    };
+    let r = pill(ui, Some(icon), label, Some(Icon::ChevronDown), fg, bg, p).on_hover_text("Status");
+    let mut act = None;
+    egui::Popup::menu(&r).show(|ui| {
+        ui.label(RichText::new("Status").size(12.0).color(p.muted_fg));
+        for (value, name) in STATES {
+            let text = if value == current { RichText::new(name).font(semibold(14.0)) } else { RichText::new(name) };
+            if ui.button(text).clicked() && value != current {
+                act = Some(TaskAct::Status(value));
+            }
+        }
+    });
+    act
+}
+
 /// Empty chrome drags the window (the title bar is hidden); a double-click zooms, as macOS title bars do.
 /// Call before the area's widgets: those drawn after it win the pointer.
 fn window_drag(ui: &mut egui::Ui, rect: egui::Rect, id: &str) {
@@ -676,6 +730,7 @@ impl eframe::App for App {
         let full = ui.available_rect_before_wrap();
         let surface = egui::Rect::from_min_max(full.min + vec2(0.0, 7.0), full.max - vec2(6.0, 6.0));
         window_drag(ui, egui::Rect::from_min_max(full.min, pos2(full.max.x, surface.min.y)), "surface_drag");
+        ui.painter().rect_filled(full, 0.0, p.sidebar); // nothing else paints the window's corners
         ui.painter().rect_filled(surface, 16.0, p.background);
         let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("room").max_rect(surface.shrink(1.0)));
         self.sidebar(ui, &p);
@@ -926,54 +981,112 @@ impl App {
         self.room.as_ref()?.epics.iter().find(|e| &e.id == id)
     }
 
+    /// The web's room bar (web/features/room-shell/RoomHeader.svelte). Main: search at the left; a thread:
+    /// ← avatar title, its status pill and "Marcar feito", the search at the right. Then Doc (with the
+    /// thread's task count), Pessoas and ⋮.
     fn top_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let epic = self.current_epic().cloned();
+        let room_title = self.room.as_ref().map(|r| r.title.clone()).unwrap_or_default();
+        let mut act = None;
         egui::Panel::top("top")
             .exact_size(52.0)
-            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 20, right: 12, top: 0, bottom: 0 }).stroke(Stroke::new(1.0, p.border)))
+            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 15, top: 0, bottom: 0 }).stroke(Stroke::new(1.0, p.border)))
             .show(ui, |ui| {
-                window_drag(ui, ui.max_rect().expand2(vec2(20.0, 0.0)), "top_drag");
+                window_drag(ui, ui.max_rect().expand2(vec2(16.0, 0.0)), "top_drag");
                 ui.horizontal_centered(|ui| {
-                    match self.current_epic() {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    match &epic {
                         Some(e) => {
                             let owner = e.owner.as_deref().map(|o| split_from(o).0).unwrap_or("?").to_string();
-                            let title = e.title.clone();
-                            // ← back to the main thread, as the web's thread header has
-                            let back = ui.add(egui::Button::new(RichText::new("←").size(16.0).color(p.muted_fg)).frame(false).min_size(Vec2::splat(28.0)));
+                            let back = icon_button(ui, Icon::ArrowLeft, p, "Voltar à sala principal");
                             self.hits.insert("thread_back".into(), back.rect);
-                            if back.on_hover_text("Voltar à sala principal").clicked() {
+                            if back.clicked() {
                                 self.back();
                             }
                             avatar(ui, &owner, 24.0);
-                            ui.label(RichText::new(title).font(semibold(14.0)));
+                            ui.label(RichText::new(&e.title).font(semibold(14.0)));
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            act = status_pill(ui, e, p);
+                            if e.status != "done" && e.status != "dismissed" {
+                                let (fg, bg) = (p.success, Color32::TRANSPARENT);
+                                if pill(ui, Some(Icon::CircleCheck), "Marcar feito", None, fg, bg, p).on_hover_text("Marcar o épico como feito").clicked() {
+                                    act = Some(TaskAct::Status("done"));
+                                }
+                            }
                         }
                         None => {
-                            ui.label(RichText::new("Sala principal").font(semibold(14.0)));
+                            ui.add_space(4.0);
+                            self.search_field(ui, &room_title, 320.0, p);
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let doc_btn = ui.add(
-                            egui::Button::new(RichText::new("▤").size(16.0))
-                                .min_size(Vec2::splat(32.0))
-                                .fill(if self.show_doc { p.sidebar_accent } else { Color32::TRANSPARENT }),
-                        );
-                        self.hits.insert("doc_toggle".into(), doc_btn.rect);
-                        if doc_btn.on_hover_text("Doc").clicked() {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        icon_button(ui, Icon::MoreV, p, "Mais (em breve)");
+                        ui.add_space(16.0);
+                        let people = ui.add(egui::Label::new(RichText::new("Pessoas").size(14.0).color(p.muted_fg)).sense(Sense::click()));
+                        ui.add_space(6.0);
+                        icons::icon(ui, Icon::Users, 16.0, p.muted_fg);
+                        people.on_hover_text("Pessoas (em breve)");
+                        ui.add_space(16.0);
+                        // Doc: a raised pill while the pane is open, like the web's pressed pane button.
+                        let count = epic.as_ref().filter(|e| !e.tasks.is_empty()).map(|e| format!("{}/{}", e.tasks.iter().filter(|t| t.done).count(), e.tasks.len()));
+                        let c = if self.show_doc { p.foreground } else { p.muted_fg };
+                        let label = ui.painter().layout_no_wrap("Doc".into(), semibold(14.0), c);
+                        let n = count.map(|n| ui.painter().layout_no_wrap(n, FontId::proportional(13.0), p.muted_fg));
+                        let w = 13.0 + 16.0 + 8.0 + label.size().x + n.as_ref().map_or(0.0, |g| 8.0 + g.size().x) + 15.0;
+                        let (rect, doc) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+                        if self.show_doc {
+                            ui.painter().rect(rect, 99.0, p.card, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
+                        } else if doc.hovered() {
+                            ui.painter().rect_filled(rect, 99.0, p.sidebar_accent);
+                        }
+                        let mut x = rect.left() + 13.0;
+                        icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(x, rect.center().y - 8.0), Vec2::splat(16.0)), Icon::Doc, 16.0, c);
+                        x += 24.0;
+                        let lw = label.size();
+                        ui.painter().galley(pos2(x, rect.center().y - lw.y / 2.0), label, c);
+                        x += lw.x + 8.0;
+                        if let Some(g) = n {
+                            let h = g.size().y;
+                            ui.painter().galley(pos2(x, rect.center().y - h / 2.0), g, p.muted_fg);
+                        }
+                        let doc = doc.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        self.hits.insert("doc_toggle".into(), doc.rect);
+                        if doc.on_hover_text("Doc").clicked() {
                             self.show_doc = !self.show_doc;
                         }
-                        ui.add_space(8.0);
-                        let w = if ui.memory(|m| m.has_focus(egui::Id::from("search"))) { 240.0 } else { 176.0 };
-                        Frame::new().fill(p.muted).corner_radius(10.0).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.search)
-                                    .id(egui::Id::from("search"))
-                                    .hint_text("Buscar")
-                                    .frame(Frame::NONE)
-                                    .desired_width(w),
-                            );
-                        });
+                        if epic.is_some() {
+                            ui.add_space(8.0);
+                            self.search_field(ui, &room_title, 176.0, p);
+                        }
                     });
                 });
             });
+        if let Some(a) = act {
+            self.task_act(a);
+        }
+    }
+
+    /// "Buscar em <sala>": a muted 32 px field with the search icon, filters the messages as you type.
+    fn search_field(&mut self, ui: &mut egui::Ui, room: &str, w: f32, p: &Palette) {
+        Frame::new().fill(p.muted).corner_radius(10.0).inner_margin(Margin { left: 10, right: 8, top: 0, bottom: 0 }).show(ui, |ui| {
+            ui.set_width(w - 18.0);
+            ui.set_height(32.0);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                icons::icon(ui, Icon::Search, 16.0, p.muted_fg);
+                ui.visuals_mut().weak_text_color = Some(p.muted_fg);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.search)
+                        .id(egui::Id::from("search"))
+                        .hint_text(RichText::new(format!("Buscar em {room}")).size(14.0))
+                        .frame(Frame::NONE)
+                        .margin(Margin::ZERO)
+                        .desired_width(ui.available_width() - 22.0),
+                );
+                icons::icon(ui, Icon::User, 16.0, p.muted_fg).on_hover_text("Filtrar por pessoa (em breve)");
+            });
+        });
     }
 
     fn doc_pane(&mut self, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame) {
@@ -1421,8 +1534,10 @@ impl App {
                         let n = if replies == 1 { "1 resposta".to_string() } else { format!("{replies} respostas") };
                         ui.label(RichText::new(n).size(12.0).color(p.muted_fg));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let b = ui.add(egui::Button::new(RichText::new("ver na sala principal ↩").size(14.0).color(p.muted_fg)).frame(false));
-                            back = b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let i = icons::icon(ui, Icon::ReplyBack, 14.0, p.muted_fg);
+                            let b = ui.add(egui::Label::new(RichText::new("ver na sala principal").size(14.0).color(p.muted_fg)).sense(Sense::click()));
+                            back = (b | i).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                         });
                     });
                 });
@@ -1723,7 +1838,7 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
                     ui.label(RichText::new(line).size(12.0).color(p.muted_fg));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new("→").color(p.muted_fg));
+                    icons::icon(ui, Icon::ArrowRight, 16.0, p.muted_fg);
                 });
             });
         })

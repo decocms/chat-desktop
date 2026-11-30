@@ -457,11 +457,11 @@ const CHECKS: Check[] = [
   } },
   { id: "task_toggle", title: "Clicking a task's checkbox in the thread's doc toggles it", web: async (page) => {
     await page.goto(url(EPIC), { waitUntil: "networkidle" });
-    const box = page.locator('[data-task] [data-slot="checkbox"]').first();
-    const before = await box.getAttribute("data-state");
-    await box.click(); await page.waitForTimeout(600);
-    const after = await box.getAttribute("data-state");
-    return !!before && !!after && before !== after;
+    // done tasks may move in the list: count the checked boxes, not the first box's state
+    const checked = () => page.locator('[data-task] [data-slot="checkbox"][data-state="checked"]').count();
+    const before = await checked();
+    await page.locator('[data-task] [data-slot="checkbox"]').first().click(); await page.waitForTimeout(1500);
+    return (await checked()) !== before;
   } },
   { id: "message_hover_toolbar", title: "Hovering a message shows its action toolbar", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
