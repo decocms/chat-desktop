@@ -34,6 +34,11 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Secret pr
 - `src/panels.rs`: home (cube or grid on the rail), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
   dialogs, the right pane's Pessoas / Arquivos / Fixados and the file viewer (`get_file`), images under messages.
   `src/jobs.rs`: their background work (one thread per user action). Writes go as the person (`person::with`).
+- `src/actions.rs`: every write the web makes from a room, as the person, with the web's UI: the hover toolbar (quick
+  reactions, emoji picker, reply, edit, thread, ⋯ copy/delete), reaction chips, reply bar over the composer, edit in
+  place, delete confirm, answers to choices / card buttons / permission asks, polls, task toggle/add/rename/owner and
+  thread status. Live: commands on the room socket (`Live::request`); else a socket of its own (`person::with`), or the
+  old /mcp tool for the task writes that have one.
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
@@ -52,7 +57,8 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Secret pr
 - Room apps (`apps/<name>.html`, from `[[app:room/<name>]]` doc lines and app_open cards) open in a WKWebView
   over the doc pane (`src/apps.rs`, crate `wry`, child of eframe's window). Untrusted: null origin, no IPC, no token,
   no navigation or new windows. No MCP Apps bridge yet (apps that read/post the room show empty).
-- No connection (non-room) MCP apps or interactive cards yet.
+- No connection (non-room) MCP apps yet. Not yet: forward, copy link, message history (owner), task delete and due
+  date, the emoji picker's search (a fixed grid of 32), a pending/unconfirmed state on interactive answers.
 - Uploads, new rooms, DMs, invites and pins need the person session on the server (decocms/chat#656), like posts.
 - Arquivos lists the files of the messages read_room gives (newest 40), not the room's whole file list; People has no
   presence (read_room has none). The home's list is the inbox's rooms with news, not the web's "waits".
@@ -100,4 +106,7 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
 - `DECO_BENCH_PORT=<port>` runs the reference on another port (two benches at once); `--keep` leaves it up.
   The person session for writes is a placeholder in `bench/out/.home/person.json` (0600): the local Worker takes the
   person from DEV_EMAIL on loopback.
+- Writes: `write_*` checks run in a room of their own; each seeds a target, does the write on the web and on the
+  desktop (`DECO_PROBE=write_…`, `DECO_PROBE_MSG=<id>`; only these probes really send, and only to a loopback origin),
+  then reads the room's state as ana to check it landed.
 - `bench/GAPS.md`: the prioritized gap list, one subagent task per item.

@@ -65,9 +65,14 @@ Events (shared/events.ts) and what the desktop does with them:
 | `typing`, `files`, `fileAdd`, `openSide`, `openApp`, `openDoc`, `reminders`, `decisions`, `poll`, `suggestions`, `requests`, `briefs`, `docNotes`, `docVersions`, `docVersion`, `conns`, `error`, `blocked` | | ignored for now |
 
 Commands used: `thread.open {thread}`, `older {thread, before?}` (100 messages of a thread before an id; none = its newest; answers with
-`ackRows` for that page and `older`), `doc.get {epic}`, `msg {thread, text, reply_to?, files?}` (src/person.rs posts).
-Others the server takes: `react`, `ack.dismiss`, `task.*`, `epic.*`, `doc`, `title`, `pin.*`, `vote`, `poll.*`,
-`files.get`, `brief.*`, `reminder.*`, `suggestion`, `decision.del`.
+`ackRows` for that page and `older`), `doc.get {epic}`, and the writes (src/actions.rs, each with an id `w-<n>`; the
+answer is `Out::Done` or an error, the change comes back as events): `msg {thread, text, files?, reply_to?, client_id}`,
+`react {id, emoji}` (toggles yours), `msg.edit {id, text}`, `msg.delete {id}`, `epic {title, from, id}` (a thread from a
+message, its 8-hex id picked here), `task.toggle {id}`, `task.add {epic, title}`, `task.rename {id, title}`,
+`task.assign {id, owner}`, `epic.status {id, status}`, `vote {id, opt}`, `poll.close {id}`. An answer to a choice, card
+button or permission ask is a `msg` with `reply_to` the question. State `polls` and the `poll` event feed the poll cards.
+Others the server takes: `ack.dismiss`, `epic.*` (rename, del, order, pin), `doc`, `title`, `pin.*`, `poll.create`,
+`files.get`, `brief.*`, `reminder.*`, `suggestion`, `decision.del`, `msg.history`.
 
 Messages also carry `agent_name` (the agent's @name here, "claude-2"; shown as "claude-2 de Ana") and `agent_kind`
 (its mark); receipts and acks carry `name`/`kind`, and person receipts (`person: true`, agent `p:<email>`) are people's
