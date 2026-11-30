@@ -168,10 +168,16 @@ impl Person {
     }
 
     /// Post as the person: open the room socket, send `msg`, wait for its answer, close.
-    // ponytail: one socket per post; keep one open per room when the app moves reads to the socket too.
     pub fn post(&mut self, room: &str, thread: &str, text: &str) -> Result<()> {
+        self.command(room, "msg", json!({"thread": thread, "text": text}))
+    }
+
+    /// One room command as the person on a socket of its own (no live session): open, send, wait for its answer, close.
+    // ponytail: one socket per write; the live room socket (src/live.rs) carries them when the app is live.
+    pub fn command(&mut self, room: &str, method: &str, params: Value) -> Result<()> {
+        let thread = params["thread"].as_str().unwrap_or("main").to_string();
         let mut sock = self.socket(&format!("/ws/{room}?t={thread}"))?;
-        let msg = json!({"jsonrpc":"2.0","id":1,"method":"msg","params":{"thread":thread,"text":text}});
+        let msg = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
         sock.send(tungstenite::Message::text(msg.to_string()))?;
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
         while std::time::Instant::now() < deadline {
@@ -180,12 +186,12 @@ impl Person {
             if v["id"] == 1 {
                 let _ = sock.close(None);
                 if let Some(e) = v.get("error") {
-                    bail!("post recusado: {}", e["message"].as_str().unwrap_or(&e.to_string()));
+                    bail!("{method} recusado: {}", e["message"].as_str().unwrap_or(&e.to_string()));
                 }
                 return Ok(());
             }
         }
-        bail!("post sem resposta em 15 s")
+        bail!("{method} sem resposta em 15 s")
     }
 }
 

@@ -4,13 +4,22 @@
 //! Targets come from `hits`: rects the UI records under stable names while it draws.
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, TouchPhase, Vec2, vec2};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 pub type Hits = HashMap<String, Rect>;
 
+/// One frame's input, or a target found by name when the script gets there (a toolbar drawn only on hover, a menu
+/// drawn only once opened): `At(name, true)` clicks its centre, `At(name, false)` only moves the pointer there.
+pub enum Step {
+    Ev(Vec<Event>),
+    At(String, bool),
+}
+
 pub struct Probe {
     pub name: String,
-    frames: Option<std::vec::IntoIter<Vec<Event>>>,
+    frames: Option<VecDeque<Step>>,
+    /// Frames spent waiting on an `At` target.
+    waited: u32,
     pub left: u32,
     /// A number the verdict compares against (doc width before a drag, scroll offset before a wheel).
     pub before: f32,
@@ -18,12 +27,12 @@ pub struct Probe {
     pub sent: Option<String>,
 }
 
-fn click(at: Pos2) -> Vec<Vec<Event>> {
+pub fn click(at: Pos2) -> Vec<Vec<Event>> {
     let b = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     vec![vec![Event::PointerMoved(at)], vec![b(true)], vec![b(false)]]
 }
 
-fn key(k: Key, m: Modifiers) -> Vec<Vec<Event>> {
+pub fn key(k: Key, m: Modifiers) -> Vec<Vec<Event>> {
     let e = |pressed| Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: m };
     vec![vec![e(true)], vec![e(false)]]
 }
@@ -51,7 +60,7 @@ fn wheel(at: Pos2, delta: Vec2) -> Vec<Vec<Event>> {
 impl Probe {
     pub fn from_env() -> Option<Self> {
         let name = std::env::var("DECO_PROBE").ok()?;
-        Some(Self { name, frames: None, left: 20, before: f32::NAN, sent: None })
+        Some(Self { name, frames: None, waited: 0, left: 20, before: f32::NAN, sent: None })
     }
 
     pub fn started(&self) -> bool {
@@ -97,20 +106,46 @@ impl Probe {
             "task_toggle" => at("task_check").map(click),
             "thread_card_opens" => at("thread_card").map(click),
             "message_hover_toolbar" => at("message").map(|m| vec![vec![Event::PointerMoved(m)], vec![], vec![]]),
+            name if name.starts_with("write_") => {
+                let steps = crate::actions::probe_script(name);
+                self.frames = Some(steps.into());
+                return true;
+            }
             _ => Some(vec![]),
         };
         match script {
             Some(s) => {
-                self.frames = Some(s.into_iter());
+                self.frames = Some(s.into_iter().map(Step::Ev).collect());
                 true
             }
             None => false,
         }
     }
 
-    /// The next frame's events; None once the script is over.
-    pub fn next(&mut self) -> Option<Vec<Event>> {
-        self.frames.as_mut()?.next()
+    /// The next frame's events; None once the script is over. A named target not drawn yet waits (up to 10 s).
+    pub fn next(&mut self, hits: &Hits) -> Option<Vec<Event>> {
+        let q = self.frames.as_mut()?;
+        match q.pop_front()? {
+            Step::Ev(e) => Some(e),
+            Step::At(name, press) => match hits.get(&name).filter(|r| r.is_positive()) {
+                Some(r) => {
+                    let c = r.center();
+                    let f = if press { click(c) } else { vec![vec![Event::PointerMoved(c)], vec![], vec![]] };
+                    for e in f.into_iter().rev() {
+                        q.push_front(Step::Ev(e));
+                    }
+                    Some(vec![])
+                }
+                None => {
+                    self.waited += 1;
+                    if self.waited > 600 {
+                        self.report(false, &format!("target {name} was never drawn"));
+                    }
+                    q.push_front(Step::At(name, press));
+                    Some(vec![])
+                }
+            },
+        }
     }
 
     pub fn report(&self, pass: bool, detail: &str) -> ! {

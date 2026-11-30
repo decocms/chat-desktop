@@ -1,0 +1,909 @@
+//! Every write the web makes from a room, as the person, with the web's UI: reactions (web chat/MessageActions,
+//! MessageReactions, reactions.ts), reply, start a thread, edit and delete your message, answers to an agent's
+//! choices, cards and permission asks (chat-interactive), polls, and the tasks/thread status writes
+//! (tasks/TaskList, room-sidebar/EpicActions). Each is a room command (shared/commands.ts) sent on the live room
+//! socket (src/live.rs); with no live session, on a socket of its own as the person, or the old /mcp tool when the
+//! write has one. The bench's `write_*` checks drive these through probe steps (`probe_script`).
+
+use crate::api::{Message, Room, display_text};
+use crate::icons::{self, Icon};
+use crate::md::semibold;
+use crate::probe::{Step, key};
+use crate::theme::Palette;
+use crate::{App, Cmd, View, person};
+use egui::{Color32, FontId, Frame, Key, Margin, Modifiers, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+/// The web's quick reactions (reactions.ts QUICK_REACTIONS); the hover toolbar keeps the first three.
+pub const QUICK: [&str; 8] = ["👍", "❤️", "😂", "🎉", "👀", "✅", "🙏", "🔥"];
+/// The picker past the quick ones. ponytail: a fixed grid, not the web's searchable EmojiPicker; add search when asked.
+const MORE: [&str; 24] = [
+    "😀", "😅", "😍", "🤔", "😮", "😢", "😡", "🤯", "🙌", "👏", "💪", "🤝", "👎", "💯", "🚀", "⭐", "💡", "⚠️", "❌", "➕",
+    "👋", "☕", "🍕", "🎯",
+];
+const PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
+
+/// What the room's writes keep between frames.
+#[derive(Default)]
+pub struct Acts {
+    /// The message the composer answers (its quote card above the field); the next send carries `reply_to`.
+    pub reply: Option<i64>,
+    /// Your message being edited in place, and its text.
+    editing: Option<(i64, String, bool)>,
+    /// The emoji picker / the ⋯ menu open on this message's toolbar, and the popup's rect.
+    picker: Option<(i64, Rect)>,
+    more: Option<(i64, Rect)>,
+    confirm: Option<Confirm>,
+    /// Picked options of a multi-choice question, by message.
+    picks: HashMap<i64, Vec<i32>>,
+    /// Task being renamed (id, text).
+    pub renaming: Option<(String, String)>,
+    /// Writes the room took (the bench waits on it).
+    pub done: u32,
+}
+
+enum Confirm {
+    Delete(i64),
+    /// A permission ask's answer: (message, thread, "Aprovar"/"Negar").
+    Answer(i64, String, String),
+    ClosePoll(String),
+}
+
+/// A random id of `n` hex digits (a thread id is 8, a send's client_id 16).
+fn hex_id(n: usize) -> String {
+    use std::io::Read;
+    let mut b = vec![0u8; n.div_ceil(2)];
+    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
+    b.iter().map(|x| format!("{x:02x}")).collect::<String>()[..n].to_string()
+}
+
+pub fn client_id() -> String {
+    hex_id(16)
+}
+
+/// A probe that really writes: only the bench's `write_*` checks, and only against a loopback server.
+pub fn probe_writes(name: &str) -> bool {
+    let origin = std::env::var("DECO_ORIGIN").unwrap_or_default();
+    name.starts_with("write_") && (origin.starts_with("http://127.0.0.1") || origin.starts_with("http://localhost"))
+}
+
+/// The message a write check aims at (the bench posts it just before): `DECO_PROBE_MSG`.
+fn probe_msg() -> Option<i64> {
+    std::env::var("DECO_PROBE_MSG").ok()?.parse().ok()
+}
+
+fn author(m: &Message) -> String {
+    person(&m.from).1
+}
+
+/// The web's threadTitle: the first line, no Markdown, at most 60 characters cut at a word.
+fn thread_title(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let line = line.trim_start_matches(['#', '>']).replace("**", "").replace('`', "");
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= 60 {
+        return line;
+    }
+    let cut: String = line.chars().take(60).collect();
+    let at = cut.rfind(' ').filter(|&i| i > 30).unwrap_or(cut.len());
+    format!("{}…", cut[..at].trim_end())
+}
+
+/// The answer to an agent's question/card/ask: its person's first non-agent reply (eligibility.ts answerOf).
+pub fn answer_of<'a>(room: &'a Room, m: &Message) -> Option<&'a Message> {
+    room.messages.iter().filter(|a| a.reply_to == Some(m.id) && author(a) == author(m) && !a.by_agent).min_by_key(|a| a.id)
+}
+
+/// Emoji as drawn: without the emoji presentation selector (egui's emoji font draws the bare glyph).
+fn glyph(e: &str) -> String {
+    e.replace('\u{fe0f}', "")
+}
+
+/// The web's toolbarReactions: the three quick ones, then any other you gave.
+fn toolbar_reactions(m: &Message, me: &str) -> Vec<String> {
+    let mut out: Vec<String> = QUICK[..3].iter().map(|s| s.to_string()).collect();
+    for (e, who) in m.reactions.iter().flatten() {
+        if !out.contains(e) && who.as_array().is_some_and(|w| w.iter().any(|x| x == me)) {
+            out.push(e.clone());
+        }
+    }
+    out
+}
+
+enum Bar {
+    React(String),
+    Picker,
+    Reply,
+    Edit,
+    Thread,
+    Copy,
+    More,
+}
+
+impl App {
+    /// Who you are in this room (the live socket's `me`, else the CLI session's email).
+    pub fn me_email(&self) -> String {
+        self.room.as_ref().and_then(|r| r.live.as_ref()).map(|l| l.me.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| self.me.clone())
+    }
+
+    fn name_of(&self, email: &str) -> String {
+        if email == self.me_email() {
+            return "você".into();
+        }
+        if let Some(base) = email.strip_suffix("#agent") {
+            return format!("Claude de {}", self.name_of(base));
+        }
+        match self.room.as_ref().and_then(|r| r.live.as_ref()) {
+            Some(l) => l.name(email),
+            None => email.split('@').next().unwrap_or(email).to_string(),
+        }
+    }
+
+    /// A room write as the person. With no live session: `mcp` (the old tool) when the write has one, else a socket
+    /// of its own. The bench's probe records it, and only its `write_*` checks really send it (to a loopback server).
+    pub fn act(&mut self, method: &str, params: Value, mcp: Option<(&'static str, Value)>) {
+        if let Some(p) = self.probe.as_mut() {
+            p.sent = Some(format!("{method} {params}"));
+            if !probe_writes(&p.name) {
+                return;
+            }
+        }
+        let Some(room) = self.room_id.clone() else { return };
+        self.tx.send(Cmd::Act { room, method: method.into(), params, mcp }).ok();
+    }
+
+    /// Posts `text` as the answer to message `m` (a card button, a permission ask): one click, one answer.
+    fn answer(&mut self, m: &Message, text: &str) {
+        let thread = m.epic_id.clone().unwrap_or_else(|| "main".into());
+        self.act("msg", json!({"thread": thread, "text": text, "files": [], "reply_to": m.id, "client_id": client_id()}), None);
+    }
+
+    /// The web's canAnswer: an agent's message of yours with no answer yet.
+    pub fn can_answer(&self, room: &Room, m: &Message) -> bool {
+        m.by_agent && author(m) == self.me_email() && answer_of(room, m).is_none()
+    }
+
+    // ---- the hover toolbar (chat/MessageActions.svelte) ----
+
+    /// The floating toolbar over a hovered message: reactions, 🙂, a rule, then reply / edit / thread on yours, reply /
+    /// copy on someone else's, and ⋯ with the rest (copy, thread, delete). Returns the rect it (and its popup) covers.
+    pub fn message_toolbar(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, anchor: egui::Pos2, copy: &str, p: &Palette) -> Rect {
+        let me = self.me_email();
+        let mine = author(m) == me && !m.by_agent;
+        let thread = room.epics.iter().find(|e| e.from_message_id == Some(m.id)).map(|e| e.id.clone());
+        let can_thread = thread.is_some() || (m.tag.is_none() && m.from != "@vibe");
+        let can_edit = mine && !m.deleted && !m.text.is_empty();
+        let owner = room.live.as_ref().is_some_and(|l| !l.owner.is_empty() && l.owner == me);
+        let can_delete = !m.deleted && thread.is_none() && (mine || owner);
+        let can_react = !m.deleted && m.from != "@vibe" && m.tag.as_deref() != Some("reminder");
+        let mut items: Vec<(Bar, String)> = vec![];
+        if can_react {
+            for e in toolbar_reactions(m, &me) {
+                items.push((Bar::React(e.clone()), e));
+            }
+            items.push((Bar::Picker, "Mais reações".into()));
+        }
+        let split = items.len();
+        let thread_tip = if thread.is_some() { "Abrir thread" } else { "Criar thread" };
+        items.push((Bar::Reply, "Responder".into()));
+        if mine {
+            if can_edit {
+                items.push((Bar::Edit, "Editar mensagem".into()));
+            }
+            if can_thread {
+                items.push((Bar::Thread, thread_tip.into()));
+            }
+        } else {
+            items.push((Bar::Copy, "Copiar texto".into()));
+        }
+        // the ⋯ menu: what the bar left out (web menuGroups), delete last
+        let menu: Vec<(&str, &str)> = [
+            (mine, "copy", "Copiar texto"),
+            (!mine && can_thread, "thread", thread_tip),
+            (!mine && can_edit, "edit", "Editar mensagem"),
+            (can_delete, "delete", "Apagar mensagem"),
+        ]
+        .into_iter()
+        .filter(|x| x.0)
+        .map(|x| (x.1, x.2))
+        .collect();
+        if !menu.is_empty() {
+            items.push((Bar::More, "Mais ações".into()));
+        }
+        let n = items.len();
+        let size = vec2(4.0 + n as f32 * 30.0 + if split > 0 { 9.0 } else { 0.0 } + 2.0, 36.0);
+        let rect = Rect::from_min_size(anchor - vec2(size.x, 0.0), size);
+        let mut act = None;
+        egui::Area::new(egui::Id::new(("toolbar", m.id))).order(egui::Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), |ui| {
+            let painter = ui.painter();
+            painter.add(egui::epaint::RectShape::filled(rect.translate(vec2(0.0, 2.0)), 99.0, Color32::from_black_alpha(14)).with_blur_width(8.0));
+            painter.rect(rect, 99.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+            let mut x = rect.left() + 4.0;
+            for (i, (item, tip)) in items.iter().enumerate() {
+                if i == split && split > 0 {
+                    ui.painter().rect_filled(Rect::from_center_size(pos2(x + 3.5, rect.center().y), vec2(1.0, 16.0)), 0.0, p.border);
+                    x += 9.0;
+                }
+                let r = Rect::from_min_size(pos2(x, rect.top() + 4.0), Vec2::splat(28.0));
+                x += 30.0;
+                let resp = ui.interact(r, egui::Id::new(("tb", m.id, i)), Sense::click()).on_hover_text(tip.as_str());
+                let open = matches!(item, Bar::Picker) && self.acts.picker.is_some_and(|x| x.0 == m.id)
+                    || matches!(item, Bar::More) && self.acts.more.is_some_and(|x| x.0 == m.id);
+                let yours = match item {
+                    Bar::React(e) => m.reactions.as_ref().and_then(|r| r.get(e)).and_then(|w| w.as_array()).is_some_and(|w| w.iter().any(|x| x == &me)),
+                    _ => false,
+                };
+                if yours {
+                    ui.painter().circle(r.center(), 13.5, PURPLE.gamma_multiply(0.15), Stroke::new(1.0, PURPLE.gamma_multiply(0.6)));
+                } else if resp.hovered() || open {
+                    ui.painter().circle_filled(r.center(), 14.0, p.accent);
+                }
+                let fg = if resp.hovered() || open { p.foreground } else { p.muted_fg };
+                let name = match item {
+                    Bar::React(e) => {
+                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, glyph(e), FontId::proportional(15.0), p.foreground);
+                        format!("tb_react_{e}")
+                    }
+                    Bar::Picker => {
+                        icons::paint(ui.painter(), r, Icon::Smile, 16.0, fg);
+                        "tb_picker".into()
+                    }
+                    Bar::Reply => {
+                        icons::paint(ui.painter(), r, Icon::ReplyBack, 16.0, fg);
+                        "tb_reply".into()
+                    }
+                    Bar::Edit => {
+                        icons::paint(ui.painter(), r, Icon::Pencil, 15.0, fg);
+                        "tb_edit".into()
+                    }
+                    Bar::Thread => {
+                        icons::paint(ui.painter(), r, Icon::Branch, 16.0, fg);
+                        "tb_thread".into()
+                    }
+                    Bar::Copy => {
+                        icons::paint(ui.painter(), r, Icon::Copy, 16.0, fg);
+                        "tb_copy".into()
+                    }
+                    Bar::More => {
+                        icons::paint(ui.painter(), r, Icon::MoreH, 16.0, fg);
+                        "tb_more".into()
+                    }
+                };
+                self.hits.insert(name, r);
+                if resp.clicked() {
+                    act = Some(i);
+                }
+            }
+        });
+        let mut covered = rect;
+        // the emoji picker: the quick eight, then more, in a grid above the bar's right end
+        if let Some((id, _)) = self.acts.picker.filter(|x| x.0 == m.id) {
+            let all: Vec<&str> = QUICK.iter().chain(MORE.iter()).copied().collect();
+            let cols = 8;
+            let pick_size = vec2(8.0 + cols as f32 * 32.0, 8.0 + all.len().div_ceil(cols) as f32 * 32.0);
+            let at = pos2(rect.right() - pick_size.x, rect.top() - pick_size.y - 6.0);
+            let pr = Rect::from_min_size(at, pick_size);
+            let mut picked = None;
+            egui::Area::new(egui::Id::new(("picker", id))).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
+                ui.painter().rect(pr, 12.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                for (i, e) in all.iter().enumerate() {
+                    let r = Rect::from_min_size(at + vec2(4.0 + (i % cols) as f32 * 32.0, 4.0 + (i / cols) as f32 * 32.0), Vec2::splat(32.0));
+                    let resp = ui.interact(r, egui::Id::new(("pick", id, i)), Sense::click()).on_hover_text(format!("Reagir com {e}"));
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r.shrink(2.0), 8.0, p.accent);
+                    }
+                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, glyph(e), FontId::proportional(18.0), p.foreground);
+                    self.hits.insert(format!("pick_{e}"), r);
+                    if resp.clicked() {
+                        picked = Some(e.to_string());
+                    }
+                }
+            });
+            self.acts.picker = Some((id, pr));
+            covered = covered.union(pr);
+            if let Some(e) = picked {
+                self.acts.picker = None;
+                self.act("react", json!({"id": m.id, "emoji": e}), None);
+            }
+        }
+        // the ⋯ menu, under the bar's right end
+        if let Some((id, _)) = self.acts.more.filter(|x| x.0 == m.id) {
+            let mw = 200.0;
+            let at = pos2(rect.right() - mw, rect.bottom() + 6.0);
+            let mr = Rect::from_min_size(at, vec2(mw, 8.0 + 32.0 * menu.len() as f32 + if can_delete && menu.len() > 1 { 9.0 } else { 0.0 }));
+            let mut chosen = None;
+            egui::Area::new(egui::Id::new(("more", id))).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
+                ui.painter().add(egui::epaint::RectShape::filled(mr.translate(vec2(0.0, 2.0)), 10.0, Color32::from_black_alpha(14)).with_blur_width(8.0));
+                ui.painter().rect(mr, 10.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                let mut y = at.y + 4.0;
+                for (k, label) in &menu {
+                    if *k == "delete" && menu.len() > 1 {
+                        ui.painter().rect_filled(Rect::from_min_size(pos2(at.x + 4.0, y + 4.0), vec2(mw - 8.0, 1.0)), 0.0, p.border);
+                        y += 9.0;
+                    }
+                    let r = Rect::from_min_size(pos2(at.x + 4.0, y), vec2(mw - 8.0, 32.0));
+                    y += 32.0;
+                    let resp = ui.interact(r, egui::Id::new(("menu", id, *k)), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, 6.0, p.accent);
+                    }
+                    let fg = if *k == "delete" { Color32::from_rgb(0xdf, 0x22, 0x25) } else { p.foreground };
+                    let icon = match *k {
+                        "copy" => Icon::Copy,
+                        "thread" => Icon::Branch,
+                        "edit" => Icon::Pencil,
+                        _ => Icon::Trash,
+                    };
+                    icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), Vec2::splat(16.0)), icon, 16.0, fg);
+                    ui.painter().text(pos2(r.left() + 32.0, r.center().y), egui::Align2::LEFT_CENTER, *label, FontId::proportional(14.0), fg);
+                    self.hits.insert(format!("menu_{k}"), r);
+                    if resp.clicked() {
+                        chosen = Some(*k);
+                    }
+                }
+            });
+            self.acts.more = Some((id, mr));
+            covered = covered.union(mr);
+            if let Some(k) = chosen {
+                self.acts.more = None;
+                match k {
+                    "copy" => ui.ctx().copy_text(copy.to_string()),
+                    "thread" => self.thread_from(m, thread.clone()),
+                    "edit" => self.acts.editing = Some((m.id, m.text.clone(), true)),
+                    _ => self.acts.confirm = Some(Confirm::Delete(m.id)),
+                }
+            }
+        }
+        // a click anywhere else closes the popups
+        let pressed = ui.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten());
+        if let Some(at) = pressed.filter(|at| !covered.contains(*at)) {
+            let _ = at;
+            self.acts.picker = None;
+            self.acts.more = None;
+        }
+        match act.map(|i| &items[i].0) {
+            Some(Bar::React(e)) => {
+                let e = e.clone();
+                self.act("react", json!({"id": m.id, "emoji": e}), None);
+            }
+            Some(Bar::Picker) => self.acts.picker = if self.acts.picker.is_some() { None } else { Some((m.id, Rect::NOTHING)) },
+            Some(Bar::More) => self.acts.more = if self.acts.more.is_some() { None } else { Some((m.id, Rect::NOTHING)) },
+            Some(Bar::Reply) => {
+                self.acts.reply = Some(m.id);
+                ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
+            }
+            Some(Bar::Edit) => self.acts.editing = Some((m.id, m.text.clone(), true)),
+            Some(Bar::Thread) => self.thread_from(m, thread),
+            Some(Bar::Copy) => ui.ctx().copy_text(copy.to_string()),
+            None => {}
+        }
+        covered
+    }
+
+    /// Whether this message keeps its toolbar up without the pointer (a popup of it is open).
+    pub fn toolbar_held(&self, id: i64) -> bool {
+        self.acts.picker.is_some_and(|x| x.0 == id) || self.acts.more.is_some_and(|x| x.0 == id)
+    }
+
+    /// "Criar thread" (Message.svelte startThread): the thread's id picked here, its title the message's start; then
+    /// it opens. A message that has one opens it.
+    fn thread_from(&mut self, m: &Message, existing: Option<String>) {
+        let id = match existing {
+            Some(id) => id,
+            None => {
+                let id = hex_id(8);
+                let title = Some(thread_title(&display_text(&m.text))).filter(|t| !t.is_empty()).unwrap_or_else(|| "Thread".into());
+                self.act("epic", json!({"title": title, "from": m.id, "id": id}), None);
+                id
+            }
+        };
+        self.go(View::Epic(id));
+    }
+
+    // ---- reactions under a message (chat/MessageReactions.svelte) ----
+
+    /// The chips: emoji and count, yours in purple; a click toggles yours, hovering says who reacted.
+    pub fn reactions(&mut self, ui: &mut egui::Ui, m: &Message, p: &Palette) {
+        let Some(rx) = &m.reactions else { return };
+        let me = self.me_email();
+        let all: Vec<(String, Vec<String>)> = rx
+            .iter()
+            .map(|(e, w)| (e.clone(), w.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()))
+            .filter(|(_, w): &(String, Vec<String>)| !w.is_empty())
+            .collect();
+        if all.is_empty() {
+            return;
+        }
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            for (e, who) in &all {
+                let yours = who.iter().any(|w| w == &me);
+                let g = ui.painter().layout_no_wrap(glyph(e), FontId::proportional(15.0), p.foreground);
+                let count_color = if yours { if p.background.r() < 128 { PURPLE } else { Color32::from_rgb(0x6a, 0x58, 0xd6) } } else { p.muted_fg };
+                let c = ui.painter().layout_no_wrap(who.len().to_string(), if yours { semibold(12.0) } else { FontId::proportional(12.0) }, count_color);
+                let w = 8.0 + g.size().x + 6.0 + c.size().x + 8.0;
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
+                let (fill, edge) = if yours {
+                    (PURPLE.gamma_multiply(if resp.hovered() { 0.25 } else { 0.15 }), PURPLE.gamma_multiply(0.6))
+                } else {
+                    (p.muted, if resp.hovered() { p.border } else { Color32::TRANSPARENT })
+                };
+                ui.painter().rect(r, 12.0, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+                ui.painter().galley(pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0), g.clone(), p.foreground);
+                ui.painter().galley(pos2(r.left() + 8.0 + g.size().x + 6.0, r.center().y - c.size().y / 2.0), c, count_color);
+                self.hits.entry("reaction_chip".into()).or_insert(r);
+                let names: Vec<String> = who.iter().map(|w| self.name_of(w)).collect();
+                let people = match names.len() {
+                    0 => String::new(),
+                    1 => names[0].clone(),
+                    n if n > 6 => format!("{} e mais {}", names[..6].join(", "), n - 6),
+                    n => format!("{} e {}", names[..n - 1].join(", "), names[n - 1]),
+                };
+                let line = format!("{} {people} {}", glyph(e), if names.len() > 1 { "reagiram" } else { "reagiu" });
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(line).clicked() {
+                    self.act("react", json!({"id": m.id, "emoji": e}), None);
+                }
+            }
+        });
+    }
+
+    // ---- edit in place (chat/MessageEditor.svelte) ----
+
+    /// True when this message is being edited: its text is a box (Enter saves, Shift+Enter breaks the line, Esc cancels).
+    pub fn editing(&self, id: i64) -> bool {
+        self.acts.editing.as_ref().is_some_and(|e| e.0 == id)
+    }
+
+    pub fn edit_box(&mut self, ui: &mut egui::Ui, m: &Message, w: f32, p: &Palette) {
+        let Some((id, mut text, first)) = self.acts.editing.take() else { return };
+        let box_id = egui::Id::new(("edit", id));
+        let focused = ui.memory(|mem| mem.has_focus(box_id));
+        let (mut save, mut cancel) = (false, false);
+        if focused {
+            ui.input_mut(|i| {
+                i.events.retain(|e| match e {
+                    egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if modifiers.is_none() => {
+                        save = true;
+                        false
+                    }
+                    egui::Event::Key { key: Key::Escape, pressed: true, .. } => {
+                        cancel = true;
+                        false
+                    }
+                    _ => true,
+                })
+            });
+        }
+        let r = Frame::new()
+            .fill(p.muted)
+            .corner_radius(10.0)
+            .stroke(Stroke::new(1.0, if focused { p.subtle_fg } else { p.input }))
+            .inner_margin(Margin::symmetric(10, 6))
+            .show(ui, |ui| {
+                ui.add(egui::TextEdit::multiline(&mut text).id(box_id).frame(Frame::NONE).font(FontId::proportional(14.0)).desired_rows(1).desired_width(w - 20.0))
+            })
+            .inner;
+        self.hits.insert("edit_box".into(), r.rect);
+        if first {
+            r.request_focus();
+            if let Some(mut s) = egui::TextEdit::load_state(ui.ctx(), box_id) {
+                let end = egui::text::CCursor::new(text.chars().count());
+                s.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                s.store(ui.ctx(), box_id);
+            }
+        }
+        ui.label(RichText::new("esc para cancelar · enter para salvar").size(12.0).color(p.muted_fg));
+        if cancel {
+            return;
+        }
+        if save {
+            // an empty text does not delete the message (that is delete, which asks first)
+            if text.trim().is_empty() {
+                self.acts.editing = Some((id, text, false));
+            } else if text != m.text {
+                self.act("msg.edit", json!({"id": id, "text": text}), None);
+            }
+            return;
+        }
+        self.acts.editing = Some((id, text, false));
+    }
+
+    // ---- reply (ComposerForm's data-composer-reply) ----
+
+    /// Above the composer while it answers a message: ↩ "Respondendo a <name> · <start of the text>", and ✕. Esc cancels.
+    pub fn reply_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let Some(id) = self.acts.reply else { return };
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.acts.reply = None;
+            return;
+        }
+        let m = self.room.as_ref().and_then(|r| r.messages.iter().chain(r.live.iter().flat_map(|l| l.origins.iter())).find(|m| m.id == id)).cloned();
+        let w = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+        self.hits.insert("reply_bar".into(), rect);
+        let painter = ui.painter();
+        icons::paint(painter, Rect::from_center_size(pos2(rect.left() + 21.0, rect.center().y), Vec2::splat(14.0)), Icon::ReplyBack, 14.0, p.muted_fg);
+        let mut job = egui::text::LayoutJob::default();
+        let plain = egui::TextFormat::simple(FontId::proportional(12.0), p.muted_fg);
+        match &m {
+            Some(m) => {
+                let (name, email) = person(&m.from);
+                let who = if m.from == "@vibe" { "@vibe".to_string() } else if m.by_agent { format!("Agent de {}", self.name_of(&email)) } else if email.is_empty() { name } else { self.name_of(&email) };
+                job.append("Respondendo a ", 0.0, plain.clone());
+                job.append(&who, 0.0, egui::TextFormat::simple(semibold(12.0), p.foreground));
+                let snippet: String = display_text(&m.text).split_whitespace().collect::<Vec<_>>().join(" ");
+                job.append(&format!(" · {}", if snippet.is_empty() && m.poll.is_some() { "votação".into() } else { snippet }), 0.0, plain);
+            }
+            None => job.append("A mensagem não está mais disponível.", 0.0, plain),
+        }
+        job.wrap = egui::text::TextWrapping::truncate_at_width(w - 70.0);
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        ui.painter().galley(pos2(rect.left() + 34.0, rect.center().y - g.size().y / 2.0), g, p.muted_fg);
+        let x = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(22.0));
+        let resp = ui.interact(x, egui::Id::new("reply_cancel"), Sense::click()).on_hover_text("Cancelar resposta");
+        if resp.hovered() {
+            ui.painter().rect_filled(x, 6.0, p.accent);
+        }
+        icons::paint(ui.painter(), x, Icon::X, 14.0, if resp.hovered() { p.foreground } else { p.muted_fg });
+        ui.painter().rect_filled(Rect::from_min_size(pos2(rect.left(), rect.bottom() - 1.0), vec2(w, 1.0)), 0.0, p.border);
+        if resp.clicked() {
+            self.acts.reply = None;
+        }
+    }
+
+    /// The composer's send while it answers a message: `msg` with `reply_to`. False when it answers nothing.
+    pub fn send_reply(&mut self, thread: &str, text: &str) -> bool {
+        let Some(id) = self.acts.reply.take() else { return false };
+        self.act("msg", json!({"thread": thread, "text": text, "reply_to": id, "client_id": client_id()}), None);
+        true
+    }
+
+    // ---- an agent's question (chat-interactive/ChoicesView.svelte, PermissionAsk.svelte) ----
+
+    pub fn choices(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, c: &Value, p: &Palette) {
+        let options: Vec<String> = c["options"].as_array().map(|a| a.iter().filter_map(|o| o.as_str().map(String::from)).collect()).unwrap_or_default();
+        if options.len() < 2 {
+            return;
+        }
+        let multi = c["multi"].as_bool() == Some(true);
+        let closed = c["closed"].as_bool().unwrap_or(false);
+        let answer = answer_of(room, m).cloned();
+        let actionable = self.can_answer(room, m) && !closed;
+        let who = self.name_of(&author(m));
+        ui.add_space(4.0);
+        if m.by_agent && m.text.starts_with('⏸') && options == ["Aprovar", "Negar"] {
+            return self.permission(ui, m, answer.as_ref(), closed, actionable, &who, p);
+        }
+        let picked: Vec<String> = answer.as_ref().map(|a| display_text(&a.text).split(" · ").map(String::from).collect()).unwrap_or_default();
+        let selected = self.acts.picks.get(&m.id).cloned().unwrap_or_default();
+        let mut click = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            let mut labels: Vec<(i32, String)> = options.iter().cloned().enumerate().map(|(i, o)| (i as i32, o)).collect();
+            if answer.is_none() && actionable {
+                labels.push((-1, "Outro…".into()));
+            } else if answer.is_some() && !options.iter().any(|o| picked.contains(o)) {
+                labels.push((-2, "Outro".into()));
+            }
+            for (i, label) in labels {
+                let on = if answer.is_some() { picked.contains(&label) || i == -2 } else { selected.contains(&i) };
+                let (fg, fill) = if on { (p.primary_fg, p.primary) } else if actionable || answer.is_some() { (p.foreground, p.background) } else { (p.muted_fg, p.background) };
+                let r = Frame::new()
+                    .stroke(Stroke::new(1.0, if on { p.primary } else { p.input }))
+                    .fill(fill)
+                    .corner_radius(10.0)
+                    .inner_margin(Margin::symmetric(12, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if on && i != -1 {
+                                icons::icon(ui, Icon::Check, 14.0, fg);
+                            }
+                            ui.label(RichText::new(&label).size(14.0).color(fg));
+                        });
+                    })
+                    .response
+                    .interact(if actionable { Sense::click() } else { Sense::hover() });
+                if i >= 0 && actionable {
+                    self.hits.insert(format!("choice_{i}"), r.rect);
+                }
+                if r.hovered() && actionable && !on {
+                    ui.painter().rect_filled(r.rect, 10.0, p.accent.gamma_multiply(0.5));
+                }
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && actionable {
+                    click = Some((i, !on));
+                }
+            }
+        });
+        if let Some((i, checked)) = click {
+            // the web's choose(): the pick fills the reply box (as an answer to this message); nothing is sent yet
+            let mut sel = selected.clone();
+            if multi {
+                sel.retain(|x| *x != i);
+                if checked {
+                    sel.push(i);
+                    sel.sort();
+                }
+            } else {
+                sel = vec![i];
+            }
+            let text = if i == -1 && checked { String::new() } else { sel.iter().filter(|x| **x >= 0).map(|x| options[*x as usize].as_str()).collect::<Vec<_>>().join(" · ") };
+            self.acts.picks.insert(m.id, sel);
+            self.draft = text;
+            self.acts.reply = Some(m.id);
+            ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
+        }
+        if answer.is_none() && actionable {
+            if selected.contains(&-1) {
+                ui.label(RichText::new("Escreva sua resposta na caixa de mensagem e envie. Seu Claude espera por ela.").size(12.0).font(semibold(12.0)));
+            }
+        } else if answer.is_none() {
+            ui.label(RichText::new(if closed { "foi pro terminal".to_string() } else { format!("esperando {who}") }).size(12.0).color(p.muted_fg));
+        }
+    }
+
+    /// A Claude's permission ask (⏸ … with Aprovar/Negar): two buttons, a confirm, then the answer as your reply.
+    #[allow(clippy::too_many_arguments)]
+    fn permission(&mut self, ui: &mut egui::Ui, m: &Message, answer: Option<&Message>, closed: bool, actionable: bool, who: &str, p: &Palette) {
+        if let Some(a) = answer {
+            let ok = display_text(&a.text).trim().to_lowercase().starts_with("aprov");
+            let t = crate::local_time(&a.at).map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
+            let line = format!("{} por {} · {t}", if ok { "✓ Aprovado" } else { "✕ Negado" }, self.name_of(&author(a)));
+            Frame::new().fill(p.muted).stroke(Stroke::new(1.0, p.border)).corner_radius(10.0).inner_margin(Margin::same(12)).show(ui, |ui| {
+                ui.label(RichText::new(line).size(14.0));
+            });
+            return;
+        }
+        if closed {
+            ui.label(RichText::new("foi pro terminal").size(14.0).color(p.muted_fg));
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for (v, primary) in [("Aprovar", true), ("Negar", false)] {
+                let (fg, fill) = if !actionable { (p.muted_fg, p.background) } else if primary { (p.primary_fg, p.primary) } else { (p.foreground, p.background) };
+                let r = Frame::new()
+                    .stroke(Stroke::new(1.0, if primary && actionable { p.primary } else { p.input }))
+                    .fill(fill)
+                    .corner_radius(10.0)
+                    .inner_margin(Margin::symmetric(14, 7))
+                    .show(ui, |ui| ui.label(RichText::new(v).size(14.0).color(fg)))
+                    .response
+                    .interact(if actionable { Sense::click() } else { Sense::hover() });
+                if actionable {
+                    self.hits.insert(format!("perm_{}", v.to_lowercase()), r.rect);
+                }
+                if r.clicked() && actionable {
+                    self.acts.confirm = Some(Confirm::Answer(m.id, m.epic_id.clone().unwrap_or_else(|| "main".into()), v.into()));
+                }
+            }
+        });
+        if !actionable {
+            ui.label(RichText::new(format!("esperando {who}")).size(12.0).color(p.muted_fg));
+        }
+    }
+
+    /// A card's Button: your click is your reply to the card (session.ts reply), as its value or label.
+    pub fn card_answer(&mut self, m: &Message, value: &str) {
+        let room = self.room.clone();
+        if room.as_ref().is_some_and(|r| self.can_answer(r, m)) {
+            self.answer(m, value);
+        }
+    }
+
+    // ---- polls (chat-interactive/PollView.svelte) ----
+
+    pub fn poll(&mut self, ui: &mut egui::Ui, room: &Room, id: &str, p: &Palette) {
+        let Some(poll) = room.live.as_ref().and_then(|l| l.polls.get(id)).cloned() else { return };
+        let me = self.me_email();
+        let options: Vec<String> = poll["options"].as_array().map(|a| a.iter().filter_map(|o| o.as_str().map(String::from)).collect()).unwrap_or_default();
+        let votes: Vec<Vec<String>> = (0..options.len())
+            .map(|i| poll["votes"][i].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default())
+            .collect();
+        let closed = poll["closed"].as_bool().unwrap_or(false);
+        let author_ = poll["author"].as_str().unwrap_or("");
+        let can_vote = !closed && room.live.as_ref().is_some_and(|l| l.members.iter().any(|x| x == &me));
+        let can_close = can_vote && (author_ == me || author_ == "ai");
+        let counts: Vec<usize> = votes.iter().map(|v| v.len()).collect();
+        let sum: usize = counts.iter().sum();
+        let max = counts.iter().copied().max().unwrap_or(0);
+        let voters = votes.iter().flatten().collect::<std::collections::HashSet<_>>().len();
+        let n = |c: usize| if c == 1 { "1 voto".to_string() } else { format!("{c} votos") };
+        ui.add_space(8.0);
+        Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(12.0).inner_margin(Margin::same(14)).show(ui, |ui| {
+            ui.set_max_width(448.0);
+            let w = ui.available_width().min(420.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(poll["question"].as_str().unwrap_or("")).font(semibold(14.0)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(n(voters)).size(12.0).color(p.muted_fg)));
+            });
+            ui.add_space(6.0);
+            for (i, label) in options.iter().enumerate() {
+                let mine = votes[i].iter().any(|x| x == &me);
+                let pct = if sum > 0 { (100 * counts[i] + sum / 2) / sum } else { 0 };
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 36.0), if can_vote { Sense::click() } else { Sense::hover() });
+                let (bg, bar, edge) = if mine { (PURPLE.gamma_multiply(0.15), PURPLE.gamma_multiply(0.25), PURPLE.gamma_multiply(0.6)) } else { (p.muted, p.input, Color32::TRANSPARENT) };
+                ui.painter().rect(r, 8.0, if resp.hovered() && can_vote { bg.gamma_multiply(1.6) } else { bg }, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+                let mut fill = r;
+                fill.set_width(r.width() * pct as f32 / 100.0);
+                ui.painter().rect_filled(fill, 8.0, bar);
+                let mut x = r.left() + 12.0;
+                if (closed && counts[i] > 0 && counts[i] == max) || mine {
+                    icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 8.0, r.center().y), Vec2::splat(16.0)), Icon::Check, 14.0, p.foreground);
+                    x += 22.0;
+                }
+                ui.painter().text(pos2(x, r.center().y), egui::Align2::LEFT_CENTER, label, if mine { semibold(14.0) } else { FontId::proportional(14.0) }, p.foreground);
+                ui.painter().text(pos2(r.right() - 12.0, r.center().y), egui::Align2::RIGHT_CENTER, format!("{pct}%"), FontId::proportional(12.0), p.muted_fg);
+                self.hits.insert(format!("vote_{i}"), r);
+                let names: Vec<String> = votes[i].iter().map(|v| self.name_of(v)).collect();
+                let resp = if names.is_empty() { resp } else { resp.on_hover_text(format!("{label} · {}\n{}", n(counts[i]), names.join("\n"))) };
+                if resp.clicked() && can_vote {
+                    self.act("vote", json!({"id": id, "opt": i}), None);
+                }
+                ui.add_space(6.0);
+            }
+            if closed {
+                ui.label(RichText::new("Votação encerrada").size(12.0).color(p.muted_fg));
+            } else if can_close {
+                let r = ui.add(egui::Button::new(RichText::new("Encerrar votação").size(12.0).color(p.muted_fg)).frame(false));
+                self.hits.insert("poll_close".into(), r.rect);
+                if r.clicked() {
+                    self.acts.confirm = Some(Confirm::ClosePoll(id.to_string()));
+                }
+            }
+        });
+    }
+
+    // ---- tasks and the thread status (tasks/TaskList.svelte, room-sidebar/EpicActions.svelte) ----
+
+    /// A task or thread write: the room command as the person; with no live session the old /mcp tool when there is one.
+    pub fn task_write(&mut self, epic: &str, act: crate::TaskAct) {
+        use crate::TaskAct::*;
+        match act {
+            Toggle(id, done) => {
+                if let Some(t) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)).and_then(|e| e.tasks.iter_mut().find(|t| t.id == id)) {
+                    t.done = done;
+                }
+                let mcp = ("set_task_status", json!({"task_id": id, "status": if done { "done" } else { "todo" }}));
+                self.act("task.toggle", json!({"id": id}), Some(mcp));
+            }
+            Add(title) => self.act("task.add", json!({"epic": epic, "title": title}), Some(("add_task", json!({"epic_id": epic, "title": title})))),
+            Status(status) => {
+                if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
+                    e.status = status.into();
+                }
+                self.act("epic.status", json!({"id": epic, "status": status}), Some(("update_thread", json!({"epic_id": epic, "status": status}))));
+            }
+            Rename(id, title) => self.act("task.rename", json!({"id": id, "title": title}), None),
+            Assign(id, owner) => self.act("task.assign", json!({"id": id, "owner": owner}), None),
+        }
+    }
+
+    /// The task owner choices (TaskList owners): "sem dono", then the room's members ("você" for you).
+    pub fn owners(&self) -> Vec<(String, String)> {
+        let me = self.me_email();
+        let mut members = self.room.as_ref().and_then(|r| r.live.as_ref()).map(|l| l.members.clone()).unwrap_or_default();
+        if members.is_empty() && !me.is_empty() {
+            members.push(me.clone());
+        }
+        std::iter::once((String::new(), "sem dono".to_string())).chain(members.iter().map(|e| (e.clone(), self.name_of(e)))).collect()
+    }
+
+    // ---- confirms ----
+
+    /// The confirm dialogs (delete, a permission answer, closing a poll); call once a frame.
+    pub fn confirms(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(c) = &self.acts.confirm else { return };
+        let (title, body, ok) = match c {
+            Confirm::Delete(_) => ("Apagar mensagem?", "Ela some para todo mundo e fica \"Mensagem apagada\" no lugar. Só o dono da sala ainda vê o que ela dizia.", "Apagar"),
+            Confirm::Answer(_, _, v) if v == "Aprovar" => ("Aprovar este pedido?", "", "Confirmar"),
+            Confirm::Answer(..) => ("Negar este pedido?", "", "Confirmar"),
+            Confirm::ClosePoll(_) => ("Encerrar a votação?", "", "Confirmar"),
+        };
+        let (mut yes, mut no) = (false, false);
+        let modal = egui::Modal::new(egui::Id::new("confirm")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new(title).font(semibold(16.0)));
+            if !body.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new(body).size(14.0).color(p.muted_fg));
+            }
+            ui.add_space(14.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let danger = matches!(c, Confirm::Delete(_));
+                let fill = if danger { Color32::from_rgb(0xdf, 0x22, 0x25) } else { p.primary };
+                let r = ui.add(egui::Button::new(RichText::new(ok).color(if danger { Color32::WHITE } else { p.primary_fg })).fill(fill).corner_radius(8.0));
+                self.hits.insert("confirm_ok".into(), r.rect);
+                yes = r.clicked() || ui.input(|i| i.key_pressed(Key::Enter));
+                no = ui.add(egui::Button::new("Cancelar").corner_radius(8.0)).clicked();
+            });
+        });
+        if no || modal.should_close() && !yes {
+            self.acts.confirm = None;
+        } else if yes {
+            match self.acts.confirm.take() {
+                Some(Confirm::Delete(id)) => self.act("msg.delete", json!({"id": id}), None),
+                Some(Confirm::Answer(id, thread, v)) => {
+                    self.act("msg", json!({"thread": thread, "text": v, "files": [], "reply_to": id, "client_id": client_id()}), None)
+                }
+                Some(Confirm::ClosePoll(id)) => self.act("poll.close", json!({"id": id}), None),
+                None => {}
+            }
+        }
+    }
+
+    /// The target of a write check: the bench's `DECO_PROBE_MSG` message, drawn.
+    pub fn probe_target(&mut self, m: &Message, rect: Rect) {
+        if probe_msg() == Some(m.id) {
+            self.hits.insert("target".into(), rect);
+        }
+    }
+
+}
+
+/// A write check's verdict: once the room took the write (None while it waits), or the error it gave.
+pub fn write_verdict(error: &Option<String>, done: u32, sent: Option<&str>, waited: bool) -> Option<(bool, String)> {
+    match (error, done) {
+        (Some(e), _) => Some((false, format!("error: {e} (sent {sent:?})"))),
+        (None, 0) if !waited => None,
+        (None, 0) => Some((false, format!("no answer from the room (sent {sent:?})"))),
+        _ => Some((true, format!("sent {}", sent.unwrap_or_default()))),
+    }
+}
+
+/// The input of each `write_*` check (bench/bench.ts seeds the target and verifies the server after).
+pub fn probe_script(name: &str) -> Vec<Step> {
+    let at = |n: &str| Step::At(n.into(), true);
+    let hover = |n: &str| Step::At(n.into(), false);
+    let wait = |n: usize| (0..n).map(|_| Step::Ev(vec![])).collect::<Vec<_>>();
+    let typed = |t: &str| vec![Step::Ev(vec![egui::Event::Text(t.into())])];
+    let keys = |k: Key, m: Modifiers| key(k, m).into_iter().map(Step::Ev).collect::<Vec<_>>();
+    let enter = || keys(Key::Enter, Modifiers::NONE);
+    let steps: Vec<Vec<Step>> = match name {
+        "write_react" => vec![vec![hover("target"), at("tb_react_👍")]],
+        "write_react_picker" => vec![vec![hover("target"), at("tb_picker")], wait(3), vec![at("pick_🎉")]],
+        "write_reaction_chip" => vec![vec![at("reaction_chip")]],
+        "write_reply" => vec![vec![hover("target"), at("tb_reply")], wait(3), vec![at("composer")], typed("resposta do desktop"), enter()],
+        "write_thread_start" => vec![vec![hover("target"), at("tb_thread")]],
+        "write_edit" => vec![vec![hover("target"), at("tb_edit")], wait(3), keys(Key::A, Modifiers::COMMAND), typed("editada no desktop"), enter()],
+        "write_delete" => vec![vec![hover("target"), at("tb_more")], wait(3), vec![at("menu_delete")], wait(3), vec![at("confirm_ok")]],
+        "write_task_toggle" => vec![vec![at("task_check")]],
+        "write_task_add" => vec![vec![at("new_task")], typed("task do desktop"), enter()],
+        "write_task_rename" => vec![vec![at("task_title")], wait(3), keys(Key::A, Modifiers::COMMAND), typed("renomeada no desktop"), enter()],
+        "write_task_owner" => vec![vec![at("task_owner")], wait(3), vec![at("owner_other")]],
+        "write_thread_status" => vec![vec![at("status_pill")], wait(3), vec![at("status_review")]],
+        "write_choice" => vec![vec![at("choice_0")], wait(3), vec![at("composer")], enter()],
+        "write_choice_multi" => vec![vec![at("choice_0")], wait(2), vec![at("choice_1")], wait(3), vec![at("composer")], enter()],
+        "write_card_answer" => vec![vec![at("card_answer")]],
+        "write_permission" => vec![vec![at("perm_aprovar")], wait(3), vec![at("confirm_ok")]],
+        "write_poll_vote" => vec![vec![at("vote_0")]],
+        "write_poll_close" => vec![vec![at("poll_close")], wait(3), vec![at("confirm_ok")]],
+        _ => vec![],
+    };
+    steps.into_iter().flatten().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_and_ids() {
+        assert_eq!(thread_title("# **Plano** de `teste`\nresto"), "Plano de teste");
+        let long = "palavra ".repeat(12);
+        let t = thread_title(&long);
+        assert!(t.ends_with('…') && t.chars().count() <= 61, "{t}");
+        let id = hex_id(8);
+        assert!(id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(glyph("❤️"), "❤");
+        assert!(probe_script("write_delete").len() > 3);
+    }
+
+    #[test]
+    fn toolbar_keeps_your_other_reactions() {
+        let m: Message = serde_json::from_value(json!({"id": 1, "at": "", "from": "a", "reactions": {"🔥": ["me@x"], "👍": ["me@x"], "🎉": ["b@x"]}})).unwrap();
+        assert_eq!(toolbar_reactions(&m, "me@x"), ["👍", "❤️", "😂", "🔥"]);
+    }
+}

@@ -178,6 +178,9 @@ pub struct Message {
     pub edited: bool,
     #[serde(default)]
     pub deleted: bool,
+    /// Live only: the poll this message carries (`Extra::polls`).
+    #[serde(default)]
+    pub poll: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]

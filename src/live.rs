@@ -41,6 +41,12 @@ pub struct Extra {
     pub origins: Vec<Message>,
     /// The room socket is up (false while it reconnects).
     pub connected: bool,
+    /// The room's polls by id (state `polls`, `poll` events): {id, question, options, multi, closed, author, votes}.
+    pub polls: HashMap<String, Value>,
+    /// The room's members (emails) and its owner: task owners to pick, who may close a poll.
+    pub members: Vec<String>,
+    #[allow(dead_code)]
+    pub owner: String,
 }
 
 impl Extra {
@@ -132,12 +138,18 @@ struct Wire {
     full: Vec<String>,
     #[serde(default)]
     unread: Vec<String>,
+    #[serde(default)]
+    polls: HashMap<String, Value>,
+    #[serde(default)]
+    members: Vec<String>,
 }
 
 #[derive(Deserialize, Clone, Default)]
 struct Book {
     #[serde(default)]
     title: String,
+    #[serde(default)]
+    owner: String,
 }
 
 #[derive(Deserialize, Clone)]
@@ -179,6 +191,8 @@ struct WMsg {
     quiet: Option<bool>,
     #[serde(default)]
     for_who: Option<String>,
+    #[serde(default)]
+    poll: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -243,12 +257,13 @@ impl Wire {
             tag: m.tag.clone(),
             edited: m.edited.is_some(),
             deleted: m.deleted.is_some(),
+            poll: m.poll.clone(),
         }
     }
 
     fn room(&self, id: &str, complete: &HashSet<String>, connected: bool, thread: &str) -> Room {
         let by_id: HashMap<i64, &WMsg> = self.messages.iter().chain(self.origins.iter()).map(|m| (m.id, m)).collect();
-        let shown = |m: &&WMsg| !m.text.is_empty() || m.files.as_ref().is_some_and(|f| !f.is_empty()) || m.card.is_some() || m.deleted.is_some();
+        let shown = |m: &&WMsg| !m.text.is_empty() || m.files.as_ref().is_some_and(|f| !f.is_empty()) || m.card.is_some() || m.deleted.is_some() || m.poll.is_some();
         let owner = |o: &Option<String>| o.as_deref().filter(|o| !o.is_empty()).map(|o| self.who(o));
         Room {
             room_id: id.to_string(),
@@ -283,6 +298,9 @@ impl Wire {
                 thread: thread.to_string(),
                 origins: self.origins.iter().filter(|o| !self.messages.iter().any(|m| m.id == o.id)).map(|m| self.message(m, &by_id)).collect(),
                 connected,
+                polls: self.polls.clone(),
+                members: self.members.clone(),
+                owner: self.book.owner.clone(),
             }),
         }
     }
@@ -342,7 +360,14 @@ impl Wire {
                 Some(t) => self.book.title = t.into(),
                 None => return false,
             },
+            "poll" => {
+                let id = p["poll"]["id"].as_str().unwrap_or("").to_string();
+                self.polls.insert(id, p["poll"].clone());
+            }
             "members" => {
+                if let Some(m) = get(&p["members"]) {
+                    self.members = m;
+                }
                 if let Some(n) = get(&p["names"]) {
                     self.names = n;
                 }
@@ -406,6 +431,8 @@ pub enum Out {
     Room(Room),
     Rooms(Vec<RoomRef>),
     Error(String),
+    /// A write (`Live::request`) the room took.
+    Done,
 }
 
 enum In {
@@ -413,6 +440,8 @@ enum In {
     /// The thread on screen: `thread.open` (the server reads it for you; it leaves the unread ones).
     Thread(String),
     Older { thread: String, before: Option<i64> },
+    /// A room command as the person (react, task.toggle, msg…): the web's `actions.request`.
+    Request(String, Value),
 }
 
 pub struct Live {
@@ -432,6 +461,11 @@ impl Live {
     /// The page of `thread` before message `before` (None = its newest), 100 at a time.
     pub fn older(&self, thread: &str, before: Option<i64>) {
         let _ = self.tx.send(In::Older { thread: thread.into(), before });
+    }
+
+    /// A write on the open room's socket; the answer comes back as `Out::Done` or `Out::Error`, the change as events.
+    pub fn request(&self, method: &str, params: Value) {
+        let _ = self.tx.send(In::Request(method.into(), params));
     }
 }
 
@@ -599,6 +633,14 @@ impl<F: Fn(Out)> Worker<F> {
                 self.thread = t;
                 self.emit_room();
             }
+            In::Request(method, params) => {
+                self.next += 1;
+                match self.room.as_mut().filter(|(_, l)| l.sock.is_some()) {
+                    Some((_, l)) => l.send(json!({"jsonrpc": "2.0", "id": format!("w-{}", self.next), "method": method, "params": params})),
+                    // ponytail: no queue while the socket reconnects (the web's also refuses); say so and let the person retry.
+                    None => (self.on)(Out::Error("sem conexão com a sala agora: tente de novo".into())),
+                }
+            }
             In::Older { thread, before } => {
                 let key = (thread.clone(), before.unwrap_or(0));
                 if self.complete.contains(&thread) || !self.asked.insert(key) {
@@ -636,6 +678,8 @@ impl<F: Fn(Out)> Worker<F> {
                 let (Some(t), None) = (v["method"].as_str(), v.get("id")) else {
                     if let Some(e) = v["error"]["message"].as_str() {
                         (self.on)(Out::Error(format!("sala: {e}")));
+                    } else if v["id"].as_str().is_some_and(|i| i.starts_with("w-")) {
+                        (self.on)(Out::Done);
                     }
                     continue;
                 };
