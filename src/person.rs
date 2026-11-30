@@ -1,7 +1,7 @@
 //! Posting as the person (not as an agent): an OAuth token with scope `person`
 //! (decocms/chat#656), from a loopback login in the system browser, kept in the
-//! macOS Keychain (or, with `DECO_PERSON_FILE=<path>`, a 0600 JSON file: tests and the bench never touch the
-//! Keychain). Posts go over the room WebSocket, like the web app's; reads too, when live (src/live.rs).
+//! a 0600 file in Application Support (`DECO_PERSON_FILE=<path>` picks another: tests and the bench).
+//! Posts go over the room WebSocket, like the web app's; reads too, when live (src/live.rs).
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
@@ -14,7 +14,6 @@ use std::net::TcpListener;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tungstenite::client::IntoClientRequest;
 
-const SERVICE: &str = "deco-chat-desktop";
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Person {
@@ -73,47 +72,39 @@ pub fn get_bytes(origin: &str, path: &str) -> Result<Vec<u8>> {
 }
 
 impl Person {
-    fn entry(origin: &str) -> Result<keyring::Entry> {
-        Ok(keyring::Entry::new(SERVICE, origin)?)
-    }
-
-    /// `DECO_PERSON_FILE`: the session lives in this file instead of the Keychain.
-    fn file() -> Option<std::path::PathBuf> {
-        std::env::var_os("DECO_PERSON_FILE").map(Into::into)
+    /// The session file: `DECO_PERSON_FILE`, else `~/Library/Application Support/deco-chat-desktop/person-<host>.json` (0600).
+    /// Not the Keychain while the app is ad hoc signed: its signature changes with every build, so the Keychain asked for
+    /// the login password on every update. Same protection as the CLI's `~/.vibebook/session.json`.
+    // ponytail: back to the Keychain once the app has a stable Developer ID signature.
+    fn file(origin: &str) -> Option<std::path::PathBuf> {
+        if let Some(f) = std::env::var_os("DECO_PERSON_FILE") {
+            return Some(f.into());
+        }
+        let host: String = origin.split("://").last()?.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect();
+        Some(dirs::data_dir()?.join("deco-chat-desktop").join(format!("person-{host}.json")))
     }
 
     /// The saved session for this server, if any.
     pub fn load(origin: &str) -> Option<Self> {
-        let raw = match Self::file() {
-            Some(f) => std::fs::read_to_string(f).ok()?,
-            None => Self::entry(origin).ok()?.get_password().ok()?,
-        };
+        let raw = std::fs::read_to_string(Self::file(origin)?).ok()?;
         serde_json::from_str::<Self>(&raw).ok().filter(|p| p.origin == origin)
     }
 
     fn save(&self) -> Result<()> {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         let raw = serde_json::to_string(self)?;
-        match Self::file() {
-            Some(f) => {
-                use std::os::unix::fs::OpenOptionsExt;
-                let mut out = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(f)?;
-                out.write_all(raw.as_bytes())?;
-            }
-            None => Self::entry(&self.origin)?.set_password(&raw)?,
+        let f = Self::file(&self.origin).ok_or_else(|| anyhow!("sem pasta pra sessão"))?;
+        if let Some(dir) = f.parent() {
+            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
         }
+        let mut out = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&f)?;
+        out.write_all(raw.as_bytes())?;
         Ok(())
     }
 
     pub fn forget(origin: &str) {
-        match Self::file() {
-            Some(f) => {
-                let _ = std::fs::remove_file(f);
-            }
-            None => {
-                if let Ok(e) = Self::entry(origin) {
-                    let _ = e.delete_credential();
-                }
-            }
+        if let Some(f) = Self::file(origin) {
+            let _ = std::fs::remove_file(f);
         }
     }
 

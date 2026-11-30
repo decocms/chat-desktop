@@ -12,9 +12,10 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   reloads the open room only when its `last_activity` moved).
 - `src/person.rs`: posts go as the person, not as an agent. First post opens the login in the browser
   (loopback OAuth with PKCE, scope `person`; server side is decocms/chat#656). The session lives in the
-  macOS Keychain (service `deco-chat-desktop`, account = origin), refreshed an hour at a time; `DECO_PERSON_FILE=<path>`
-  keeps it in a 0600 file instead (tests, the bench). Scripted runs (DECO_SCREENSHOT, DECO_PROBE, DECO_ORIGIN,
-  VIBEBOOK_HOME) never read the Keychain at start: they go live only with `DECO_PERSON_FILE`. The post
+  0600 file `~/Library/Application Support/deco-chat-desktop/person-<host>.json` (not the Keychain: the ad hoc signature
+  changes every build and the Keychain asked for the password on each update), refreshed an hour at a time; `DECO_PERSON_FILE=<path>`
+  picks another file (tests, the bench). Scripted runs (DECO_SCREENSHOT, DECO_PROBE, DECO_ORIGIN,
+  VIBEBOOK_HOME) never read the session file at start: they go live only with `DECO_PERSON_FILE`. The post
   goes over the room WebSocket (`/ws/<room>`, JSON-RPC `msg`), like the web app's.
 - `src/live.rs`: with a person session the app is live, like the web: the open room's socket (`/ws/<room>`, JSON-RPC
   state + pushed events), the person's channel (`/ws-me` → refetch `/api/me` for the rail's unread), older pages on
@@ -120,11 +121,11 @@ DECO_SIDE=people DECO_ROOM=<id> cargo run              # opens on the People pan
 DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab panel held open (DECO_PROBE=room_switcher checks keys)
 cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)
 cargo run -- post-me <room> <thread|main> "text"      # the same as the person (logs in on first use)
-cargo run -- logout                                   # forget the person session in the Keychain
-DECO_PERSON_FILE=bench/out/.home/person.json cargo run  # the person session in that 0600 file, not the Keychain (tests)
+cargo run -- logout                                   # forget the person session (deletes its file)
+DECO_PERSON_FILE=bench/out/.home/person.json cargo run  # the person session in that 0600 file (tests)
 LANG=en_US.UTF-8 cargo run                            # English UI (pt-BR when the locale is Portuguese or unset)
 DECO_ORIGIN=http://127.0.0.1:8797 DECO_NO_BROWSER=1 cargo run -- post-me …  # against a local chat Worker
-DECO_PERSON_FILE=/tmp/p.json DECO_ORIGIN=… cargo run   # live as the person from a file session (no Keychain)
+DECO_PERSON_FILE=/tmp/p.json DECO_ORIGIN=… cargo run   # live as the person from that file session
 DECO_LIVE=0 cargo run                                  # force /mcp polling
 cargo test
 ```

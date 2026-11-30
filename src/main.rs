@@ -106,7 +106,6 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
             send(Ev::Me(client.email.clone()));
         }
         let origin = person_origin(&client.origin);
-        // The Keychain is read at the first post, not at start: reading never touches it.
         // With a person session the open room and the rail come live over the sockets (src/live.rs); else /mcp polls.
         let start_live = |p: Person| {
             let (tx, ctx) = (ev_tx.clone(), ctx.clone());
@@ -236,7 +235,7 @@ fn post_as_person(origin: &str, room: &str, thread: &str, text: &str, files: &[S
     person::with(origin, |p| p.post(room, thread, text, files))
 }
 
-/// The person session that makes the app live. A normal launch may read the Keychain for it; scripted runs (the
+/// The person session that makes the app live. A normal launch reads its session file; scripted runs (the
 /// bench, screenshots, probes) only use `DECO_PERSON_FILE`, else they stay on /mcp. `DECO_LIVE=0` forces /mcp.
 fn live_person(origin: &str) -> Option<Person> {
     let file = std::env::var_os("DECO_PERSON_FILE").is_some();
@@ -2603,7 +2602,7 @@ fn main() -> eframe::Result {
         println!("{}", r.map(|_| "ok".to_string()).unwrap_or_else(|e| format!("erro: {e:#}")));
         return Ok(());
     }
-    // `deco-chat-desktop logout`: forget the person session of this server in the Keychain.
+    // `deco-chat-desktop logout`: forget the person session of this server (its file).
     if args.len() == 2 && args[1] == "logout" {
         let origin = person_origin(&Client::from_cli_session().map(|c| c.origin).unwrap_or_else(|_| "https://chat.decocms.com".into()));
         Person::forget(&origin);
