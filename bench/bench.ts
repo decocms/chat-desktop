@@ -88,7 +88,11 @@ const { switchOn } = (await import(join(webDir, "scripts/test-mcp.ts"))) as {
 // ---------- seed ----------
 // Fake media devices: the web app must never make macOS ask for the microphone or camera.
 const browser = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
-const ctx0 = await browser.newContext();
+// Gui uses deco.chat in Portuguese: the reference runs in pt-BR (the web's own vb_lang choice + browser locale).
+const PT = { locale: "pt-BR", timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone };
+const ptCookie = (ctx: any) => ctx.addCookies([{ name: "vb_lang", value: "pt", url: base }]);
+const ctx0 = await browser.newContext(PT);
+await ptCookie(ctx0);
 const page0 = await ctx0.newPage();
 async function newRoom(title: string) {
   const r = await fetch(`${base}/api/books`, {
@@ -214,8 +218,9 @@ type Box = { x: number; y: number; w: number; h: number };
 
 async function webPage(s: Pick<State, "w" | "h" | "theme" | "doc">) {
   const ctx = await browser.newContext({
-    viewport: { width: s.w, height: s.h }, deviceScaleFactor: 2, colorScheme: s.theme, reducedMotion: "reduce",
+    viewport: { width: s.w, height: s.h }, deviceScaleFactor: 2, colorScheme: s.theme, reducedMotion: "reduce", ...PT,
   });
+  await ptCookie(ctx);
   await ctx.addInitScript((closed: boolean) => {
     try { localStorage.setItem("vb.docClosed", closed ? "1" : "0"); } catch {}
   }, s.doc === false);
