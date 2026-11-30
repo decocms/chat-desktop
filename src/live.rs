@@ -466,8 +466,8 @@ pub enum Out {
     Room(Room),
     Rooms(Vec<RoomRef>),
     Error(String),
-    /// A command (`Live::send`) the room took.
-    Done,
+    /// A command (`Live::send`) the room took, by its method.
+    Done(String),
 }
 
 enum In {
@@ -672,7 +672,7 @@ impl<F: Fn(Out)> Worker<F> {
                 let method = params.as_object_mut().and_then(|o| o.remove("t")).and_then(|t| t.as_str().map(String::from)).unwrap_or_default();
                 self.next += 1;
                 match self.room.as_mut().filter(|(_, l)| l.sock.is_some()) {
-                    Some((_, l)) => l.send(json!({"jsonrpc": "2.0", "id": format!("c-{}", self.next), "method": method, "params": params})),
+                    Some((_, l)) => l.send(json!({"jsonrpc": "2.0", "id": format!("c-{}-{method}", self.next), "method": method, "params": params})),
                     // ponytail: no queue while the socket reconnects (the web's also refuses); say so and let the person retry.
                     None => (self.on)(Out::Error("sem conexão com a sala agora: tente de novo".into())),
                 }
@@ -714,8 +714,8 @@ impl<F: Fn(Out)> Worker<F> {
                 let (Some(t), None) = (v["method"].as_str(), v.get("id")) else {
                     if let Some(e) = v["error"]["message"].as_str() {
                         (self.on)(Out::Error(format!("sala: {e}")));
-                    } else if v["id"].as_str().is_some_and(|i| i.starts_with("c-")) {
-                        (self.on)(Out::Done);
+                    } else if let Some(method) = v["id"].as_str().and_then(|i| i.strip_prefix("c-")).and_then(|i| i.split_once('-')).map(|x| x.1) {
+                        (self.on)(Out::Done(method.into()));
                     }
                     continue;
                 };

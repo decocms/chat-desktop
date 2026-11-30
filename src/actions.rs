@@ -25,6 +25,9 @@ const MORE: [&str; 24] = [
 ];
 const PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
 
+/// The room commands this module sends (an answer to one of them counts as done).
+pub const WRITES: [&str; 13] = ["msg", "react", "msg.edit", "msg.delete", "epic", "task.toggle", "task.add", "task.rename", "task.assign", "epic.status", "vote", "poll.close", "poll.create"];
+
 /// What the room's writes keep between frames.
 #[derive(Default)]
 pub struct Acts {

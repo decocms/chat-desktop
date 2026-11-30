@@ -75,8 +75,8 @@ enum Ev {
     Spec { name: String, key: Option<String>, r: Result<serde_json::Value, String> },
     File { key: Option<String>, r: Result<String, String> },
     Error(String),
-    /// A write the live room took.
-    Done,
+    /// A command the live room took (its method).
+    Done(String),
 }
 
 fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
@@ -103,7 +103,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Room(r) => Ev::Room(r),
                     live::Out::Rooms(r) => Ev::Inbox(r),
                     live::Out::Error(e) => Ev::Error(e),
-                    live::Out::Done => Ev::Done,
+                    live::Out::Done(m) => Ev::Done(m),
                 });
                 ctx.request_repaint();
             })
@@ -579,9 +579,12 @@ impl App {
                         a.file_loaded(r);
                     }
                 }
-                Ev::Done => {
+                Ev::Done(method) => {
                     self.sending = false;
-                    self.acts.done += 1;
+                    // the room writes' answers (the doc side's doc/doc.versions… answers are not theirs)
+                    if actions::WRITES.contains(&method.as_str()) {
+                        self.acts.done += 1;
+                    }
                 }
                 Ev::Error(e) => {
                     self.sending = false;
