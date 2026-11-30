@@ -47,6 +47,12 @@ pub struct Extra {
     pub members: Vec<String>,
     #[allow(dead_code)]
     pub owner: String,
+    /// The room's decision log and reminders (shared/room.ts DecisionSchema, ReminderSchema), as sent.
+    pub decisions: Vec<Value>,
+    pub reminders: Vec<Value>,
+    /// The last `docVersions` ({epic, versions: [{id, by, msg_id, ts, size}]}) and `docVersion` ({id, epic, text, by, ts}) answers.
+    pub doc_versions: Option<Value>,
+    pub doc_version: Option<Value>,
 }
 
 impl Extra {
@@ -137,6 +143,14 @@ struct Wire {
     acks: Vec<Ack>,
     #[serde(default)]
     pins: Vec<Value>,
+    #[serde(default)]
+    decisions: Vec<Value>,
+    #[serde(default)]
+    reminders: Vec<Value>,
+    #[serde(skip)]
+    doc_versions: Option<Value>,
+    #[serde(skip)]
+    doc_version: Option<Value>,
     #[serde(default)]
     full: Vec<String>,
     #[serde(default)]
@@ -313,6 +327,10 @@ impl Wire {
                 polls: self.polls.clone(),
                 members: self.members.clone(),
                 owner: self.book.owner.clone(),
+                decisions: self.decisions.clone(),
+                reminders: self.reminders.clone(),
+                doc_versions: self.doc_versions.clone(),
+                doc_version: self.doc_version.clone(),
             }),
         }
     }
@@ -388,6 +406,10 @@ impl Wire {
                 }
             }
             "pins" => self.pins = get(&p["pins"]).unwrap_or_default(),
+            "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
+            "reminders" => self.reminders = get(&p["reminders"]).unwrap_or_default(),
+            "docVersions" => self.doc_versions = Some(p.clone()),
+            "docVersion" => self.doc_version = Some(p.clone()),
             "receipts" => self.receipts = get(&p["receipts"]).unwrap_or_default(),
             "acks" => self.acks = get(&p["acks"]).unwrap_or_default(),
             "ackRows" => {
@@ -444,7 +466,7 @@ pub enum Out {
     Room(Room),
     Rooms(Vec<RoomRef>),
     Error(String),
-    /// A write (`Live::request`) the room took.
+    /// A command (`Live::send`) the room took.
     Done,
 }
 
@@ -453,8 +475,8 @@ enum In {
     /// The thread on screen: `thread.open` (the server reads it for you; it leaves the unread ones).
     Thread(String),
     Older { thread: String, before: Option<i64> },
-    /// A room command as the person (react, task.toggle, msg…): the web's `actions.request`.
-    Request(String, Value),
+    /// A command for the open room (`{"t": method, …params}`), sent with an id: a refusal comes back as an error.
+    Send(Value),
 }
 
 pub struct Live {
@@ -476,9 +498,9 @@ impl Live {
         let _ = self.tx.send(In::Older { thread: thread.into(), before });
     }
 
-    /// A write on the open room's socket; the answer comes back as `Out::Done` or `Out::Error`, the change as events.
-    pub fn request(&self, method: &str, params: Value) {
-        let _ = self.tx.send(In::Request(method.into(), params));
+    /// A room command over the open room's socket (`doc`, `doc.versions`, `decision.del`, `reminder.*`…).
+    pub fn send(&self, cmd: Value) {
+        let _ = self.tx.send(In::Send(cmd));
     }
 }
 
@@ -646,10 +668,11 @@ impl<F: Fn(Out)> Worker<F> {
                 self.thread = t;
                 self.emit_room();
             }
-            In::Request(method, params) => {
+            In::Send(mut params) => {
+                let method = params.as_object_mut().and_then(|o| o.remove("t")).and_then(|t| t.as_str().map(String::from)).unwrap_or_default();
                 self.next += 1;
                 match self.room.as_mut().filter(|(_, l)| l.sock.is_some()) {
-                    Some((_, l)) => l.send(json!({"jsonrpc": "2.0", "id": format!("w-{}", self.next), "method": method, "params": params})),
+                    Some((_, l)) => l.send(json!({"jsonrpc": "2.0", "id": format!("c-{}", self.next), "method": method, "params": params})),
                     // ponytail: no queue while the socket reconnects (the web's also refuses); say so and let the person retry.
                     None => (self.on)(Out::Error("sem conexão com a sala agora: tente de novo".into())),
                 }
@@ -691,7 +714,7 @@ impl<F: Fn(Out)> Worker<F> {
                 let (Some(t), None) = (v["method"].as_str(), v.get("id")) else {
                     if let Some(e) = v["error"]["message"].as_str() {
                         (self.on)(Out::Error(format!("sala: {e}")));
-                    } else if v["id"].as_str().is_some_and(|i| i.starts_with("w-")) {
+                    } else if v["id"].as_str().is_some_and(|i| i.starts_with("c-")) {
                         (self.on)(Out::Done);
                     }
                     continue;

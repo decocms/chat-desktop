@@ -141,8 +141,9 @@ impl App {
         }
     }
 
-    /// A room write as the person. With no live session: `mcp` (the old tool) when the write has one, else a socket
-    /// of its own. The bench's probe records it, and only its `write_*` checks really send it (to a loopback server).
+    /// A room write as the person: a room command on the live socket (`Cmd::RoomCmd`); with no live session, `mcp`
+    /// (the old tool) when the write has one, else a socket of its own. The bench's probe records it, and only its
+    /// `write_*` checks really send it (to a loopback server).
     pub fn act(&mut self, method: &str, params: Value, mcp: Option<(&'static str, Value)>) {
         if let Some(p) = self.probe.as_mut() {
             p.sent = Some(format!("{method} {params}"));
@@ -151,7 +152,19 @@ impl App {
             }
         }
         let Some(room) = self.room_id.clone() else { return };
-        self.tx.send(Cmd::Act { room, method: method.into(), params, mcp }).ok();
+        let live = self.room.as_ref().is_some_and(|r| r.live.is_some());
+        let cmd = match (live, mcp) {
+            (false, Some((tool, mut args))) => {
+                args["room_id"] = json!(room);
+                Cmd::Write { room, tool, args }
+            }
+            (_, _) => {
+                let mut cmd = params;
+                cmd["t"] = json!(method);
+                Cmd::RoomCmd { room, cmd }
+            }
+        };
+        self.tx.send(cmd).ok();
     }
 
     /// Posts `text` as the answer to message `m` (a card button, a permission ask): one click, one answer.

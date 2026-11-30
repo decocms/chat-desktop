@@ -40,7 +40,8 @@ First frame: `state` (shared/room.ts `RoomSnapshotSchema`). Fields used here:
 | `receipts` | agents' read cursors: `{agent, email, who, read, delivered, ts}` (14 days, ≤20) |
 | `acks` | agents on messages: `{msg_id, agent, email, who, status: doing/done/idle/blocked/dismissed, ts, note}` |
 | `counts`, `full` | real message count per thread; threads sent whole |
-| `pins`, `files`, `reminders`, `polls`, `decisions`, `suggestions`, `briefs`, `requests` | (not drawn by the desktop yet) |
+| `reminders`, `decisions` | the Lembretes and Decisões panes (src/board.rs) |
+| `pins`, `files`, `polls`, `suggestions`, `briefs`, `requests` | (not drawn by the desktop yet) |
 
 Events (shared/events.ts) and what the desktop does with them:
 
@@ -62,17 +63,22 @@ Events (shared/events.ts) and what the desktop does with them:
 | `acks` / `ackRows` | `acks` | replaced / merged by (msg_id, agent) |
 | `older` | `thread, messages, more` | page merged; `more: false` → thread complete |
 | `pins` | `pins` | replaced |
-| `typing`, `files`, `fileAdd`, `openSide`, `openApp`, `openDoc`, `reminders`, `decisions`, `poll`, `suggestions`, `requests`, `briefs`, `docNotes`, `docVersions`, `docVersion`, `conns`, `error`, `blocked` | | ignored for now |
+| `decisions` / `reminders` | `decisions` / `reminders` | replaced (the Decisões and Lembretes panes) |
+| `docVersions` / `docVersion` | `epic, versions` / `id, epic, text, by, ts` | kept (the doc bar's versions; an old one) |
+| `typing`, `files`, `fileAdd`, `openSide`, `openApp`, `openDoc`, `poll`, `suggestions`, `requests`, `briefs`, `docNotes`, `conns`, `error`, `blocked` | | ignored for now |
 
 Commands used: `thread.open {thread}`, `older {thread, before?}` (100 messages of a thread before an id; none = its newest; answers with
-`ackRows` for that page and `older`), `doc.get {epic}`, and the writes (src/actions.rs, each with an id `w-<n>`; the
-answer is `Out::Done` or an error, the change comes back as events): `msg {thread, text, files?, reply_to?, client_id}`,
+`ackRows` for that page and `older`), `doc.get {epic}`, and the writes (`Live::send`, each with an id `c-<n>`; the
+answer is `Out::Done` or an error, the change comes back as events). The doc side (src/doc_edit.rs, board.rs):
+`doc {text, epic}` (the server does not echo it to the sender: `doc.get` after it reads back what it kept),
+`doc.versions {epic}`, `doc.version {id}`, `decision.del {id}`, `reminder.enable {id, on}`, `reminder.delete {id}`.
+The room writes (src/actions.rs): `msg {thread, text, files?, reply_to?, client_id}`,
 `react {id, emoji}` (toggles yours), `msg.edit {id, text}`, `msg.delete {id}`, `epic {title, from, id}` (a thread from a
 message, its 8-hex id picked here), `task.toggle {id}`, `task.add {epic, title}`, `task.rename {id, title}`,
 `task.assign {id, owner}`, `epic.status {id, status}`, `vote {id, opt}`, `poll.close {id}`. An answer to a choice, card
 button or permission ask is a `msg` with `reply_to` the question. State `polls` and the `poll` event feed the poll cards.
-Others the server takes: `ack.dismiss`, `epic.*` (rename, del, order, pin), `doc`, `title`, `pin.*`, `poll.create`,
-`files.get`, `brief.*`, `reminder.*`, `suggestion`, `decision.del`, `msg.history`.
+Others the server takes: `ack.dismiss`, `epic.*` (rename, del, order, pin), `title`, `pin.*`, `poll.create`,
+`files.get`, `brief.*`, `suggestion`, `msg.history`.
 
 Messages also carry `agent_name` (the agent's @name here, "claude-2"; shown as "claude-2 de Ana") and `agent_kind`
 (its mark); receipts and acks carry `name`/`kind`, and person receipts (`person: true`, agent `p:<email>`) are people's

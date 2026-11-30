@@ -2,8 +2,10 @@ mod actions;
 mod api;
 mod apps;
 mod avatar;
+mod board;
 mod chart;
 mod composer;
+mod doc_edit;
 mod emoji;
 mod i18n;
 mod icons;
@@ -56,9 +58,11 @@ enum Cmd {
     Older { thread: String, before: Option<i64> },
     /// Live only: the thread on screen (the server reads it for you).
     Thread(String),
-    /// A room write as the person (src/actions.rs): live → the room socket; else `mcp` (the old tool) when given,
-    /// else a socket of its own.
-    Act { room: String, method: String, params: serde_json::Value, mcp: Option<(&'static str, serde_json::Value)> },
+    /// A room command as the person (`{"t": …}`: doc, doc.versions, decision.del, reminder.*): over the live
+    /// socket, else a one-off socket.
+    RoomCmd { room: String, cmd: serde_json::Value },
+    /// A task write through /mcp (set_task_status, add_task, update_thread): only with no person session.
+    Write { room: String, tool: &'static str, args: serde_json::Value },
 }
 
 enum Ev {
@@ -124,12 +128,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     continue;
                 }
                 // live: every write (posts too) goes on the room socket, as the web's
-                (Cmd::Act { method, params, .. }, Some(l)) => {
-                    l.request(&method, params);
+                (Cmd::Post { thread, text, files, .. }, Some(l)) => {
+                    l.send(json!({"t": "msg", "thread": thread, "text": text, "files": files, "client_id": actions::client_id()}));
                     continue;
                 }
-                (Cmd::Post { thread, text, files, .. }, Some(l)) => {
-                    l.request("msg", json!({"thread": thread, "text": text, "files": files, "client_id": actions::client_id()}));
+                (Cmd::RoomCmd { cmd, .. }, Some(l)) => {
+                    l.send(cmd);
                     continue;
                 }
                 (cmd, _) => cmd,
@@ -147,15 +151,6 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                 // ponytail: login blocks this thread (up to 5 min); move it off when reads must keep flowing.
                 Cmd::Post { room, thread, text, files } => post_as_person(&origin, &room, &thread, &text, &files)
                     .map(|_| Ev::Posted(room)),
-                Cmd::Act { room, mcp: Some((tool, mut args)), .. } => {
-                    args["room_id"] = json!(room);
-                    client.call(tool, args).map(|_| Ev::Posted(room))
-                }
-                Cmd::Act { room, method, mut params, mcp: None } => {
-                    let thread = params["thread"].as_str().unwrap_or("main").to_string();
-                    params["t"] = json!(method);
-                    person::with(&origin, |p| p.command(&room, &thread, params)).map(|_| Ev::Posted(room))
-                }
                 Cmd::App { room, name } => apps::fetch_html(&client, &room, &name).map(|html| Ev::App { name, html }),
                 Cmd::Tool(c, key) => {
                     let r = client.call(&c.name, c.args.clone()).map_err(|e| format!("{e:#}"));
@@ -171,6 +166,9 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     let r = room_file(&client, &room, &file).map_err(|e| format!("{e:#}"));
                     Ok(Ev::File { key, r })
                 }
+                Cmd::Write { room, tool, args } => client.call(tool, args).map(|_| Ev::Posted(room)),
+                // ponytail: not live, the command opens its own socket on this thread (up to 15 s)
+                Cmd::RoomCmd { room, cmd } => person::with(&origin, |p| p.command(&room, "main", cmd)).map(|_| Ev::Posted(room)),
                 Cmd::Older { .. } | Cmd::Thread(_) => continue, // handled above
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -297,6 +295,9 @@ struct App {
     comp: composer::Composer,
     /// Home, ⌘K, the right pane's panels, the dialogs and their background jobs (panels.rs, palette.rs).
     nav: panels::Nav,
+    /// The doc bar's editing, versions and expand (doc_edit.rs); the Decisões and Lembretes panes (board.rs).
+    doc: doc_edit::DocEdit,
+    board: board::Board,
 }
 
 enum DocApp {
@@ -373,6 +374,8 @@ impl App {
             acts: actions::Acts::default(),
             comp: composer::Composer::load(cc.storage),
             nav: panels::Nav::new(&cc.egui_ctx),
+            doc: Default::default(),
+            board: Default::default(),
         };
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
@@ -942,7 +945,8 @@ impl App {
                 self.doc_w = (rest.width() * 0.5).clamp(DOC_DEFAULT, 720.0);
             }
             let max = (rest.width() - CHAT_MIN).max(DOC_MIN);
-            let w = self.doc_w.clamp(DOC_MIN, max);
+            // ⤢ (doc_edit.rs): the doc takes the room, the chat waits behind it
+            let w = if self.doc.expanded && self.nav.side.is_none() { rest.width() } else { self.doc_w.clamp(DOC_MIN, max) };
             let doc = egui::Rect::from_min_max(egui::pos2(rest.max.x - w, rest.min.y), rest.max);
             rest.max.x = doc.min.x;
             self.hits.insert("doc".into(), doc);
@@ -951,14 +955,16 @@ impl App {
             if !self.side_pane(&mut doc_ui, &p) {
                 self.doc_pane(&mut doc_ui, &p, frame);
             }
-            handle = Some((doc, max));
+            handle = Some((doc, max)).filter(|_| doc.min.x > rest.min.x);
         } else {
             self.app = None; // hiding the doc pane closes its app (the webview would float over the chat)
         }
-        let mut chat = ui.new_child(egui::UiBuilder::new().id_salt("chat_ui").max_rect(rest));
-        chat.set_clip_rect(rest);
-        self.composer(&mut chat, &p);
-        self.messages(&mut chat, &p);
+        if rest.width() > 1.0 {
+            let mut chat = ui.new_child(egui::UiBuilder::new().id_salt("chat_ui").max_rect(rest));
+            chat.set_clip_rect(rest);
+            self.composer(&mut chat, &p);
+            self.messages(&mut chat, &p);
+        }
         if let Some((doc, max)) = handle {
             self.doc_handle(ui, doc, max, &p);
         }
@@ -1473,31 +1479,28 @@ impl App {
         if self.native.is_some() {
             return self.native_pane(ui, p);
         }
-        let epic = self.current_epic().cloned();
-        let doc = match &epic {
-            Some(e) => tasks_slot(e.doc.as_deref().unwrap_or_default()),
+        let epic = self.doc_epic();
+        let raw = match &epic {
+            Some(e) => e.doc.clone().unwrap_or_default(),
             None => self.room.as_ref().map(|r| r.doc.clone()).unwrap_or_default(),
         };
+        let doc = if epic.is_some() { tasks_slot(&raw) } else { raw.clone() };
         let (mut calls, mut want, mut settled, mut act) = (vec![], vec![], false, None);
         egui::CentralPanel::default_margins()
             .frame(Frame::new().fill(p.background).stroke(Stroke::new(1.0, p.border)))
             .show(ui, |ui| {
                 // The web's doc bar: the doc's name (the thread's title, or the room's), 47 px and a rule.
                 let name = epic.as_ref().map(|e| e.title.clone()).or_else(|| self.room.as_ref().map(|r| r.title.clone())).unwrap_or_default();
-                Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.set_height(47.0);
-                        ui.label(RichText::new(name).size(14.0));
-                    });
-                });
-                let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                ui.painter().rect_filled(rule, 0.0, p.border);
+                self.doc_bar(ui, p, &name, epic.as_ref().map(|e| e.id.as_str()), &raw);
+                if self.doc_body(ui, p) {
+                    return;
+                }
                 egui::ScrollArea::vertical().id_salt("doc").auto_shrink(false).show(ui, |ui| {
-                    Frame::new().inner_margin(Margin { left: 16, right: 16, top: 28, bottom: 12 }).show(ui, |ui| {
+                    Frame::new().inner_margin(Margin { left: 16, right: 16, top: 23, bottom: 12 }).show(ui, |ui| {
                         if doc.trim().is_empty() {
                             ui.label(RichText::new(i18n::tr("Sem doc ainda.")).color(p.muted_fg));
                         } else {
-                            ui.set_max_width(ui.clip_rect().width() - 40.0);
+                            ui.set_max_width(ui.clip_rect().width() - 34.0);
                             // `[[app:room/<name>]]` lines: the room's `apps/<name>.json` drawn right here,
                             // else a button that opens `apps/<name>.html`. The rest is Markdown.
                             let t0 = Instant::now();
@@ -1505,9 +1508,11 @@ impl App {
                             let mut open = None;
                             for line in doc.lines() {
                                 if let (TASKS_SLOT, Some(e)) = (line, &epic) {
-                                    md::render(ui, &std::mem::take(&mut chunk), p);
+                                    md::doc(ui, &std::mem::take(&mut chunk), p);
+                                    ui.add_space(9.0);
                                     let owners = self.owners();
                                     act = tasks_block(ui, e, &mut self.new_task, &mut self.acts, &owners, &mut self.hits, p);
+                                    ui.add_space(10.0);
                                     continue;
                                 }
                                 let Some(name) = apps::doc_marker(line) else {
@@ -1515,7 +1520,7 @@ impl App {
                                     chunk.push('\n');
                                     continue;
                                 };
-                                md::render(ui, &std::mem::take(&mut chunk), p);
+                                md::doc(ui, &std::mem::take(&mut chunk), p);
                                 match self.doc_apps.get_mut(name) {
                                     Some(DocApp::App(a)) => {
                                         ui.add_space(6.0);
@@ -1543,7 +1548,7 @@ impl App {
                                     }
                                 }
                             }
-                            md::render(ui, &chunk, p);
+                            md::doc(ui, &chunk, p);
                             settled = !self.doc_apps.is_empty()
                                 && self.doc_apps.values().all(|a| match a {
                                     DocApp::App(a) => a.file_request().is_none(),
