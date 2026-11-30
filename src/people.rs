@@ -156,7 +156,7 @@ pub fn agent_rows(data: &Value, email: &str, me: &str) -> Vec<AgentRow> {
 }
 
 /// The web's Switch (studio/Switch.svelte): 32 × 18, the thumb 14.
-fn switch(painter: &egui::Painter, r: Rect, on: bool, enabled: bool, p: &Palette) {
+pub(crate) fn switch(painter: &egui::Painter, r: Rect, on: bool, enabled: bool, p: &Palette) {
     let fade = |c: Color32| if enabled { c } else { theme::mix(p.background, c, 0.5) };
     let track = if on { p.primary } else { theme::mix(p.background, p.foreground, 0.15) };
     painter.rect_filled(r, 9.0, fade(track));

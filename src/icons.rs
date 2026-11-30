@@ -48,6 +48,9 @@ pub enum Icon {
     Eye,
     /// untitled-ui volume-max (the call badge's speaker).
     Volume,
+    /// untitled-ui laptop-01 and cloud-01 (the agent picker's Computador / Nuvem).
+    Laptop,
+    Cloud,
 }
 
 /// Draws `icon` centred in `rect` at `size` px.
@@ -235,6 +238,16 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             line(&[(10.0, 4.5), (6.0, 8.0), (2.5, 8.0), (2.5, 16.0), (6.0, 16.0), (10.0, 19.5), (10.0, 4.5)]);
             arc(11.0, 12.0, 6.0, -42.0, 42.0);
             arc(10.0, 12.0, 11.0, -40.0, 40.0);
+        }
+        Icon::Laptop => {
+            p.rect_stroke(Rect::from_min_max(at(4.0, 4.0), at(20.0, 16.0)), 2.0 * s, st, egui::StrokeKind::Middle);
+            line(&[(2.0, 20.0), (22.0, 20.0)]);
+        }
+        Icon::Cloud => {
+            arc(8.0, 14.0, 4.5, 90.0, 270.0);
+            arc(12.5, 10.5, 5.5, 200.0, 340.0);
+            arc(17.0, 14.5, 4.0, 270.0, 450.0);
+            line(&[(8.0, 18.5), (17.0, 18.5)]);
         }
         Icon::Bell => {
             arc(12.0, 8.0, 6.0, 180.0, 360.0);
