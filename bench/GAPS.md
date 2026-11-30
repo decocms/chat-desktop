@@ -19,6 +19,13 @@ check passes or the named region's score went up, with the side-by-side PNG. Pri
 | r1-0 (web in pt-BR, Shift+Enter) | **71** | 46.3 | 95.5 | 25.7 | 32.5 | 44.4 | 52.6 | 15.8 | 48.9 |
 | r1-5 (round 1: items 0–5 done) | **82** | 67.9 | 95.7 | 25.7 | 40.8 | 96.9 | 63 | 98.4 | 78.5 |
 | r2-final (round 2: items 6–10, 12, 15, 22) | **94** | 87.4 | 100 | 90.4 | 80.3 | 97.4 | 93.9 | 98.4 | 78.5 |
+| nav (composer + navigation, 12 new checks, 27 in all) | **94** | 87.3 | 100 | 90.4 | 80.3 | 97.4 | 93.9 | 98.4 | 78.5 |
+
+Composer and navigation (2026-11-30, branch of agent ae5a1166): attachments (+ menu, drop, ⌘V image; upload as the
+person, chips, images inline), colour emoji (Twemoji) in the picker, suggestions and reactions, @mentions and `:sho`,
+drafts per room/thread, ⌘K, the home (inbox layout of the reference), Nova sala / Nova mensagem, Pessoas, Arquivos +
+viewer, Fixados, and item 11 (UI text by `LANG`). The visual states don't show any of it (closed by default), so the
+regions stay where round 2 left them; the twelve new checks pass on both sides.
 
 Round 2 (2026-11-30): messages as the web's (generated faces from boring.ts `beam`, "claude de ana", GMT-3, 24 px
 lines, receipts of your own agent, the working banner by the web's 3-minute fallback, reply line, choices, file
@@ -76,7 +83,7 @@ The rail lost ~7 points after: it now leaves its top 36 px to the macOS traffic 
 
 ## P1: looks right (medium impact)
 
-11. **Language: follow the web (English here) or the system locale.** Gui's web is in English ("Message…",
+11. **Language: follow the web (English here) or the system locale.** Done (nav): `src/i18n.rs`, by `LANG`; dates still pt. Gui's web is in English ("Message…",
     "Mine/Open/Done"); the desktop is hard-coded Portuguese ("Sala principal", "Épicos", "Buscar"). Move strings
     to one table, pick by `LANG`. Done when: the bench's side-by-side shows the same words.
 12. **Rail as the web's.** Web: 48 px-wide column of rounded-square room tiles with tint and icon, unread
@@ -100,7 +107,7 @@ The rail lost ~7 points after: it now leaves its top 36 px to the macOS traffic 
 
 ## P2: feel and speed
 
-20. **Keyboard: ⌘] forward, ⌘K search palette, ←/→ on the doc edge (±24 px, web).** Back is done; forward is not.
+20. **Keyboard: ⌘] forward, ⌘K search palette, ←/→ on the doc edge (±24 px, web).** Back and ⌘K are done (nav); forward is not.
 21. **Drag on the doc edge: hover colour like the web's `hover:bg-ring/50`** (ours: a thin line), and a
     double-click to reset to 380.
 22. **First frame with data (herdr).** Save the last inbox and room in eframe `Storage`, draw them at once, let
@@ -130,5 +137,17 @@ The rail lost ~7 points after: it now leaves its top 36 px to the macOS traffic 
 | Clicking a thread in the sidebar opens it (`epic_open_from_sidebar`) |  | ✓ | pass | pass — view: thread |
 | The thread card under its message opens the thread (`thread_card_opens`) |  | ✓ | pass | pass — view: thread |
 | Hovering a message shows its action toolbar (`message_hover_toolbar`) |  | ✓ | fail | fail — no hover toolbar drawn |
+| A file attached to the composer uploads and shows as a chip (`composer_attach`) |  | ✓ | – | pass (nav) |
+| The emoji button opens the picker and a pick goes into the field (`composer_emoji_picker`) |  | ✓ | – | pass (nav) |
+| @ro suggests @room; Enter puts it in the field (`composer_mention`) |  | ✓ | – | pass (nav) |
+| A draft stays with its thread (`composer_draft_per_thread`) |  | ✓ | – | pass (nav) |
+| ⌘K opens the search; a thread found by name opens with Enter (`search_palette`) |  | ✓ | – | pass (nav) |
+| Typing in the room's search lists the matching messages (`room_search`) |  | ✓ | – | pass (nav) |
+| The rail's home button opens the home (`home_view`) |  | ✓ | – | pass (nav) |
+| The rail's + opens Nova sala; Enter creates (`new_room_dialog`) |  | ✓ | – | pass (nav) |
+| Nova mensagem to an email outside your rooms sends a request (`new_dm_dialog`) |  | ✓ | – | pass (nav) |
+| Pessoas opens the room's people (`people_panel`) |  | ✓ | – | pass (nav) |
+| Fixados: + takes a link and pins it (`pins_panel`) |  | ✓ | – | pass (nav) |
+| ⋮ → Arquivos lists the files; a click opens the viewer (`files_panel`) |  | ✓ | – | pass (nav) |
 
 Not checked (the web does not do it on desktop): Escape closing the doc pane (phone sheet only, `web/features/room-layout/geometry.ts`).
