@@ -63,6 +63,8 @@ enum Cmd {
     RoomCmd { room: String, cmd: serde_json::Value },
     /// A task write through /mcp (set_task_status, add_task, update_thread): only with no person session.
     Write { room: String, tool: &'static str, args: serde_json::Value },
+    /// The "Entrar" button: log the person in (browser), then go live without a relaunch.
+    Login,
 }
 
 enum Ev {
@@ -77,6 +79,8 @@ enum Ev {
     Error(String),
     /// A command the live room took (its method).
     Done(String),
+    /// Reading live as the person (true) or polling /mcp as the agent (false).
+    Live(bool),
 }
 
 fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
@@ -96,7 +100,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
         let origin = person_origin(&client.origin);
         // The Keychain is read at the first post, not at start: reading never touches it.
         // With a person session the open room and the rail come live over the sockets (src/live.rs); else /mcp polls.
-        let live = live_person(&origin).map(|p| {
+        let start_live = |p: Person| {
             let (tx, ctx) = (ev_tx.clone(), ctx.clone());
             live::spawn(p, move |o| {
                 let _ = tx.send(match o {
@@ -107,7 +111,9 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                 });
                 ctx.request_repaint();
             })
-        });
+        };
+        let mut live = live_person(&origin).map(start_live);
+        send(Ev::Live(live.is_some()));
         for cmd in cmd_rx {
             let r = match (cmd, &live) {
                 (Cmd::Inbox, Some(_)) => continue,
@@ -149,8 +155,20 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     .map(Ev::Room),
                 // Posts go as the person (room decision); the first one opens the login in the browser.
                 // ponytail: login blocks this thread (up to 5 min); move it off when reads must keep flowing.
-                Cmd::Post { room, thread, text, files } => post_as_person(&origin, &room, &thread, &text, &files)
-                    .map(|_| Ev::Posted(room)),
+                Cmd::Post { room, thread, text, files } => {
+                    let r = post_as_person(&origin, &room, &thread, &text, &files).map(|_| Ev::Posted(room));
+                    // that post may have logged the person in: go live now
+                    if r.is_ok() && live.is_none() {
+                        live = live_person(&origin).map(start_live);
+                        send(Ev::Live(live.is_some()));
+                    }
+                    r
+                }
+                Cmd::Login if live.is_some() => continue,
+                Cmd::Login => Person::login(&origin).map(|p| {
+                    live = Some(start_live(p));
+                    Ev::Live(true)
+                }),
                 Cmd::App { room, name } => apps::fetch_html(&client, &room, &name).map(|html| Ev::App { name, html }),
                 Cmd::Tool(c, key) => {
                     let r = client.call(&c.name, c.args.clone()).map_err(|e| format!("{e:#}"));
@@ -242,6 +260,8 @@ struct App {
     tx: Sender<Cmd>,
     rx: Receiver<Ev>,
     me: String,
+    /// Reading live as the person; false shows the "Entrar" row in the sidebar foot.
+    live: bool,
     rooms: Vec<RoomRef>,
     room_id: Option<String>,
     room: Option<Room>,
@@ -341,6 +361,7 @@ impl App {
             tx,
             rx,
             me: cache.me,
+            live: false,
             rooms: cache.rooms,
             room_id,
             room,
@@ -505,6 +526,14 @@ impl App {
     fn drain(&mut self) {
         while let Ok(ev) = self.rx.try_recv() {
             match ev {
+                Ev::Live(on) => {
+                    let was = std::mem::replace(&mut self.live, on);
+                    if on && !was {
+                        if let Some(id) = self.room_id.clone() {
+                            self.tx.send(Cmd::Room(id)).ok();
+                        }
+                    }
+                }
                 Ev::Me(e) => {
                     if !self.me.is_empty() && self.me != e {
                         // another account than the cached one: drop its rooms
@@ -1318,7 +1347,21 @@ impl App {
         let c = pos2(x + 14.0, y);
         avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(c, Vec2::splat(28.0)), &self.me);
         let status = live_ui::presence_dot(ui.painter(), c + vec2(10.0, 9.0), room, &self.me, p, &mut self.hits);
-        text(ui, y, &self.me, status);
+        if self.live {
+            text(ui, y, &self.me, status);
+        } else {
+            // not signed in as the person: reads poll as the agent (no icons, receipts, presence) and writes ask to log in
+            let hit = egui::Rect::from_min_max(pos2(foot.left() + 4.0, y - 24.0), pos2(foot.right() - 4.0, y + 24.0));
+            let b = ui.interact(hit, egui::Id::new("login_row"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if b.hovered() {
+                ui.painter().rect_filled(hit, 12.0, p.sidebar_accent);
+            }
+            ui.painter().text(pos2(x + 38.0, y - 8.0), egui::Align2::LEFT_CENTER, &self.me, FontId::proportional(14.0), p.foreground);
+            ui.painter().text(pos2(x + 38.0, y + 9.0), egui::Align2::LEFT_CENTER, i18n::tr("Entrar para ver ao vivo"), FontId::proportional(12.0), p.primary);
+            if b.clicked() {
+                self.tx.send(Cmd::Login).ok();
+            }
+        }
         let _ = w;
     }
 

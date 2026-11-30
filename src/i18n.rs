@@ -155,6 +155,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Cole um link (site, repo, painel…)", "Paste a link (site, repo, dashboard…)"),
     ("Nome (opcional)", "Name (optional)"),
     ("Entrar", "Sign in"),
+    ("Entrar para ver ao vivo", "Sign in to go live"),
     ("Entre com sua conta para ver isto.", "Sign in with your account to see this."),
     ("Voltar", "Back"),
     // doc pane (web/features/documents)
