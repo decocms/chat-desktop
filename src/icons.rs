@@ -21,6 +21,7 @@ pub enum Icon {
     CircleCheck,
     Circle,
     ChevronDown,
+    ChevronUp,
     Check,
     ReplyBack,
     Copy,
@@ -42,6 +43,9 @@ pub enum Icon {
     Contrast,
     Sun,
     Moon,
+    /// Untitled UI clock and eye: a thread's Fazendo and Requer ação (web room-sidebar/model.ts epicStatusLooks).
+    Clock,
+    Eye,
 }
 
 /// Draws `icon` centred in `rect` at `size` px.
@@ -151,6 +155,9 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::ChevronDown => {
             line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]);
         }
+        Icon::ChevronUp => {
+            line(&[(6.0, 15.0), (12.0, 9.0), (18.0, 15.0)]);
+        }
         Icon::Check => {
             line(&[(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)]);
         }
@@ -180,10 +187,13 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             line(&[(12.0, 2.0), (12.0, 15.0)]);
         }
         Icon::Pin => {
-            line(&[(12.0, 17.0), (12.0, 22.0)]);
-            line(&[(9.0, 10.76), (9.0, 4.0), (15.0, 4.0), (15.0, 10.76)]);
-            line(&[(9.0, 10.76), (5.0, 15.0), (19.0, 15.0), (15.0, 10.76)]);
-            line(&[(8.0, 4.0), (16.0, 4.0)]);
+            // the web's pin-02: lucide's pin turned 45° (head up-right, needle down-left)
+            let k = std::f32::consts::FRAC_1_SQRT_2;
+            let turn = |pts: &[(f32, f32)]| pts.iter().map(|&(x, y)| (12.0 + (x - y) * k, 12.0 + (x + y - 24.0) * k)).collect::<Vec<_>>();
+            line(&turn(&[(12.0, 17.0), (12.0, 22.0)]));
+            line(&turn(&[(9.0, 10.76), (9.0, 4.0), (15.0, 4.0), (15.0, 10.76)]));
+            line(&turn(&[(9.0, 10.76), (5.0, 15.0), (19.0, 15.0), (15.0, 10.76)]));
+            line(&turn(&[(8.0, 4.0), (16.0, 4.0)]));
         }
         Icon::Grid => {
             for (x, y) in [(3.0, 3.0), (14.0, 3.0), (3.0, 14.0), (14.0, 14.0)] {
@@ -242,6 +252,20 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::Moon => {
             arc(12.0, 12.0, 9.0, 270.0, 0.0);
             arc(16.5, 7.5, 6.36, 225.0, 45.0);
+        }
+        Icon::Clock => {
+            circle(12.0, 12.0, 10.0);
+            line(&[(12.0, 6.0), (12.0, 12.0), (16.0, 14.0)]);
+        }
+        Icon::Eye => {
+            // the almond from (2, 12) to (22, 12), 7 units up and down
+            let lid = |sign: f32| (0..=16).map(|i| {
+                let t = i as f32 / 8.0 - 1.0;
+                (12.0 + 10.0 * t, 12.0 + sign * 7.0 * (1.0 - t * t).powf(0.75))
+            }).collect::<Vec<_>>();
+            line(&lid(-1.0));
+            line(&lid(1.0));
+            circle(12.0, 12.0, 3.0);
         }
         Icon::Branch => {
             line(&[(6.0, 3.0), (6.0, 15.0)]);

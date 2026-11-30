@@ -84,6 +84,21 @@ await commands(room, [
   say(EPIC, "Abri este épico para acompanhar o bench."),
 ]);
 await agent("post", { room_id: room, thread: EPIC, text: "Vou começar pela captura dos dois lados." });
+// The sidebar's thread list (EpicTree): 12 more threads, newer than EPIC, with each status and task progress, so the
+// list stops at "Ver mais"; EPIC is pinned (first row, the pin icon) so the checks that click it still find it.
+const STATUSES = ["doing", "review", "todo", "review", "doing", "todo", "review", "doing", "todo", "review", "todo", "doing"];
+const ROWS = STATUSES.map((status, i) => ({ id: `5e${String(i).padStart(6, "0")}`, status, tasks: i % 3 === 0 ? 0 : i % 3 + 1 }));
+await commands(room, [
+  { t: "epic.pin", id: EPIC, pinned: true },
+  ...ROWS.flatMap((r, i) => [
+    { t: "epic", id: r.id, title: `Thread de teste ${i + 1}: ${r.status}` },
+    ...(r.status === "todo" ? [] : [{ t: "epic.status", id: r.id, status: r.status }]),
+    ...Array.from({ length: r.tasks }, (_, k) => ({ t: "task.add", epic: r.id, title: `Tarefa ${k + 1}` })),
+  ]),
+]);
+const seededEpics = ((await agent("read_room", { room_id: room, all: true })) as any)?.epics ?? [];
+// the first task of each thread with 2+ tasks done: a green bar part way, the others a gray track
+await commands(room, seededEpics.filter((e: any) => e.id.startsWith("5e") && e.tasks?.length > 1).map((e: any) => ({ t: "task.toggle", id: e.tasks[0].id })));
 // The decision log (the Decisões pane): one each for the web's check and the desktop's (each deletes one), one stays.
 for (const [text, kind] of [["Aprovado: o web é a referência", "approval"], ["Decidido: back e resize primeiro", "decision"], ["Aprovado: bench local, sem token real", "approval"]])
   await agent("log_decision", { room_id: room, text, kind });

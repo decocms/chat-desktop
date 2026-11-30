@@ -1511,46 +1511,88 @@ impl App {
                 mid_ui.set_clip_rect(mid);
                 let me = self.me.clone();
                 let filter = self.filter;
+                // the web's page (EpicTree `fit`): as many rows as fit above the foot with "Ver mais" and the next
+                // section's title (94), 3 to EPIC_PAGE (10), at the web's pitch (row + 2)
+                let fit = (((foot.top() - mid.top() - 94.0) / 42.0).floor().max(3.0) as usize).min(10);
+                let more_id = egui::Id::new("epics_show_all");
+                let show_all = ui.ctx().data(|d| d.get_temp::<bool>(more_id)).unwrap_or(false);
+                let open = match &self.view {
+                    View::Epic(id) => Some(id.clone()),
+                    _ => None,
+                };
                 egui::ScrollArea::vertical().id_salt("epics").auto_shrink(false).show(&mut mid_ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
+                    // web: gap-1 between 40 px rows (Button h-10)
+                    ui.spacing_mut().item_spacing.y = 4.0;
                     let done = |e: &Epic| e.archived || e.status == "done" || e.status == "dismissed";
-                    for e in Epic::sidebar_order(room.epics.iter().filter(|e| match filter {
+                    let all = Epic::sidebar_order(room.epics.iter().filter(|e| match filter {
                         "mine" => !done(e) && e.owner.as_deref().is_some_and(|o| person(o).1 == me),
                         "done" => done(e),
                         _ => !done(e),
-                    })) {
-                        let selected = self.view == View::Epic(e.id.clone());
-                        let (row, resp) = ui.allocate_exact_size(vec2(mid.width(), if e.tasks.is_empty() { 36.0 } else { 40.0 }), Sense::click());
+                    }));
+                    let (rows, hidden) = Epic::sidebar_page(all, fit, open.as_deref(), show_all);
+                    for e in rows {
+                        let selected = open.as_deref() == Some(e.id.as_str());
+                        let (row, resp) = ui.allocate_exact_size(vec2(mid.width(), 40.0), Sense::click());
                         let row = egui::Rect::from_min_max(pos2(l, row.top()), pos2(r, row.bottom()));
                         if selected || resp.hovered() {
-                            ui.painter().rect_filled(row, 10.0, p.sidebar_accent);
+                            ui.painter().rect_filled(row, 8.0, p.sidebar_accent);
                         }
-                        let cy = row.top() + 20.0 - if e.tasks.is_empty() { 2.0 } else { 0.0 };
-                        avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(l + 21.0, cy), Vec2::splat(24.0)), &person(e.owner.as_deref().unwrap_or("")).1);
-                        // live: a thread with a line you haven't seen reads bolder (web EpicTree data-epic-unread)
-                        let unread = room.live.as_ref().is_some_and(|l| l.unread.contains(&e.id));
-                        let font = if selected || unread { semibold(14.0) } else { FontId::proportional(14.0) };
-                        let mut job = egui::text::LayoutJob::simple_singleline(e.title.clone(), font, p.foreground);
-                        job.wrap = egui::text::TextWrapping::truncate_at_width(r - 30.0 - (l + 44.0));
-                        let g = ui.fonts_mut(|f| f.layout_job(job));
-                        ui.painter().galley(pos2(l + 44.0, cy - g.size().y / 2.0), g, p.foreground);
+                        let cy = row.center().y;
+                        // px-2.5, a 24 px face, gap-2.5: the title at 44
+                        avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(l + 22.0, cy), Vec2::splat(24.0)), &person(e.owner.as_deref().unwrap_or("")).1);
+                        // the end slot (shared/epicStatus.ts + epicStatusLooks): a 14 px icon, the pin before it
                         let (icon, c) = match e.status.as_str() {
-                            "doing" => (Icon::Circle, p.series[3]),
-                            "review" => (Icon::Circle, p.series[6]),
-                            "done" | "dismissed" => (Icon::CircleCheck, p.success),
+                            _ if done(e) => (Icon::CircleCheck, p.success),
+                            "doing" => (Icon::Clock, p.warning),
+                            "review" => (Icon::Eye, p.purple_text),
                             _ => (Icon::Circle, p.muted_fg),
                         };
-                        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r - 16.0, cy), Vec2::splat(16.0)), icon, 16.0, c);
+                        let mut end = r - 10.0 - 14.0;
+                        icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(end, cy - 7.0), Vec2::splat(14.0)), icon, 14.0, c);
+                        if e.pinned && filter != "done" {
+                            end -= 10.0 + 14.0;
+                            icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(end, cy - 7.0), Vec2::splat(14.0)), Icon::Pin, 14.0, p.muted_fg);
+                        }
+                        // live: a thread with a line you haven't seen is bold (web data-epic-unread); done ones read quieter
+                        let unread = !selected && room.live.as_ref().is_some_and(|l| l.unread.contains(&e.id));
+                        let font = if unread { semibold(14.0) } else { FontId::proportional(14.0) };
+                        let ink = if filter == "done" && !selected && !unread && !resp.hovered() { p.muted_fg } else { p.foreground };
+                        let mut job = egui::text::LayoutJob::simple_singleline(e.title.clone(), font, ink);
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(end - 10.0 - (l + 44.0));
+                        let g = ui.fonts_mut(|f| f.layout_job(job));
+                        ui.painter().galley(pos2(l + 44.0, cy - g.size().y / 2.0), g, ink);
+                        // tasks: a 3 px bar under the title (EPIC_PROGRESS: left 44, right 12, bottom 4), green fill
                         if !e.tasks.is_empty() {
-                            let bar = egui::Rect::from_min_max(pos2(l + 44.0, row.top() + 33.0), pos2(r - 11.0, row.top() + 36.0));
-                            ui.painter().rect_filled(bar, 2.0, p.foreground.gamma_multiply(0.1));
+                            let bar = egui::Rect::from_min_max(pos2(l + 44.0, row.bottom() - 7.0), pos2(r - 12.0, row.bottom() - 4.0));
+                            ui.painter().rect_filled(bar, 1.5, p.foreground.gamma_multiply(0.1));
                             let n = e.tasks.iter().filter(|t| t.done).count() as f32 / e.tasks.len() as f32;
-                            ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, vec2(bar.width() * n, 3.0)), 2.0, p.foreground);
+                            if n > 0.0 {
+                                ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, vec2(bar.width() * n, 3.0)), 1.5, p.success);
+                            }
                         }
                         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&e.title);
                         self.hits.entry("epic_row".into()).or_insert(row);
                         if resp.clicked() {
                             self.go(View::Epic(e.id.clone()));
+                        }
+                    }
+                    // "⌄ Ver mais (n)" / "⌃ Ver menos" (data-epics-more): h-8 px-2, a 16 px chevron in a 20 px box
+                    if hidden > 0 {
+                        ui.add_space(-2.0); // mt-0.5 after the list, not its gap-1
+                        let (b, bresp) = ui.allocate_exact_size(vec2(mid.width(), 32.0), Sense::click());
+                        let b = egui::Rect::from_min_max(pos2(l, b.top()), pos2(r, b.bottom()));
+                        let hover = bresp.hovered();
+                        if hover {
+                            ui.painter().rect_filled(b, 8.0, p.sidebar_accent);
+                        }
+                        let ink = if hover { p.foreground } else { p.muted_fg };
+                        let chev = egui::Rect::from_center_size(pos2(l + 18.0, b.center().y), Vec2::splat(16.0));
+                        icons::paint(ui.painter(), chev, if show_all { Icon::ChevronUp } else { Icon::ChevronDown }, 16.0, ink);
+                        let label = if show_all { i18n::tr("Ver menos").to_string() } else { i18n::trf("Ver mais ({n})", &[("n", &hidden.to_string())]) };
+                        ui.painter().text(pos2(l + 36.0, b.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.0), ink);
+                        self.hits.insert("epics_more".into(), b);
+                        if bresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            ui.ctx().data_mut(|d| d.insert_temp(more_id, !show_all));
                         }
                     }
                     // Fixados

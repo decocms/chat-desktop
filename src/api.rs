@@ -191,6 +191,23 @@ impl Epic {
         pinned.append(&mut rest);
         pinned.into_iter().map(|(_, e)| e).collect()
     }
+
+    /// The web's page of the sidebar (navigation/EpicTree.svelte `rows`): pinned rows always, then `fit` minus them
+    /// (3 at least) of the rest, and the open thread wherever it is. Gives the rows and how many "Ver mais" hides.
+    pub fn sidebar_page<'a>(rows: Vec<&'a Epic>, fit: usize, open: Option<&str>, all: bool) -> (Vec<&'a Epic>, usize) {
+        let pinned = rows.iter().filter(|e| e.pinned).count();
+        let page = fit.saturating_sub(pinned).max(3);
+        let hidden = (rows.len() - pinned).saturating_sub(page);
+        if all || hidden == 0 {
+            return (rows, hidden);
+        }
+        let mut shown = 0;
+        let rows = rows
+            .into_iter()
+            .filter(|e| e.pinned || { shown += 1; shown <= page } || open == Some(e.id.as_str()))
+            .collect();
+        (rows, hidden)
+    }
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -327,5 +344,20 @@ mod tests {
         assert_eq!(ids, ["p", "b", "c", "a"]);
         let old = [e("x", false, None), e("y", false, None)];
         assert_eq!(Epic::sidebar_order(old.iter())[0].id, "y");
+    }
+
+    #[test]
+    fn sidebar_page_keeps_pinned_and_the_open_one() {
+        let e = |id: String, pinned: bool| Epic {
+            id, title: String::new(), archived: false, status: String::new(), from_message_id: None, owner: None,
+            doc: None, tasks: vec![], pinned, created: None,
+        };
+        let v: Vec<Epic> = (0..13).map(|i| e(i.to_string(), i == 0)).collect();
+        let (rows, hidden) = Epic::sidebar_page(v.iter().collect(), 10, Some("12"), false);
+        assert_eq!(hidden, 3);
+        let ids: Vec<&str> = rows.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "12"]);
+        assert_eq!(Epic::sidebar_page(v.iter().collect(), 10, None, true).0.len(), 13);
+        assert_eq!(Epic::sidebar_page(v.iter().collect(), 1, None, false).1, 9);
     }
 }

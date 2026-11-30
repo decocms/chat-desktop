@@ -12,6 +12,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Link copiado", "Link copied"),
     ("Sala principal", "Main room"),
     ("Fixados", "Pinned"),
+    ("Ver mais ({n})", "Show more ({n})"),
+    ("Ver menos", "Show less"),
     ("Fixar site, repo ou app", "Pin a site, repo or app"),
     ("Salas com novidades", "Rooms with news"),
     ("app nativo", "native app"),

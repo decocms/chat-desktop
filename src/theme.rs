@@ -29,6 +29,9 @@ pub struct Palette {
     pub edge: Color32,
     /// The web's green "Marcar feito".
     pub success: Color32,
+    /// The web's `text-warning` (a thread's Fazendo clock) and `text-brand-purple-text` (Requer ação eye).
+    pub warning: Color32,
+    pub purple_text: Color32,
 }
 
 const fn hex(v: u32) -> Color32 {
@@ -57,6 +60,8 @@ pub const LIGHT: Palette = Palette {
     bad: hex(0xc62f30),
     edge: hex(0xdedddb),
     success: hex(0x009a41),
+    warning: hex(0xc56e00),
+    purple_text: hex(0x6a58d6),
 };
 
 pub const DARK: Palette = Palette {
@@ -81,6 +86,8 @@ pub const DARK: Palette = Palette {
     bad: hex(0xeb6263),
     edge: hex(0x242424),
     success: hex(0x006a1e),
+    warning: hex(0xc87b00),
+    purple_text: hex(0xa595ff),
 };
 
 /// Agent provider from the `via`/model name, same regexes as web/lib/components/agent.ts.

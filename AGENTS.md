@@ -92,6 +92,11 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   local reference): visited room 3–19 ms (one frame), first visit ~105–125 ms (socket), was 64–115 ms for both.
 - `src/skeleton.rs`: a room never seen draws the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) while its socket
   connects: thread rows, the room's mark and name over "Carregando…", three message rows, doc lines; bars pulse (2 s).
+- Sidebar threads (main.rs `sidebar`, web navigation/EpicTree.svelte): pinned, then the newest made first
+  (`Epic::sidebar_order`); 40 pt rows 4 apart, 24 pt face, title bold only when unread, at the end a 14 pt status icon
+  (todo circle, doing amber clock, review purple eye, done green check; pin-02 before it when pinned) and, with tasks,
+  a 3 pt green bar under the title. The list stops at the web's page (`Epic::sidebar_page`: as many as fit above the
+  foot, 3 to 10, the open thread always) with "⌄ Ver mais (n)" / "Ver menos".
 - Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
   não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from
   `/api/books/<id>/agents` `callable`), then you (photo, full name from /api/me, Online / Reconectando… / Offline).
@@ -171,7 +176,8 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
 ```
 - Exports the checkout's HEAD to `bench/out/web-ref` (the live protocol needs a `main` of Nov 29 or later: an older
   export has no person scope, `msgEdit` or `unread`), runs it on 127.0.0.1:8798 (DEV_EMAIL test identity, fresh
-  state each run), seeds two test rooms (messages, an agent, a thread with tasks, docs) and mints a local agent
+  state each run), seeds two test rooms (messages, an agent, a pinned thread with tasks, 12 more threads in each status with task
+  progress so the sidebar stops at "Ver mais", docs) and mints a local agent
   token (OAuth/PKCE) into `bench/out/.home/session.json` and a person token into `bench/out/.home/person.json` (0600);
   the desktop runs live with them (`VIBEBOOK_HOME`, `DECO_PERSON_FILE`). No real token, no Keychain.
   `DECO_BENCH_PORT` (default 8798) when another run holds the port; `DECO_BENCH_REF` exports another ref than HEAD. Chromium runs with fake media devices (no OS prompts).
