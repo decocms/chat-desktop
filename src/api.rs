@@ -67,6 +67,27 @@ impl Client {
     }
 
     pub fn call(&self, tool: &str, args: Value) -> Result<Value> {
+        let v = self.rpc(tool, args)?;
+        let text = v["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or_else(|| anyhow!("{tool}: resposta sem texto"))?;
+        let out: Value = serde_json::from_str(text).unwrap_or(Value::String(text.into()));
+        if v["result"]["isError"].as_bool() == Some(true) || out["ok"] == Value::Bool(false) {
+            bail!("{tool}: {}", out.get("error").unwrap_or(&out));
+        }
+        Ok(out)
+    }
+
+    /// The tool's content parts as they come (get_file answers an image as {type: "image", data, mimeType}).
+    pub fn call_content(&self, tool: &str, args: Value) -> Result<Value> {
+        let v = self.rpc(tool, args)?;
+        if v["result"]["isError"].as_bool() == Some(true) {
+            bail!("{tool}: {}", v["result"]["content"][0]["text"].as_str().unwrap_or("erro"));
+        }
+        Ok(v["result"]["content"].clone())
+    }
+
+    fn rpc(&self, tool: &str, args: Value) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let body = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
                           "params":{"name":tool,"arguments":args}});
@@ -84,14 +105,7 @@ impl Client {
         if let Some(e) = v.get("error") {
             bail!("{tool}: {e}");
         }
-        let text = v["result"]["content"][0]["text"]
-            .as_str()
-            .ok_or_else(|| anyhow!("{tool}: resposta sem texto"))?;
-        let out: Value = serde_json::from_str(text).unwrap_or(Value::String(text.into()));
-        if v["result"]["isError"].as_bool() == Some(true) || out["ok"] == Value::Bool(false) {
-            bail!("{tool}: {}", out.get("error").unwrap_or(&out));
-        }
-        Ok(out)
+        Ok(v)
     }
 }
 
@@ -103,6 +117,9 @@ pub struct RoomRef {
     pub title: String,
     #[serde(default)]
     pub last_activity: String,
+    /// Messages since this session last read the room (the home's "N novas").
+    #[serde(default)]
+    pub new_messages: u64,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -181,6 +198,9 @@ pub struct Room {
     /// The agent this session is here: {name: "@claude", …}.
     #[serde(default)]
     pub you_are: Option<Value>,
+    /// "email @handle" per member (mentions, People).
+    #[serde(default)]
+    pub members: Vec<String>,
 }
 
 /// read_room fences other people's text as untrusted data and prefixes reply quotes.

@@ -10,12 +10,47 @@ pub type Hits = HashMap<String, Rect>;
 
 pub struct Probe {
     pub name: String,
-    frames: Option<std::vec::IntoIter<Vec<Event>>>,
+    frames: Option<std::collections::VecDeque<Step>>,
+    /// A file the next frame drops on the window (the composer's drop).
+    pub drop: Option<std::path::PathBuf>,
+    waited: u32,
     pub left: u32,
     /// A number the verdict compares against (doc width before a drag, scroll offset before a wheel).
     pub before: f32,
     /// What Enter sent: the probe swallows posts, nothing reaches the server.
     pub sent: Option<String>,
+}
+
+/// A file the probe drops on the window, as winit would.
+#[derive(Debug)]
+pub struct PathDrop(pub std::path::PathBuf);
+
+impl egui::DroppedFile for PathDrop {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// One frame's input, or a click on a target that appears only after the steps before it (a dialog's button).
+#[derive(Clone)]
+enum Step {
+    Frame(Vec<Event>),
+    Click(&'static str),
+}
+
+fn steps(frames: Vec<Vec<Event>>) -> Vec<Step> {
+    frames.into_iter().map(Step::Frame).collect()
+}
+
+fn text(s: &str) -> Vec<Step> {
+    vec![Step::Frame(vec![Event::Text(s.into())])]
+}
+
+fn wait(n: usize) -> Vec<Step> {
+    (0..n).map(|_| Step::Frame(vec![])).collect()
 }
 
 fn click(at: Pos2) -> Vec<Vec<Event>> {
@@ -51,7 +86,7 @@ fn wheel(at: Pos2, delta: Vec2) -> Vec<Vec<Event>> {
 impl Probe {
     pub fn from_env() -> Option<Self> {
         let name = std::env::var("DECO_PROBE").ok()?;
-        Some(Self { name, frames: None, left: 20, before: f32::NAN, sent: None })
+        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None })
     }
 
     pub fn started(&self) -> bool {
@@ -97,18 +132,69 @@ impl Probe {
             "message_hover_toolbar" => at("message").map(|m| vec![vec![Event::PointerMoved(m)], vec![], vec![]]),
             _ => Some(vec![]),
         };
+        let cmd = |k| steps(key(k, Modifiers::COMMAND));
+        let enter = || steps(key(Key::Enter, Modifiers::NONE));
+        let tap = |n: &'static str| vec![Step::Click(n)];
+        // Composer and navigation checks: steps that click targets as they appear.
+        let flow: Option<Vec<Step>> = match self.name.as_str() {
+            "composer_attach" => {
+                self.drop = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/emoji/1f44d.png").into());
+                Some(wait(3))
+            }
+            "composer_emoji_picker" => Some([tap("emoji_button"), wait(3), tap("emoji_first"), wait(3)].concat()),
+            "composer_mention" => Some([tap("composer"), text("@ro"), wait(3), enter(), wait(2)].concat()),
+            "composer_draft_per_thread" => Some(
+                [tap("composer"), text("rascunho do bench"), wait(2), tap("epic_row"), wait(4), tap("composer"), text("x"), wait(2), cmd(Key::OpenBracket), wait(4)].concat(),
+            ),
+            "search_palette" => Some([cmd(Key::K), wait(3), text("paridade"), wait(150), enter(), wait(4)].concat()),
+            "room_search" => Some([tap("room_search"), text("aquecendo"), wait(4)].concat()),
+            "home_view" => Some([tap("rail_home"), wait(4)].concat()),
+            "new_room_dialog" => Some([tap("rail_new"), wait(3), text("Sala criada pelo bench"), wait(1), enter(), wait(3)].concat()),
+            "new_dm_dialog" => Some([tap("rail_home"), wait(3), tap("new_dm"), wait(3), text("bia@example.test"), wait(3), tap("dm_person"), wait(3), text("oi"), tap("dm_send"), wait(3)].concat()),
+            "people_panel" => Some([tap("people_button"), wait(4)].concat()),
+            "pins_panel" => Some([tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
+            "files_panel" => Some([tap("more"), wait(3), tap("more_files"), wait(3), tap("file_tile"), wait(3)].concat()),
+            _ => None,
+        };
+        let script = match (flow, script) {
+            (Some(f), _) => Some(f),
+            (None, s) => s.map(steps),
+        };
         match script {
             Some(s) => {
-                self.frames = Some(s.into_iter());
+                self.frames = Some(s.into());
                 true
             }
             None => false,
         }
     }
 
-    /// The next frame's events; None once the script is over.
-    pub fn next(&mut self) -> Option<Vec<Event>> {
-        self.frames.as_mut()?.next()
+    /// The next frame's events (a Click resolves its target in this frame's `hits`, waiting up to 5 s for it to
+    /// appear); None once the script is over.
+    pub fn next(&mut self, hits: &Hits) -> Option<Vec<Event>> {
+        let frames = self.frames.as_mut()?;
+        match frames.pop_front()? {
+            Step::Frame(e) => Some(e),
+            Step::Click(name) => match hits.get(name) {
+                Some(r) => {
+                    let mut c = steps(click(r.center()));
+                    let first = c.remove(0);
+                    for s in c.into_iter().rev() {
+                        frames.push_front(s);
+                    }
+                    match first {
+                        Step::Frame(e) => Some(e),
+                        Step::Click(_) => None,
+                    }
+                }
+                None if self.waited < 300 => {
+                    self.waited += 1;
+                    frames.push_front(Step::Click(name));
+                    Some(vec![])
+                }
+                None => Some(vec![]), // never appeared: the verdict will say what is missing
+            },
+        }
     }
 
     pub fn report(&self, pass: bool, detail: &str) -> ! {

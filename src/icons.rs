@@ -26,6 +26,7 @@ pub enum Icon {
     Branch,
     Grid,
     Pin,
+    X,
 }
 
 /// Draws `icon` centred in `rect` at `size` px.
@@ -149,6 +150,10 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             for (x, y) in [(3.0, 3.0), (14.0, 3.0), (3.0, 14.0), (14.0, 14.0)] {
                 p.rect_stroke(Rect::from_min_max(at(x, y), at(x + 7.0, y + 7.0)), 1.5 * s, st, egui::StrokeKind::Middle);
             }
+        }
+        Icon::X => {
+            line(&[(18.0, 6.0), (6.0, 18.0)]);
+            line(&[(6.0, 6.0), (18.0, 18.0)]);
         }
         Icon::Branch => {
             line(&[(6.0, 3.0), (6.0, 15.0)]);
