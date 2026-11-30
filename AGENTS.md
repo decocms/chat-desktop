@@ -78,6 +78,24 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   Ctrl's release is egui-winit's `ModifiersChanged`. `src/blur.rs`: the panel's glass, a glow paint callback that copies
   the framebuffer behind it, dual-Kawase blurs it (1/2 → 1/8 → 1/2) and draws it in the rounded rect with a shadow
   (~1.2 ms GPU per frame at 1360×860, `DECO_BLUR_TIME=1` prints it; only while the panel is open).
+- `src/rooms.rs`: offline-first rooms. Every visited room stays in memory (LRU of 30, with its live extras) and a switch
+  draws it on the click's frame (a cached room is marked not `connected` until its socket answers, so nothing is sent
+  on a snapshot); the socket's state replaces it. On disk: `~/Library/Caches/deco-chat-desktop/rooms/<email>/<room>.json`
+  (messages, threads, docs; newest 400 messages; newest 30 files per account, older ones deleted), written on eframe's
+  save (every 30 s, quit). The rail and which room was open stay in eframe storage (`cache`, with your full name).
+  Another account's email = another directory; scripted runs (`cache_on()` false) never read or write it unless
+  `DECO_CACHE_DIR=<dir>` (the offline test). `live.rs` keeps the rooms you left (and at launch the switcher's most
+  recent) warm on peek sockets (`/ws/<id>?peek=1`, the web Home Inbox's: live, not reading, not online), 3 at most,
+  read with a 1 ms wait. Without network `/ws-me` failing makes the foot say "Offline" (no error banner, no /api/me
+  polling) and the app runs on the cache; the sockets keep their capped backoff. Click to messages drawn (release,
+  local reference): visited room 3–19 ms (one frame), first visit ~105–125 ms (socket), was 64–115 ms for both.
+- `src/skeleton.rs`: a room never seen draws the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) while its socket
+  connects: thread rows, the room's mark and name over "Carregando…", three message rows, doc lines; bars pulse (2 s).
+- Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
+  não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from
+  `/api/books/<id>/agents` `callable`), then you (photo, full name from /api/me, Online / Reconectando… / Offline).
+  Clicking you opens Tema (the web's Settings → Dispositivo): automatic / light / dark, kept in eframe storage
+  (`theme`); `DECO_THEME` overrides it for the run. The "Salas com novidades" demo is only `DECO_NATIVE_APP=rooms-news`.
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
@@ -118,6 +136,9 @@ DECO_LOCAL_FILES=<dir> DECO_ROOM=<id> DECO_EPIC=<epic> cargo run  # apps/*.json 
 DECO_DOC_APP=<name> DECO_ROOM=<id> DECO_EPIC=<epic> DECO_SCREENSHOT=/tmp/x.png cargo run  # the doc scrolled to that inline app
 DECO_SIDE=people DECO_ROOM=<id> cargo run              # opens on the People pane
 DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab panel held open (DECO_PROBE=room_switcher checks keys)
+DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
+DECO_SWITCH_BENCH=1 <live env> cargo run --release     # prints ms from click to messages drawn: first visit, visited, visited
+DECO_CACHE_DIR=<dir> <live env> DECO_FRAMES=20 cargo run  # writes the room cache there; then a dead DECO_ORIGIN = the offline launch
 cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)
 cargo run -- post-me <room> <thread|main> "text"      # the same as the person (logs in on first use)
 cargo run -- logout                                   # forget the person session in the Keychain

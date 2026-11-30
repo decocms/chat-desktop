@@ -311,14 +311,15 @@ pub fn unread_badge(painter: &egui::Painter, tile: Rect, r: &RoomRef, selected: 
 }
 
 /// Your status dot (the sidebar foot): lime while the room socket has you online, muted while it reconnects.
-pub fn presence_dot(painter: &egui::Painter, c: egui::Pos2, room: &Room, me: &str, p: &Palette, hits: &mut Hits) -> &'static str {
-    let online = room.live.as_ref().is_none_or(|l| l.connected && l.online.iter().any(|e| e == me || e == &l.me));
+/// `offline`: no network (the app shows its cache): a grey dot and "Offline".
+pub fn presence_dot(painter: &egui::Painter, c: egui::Pos2, room: &Room, me: &str, offline: bool, p: &Palette, hits: &mut Hits) -> &'static str {
+    let online = !offline && room.live.as_ref().is_none_or(|l| l.connected && l.online.iter().any(|e| e == me || e == &l.me));
     painter.circle_filled(c, 6.0, p.muted);
     painter.circle_filled(c, 4.5, if online { p.brand } else { p.subtle_fg });
     if online && room.live.is_some() {
         hits.insert("presence".into(), Rect::from_center_size(c, Vec2::splat(9.0)));
     }
-    if online { "Online" } else { "Reconectando…" }
+    if offline { "Offline" } else if online { "Online" } else { "Reconectando…" }
 }
 
 /// The page to ask for: when the list was scrolled up to its top (or the open thread has only its newest few), the

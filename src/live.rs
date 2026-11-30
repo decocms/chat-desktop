@@ -16,6 +16,11 @@ use tungstenite::Message as Frame;
 const READ_WAIT: Duration = Duration::from_millis(30);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
 const PING_EVERY: Duration = Duration::from_secs(25);
+/// Warm rooms: peek sockets (`/ws/<room>?peek=1`, the web Home Inbox's: the whole room live, but looking is not
+/// reading and not being online) on the rooms you left last (and, at launch, the switcher's most recent), so the next
+/// switch draws them fresh. A peek is read with a 1 ms wait: it never holds up the open room.
+pub const PEEKS: usize = 3;
+const PEEK_WAIT: Duration = Duration::from_millis(1);
 
 /// What the room socket knows beyond read_room.
 #[derive(Clone, Debug, Default)]
@@ -495,11 +500,15 @@ pub enum Out {
     Rooms(Vec<RoomRef>),
     /// The person's email (/api/me), for when there is no CLI session to tell it.
     Me(String),
+    /// The person's full name (/api/me): the sidebar foot's.
+    Name(String),
     Error(String),
     /// A command (`Live::send`) the room took, by its method.
     Done(String),
     /// `/ws-me` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
     Agents(String),
+    /// The person's channel connected (true) or can't (false: no network, the app runs on its cache).
+    Online(bool),
 }
 
 enum In {
@@ -509,6 +518,8 @@ enum In {
     Older { thread: String, before: Option<i64> },
     /// A command for the open room (`{"t": method, …params}`), sent with an id: a refusal comes back as an error.
     Send(Value),
+    /// Keep these rooms warm (peek sockets), the first one newest.
+    Warm(Vec<String>),
 }
 
 pub struct Live {
@@ -534,12 +545,16 @@ impl Live {
     pub fn send(&self, cmd: Value) {
         let _ = self.tx.send(In::Send(cmd));
     }
+
+    pub fn warm(&self, rooms: Vec<String>) {
+        let _ = self.tx.send(In::Warm(rooms));
+    }
 }
 
 pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let mut w = Worker { person, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), me_due: Some(Instant::now()), next: 0, asked: HashSet::new() };
+        let mut w = Worker { person, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), peeks: vec![], online: None };
         loop {
             loop {
                 match rx.try_recv() {
@@ -564,11 +579,17 @@ struct Link {
     rc: Option<u16>,
     fails: u32,
     pinged: Instant,
+    /// How long a read waits for a frame.
+    wait: Duration,
 }
 
 impl Link {
     fn new(path: String) -> Self {
-        Self { path, sock: None, retry_at: Instant::now(), backoff: Duration::from_secs(1), rc: None, fails: 0, pinged: Instant::now() }
+        Self { path, sock: None, retry_at: Instant::now(), backoff: Duration::from_secs(1), rc: None, fails: 0, pinged: Instant::now(), wait: READ_WAIT }
+    }
+
+    fn peek(room: &str) -> Self {
+        Self { wait: PEEK_WAIT, ..Self::new(format!("/ws/{room}?peek=1")) }
     }
 
     /// Connects when it is time; Some(error) on the 3rd failure in a row (the UI says so once, then keeps retrying).
@@ -586,7 +607,7 @@ impl Link {
                     _ => None,
                 };
                 if let Some(t) = tcp {
-                    let _ = t.set_read_timeout(Some(READ_WAIT));
+                    let _ = t.set_read_timeout(Some(self.wait));
                 }
                 self.sock = Some(s);
                 self.pinged = Instant::now();
@@ -668,6 +689,23 @@ struct Worker<F> {
     next: u64,
     /// `older` pages asked for and not answered yet (thread, before).
     asked: HashSet<(String, i64)>,
+    /// Warm rooms, newest first (PEEKS).
+    peeks: Vec<Peek>,
+    /// The person's channel: up, down after trying, or not tried yet.
+    online: Option<bool>,
+}
+
+struct Peek {
+    id: String,
+    link: Link,
+    wire: Option<Wire>,
+    complete: HashSet<String>,
+}
+
+impl Peek {
+    fn new(id: String) -> Self {
+        Self { link: Link::peek(&id), id, wire: None, complete: HashSet::new() }
+    }
 }
 
 impl<F: Fn(Out)> Worker<F> {
@@ -675,8 +713,12 @@ impl<F: Fn(Out)> Worker<F> {
         match c {
             In::Open(id) if self.room.as_ref().is_some_and(|r| r.0 == id) => self.emit_room(),
             In::Open(id) => {
-                if let Some((_, mut old)) = self.room.take() {
+                if let Some((old_id, mut old)) = self.room.take() {
                     old.close();
+                    self.warm(vec![old_id]); // the room you leave stays warm
+                }
+                if let Some(i) = self.peeks.iter().position(|p| p.id == id) {
+                    self.peeks.remove(i).link.close();
                 }
                 self.room = Some((id.clone(), Link::new(format!("/ws/{id}?t=main"))));
                 self.thread = "main".into();
@@ -709,6 +751,7 @@ impl<F: Fn(Out)> Worker<F> {
                     None => (self.on)(Out::Error("sem conexão com a sala agora: tente de novo".into())),
                 }
             }
+            In::Warm(ids) => self.warm(ids),
             In::Older { thread, before } => {
                 let key = (thread.clone(), before.unwrap_or(0));
                 if self.complete.contains(&thread) || !self.asked.insert(key) {
@@ -726,6 +769,49 @@ impl<F: Fn(Out)> Worker<F> {
         }
     }
 
+    /// Peeks on `ids` (newest first) ahead of the others; the open room is never one.
+    fn warm(&mut self, ids: Vec<String>) {
+        for id in ids.into_iter().rev() {
+            if self.room.as_ref().is_some_and(|r| r.0 == id) {
+                continue;
+            }
+            let p = match self.peeks.iter().position(|p| p.id == id) {
+                Some(i) => self.peeks.remove(i),
+                None => Peek::new(id),
+            };
+            self.peeks.insert(0, p);
+        }
+        for mut p in self.peeks.drain(PEEKS.min(self.peeks.len())..) {
+            p.link.close();
+        }
+    }
+
+    /// The warm rooms' frames: their state and events kept, each change handed to the UI's cache.
+    fn tick_peeks(&mut self) {
+        let online = self.online != Some(false);
+        for p in &mut self.peeks {
+            if online {
+                let _ = p.link.ensure(&mut self.person);
+            }
+            let mut changed = false;
+            for v in p.link.read() {
+                let (Some(t), None) = (v["method"].as_str(), v.get("id")) else { continue };
+                if t == "state" {
+                    if let Ok(w) = serde_json::from_value::<Wire>(v["params"].clone()) {
+                        p.complete = w.full.iter().cloned().collect();
+                        p.wire = Some(w);
+                        changed = true;
+                    }
+                } else if let Some(w) = p.wire.as_mut() {
+                    changed |= w.apply(t, &v["params"], &mut p.complete);
+                }
+            }
+            if let (true, Some(w)) = (changed, &p.wire) {
+                (self.on)(Out::Room(w.room(&p.id, &p.complete, p.link.sock.is_some(), "main")));
+            }
+        }
+    }
+
     fn emit_room(&self) {
         if let (Some(w), Some((id, l))) = (&self.wire, &self.room) {
             (self.on)(Out::Room(w.room(id, &self.complete, l.sock.is_some(), &self.thread)));
@@ -739,7 +825,9 @@ impl<F: Fn(Out)> Worker<F> {
         if let Some((id, link)) = self.room.as_mut() {
             let was = link.sock.is_some();
             if let Some(e) = link.ensure(&mut self.person) {
-                (self.on)(Out::Error(e));
+                if self.online != Some(false) {
+                    (self.on)(Out::Error(e)); // offline, the foot says so: no error on top
+                }
             }
             idle &= link.sock.is_none();
             for v in link.read() {
@@ -792,7 +880,7 @@ impl<F: Fn(Out)> Worker<F> {
         // the person's channel: a `me` notice means /api/me changed (rooms, unread); refetch at most every 300 ms
         let fresh = self.me.sock.is_none();
         if let Some(e) = self.me.ensure(&mut self.person) {
-            (self.on)(Out::Error(e));
+            eprintln!("{e}");
         }
         if fresh && self.me.sock.is_some() {
             self.me_due = Some(Instant::now()); // pokes may have been missed while it was down
@@ -806,13 +894,23 @@ impl<F: Fn(Out)> Worker<F> {
                 self.me_due = Some(Instant::now() + Duration::from_millis(300));
             }
         }
-        if self.me_due.is_some_and(|t| Instant::now() >= t) {
+        let online = if self.me.sock.is_some() { Some(true) } else if self.me.fails > 0 { Some(false) } else { self.online };
+        if online != self.online {
+            self.online = online;
+            (self.on)(Out::Online(online == Some(true)));
+        }
+        self.tick_peeks();
+        // offline: no /api/me (the channel coming back asks for it)
+        if self.online != Some(false) && self.me_due.is_some_and(|t| Instant::now() >= t) {
             self.me_due = None;
             match self.person.get("/api/me") {
                 Ok(me) => {
                     crate::avatar::learn_me(&me);
                     if let Some(e) = me["email"].as_str() {
                         (self.on)(Out::Me(e.to_string()));
+                    }
+                    if let Some(n) = me["name"].as_str().filter(|n| !n.is_empty()) {
+                        (self.on)(Out::Name(n.to_string()));
                     }
                     self.books = me["books"].as_array().cloned().unwrap_or_default();
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen)));

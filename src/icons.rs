@@ -35,6 +35,12 @@ pub enum Icon {
     MoreH,
     Flag,
     Bell,
+    /// The web's chevron-selector-vertical (a picker's ⌃⌄).
+    ChevronsUpDown,
+    /// The Tema control: automatic (contrast), light (sun), dark (moon).
+    Contrast,
+    Sun,
+    Moon,
 }
 
 /// Draws `icon` centred in `rect` at `size` px.
@@ -206,6 +212,25 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             arc(12.0, 8.0, 6.0, 180.0, 360.0);
             line(&[(6.0, 8.0), (6.0, 13.0), (3.0, 17.0), (21.0, 17.0), (18.0, 13.0), (18.0, 8.0)]);
             arc(12.0, 19.5, 2.0, 0.0, 180.0);
+        }
+        Icon::ChevronsUpDown => {
+            line(&[(7.0, 15.0), (12.0, 20.0), (17.0, 15.0)]);
+            line(&[(7.0, 9.0), (12.0, 4.0), (17.0, 9.0)]);
+        }
+        Icon::Contrast => {
+            circle(12.0, 12.0, 9.0);
+            let half: Vec<Pos2> = (0..=12).map(|i| (-90.0 + 15.0 * i as f32).to_radians()).map(|a| at(12.0 + 9.0 * a.cos(), 12.0 + 9.0 * a.sin())).collect();
+            p.add(Shape::convex_polygon(half, color, Stroke::NONE));
+        }
+        Icon::Sun => {
+            circle(12.0, 12.0, 4.0);
+            for (x0, y0, x1, y1) in [(12.0, 2.0, 12.0, 4.0), (12.0, 20.0, 12.0, 22.0), (2.0, 12.0, 4.0, 12.0), (20.0, 12.0, 22.0, 12.0), (4.93, 4.93, 6.34, 6.34), (17.66, 17.66, 19.07, 19.07), (6.34, 17.66, 4.93, 19.07), (19.07, 4.93, 17.66, 6.34)] {
+                line(&[(x0, y0), (x1, y1)]);
+            }
+        }
+        Icon::Moon => {
+            arc(12.0, 12.0, 9.0, 270.0, 0.0);
+            arc(16.5, 7.5, 6.36, 225.0, 45.0);
         }
         Icon::Branch => {
             line(&[(6.0, 3.0), (6.0, 15.0)]);
