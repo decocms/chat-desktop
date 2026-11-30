@@ -35,7 +35,7 @@ First frame: `state` (shared/room.ts `RoomSnapshotSchema`). Fields used here:
 | `origins` | messages epics came from, your open requests, ones with a live ack (text cut at a limit); not part of paging |
 | `epics` | `{id, title, tasks [{id, title, done, status, owner}], archived, owner, from_msg}` |
 | `doc`, `docs` | the room's doc; the open epic's doc (`docs[epic]`) |
-| `members`, `names`, `avatars` | emails; email → name; email → picture version (photo at `/api/avatar/<email>?v=<version>`, PNG/JPEG/WebP) |
+| `members`, `names`, `avatars`, `pending`, `invited`, `declined` | emails (invites: People's Convidados); email → name; email → picture version (photo at `/api/avatar/<email>?v=<version>`, PNG/JPEG/WebP) |
 | `online` | emails with the room open now |
 | `receipts` | agents' read cursors: `{agent, email, who, read, delivered, ts}` (14 days, ≤20) |
 | `acks` | agents on messages: `{msg_id, agent, email, who, status: doing/done/idle/blocked/dismissed, ts, note}` |
@@ -91,7 +91,8 @@ whenever the view changes and after every reconnect.
 
 Notifications only (shared/person.ts): `me {book?, msg?}` = something in `/api/me` changed, refetch it once (the
 desktop: at most every 300 ms); `presence {people: [{email, online}], all?}` = which DM contacts have the app open;
-`alert {book}` (chime), `agents`, `focus`, `launch`. On (re)connect the desktop refetches `/api/me`.
+`alert {book}` (chime), `agents {book}` (that room's agents changed, "*" = all: People refetches `GET /api/books/<id>/agents`),
+`focus`, `launch`. On (re)connect the desktop refetches `/api/me`.
 
 ## `GET /api/me` (the rail)
 

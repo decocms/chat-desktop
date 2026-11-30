@@ -255,7 +255,8 @@ writeFileSync(personFile, JSON.stringify({
 console.log(`person token: scope "${personTok.scope ?? "?"}"${/\bperson\b/.test(personTok.scope ?? "") ? "" : " (this server has no person scope: ana by DEV_EMAIL)"}`);
 
 // ---------- states ----------
-type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean };
+/** `people`: the right pane shows People & agents instead of the doc (web: vb.restingPane; desktop: DECO_SIDE). */
+type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean; people?: boolean };
 const STATES: State[] = [
   { name: "main-light", w: 1360, h: 860, theme: "light" },
   { name: "main-dark", w: 1360, h: 860, theme: "dark" },
@@ -263,6 +264,8 @@ const STATES: State[] = [
   { name: "epic-dark", w: 1360, h: 860, theme: "dark", epic: EPIC },
   { name: "main-nodoc", w: 1360, h: 860, theme: "light", doc: false },
   { name: "epic-narrow", w: 1000, h: 720, theme: "light", epic: EPIC },
+  { name: "people-light", w: 1360, h: 860, theme: "light", people: true },
+  { name: "people-dark", w: 1360, h: 860, theme: "dark", people: true },
 ].filter((s) => !only || only.includes(s.name));
 const REGIONS: Record<string, string> = {
   rail: "[data-app-navigation]",
@@ -271,17 +274,21 @@ const REGIONS: Record<string, string> = {
   messages: "[data-room-chat]",
   composer: "[data-room-composer]",
   doc: "[data-room-document]",
+  people: "[data-people-panel]",
 };
 type Box = { x: number; y: number; w: number; h: number };
 
-async function webPage(s: Pick<State, "w" | "h" | "theme" | "doc">) {
+async function webPage(s: Pick<State, "w" | "h" | "theme" | "doc" | "people">) {
   const ctx = await browser.newContext({
     viewport: { width: s.w, height: s.h }, deviceScaleFactor: 2, colorScheme: s.theme, reducedMotion: "reduce", ...PT,
   });
   await ptCookie(ctx);
-  await ctx.addInitScript((closed: boolean) => {
-    try { localStorage.setItem("vb.docClosed", closed ? "1" : "0"); } catch {}
-  }, s.doc === false);
+  await ctx.addInitScript(([closed, people]: boolean[]) => {
+    try {
+      localStorage.setItem("vb.docClosed", closed ? "1" : "0");
+      localStorage.setItem("vb.restingPane", people ? "people" : "doc");
+    } catch {}
+  }, [s.doc === false, !!s.people]);
   return ctx.newPage();
 }
 const url = (epic?: string) => `${base}/b/${room}${epic ? `?t=${epic}` : ""}`;
@@ -307,11 +314,12 @@ async function captureWeb(s: State) {
 }
 
 const BIN = join(ROOT, "target/debug/deco-chat-desktop");
-function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc">, extra: Record<string, string> = {}) {
+function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "people">, extra: Record<string, string> = {}) {
   return {
     // pt-BR like the web reference (the desktop picks its words by the locale)
     ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: room, DECO_THEME: s.theme,
-    DECO_SIZE: `${s.w}x${s.h}`, ...(s.epic ? { DECO_EPIC: s.epic } : {}), ...(s.doc === false ? { DECO_DOC: "0" } : {}), ...extra,
+    DECO_SIZE: `${s.w}x${s.h}`, ...(s.epic ? { DECO_EPIC: s.epic } : {}), ...(s.doc === false ? { DECO_DOC: "0" } : {}),
+    ...(s.people ? { DECO_SIDE: "people" } : {}), ...extra,
   };
 }
 let lastRun = "";
@@ -894,6 +902,21 @@ CHECKS.push(
     web: async (page) => (await page.locator("[data-epic-status]").first().click(), page.locator('[data-epic-status-choice="review"]').first().click()),
     verify: async () => { const e = await wepic(); return [e?.status === "review", `status ${e?.status}`]; } }),
 );
+
+// "Aberta pra @example.test" (People): ana opens the write room to her company domain over HTTP (/api/books/<id>/org,
+// not the socket, as the web does). Seeded closed; landed = the server's org for the room is her domain.
+const orgOf = async () => (await (await fetch(`${base}/api/books/${wroom}/org`, { headers: { origin: base } })).json()) as { domain: string | null; org: string | null };
+CHECKS.push(W("write_open_org", "People: 'Aberta pra @domínio' opens the room to your company", {
+  seed: async () => (await fetch(`${base}/api/books/${wroom}/org`, { method: "POST", headers: { origin: base, "content-type": "application/json" }, body: JSON.stringify({ open: false }) }), {}),
+  web: async (page) => {
+    await page.locator("[data-room-pane-button='people']").first().click();
+    const sw = page.locator("[data-room-org] [data-slot='switch']").first();
+    await sw.waitFor({ timeout: 8000 });
+    await page.waitForFunction(() => !document.querySelector("[data-room-org] [data-slot='switch']")?.hasAttribute("disabled"), null, { timeout: 8000 });
+    await sw.click();
+  },
+  verify: async () => { const o = await orgOf(); return [!!o.domain && o.org === o.domain, `org ${JSON.stringify(o)}`]; },
+}));
 
 async function writeWeb(w: Write) {
   const page = await webPage({ w: 1360, h: 860, theme: "light" });

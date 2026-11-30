@@ -37,6 +37,13 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 - `src/panels.rs`: home (cube or grid on the rail), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
   dialogs, the right pane's Pessoas / Arquivos / Fixados and the file viewer (`get_file`), images under messages.
   `src/jobs.rs`: their background work (one thread per user action). Writes go as the person (`person::with`).
+- `src/people.rs`: the right pane's People & agents as the web's member list (PeoplePanel `members`, 330 pt max): a
+  card with "Convidar pessoas" (→ email field, `POST /api/books/<id>/members`) and "Aberta pra @<domain>" (a switch;
+  `GET`/`POST /api/books/<id>/org {open}` as the person over HTTP, as the web does: not a socket command; the row shows
+  when the GET gives a `domain`, never in a DM), then Online — N / Offline — N (dimmed) / Convidados — N (state
+  `pending`/`invited`/`declined`), faces with presence dots (`online`), and under each person their agents
+  (`GET /api/books/<id>/agents`, refetched on `/ws-me` `agents {book}`; yours from its `callable` list): mark + listening
+  dot, model · repo, @name, "ouvindo" or when seen · N%, context bar (green, yellow ≥ 60, red ≥ 80). Live only.
 - `src/actions.rs`: every write the web makes from a room, as the person, with the web's UI: the hover toolbar (quick
   reactions, emoji picker, reply, edit, thread, ⋯ copy/delete), reaction chips, reply bar over the composer, edit in
   place, delete confirm, answers to choices / card buttons / permission asks, polls, task toggle/add/rename/owner and
@@ -70,8 +77,9 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 - No connection (non-room) MCP apps yet. Not yet: forward, copy link, message history (owner), task delete and due
   date, the emoji picker's search (a fixed grid of 32), a pending/unconfirmed state on interactive answers.
 - Uploads, new rooms, DMs, invites and pins need the person session on the server (decocms/chat#656), like posts.
-- Arquivos lists the files of the messages read_room gives (newest 40), not the room's whole file list; People has no
-  presence (read_room has none). The home's list is the inbox's rooms with news, not the web's "waits".
+- Arquivos lists the files of the messages read_room gives (newest 40), not the room's whole file list; People without
+  a person session has no presence, org switch or agents (read_room has none). People has no row actions yet (copy /
+  resend an invite, remove someone, approve access requests, open a DM from a name) nor agent hover cards. The home's list is the inbox's rooms with news, not the web's "waits".
 - Dates ("Hoje", weekdays) stay Portuguese; emoji inside message text are monochrome.
 
 ## Run
@@ -84,6 +92,7 @@ DECO_NATIVE_APP=rooms-news cargo run                 # native app in the doc pan
 DECO_NATIVE_APP=<name> DECO_ROOM=<id> cargo run       # a room's apps/<name>.json in the pane
 DECO_LOCAL_FILES=<dir> DECO_ROOM=<id> DECO_EPIC=<epic> cargo run  # apps/*.json and data/*.json from <dir>, not the room
 DECO_DOC_APP=<name> DECO_ROOM=<id> DECO_EPIC=<epic> DECO_SCREENSHOT=/tmp/x.png cargo run  # the doc scrolled to that inline app
+DECO_SIDE=people DECO_ROOM=<id> cargo run              # opens on the People pane
 cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)
 cargo run -- post-me <room> <thread|main> "text"      # the same as the person (logs in on first use)
 cargo run -- logout                                   # forget the person session in the Keychain
@@ -118,8 +127,8 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
   token (OAuth/PKCE) into `bench/out/.home/session.json` and a person token into `bench/out/.home/person.json` (0600);
   the desktop runs live with them (`VIBEBOOK_HOME`, `DECO_PERSON_FILE`). No real token, no Keychain.
   `DECO_BENCH_PORT` (default 8798) when another run holds the port; `DECO_BENCH_REF` exports another ref than HEAD. Chromium runs with fake media devices (no OS prompts).
-- Visual: 6 states (main/epic × light/dark, doc closed, narrow) captured from both at the same size
-  (`DECO_SIZE`, `DECO_DOC=0`). Per region (boxes from the web's DOM) and per state: of the 4×4 px blocks with ink,
+- Visual: 8 states (main/epic × light/dark, doc closed, narrow, People pane light/dark) captured from both at the same
+  size (`DECO_SIZE`, `DECO_DOC=0`, `DECO_SIDE=people` ↔ the web's `vb.restingPane`). Per region (boxes from the web's DOM) and per state: of the 4×4 px blocks with ink,
   the share with a desktop block within 8 px of the same ink and colour (YIQ 0.1, parity's threshold).
 - Interactions: each check is run live on the web (inconclusive if the web fails it) and on the desktop with
   `DECO_PROBE=<check>` (src/probe.rs feeds egui scripted input, prints a verdict; posts are swallowed).
@@ -130,5 +139,6 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
   person from DEV_EMAIL on loopback.
 - Writes: `write_*` checks run in a room of their own; each seeds a target, does the write on the web and on the
   desktop (`DECO_PROBE=write_…`, `DECO_PROBE_MSG=<id>`; only these probes really send, and only to a loopback origin),
-  then reads the room's state as ana to check it landed.
+  then reads the room's state as ana to check it landed. `write_open_org` toggles "Aberta pra @example.test" and reads
+  `GET /api/books/<id>/org` back.
 - `bench/GAPS.md`: the prioritized gap list, one subagent task per item.

@@ -902,6 +902,8 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         "write_permission" => [at("perm_aprovar"), wait(3), at("confirm_ok"), wait(3)].concat(),
         "write_poll_vote" => [at("vote_0"), wait(3)].concat(),
         "write_poll_close" => [at("poll_close"), wait(3), at("confirm_ok"), wait(3)].concat(),
+        // People: the pane, then "Aberta pra @domínio" once its state loaded (the switch is drawn enabled then)
+        "write_open_org" => [at("people_button"), wait(3), at("org_switch"), wait(3)].concat(),
         _ => vec![],
     }
 }

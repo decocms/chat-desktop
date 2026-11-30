@@ -8,6 +8,7 @@ use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, vec2};
 pub enum Icon {
     Search,
     User,
+    UserPlus,
     Users,
     Doc,
     MoreV,
@@ -67,6 +68,15 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             line(&[(9.0, 15.0), (15.0, 15.0)]);
             arc(15.0, 19.0, 4.0, 270.0, 360.0);
             line(&[(19.0, 19.0), (19.0, 21.0)]);
+        }
+        // untitled-ui user-plus-01: the person a little left, a + at the bottom right
+        Icon::UserPlus => {
+            circle(10.0, 7.0, 4.0);
+            line(&[(3.0, 21.0), (3.0, 19.0)]);
+            arc(7.0, 19.0, 4.0, 180.0, 270.0);
+            line(&[(7.0, 15.0), (12.0, 15.0)]);
+            line(&[(19.0, 15.0), (19.0, 21.0)]);
+            line(&[(16.0, 18.0), (22.0, 18.0)]);
         }
         Icon::Users => {
             circle(9.0, 7.0, 4.0);

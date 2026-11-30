@@ -49,6 +49,10 @@ pub struct Extra {
     /// The last `docVersions` ({epic, versions: [{id, by, msg_id, ts, size}]}) and `docVersion` ({id, epic, text, by, ts}) answers.
     pub doc_versions: Option<Value>,
     pub doc_version: Option<Value>,
+    /// People's "Convidados" (web people/model.ts `invited`): members never signed in or still pending, then invites
+    /// waiting for a yes, then the ones who said no. `declined` marks the last.
+    pub invited: Vec<String>,
+    pub declined: Vec<String>,
 }
 
 impl Extra {
@@ -133,6 +137,13 @@ struct Wire {
     members: Vec<String>,
     #[serde(default)]
     avatars: HashMap<String, f64>,
+    /// Invites (state and `members` event): pending = invited and not in yet, declined = said no.
+    #[serde(default)]
+    pending: Vec<String>,
+    #[serde(default)]
+    invited: Vec<String>,
+    #[serde(default)]
+    declined: Vec<String>,
     #[serde(default)]
     receipts: Vec<Receipt>,
     #[serde(default)]
@@ -328,6 +339,13 @@ impl Wire {
                 reminders: self.reminders.clone(),
                 doc_versions: self.doc_versions.clone(),
                 doc_version: self.doc_version.clone(),
+                invited: {
+                    let out = |e: &String| self.pending.contains(e) || self.declined.contains(e);
+                    let mut v: Vec<String> = self.members.iter().filter(|e| out(e)).cloned().collect();
+                    v.extend(self.invited.iter().filter(|e| !self.members.contains(e)).cloned());
+                    v
+                },
+                declined: self.declined.iter().filter(|e| !self.pending.contains(e)).cloned().collect(),
             }),
         }
     }
@@ -401,6 +419,9 @@ impl Wire {
                 if let Some(a) = get(&p["avatars"]) {
                     self.avatars = a;
                 }
+                self.pending = get(&p["pending"]).unwrap_or_default();
+                self.invited = get(&p["invited"]).unwrap_or_default();
+                self.declined = get(&p["declined"]).unwrap_or_default();
             }
             "pins" => self.pins = get(&p["pins"]).unwrap_or_default(),
             "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
@@ -468,6 +489,8 @@ pub enum Out {
     Error(String),
     /// A command (`Live::send`) the room took, by its method.
     Done(String),
+    /// `/ws-me` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
+    Agents(String),
 }
 
 enum In {
@@ -767,6 +790,9 @@ impl<F: Fn(Out)> Worker<F> {
         }
         idle &= self.me.sock.is_none();
         for v in self.me.read() {
+            if v["method"] == "agents" {
+                (self.on)(Out::Agents(v["params"]["book"].as_str().unwrap_or("*").to_string()));
+            }
             if v["method"] == "me" && self.me_due.is_none() {
                 self.me_due = Some(Instant::now() + Duration::from_millis(300));
             }

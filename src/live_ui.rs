@@ -41,7 +41,7 @@ pub fn pretty_model(v: &str) -> String {
 }
 
 /// "agora", "5 min", "2 h", "3 d" (web room-scope controller `ago`).
-fn ago(ts: i64) -> String {
+pub fn ago(ts: i64) -> String {
     let m = ((now_ms() - ts) as f64 / 60000.0).round() as i64;
     match m {
         ..1 => "agora".into(),

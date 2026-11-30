@@ -19,6 +19,7 @@ mod md;
 mod native_app;
 mod palette;
 mod panels;
+mod people;
 mod person;
 mod probe;
 mod theme;
@@ -80,6 +81,8 @@ enum Ev {
     Error(String),
     /// A command the live room took (its method).
     Done(String),
+    /// A room's agents changed ("*" = any): People reads them again.
+    Agents(String),
     /// Reading live as the person (true) or polling /mcp as the agent (false).
     Live(bool),
 }
@@ -111,6 +114,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Rooms(r) => Ev::Inbox(r),
                     live::Out::Error(e) => Ev::Error(e),
                     live::Out::Done(m) => Ev::Done(m),
+                    live::Out::Agents(b) => Ev::Agents(b),
                 });
                 ctx.request_repaint();
             })
@@ -407,6 +411,9 @@ impl App {
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
         }
+        if std::env::var("DECO_SIDE").as_deref() == Ok("people") {
+            app.nav.side = Some(panels::Side::People); // the web's remembered pane (vb.restingPane), for the bench
+        }
         app
     }
 
@@ -617,6 +624,11 @@ impl App {
                 Ev::File { key, r } => {
                     if let Some(a) = self.app_for(&key) {
                         a.file_loaded(r);
+                    }
+                }
+                Ev::Agents(book) => {
+                    if book == "*" || self.nav.agents_for.as_ref() == Some(&book) {
+                        self.nav.agents_for = None;
                     }
                 }
                 Ev::Done(method) => {
@@ -1003,7 +1015,10 @@ impl App {
             }
             let max = (rest.width() - CHAT_MIN).max(DOC_MIN);
             // ⤢ (doc_edit.rs): the doc takes the room, the chat waits behind it
-            let w = if self.doc.expanded && self.nav.side.is_none() { rest.width() } else { self.doc_w.clamp(DOC_MIN, max) };
+            let mut w = if self.doc.expanded && self.nav.side.is_none() { rest.width() } else { self.doc_w.clamp(DOC_MIN, max) };
+            if self.nav.side == Some(panels::Side::People) {
+                w = w.min(330.0); // a member list never needs more, whatever the doc was dragged to (web max-w-[330px])
+            }
             let doc = egui::Rect::from_min_max(egui::pos2(rest.max.x - w, rest.min.y), rest.max);
             rest.max.x = doc.min.x;
             self.hits.insert("doc".into(), doc);
@@ -1118,6 +1133,10 @@ impl App {
                 (flipped && p.sent.as_deref().is_some_and(|s| s.starts_with("task.toggle")), format!("first task done: {} → {task_done}, write: {:?}", p.before == 1.0, p.sent))
             }
             "message_hover_toolbar" => { let t = self.hits.contains_key("msg_toolbar"); (t, if t { "toolbar drawn over the hovered message" } else { "no hover toolbar drawn" }.to_string()) }
+            "write_open_org" => match people::org_verdict(&self.nav, self.frames_loaded > 1500) {
+                None => return,
+                Some(v) => v,
+            },
             w if w.starts_with("write_") => match actions::write_verdict(&self.error, self.acts.done, p.sent.as_deref(), p.missing, self.frames_loaded > 1500) {
                 None => return,
                 Some(v) => v,
@@ -1438,15 +1457,22 @@ impl App {
                             self.nav.more = !self.nav.more;
                         }
                         self.more_menu(ui, more.rect, p);
-                        ui.add_space(16.0);
                         let people_on = self.show_doc && self.nav.side == Some(panels::Side::People);
+                        ui.add_space(if narrow { 16.0 } else { 4.0 });
                         let people = if narrow {
                             icon_button(ui, Icon::Users, p, i18n::tr("Pessoas"))
                         } else {
+                            // a raised pill while open, like Doc's (the web's pressed pane button)
                             let pc = if people_on { p.foreground } else { p.muted_fg };
-                            let people = ui.add(egui::Label::new(RichText::new(i18n::tr("Pessoas")).size(14.0).color(pc)).sense(Sense::click()));
-                            ui.add_space(6.0);
-                            icons::icon(ui, Icon::Users, 16.0, pc);
+                            let label = ui.painter().layout_no_wrap(i18n::tr("Pessoas").into(), FontId::proportional(14.0), pc);
+                            let (rect, people) = ui.allocate_exact_size(vec2(13.0 + 16.0 + 8.0 + label.size().x + 15.0, 32.0), Sense::click());
+                            if people_on {
+                                ui.painter().rect(rect, 99.0, p.card, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
+                            } else if people.hovered() {
+                                ui.painter().rect_filled(rect, 99.0, p.sidebar_accent);
+                            }
+                            icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(rect.left() + 13.0, rect.center().y - 8.0), Vec2::splat(16.0)), Icon::Users, 16.0, pc);
+                            ui.painter().galley(pos2(rect.left() + 37.0, rect.center().y - label.size().y / 2.0), label, pc);
                             people
                         };
                         self.hits.insert("people_button".into(), people.rect);
@@ -1454,7 +1480,7 @@ impl App {
                             self.nav.side = if people_on { None } else { Some(panels::Side::People) };
                             self.show_doc = true;
                         }
-                        ui.add_space(16.0);
+                        ui.add_space(if narrow { 16.0 } else { 0.0 });
                         // Doc: a raised pill while the pane is open, like the web's pressed pane button.
                         let count = epic.as_ref().filter(|e| !e.tasks.is_empty()).map(|e| format!("{}/{}", e.tasks.iter().filter(|t| t.done).count(), e.tasks.len()));
                         let doc_on = self.show_doc && self.nav.side.is_none();

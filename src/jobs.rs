@@ -19,6 +19,8 @@ pub enum Job {
     File(String),
     /// A write as the person: create a room, write to someone, invite, pin.
     Write(&'static str),
+    /// A read as the person, live only (People's "org" and "agents"): `{room, v}`.
+    Read(&'static str),
 }
 
 pub struct Jobs {

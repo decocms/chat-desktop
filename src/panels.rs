@@ -51,7 +51,16 @@ pub struct Nav {
     pub busy: bool,
     pub notice: Option<String>,
     pub more: bool,
-    invite: String,
+    pub invite: String,
+    /// People: the invite row is a field (the web's "Convidar pessoas" → InlineAdd).
+    pub inviting: bool,
+    /// People, live only: the room's `/api/books/<id>/org` ({domain, org}) and `/api/books/<id>/agents`, each with the
+    /// room it is for; `*_for` = the room a read was asked for (None = ask again).
+    pub org: Option<(String, Value)>,
+    pub org_for: Option<String>,
+    pub org_err: Option<String>,
+    pub agents: Option<(String, Value)>,
+    pub agents_for: Option<String>,
     pin_url: String,
     pin_title: String,
     files: HashMap<String, FileData>,
@@ -74,6 +83,12 @@ impl Nav {
             notice: None,
             more: false,
             invite: String::new(),
+            inviting: false,
+            org: None,
+            org_for: None,
+            org_err: None,
+            agents: None,
+            agents_for: None,
             pin_url: String::new(),
             pin_title: String::new(),
             files: HashMap::new(),
@@ -149,10 +164,12 @@ pub(crate) fn field(ui: &mut egui::Ui, text: &mut String, hint: &str, id: &str, 
 
 impl App {
     /// A write as the person; the bench's probe records it instead (it never writes).
-    fn person_write(&mut self, kind: &'static str, what: String, f: impl FnOnce(&mut crate::person::Person) -> anyhow::Result<Value> + Send + 'static) {
-        if self.probe.is_some() {
+    pub(crate) fn person_write(&mut self, kind: &'static str, what: String, f: impl FnOnce(&mut crate::person::Person) -> anyhow::Result<Value> + Send + 'static) {
+        if let Some(p) = &self.probe {
             self.nav.swallowed = Some(format!("{kind} {what}"));
-            return;
+            if !crate::actions::probe_writes(&p.name) {
+                return;
+            }
         }
         self.nav.busy = true;
         self.nav.jobs.write(Job::Write(kind), jobs::origin(), f);
@@ -172,6 +189,23 @@ impl App {
                     self.nav.files.insert(id, data);
                 }
                 Job::Write("reminder") => self.reminder_saved(r),
+                Job::Read(kind) => {
+                    let Ok(v) = r else { continue }; // ponytail: a failed read leaves the panel without it; reopening asks again
+                    let got = Some((v["room"].as_str().unwrap_or("").to_string(), v["v"].clone()));
+                    if kind == "org" { self.nav.org = got } else { self.nav.agents = got }
+                }
+                Job::Write("org") => {
+                    self.nav.busy = false;
+                    match r {
+                        Ok(v) => {
+                            self.nav.org_err = None;
+                            if let Some(room) = self.room_id.clone() {
+                                self.nav.org = Some((room, v));
+                            }
+                        }
+                        Err(e) => self.nav.org_err = Some(e),
+                    }
+                }
                 Job::Write(kind) => {
                     self.nav.busy = false;
                     match r {
@@ -192,6 +226,7 @@ impl App {
                                 }
                                 "invite" => {
                                     self.nav.invite.clear();
+                                    self.nav.inviting = false;
                                     self.nav.notice = Some(tr("Convite enviado.").into());
                                 }
                                 _ => {
@@ -345,7 +380,8 @@ impl App {
         ui.painter().rect_filled(full, 0.0, p.background);
         ui.painter().vline(full.left(), full.y_range(), Stroke::new(1.0, p.border));
         self.hits.insert("side".into(), full);
-        let inner = full.shrink2(vec2(16.0, 12.0));
+        // People: the web's p-2 member list; the others keep the pane's 16 × 12 margins
+        let inner = if side == Side::People { full.shrink(8.0) } else { full.shrink2(vec2(16.0, 12.0)) };
         let mut sui = ui.new_child(egui::UiBuilder::new().id_salt("side").max_rect(inner));
         egui::ScrollArea::vertical().id_salt(("side_scroll", format!("{side:?}").len())).auto_shrink(false).show(&mut sui, |ui| match side {
             Side::People => self.people(ui, p),
@@ -356,49 +392,6 @@ impl App {
             Side::File(f) => self.file_viewer(ui, &f, p),
         });
         true
-    }
-
-    /// People & agents (web PeoplePanel): the room's members (read_room) with their face, name and email; + invites by email.
-    fn people(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let Some(room) = self.room.clone() else { return };
-        let head = pane_header(ui, tr("Pessoas e agents"), Some(room.members.len()), p);
-        let plus = egui::Rect::from_center_size(pos2(head.right() - 14.0, head.center().y), Vec2::splat(28.0));
-        let pr = ui.interact(plus, egui::Id::new("invite_toggle"), Sense::click()).on_hover_text(tr("Convidar"));
-        icons::paint(ui.painter(), plus, Icon::Plus, 16.0, if pr.hovered() { p.foreground } else { p.muted_fg });
-        let names = names(&room);
-        for m in &room.members {
-            let (email, handle) = m.split_once(' ').unwrap_or((m, ""));
-            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-            crate::avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), Vec2::splat(32.0)), email);
-            let mut name = names.get(email).cloned().unwrap_or_else(|| email.split('@').next().unwrap_or("").to_string());
-            if email == self.me {
-                name = format!("{name} ({})", tr("você"));
-            }
-            ui.painter().text(pos2(row.left() + 42.0, row.top() + 14.0), Align2::LEFT_CENTER, name, FontId::proportional(14.0), p.foreground);
-            ui.painter().text(pos2(row.left() + 42.0, row.top() + 31.0), Align2::LEFT_CENTER, format!("{handle} · {email}"), FontId::proportional(12.0), p.muted_fg);
-            self.hits.entry("member".into()).or_insert(row);
-        }
-        ui.add_space(16.0);
-        ui.label(RichText::new(tr("Convidar por email")).size(13.0).color(p.muted_fg));
-        ui.add_space(4.0);
-        let mut email = std::mem::take(&mut self.nav.invite);
-        let r = field(ui, &mut email, "nome@empresa.com", "invite_email", 1);
-        if pr.clicked() {
-            r.request_focus();
-        }
-        ui.add_space(6.0);
-        let go = button(ui, tr("Convidar"), true, p).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-        if go && email.contains('@') && !self.nav.busy {
-            if let Some(room) = self.room_id.clone() {
-                let who = email.trim().to_lowercase();
-                self.person_write("invite", who.clone(), move |pe| pe.api_post(&format!("/api/books/{room}/members"), json!({"email": who})));
-            }
-        }
-        self.nav.invite = email;
-        if let Some(n) = &self.nav.notice {
-            ui.add_space(6.0);
-            ui.label(RichText::new(n).size(13.0).color(p.muted_fg));
-        }
     }
 
     /// Arquivos (web Files): the room's files as tiles, newest first; a click opens the viewer.
