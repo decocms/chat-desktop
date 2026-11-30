@@ -1,5 +1,6 @@
 mod api;
 mod apps;
+mod chart;
 mod md;
 mod native_app;
 mod person;
@@ -15,6 +16,7 @@ use md::semibold;
 use native_app::NativeApp;
 use person::Person;
 use serde_json::json;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -27,7 +29,12 @@ enum Cmd {
     Room(String),
     Post { room: String, thread: String, text: String },
     App { room: String, name: String },
-    Tool(native_app::Call),
+    /// Key: None = the native pane's app, Some(name) = the doc's inline app `name`.
+    Tool(native_app::Call, Option<String>),
+    /// A room's `apps/<name>.json` spec.
+    Spec { room: String, name: String, key: Option<String> },
+    /// A `$file` state (`data/<name>.json`).
+    File { room: String, file: String, key: Option<String> },
 }
 
 enum Ev {
@@ -36,7 +43,9 @@ enum Ev {
     Room(Room),
     Posted(String),
     App { name: String, html: String },
-    Tool(native_app::Call, Result<serde_json::Value, String>),
+    Tool(native_app::Call, Option<String>, Result<serde_json::Value, String>),
+    Spec { name: String, key: Option<String>, r: Result<serde_json::Value, String> },
+    File { key: Option<String>, r: Result<String, String> },
     Error(String),
 }
 
@@ -71,9 +80,19 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                 Cmd::Post { room, thread, text } => post_as_person(&mut me, &origin, &room, &thread, &text)
                     .map(|_| Ev::Posted(room)),
                 Cmd::App { room, name } => apps::fetch_html(&client, &room, &name).map(|html| Ev::App { name, html }),
-                Cmd::Tool(c) => {
+                Cmd::Tool(c, key) => {
                     let r = client.call(&c.name, c.args.clone()).map_err(|e| format!("{e:#}"));
-                    Ok(Ev::Tool(c, r))
+                    Ok(Ev::Tool(c, key, r))
+                }
+                Cmd::Spec { room, name, key } => {
+                    let r = room_file(&client, &room, &format!("apps/{name}.json"))
+                        .and_then(|t| Ok(serde_json::from_str(&t)?))
+                        .map_err(|e| format!("{e:#}"));
+                    Ok(Ev::Spec { name, key, r })
+                }
+                Cmd::File { room, file, key } => {
+                    let r = room_file(&client, &room, &file).map_err(|e| format!("{e:#}"));
+                    Ok(Ev::File { key, r })
                 }
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -90,6 +109,14 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
         }
     });
     (cmd_tx, ev_rx)
+}
+
+/// A room file for a native app; `DECO_LOCAL_FILES=<dir>` reads `<dir>/<file>` instead (spec work before upload).
+fn room_file(c: &Client, room: &str, file: &str) -> anyhow::Result<String> {
+    match std::env::var_os("DECO_LOCAL_FILES") {
+        Some(dir) => Ok(std::fs::read_to_string(std::path::Path::new(&dir).join(file))?),
+        None => apps::fetch_text(c, room, file, native_app::MAX_FILE),
+    }
 }
 
 /// The server the person token belongs to: `DECO_ORIGIN` (local dev) or the CLI session's.
@@ -138,6 +165,17 @@ struct App {
     native: Option<NativeApp>,
     /// (frames, total) of the native app's render time; printed once at 100 frames.
     bench: (u32, Duration),
+    /// The doc's inline apps (`[[app:room/<name>]]` with an `apps/<name>.json`), by name, for the open room.
+    doc_apps: HashMap<String, DocApp>,
+    /// (frames, total) of the doc pane's render time once its apps are loaded.
+    doc_bench: (u32, Duration),
+}
+
+enum DocApp {
+    Loading,
+    /// No `apps/<name>.json`: the line stays a button that opens `apps/<name>.html`.
+    Missing,
+    App(NativeApp),
 }
 
 struct OpenApp {
@@ -181,6 +219,8 @@ impl App {
             auto_app: std::env::var("DECO_OPEN_APP").ok(),
             native: None,
             bench: (0, Duration::ZERO),
+            doc_apps: HashMap::new(),
+            doc_bench: (0, Duration::ZERO),
         };
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
@@ -188,16 +228,44 @@ impl App {
         app
     }
 
+    /// A built-in app, else the room's `apps/<name>.json`.
     fn open_native(&mut self, name: &str) {
-        let Some((a, calls)) = NativeApp::open(name) else {
-            self.error = Some(format!("app nativo desconhecido: {name}"));
-            return;
-        };
         self.app = None;
         self.show_doc = true;
-        self.native = Some(a);
+        match NativeApp::open(name) {
+            Some((a, calls)) => self.start_native(a, calls, None),
+            None => match self.room_id.clone() {
+                Some(room) => {
+                    self.tx.send(Cmd::Spec { room, name: name.into(), key: None }).ok();
+                }
+                None => self.error = Some(format!("app nativo desconhecido: {name}")),
+            },
+        }
+    }
+
+    /// Puts an app in place (pane or doc) and sends its first calls and its `$file` read.
+    fn start_native(&mut self, a: NativeApp, calls: Vec<native_app::Call>, key: Option<String>) {
         for c in calls {
-            self.tx.send(Cmd::Tool(c)).ok();
+            self.tx.send(Cmd::Tool(c, key.clone())).ok();
+        }
+        if let (Some(file), Some(room)) = (a.file_request(), self.room_id.clone()) {
+            self.tx.send(Cmd::File { room, file: file.into(), key: key.clone() }).ok();
+        }
+        match key {
+            None => self.native = Some(a),
+            Some(k) => {
+                self.doc_apps.insert(k, DocApp::App(a));
+            }
+        }
+    }
+
+    fn app_for(&mut self, key: &Option<String>) -> Option<&mut NativeApp> {
+        match key {
+            None => self.native.as_mut(),
+            Some(k) => match self.doc_apps.get_mut(k) {
+                Some(DocApp::App(a)) => Some(a),
+                _ => None,
+            },
         }
     }
 
@@ -207,6 +275,7 @@ impl App {
             self.room = None;
             self.view = View::Main;
             self.app = None;
+            self.doc_apps.clear();
         }
         self.tx.send(Cmd::Room(id.to_string())).ok();
     }
@@ -267,9 +336,26 @@ impl App {
                         a.html = Some(html);
                     }
                 }
-                Ev::Tool(c, r) => {
-                    if let Some(a) = self.native.as_mut() {
+                Ev::Tool(c, key, r) => {
+                    if let Some(a) = self.app_for(&key) {
                         a.finish(c, r);
+                    }
+                }
+                Ev::Spec { name, key, r } => match r {
+                    Ok(spec) => {
+                        let (a, calls) = NativeApp::from_spec(&name, spec);
+                        self.start_native(a, calls, key);
+                    }
+                    Err(e) => match key {
+                        Some(k) => {
+                            self.doc_apps.insert(k, DocApp::Missing);
+                        }
+                        None => self.error = Some(e),
+                    },
+                },
+                Ev::File { key, r } => {
+                    if let Some(a) = self.app_for(&key) {
+                        a.file_loaded(r);
                     }
                 }
                 Ev::Error(e) => {
@@ -426,7 +512,10 @@ impl eframe::App for App {
         let mut rest = ui.available_rect_before_wrap();
         if self.show_doc {
             // ponytail: fixed 380 px like the web default; add the drag handle when asked.
-            let w = 380.0_f32.min(rest.width() - 320.0).max(260.0);
+            // A doc with dashboards in it gets half the room (up to 720 pt).
+            let wide = self.native.is_some() || self.doc_apps.values().any(|a| matches!(a, DocApp::App(_)));
+            let base = if wide { (rest.width() * 0.5).clamp(380.0, 720.0) } else { 380.0 };
+            let w = base.min(rest.width() - 320.0).max(260.0);
             let doc = egui::Rect::from_min_max(egui::pos2(rest.max.x - w, rest.min.y), rest.max);
             rest.max.x = doc.min.x;
             let mut doc_ui = ui.new_child(egui::UiBuilder::new().id_salt("doc_ui").max_rect(doc));
@@ -614,6 +703,7 @@ impl App {
             Some(e) => e.doc.clone().unwrap_or_default(),
             None => self.room.as_ref().map(|r| r.doc.clone()).unwrap_or_default(),
         };
+        let (mut calls, mut want, mut settled) = (vec![], vec![], false);
         egui::CentralPanel::default_margins()
             .frame(Frame::new().fill(p.background).stroke(Stroke::new(1.0, p.border)))
             .show(ui, |ui| {
@@ -629,7 +719,9 @@ impl App {
                             ui.label(RichText::new("Sem doc ainda.").color(p.muted_fg));
                         } else {
                             ui.set_max_width(ui.clip_rect().width() - 48.0);
-                            // `[[app:room/<name>]]` lines become buttons, the rest is Markdown.
+                            // `[[app:room/<name>]]` lines: the room's `apps/<name>.json` drawn right here,
+                            // else a button that opens `apps/<name>.html`. The rest is Markdown.
+                            let t0 = Instant::now();
                             let mut chunk = String::new();
                             let mut open = None;
                             for line in doc.lines() {
@@ -639,11 +731,40 @@ impl App {
                                     continue;
                                 };
                                 md::render(ui, &std::mem::take(&mut chunk), p);
-                                if ui.add(egui::Button::new(format!("▶ Abrir {name}")).fill(p.muted).stroke(Stroke::new(1.0, p.border))).clicked() {
-                                    open = Some(name.to_string());
+                                match self.doc_apps.get_mut(name) {
+                                    Some(DocApp::App(a)) => {
+                                        ui.add_space(6.0);
+                                        calls.extend(a.ui(ui, p).into_iter().map(|c| (c, name.to_string())));
+                                        ui.add_space(6.0);
+                                    }
+                                    Some(DocApp::Missing) => {
+                                        if ui.add(egui::Button::new(format!("▶ Abrir {name}")).fill(p.muted).stroke(Stroke::new(1.0, p.border))).clicked() {
+                                            open = Some(name.to_string());
+                                        }
+                                    }
+                                    loading => {
+                                        if loading.is_none() {
+                                            want.push(name.to_string());
+                                        }
+                                        Frame::new().fill(p.muted).corner_radius(14.0).inner_margin(Margin::same(16)).show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            ui.set_min_height(120.0);
+                                            ui.label(RichText::new(format!("Carregando {name}…")).size(12.0).color(p.muted_fg));
+                                        });
+                                    }
                                 }
                             }
                             md::render(ui, &chunk, p);
+                            settled = !self.doc_apps.is_empty()
+                                && self.doc_apps.values().all(|a| match a {
+                                    DocApp::App(a) => a.file_request().is_none(),
+                                    DocApp::Missing => true,
+                                    DocApp::Loading => false,
+                                });
+                            if settled {
+                                self.doc_bench.0 += 1;
+                                self.doc_bench.1 += t0.elapsed();
+                            }
                             if let Some(name) = open {
                                 self.open_app(&name);
                             }
@@ -651,6 +772,22 @@ impl App {
                     });
                 });
             });
+        for (c, key) in calls {
+            self.tx.send(Cmd::Tool(c, Some(key))).ok();
+        }
+        if let Some(room) = self.room_id.clone() {
+            for name in want {
+                self.doc_apps.insert(name.clone(), DocApp::Loading);
+                self.tx.send(Cmd::Spec { room: room.clone(), name: name.clone(), key: Some(name) }).ok();
+            }
+        }
+        if settled && (cfg!(debug_assertions) || std::env::var_os("DECO_BENCH").is_some()) {
+            match self.doc_bench.0 {
+                ..100 => ui.ctx().request_repaint(),
+                100 => eprintln!("doc pane: {:?}/frame (avg of 100)", self.doc_bench.1 / 100),
+                _ => {}
+            }
+        }
     }
 
     fn native_pane(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -690,7 +827,7 @@ impl App {
             self.native = None;
         }
         for c in calls {
-            self.tx.send(Cmd::Tool(c)).ok();
+            self.tx.send(Cmd::Tool(c, None)).ok();
         }
     }
 

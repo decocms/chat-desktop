@@ -17,6 +17,11 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Secret pr
 - `src/native_app.rs`: native apps, a JSON UI spec (the web card catalog + json-render state/bindings/inputs/actions)
   drawn by egui, no webview. Built-in specs in `apps/*.json`; callTool is limited to read-only tools.
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
+- `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
+  (props, formats, `$file` state from a room's `data/<name>.json`) is `docs/card-charts.md`, the same file as in decocms/chat.
+- Rich doc: a doc line `[[app:room/<name>]]` with a room file `apps/<name>.json` draws that native app inline in the doc
+  (its `$file` data too); without the `.json` it stays a button that opens `apps/<name>.html`. A doc with
+  dashboards gets half the window (up to 720 pt). Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
 
 ## Known limits (v0.1)
 - Reads still go through `/mcp` with the CLI session; only posts go as the person.
@@ -34,6 +39,8 @@ DECO_ROOM=<id> DECO_EPIC=<epic> DECO_THEME=dark cargo run
 DECO_ROOM=<id> DECO_SCREENSHOT=/tmp/x.png cargo run   # saves a PNG after load and exits
 DECO_ROOM=<id> DECO_EPIC=<epic> DECO_OPEN_APP=<name> DECO_SCREENSHOT=/tmp/x.png cargo run  # opens a room app; screencapture (needs Screen Recording)
 DECO_NATIVE_APP=rooms-news cargo run                 # native app in the doc pane (debug prints its render time)
+DECO_NATIVE_APP=<name> DECO_ROOM=<id> cargo run       # a room's apps/<name>.json in the pane
+DECO_LOCAL_FILES=<dir> DECO_ROOM=<id> DECO_EPIC=<epic> cargo run  # apps/*.json and data/*.json from <dir>, not the room
 cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)
 cargo run -- post-me <room> <thread|main> "text"      # the same as the person (logs in on first use)
 cargo run -- logout                                   # forget the person session in the Keychain

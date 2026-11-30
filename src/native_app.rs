@@ -10,7 +10,10 @@
 //!   and the same `where` serves `$count`).
 //! - Button `action`: `{"setState":{ptr: v}}` | `{"callTool":{name,args,into,pick}}` | `{"reply":"…"}`.
 //! - `onOpen`: the id of a Button whose action runs once when the app opens.
+//! - `state: {"$file": "data/<name>.json", …}`: the initial state comes from that room file (docs/card-charts.md).
+//! - Charts: LineChart, AreaChart, BarChart, Stat, Sparkline (src/chart.rs).
 
+use crate::chart::{self, Chart, Kind};
 use crate::md::semibold;
 use crate::theme::Palette;
 use egui::{Align, Color32, Frame, Layout, Margin, RichText, Stroke, Ui, vec2};
@@ -23,6 +26,8 @@ const TOOLS: [&str; 3] = ["inbox", "read_room", "search"];
 /// Same caps as the web's card: 8 levels, 50 table rows.
 const MAX_DEPTH: u8 = 8;
 const MAX_ROWS: usize = 50;
+/// A `$file` state is a JSON object of at most this many bytes.
+pub const MAX_FILE: usize = 256 * 1024;
 
 pub struct Call {
     el: String,
@@ -36,8 +41,35 @@ pub struct NativeApp {
     pub title: String,
     spec: Value,
     state: Value,
-    /// The first callTool came back (the screenshot hook waits for it).
+    /// The first callTool or the `$file` came back (the screenshot hook waits for it).
     pub loaded: bool,
+    /// `state.$file`: the room file and where its load is.
+    file: Option<(String, FileStatus)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum FileStatus {
+    Loading,
+    Failed(String),
+    /// The file's own `updated_at`, if it has one.
+    Ready(Option<String>),
+}
+
+/// `data/<name>.json`, `<name>` = `[\w.-]{1,60}` (the room app name rule).
+pub fn valid_file(f: &str) -> bool {
+    f.strip_prefix("data/").and_then(|r| r.strip_suffix(".json")).is_some_and(crate::apps::valid_name)
+}
+
+/// "agora", "há 5 min", "há 2 h", "há 3 dias".
+fn ago(iso: &str) -> Option<String> {
+    let t = chrono::DateTime::parse_from_rfc3339(iso).ok()?;
+    let s = (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_seconds().max(0);
+    Some(match s {
+        ..60 => "agora".into(),
+        ..3600 => format!("há {} min", s / 60),
+        ..86400 => format!("há {} h", s / 3600),
+        _ => format!("há {} dias", s / 86400),
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -63,7 +95,7 @@ fn truthy(v: &Value) -> bool {
     }
 }
 
-fn text(v: &Value) -> String {
+pub fn text(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),
@@ -189,12 +221,23 @@ impl NativeApp {
     /// A built-in app by name, plus the tool calls its `onOpen` started.
     pub fn open(name: &str) -> Option<(Self, Vec<Call>)> {
         let (_, src) = BUILTIN.iter().find(|(n, _)| *n == name)?;
-        let spec: Value = serde_json::from_str(src).ok()?;
+        Some(Self::from_spec(name, serde_json::from_str(src).ok()?))
+    }
+
+    /// An app from its spec (built in, or a room's `apps/<name>.json`).
+    pub fn from_spec(name: &str, spec: Value) -> (Self, Vec<Call>) {
+        let mut state = spec.get("state").cloned().filter(Value::is_object).unwrap_or(json!({}));
+        let file = state.as_object_mut().and_then(|o| o.remove("$file")).map(|f| {
+            let f = text(&f);
+            let st = if valid_file(&f) { FileStatus::Loading } else { FileStatus::Failed("o nome precisa ser data/<nome>.json".into()) };
+            (f, st)
+        });
         let mut app = NativeApp {
             title: spec["title"].as_str().unwrap_or(name).to_string(),
-            state: spec.get("state").cloned().unwrap_or(json!({})),
+            state,
             spec,
             loaded: false,
+            file,
         };
         let calls = match app.spec["onOpen"].as_str().map(String::from) {
             Some(id) => {
@@ -203,7 +246,40 @@ impl NativeApp {
             }
             None => vec![],
         };
-        Some((app, calls))
+        (app, calls)
+    }
+
+    /// The room file to read for `$file`, while it is not read yet.
+    pub fn file_request(&self) -> Option<&str> {
+        self.file.as_ref().filter(|(_, s)| *s == FileStatus::Loading).map(|(f, _)| f.as_str())
+    }
+
+    /// The `$file` text came back: its keys replace the inline state's (shallow).
+    pub fn file_loaded(&mut self, r: Result<String, String>) {
+        let parsed = r.and_then(|t| {
+            if t.len() > MAX_FILE {
+                return Err(format!("maior que {} KB", MAX_FILE / 1024));
+            }
+            match serde_json::from_str::<Value>(&t) {
+                Ok(Value::Object(o)) => Ok(o),
+                Ok(_) => Err("não é um objeto JSON".into()),
+                Err(e) => Err(format!("JSON inválido ({e})")),
+            }
+        });
+        let status = match parsed {
+            Ok(o) => {
+                let at = o.get("updated_at").and_then(Value::as_str).map(String::from);
+                if let Some(st) = self.state.as_object_mut() {
+                    st.extend(o);
+                }
+                FileStatus::Ready(at)
+            }
+            Err(e) => FileStatus::Failed(e),
+        };
+        if let Some(f) = self.file.as_mut() {
+            f.1 = status;
+        }
+        self.loaded = true;
     }
 
     fn scope(&self) -> Scope<'_> {
@@ -252,6 +328,16 @@ impl NativeApp {
         let mut out = Out::default();
         let root = self.spec["root"].as_str().unwrap_or("");
         draw(ui, &self.spec["elements"], root, self.scope(), p, 0, &mut out);
+        if let Some((f, st)) = &self.file {
+            let line = match st {
+                FileStatus::Loading => format!("Carregando {f}…"),
+                FileStatus::Failed(e) => format!("Não consegui ler {f}: {e}"),
+                FileStatus::Ready(Some(at)) => ago(at).map_or(f.clone(), |a| format!("Atualizado {a} · {f}")),
+                FileStatus::Ready(None) => f.clone(),
+            };
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(line).size(11.0).color(p.subtle_fg)).truncate());
+        }
         let changed = !out.writes.is_empty() || !out.clicks.is_empty();
         for (k, v) in out.writes {
             set(&mut self.state, &k, v);
@@ -334,10 +420,24 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             }).wrap());
         }
         "Fields" => {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                children(ui, els, el, sc, p, depth, out);
-            });
+            let kids: Vec<&str> = el["children"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            if kids.iter().any(|k| els[*k]["type"] == "Stat") {
+                // Stat tiles: equal columns, as many as fit at ~150 pt
+                let cols = ((ui.available_width() / 150.0) as usize).clamp(1, 4).min(kids.len());
+                ui.spacing_mut().item_spacing.y = 8.0;
+                for row in kids.chunks(cols) {
+                    ui.columns(cols, |cs| {
+                        for (c, k) in cs.iter_mut().zip(row) {
+                            draw(c, els, k, sc, p, depth + 1, out);
+                        }
+                    });
+                }
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                    children(ui, els, el, sc, p, depth, out);
+                });
+            }
         }
         "Field" => {
             Frame::new().fill(p.muted).corner_radius(10.0).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
@@ -434,6 +534,19 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             for it in items.iter().take(MAX_ROWS) {
                 children(ui, els, el, Scope { state: sc.state, item: Some((name, it)) }, p, depth, out);
             }
+        }
+        t @ ("LineChart" | "AreaChart" | "BarChart") => {
+            let kind = match t { "LineChart" => Kind::Line, "AreaChart" => Kind::Area, _ => Kind::Bar };
+            match Chart::parse(kind, &props) {
+                Ok(c) => chart::draw(ui, &c, p),
+                Err(e) => label(ui, &format!("{t}: {e}"), p),
+            }
+        }
+        "Stat" => chart::stat(ui, &chart::Stat::parse(&props), p),
+        "Sparkline" => {
+            let f = s("field");
+            let vals: Vec<Option<f64>> = props["data"].as_array().into_iter().flatten().take(366).map(|v| field(v, &f).as_f64()).collect();
+            chart::sparkline(ui, &vals, props["height"].as_f64().map_or(32.0, |h| h.clamp(24.0, 80.0) as f32), p);
         }
         "Chart" | "Image" => label(ui, &format!("({} ainda não desenhado no app nativo)", el["type"].as_str().unwrap_or("")), p),
         _ => children(ui, els, el, sc, p, depth, out),
@@ -538,5 +651,26 @@ mod tests {
         assert_eq!(app.state["a"]["b"], 1);
         assert!(app.run("x", &json!({"callTool": {"name": "post"}})).is_none());
         assert!(app.state["_error"].is_string());
+    }
+
+    #[test]
+    fn file_state() {
+        // sample data only (docs/card-charts.md)
+        let spec = json!({"root": "c", "state": {"$file": "data/vendas.json", "range": "7d", "daily": []},
+                          "elements": {"c": {"type": "Card", "props": {}, "children": []}}});
+        let (mut app, calls) = NativeApp::from_spec("vendas", spec);
+        assert!(calls.is_empty());
+        assert_eq!(app.file_request(), Some("data/vendas.json"));
+        assert!(app.state.get("$file").is_none());
+        app.file_loaded(Ok(r#"{"updated_at": "2026-01-02T03:04:05Z", "daily": [{"d": "2026-01-01", "v": 1}]}"#.into()));
+        assert_eq!(app.file_request(), None);
+        assert_eq!((app.state["range"].as_str(), app.state["daily"][0]["v"].as_i64()), (Some("7d"), Some(1)));
+        assert!(app.loaded);
+        let (mut bad, _) = NativeApp::from_spec("x", json!({"root": "c", "state": {"$file": "data/x.json"}, "elements": {}}));
+        bad.file_loaded(Ok("[1]".into()));
+        assert!(matches!(&bad.file, Some((_, FileStatus::Failed(_)))));
+        let (named, _) = NativeApp::from_spec("x", json!({"root": "c", "state": {"$file": "../etc/x.json"}, "elements": {}}));
+        assert_eq!(named.file_request(), None);
+        assert!(valid_file("data/painel-1.json") && !valid_file("data/a/b.json") && !valid_file("apps/x.json"));
     }
 }

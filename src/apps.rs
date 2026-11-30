@@ -33,26 +33,32 @@ pub fn card_link(url: &str) -> Option<&str> {
 
 /// The newest `apps/<name>.html` of the room (search is newest first), read in full.
 pub fn fetch_html(c: &Client, room: &str, name: &str) -> Result<String> {
-    let file = format!("apps/{name}.html");
+    // ponytail: 20 pages of 100k chars (~2 MB) at most; raise when real apps get bigger.
+    fetch_text(c, room, &format!("apps/{name}.html"), 2_000_000)
+}
+
+/// The newest room file named `file`, read in full (at most `cap` chars).
+/// The server flattens `/` to `_` in names it doesn't know (`data/x.json` → `data_x.json`): both match.
+pub fn fetch_text(c: &Client, room: &str, file: &str, cap: usize) -> Result<String> {
+    let flat = file.replace('/', "_");
     let found = c.call("search", json!({"room_id": room, "query": file}))?;
     let id = found["messages"]
         .as_array()
         .into_iter()
         .flatten()
         .flat_map(|m| m["files"].as_array().into_iter().flatten())
-        .find(|f| f["name"] == file.as_str())
+        .find(|f| f["name"] == file || f["name"] == flat.as_str())
         .and_then(|f| f["id"].as_str())
         .ok_or_else(|| anyhow!("{file} não está na sala"))?
         .to_string();
-    let mut html = String::new();
+    let mut text = String::new();
     let mut offset = 0;
-    // ponytail: 20 pages of 100k chars (~2 MB) at most; raise when real apps get bigger.
-    for _ in 0..20 {
+    while text.len() <= cap {
         let v = c.call("get_file", json!({"room_id": room, "file_id": id, "offset": offset}))?;
-        html.push_str(v["text"].as_str().unwrap_or_default());
+        text.push_str(v["text"].as_str().unwrap_or_default());
         match v["next_offset"].as_u64() {
             Some(n) => offset = n,
-            None => return Ok(html),
+            None => return Ok(text),
         }
     }
     bail!("{file} grande demais")
