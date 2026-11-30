@@ -2567,8 +2567,18 @@ fn main() -> eframe::Result {
         .ok()
         .and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])))
         .unwrap_or([1360.0, 860.0]);
+    // Scripted runs (the benches, screenshots, probes) never take the keyboard from the person at the Mac: no Dock icon,
+    // never frontmost, the window opens without focus.
+    let scripted = !cache_on();
     let opts = eframe::NativeOptions {
+        event_loop_builder: scripted.then(|| -> eframe::EventLoopBuilderHook {
+            Box::new(|b| {
+                use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+                b.with_activation_policy(ActivationPolicy::Accessory).with_activate_ignoring_other_apps(false);
+            })
+        }),
         viewport: egui::ViewportBuilder::default()
+            .with_active(!scripted)
             .with_title("deco.chat")
             .with_inner_size(size)
             .with_min_inner_size([900.0, 560.0])

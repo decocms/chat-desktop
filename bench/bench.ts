@@ -15,6 +15,7 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { $ } from "bun";
+import { startRef, seeder, say } from "./ref";
 
 const ROOT = resolve(import.meta.dir, "..");
 const args = process.argv.slice(2);
@@ -24,66 +25,14 @@ const only = opt("only")?.split(",");
 const OUT = join(ROOT, "bench/out", label);
 const PORT = Number(process.env.DECO_BENCH_PORT ?? 8798);
 const WEB_REF = process.env.DECO_BENCH_REF ?? "HEAD";
-const base = process.env.DECO_BENCH_ORIGIN ?? `http://127.0.0.1:${PORT}`;
 const WEB_SRC = process.env.DECO_BENCH_WEB;
 // our own copy of the web at the checkout's HEAD (or DECO_BENCH_REF)
 const REF = join(ROOT, WEB_REF === "HEAD" ? "bench/out/web-ref" : `bench/out/web-ref-${WEB_REF.replace(/\W/g, "_")}`);
 mkdirSync(OUT, { recursive: true });
 
 // ---------- reference Worker ----------
-async function up() {
-  return fetch(`${base}/api/me`).then((r) => r.ok, () => false);
-}
-let worker: ReturnType<typeof Bun.spawn> | null = null;
-let started = false;
-if (!(await up())) {
-  started = true;
-  if (!WEB_SRC && !existsSync(join(REF, "package.json"))) throw new Error(`nothing at ${base}: set DECO_BENCH_WEB to a decocms/chat checkout with node_modules`);
-  if (!existsSync(join(REF, "package.json"))) {
-    mkdirSync(REF, { recursive: true });
-    await $`git -C ${WEB_SRC} archive ${WEB_REF} | tar -x -C ${REF}`;
-    await $`ln -s ${join(WEB_SRC, "node_modules")} ${join(REF, "node_modules")}`;
-    const wr = readFileSync(join(REF, "wrangler.jsonc"), "utf8").replace(/8797/g, String(PORT));
-    writeFileSync(join(REF, "wrangler.jsonc"), wr);
-    // Test identity only; the secret is a throwaway for this local Worker.
-    writeFileSync(join(REF, ".dev.vars"), `DEV_EMAIL=ana@example.test\nSESSION_SECRET=${crypto.randomUUID()}\n`);
-  }
-  rmSync(join(REF, ".wrangler/state"), { recursive: true, force: true }); // fresh rooms every run
-  await startWorker();
-}
-/** wrangler leaves workerd behind when its parent dies: free our two ports before (re)starting. */
-async function freePorts() {
-  // an orphaned wrangler from an earlier run restarts its workerd as soon as it is killed: stop wrangler first
-  await $`pkill -f ${`wrangler dev --local --ip 127.0.0.1 --port ${PORT}`}`.nothrow().quiet();
-  for (let i = 0; i < 40; i++) {
-    const pids = (await $`lsof -tiTCP:${PORT} -sTCP:LISTEN; lsof -tiTCP:${PORT + 1000} -sTCP:LISTEN`.nothrow().quiet().text()).trim();
-    if (!pids) return;
-    await $`kill ${i < 6 ? "-TERM" : "-KILL"} ${pids.split(/\s+/)}`.nothrow().quiet(); // workerd may ignore TERM
-    await Bun.sleep(500);
-  }
-}
-async function startWorker() {
-  // own inspector port: another wrangler dev (the chat checkout's own) may hold the default 9229
-  const logPath = join(ROOT, "bench/out/worker.log");
-  writeFileSync(logPath, "");
-  const log = Bun.file(logPath);
-  worker?.kill();
-  await freePorts();
-  await $`bun run build:mcp`.cwd(REF).quiet();
-  // wrangler itself (no sh in between), so a kill reaches it and it stops its workerd
-  worker = Bun.spawn([join(REF, "node_modules/.bin/wrangler"), "dev", "--local", "--ip", "127.0.0.1", "--port", String(PORT), "--inspector-port", String(PORT + 1000)], {
-    cwd: REF, stdin: "ignore", stdout: log, stderr: log,
-  });
-  for (let i = 0; i < 600 && !(await up()); i++) await Bun.sleep(500); // a cold start builds the UI: minutes
-  if (!(await up())) throw new Error("reference Worker did not start: see bench/out/worker.log");
-}
-/** Something else on the machine may kill our workerd mid-run: start it again on the same state (seeded rooms stay). */
-async function ensureUp() {
-  if (!worker) return;
-  for (let i = 0; i < 30; i++) if (await up()) return; else await Bun.sleep(1000); // a reload comes back by itself
-  console.log("reference Worker went away: restarting it");
-  await startWorker();
-}
+const ref = await startRef({ port: PORT, dir: REF, src: WEB_SRC, gitRef: WEB_REF, log: join(ROOT, "bench/out/worker.log"), base: process.env.DECO_BENCH_ORIGIN });
+const { base, ensureUp } = ref;
 const webDir = existsSync(join(REF, "node_modules")) ? REF : WEB_SRC!;
 const req = createRequire(join(webDir, "package.json"));
 const { chromium } = req("playwright") as typeof import("playwright");
@@ -100,88 +49,23 @@ const ptCookie = (ctx: any) => ctx.addCookies([{ name: "vb_lang", value: "pt", u
 const ctx0 = await browser.newContext(PT);
 await ptCookie(ctx0);
 const page0 = await ctx0.newPage();
-async function newRoom(title: string) {
-  const r = await fetch(`${base}/api/books`, {
-    method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ title }),
-  });
-  if (!r.ok) throw new Error(`create room ${r.status}`);
-  return ((await r.json()) as { id: string }).id;
-}
-/** Room commands as the person, over the room socket (as decocms/chat scripts/screens.ts does). */
-async function commands(room: string, list: object[]) {
-  await page0.goto(`${base}/b/${room}`, { waitUntil: "networkidle" });
-  await page0.evaluate(async ({ room, list }) => {
-    const ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/ws/${room}`);
-    await new Promise((ok, fail) => ((ws.onopen = ok), (ws.onerror = fail)));
-    for (const [id, c] of list.entries()) {
-      const { t, ...params } = c as { t: string };
-      const done = new Promise<void>((ok, fail) => {
-        const on = (e: MessageEvent) => {
-          const f = JSON.parse(String(e.data));
-          if (f.id !== id) return;
-          ws.removeEventListener("message", on);
-          f.error ? fail(new Error(`${t}: ${f.error.message}`)) : ok();
-        };
-        ws.addEventListener("message", on);
-      });
-      ws.send(JSON.stringify({ jsonrpc: "2.0", id, method: t, params }));
-      await done;
-    }
-    ws.close();
-  }, { room, list });
-}
+const { newRoom, commands, agentToken, agent: agentCall, upload, writeHome } = seeder(base, page0);
 const EPIC = "be7c4b3e"; // the room picks 8 hex chars
 const other = await newRoom("Outra sala de teste");
 const room = await newRoom("Sala de bench");
-const token = await agentToken(page0);
+const token = await agentToken();
 // The person's own token (scope person, decocms/chat#656): the desktop reads and posts live as ana with it. A server
 // without that scope grants `rooms` instead; on loopback it still acts as DEV_EMAIL on /api and /ws.
-const personTok = (await agentToken(page0, "person offline_access").catch(() => null)) ?? { access_token: token, scope: "rooms" };
+const personTok = (await agentToken("person offline_access").catch(() => null)) ?? { access_token: token, scope: "rooms" };
 // A second agent of ana (another @name): its read is a face under the messages (the first one's ack hides its own).
-const token2 = await agentToken(page0, "rooms", "Parity bench 2");
-const agent = async (name: string, a: Record<string, unknown>, tok = token) => {
-  const r = await fetch(`${base}/mcp`, {
-    method: "POST", headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: a } }),
-  });
-  const j = (await r.json()) as any;
-  return j.result?.structuredContent ?? JSON.parse(j.result?.content?.[0]?.text ?? "null");
-};
+const token2 = await agentToken("rooms", "Parity bench 2");
+const agent = async (name: string, a: Record<string, unknown>, tok = token) => agentCall(tok, name, a);
 const http = {
   get: async (p: string) => (await fetch(base + p)).json(),
   post: async (p: string, data: unknown) =>
     void (await fetch(base + p, { method: "POST", headers: { origin: base, "content-type": "application/json" }, body: JSON.stringify(data) })),
 };
 for (const r of [room, other]) await switchOn(r, () => agent("open_doc", { room_id: r }), http);
-/** A loopback OAuth/PKCE agent token (scope rooms), the flow of decocms/chat scripts/test-mcp.ts testAgent. */
-async function agentToken(page: any, scope = "rooms", client = "Parity bench"): Promise<any> {
-  // plain fetch: Playwright's APIRequest breaks on redirects under Bun
-  const redirect = `${base}/verification-callback`;
-  const reg = await fetch(`${base}/oauth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
-    client_name: scope === "rooms" ? client : `${client} (person)`, redirect_uris: [redirect], grant_types: ["authorization_code", "refresh_token"],
-    response_types: ["code"], token_endpoint_auth_method: "none",
-  }) });
-  const { client_id } = await reg.json();
-  const b64 = (u: Uint8Array) => Buffer.from(u).toString("base64url");
-  const verifier = b64(crypto.getRandomValues(new Uint8Array(32)));
-  const challenge = b64(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
-  const params = new URLSearchParams({ response_type: "code", client_id, redirect_uri: redirect, scope,
-    code_challenge: challenge, code_challenge_method: "S256", state: "bench" });
-  await page.goto(`${base}/authorize?${params}`);
-  const handle = await page.locator('input[name="handle"]').getAttribute("value");
-  const cookie = (await page.context().cookies(base)).map((c: any) => `${c.name}=${c.value}`).join("; ");
-  const consent = await fetch(`${base}/authorize`, {
-    method: "POST", redirect: "manual", headers: { origin: base, cookie },
-    body: new URLSearchParams({ handle: handle ?? "", decision: "approve" }),
-  });
-  const code = new URL(consent.headers.get("location") ?? "", base).searchParams.get("code") ?? "";
-  const t = await fetch(`${base}/oauth/token`, { method: "POST", body: new URLSearchParams({
-    grant_type: "authorization_code", code, redirect_uri: redirect, client_id, code_verifier: verifier,
-  }) });
-  const tok = (await t.json()) as { access_token: string; refresh_token?: string; expires_in?: number; scope?: string };
-  return scope === "rooms" ? tok.access_token : { client_id, ...tok };
-}
-const say = (thread: string, text: string) => ({ t: "msg", thread, text, client_id: crypto.randomUUID() });
 await commands(room, [
   { t: "doc", text: "# Plano de teste\n\n**Objetivo:** medir a paridade entre o web e o desktop.\n\n## Contexto\n- Dados de teste, sala local\n- Mesma janela dos dois lados\n\n## Decisões\n- O web é a referência" },
   ...Array.from({ length: 60 }, (_, i) => say("main", `Mensagem de teste ${i + 1}: aquecendo a conversa da sala.`)),
@@ -205,11 +89,6 @@ for (const [text, kind] of [["Aprovado: o web é a referência", "approval"], ["
   await agent("log_decision", { room_id: room, text, kind });
 // Files for the files pane, in the other room (the captured room stays as before): an image and a text, uploaded as the
 // web does (raw body, type and name in headers; DEV_EMAIL on loopback), then one message carrying both.
-const upload = async (r: string, name: string, type: string, body: Uint8Array | string) => {
-  const res = await fetch(`${base}/api/books/${r}/files`, { method: "POST", headers: { origin: base, "content-type": type, "x-filename": encodeURIComponent(name) }, body });
-  if (!res.ok) throw new Error(`upload ${name} ${res.status}`);
-  return ((await res.json()) as { id: string }).id;
-};
 const files = [
   await upload(other, "polegar.png", "image/png", readFileSync(join(ROOT, "assets/emoji/1f44d.png"))),
   await upload(other, "notas.txt", "text/plain", "Notas do bench\nlinha dois\n"),
@@ -254,14 +133,8 @@ for (let i = 0; i < 2; i++) await agent("read_room", { room_id: room }, token2);
 
 // Desktop reads with the test agent's token, from a scratch VIBEBOOK_HOME (never ~/.vibebook).
 const home = join(ROOT, "bench/out/.home");
-mkdirSync(home, { recursive: true });
-writeFileSync(join(home, "session.json"), JSON.stringify({ origin: base, access_token: token, expires_at: Date.now() + 86_400_000 }));
+writeHome(home, token, personTok);
 const personFile = join(home, "person.json");
-rmSync(personFile, { force: true });
-writeFileSync(personFile, JSON.stringify({
-  origin: base, client_id: personTok.client_id, access_token: personTok.access_token, refresh_token: personTok.refresh_token ?? "",
-  expires_at: Math.floor(Date.now() / 1000) + (personTok.expires_in ?? 3600),
-}), { mode: 0o600 });
 console.log(`person token: scope "${personTok.scope ?? "?"}"${/\bperson\b/.test(personTok.scope ?? "") ? "" : " (this server has no person scope: ana by DEV_EMAIL)"}`);
 
 // ---------- states ----------
@@ -1037,7 +910,7 @@ if (!args.includes("no-checks") && !args.includes("--no-checks"))
   }
 await browser.close();
 // wrangler leaves workerd running when its parent dies: stop whatever we started on our port
-if (started && !args.includes("--keep")) (worker?.kill(), await freePorts()); // --keep: leave it up to inspect
+if (!args.includes("--keep")) await ref.stop(); // --keep: leave it up to inspect
 
 // ---------- score ----------
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
