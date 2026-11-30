@@ -1810,14 +1810,28 @@ impl App {
                 let (line, _) = ui.allocate_exact_size(vec2(row_w - 26.0, 1.0), Sense::hover());
                 ui.painter().rect_filled(line, 0.0, p.border);
                 Frame::new().inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
+                    // flex-wrap: in a narrow chat the link goes under the count
+                    let wraps = ui.available_width() < 300.0;
+                    let n = if replies == 1 { "1 resposta".to_string() } else { format!("{replies} respostas") };
+                    if wraps {
+                        ui.label(RichText::new(&n).size(12.0).color(p.muted_fg));
+                    }
                     ui.horizontal(|ui| {
                         ui.set_min_height(32.0);
-                        let n = if replies == 1 { "1 resposta".to_string() } else { format!("{replies} respostas") };
-                        ui.label(RichText::new(n).size(12.0).color(p.muted_fg));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !wraps {
+                            ui.label(RichText::new(&n).size(12.0).color(p.muted_fg));
+                        }
+                        let layout = if wraps { Layout::left_to_right(Align::Center) } else { Layout::right_to_left(Align::Center) };
+                        ui.with_layout(layout, |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            let i = icons::icon(ui, Icon::ReplyBack, 14.0, p.muted_fg);
-                            let b = ui.add(egui::Label::new(RichText::new("ver na sala principal").size(14.0).color(p.muted_fg)).sense(Sense::click()));
+                            let link = |ui: &mut egui::Ui| ui.add(egui::Label::new(RichText::new("ver na sala principal").size(14.0).color(p.muted_fg)).sense(Sense::click()));
+                            let (b, i) = if wraps {
+                                let b = link(ui);
+                                (b, icons::icon(ui, Icon::ReplyBack, 14.0, p.muted_fg))
+                            } else {
+                                let i = icons::icon(ui, Icon::ReplyBack, 14.0, p.muted_fg);
+                                (link(ui), i)
+                            };
                             back = (b | i).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                         });
                     });
@@ -2183,7 +2197,12 @@ fn working_banner(ui: &mut egui::Ui, m: &Message, row_w: f32, p: &Palette) {
     let (glyph, bg, fg) = theme::agent_glyph(&via);
     let bg = if glyph == "✻" && ui.visuals().dark_mode { p.claude_name } else { bg }; // --vb-agent-claude, dark
     ui.add_space(16.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(row_w, 56.0), Sense::hover());
+    // the text wraps between the tile and the spinner, and the block grows with it (py-3)
+    let text = format!("{} de {name} está trabalhando nisso", agent_base(&via));
+    let mut job = egui::text::LayoutJob::simple(text, FontId::proportional(14.0), fg, row_w - 24.0 - 16.0 - 32.0 - 12.0 - 12.0 - 14.0 - 16.0);
+    job.wrap.max_width = job.wrap.max_width.max(40.0);
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    let (rect, _) = ui.allocate_exact_size(vec2(row_w, (g.size().y + 24.0).max(56.0)), Sense::hover());
     let rect = rect.shrink2(vec2(12.0, 0.0));
     let painter = ui.painter();
     painter.rect_filled(rect, 16.0, bg);
@@ -2193,8 +2212,7 @@ fn working_banner(ui: &mut egui::Ui, m: &Message, row_w: f32, p: &Palette) {
     let c = tile.right_bottom() + vec2(-2.0, 0.0);
     painter.circle_filled(c, 10.0, fg);
     avatar::paint(ui.ctx(), painter, egui::Rect::from_center_size(c, Vec2::splat(16.0)), &email);
-    let text = format!("{} de {name} está trabalhando nisso", agent_base(&via));
-    painter.text(pos2(tile.right() + 12.0, rect.center().y), egui::Align2::LEFT_CENTER, text, FontId::proportional(14.0), fg);
+    painter.galley(pos2(tile.right() + 12.0, rect.center().y - g.size().y / 2.0), g, fg);
     painter.text(pos2(rect.right() - 16.0, rect.center().y), egui::Align2::RIGHT_CENTER, glyph, FontId::proportional(14.0), fg);
 }
 
