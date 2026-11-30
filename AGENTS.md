@@ -24,6 +24,17 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Secret pr
   who is working, the rail's unread badges, your online dot).
 - `src/native_app.rs`: native apps, a JSON UI spec (the web card catalog + json-render state/bindings/inputs/actions)
   drawn by egui, no webview. Built-in specs in `apps/*.json`; callTool is limited to read-only tools.
+- `src/composer.rs`: the web's composer. `+` menu (native open panel, `src/mac.rs`), drop on the window, ⌘V of an image
+  (`mac.rs` watches ⌘V: egui-winit drops it when the clipboard has no text). Files upload at once as the person
+  (`POST /api/books/<id>/files`, raw body + `x-filename`) and show as chips; the message carries their ids (`msg.files`).
+  `@par` (read_room's members + @room) and `:sho` suggestions, emoji picker, drafts per room/thread in eframe storage.
+- `src/emoji.rs`: colour emoji as Twemoji PNGs (CC-BY 4.0, `assets/emoji/LICENSE.txt`) for the web's shortcode set
+  (picker, suggestions, reactions); text in messages stays the font's monochrome glyphs.
+- `src/palette.rs`: ⌘K (rooms from the inbox at once; threads and messages from the `search` tool, 250 ms debounce).
+- `src/panels.rs`: home (cube or grid on the rail), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
+  dialogs, the right pane's Pessoas / Arquivos / Fixados and the file viewer (`get_file`), images under messages.
+  `src/jobs.rs`: their background work (one thread per user action). Writes go as the person (`person::with`).
+- `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
   (props, formats, `$file` state from a room's `data/<name>.json`) is `docs/card-charts.md`, the same file as in decocms/chat.
@@ -41,7 +52,11 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Secret pr
 - Room apps (`apps/<name>.html`, from `[[app:room/<name>]]` doc lines and app_open cards) open in a WKWebView
   over the doc pane (`src/apps.rs`, crate `wry`, child of eframe's window). Untrusted: null origin, no IPC, no token,
   no navigation or new windows. No MCP Apps bridge yet (apps that read/post the room show empty).
-- No connection (non-room) MCP apps, file upload, interactive cards, or drag-resize of the doc pane yet.
+- No connection (non-room) MCP apps or interactive cards yet.
+- Uploads, new rooms, DMs, invites and pins need the person session on the server (decocms/chat#656), like posts.
+- Arquivos lists the files of the messages read_room gives (newest 40), not the room's whole file list; People has no
+  presence (read_room has none). The home's list is the inbox's rooms with news, not the web's "waits".
+- Dates ("Hoje", weekdays) stay Portuguese; emoji inside message text are monochrome.
 
 ## Run
 ```bash
@@ -56,6 +71,8 @@ DECO_DOC_APP=<name> DECO_ROOM=<id> DECO_EPIC=<epic> DECO_SCREENSHOT=/tmp/x.png c
 cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)
 cargo run -- post-me <room> <thread|main> "text"      # the same as the person (logs in on first use)
 cargo run -- logout                                   # forget the person session in the Keychain
+DECO_PERSON_FILE=bench/out/.home/person.json cargo run  # the person session in that 0600 file, not the Keychain (tests)
+LANG=en_US.UTF-8 cargo run                            # English UI (pt-BR when the locale is Portuguese or unset)
 DECO_ORIGIN=http://127.0.0.1:8797 DECO_NO_BROWSER=1 cargo run -- post-me …  # against a local chat Worker
 DECO_PERSON_FILE=/tmp/p.json DECO_ORIGIN=… cargo run   # live as the person from a file session (no Keychain)
 DECO_LIVE=0 cargo run                                  # force /mcp polling
@@ -80,4 +97,7 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
   `DECO_PROBE=<check>` (src/probe.rs feeds egui scripted input, prints a verdict; posts are swallowed).
 - Score: overall = mean(visual, interactions) (critical checks weigh 3), capped at 79 while a critical check fails
   (parity's cap). Output: `bench/out/<label>/{report.md,report.json,<state>.png}` (web | desktop | diff).
+- `DECO_BENCH_PORT=<port>` runs the reference on another port (two benches at once); `--keep` leaves it up.
+  The person session for writes is a placeholder in `bench/out/.home/person.json` (0600): the local Worker takes the
+  person from DEV_EMAIL on loopback.
 - `bench/GAPS.md`: the prioritized gap list, one subagent task per item.

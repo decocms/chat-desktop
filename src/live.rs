@@ -126,6 +126,9 @@ struct Wire {
     online: Vec<String>,
     #[serde(default)]
     names: HashMap<String, String>,
+    /// The room's members' emails (People, @mentions).
+    #[serde(default)]
+    members: Vec<String>,
     #[serde(default)]
     avatars: HashMap<String, f64>,
     #[serde(default)]
@@ -140,8 +143,6 @@ struct Wire {
     unread: Vec<String>,
     #[serde(default)]
     polls: HashMap<String, Value>,
-    #[serde(default)]
-    members: Vec<String>,
 }
 
 #[derive(Deserialize, Clone, Default)]
@@ -286,6 +287,17 @@ impl Wire {
             messages: self.messages.iter().filter(shown).map(|m| self.message(m, &by_id)).collect(),
             pins: self.pins.clone(),
             you_are: None,
+            // read_room's shape, "email @handle": the handle as the web's mentionPicks makes it (first name, else local part)
+            members: self
+                .members
+                .iter()
+                .map(|e| {
+                    let first = crate::composer::fold(self.names.get(e).and_then(|n| n.split_whitespace().next()).unwrap_or(""));
+                    let local = e.split('@').next().unwrap_or("");
+                    let handle = if first.is_empty() { crate::composer::fold(local.split(['.', '_', '+', '-']).next().unwrap_or(local)) } else { first };
+                    format!("{e} @{handle}")
+                })
+                .collect(),
             live: Some(Extra {
                 me: self.me.clone(),
                 online: self.online.clone(),
@@ -365,11 +377,11 @@ impl Wire {
                 self.polls.insert(id, p["poll"].clone());
             }
             "members" => {
-                if let Some(m) = get(&p["members"]) {
-                    self.members = m;
-                }
                 if let Some(n) = get(&p["names"]) {
                     self.names = n;
+                }
+                if let Some(m) = get(&p["members"]) {
+                    self.members = m;
                 }
                 if let Some(a) = get(&p["avatars"]) {
                     self.avatars = a;
@@ -419,6 +431,7 @@ fn rooms(books: &[Value], seen: &HashMap<String, i64>) -> Vec<RoomRef> {
                 last_activity: n(b, "updated_at").to_string(),
                 unread: unread.map(Into::into),
                 fresh: if unread == Some("human") { (human.max(agent) - read).max(1) as u32 } else { 0 },
+                new_messages: if unread.is_some() { (human.max(agent) - read).max(1) as u64 } else { 0 },
                 room_id: id,
             }
         })

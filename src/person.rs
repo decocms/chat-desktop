@@ -40,6 +40,26 @@ fn http() -> Result<reqwest::blocking::Client> {
     Ok(reqwest::blocking::Client::builder().timeout(Duration::from_secs(30)).build()?)
 }
 
+/// One session per process, shared by posts, uploads and the other writes, so a refresh never races another.
+static SESSION: std::sync::Mutex<Option<Person>> = std::sync::Mutex::new(None);
+
+/// Runs `f` with the person's session for `origin`: the saved one, else a login in the browser (blocks, up to 5 min).
+/// A refused refresh forgets it, so the next call logs in again.
+pub fn with<T>(origin: &str, f: impl FnOnce(&mut Person) -> Result<T>) -> Result<T> {
+    let mut s = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    if s.as_ref().is_none_or(|p| p.origin != origin) {
+        *s = Some(match Person::load(origin) {
+            Some(p) => p,
+            None => Person::login(origin)?,
+        });
+    }
+    let r = f(s.as_mut().expect("session set above"));
+    if r.is_err() && Person::load(origin).is_none() {
+        *s = None;
+    }
+    r
+}
+
 impl Person {
     fn entry(origin: &str) -> Result<keyring::Entry> {
         Ok(keyring::Entry::new(SERVICE, origin)?)
@@ -167,19 +187,22 @@ impl Person {
         Ok(self.access_token.clone())
     }
 
-    /// Post as the person: open the room socket, send `msg`, wait for its answer, close.
-    pub fn post(&mut self, room: &str, thread: &str, text: &str) -> Result<()> {
-        self.command(room, "msg", json!({"thread": thread, "text": text}))
+    /// Post as the person: the room socket's `msg`, with the ids of files uploaded first.
+    pub fn post(&mut self, room: &str, thread: &str, text: &str, files: &[String]) -> Result<()> {
+        self.command(room, thread, json!({"t": "msg", "thread": thread, "text": text, "files": files})).map(|_| ())
     }
 
-    /// One room command as the person on a socket of its own (no live session): open, send, wait for its answer, close.
-    // ponytail: one socket per write; the live room socket (src/live.rs) carries them when the app is live.
-    pub fn command(&mut self, room: &str, method: &str, params: Value) -> Result<()> {
-        let thread = params["thread"].as_str().unwrap_or("main").to_string();
+    /// One room command as the person (the web's socket commands: `msg`, `pin.add`, `pin.del`, `react`…): open the
+    /// room socket on `thread`, send it, wait for its answer, close. Returns the frames that came before the answer.
+    // ponytail: one socket per command; keep one open per room when the app moves reads to the socket too.
+    pub fn command(&mut self, room: &str, thread: &str, cmd: Value) -> Result<Vec<Value>> {
         let mut sock = self.socket(&format!("/ws/{room}?t={thread}"))?;
+        let mut params = cmd;
+        let method = params.as_object_mut().and_then(|o| o.remove("t")).and_then(|t| t.as_str().map(String::from)).unwrap_or_default();
         let msg = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
         sock.send(tungstenite::Message::text(msg.to_string()))?;
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let mut frames = vec![];
         while std::time::Instant::now() < deadline {
             let tungstenite::Message::Text(t) = sock.read()? else { continue };
             let v: Value = serde_json::from_str(&t).unwrap_or_default();
@@ -188,11 +211,55 @@ impl Person {
                 if let Some(e) = v.get("error") {
                     bail!("{method} recusado: {}", e["message"].as_str().unwrap_or(&e.to_string()));
                 }
-                return Ok(());
+                return Ok(frames);
             }
+            frames.push(v);
         }
         bail!("{method} sem resposta em 15 s")
     }
+
+    /// A file into the room, as the web uploads it: the raw body, its type and name in headers.
+    /// Returns its meta ({id, name, type, size, …}); the id goes with the message.
+    pub fn upload(&mut self, room: &str, name: &str, mime: &str, bytes: Vec<u8>) -> Result<Value> {
+        let token = self.token()?;
+        let res = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .build()?
+            .post(format!("{}/api/books/{room}/files", self.origin))
+            .bearer_auth(token)
+            .header("content-type", mime)
+            .header("x-filename", url_encode(name))
+            .body(bytes)
+            .send()?;
+        api_answer(res)
+    }
+
+    /// A JSON POST to the web's API as the person (`/api/books/start`, `/api/friends`, `/api/books/<id>/members`).
+    pub fn api_post(&mut self, path: &str, body: Value) -> Result<Value> {
+        let token = self.token()?;
+        let res = http()?.post(format!("{}{path}", self.origin)).bearer_auth(token).json(&body).send()?;
+        api_answer(res)
+    }
+}
+
+/// The API's JSON answer, or its `{error}` as the error.
+fn api_answer(res: reqwest::blocking::Response) -> Result<Value> {
+    let status = res.status();
+    let v: Value = res.json().unwrap_or_default();
+    if !status.is_success() {
+        bail!("{}", v["error"].as_str().map_or_else(|| status.to_string(), String::from));
+    }
+    Ok(v)
+}
+
+/// encodeURIComponent, for the file name header.
+fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 impl Person {
@@ -251,4 +318,13 @@ fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
         return out;
     }
     bail!("login não terminou em 5 minutos")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn encodes_like_encode_uri_component() {
+        assert_eq!(super::url_encode("print 1.png"), "print%201.png");
+        assert_eq!(super::url_encode("ação.txt"), "a%C3%A7%C3%A3o.txt");
+    }
 }

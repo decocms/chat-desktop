@@ -38,7 +38,7 @@ let worker: ReturnType<typeof Bun.spawn> | null = null;
 let started = false;
 if (!(await up())) {
   started = true;
-  if (!WEB_SRC) throw new Error(`nothing at ${base}: set DECO_BENCH_WEB to a decocms/chat checkout with node_modules`);
+  if (!WEB_SRC && !existsSync(join(REF, "package.json"))) throw new Error(`nothing at ${base}: set DECO_BENCH_WEB to a decocms/chat checkout with node_modules`);
   if (!existsSync(join(REF, "package.json"))) {
     mkdirSync(REF, { recursive: true });
     await $`git -C ${WEB_SRC} archive ${WEB_REF} | tar -x -C ${REF}`;
@@ -200,8 +200,20 @@ await commands(room, [
   say(EPIC, "Abri este épico para acompanhar o bench."),
 ]);
 await agent("post", { room_id: room, thread: EPIC, text: "Vou começar pela captura dos dois lados." });
-await commands(other, [say("main", "Uma sala a mais para o rail.")]);
+// Files for the files pane, in the other room (the captured room stays as before): an image and a text, uploaded as the
+// web does (raw body, type and name in headers; DEV_EMAIL on loopback), then one message carrying both.
+const upload = async (r: string, name: string, type: string, body: Uint8Array | string) => {
+  const res = await fetch(`${base}/api/books/${r}/files`, { method: "POST", headers: { origin: base, "content-type": type, "x-filename": encodeURIComponent(name) }, body });
+  if (!res.ok) throw new Error(`upload ${name} ${res.status}`);
+  return ((await res.json()) as { id: string }).id;
+};
+const files = [
+  await upload(other, "polegar.png", "image/png", readFileSync(join(ROOT, "assets/emoji/1f44d.png"))),
+  await upload(other, "notas.txt", "text/plain", "Notas do bench\nlinha dois\n"),
+];
+await commands(other, [say("main", "Uma sala a mais para o rail."), { ...say("main", "Arquivos do bench"), files }]);
 await ctx0.close();
+console.log(`seeded: room ${room}, other ${other}, epic ${EPIC}`);
 // Live data: her agent is on the message the epic came from (ack lines, the working banner), news in the other room
 // after ana last had it open (the rail's unread badge; page0 had it open until now, which reads what arrives), and a
 // second agent of hers that read the room (a face under the messages: the first one's ack line stands for its own).
@@ -278,7 +290,8 @@ async function captureWeb(s: State) {
 const BIN = join(ROOT, "target/debug/deco-chat-desktop");
 function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc">, extra: Record<string, string> = {}) {
   return {
-    ...process.env, VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: room, DECO_THEME: s.theme,
+    // pt-BR like the web reference (the desktop picks its words by the locale)
+    ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: room, DECO_THEME: s.theme,
     DECO_SIZE: `${s.w}x${s.h}`, ...(s.epic ? { DECO_EPIC: s.epic } : {}), ...(s.doc === false ? { DECO_DOC: "0" } : {}), ...extra,
   };
 }
@@ -539,7 +552,95 @@ const CHECKS: Check[] = [
     await page.waitForTimeout(1000);
     return (await page.locator("[data-chat-message]").count()) > n0;
   } },
+  // composer and navigation: after the live checks (files_panel opens the second room, which reads its news)
+  // ---- composer ----
+  { id: "composer_attach", title: "A file attached to the composer uploads and shows as a chip (Pronto)", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-composer] input[type=file]").first().setInputFiles(join(ROOT, "assets/emoji/1f44d.png"));
+    await page.locator("[data-composer-attachment]", { hasText: "Pronto" }).first().waitFor({ timeout: 8000 });
+    return true;
+  } },
+  { id: "composer_emoji_picker", title: "The emoji button opens the picker and a pick goes into the field", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-composer-emoji], [data-composer] button[aria-label='Emoji']").first().click();
+    await page.locator("[data-emoji-grid] button").first().click(); await page.waitForTimeout(300);
+    return (await field(page).evaluate(fieldText)).includes("💯");
+  } },
+  { id: "composer_mention", title: "@ro suggests @room; Enter puts it in the field", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await field(page).click(); await page.keyboard.type("@ro"); await page.waitForTimeout(300);
+    if (!(await page.locator("[data-composer] [role=listbox]").first().isVisible())) return false;
+    await page.keyboard.press("Enter"); await page.waitForTimeout(300);
+    return /@room\s/.test(await field(page).evaluate(fieldText));
+  } },
+  { id: "composer_draft_per_thread", title: "A draft stays with its thread (main → thread → back)", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await field(page).click(); await page.keyboard.type("rascunho do bench");
+    await page.locator(`[data-epic="${EPIC}"] button, [data-epic="${EPIC}"] a`).first().click(); await page.waitForTimeout(600);
+    await field(page).click(); await page.keyboard.type("x");
+    await page.goBack(); await page.waitForTimeout(600);
+    return (await field(page).evaluate(fieldText)).trim() === "rascunho do bench";
+  } },
+  // ---- navigation ----
+  { id: "search_palette", title: "⌘K opens the search; a thread found by name opens with Enter", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.keyboard.press("Meta+K");
+    await page.locator("[data-search] input").first().waitFor({ timeout: 3000 });
+    await page.keyboard.type("paridade"); await page.waitForTimeout(1500);
+    await page.keyboard.press("Enter"); await page.waitForTimeout(800);
+    return inThread(page);
+  } },
+  { id: "room_search", title: "Typing in the room's search lists the matching messages", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-room-header] input[type=text]").first().fill("aquecendo"); await page.waitForTimeout(800);
+    return (await page.locator("[data-search-hit]").count()) > 0;
+  } },
+  { id: "home_view", title: "The rail's home button opens the home with your rooms", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-app-navigation] button[aria-label^='Caixa de entrada']").first().click(); await page.waitForTimeout(800);
+    return new URL(page.url()).pathname === "/";
+  } },
+  { id: "new_room_dialog", title: "The rail's + opens Nova sala; Enter creates the room", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-app-navigation] button[aria-label='Nova sala']").first().click();
+    await page.locator("#new-room").waitFor({ timeout: 3000 });
+    await page.locator("#new-room").fill("Sala criada pelo bench"); await page.keyboard.press("Enter");
+    await page.waitForURL((u: URL) => /\/b\//.test(u.pathname) && !u.pathname.includes(room), { timeout: 15000 });
+    return true;
+  } },
+  { id: "new_dm_dialog", title: "Nova mensagem to an email outside your rooms sends a request", web: async (page) => {
+    await page.goto(`${base}/`, { waitUntil: "networkidle" });
+    await page.locator("[data-new-message], [data-home-new]").first().click();
+    await page.locator("input[placeholder^='Pessoas das suas salas']").first().fill("bia@example.test");
+    await page.keyboard.press("Enter");
+    await page.getByPlaceholder("Sua primeira mensagem").fill("oi");
+    await page.getByRole("button", { name: "Enviar pedido" }).click();
+    await page.getByText("Pedido enviado", { exact: false }).first().waitFor({ timeout: 8000 });
+    return true;
+  } },
+  { id: "people_panel", title: "Pessoas opens the room's people beside the chat", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-room-pane-button='people']").first().click(); await page.waitForTimeout(500);
+    return (await page.locator("[data-people-panel] [data-person]").count()) > 0;
+  } },
+  { id: "pins_panel", title: "Fixados: + takes a link and pins it", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-pins] button[aria-label='Fixar um link'], [data-pin-empty]").first().click();
+    await page.getByPlaceholder("Cole um link (site, repo, painel…)").fill("https://example.com");
+    await page.getByRole("button", { name: "Fixar", exact: true }).click();
+    await page.locator("[data-pins] [data-pin-id]").first().waitFor({ timeout: 8000 });
+    return true;
+  } },
+  { id: "files_panel", title: "⋮ → Arquivos lists the room's files; a click opens the viewer", web: async (page) => {
+    await page.goto(`${base}/b/${other}`, { waitUntil: "networkidle" });
+    await page.locator("[data-desktop-more]").first().click();
+    await page.locator("[data-desktop-more-item='files']").first().click(); await page.waitForTimeout(500);
+    await page.locator("[data-view='files'] [data-file-id]").first().click(); await page.waitForTimeout(800);
+    return page.locator("[data-file-viewer]").first().isVisible();
+  } },
 ];
+const field = (page: any) => page.locator('[data-composer-field] [contenteditable="true"], [data-composer-field] textarea').first();
+const fieldText = (e: HTMLElement) => (e as HTMLTextAreaElement).value ?? e.innerText;
 
 async function webCheck(c: Check) {
   const page = await webPage({ w: 1360, h: 860, theme: "light" });
@@ -555,7 +656,7 @@ async function desktopCheck(c: Check) {
       await agent("post", { room_id: room, thread: "main", text: `Ao vivo no desktop ${Date.now()}` });
     }
   };
-  const out = await run(desktopEnv(s, { DECO_PROBE: c.id }), 40000, onLine);
+  const out = await run(desktopEnv(s, { DECO_PROBE: c.id, ...(c.id === "files_panel" ? { DECO_ROOM: other } : {}) }), 40000, onLine);
   const line = out.split("\n").reverse().find((l) => l.startsWith("{") && l.includes('"probe"'));
   if (!line) return { pass: false, detail: `no probe answer (${lastRun})` };
   const j = JSON.parse(line);

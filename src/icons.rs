@@ -100,10 +100,6 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             line(&[(19.0, 6.0), (18.0, 20.0), (17.0, 21.0), (7.0, 21.0), (6.0, 20.0), (5.0, 6.0)]);
             line(&[(8.0, 6.0), (8.0, 4.0), (9.0, 3.0), (15.0, 3.0), (16.0, 4.0), (16.0, 6.0)]);
         }
-        Icon::X => {
-            line(&[(18.0, 6.0), (6.0, 18.0)]);
-            line(&[(6.0, 6.0), (18.0, 18.0)]);
-        }
         Icon::Plus => {
             line(&[(5.0, 12.0), (19.0, 12.0)]);
             line(&[(12.0, 5.0), (12.0, 19.0)]);
@@ -171,6 +167,10 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             for (x, y) in [(3.0, 3.0), (14.0, 3.0), (3.0, 14.0), (14.0, 14.0)] {
                 p.rect_stroke(Rect::from_min_max(at(x, y), at(x + 7.0, y + 7.0)), 1.5 * s, st, egui::StrokeKind::Middle);
             }
+        }
+        Icon::X => {
+            line(&[(18.0, 6.0), (6.0, 18.0)]);
+            line(&[(6.0, 6.0), (18.0, 18.0)]);
         }
         Icon::Branch => {
             line(&[(6.0, 3.0), (6.0, 15.0)]);

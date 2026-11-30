@@ -4,21 +4,15 @@
 //! Targets come from `hits`: rects the UI records under stable names while it draws.
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, TouchPhase, Vec2, vec2};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 pub type Hits = HashMap<String, Rect>;
 
-/// One frame's input, or a target found by name when the script gets there (a toolbar drawn only on hover, a menu
-/// drawn only once opened): `At(name, true)` clicks its centre, `At(name, false)` only moves the pointer there.
-pub enum Step {
-    Ev(Vec<Event>),
-    At(String, bool),
-}
-
 pub struct Probe {
     pub name: String,
-    frames: Option<VecDeque<Step>>,
-    /// Frames spent waiting on an `At` target.
+    frames: Option<std::collections::VecDeque<Step>>,
+    /// A file the next frame drops on the window (the composer's drop).
+    pub drop: Option<std::path::PathBuf>,
     waited: u32,
     pub left: u32,
     /// A number the verdict compares against (doc width before a drag, scroll offset before a wheel).
@@ -27,7 +21,41 @@ pub struct Probe {
     pub sent: Option<String>,
 }
 
-pub fn click(at: Pos2) -> Vec<Vec<Event>> {
+/// A file the probe drops on the window, as winit would.
+#[derive(Debug)]
+pub struct PathDrop(pub std::path::PathBuf);
+
+impl egui::DroppedFile for PathDrop {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// One frame's input, or a click on a target that appears only after the steps before it (a dialog's button).
+#[derive(Clone)]
+pub enum Step {
+    Frame(Vec<Event>),
+    Click(&'static str),
+    /// Moves the pointer onto a target (a message, to bring up its hover toolbar).
+    Hover(&'static str),
+}
+
+pub fn steps(frames: Vec<Vec<Event>>) -> Vec<Step> {
+    frames.into_iter().map(Step::Frame).collect()
+}
+
+pub fn text(s: &str) -> Vec<Step> {
+    vec![Step::Frame(vec![Event::Text(s.into())])]
+}
+
+pub fn wait(n: usize) -> Vec<Step> {
+    (0..n).map(|_| Step::Frame(vec![])).collect()
+}
+
+fn click(at: Pos2) -> Vec<Vec<Event>> {
     let b = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
     vec![vec![Event::PointerMoved(at)], vec![b(true)], vec![b(false)]]
 }
@@ -60,7 +88,7 @@ fn wheel(at: Pos2, delta: Vec2) -> Vec<Vec<Event>> {
 impl Probe {
     pub fn from_env() -> Option<Self> {
         let name = std::env::var("DECO_PROBE").ok()?;
-        Some(Self { name, frames: None, waited: 0, left: 20, before: f32::NAN, sent: None })
+        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None })
     }
 
     pub fn started(&self) -> bool {
@@ -106,45 +134,75 @@ impl Probe {
             "task_toggle" => at("task_check").map(click),
             "thread_card_opens" => at("thread_card").map(click),
             "message_hover_toolbar" => at("message").map(|m| vec![vec![Event::PointerMoved(m)], vec![], vec![]]),
-            name if name.starts_with("write_") => {
-                let steps = crate::actions::probe_script(name);
-                self.frames = Some(steps.into());
-                return true;
-            }
             _ => Some(vec![]),
+        };
+        let cmd = |k| steps(key(k, Modifiers::COMMAND));
+        let enter = || steps(key(Key::Enter, Modifiers::NONE));
+        let tap = |n: &'static str| vec![Step::Click(n)];
+        // Composer and navigation checks: steps that click targets as they appear.
+        let flow: Option<Vec<Step>> = match self.name.as_str() {
+            "composer_attach" => {
+                self.drop = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/emoji/1f44d.png").into());
+                Some(wait(3))
+            }
+            "composer_emoji_picker" => Some([tap("emoji_button"), wait(3), tap("emoji_first"), wait(3)].concat()),
+            "composer_mention" => Some([tap("composer"), text("@ro"), wait(3), enter(), wait(2)].concat()),
+            "composer_draft_per_thread" => Some(
+                [tap("composer"), text("rascunho do bench"), wait(2), tap("epic_row"), wait(4), tap("composer"), text("x"), wait(2), cmd(Key::OpenBracket), wait(4)].concat(),
+            ),
+            "search_palette" => Some([cmd(Key::K), wait(3), text("paridade"), wait(150), enter(), wait(4)].concat()),
+            "room_search" => Some([tap("room_search"), text("aquecendo"), wait(4)].concat()),
+            "home_view" => Some([tap("rail_home"), wait(4)].concat()),
+            "new_room_dialog" => Some([tap("rail_new"), wait(3), text("Sala criada pelo bench"), wait(1), enter(), wait(3)].concat()),
+            "new_dm_dialog" => Some([tap("rail_home"), wait(3), tap("new_dm"), wait(3), text("bia@example.test"), wait(3), tap("dm_person"), wait(3), text("oi"), tap("dm_send"), wait(3)].concat()),
+            "people_panel" => Some([tap("people_button"), wait(4)].concat()),
+            "pins_panel" => Some([tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
+            "files_panel" => Some([tap("more"), wait(3), tap("more_files"), wait(3), tap("file_tile"), wait(3)].concat()),
+            w if w.starts_with("write_") => Some(crate::actions::probe_script(w)),
+            _ => None,
+        };
+        let script = match (flow, script) {
+            (Some(f), _) => Some(f),
+            (None, s) => s.map(steps),
         };
         match script {
             Some(s) => {
-                self.frames = Some(s.into_iter().map(Step::Ev).collect());
+                self.frames = Some(s.into());
                 true
             }
             None => false,
         }
     }
 
-    /// The next frame's events; None once the script is over. A named target not drawn yet waits (up to 10 s).
+    /// The next frame's events (a Click resolves its target in this frame's `hits`, waiting up to 5 s for it to
+    /// appear); None once the script is over.
     pub fn next(&mut self, hits: &Hits) -> Option<Vec<Event>> {
-        let q = self.frames.as_mut()?;
-        match q.pop_front()? {
-            Step::Ev(e) => Some(e),
-            Step::At(name, press) => match hits.get(&name).filter(|r| r.is_positive()) {
-                Some(r) => {
-                    let c = r.center();
-                    let f = if press { click(c) } else { vec![vec![Event::PointerMoved(c)], vec![], vec![]] };
-                    for e in f.into_iter().rev() {
-                        q.push_front(Step::Ev(e));
-                    }
-                    Some(vec![])
+        let frames = self.frames.as_mut()?;
+        let step = frames.pop_front()?;
+        let (Step::Click(name) | Step::Hover(name)) = step.clone() else {
+            let Step::Frame(e) = step else { unreachable!() };
+            return Some(e);
+        };
+        match hits.get(name).filter(|r| r.is_positive()) {
+            Some(r) if matches!(step, Step::Hover(_)) => {
+                frames.push_front(Step::Frame(vec![]));
+                frames.push_front(Step::Frame(vec![]));
+                Some(vec![Event::PointerMoved(r.center())])
+            }
+            Some(r) => {
+                let mut c = steps(click(r.center()));
+                let Step::Frame(first) = c.remove(0) else { unreachable!() };
+                for s in c.into_iter().rev() {
+                    frames.push_front(s);
                 }
-                None => {
-                    self.waited += 1;
-                    if self.waited > 600 {
-                        self.report(false, &format!("target {name} was never drawn"));
-                    }
-                    q.push_front(Step::At(name, press));
-                    Some(vec![])
-                }
-            },
+                Some(first)
+            }
+            None if self.waited < 300 => {
+                self.waited += 1;
+                frames.push_front(step);
+                Some(vec![])
+            }
+            None => Some(vec![]), // never appeared: the verdict will say what is missing
         }
     }
 

@@ -8,7 +8,7 @@
 use crate::api::{Message, Room, display_text};
 use crate::icons::{self, Icon};
 use crate::md::semibold;
-use crate::probe::{Step, key};
+use crate::probe::{Step, key, steps, text, wait};
 use crate::theme::Palette;
 use crate::{App, Cmd, View, person};
 use egui::{Color32, FontId, Frame, Key, Margin, Modifiers, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
@@ -95,7 +95,7 @@ pub fn answer_of<'a>(room: &'a Room, m: &Message) -> Option<&'a Message> {
     room.messages.iter().filter(|a| a.reply_to == Some(m.id) && author(a) == author(m) && !a.by_agent).min_by_key(|a| a.id)
 }
 
-/// Emoji as drawn: without the emoji presentation selector (egui's emoji font draws the bare glyph).
+/// Emoji in a tooltip line: without the presentation selector (the font draws the bare glyph).
 fn glyph(e: &str) -> String {
     e.replace('\u{fe0f}', "")
 }
@@ -242,7 +242,7 @@ impl App {
                 let fg = if resp.hovered() || open { p.foreground } else { p.muted_fg };
                 let name = match item {
                     Bar::React(e) => {
-                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, glyph(e), FontId::proportional(15.0), p.foreground);
+                        crate::emoji::paint(ui, Rect::from_center_size(r.center(), Vec2::splat(18.0)), e);
                         format!("tb_react_{e}")
                     }
                     Bar::Picker => {
@@ -293,7 +293,7 @@ impl App {
                     if resp.hovered() {
                         ui.painter().rect_filled(r.shrink(2.0), 8.0, p.accent);
                     }
-                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, glyph(e), FontId::proportional(18.0), p.foreground);
+                    crate::emoji::paint(ui, Rect::from_center_size(r.center(), Vec2::splat(22.0)), e);
                     self.hits.insert(format!("pick_{e}"), r);
                     if resp.clicked() {
                         picked = Some(e.to_string());
@@ -420,10 +420,9 @@ impl App {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             for (e, who) in &all {
                 let yours = who.iter().any(|w| w == &me);
-                let g = ui.painter().layout_no_wrap(glyph(e), FontId::proportional(15.0), p.foreground);
                 let count_color = if yours { if p.background.r() < 128 { PURPLE } else { Color32::from_rgb(0x6a, 0x58, 0xd6) } } else { p.muted_fg };
                 let c = ui.painter().layout_no_wrap(who.len().to_string(), if yours { semibold(12.0) } else { FontId::proportional(12.0) }, count_color);
-                let w = 8.0 + g.size().x + 6.0 + c.size().x + 8.0;
+                let w = 8.0 + 16.0 + 6.0 + c.size().x + 8.0;
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
                 let (fill, edge) = if yours {
                     (PURPLE.gamma_multiply(if resp.hovered() { 0.25 } else { 0.15 }), PURPLE.gamma_multiply(0.6))
@@ -431,8 +430,8 @@ impl App {
                     (p.muted, if resp.hovered() { p.border } else { Color32::TRANSPARENT })
                 };
                 ui.painter().rect(r, 12.0, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
-                ui.painter().galley(pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0), g.clone(), p.foreground);
-                ui.painter().galley(pos2(r.left() + 8.0 + g.size().x + 6.0, r.center().y - c.size().y / 2.0), c, count_color);
+                crate::emoji::paint(ui, Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 8.0), Vec2::splat(16.0)), e);
+                ui.painter().galley(pos2(r.left() + 8.0 + 16.0 + 6.0, r.center().y - c.size().y / 2.0), c, count_color);
                 self.hits.entry("reaction_chip".into()).or_insert(r);
                 let names: Vec<String> = who.iter().map(|w| self.name_of(w)).collect();
                 let people = match names.len() {
@@ -554,9 +553,9 @@ impl App {
     }
 
     /// The composer's send while it answers a message: `msg` with `reply_to`. False when it answers nothing.
-    pub fn send_reply(&mut self, thread: &str, text: &str) -> bool {
+    pub fn send_reply(&mut self, thread: &str, text: &str, files: &[String]) -> bool {
         let Some(id) = self.acts.reply.take() else { return false };
-        self.act("msg", json!({"thread": thread, "text": text, "reply_to": id, "client_id": client_id()}), None);
+        self.act("msg", json!({"thread": thread, "text": text, "files": files, "reply_to": id, "client_id": client_id()}), None);
         true
     }
 
@@ -855,34 +854,32 @@ pub fn write_verdict(error: &Option<String>, done: u32, sent: Option<&str>, wait
 
 /// The input of each `write_*` check (bench/bench.ts seeds the target and verifies the server after).
 pub fn probe_script(name: &str) -> Vec<Step> {
-    let at = |n: &str| Step::At(n.into(), true);
-    let hover = |n: &str| Step::At(n.into(), false);
-    let wait = |n: usize| (0..n).map(|_| Step::Ev(vec![])).collect::<Vec<_>>();
-    let typed = |t: &str| vec![Step::Ev(vec![egui::Event::Text(t.into())])];
-    let keys = |k: Key, m: Modifiers| key(k, m).into_iter().map(Step::Ev).collect::<Vec<_>>();
+    let at = |n: &'static str| vec![Step::Click(n)];
+    let hover = |n: &'static str| vec![Step::Hover(n)];
+    let keys = |k: Key, m: Modifiers| steps(key(k, m));
     let enter = || keys(Key::Enter, Modifiers::NONE);
-    let steps: Vec<Vec<Step>> = match name {
-        "write_react" => vec![vec![hover("target"), at("tb_react_👍")]],
-        "write_react_picker" => vec![vec![hover("target"), at("tb_picker")], wait(3), vec![at("pick_🎉")]],
-        "write_reaction_chip" => vec![vec![at("reaction_chip")]],
-        "write_reply" => vec![vec![hover("target"), at("tb_reply")], wait(3), vec![at("composer")], typed("resposta do desktop"), enter()],
-        "write_thread_start" => vec![vec![hover("target"), at("tb_thread")]],
-        "write_edit" => vec![vec![hover("target"), at("tb_edit")], wait(3), keys(Key::A, Modifiers::COMMAND), typed("editada no desktop"), enter()],
-        "write_delete" => vec![vec![hover("target"), at("tb_more")], wait(3), vec![at("menu_delete")], wait(3), vec![at("confirm_ok")]],
-        "write_task_toggle" => vec![vec![at("task_check")]],
-        "write_task_add" => vec![vec![at("new_task")], typed("task do desktop"), enter()],
-        "write_task_rename" => vec![vec![at("task_title")], wait(3), keys(Key::A, Modifiers::COMMAND), typed("renomeada no desktop"), enter()],
-        "write_task_owner" => vec![vec![at("task_owner")], wait(3), vec![at("owner_other")]],
-        "write_thread_status" => vec![vec![at("status_pill")], wait(3), vec![at("status_review")]],
-        "write_choice" => vec![vec![at("choice_0")], wait(3), vec![at("composer")], enter()],
-        "write_choice_multi" => vec![vec![at("choice_0")], wait(2), vec![at("choice_1")], wait(3), vec![at("composer")], enter()],
-        "write_card_answer" => vec![vec![at("card_answer")]],
-        "write_permission" => vec![vec![at("perm_aprovar")], wait(3), vec![at("confirm_ok")]],
-        "write_poll_vote" => vec![vec![at("vote_0")]],
-        "write_poll_close" => vec![vec![at("poll_close")], wait(3), vec![at("confirm_ok")]],
+    let all = || keys(Key::A, Modifiers::COMMAND);
+    match name {
+        "write_react" => [hover("target"), at("tb_react_👍"), wait(3)].concat(),
+        "write_react_picker" => [hover("target"), at("tb_picker"), wait(3), at("pick_🎉"), wait(3)].concat(),
+        "write_reaction_chip" => [at("reaction_chip"), wait(3)].concat(),
+        "write_reply" => [hover("target"), at("tb_reply"), wait(3), at("composer"), text("resposta do desktop"), enter(), wait(3)].concat(),
+        "write_thread_start" => [hover("target"), at("tb_thread"), wait(3)].concat(),
+        "write_edit" => [hover("target"), at("tb_edit"), wait(3), all(), text("editada no desktop"), enter(), wait(3)].concat(),
+        "write_delete" => [hover("target"), at("tb_more"), wait(3), at("menu_delete"), wait(3), at("confirm_ok"), wait(3)].concat(),
+        "write_task_toggle" => [at("task_check"), wait(3)].concat(),
+        "write_task_add" => [at("new_task"), text("task do desktop"), enter(), wait(3)].concat(),
+        "write_task_rename" => [at("task_title"), wait(3), all(), text("renomeada no desktop"), enter(), wait(3)].concat(),
+        "write_task_owner" => [at("task_owner"), wait(3), at("owner_other"), wait(3)].concat(),
+        "write_thread_status" => [at("status_pill"), wait(3), at("status_review"), wait(3)].concat(),
+        "write_choice" => [at("choice_0"), wait(3), at("composer"), enter(), wait(3)].concat(),
+        "write_choice_multi" => [at("choice_0"), wait(2), at("choice_1"), wait(3), at("composer"), enter(), wait(3)].concat(),
+        "write_card_answer" => [at("card_answer"), wait(3)].concat(),
+        "write_permission" => [at("perm_aprovar"), wait(3), at("confirm_ok"), wait(3)].concat(),
+        "write_poll_vote" => [at("vote_0"), wait(3)].concat(),
+        "write_poll_close" => [at("poll_close"), wait(3), at("confirm_ok"), wait(3)].concat(),
         _ => vec![],
-    };
-    steps.into_iter().flatten().collect()
+    }
 }
 
 #[cfg(test)]
