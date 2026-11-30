@@ -518,6 +518,41 @@ const CHECKS: Check[] = [
     await page.locator("[data-chat-message]").last().hover(); await page.waitForTimeout(300);
     return page.locator("[data-message-toolbar]").first().isVisible();
   } },
+  // Live (src/live.rs): what only the room socket as the person gives.
+  { id: "live_message", title: "A new message shows up without a reload", critical: true, web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-chat-message]").first().waitFor({ timeout: 15000 });
+    const text = `Ao vivo no web ${Date.now()}`;
+    await agent("post", { room_id: room, thread: "main", text });
+    return page.locator("[data-chat-message]", { hasText: text }).first().waitFor({ timeout: 10000 }).then(() => true, () => false);
+  } },
+  { id: "receipts_drawn", title: "Readers' faces (receipts) under the last message they got", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    return (await page.locator("[data-reader-read]").count()) > 0;
+  } },
+  { id: "acks_drawn", title: "An agent's ack line (\"está fazendo isso\") under its message", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    return (await page.locator("[data-ack-state]").count()) > 0;
+  } },
+  { id: "presence_drawn", title: "Your online dot", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    return page.locator('[data-status-dot="online"]').first().isVisible();
+  } },
+  { id: "unread_pill", title: "The rail marks a room with news (unread badge)", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.waitForTimeout(800);
+    return (await page.locator('[data-room-badge^="unread"]').count()) > 0;
+  } },
+  { id: "older_on_scroll", title: "Scrolling to the top loads older messages", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    const n0 = await page.locator("[data-chat-message]").count();
+    const b = await page.locator("[data-room-chat]").first().boundingBox();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    for (let i = 0; i < 12; i++) { await page.mouse.wheel(0, -4000); await page.waitForTimeout(250); }
+    await page.waitForTimeout(1000);
+    return (await page.locator("[data-chat-message]").count()) > n0;
+  } },
+  // composer and navigation: after the live checks (files_panel opens the second room, which reads its news)
   // ---- composer ----
   { id: "composer_attach", title: "A file attached to the composer uploads and shows as a chip (Pronto)", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
@@ -602,40 +637,6 @@ const CHECKS: Check[] = [
     await page.locator("[data-desktop-more-item='files']").first().click(); await page.waitForTimeout(500);
     await page.locator("[data-view='files'] [data-file-id]").first().click(); await page.waitForTimeout(800);
     return page.locator("[data-file-viewer]").first().isVisible();
-  } },
-  // Live (src/live.rs): what only the room socket as the person gives.
-  { id: "live_message", title: "A new message shows up without a reload", critical: true, web: async (page) => {
-    await page.goto(url(), { waitUntil: "networkidle" });
-    await page.locator("[data-chat-message]").first().waitFor({ timeout: 15000 });
-    const text = `Ao vivo no web ${Date.now()}`;
-    await agent("post", { room_id: room, thread: "main", text });
-    return page.locator("[data-chat-message]", { hasText: text }).first().waitFor({ timeout: 10000 }).then(() => true, () => false);
-  } },
-  { id: "receipts_drawn", title: "Readers' faces (receipts) under the last message they got", web: async (page) => {
-    await page.goto(url(), { waitUntil: "networkidle" });
-    return (await page.locator("[data-reader-read]").count()) > 0;
-  } },
-  { id: "acks_drawn", title: "An agent's ack line (\"está fazendo isso\") under its message", web: async (page) => {
-    await page.goto(url(), { waitUntil: "networkidle" });
-    return (await page.locator("[data-ack-state]").count()) > 0;
-  } },
-  { id: "presence_drawn", title: "Your online dot", web: async (page) => {
-    await page.goto(url(), { waitUntil: "networkidle" });
-    return page.locator('[data-status-dot="online"]').first().isVisible();
-  } },
-  { id: "unread_pill", title: "The rail marks a room with news (unread badge)", web: async (page) => {
-    await page.goto(url(), { waitUntil: "networkidle" });
-    await page.waitForTimeout(800);
-    return (await page.locator('[data-room-badge^="unread"]').count()) > 0;
-  } },
-  { id: "older_on_scroll", title: "Scrolling to the top loads older messages", web: async (page) => {
-    await page.goto(url(), { waitUntil: "networkidle" });
-    const n0 = await page.locator("[data-chat-message]").count();
-    const b = await page.locator("[data-room-chat]").first().boundingBox();
-    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
-    for (let i = 0; i < 12; i++) { await page.mouse.wheel(0, -4000); await page.waitForTimeout(250); }
-    await page.waitForTimeout(1000);
-    return (await page.locator("[data-chat-message]").count()) > n0;
   } },
 ];
 const field = (page: any) => page.locator('[data-composer-field] [contenteditable="true"], [data-composer-field] textarea').first();

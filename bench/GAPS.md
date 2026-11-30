@@ -27,6 +27,7 @@ drafts per room/thread, ⌘K, the home (inbox layout of the reference), Nova sal
 viewer, Fixados, and item 11 (UI text by `LANG`). The visual states don't show any of it (closed by default), so the
 regions stay where round 2 left them; the twelve new checks pass on both sides.
 | live (room socket as the person, 21 checks) | **93** | 86.5 | 100 | 76.1 | 79.8 | 97.4 | 93.1 | 98.4 | 78.5 |
+| merged (live + composer/navigation, 33 checks; unread_pill inconclusive on the web, as on main) | **93** | 86.5 | 100 | 76.1 | 79.8 | 97.4 | 93.1 | 98.4 | 78.5 |
 
 Round 2 (2026-11-30): messages as the web's (generated faces from boring.ts `beam`, "claude de ana", GMT-3, 24 px
 lines, receipts of your own agent, the working banner by the web's 3-minute fallback, reply line, choices, file
