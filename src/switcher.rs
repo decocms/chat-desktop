@@ -53,7 +53,9 @@ impl Switcher {
 
     /// Opens on the previous room (Shift: the last one, as ⌘⇧Tab).
     pub fn start(&mut self, rooms: &[RoomRef], current: Option<&str>, back: bool) {
+        // one row, like ⌘Tab: the 12 most recent rooms (⌘K reaches the rest)
         self.items = order(rooms, &self.mru, current);
+        self.items.truncate(12);
         if self.items.is_empty() {
             return;
         }
