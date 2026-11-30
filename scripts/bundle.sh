@@ -1,14 +1,14 @@
 #!/bin/sh
-# deco.chat.app in target/: a release build wrapped in a macOS bundle by hand (Info.plist, and the icon of
+# deco.chat Desktop.app in target/: a release build wrapped in a macOS bundle by hand (Info.plist, and the icon of
 # decocms/chat's own tray app, tray/icons/icon.icns, copied to assets/AppIcon.icns). No bun, no cargo-bundle.
 # Not signed with a certificate and not notarized (only the linker's ad hoc signature): it runs on this Mac.
 # Copy it to /Applications yourself if you want it there.
-#   scripts/bundle.sh          → target/deco.chat.app
-#   open target/deco.chat.app
+#   scripts/bundle.sh          → target/deco.chat Desktop.app
+#   open "target/deco.chat Desktop.app"
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --release
-APP="target/deco.chat.app"
+APP="target/deco.chat Desktop.app"
 VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 rm -rf "${APP:?}"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -19,8 +19,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>deco.chat</string>
-  <key>CFBundleDisplayName</key><string>deco.chat</string>
+  <key>CFBundleName</key><string>deco.chat Desktop</string>
+  <key>CFBundleDisplayName</key><string>deco.chat Desktop</string>
   <key>CFBundleIdentifier</key><string>com.decocms.chat.desktop</string>
   <key>CFBundleExecutable</key><string>deco-chat-desktop</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
