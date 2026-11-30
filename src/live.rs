@@ -41,6 +41,12 @@ pub struct Extra {
     pub origins: Vec<Message>,
     /// The room socket is up (false while it reconnects).
     pub connected: bool,
+    /// The room's decision log and reminders (shared/room.ts DecisionSchema, ReminderSchema), as sent.
+    pub decisions: Vec<Value>,
+    pub reminders: Vec<Value>,
+    /// The last `docVersions` ({epic, versions: [{id, by, msg_id, ts, size}]}) and `docVersion` ({id, epic, text, by, ts}) answers.
+    pub doc_versions: Option<Value>,
+    pub doc_version: Option<Value>,
 }
 
 impl Extra {
@@ -131,6 +137,14 @@ struct Wire {
     acks: Vec<Ack>,
     #[serde(default)]
     pins: Vec<Value>,
+    #[serde(default)]
+    decisions: Vec<Value>,
+    #[serde(default)]
+    reminders: Vec<Value>,
+    #[serde(skip)]
+    doc_versions: Option<Value>,
+    #[serde(skip)]
+    doc_version: Option<Value>,
     #[serde(default)]
     full: Vec<String>,
     #[serde(default)]
@@ -297,6 +311,10 @@ impl Wire {
                 thread: thread.to_string(),
                 origins: self.origins.iter().filter(|o| !self.messages.iter().any(|m| m.id == o.id)).map(|m| self.message(m, &by_id)).collect(),
                 connected,
+                decisions: self.decisions.clone(),
+                reminders: self.reminders.clone(),
+                doc_versions: self.doc_versions.clone(),
+                doc_version: self.doc_version.clone(),
             }),
         }
     }
@@ -368,6 +386,10 @@ impl Wire {
                 }
             }
             "pins" => self.pins = get(&p["pins"]).unwrap_or_default(),
+            "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
+            "reminders" => self.reminders = get(&p["reminders"]).unwrap_or_default(),
+            "docVersions" => self.doc_versions = Some(p.clone()),
+            "docVersion" => self.doc_version = Some(p.clone()),
             "receipts" => self.receipts = get(&p["receipts"]).unwrap_or_default(),
             "acks" => self.acks = get(&p["acks"]).unwrap_or_default(),
             "ackRows" => {
@@ -431,6 +453,8 @@ enum In {
     /// The thread on screen: `thread.open` (the server reads it for you; it leaves the unread ones).
     Thread(String),
     Older { thread: String, before: Option<i64> },
+    /// A command for the open room (`{"t": method, …params}`), sent with an id: a refusal comes back as an error.
+    Send(Value),
 }
 
 pub struct Live {
@@ -450,6 +474,11 @@ impl Live {
     /// The page of `thread` before message `before` (None = its newest), 100 at a time.
     pub fn older(&self, thread: &str, before: Option<i64>) {
         let _ = self.tx.send(In::Older { thread: thread.into(), before });
+    }
+
+    /// A room command over the open room's socket (`doc`, `doc.versions`, `decision.del`, `reminder.*`…).
+    pub fn send(&self, cmd: Value) {
+        let _ = self.tx.send(In::Send(cmd));
     }
 }
 
@@ -616,6 +645,13 @@ impl<F: Fn(Out)> Worker<F> {
                 }
                 self.thread = t;
                 self.emit_room();
+            }
+            In::Send(mut params) => {
+                let method = params.as_object_mut().and_then(|o| o.remove("t")).and_then(|t| t.as_str().map(String::from)).unwrap_or_default();
+                self.next += 1;
+                if let Some((_, l)) = self.room.as_mut() {
+                    l.send(json!({"jsonrpc": "2.0", "id": format!("c-{}", self.next), "method": method, "params": params}));
+                }
             }
             In::Older { thread, before } => {
                 let key = (thread.clone(), before.unwrap_or(0));

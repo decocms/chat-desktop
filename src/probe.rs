@@ -156,6 +156,13 @@ impl Probe {
             "people_panel" => Some([tap("people_button"), wait(4)].concat()),
             "pins_panel" => Some([tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
             "files_panel" => Some([tap("more"), wait(3), tap("more_files"), wait(3), tap("file_tile"), wait(3)].concat()),
+            // the doc side (doc_edit.rs, board.rs): these write to the bench's local room, as the web's checks do
+            "doc_edit_saves" => Some([tap("doc_edit"), wait(5), tap("doc_editor"), text(" Editado pelo desktop"), wait(40), tap("doc_edit"), wait(10)].concat()),
+            "doc_versions" => Some([tap("doc_versions"), wait(5), tap("doc_version_1"), wait(10)].concat()),
+            "decisions_panel" => Some([tap("more"), wait(3), tap("more_decisions"), wait(4), tap("decision_del"), wait(3), tap("decision_confirm"), wait(5)].concat()),
+            "reminders_panel" => Some(
+                [tap("more"), wait(3), tap("more_reminders"), wait(4), tap("rem_new"), wait(3), tap("rem_name"), text("lembrete-do-desktop"), wait(1), tap("rem_text"), text("Todo dia às 9h: resumo da sala."), wait(2), tap("rem_save"), wait(5)].concat(),
+            ),
             _ => None,
         };
         let script = match (flow, script) {

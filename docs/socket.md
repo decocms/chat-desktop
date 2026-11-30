@@ -40,7 +40,8 @@ First frame: `state` (shared/room.ts `RoomSnapshotSchema`). Fields used here:
 | `receipts` | agents' read cursors: `{agent, email, who, read, delivered, ts}` (14 days, ≤20) |
 | `acks` | agents on messages: `{msg_id, agent, email, who, status: doing/done/idle/blocked/dismissed, ts, note}` |
 | `counts`, `full` | real message count per thread; threads sent whole |
-| `pins`, `files`, `reminders`, `polls`, `decisions`, `suggestions`, `briefs`, `requests` | (not drawn by the desktop yet) |
+| `reminders`, `decisions` | the Lembretes and Decisões panes (src/board.rs) |
+| `pins`, `files`, `polls`, `suggestions`, `briefs`, `requests` | (not drawn by the desktop yet) |
 
 Events (shared/events.ts) and what the desktop does with them:
 
@@ -62,10 +63,15 @@ Events (shared/events.ts) and what the desktop does with them:
 | `acks` / `ackRows` | `acks` | replaced / merged by (msg_id, agent) |
 | `older` | `thread, messages, more` | page merged; `more: false` → thread complete |
 | `pins` | `pins` | replaced |
-| `typing`, `files`, `fileAdd`, `openSide`, `openApp`, `openDoc`, `reminders`, `decisions`, `poll`, `suggestions`, `requests`, `briefs`, `docNotes`, `docVersions`, `docVersion`, `conns`, `error`, `blocked` | | ignored for now |
+| `decisions` / `reminders` | `decisions` / `reminders` | replaced (the Decisões and Lembretes panes) |
+| `docVersions` / `docVersion` | `epic, versions` / `id, epic, text, by, ts` | kept (the doc bar's versions; an old one) |
+| `typing`, `files`, `fileAdd`, `openSide`, `openApp`, `openDoc`, `poll`, `suggestions`, `requests`, `briefs`, `docNotes`, `conns`, `error`, `blocked` | | ignored for now |
 
 Commands used: `thread.open {thread}`, `older {thread, before?}` (100 messages of a thread before an id; none = its newest; answers with
-`ackRows` for that page and `older`), `doc.get {epic}`, `msg {thread, text, reply_to?, files?}` (src/person.rs posts).
+`ackRows` for that page and `older`), `doc.get {epic}`, `msg {thread, text, reply_to?, files?}` (src/person.rs posts), and from the doc side
+(`Live::send`, with an id): `doc {text, epic}` (the server does not echo it to the sender: `doc.get` after it reads
+back what it kept), `doc.versions {epic}`, `doc.version {id}`, `decision.del {id}`, `reminder.enable {id, on}`,
+`reminder.delete {id}`.
 Others the server takes: `react`, `ack.dismiss`, `task.*`, `epic.*`, `doc`, `title`, `pin.*`, `vote`, `poll.*`,
 `files.get`, `brief.*`, `reminder.*`, `suggestion`, `decision.del`.
 
