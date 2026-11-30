@@ -1,6 +1,7 @@
 mod api;
 mod apps;
 mod chart;
+mod icons;
 mod md;
 mod native_app;
 mod person;
@@ -11,8 +12,9 @@ use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
 use chrono::{DateTime, Local};
 use egui::{
     Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Key,
-    Layout, Margin, RichText, Sense, Stroke, Vec2, vec2,
+    Layout, Margin, RichText, Sense, Stroke, Vec2, pos2, vec2,
 };
+use icons::Icon;
 use md::semibold;
 use native_app::NativeApp;
 use person::Person;
@@ -592,6 +594,17 @@ fn nav_row(ui: &mut egui::Ui, selected: bool, p: &Palette, add: impl FnOnce(&mut
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A 32 px ghost icon button (the web's IconButton size="icon"): muted glyph, hover fill.
+fn icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+    let hover = resp.hovered();
+    if hover {
+        ui.painter().rect_filled(rect, 8.0, p.sidebar_accent);
+    }
+    icons::paint(ui.painter(), rect, icon, 16.0, if hover { p.foreground } else { p.muted_fg });
+    resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Empty chrome drags the window (the title bar is hidden); a double-click zooms, as macOS title bars do.
 /// Call before the area's widgets: those drawn after it win the pointer.
 fn window_drag(ui: &mut egui::Ui, rect: egui::Rect, id: &str) {
@@ -616,6 +629,12 @@ impl eframe::App for App {
         let p = palette(&ctx);
         apply_visuals(&ctx, &p);
         self.rail(ui, &p);
+        // The room is a rounded card on the chrome colour, 7 px from the top and 6 from the right and bottom (web).
+        let full = ui.available_rect_before_wrap();
+        let surface = egui::Rect::from_min_max(full.min + vec2(0.0, 7.0), full.max - vec2(6.0, 6.0));
+        window_drag(ui, egui::Rect::from_min_max(full.min, pos2(full.max.x, surface.min.y)), "surface_drag");
+        ui.painter().rect_filled(surface, 16.0, p.background);
+        let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("room").max_rect(surface.shrink(1.0)));
         self.sidebar(ui, &p);
         self.top_bar(ui, &p);
         let mut rest = ui.available_rect_before_wrap();
@@ -646,6 +665,9 @@ impl eframe::App for App {
         if let Some((doc, max)) = handle {
             self.doc_handle(ui, doc, max, &p);
         }
+        // Square corners of the panels inside, covered by the chrome colour, then the card's outline.
+        ui.painter().rect_stroke(surface, 16.0, Stroke::new(8.0, p.sidebar), egui::StrokeKind::Outside);
+        ui.painter().rect_stroke(surface, 16.0, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
         self.run_probe(&ctx);
         self.maybe_screenshot(&ctx);
     }
@@ -777,7 +799,7 @@ impl App {
 
     fn sidebar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         egui::Panel::left("sidebar")
-            .exact_size(272.0)
+            .exact_size(271.0)
             .resizable(false)
             .frame(Frame::new().fill(p.sidebar).inner_margin(8).stroke(Stroke::new(1.0, p.border)))
             .show(ui, |ui| {
@@ -1089,13 +1111,11 @@ impl App {
             });
     }
 
+    /// The web's composer (web/features/composer/ChatField.svelte): one muted rounded-xl row, min 56 px,
+    /// `+` at the left, the field (15 px, grows up to 10 lines), emoji, mic and a round send at the right.
     fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let placeholder = match self.current_epic() {
-            Some(e) => format!("Responder em {}", e.title),
-            None => "Mensagem para a sala".to_string(),
-        };
         egui::Panel::bottom("composer")
-            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 16, top: 4, bottom: 16 }))
+            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 24, top: 4, bottom: 8 }))
             .show_separator_line(false)
             .show(ui, |ui| {
                 if let Some(err) = &self.error {
@@ -1113,29 +1133,37 @@ impl App {
                     self.send_draft();
                 }
                 Frame::new()
-                    .fill(p.card)
-                    .corner_radius(18.0)
-                    .stroke(Stroke::new(1.0, if focused { p.input } else { p.border }))
-                    .shadow(egui::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(if focused { 20 } else { 13 }) })
-                    .inner_margin(Margin::symmetric(14, 12))
+                    .fill(p.muted)
+                    .corner_radius(12.0)
+                    .stroke(Stroke::new(1.0, if focused { p.subtle_fg } else { p.input }))
+                    .inner_margin(Margin::symmetric(6, 11))
                     .show(ui, |ui| {
-                        ui.set_min_height(96.0);
-                        let field = ui.add(
-                            egui::TextEdit::multiline(&mut self.draft)
-                                .id(id)
-                                .hint_text(placeholder)
-                                .frame(Frame::NONE)
-                                .desired_rows(3)
-                                .desired_width(f32::INFINITY),
-                        );
-                        self.hits.insert("composer".into(), field.rect);
-                        ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.visuals_mut().weak_text_color = Some(p.subtle_fg); // the placeholder's colour
+                        // ponytail: centred, not bottom-aligned, while the field grows (egui's Align::Max takes the panel's height)
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            icon_button(ui, Icon::Plus, p, "Anexar (em breve)");
+                            let w = ui.available_width() - 3.0 * 34.0;
+                            let field = ui.add(
+                                egui::TextEdit::multiline(&mut self.draft)
+                                    .id(id)
+                                    .hint_text(RichText::new("Mensagem…").size(15.0))
+                                    .font(FontId::proportional(15.0))
+                                    .frame(Frame::NONE)
+                                    .margin(Margin { left: 12, right: 6, top: 6, bottom: 6 })
+                                    .desired_rows(1)
+                                    .desired_width(w),
+                            );
+                            self.hits.insert("composer".into(), field.rect);
+                            icon_button(ui, Icon::Smile, p, "Emoji (em breve)");
+                            icon_button(ui, Icon::Mic, p, "Ditar (em breve)");
                             let ready = !self.draft.trim().is_empty() && !self.sending;
-                            let btn = egui::Button::new(RichText::new(if self.sending { "…" } else { "↑" }).font(semibold(15.0)).color(p.primary_fg))
-                                .fill(if ready { p.primary } else { p.subtle_fg })
-                                .corner_radius(16.0)
-                                .min_size(Vec2::splat(32.0));
-                            if ui.add_enabled(ready, btn).clicked() {
+                            let (rect, send) = ui.allocate_exact_size(Vec2::splat(32.0), if ready { Sense::click() } else { Sense::hover() });
+                            let fill = if ready { p.primary } else { theme::mix(p.muted, p.primary, 0.4) };
+                            ui.painter().circle_filled(rect.center(), 16.0, fill);
+                            icons::paint(ui.painter(), rect, Icon::ArrowUp, 16.0, p.primary_fg);
+                            if send.on_hover_text("Enviar").clicked() {
                                 self.send_draft();
                             }
                         });

@@ -26,6 +26,10 @@ pub struct Palette {
     /// Delta text: a good change and a bad one.
     pub good: Color32,
     pub bad: Color32,
+    /// The room surface's outline (the web's rounded card over the chrome).
+    pub edge: Color32,
+    /// The web's green "Marcar feito".
+    pub success: Color32,
 }
 
 const fn hex(v: u32) -> Color32 {
@@ -53,6 +57,8 @@ pub const LIGHT: Palette = Palette {
     series: [hex(0x257de0), hex(0xf47230), hex(0x00b894), hex(0xf2a600), hex(0xee7fac), hex(0x008a17), hex(0x6a4ce2), hex(0xec4647)],
     good: hex(0x006c10),
     bad: hex(0xc62f30),
+    edge: hex(0xdedddb),
+    success: hex(0x009a41),
 };
 
 pub const DARK: Palette = Palette {
@@ -76,6 +82,8 @@ pub const DARK: Palette = Palette {
     series: [hex(0x338ced), hex(0xe76624), hex(0x00a888), hex(0xd28e05), hex(0xe24d8b), hex(0x0aac23), hex(0x9887ef), hex(0xeb6263)],
     good: hex(0x53c556),
     bad: hex(0xeb6263),
+    edge: hex(0x242424),
+    success: hex(0x006a1e),
 };
 
 /// Agent provider from the `via`/model name, same regexes as web/lib/components/agent.ts.
@@ -109,4 +117,10 @@ pub fn initials(name: &str) -> String {
         .take(2)
         .flat_map(char::to_uppercase)
         .collect()
+}
+
+/// `a` moved towards `b` by `t` (0..1): the web's `bg-x/NN` over a known background.
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }

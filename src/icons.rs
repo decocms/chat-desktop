@@ -1,0 +1,137 @@
+//! The few Lucide icons the chrome uses (the web's icon set), drawn with egui's painter from their
+//! 24-unit paths: no icon font to load. Stroke 2 units, as Lucide's.
+// ponytail: hand-traced subset; embed a Lucide font when the list grows past a screen (GAPS #24).
+
+use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, vec2};
+
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Search,
+    User,
+    Users,
+    Doc,
+    MoreV,
+    Plus,
+    Smile,
+    Mic,
+    ArrowUp,
+    ArrowLeft,
+    ArrowRight,
+    CircleCheck,
+    Circle,
+    ChevronDown,
+    Check,
+    ReplyBack,
+}
+
+/// Draws `icon` centred in `rect` at `size` px.
+pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
+    let c = rect.center();
+    let s = size / 24.0;
+    let at = |x: f32, y: f32| c + vec2((x - 12.0) * s, (y - 12.0) * s);
+    let st = Stroke::new((2.0 * s).max(1.1), color);
+    let line = |pts: &[(f32, f32)]| p.add(Shape::line(pts.iter().map(|&(x, y)| at(x, y)).collect(), st));
+    let circle = |x: f32, y: f32, r: f32| p.circle_stroke(at(x, y), r * s, st);
+    let dot = |x: f32, y: f32| p.circle_filled(at(x, y), 1.25 * s.max(0.8), color);
+    // arc of centre (x, y), radius r, from a0 to a1 degrees (0 = right, 90 = down)
+    let arc = |x: f32, y: f32, r: f32, a0: f32, a1: f32| {
+        let pts: Vec<Pos2> = (0..=12)
+            .map(|i| {
+                let a = (a0 + (a1 - a0) * i as f32 / 12.0).to_radians();
+                at(x + r * a.cos(), y + r * a.sin())
+            })
+            .collect();
+        p.add(Shape::line(pts, st));
+    };
+    match icon {
+        Icon::Search => {
+            circle(11.0, 11.0, 8.0);
+            line(&[(21.0, 21.0), (16.65, 16.65)]);
+        }
+        Icon::User => {
+            circle(12.0, 7.0, 4.0);
+            line(&[(5.0, 21.0), (5.0, 19.0)]);
+            arc(9.0, 19.0, 4.0, 180.0, 270.0);
+            line(&[(9.0, 15.0), (15.0, 15.0)]);
+            arc(15.0, 19.0, 4.0, 270.0, 360.0);
+            line(&[(19.0, 19.0), (19.0, 21.0)]);
+        }
+        Icon::Users => {
+            circle(9.0, 7.0, 4.0);
+            line(&[(2.0, 21.0), (2.0, 19.0)]);
+            arc(6.0, 19.0, 4.0, 180.0, 270.0);
+            line(&[(6.0, 15.0), (12.0, 15.0)]);
+            arc(12.0, 19.0, 4.0, 270.0, 360.0);
+            line(&[(16.0, 19.0), (16.0, 21.0)]);
+            arc(16.0, 7.0, 3.9, -75.0, 75.0);
+            arc(18.0, 19.0, 4.0, 290.0, 360.0);
+            line(&[(22.0, 19.0), (22.0, 21.0)]);
+        }
+        Icon::Doc => {
+            p.rect_stroke(Rect::from_min_max(at(5.0, 3.0), at(19.0, 21.0)), 2.0 * s, st, egui::StrokeKind::Middle);
+            line(&[(9.0, 8.0), (15.0, 8.0)]);
+            line(&[(9.0, 12.0), (15.0, 12.0)]);
+            line(&[(9.0, 16.0), (13.0, 16.0)]);
+        }
+        Icon::MoreV => {
+            dot(12.0, 5.0);
+            dot(12.0, 12.0);
+            dot(12.0, 19.0);
+        }
+        Icon::Plus => {
+            line(&[(5.0, 12.0), (19.0, 12.0)]);
+            line(&[(12.0, 5.0), (12.0, 19.0)]);
+        }
+        Icon::Smile => {
+            circle(12.0, 12.0, 10.0);
+            arc(12.0, 11.0, 4.5, 30.0, 150.0);
+            dot(9.0, 9.0);
+            dot(15.0, 9.0);
+        }
+        Icon::Mic => {
+            p.rect_stroke(Rect::from_min_max(at(9.0, 2.0), at(15.0, 15.0)), 3.0 * s, st, egui::StrokeKind::Middle);
+            line(&[(19.0, 10.0), (19.0, 11.0)]);
+            arc(12.0, 11.0, 7.0, 0.0, 180.0);
+            line(&[(5.0, 11.0), (5.0, 10.0)]);
+            line(&[(12.0, 18.0), (12.0, 22.0)]);
+        }
+        Icon::ArrowUp => {
+            line(&[(5.0, 12.0), (12.0, 5.0), (19.0, 12.0)]);
+            line(&[(12.0, 5.0), (12.0, 19.0)]);
+        }
+        Icon::ArrowLeft => {
+            line(&[(12.0, 19.0), (5.0, 12.0), (12.0, 5.0)]);
+            line(&[(5.0, 12.0), (19.0, 12.0)]);
+        }
+        Icon::ArrowRight => {
+            line(&[(12.0, 5.0), (19.0, 12.0), (12.0, 19.0)]);
+            line(&[(5.0, 12.0), (19.0, 12.0)]);
+        }
+        Icon::CircleCheck => {
+            circle(12.0, 12.0, 10.0);
+            line(&[(9.0, 12.0), (11.0, 14.0), (15.0, 10.0)]);
+        }
+        Icon::Circle => {
+            circle(12.0, 12.0, 10.0);
+        }
+        Icon::ChevronDown => {
+            line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]);
+        }
+        Icon::Check => {
+            line(&[(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)]);
+        }
+        Icon::ReplyBack => {
+            line(&[(9.0, 14.0), (4.0, 9.0), (9.0, 4.0)]);
+            line(&[(4.0, 9.0), (14.5, 9.0)]);
+            arc(14.5, 14.5, 5.5, -90.0, 90.0);
+            line(&[(14.5, 20.0), (11.0, 20.0)]);
+        }
+    }
+}
+
+/// Allocates a `size` square in the layout and draws the icon in it.
+pub fn icon(ui: &mut egui::Ui, icon: Icon, size: f32, color: Color32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
+    paint(ui.painter(), rect, icon, size, color);
+    resp
+}
