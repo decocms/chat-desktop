@@ -37,6 +37,8 @@ pub struct Palette {
     pub destructive_fg: Color32,
     /// The web's text-agent-claude (the rail's turning ✻).
     pub agent_claude: Color32,
+    /// bg-popover (light #fffffd, dark oklch(22% 0 0)).
+    pub popover: Color32,
 }
 
 const fn hex(v: u32) -> Color32 {
@@ -70,6 +72,7 @@ pub const LIGHT: Palette = Palette {
     destructive: hex(0xdf2225),
     destructive_fg: hex(0xffffff),
     agent_claude: hex(0xd97757),
+    popover: hex(0xfffffd),
 };
 
 pub const DARK: Palette = Palette {
@@ -100,6 +103,7 @@ pub const DARK: Palette = Palette {
     destructive: hex(0xee3533),
     destructive_fg: hex(0xfcf3f3),
     agent_claude: hex(0xe07f55),
+    popover: hex(0x1b1b1b),
 };
 
 /// Agent provider from the `via`/model name, same regexes as web/lib/components/agent.ts.
@@ -107,7 +111,7 @@ pub fn agent_glyph(via: &str) -> (&'static str, Color32, Color32) {
     let v = via.to_lowercase();
     if v.contains("codex") || v.contains("gpt") || v.contains("openai") {
         ("◎", hex(0x111111), Color32::WHITE)
-    } else if v.contains("gemini") || v.contains("antigravity") {
+    } else if v.contains("gemini") || v.contains("antigravity") || v == "agy" {
         ("✦", hex(0x4f7cf0), Color32::WHITE)
     } else if v.contains("cursor") {
         ("▲", hex(0x2b2b2b), Color32::WHITE)

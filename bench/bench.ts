@@ -182,6 +182,24 @@ await ctxBia2.close();
 await switchOn(room, () => agent("open_doc", { room_id: room }, token2), http);
 for (let i = 0; i < 2; i++) await agent("read_room", { room_id: room }, token2);
 
+// The foot's agent picker: ana's agent @claude on a computer "avatar", as the app's runner registers it (an MCP session
+// of hers, then claude_rooms with the machine and that session), on and listening in the room at 28% of its context.
+// write_agent_switch turns it on in the write room (seeded off there).
+const hex16 = () => [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+const SID = `s_${hex16()}`, MID = `m_${hex16()}`;
+const asRunner = (name: string, args: Record<string, unknown>) => fetch(`${base}/mcp`, {
+  method: "POST",
+  headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "mcp-session-id": SID, "x-deco-chat-context": "56000/200000" },
+  body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+}).then((r) => r.json());
+const agentsOf = async (r: string) => (await (await fetch(`${base}/api/books/${r}/agents`, { headers: { origin: base } })).json()) as any;
+await asRunner("wait_for_messages", { room_id: room, timeout_seconds: 0 });
+await asRunner("claude_rooms", { machine: { id: MID, name: "avatar", kind: "herdr", agent: "claude" }, agents: [SID] });
+const PERSONA: string = (await agentsOf(room)).personas?.[0]?.id ?? "";
+if (!PERSONA) throw new Error("no agent (persona) for the picker");
+await post(`/api/books/${room}/delivery`, { persona: PERSONA, on: true });
+await asRunner("wait_for_messages", { room_id: room, timeout_seconds: 0 });
+
 // Desktop reads with the test agent's token, from a scratch VIBEBOOK_HOME (never ~/.vibebook).
 const home = join(ROOT, "bench/out/.home");
 writeHome(home, token, personTok);
@@ -190,7 +208,8 @@ console.log(`person token: scope "${personTok.scope ?? "?"}"${/\bperson\b/.test(
 
 // ---------- states ----------
 /** `people`: the right pane shows People & agents instead of the doc (web: vb.restingPane; desktop: DECO_SIDE). */
-type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean; people?: boolean; room?: string };
+/** `agents`: the foot's agent picker open (web: a click on the row; desktop: DECO_AGENTS_OPEN). */
+type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean; people?: boolean; room?: string; agents?: boolean };
 const STATES: State[] = [
   { name: "main-light", w: 1360, h: 860, theme: "light" },
   { name: "main-dark", w: 1360, h: 860, theme: "dark" },
@@ -200,6 +219,8 @@ const STATES: State[] = [
   { name: "epic-narrow", w: 1000, h: 720, theme: "light", epic: EPIC },
   { name: "people-light", w: 1360, h: 860, theme: "light", people: true },
   { name: "people-dark", w: 1360, h: 860, theme: "dark", people: true },
+  { name: "agents-light", w: 1360, h: 860, theme: "light", agents: true },
+  { name: "agents-dark", w: 1360, h: 860, theme: "dark", agents: true },
   // one message card per state, in the cards room's threads
   ...CARDS.cards.map((c: any): State => ({ name: `card-${c.name}`, w: 1360, h: 860, theme: "light", epic: cardEpic(c.name), room: croom })),
 ].filter((s) => !only || only.includes(s.name));
@@ -211,6 +232,7 @@ const REGIONS: Record<string, string> = {
   composer: "[data-room-composer]",
   doc: "[data-room-document]",
   people: "[data-people-panel]",
+  agents: "[data-slot='popover-content']:has([data-agent-personas])",
 };
 type Box = { x: number; y: number; w: number; h: number };
 
@@ -233,6 +255,10 @@ async function captureWeb(s: State) {
   const page = await webPage(s);
   await page.goto(url(s.epic, s.room), { waitUntil: "networkidle" });
   await page.locator("[data-chat-message]").first().waitFor({ timeout: 15000 });
+  if (s.agents) {
+    await page.locator("[data-agent-summary]").first().click();
+    await page.locator("[data-agent-personas]").first().waitFor({ timeout: 8000 });
+  }
   await page.mouse.move(1, s.h - 1);
   await page.waitForTimeout(800);
   const png = await page.screenshot();
@@ -250,12 +276,12 @@ async function captureWeb(s: State) {
 }
 
 const BIN = join(ROOT, "target/debug/deco-chat-desktop");
-function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "people" | "room">, extra: Record<string, string> = {}) {
+function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "people" | "room" | "agents">, extra: Record<string, string> = {}) {
   return {
     // pt-BR like the web reference (the desktop picks its words by the locale)
     ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: s.room ?? room, DECO_THEME: s.theme,
     DECO_SIZE: `${s.w}x${s.h}`, ...(s.epic ? { DECO_EPIC: s.epic } : {}), ...(s.doc === false ? { DECO_DOC: "0" } : {}),
-    ...(s.people ? { DECO_SIDE: "people" } : {}), ...extra,
+    ...(s.people ? { DECO_SIDE: "people" } : {}), ...(s.agents ? { DECO_AGENTS_OPEN: "1" } : {}), ...extra,
   };
 }
 let lastRun = "";
@@ -899,6 +925,17 @@ CHECKS.push(W("write_open_org", "People: 'Aberta pra @domínio' opens the room t
     await sw.click();
   },
   verify: async () => { const o = await orgOf(); return [!!o.domain && o.org === o.domain, `org ${JSON.stringify(o)}`]; },
+}));
+
+// The foot's agent picker (web agents/AgentPersonas.svelte): the agent's switch turns it on in this room, as the person
+// over HTTP (POST /api/books/<id>/delivery {persona, on}). Seeded off in the write room; landed = the room's agents say on.
+CHECKS.push(W("write_agent_switch", "Foot: the agent picker's switch turns your agent on in this room", {
+  seed: async () => (await post(`/api/books/${wroom}/delivery`, { persona: PERSONA, on: false }), {}),
+  web: async (page) => {
+    await page.locator("[data-agent-summary]").first().click();
+    await page.locator(`[data-agent-persona="${PERSONA}"] [data-slot='switch']`).first().click();
+  },
+  verify: async () => { const p = (await agentsOf(wroom)).personas?.find((x: any) => x.id === PERSONA); return [p?.on === true, `persona ${JSON.stringify(p)}`]; },
 }));
 
 // People's row actions (web people/api.ts), each on a fresh test person in the write room; landed = the room's state.

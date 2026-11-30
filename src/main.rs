@@ -1,4 +1,5 @@
 mod actions;
+mod agents;
 mod api;
 mod apps;
 mod avatar;
@@ -387,6 +388,8 @@ struct App {
     board: board::Board,
     /// Ctrl+Tab's room switcher (switcher.rs).
     switcher: switcher::Switcher,
+    /// The foot's agent picker (agents.rs).
+    picker: agents::Picker,
 }
 
 enum DocApp {
@@ -486,6 +489,7 @@ impl App {
                 pinned: std::env::var_os("DECO_SWITCHER").is_some(),
                 ..Default::default()
             },
+            picker: Default::default(),
         };
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
@@ -1319,6 +1323,10 @@ impl App {
                     Some(_) => return,
                 }
             }
+            "write_agent_switch" => match people::people_verdict(&self.nav, "delivery", self.frames_loaded > 1500) {
+                None => return,
+                Some(v) => v,
+            },
             w if w.starts_with("write_people_") => match people::people_verdict(&self.nav, &w["write_people_".len()..], self.frames_loaded > 1500) {
                 None => return,
                 Some(v) => v,
@@ -1645,36 +1653,23 @@ impl App {
             self.people_reads(&id); // /api/books/<id>/agents, as People
         }
         let me = self.me.clone();
-        let agents = self.nav.agents.as_ref().filter(|(r, _)| Some(r) == self.room_id.as_ref()).map(|(_, v)| v.clone());
-        let rows = agents.as_ref().map(|v| people::agent_rows(v, &me, &me)).unwrap_or_default();
+        let data = self.nav.agents.as_ref().filter(|(r, _)| Some(r) == self.room_id.as_ref()).map(|(_, v)| v.clone());
+        let rows = data.as_ref().map(|v| people::agent_rows(v, &me, &me)).unwrap_or_default();
         // 1: your agent (AgentFoot's `foot`): none / off / down / working / listening
         let agent = egui::Rect::from_min_max(foot.min + vec2(4.0, 4.0), pos2(foot.right() - 4.0, foot.top() + 52.0));
         let resp = ui.interact(agent, egui::Id::new("agent_foot"), Sense::click());
         self.hits.insert("agent_foot".into(), agent);
         let listening: Vec<&people::AgentRow> = rows.iter().filter(|r| r.listening).collect();
-        let busy = room.live.as_ref().is_some_and(|l| l.acks.iter().any(|a| a.email == me && a.status == "doing"));
-        let (status, dot) = match (rows.is_empty(), listening.len(), rows.iter().any(|r| r.on)) {
-            (true, _, _) => (i18n::tr("não conectado").to_string(), None),
-            (_, 0, false) => (i18n::tr("desligado nesta sala").to_string(), Some(p.muted_fg)),
-            (_, 0, true) => (i18n::tr("computador offline").to_string(), Some(p.series[3])),
-            _ if busy => (i18n::tr("trabalhando").to_string(), Some(p.brand)),
-            (_, 1, _) => (
-                match listening[0].ctx {
-                    Some(c) => format!("{} · {c}%", i18n::tr("ouvindo")),
-                    None => i18n::tr("ouvindo").to_string(),
-                },
-                Some(p.brand),
-            ),
-            (_, n, _) => (i18n::trf("{n} ouvindo", &[("n", &n.to_string())]), Some(p.brand)),
-        };
+        let busy = agents::busy(room, &me, live_ui::now_ms());
+        let (status, dot) = agents::foot(data.as_ref(), &me, busy, p);
         if resp.hovered() {
             ui.painter().rect_filled(agent, 8.0, p.sidebar_accent);
         }
         let tile = egui::Rect::from_center_size(pos2(agent.left() + 24.0, agent.center().y), Vec2::splat(28.0));
         let lead = listening.first().copied().or_else(|| rows.iter().find(|r| r.on));
-        match (lead, dot) {
-            (Some(a), Some(dot)) => {
-                let (glyph, bg, fg) = theme::agent_glyph(&a.via);
+        match dot {
+            Some(dot) => {
+                let (glyph, bg, fg) = theme::agent_glyph(lead.map_or("claude", |a| a.via.as_str()));
                 ui.painter().rect_filled(tile, 8.0, bg);
                 ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(14.0), fg);
                 let c = tile.right_bottom() - vec2(3.0, 3.0);
@@ -1689,10 +1684,10 @@ impl App {
         let tx = tile.right() + 10.0;
         let title = if listening.len() > 1 { i18n::tr("Seus agents") } else { i18n::tr("Seu agent") };
         ui.painter().text(pos2(tx, agent.center().y - 8.0), egui::Align2::LEFT_CENTER, title, FontId::proportional(14.0), p.foreground);
-        let sub_c = if dot == Some(p.series[3]) { p.series[3] } else { p.muted_fg };
+        let sub_c = if status == i18n::tr("computador offline") { p.warning } else { p.muted_fg };
         ui.painter().text(pos2(tx, agent.center().y + 9.0), egui::Align2::LEFT_CENTER, &status, FontId::proportional(12.0), sub_c);
-        if rows.is_empty() {
-            // the web's "Conectar" (its setup popover; here the row's list says what is missing)
+        if dot.is_none() {
+            // the web's "Conectar": opens the picker on its three ways in
             let g = ui.painter().layout_no_wrap(i18n::tr("Conectar").into(), semibold(12.5), p.primary_fg);
             let pill = egui::Rect::from_min_max(pos2(agent.right() - 8.0 - g.size().x - 24.0, agent.center().y - 13.0), pos2(agent.right() - 8.0, agent.center().y + 13.0));
             ui.painter().rect_filled(pill, 13.0, p.primary);
@@ -1700,21 +1695,8 @@ impl App {
         } else {
             icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(agent.right() - 18.0, agent.center().y), Vec2::splat(16.0)), Icon::ChevronsUpDown, 16.0, p.muted_fg);
         }
-        egui::Popup::menu(&resp.on_hover_cursor(egui::CursorIcon::PointingHand)).width(260.0).show(|ui| {
-            ui.label(RichText::new(i18n::tr("Seus agents")).size(12.0).color(p.muted_fg));
-            if rows.is_empty() {
-                ui.label(RichText::new(i18n::tr("Nenhum agent aqui ainda")).color(p.muted_fg));
-            }
-            for r in &rows {
-                let name = r.name.as_ref().map(|n| format!("@{n}")).unwrap_or_else(|| "agent".into());
-                let what = if r.listening { i18n::tr("ouvindo") } else if !r.on { i18n::tr("desligado") } else { "—" };
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(theme::agent_glyph(&r.via).0).color(p.claude_name));
-                    ui.label(RichText::new(format!("{name} {}", r.repo.as_deref().unwrap_or(""))).color(p.foreground));
-                    ui.label(RichText::new(what).size(12.0).color(p.muted_fg));
-                });
-            }
-        });
+        let toggled = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+        self.agent_picker(ui.ctx(), agent, toggled, p);
         // 2: you
         let you = egui::Rect::from_min_max(pos2(foot.left() + 4.0, agent.bottom() + 2.0), pos2(foot.right() - 4.0, agent.bottom() + 46.0));
         let resp = ui.interact(you, egui::Id::new("account_row"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
