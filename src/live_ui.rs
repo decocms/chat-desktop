@@ -1,6 +1,6 @@
 //! What only the live room gives, drawn as the web draws it: the footer under a message (web chat/MessageFooter.svelte:
 //! ack lines "✻ claude-2 de ana está fazendo isso · agora", and the readers' faces with ✓/✓✓), who is working in a
-//! thread (chat/model.ts threadWorkers), the rail's unread badges (rooms/RoomAvatar.svelte), your presence dot, the
+//! thread (chat/model.ts threadWorkers), the rail's badges (app-navigation/RailRoom.svelte), your presence dot, the
 //! older-page request when the list is scrolled to the top, and the bench checks of all that.
 
 use crate::api::{Message, Room, RoomRef};
@@ -295,19 +295,77 @@ pub fn badge(ui: &mut egui::Ui, text: &str, tone: Color32, p: &Palette) {
     ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
 }
 
-/// The web's unread mark on a rail tile (rooms/RoomAvatar.svelte): an 8 pt dot on the tile's left edge, where the rail
-/// draws its pill, ringed in the rail colour; people wrote = foreground, only agents = muted.
-pub fn unread_badge(painter: &egui::Painter, tile: Rect, r: &RoomRef, selected: bool, p: &Palette, hits: &mut Hits) {
-    let color = match r.unread.as_deref() {
-        _ if selected => return,
-        Some("human") => p.foreground,
-        Some("agent") => p.muted_fg,
-        _ => return,
-    };
-    let c = pos2(tile.left() - 2.0, tile.center().y);
-    painter.circle_filled(c, 6.0, p.sidebar);
-    painter.circle_filled(c, 4.0, color);
-    hits.insert("unread_pill".into(), Rect::from_center_size(c, Vec2::splat(8.0)));
+/// A rail tile's marks, as the web's RailRoom / RailPill / RoomAvatar (`rail`) / railBadges.ts draw them on the 36 pt
+/// tile: new messages as the 4×8 pill on the rail's left edge (`edge`; people wrote = foreground, only agents = muted;
+/// the open room has its bar instead), an agent working as the turning ✻ off the bottom left corner, a call as the green
+/// speaker inside the top right, and what waits on you as the red number inside the bottom right. `spin`: the ✻'s turn
+/// (0..1, one turn a second, the web's animate-spin). True while the ✻ turns (the caller keeps repainting).
+pub fn rail_badges(painter: &egui::Painter, tile: Rect, edge: f32, r: &RoomRef, selected: bool, spin: f32, p: &Palette, hits: &mut Hits) -> bool {
+    if !selected {
+        if let Some(color) = match r.unread.as_deref() {
+            Some("human") => Some(p.foreground),
+            Some("agent") => Some(p.muted_fg),
+            _ => None,
+        } {
+            let pill = Rect::from_min_size(pos2(edge, tile.center().y - 4.0), vec2(4.0, 8.0));
+            painter.rect_filled(pill, egui::CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, color);
+            hits.insert("unread_pill".into(), pill);
+        }
+    }
+    let busy = r.busy_until > now_ms();
+    if busy {
+        // size-4 on the sidebar's fill, -bottom-1.5 -left-1.5; the ✻ text-xs in agent-claude, turning
+        let c = pos2(tile.left() + 2.0, tile.bottom() - 2.0);
+        painter.circle_filled(c, 8.0, p.sidebar);
+        let g = painter.layout_no_wrap("✻".into(), FontId::proportional(12.0), p.agent_claude);
+        let at = c - g.rect.size() / 2.0;
+        painter.add(egui::epaint::TextShape::new(at, g, p.agent_claude).with_angle_and_anchor(spin * std::f32::consts::TAU, egui::Align2::CENTER_CENTER));
+        hits.insert("rail_busy".into(), Rect::from_center_size(c, Vec2::splat(16.0)));
+    }
+    if r.call.is_some() {
+        // CallBadge corner="top": size-4 bg-success, ring-2 in the sidebar colour, -top-0.5 -right-0.5, the speaker 10 px
+        let c = pos2(tile.right() - 6.0, tile.top() + 6.0);
+        painter.circle_filled(c, 10.0, p.sidebar);
+        painter.circle_filled(c, 8.0, p.success);
+        crate::icons::paint(painter, Rect::from_center_size(c, Vec2::splat(10.0)), crate::icons::Icon::Volume, 10.0, Color32::WHITE);
+        hits.insert("rail_call".into(), Rect::from_center_size(c, Vec2::splat(16.0)));
+    }
+    if r.waits > 0 {
+        hits.insert("rail_count".into(), count_badge(painter, tile.max + vec2(2.0, 2.0), r.waits, p));
+    }
+    busy
+}
+
+/// A rail tile's tooltip (RailRoom: the title, then roomStatus: call, waits, news, busy).
+pub fn rail_tip(r: &RoomRef) -> String {
+    let mut lines = vec![];
+    if let Some(names) = &r.call {
+        lines.push(crate::i18n::tr("Na call: {names}").replace("{names}", names));
+    }
+    if r.waits > 0 {
+        lines.push(crate::i18n::tr("{n} esperando você").replace("{n}", &r.waits.to_string()));
+    }
+    match r.unread.as_deref() {
+        Some("human") => lines.push(crate::i18n::tr("mensagens novas de pessoas").into()),
+        Some("agent") => lines.push(crate::i18n::tr("só agents escreveram").into()),
+        _ => {}
+    }
+    if r.busy_until > now_ms() {
+        lines.push(crate::i18n::tr("um agent está trabalhando aqui").into());
+    }
+    if lines.is_empty() { r.title.clone() } else { format!("{}\n{}", r.title, lines.join(" · ")) }
+}
+
+/// The web's red Count at a rail tile's corner (railBadges.ts RAIL_COUNT: h-4 min-w-4 px-1 text-2xs, ringed 2 pt in the
+/// sidebar colour), its bottom right at `corner`. Its rect.
+pub fn count_badge(painter: &egui::Painter, corner: egui::Pos2, n: u32, p: &Palette) -> Rect {
+    let g = painter.layout_no_wrap(n.to_string(), FontId::proportional(11.0), p.destructive_fg);
+    let w = (g.size().x + 8.0).max(16.0);
+    let rect = Rect::from_min_max(corner - vec2(w, 16.0), corner);
+    painter.rect_filled(rect.expand(2.0), 10.0, p.sidebar);
+    painter.rect_filled(rect, 8.0, p.destructive);
+    painter.galley(rect.center() - g.size() / 2.0, g, p.destructive_fg);
+    rect
 }
 
 /// Your status dot (the sidebar foot): lime while the room socket has you online, muted while it reconnects.
@@ -378,6 +436,13 @@ pub fn probe_verdict(name: &str, room: Option<&Room>, thread: &str, before: f32,
         "acks_drawn" => (hits.contains_key("ack_line"), format!("live: {live}, ack line drawn: {}", hits.contains_key("ack_line"))),
         "presence_drawn" => (hits.contains_key("presence"), format!("live: {live}, online dot drawn: {}", hits.contains_key("presence"))),
         "unread_pill" => (hits.contains_key("unread_pill"), format!("live: {live}, unread badge drawn: {}", hits.contains_key("unread_pill"))),
+        "rail_badges" => {
+            let drawn = ["unread_pill", "rail_busy", "rail_count", "cube_count"].map(|k| hits.contains_key(k));
+            if !drawn.iter().all(|d| *d) && !waited {
+                return None; // /api/me not in yet
+            }
+            (drawn.iter().all(|d| *d), format!("live: {live}, unread pill / busy ✻ / tile count / cube count drawn: {drawn:?}"))
+        }
         "room_icon_rail" => {
             let drawn = hits.contains_key("rail_icon");
             if !drawn && !waited {

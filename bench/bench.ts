@@ -157,6 +157,12 @@ console.log(`seeded: room ${room}, other ${other}, epic ${EPIC}, writes ${wroom}
 // second agent of hers that read the room (a face under the messages: the first one's ack line stands for its own).
 await agent("ack", { room_id: room, message_id: anchor, model: "claude-2", status: "doing" });
 await agent("post", { room_id: other, thread: "main", text: "Novidade na outra sala." });
+// bia (a person) writes there too: the rail's pill is the strong one (news from people)
+await joins(other, BIA);
+const ctxBia2 = await browser.newContext(PT);
+await ctxBia2.addCookies([{ name: "dev_as", value: BIA, url: base }]);
+await seeder(base, await ctxBia2.newPage()).commands(other, [say("main", "Oi Ana, dá uma olhada aqui quando puder.")]);
+await ctxBia2.close();
 // A new agent starts off in the room, and at its top (nothing new): switched on, its second read is "visto".
 await switchOn(room, () => agent("open_doc", { room_id: room }, token2), http);
 for (let i = 0; i < 2; i++) await agent("read_room", { room_id: room }, token2);
@@ -492,7 +498,16 @@ const CHECKS: Check[] = [
   { id: "unread_pill", title: "The rail marks a room with news (unread badge)", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
     await page.waitForTimeout(800);
-    return (await page.locator('[data-room-badge^="unread"]').count()) > 0;
+    return (await page.locator('[data-rail-pill="human"], [data-rail-pill="agent"]').count()) > 0;
+  } },
+  // seeded: bia's line in the other room (news from a person), her agent's line there (a wait: the red number), the
+  // doing ack in the bench room (busy ✻), and the cube's count (every wait)
+  { id: "rail_badges", title: "The rail draws the web's badges: news pill, busy ✻, a room's red number, the cube's number", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.waitForTimeout(800);
+    const n = (q: string) => page.locator(`[data-app-navigation] ${q}`).count();
+    return (await n('[data-rail-pill="human"], [data-rail-pill="agent"]')) > 0 && (await n('[data-room-badge="busy"]')) > 0
+      && (await n("[data-wait-badge]")) > 0 && (await n("[data-count]")) > (await n("[data-wait-badge]"));
   } },
   { id: "room_icon_rail", title: "The rail draws a room's icon (not its marble) when it has one", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });

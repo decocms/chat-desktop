@@ -29,6 +29,11 @@ pub struct Palette {
     pub edge: Color32,
     /// The web's green "Marcar feito".
     pub success: Color32,
+    /// The red notification number (Count: bg-destructive, text-destructive-foreground).
+    pub destructive: Color32,
+    pub destructive_fg: Color32,
+    /// The web's text-agent-claude (the rail's turning ✻).
+    pub agent_claude: Color32,
 }
 
 const fn hex(v: u32) -> Color32 {
@@ -57,6 +62,9 @@ pub const LIGHT: Palette = Palette {
     bad: hex(0xc62f30),
     edge: hex(0xdedddb),
     success: hex(0x009a41),
+    destructive: hex(0xdf2225),
+    destructive_fg: hex(0xffffff),
+    agent_claude: hex(0xd97757),
 };
 
 pub const DARK: Palette = Palette {
@@ -81,6 +89,10 @@ pub const DARK: Palette = Palette {
     bad: hex(0xeb6263),
     edge: hex(0x242424),
     success: hex(0x006a1e),
+    // oklch(62% 0.22 27) and oklch(97% 0.01 17)
+    destructive: hex(0xee3533),
+    destructive_fg: hex(0xfcf3f3),
+    agent_claude: hex(0xe07f55),
 };
 
 /// Agent provider from the `via`/model name, same regexes as web/lib/components/agent.ts.

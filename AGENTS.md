@@ -22,7 +22,13 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   scroll-up; reconnect with capped backoff. It hands main.rs the same `api::Room` read_room fills, plus `Room::live`
   (receipts, acks, presence, paging). Without a person session (or `DECO_LIVE=0`) reads poll `/mcp` as before.
   Protocol: `docs/socket.md`. `src/live_ui.rs` draws what only live gives (ack lines and readers' faces under messages,
-  who is working, the rail's unread badges, your online dot).
+  who is working, your online dot) and the rail's badges as the web's RailRoom (from /api/me: the news pill on the rail's
+  edge, the turning ✻ while an agent works, the green call speaker, the red number of what waits on you there; the
+  cube carries every wait).
+- `src/cube.rs`: the rail's home cube, the web's own shader (`assets/cube.frag`, verbatim from cubeShader.ts) in a glow
+  paint callback at the window's pixel density; still at rest, one turn every 6 s while an agent works in any of your
+  rooms (it finishes the turn when that stops). While the cube or a ✻ turns the app repaints at 30 fps; scripted runs
+  stay still (the bench's web runs with reduced motion).
 - `src/avatar.rs`: people as the web's PersonAvatar: the photo (`/api/avatar/<email>?v=<version>`, versions from the room
   state's `avatars` and /api/me) once fetched, else the generated face; room icons the same way. One fetch thread,
   memory + disk cache (`~/Library/Caches/deco-chat-desktop/images/`), 1-minute negative cache. Live only (read_room has no versions).
@@ -107,8 +113,8 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 
 ## Known limits (v0.1)
 - Without a person session reads go through `/mcp` with the CLI session (40 newest messages, no receipts/acks/presence).
-- Live: waits badges and busy ✻ on rail tiles (from /api/me) are not drawn yet; your agent's @name (read_room `you_are`) is
-  not in the socket state, so the foot says "agent".
+- Live: your agent's @name (read_room `you_are`) is not in the socket state, so the foot says "agent". The rail has no
+  DMs-with-news under the cube and no folders yet.
 - Posting as the person needs decocms/chat#656 deployed; until then the login says the server has no `person` scope.
 - `read_room` (not live) returns the newest 40 messages of the room; epics show the ones among them.
 - Room apps (`apps/<name>.html`, from `[[app:room/<name>]]` doc lines and app_open cards) open in a WKWebView

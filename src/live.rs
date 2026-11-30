@@ -476,7 +476,8 @@ impl Wire {
 // ---- the rail: /api/me's rooms with their unread state ----
 
 /// The web's `unread` (home/model.ts): people wrote after what you read → "human" (with about how many), else agents.
-fn rooms(books: &[Value], seen: &HashMap<String, i64>) -> Vec<RoomRef> {
+/// Also each room's red number (waits/model.ts waitCount: the `m…` waits there), its busy_until and its call.
+fn rooms(books: &[Value], seen: &HashMap<String, i64>, waits: &[Value]) -> Vec<RoomRef> {
     let n = |b: &Value, k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
     let mut list: Vec<&Value> = books.iter().filter(|b| n(b, "dm") == 0).collect();
     list.sort_by_key(|b| (b["position"].as_f64().map_or(i64::MAX, |p| p as i64), n(b, "created_at")));
@@ -493,6 +494,13 @@ fn rooms(books: &[Value], seen: &HashMap<String, i64>) -> Vec<RoomRef> {
                 fresh: if unread == Some("human") { (human.max(agent) - read).max(1) as u32 } else { 0 },
                 new_messages: if unread.is_some() { (human.max(agent) - read).max(1) as u64 } else { 0 },
                 icon: b["icon"].as_f64().filter(|v| *v > 0.0).map(|v| v as u64),
+                waits: waits.iter().filter(|w| w["book_id"] == id.as_str() && w["ref"].as_str().is_some_and(|r| r.starts_with('m'))).count() as u32,
+                busy_until: n(b, "busy_until"),
+                call: b["in_call"]
+                    .as_str()
+                    .and_then(|j| serde_json::from_str::<Vec<String>>(j).ok())
+                    .filter(|names| !names.is_empty())
+                    .map(|names| names.join(", ")),
                 room_id: id,
             }
         })
@@ -513,6 +521,8 @@ pub enum Out {
     Done(String),
     /// `/ws-me` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
     Agents(String),
+    /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`).
+    Waiting(u32),
     /// The person's channel connected (true) or can't (false: no network, the app runs on its cache).
     Online(bool),
 }
@@ -560,7 +570,7 @@ impl Live {
 pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let mut w = Worker { person, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), peeks: vec![], online: None };
+        let mut w = Worker { person, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), peeks: vec![], online: None };
         loop {
             loop {
                 match rx.try_recv() {
@@ -691,6 +701,8 @@ struct Worker<F> {
     /// /api/me's books, and the newest message seen per room while it was open (the web's local `seen`).
     books: Vec<Value>,
     seen: HashMap<String, i64>,
+    /// /api/me's waits: what waits on you, per room (the rail's red numbers; all of them on the cube).
+    waits: Vec<Value>,
     me_due: Option<Instant>,
     next: u64,
     /// `older` pages asked for and not answered yet (thread, before).
@@ -730,7 +742,7 @@ impl<F: Fn(Out)> Worker<F> {
                 self.thread = "main".into();
                 (self.wire, self.complete, self.asked) = (None, HashSet::new(), HashSet::new());
                 if !self.books.is_empty() {
-                    (self.on)(Out::Rooms(rooms(&self.books, &self.seen)));
+                    (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
                 }
             }
             In::Thread(t) if t == self.thread => self.emit_room(),
@@ -919,7 +931,9 @@ impl<F: Fn(Out)> Worker<F> {
                         (self.on)(Out::Name(n.to_string()));
                     }
                     self.books = me["books"].as_array().cloned().unwrap_or_default();
-                    (self.on)(Out::Rooms(rooms(&self.books, &self.seen)));
+                    self.waits = me["waits"].as_array().cloned().unwrap_or_default();
+                    (self.on)(Out::Waiting(self.waits.len() as u32));
+                    (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
                 }
                 Err(e) => {
                     self.me_due = Some(Instant::now() + Duration::from_secs(30));
@@ -1004,10 +1018,12 @@ mod tests {
             json!({"id": "c", "title": "C", "position": 2, "last_human_id": 5, "last_agent_id": 5, "read_id": 5}),
             json!({"id": "d", "title": "DM", "dm": 1, "last_human_id": 5, "read_id": 0}),
         ];
-        let r = rooms(&books, &HashMap::from([("c".to_string(), 9)]));
+        let waits = vec![json!({"book_id": "a", "ref": "m12"}), json!({"book_id": "a", "ref": "t3"}), json!({"book_id": "a", "ref": "m13"})];
+        let r = rooms(&books, &HashMap::from([("c".to_string(), 9)]), &waits);
         assert_eq!(r.iter().map(|r| r.room_id.as_str()).collect::<Vec<_>>(), ["b", "a", "c"]);
         assert_eq!((r[0].unread.as_deref(), r[0].fresh), (Some("agent"), 0));
         assert_eq!((r[1].unread.as_deref(), r[1].fresh), (Some("human"), 5));
         assert_eq!(r[2].unread, None);
+        assert_eq!((r[1].waits, r[0].waits), (2, 0), "a room's number counts its asks (m…), not its tasks in review");
     }
 }
