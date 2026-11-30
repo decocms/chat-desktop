@@ -27,10 +27,6 @@ pub struct Extra {
     pub acks: Vec<Ack>,
     /// email → display name (the room's `names`).
     pub names: HashMap<String, String>,
-    /// email → picture version: the photo is `<origin>/api/avatar/<email>?v=<version>` (PNG, JPEG or WebP).
-    // ponytail: not drawn yet (faces are generated); needs JPEG/WebP decoding (image crate) to draw them.
-    #[allow(dead_code)]
-    pub avatars: HashMap<String, u64>,
     /// Threads whose every message is here (state `full`, or an `older` page that said no more).
     pub complete: HashSet<String>,
     /// Threads with a message you have not seen (state `unread`, then new lines): the sidebar's bold rows.
@@ -278,6 +274,8 @@ impl Wire {
 
     fn room(&self, id: &str, complete: &HashSet<String>, connected: bool, thread: &str) -> Room {
         let by_id: HashMap<i64, &WMsg> = self.messages.iter().chain(self.origins.iter()).map(|m| (m.id, m)).collect();
+        // the photos' versions (`/api/avatar/<email>?v=`): every face drawn from here on uses them
+        crate::avatar::learn(self.avatars.iter().map(|(k, v)| (k.as_str(), *v as u64)));
         let shown = |m: &&WMsg| !m.text.is_empty() || m.files.as_ref().is_some_and(|f| !f.is_empty()) || m.card.is_some() || m.deleted.is_some() || m.poll.is_some();
         let owner = |o: &Option<String>| o.as_deref().filter(|o| !o.is_empty()).map(|o| self.who(o));
         Room {
@@ -318,7 +316,6 @@ impl Wire {
                 receipts: self.receipts.clone(),
                 acks: self.acks.clone(),
                 names: self.names.clone(),
-                avatars: self.avatars.iter().map(|(k, v)| (k.clone(), *v as u64)).collect(),
                 complete: complete.clone(),
                 unread: self.unread.iter().filter(|t| *t != thread).cloned().collect(),
                 thread: thread.to_string(),
@@ -776,6 +773,7 @@ impl<F: Fn(Out)> Worker<F> {
             self.me_due = None;
             match self.person.get("/api/me") {
                 Ok(me) => {
+                    crate::avatar::learn_me(&me);
                     self.books = me["books"].as_array().cloned().unwrap_or_default();
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen)));
                 }

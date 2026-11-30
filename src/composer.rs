@@ -440,7 +440,9 @@ impl App {
                                     match pick.emoji {
                                         Some(e) => emoji::paint(ui, egui::Rect::from_center_size(pos2(x + 10.0, r.center().y), Vec2::splat(18.0)), e),
                                         None if pick.email.is_empty() => icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(x + 10.0, r.center().y), Vec2::splat(16.0)), Icon::Users, 16.0, p.muted_fg),
-                                        None => crate::avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(x + 10.0, r.center().y), Vec2::splat(20.0)), &pick.email),
+                                        None => {
+                                            crate::avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(x + 10.0, r.center().y), Vec2::splat(20.0)), &pick.email);
+                                        }
                                     }
                                     let g = ui.painter().layout_no_wrap(pick.label.clone(), FontId::proportional(14.0), if pick.emoji.is_some() { p.muted_fg } else { p.foreground });
                                     let gw = g.size().x;
