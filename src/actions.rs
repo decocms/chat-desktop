@@ -833,21 +833,25 @@ impl App {
             }
         };
         let (mut yes, mut no) = (false, false);
-        let modal = egui::Modal::new(egui::Id::new("confirm")).show(ctx, |ui| {
-            ui.set_width(380.0);
-            ui.label(RichText::new(title).font(semibold(16.0)));
+        // the web's AlertDialog: 24 pt padding, rounded 16, title 18 semibold, pill buttons (outlined Cancelar, red action)
+        let frame = egui::Frame::new().fill(p.popover).stroke(Stroke::new(1.0, p.border)).corner_radius(16.0).inner_margin(24.0)
+            .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 32, spread: 0, color: Color32::from_black_alpha(60) });
+        let modal = egui::Modal::new(egui::Id::new("confirm")).frame(frame).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.label(RichText::new(title).font(semibold(18.0)).color(p.foreground));
             if !body.is_empty() {
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 ui.label(RichText::new(body).size(14.0).color(p.muted_fg));
             }
-            ui.add_space(14.0);
+            ui.add_space(24.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let danger = matches!(c, Confirm::Delete(_) | Confirm::People { .. });
-                let fill = if danger { Color32::from_rgb(0xdf, 0x22, 0x25) } else { p.primary };
-                let r = ui.add(egui::Button::new(RichText::new(ok).color(if danger { Color32::WHITE } else { p.primary_fg })).fill(fill).corner_radius(8.0));
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.spacing_mut().button_padding = vec2(16.0, 6.0);
+                let pill = |text: RichText| egui::Button::new(text).corner_radius(999.0).min_size(vec2(0.0, 32.0));
+                let r = ui.add(pill(RichText::new(ok).size(14.0).color(p.destructive_fg)).fill(p.destructive).stroke(Stroke::NONE));
                 self.hits.insert("confirm_ok".into(), r.rect);
                 yes = r.clicked() || ui.input(|i| i.key_pressed(Key::Enter));
-                no = ui.add(egui::Button::new(tr("Cancelar")).corner_radius(8.0)).clicked();
+                no = ui.add(pill(RichText::new(tr("Cancelar")).size(14.0).color(p.foreground)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border))).clicked();
             });
         });
         if no || modal.should_close() && !yes {
