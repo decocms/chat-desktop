@@ -13,6 +13,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Fixar site, repo ou app", "Pin a site, repo or app"),
     ("Salas com novidades", "Rooms with news"),
     ("app nativo", "native app"),
+    ("Ferramentas ainda não rodam no app", "Tools don't run in the app yet"),
     ("Seu agent", "Your agent"),
     ("Online", "Online"),
     ("Voltar à sala principal", "Back to the main room"),

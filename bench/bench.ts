@@ -231,6 +231,16 @@ await commands(wroom, [
   { t: "task.add", epic: WEPIC, title: "Segunda tarefa" },
 ]);
 await switchOn(wroom, () => agent("open_doc", { room_id: wroom }), http); // ana's agent posts the questions and cards
+// Message cards (bench/cards.json: the shapes of chat #663/#666's demos and a card with two long Fields, sample data),
+// one thread each, posted by ana's agent; the `$file` card reads data/demo.json of the room.
+const CARDS = JSON.parse(readFileSync(join(ROOT, "bench/cards.json"), "utf8"));
+const cardEpic = (name: string) => `ca4d00${String(CARDS.cards.findIndex((c: any) => c.name === name) + 1).padStart(2, "0")}`;
+const croom = await newRoom("Sala de cards");
+await commands(croom, [say("main", "Cards com estado e gráficos."), ...CARDS.cards.map((c: any) => ({ t: "epic", id: cardEpic(c.name), title: `Card ${c.name}` }))]);
+await switchOn(croom, () => agent("open_doc", { room_id: croom }), http);
+// as agents do: upload_file, JSON as text (its message carries the file, which is how the desktop finds it by name)
+await agent("upload_file", { room_id: croom, filename: "data/demo.json", content_type: "text/plain", text: JSON.stringify(CARDS.file) });
+for (const c of CARDS.cards) await agent("post", { room_id: croom, thread: cardEpic(c.name), text: c.text, card: c.card });
 await ctx0.close();
 console.log(`seeded: room ${room}, other ${other}, epic ${EPIC}, writes ${wroom}`);
 // Live data: her agent is on the message the epic came from (ack lines, the working banner), news in the other room
@@ -256,7 +266,7 @@ console.log(`person token: scope "${personTok.scope ?? "?"}"${/\bperson\b/.test(
 
 // ---------- states ----------
 /** `people`: the right pane shows People & agents instead of the doc (web: vb.restingPane; desktop: DECO_SIDE). */
-type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean; people?: boolean };
+type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean; people?: boolean; room?: string };
 const STATES: State[] = [
   { name: "main-light", w: 1360, h: 860, theme: "light" },
   { name: "main-dark", w: 1360, h: 860, theme: "dark" },
@@ -266,6 +276,8 @@ const STATES: State[] = [
   { name: "epic-narrow", w: 1000, h: 720, theme: "light", epic: EPIC },
   { name: "people-light", w: 1360, h: 860, theme: "light", people: true },
   { name: "people-dark", w: 1360, h: 860, theme: "dark", people: true },
+  // one message card per state, in the cards room's threads
+  ...CARDS.cards.map((c: any): State => ({ name: `card-${c.name}`, w: 1360, h: 860, theme: "light", epic: cardEpic(c.name), room: croom })),
 ].filter((s) => !only || only.includes(s.name));
 const REGIONS: Record<string, string> = {
   rail: "[data-app-navigation]",
@@ -291,11 +303,11 @@ async function webPage(s: Pick<State, "w" | "h" | "theme" | "doc" | "people">) {
   }, [s.doc === false, !!s.people]);
   return ctx.newPage();
 }
-const url = (epic?: string) => `${base}/b/${room}${epic ? `?t=${epic}` : ""}`;
+const url = (epic?: string, r = room) => `${base}/b/${r}${epic ? `?t=${epic}` : ""}`;
 
 async function captureWeb(s: State) {
   const page = await webPage(s);
-  await page.goto(url(s.epic), { waitUntil: "networkidle" });
+  await page.goto(url(s.epic, s.room), { waitUntil: "networkidle" });
   await page.locator("[data-chat-message]").first().waitFor({ timeout: 15000 });
   await page.mouse.move(1, s.h - 1);
   await page.waitForTimeout(800);
@@ -314,10 +326,10 @@ async function captureWeb(s: State) {
 }
 
 const BIN = join(ROOT, "target/debug/deco-chat-desktop");
-function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "people">, extra: Record<string, string> = {}) {
+function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "people" | "room">, extra: Record<string, string> = {}) {
   return {
     // pt-BR like the web reference (the desktop picks its words by the locale)
-    ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: room, DECO_THEME: s.theme,
+    ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: s.room ?? room, DECO_THEME: s.theme,
     DECO_SIZE: `${s.w}x${s.h}`, ...(s.epic ? { DECO_EPIC: s.epic } : {}), ...(s.doc === false ? { DECO_DOC: "0" } : {}),
     ...(s.people ? { DECO_SIDE: "people" } : {}), ...extra,
   };
@@ -522,6 +534,12 @@ const CHECKS: Check[] = [
     const f = page.locator('[data-composer-field] [contenteditable="true"], [data-composer-field] textarea').first();
     await f.click(); await page.keyboard.type("a"); await page.keyboard.press("Shift+Enter"); await page.keyboard.type("b");
     return /a\s*\n\s*b/.test(await f.evaluate((e: HTMLElement) => (e as HTMLTextAreaElement).value ?? e.innerText));
+  } },
+  { id: "card_set_state", title: "A card's setState button switches its tab, in your copy only", web: async (page) => {
+    await page.goto(url(cardEpic("tabs"), croom), { waitUntil: "networkidle" });
+    const card = page.locator("[data-card]").last();
+    await card.locator("button", { hasText: "Cloudflare" }).first().click(); await page.waitForTimeout(300);
+    return (await card.getByText("O maior custo").isVisible()) && !(await card.getByText("Modelos custaram").isVisible());
   } },
   { id: "epic_open_from_sidebar", title: "Clicking a thread in the sidebar opens it", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
@@ -799,6 +817,8 @@ const card = { root: "c", elements: {
   b2: { type: "Button", props: { label: "Não", value: "nao" } },
 } };
 const W = (id: string, title: string, w: Write): Check => ({ id, title, web: async () => false, write: w });
+const tabsCard = CARDS.cards.find((c: any) => c.name === "tabs");
+const tabsReply: string = tabsCard.card.elements.r.props.action.reply;
 const answered = (want: string) => async (c: any): Promise<[boolean, string]> => {
   const r = await replyTo(c.id);
   return [r?.text === want, `answer ${JSON.stringify(r?.text)}`];
@@ -859,6 +879,10 @@ CHECKS.push(
     seed: () => fromAgent({ text: `Card ${Date.now()}`, card }),
     web: async (page, c) => msgEl(page, c.id).locator('[data-card-answer="sim"]').first().click(),
     verify: answered("sim") }),
+  W("write_card_reply", "A card Button's `reply` action posts its text as your answer", {
+    seed: () => fromAgent({ text: `Card reply ${Date.now()}`, card: tabsCard.card }),
+    web: async (page, c) => (await msgEl(page, c.id).waitFor({ timeout: 15000 }), msgEl(page, c.id).locator("[data-card-answer]", { hasText: "Gostei" }).first().click()),
+    verify: answered(tabsReply) }),
   W("write_permission", "A permission ask: Aprovar, confirmed, answers it", {
     seed: () => fromAgent({ text: `⏸ Seu Claude quer rodar \`ls\` (${Date.now()})`, choices: ["Aprovar", "Negar"] }),
     web: async (page, c) => (await msgEl(page, c.id).locator('[data-permission-value="Aprovar"]').first().click(), confirmBtn(page, "Confirmar").click()),
@@ -963,7 +987,8 @@ async function desktopCheck(c: Check) {
       await agent("post", { room_id: room, thread: "main", text: `Ao vivo no desktop ${Date.now()}` });
     }
   };
-  const out = await run(desktopEnv(s, { DECO_PROBE: c.id, ...(c.id === "files_panel" ? { DECO_ROOM: other } : {}) }), 40000, onLine);
+  const where = c.id === "files_panel" ? { DECO_ROOM: other } : c.id === "card_set_state" ? { DECO_ROOM: croom, DECO_EPIC: cardEpic("tabs") } : {};
+  const out = await run(desktopEnv(s, { DECO_PROBE: c.id, ...where }), 40000, onLine);
   const line = out.split("\n").reverse().find((l) => l.startsWith("{") && l.includes('"probe"'));
   if (!line) return { pass: false, detail: `no probe answer (${lastRun})` };
   const j = JSON.parse(line);
