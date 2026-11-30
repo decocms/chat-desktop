@@ -59,14 +59,18 @@ pub fn with<T>(origin: &str, f: impl FnOnce(&mut Person) -> Result<T>) -> Result
     r
 }
 
-/// GET raw bytes (a room icon) as the person, with the saved session only: never opens a login.
-pub fn get_bytes(origin: &str, path: &str) -> Result<Vec<u8>> {
+/// `with`, with the saved session only: never opens a login (reads that have another way, room apps' files).
+pub fn saved<T>(origin: &str, f: impl FnOnce(&mut Person) -> Result<T>) -> Result<T> {
     let mut s = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     if s.as_ref().is_none_or(|p| p.origin != origin) {
         *s = Some(Person::load(origin).ok_or_else(|| anyhow!("sem sessão da pessoa"))?);
     }
-    let token = s.as_mut().expect("set above").token()?;
-    drop(s);
+    f(s.as_mut().expect("set above"))
+}
+
+/// GET raw bytes (a room icon) as the person, with the saved session only: never opens a login.
+pub fn get_bytes(origin: &str, path: &str) -> Result<Vec<u8>> {
+    let token = saved(origin, |p| p.token())?;
     let res = http()?.get(format!("{origin}{path}")).bearer_auth(token).send()?.error_for_status()?;
     Ok(res.bytes()?.to_vec())
 }

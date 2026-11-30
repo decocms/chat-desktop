@@ -125,6 +125,9 @@ await commands(wroom, [
   { t: "task.add", epic: WEPIC, title: "Segunda tarefa" },
 ]);
 await switchOn(wroom, () => agent("open_doc", { room_id: wroom }), http); // ana's agent posts the questions and cards
+// A room app that talks to the host (MCP Apps bridge): it reads the room and posts as you (asked first); pinned too.
+const appFile = await upload(wroom, "apps/bridge-test.html", "text/html", readFileSync(join(ROOT, "bench/apps/bridge-test.html"), "utf8"));
+await commands(wroom, [{ ...say("main", "O app do bench"), files: [appFile] }, { t: "pin.add", kind: "app", ref: "bridge-test", title: "bridge-test" }]);
 // Message cards (bench/cards.json: the shapes of chat #663/#666's demos and a card with two long Fields, sample data),
 // one thread each, posted by ana's agent; the `$file` card reads data/demo.json of the room.
 const CARDS = JSON.parse(readFileSync(join(ROOT, "bench/cards.json"), "utf8"));
@@ -209,7 +212,7 @@ console.log(`person token: scope "${personTok.scope ?? "?"}"${/\bperson\b/.test(
 // ---------- states ----------
 /** `people`: the right pane shows People & agents instead of the doc (web: vb.restingPane; desktop: DECO_SIDE). */
 /** `agents`: the foot's agent picker open (web: a click on the row; desktop: DECO_AGENTS_OPEN). */
-type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean; people?: boolean; room?: string; agents?: boolean };
+type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean; people?: boolean; room?: string; agents?: boolean; app?: string };
 const STATES: State[] = [
   { name: "main-light", w: 1360, h: 860, theme: "light" },
   { name: "main-dark", w: 1360, h: 860, theme: "dark" },
@@ -223,6 +226,9 @@ const STATES: State[] = [
   { name: "agents-dark", w: 1360, h: 860, theme: "dark", agents: true },
   // one message card per state, in the cards room's threads
   ...CARDS.cards.map((c: any): State => ({ name: `card-${c.name}`, w: 1360, h: 860, theme: "light", epic: cardEpic(c.name), room: croom })),
+  // the bench's room app open in the pane, showing the room it read through the MCP Apps bridge
+  { name: "app-light", w: 1360, h: 860, theme: "light", room: wroom, app: "bridge-test" },
+  { name: "app-dark", w: 1360, h: 860, theme: "dark", room: wroom, app: "bridge-test" },
 ].filter((s) => !only || only.includes(s.name));
 const REGIONS: Record<string, string> = {
   rail: "[data-app-navigation]",
@@ -233,6 +239,7 @@ const REGIONS: Record<string, string> = {
   doc: "[data-room-document]",
   people: "[data-people-panel]",
   agents: "[data-slot='popover-content']:has([data-agent-personas])",
+  app: "[data-app-frame] iframe",
 };
 type Box = { x: number; y: number; w: number; h: number };
 
@@ -253,8 +260,9 @@ const url = (epic?: string, r = room) => `${base}/b/${r}${epic ? `?t=${epic}` : 
 
 async function captureWeb(s: State) {
   const page = await webPage(s);
-  await page.goto(url(s.epic, s.room), { waitUntil: "networkidle" });
+  await page.goto(url(s.epic, s.room) + (s.app ? `#app:room/${s.app}` : ""), { waitUntil: "networkidle" });
   await page.locator("[data-chat-message]").first().waitFor({ timeout: 15000 });
+  if (s.app) await appFrame(page).locator("body[data-ready='1']").waitFor({ timeout: 15000 });
   if (s.agents) {
     await page.locator("[data-agent-summary]").first().click();
     await page.locator("[data-agent-personas]").first().waitFor({ timeout: 8000 });
@@ -276,14 +284,16 @@ async function captureWeb(s: State) {
 }
 
 const BIN = join(ROOT, "target/debug/deco-chat-desktop");
-function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "people" | "room" | "agents">, extra: Record<string, string> = {}) {
+function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "people" | "room" | "agents" | "app">, extra: Record<string, string> = {}) {
   return {
     // pt-BR like the web reference (the desktop picks its words by the locale)
     ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: s.room ?? room, DECO_THEME: s.theme,
     DECO_SIZE: `${s.w}x${s.h}`, ...(s.epic ? { DECO_EPIC: s.epic } : {}), ...(s.doc === false ? { DECO_DOC: "0" } : {}),
-    ...(s.people ? { DECO_SIDE: "people" } : {}), ...(s.agents ? { DECO_AGENTS_OPEN: "1" } : {}), ...extra,
+    ...(s.people ? { DECO_SIDE: "people" } : {}), ...(s.agents ? { DECO_AGENTS_OPEN: "1" } : {}), ...(s.app ? { DECO_OPEN_APP: s.app } : {}), ...extra,
   };
 }
+/** The room app's frame on the web (AppFrame.svelte). */
+const appFrame = (page: any) => page.frameLocator("[data-app-frame] iframe").first();
 let lastRun = "";
 async function run(env: Record<string, string | undefined>, ms = 45000, onLine?: (line: string) => unknown) {
   const p = Bun.spawn([BIN], { env, stdout: "pipe", stderr: "pipe" });
@@ -970,6 +980,30 @@ CHECKS.push(
     verify: async (c) => { const l = listed(await stateOf(), c.id); return [!l.member && !l.asks, JSON.stringify(l)]; } }),
 );
 
+// MCP Apps bridge (the desktop's src/bridge.rs): the write room's app reads the room and posts as ana after "Permitir";
+// its pin in Fixados opens it in the pane. Landed = a new "Postado pelo app …" message by ana.
+const appPosts = async () => (await stateOf()).messages.filter((m: any) => /^Postado pelo app/.test(m.text) && m.author === ANA).length;
+CHECKS.push(
+  W("write_app_post", "Room app: reads the room and posts as you through the bridge (Permitir)", {
+    seed: async () => ({ n: await appPosts() }),
+    web: async (page) => {
+      await page.goto("about:blank");
+      await page.goto(`${wurl()}#app:room/bridge-test`, { waitUntil: "networkidle" });
+      const f = appFrame(page);
+      await f.locator("body[data-ready='1']").waitFor({ timeout: 15000 });
+      await f.locator("#post").click();
+      await page.getByRole("button", { name: "Permitir" }).click();
+      await f.locator("body[data-posted='1']").waitFor({ timeout: 15000 });
+    },
+    verify: async (c) => { const n = await appPosts(); return [n > c.n, `app posts ${c.n} → ${n}`]; } }),
+  { id: "app_pin_opens", title: "Fixados: a pinned app opens in the pane and shows the room", web: async (page) => {
+    await page.goto(wurl(), { waitUntil: "networkidle" });
+    await page.locator("[data-pins] [data-pin-id]", { hasText: "bridge-test" }).first().click();
+    await appFrame(page).locator("body[data-ready='1']").waitFor({ timeout: 15000 });
+    return (await appFrame(page).locator("#title").innerText()) === "Sala de escrita";
+  } },
+);
+
 async function writeWeb(w: Write) {
   const page = await webPage({ w: 1360, h: 860, theme: "light" });
   try {
@@ -986,7 +1020,7 @@ async function writeWeb(w: Write) {
 }
 async function writeDesktop(c: Check, w: Write) {
   const ctx = await w.seed();
-  const env = desktopEnv({ w: 1360, h: 860, theme: "light", epic: w.epic ? WEPIC : undefined }, { DECO_ROOM: wroom, DECO_PROBE: c.id, DECO_PROBE_MSG: String(ctx.id ?? "") });
+  const env = desktopEnv({ w: 1360, h: 860, theme: "light", epic: w.epic ? WEPIC : undefined }, { DECO_ROOM: wroom, DECO_PROBE: c.id, DECO_PROBE_MSG: String(ctx.id ?? ""), ...(c.id === "write_app_post" ? { DECO_OPEN_APP: "bridge-test" } : {}) });
   const out = await run(env, 40000);
   const line = out.split("\n").reverse().find((l) => l.startsWith("{") && l.includes('"probe"'));
   if (!line) return { pass: false, detail: `no probe answer (${lastRun})` };
@@ -1015,7 +1049,7 @@ async function desktopCheck(c: Check) {
       await agent("post", { room_id: room, thread: "main", text: `Ao vivo no desktop ${Date.now()}` });
     }
   };
-  const where = c.id === "files_panel" ? { DECO_ROOM: other } : c.id === "card_set_state" ? { DECO_ROOM: croom, DECO_EPIC: cardEpic("tabs") }
+  const where = c.id === "files_panel" ? { DECO_ROOM: other } : c.id === "app_pin_opens" ? { DECO_ROOM: wroom } : c.id === "card_set_state" ? { DECO_ROOM: croom, DECO_EPIC: cardEpic("tabs") }
     : c.id === "people_copy_invite" ? { DECO_PROBE_MSG: "davi@example.test" } : c.id === "write_people_dm" ? { DECO_PROBE_MSG: BIA } : {};
   const out = await run(desktopEnv(s, { DECO_PROBE: c.id, ...where }), 40000, onLine);
   const line = out.split("\n").reverse().find((l) => l.startsWith("{") && l.includes('"probe"'));

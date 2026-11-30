@@ -39,7 +39,7 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   props (charts as `labels`/`series[].values`, Sparkline `values`, Table `headers`/`rows`). Card layout as the web's: title,
   body, each Actions in a muted footer band, Fields in 2 equal columns, bordered table. Buttons: `setState` runs locally,
   `callTool` is shown off, else `reply`/`value`/label is your answer (`card_answer`); LinkButton `#e…`/`#doc`/`#app:room/…`
-  go there, http opens the browser. `$file` loads with key `m:<id>` (CLI session, like room apps).
+  go there, http opens the browser. `$file` loads with key `m:<id>` (as the person, like room apps).
   Fixtures: `bench/cards.json` (raw) and `bench/cards.stored.json` (what the server stores: regenerate with the chat
   checkout's `shared/card.ts` `cardOf` when the catalog changes); unit tests render them headless.
 - `src/composer.rs`: the web's composer. `+` menu (native open panel, `src/mac.rs`), drop on the window, ⌘V of an image
@@ -121,6 +121,21 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
   (props, formats, `$file` state from a room's `data/<name>.json`) is `docs/card-charts.md`, the same file as in decocms/chat.
+- Apps (`src/apps.rs`, `src/bridge.rs`): room apps (`apps/<name>.html`, from `[[app:room/<name>]]` doc lines, app_open
+  cards and pins) and a room connection's MCP apps (pins `<cid>/<tool>`) open in a WKWebView over the doc pane (crate
+  `wry`, child of eframe's window). Their files load as the person over HTTP like the web (`files.get` on the room
+  socket, then `GET /api/books/<id>/files/<fid>`; a connection app's `GET …/connections/<cid>/ui?tool=`), the CLI's /mcp
+  only as fallback; native `apps/*.json` and `data/*.json` the same way. Untrusted: null origin, no token, no
+  navigation or new windows. The only way out is the MCP Apps host (SEP-1865, as web/features/apps): an init script
+  sends the page's `parent.postMessage` JSON-RPC over wry IPC and answers come back as `message` events from `parent`.
+  ui/initialize (host context: theme, locale, time zone, user, room, toolInfo, compose; changes as
+  host-context-changed), tool-input/tool-result after `initialized`, tools/list + tools/call (`deco_chat_*` and old
+  `vibebook_*`: read answers from the room at once; post / add_task / task_status / call_connection ask "Este app quer
+  …, como você:" in egui above the webview, then go as the person over a room socket or /api; metrics as GETs),
+  ui/message (a draft into the composer, or a post, asked), ui/open-link (http(s), asked, browser),
+  ui/update-model-context (connection apps), ui/request-display-mode, ping, the old `{vbEmbed}` send. A connection app's
+  tools/call goes to its own connection (as the web). 16 pending calls, 16 questions. Screenshots paste WebKit's own
+  snapshot (`takeSnapshot`) into egui's: no Screen Recording permission.
 - Rich doc: a doc line `[[app:room/<name>]]` with a room file `apps/<name>.json` draws that native app inline in the doc
   (its `$file` data too); without the `.json` it stays a button that opens `apps/<name>.html`. A doc with
   dashboards gets half the window (up to 720 pt). Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
@@ -131,10 +146,12 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   DMs-with-news under the cube and no folders yet.
 - Posting as the person needs decocms/chat#656 deployed; until then the login says the server has no `person` scope.
 - `read_room` (not live) returns the newest 40 messages of the room; epics show the ones among them.
-- Room apps (`apps/<name>.html`, from `[[app:room/<name>]]` doc lines and app_open cards) open in a WKWebView
-  over the doc pane (`src/apps.rs`, crate `wry`, child of eframe's window). Untrusted: null origin, no IPC, no token,
-  no navigation or new windows. No MCP Apps bridge yet (apps that read/post the room show empty).
-- No connection (non-room) MCP apps yet. Not yet: forward, copy link, message history (owner), task delete and due
+- Apps in the pane: no app bar (the web's back / pin / put in doc / reload / expand), no "Apps" tab or apps list, no
+  opening question for a connection app from a doc marker (pins and links open without one, as on the web), and
+  `deco_chat_call_connection`'s question names the connection by id (the web lists them first and shows its title).
+  task_add/task_status trust the room's ack (the web also checks the new state). A room app's file sent in a message
+  is a file chip, not the web's app card. Connection apps are untested against a real connection (the bench has none).
+- Not yet: forward, copy link, message history (owner), task delete and due
   date, the emoji picker's search (a fixed grid of 32), a pending/unconfirmed state on interactive answers.
 - Uploads, new rooms, DMs, invites and pins need the person session on the server (decocms/chat#656), like posts.
 - Arquivos lists the files of the messages read_room gives (newest 40), not the room's whole file list; People without
@@ -144,7 +161,7 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 - Agent picker: no rename/remove of an agent on hover (the web's ✎ and 🗑), no "deco-chat herdr" fix line for an offline
   computer, and a machine with two agents is one row (the web adds a line per agent).
 - Dates ("Hoje", weekdays) stay Portuguese; emoji inside message text are monochrome.
-- Message cards: no "Abrir em tela cheia" for tables, no `#m<id>` scroll-to-message; a `$file` card needs the CLI session.
+- Message cards: no "Abrir em tela cheia" for tables, no `#m<id>` scroll-to-message.
   The web collapses "🚀 No ar" deploy cards into a quiet line; the desktop draws them as cards.
 
 ## Run
@@ -152,7 +169,7 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 cargo run                                  # opens the newest room
 DECO_ROOM=<id> DECO_EPIC=<epic> DECO_THEME=dark cargo run
 DECO_ROOM=<id> DECO_SCREENSHOT=/tmp/x.png cargo run   # saves a PNG after load and exits
-DECO_ROOM=<id> DECO_EPIC=<epic> DECO_OPEN_APP=<name> DECO_SCREENSHOT=/tmp/x.png cargo run  # opens a room app; screencapture (needs Screen Recording)
+DECO_ROOM=<id> DECO_EPIC=<epic> DECO_OPEN_APP=<name> DECO_SCREENSHOT=/tmp/x.png cargo run  # opens a room app; its pixels from WebKit's snapshot
 DECO_NATIVE_APP=rooms-news cargo run                 # native app in the doc pane (debug prints its render time)
 DECO_NATIVE_APP=<name> DECO_ROOM=<id> cargo run       # a room's apps/<name>.json in the pane
 DECO_LOCAL_FILES=<dir> DECO_ROOM=<id> DECO_EPIC=<epic> cargo run  # apps/*.json and data/*.json from <dir>, not the room
@@ -185,8 +202,8 @@ scripts/install.sh         # a teammate's install: newest release → /Applicati
 Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's tray app. No bun, no cargo-bundle. Not signed with a
 certificate and not notarized (the linker's ad hoc signature only), so macOS would block a browser download of it; nothing is
 installed by bundle.sh; `install.sh` copies the release to /Applications and drops the download quarantine.
-The `deco-chat` CLI is optional: without its session the app logs in as the person and runs live; only room apps'
-files, native app tools and the /mcp fallback need the CLI.
+The `deco-chat` CLI is optional: without its session the app logs in as the person and runs live; only native app
+tools and the /mcp fallbacks need the CLI (room files: apps, `$file` data, load as the person).
 
 ## Parity bench (web is the reference)
 ```bash
@@ -220,6 +237,12 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
   members/pending/requests; a resend leaves no trace, so it checks the 200 and that the invite stays).
 - Cards: a "Sala de cards" room with one thread per card of `bench/cards.json` (states `card-<name>`; `data/demo.json`
   uploaded with `upload_file`), the check `card_set_state` and the write `write_card_reply`.
+- Apps: the write room gets `bench/apps/bridge-test.html` (a hand-written MCP Apps client: reads the room through the
+  host, posts on its button) as `apps/bridge-test.html`, pinned. States `app-light`/`app-dark` (opened by
+  `#app:room/bridge-test` / `DECO_OPEN_APP`; region `app` = the frame); checks `write_app_post` (the app shows the
+  room, posts, Permitir; landed = a new "Postado pelo app …" by ana) and `app_pin_opens` (the sidebar pin opens it).
+  Room apps pass checkEmbed's Jev review on upload, so `bench/ref.ts` runs a loopback stand-in for the decision API
+  (`DECISION_API`, port + 2000) that says "no" to the three deception questions and fails anything else.
 - `bench/GAPS.md`: the prioritized gap list, one subagent task per item.
 - `bench/ref.ts`: the reference Worker (export, start, stop) and the seeding helpers; `bench/mem.ts` uses them too.
 

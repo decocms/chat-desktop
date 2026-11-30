@@ -260,6 +260,8 @@ struct WTask {
     done: bool,
     #[serde(default)]
     owner: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
 }
 
 impl Wire {
@@ -317,7 +319,7 @@ impl Wire {
                     from_message_id: e.from_msg,
                     owner: owner(&e.owner),
                     doc: self.docs.get(&e.id).cloned(),
-                    tasks: e.tasks.iter().map(|t| Task { id: t.id.clone(), title: t.title.clone(), done: t.done, owner: owner(&t.owner) }).collect(),
+                    tasks: e.tasks.iter().map(|t| Task { id: t.id.clone(), title: t.title.clone(), done: t.done, owner: owner(&t.owner), status: t.status.clone().unwrap_or_default() }).collect(),
                     pinned: e.pinned.unwrap_or(false),
                     created: e.created,
                 })

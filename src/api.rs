@@ -170,6 +170,9 @@ pub struct Task {
     pub done: bool,
     #[serde(default)]
     pub owner: Option<String>,
+    /// todo, doing, review, done (live; empty from older read_room).
+    #[serde(default)]
+    pub status: String,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]

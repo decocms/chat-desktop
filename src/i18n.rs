@@ -297,6 +297,15 @@ const TABLE: &[(&str, &str)] = &[
     ("Quando o lembrete roda, o @vibe publica o texto aqui para seu agent.", "When the reminder runs, @vibe posts the text here for your agent."),
     ("próximo {when}", "next {when}"),
     ("de {who}", "by {who}"),
+    // room apps' questions (web apps/AppFrame.svelte, tools.ts)
+    ("Este app quer {what}, como você:", "This app wants to {what}, as you:"),
+    ("Permitir", "Allow"),
+    ("postar", "post"),
+    ("criar uma tarefa", "create a task"),
+    ("mover uma tarefa", "move a task"),
+    ("usar {tool} em {conn}", "use {tool} in {conn}"),
+    ("abrir um link", "open a link"),
+    ("sala principal", "main room"),
 ];
 
 pub fn english() -> bool {

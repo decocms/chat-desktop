@@ -140,6 +140,8 @@ impl Probe {
             "task_toggle" => at("task_check").map(click),
             "thread_card_opens" => at("thread_card").map(click),
             "message_hover_toolbar" => at("message").map(|m| vec![vec![Event::PointerMoved(m)], vec![], vec![]]),
+            // the app checks wait for their targets in `flow` (None here keeps the probe waiting)
+            "write_app_post" | "app_pin_opens" => None,
             _ => Some(vec![]),
         };
         let cmd = |k| steps(key(k, Modifiers::COMMAND));
@@ -173,6 +175,10 @@ impl Probe {
                 Some([vec![Step::Mods(ctrl)], tab(ctrl), wait(2), tab(ctrl), wait(2), tab(ctrl | Modifiers::SHIFT), wait(3), vec![Step::Mods(Modifiers::NONE)], wait(4)].concat())
             }
             "files_panel" => Some([tap("more"), wait(3), tap("more_files"), wait(3), tap("file_tile"), wait(3)].concat()),
+            // MCP Apps bridge (bridge.rs): once the room app shows the room (it pressed its post button), allow the
+            // question; a pinned app's row in the sidebar opens it
+            "write_app_post" => hits.contains_key("app_ready").then(|| [tap("app_allow"), wait(30)].concat()),
+            "app_pin_opens" => hits.contains_key("pin_app").then(|| [tap("pin_app"), wait(30)].concat()),
             w if w.starts_with("write_") => Some(crate::actions::probe_script(w)),
             // the doc side (doc_edit.rs, board.rs): these write to the bench's local room, as the web's checks do
             "doc_edit_saves" => Some([tap("doc_edit"), wait(5), tap("doc_editor"), text(" Editado pelo desktop"), wait(40), tap("doc_edit"), wait(10)].concat()),

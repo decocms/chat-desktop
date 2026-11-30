@@ -198,6 +198,7 @@ impl App {
                     self.nav.files.insert(id, data);
                 }
                 Job::Write("reminder") => self.reminder_saved(r),
+                Job::App(generation) => self.app_answered(generation, r),
                 Job::Read(kind) => {
                     let Ok(v) = r else { continue }; // ponytail: a failed read leaves the panel without it; reopening asks again
                     let got = Some((v["room"].as_str().unwrap_or("").to_string(), v["v"].clone()));
@@ -447,11 +448,12 @@ impl App {
         });
     }
 
-    /// Fixados (web PinnedItems): the room's pins (a click opens the link), Desafixar, and the "Fixar um link" form.
+    /// Fixados (web PinnedItems): the room's pins (a click opens the link, or the app in the pane), Desafixar, and the
+    /// "Fixar um link" form.
     fn pins_pane(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let Some(room) = self.room.clone() else { return };
         pane_header(ui, tr("Fixados"), Some(room.pins.len()), p);
-        let mut unpin = None;
+        let (mut unpin, mut open_app) = (None, None);
         for pin in &room.pins {
             let title = pin["title"].as_str().filter(|t| !t.is_empty()).or(pin["ref"].as_str()).unwrap_or("").to_string();
             let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
@@ -466,10 +468,16 @@ impl App {
             if xr.clicked() {
                 unpin = pin["id"].as_str().map(String::from);
             } else if resp.clicked() {
-                if let Some(url) = pin["ref"].as_str().filter(|u| u.starts_with("http")) {
+                if pin["kind"] == "app" {
+                    open_app = pin["ref"].as_str().and_then(crate::apps::pin_app);
+                } else if let Some(url) = pin["ref"].as_str().filter(|u| u.starts_with("http")) {
                     let _ = std::process::Command::new("open").arg(url).status();
                 }
             }
+        }
+        // a pinned app opens in the pane, as the web's PinnedItems (onopenapp)
+        if let Some((conn, tool)) = open_app {
+            self.open_app_in(conn, &tool);
         }
         if let (Some(id), Some(room)) = (unpin, self.room_id.clone()) {
             self.person_write("unpin", id.clone(), move |pe| pe.command(&room, "main", json!({"t": "pin.del", "id": id})).map(|_| Value::Null));

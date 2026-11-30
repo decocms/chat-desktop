@@ -24,10 +24,25 @@ export async function startRef(o: { port: number; dir: string; src?: string; git
       await Bun.sleep(500);
     }
   }
+  // A stand-in for Jev's yes/no decisions, on loopback: room apps (`apps/*.html`) pass checkEmbed's review only when
+  // it answers, so it says "no" to its three deception questions; anything else fails as the real API does without a
+  // key (decide() → null), so the rest of the Worker behaves as before.
+  const judge = Bun.serve({
+    hostname: "127.0.0.1", port: port + 2000,
+    async fetch(req) {
+      const q = Object.keys(((await req.json().catch(() => ({}))) as any).questions ?? {}).sort().join(",");
+      if (q !== "credentials,impersonation,manipulation") return new Response("no fixture", { status: 500 });
+      return Response.json({ answers: { credentials: { noul: 0 }, impersonation: { noul: 0 }, manipulation: { noul: 0 } }, usage: { cost: 0 } });
+    },
+  });
+  judge.unref();
   async function startWorker() {
     writeFileSync(log, "");
     worker?.kill();
     await freePorts();
+    const vars = join(dir, ".dev.vars");
+    const keep = readFileSync(vars, "utf8").split("\n").filter((l) => /^(DEV_EMAIL|SESSION_SECRET)=/.test(l));
+    writeFileSync(vars, [...keep, "MODEL_JUDGE=fixture/embed-review", `DECISION_API=http://127.0.0.1:${port + 2000}/api/alpha/decisions`, ""].join("\n"));
     // the export's dev host must be this port (OAuth and the socket check it)
     const wr = join(dir, "wrangler.jsonc");
     writeFileSync(wr, readFileSync(wr, "utf8").replace(/("port": )\d+/, `$1${port}`).replace(/127\.0\.0\.1:\d+/g, `127.0.0.1:${port}`));

@@ -21,6 +21,9 @@ pub enum Job {
     Write(&'static str),
     /// A read as the person, live only (People's "org" and "agents"): `{room, v}`.
     Read(&'static str),
+    /// An app's call through the MCP Apps bridge (bridge.rs), for the app opened as this generation: the answer to
+    /// send to its page.
+    App(u64),
 }
 
 pub struct Jobs {

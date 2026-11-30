@@ -1,0 +1,61 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>bridge-test</title>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 16px; background: #fff; color: #111; }
+  body[data-theme="dark"] { background: #111; color: #eee; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  .muted { opacity: .6; font-size: 12px; }
+  ul { padding-left: 18px; }
+  button { font: inherit; padding: 6px 14px; border-radius: 999px; border: 1px solid #888; background: transparent; color: inherit; }
+</style>
+</head>
+<body>
+<!-- The parity bench's room app: a hand-written MCP Apps client (no SDK, no network). It reads the room through the
+     host (ui/initialize, tools/call deco_chat_read) and posts through it (deco_chat_post: the host asks the person). -->
+<h1 id="title">…</h1>
+<p class="muted" id="who"></p>
+<ul id="msgs"></ul>
+<button id="post">Postar na sala</button>
+<p id="status"></p>
+<script>
+let n = 0;
+const waiting = {};
+const rq = (method, params) => new Promise((ok) => {
+  const id = ++n;
+  waiting[id] = ok;
+  parent.postMessage({ jsonrpc: "2.0", id, method, params }, "*");
+});
+addEventListener("message", (e) => {
+  const m = e.data;
+  if (!m || m.jsonrpc !== "2.0") return;
+  if (m.id != null && waiting[m.id]) { waiting[m.id](m); delete waiting[m.id]; }
+  else if (m.method === "ui/notifications/host-context-changed" && m.params.theme) document.body.dataset.theme = m.params.theme;
+});
+(async () => {
+  const init = await rq("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "bridge-test", version: "1" }, appCapabilities: {} });
+  const ctx = init.result.hostContext;
+  document.body.dataset.theme = ctx.theme;
+  parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} }, "*");
+  const r = await rq("tools/call", { name: "deco_chat_read", arguments: { limit: 5 } });
+  const d = r.result.structuredContent;
+  document.getElementById("title").textContent = d.room.title;
+  document.getElementById("who").textContent = `${d.me.name} · ${d.members.length} pessoas · ${ctx.locale}`;
+  for (const m of d.messages) {
+    const li = document.createElement("li");
+    li.textContent = `${m.from}: ${m.text}`;
+    document.getElementById("msgs").append(li);
+  }
+  document.body.dataset.ready = "1";
+})();
+document.getElementById("post").onclick = async () => {
+  const r = await rq("tools/call", { name: "deco_chat_post", arguments: { text: `Postado pelo app ${Date.now()}` } });
+  const err = r.result?.isError;
+  document.getElementById("status").textContent = err ? `erro: ${r.result.content?.[0]?.text}` : "postado";
+  document.body.dataset.posted = err ? "0" : "1";
+};
+</script>
+</body>
+</html>
