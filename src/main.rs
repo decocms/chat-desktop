@@ -4,6 +4,7 @@ mod chart;
 mod md;
 mod native_app;
 mod person;
+mod probe;
 mod theme;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
@@ -15,6 +16,7 @@ use egui::{
 use md::semibold;
 use native_app::NativeApp;
 use person::Person;
+use probe::{Hits, Probe};
 use serde_json::json;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -169,6 +171,20 @@ struct App {
     doc_apps: HashMap<String, DocApp>,
     /// (frames, total) of the doc pane's render time once its apps are loaded.
     doc_bench: (u32, Duration),
+    /// Where back goes: (room, view) before each navigation. Back = ⌘[, the mouse back button, a two-finger swipe right.
+    history: Vec<(String, View)>,
+    /// Horizontal travel of the current trackpad scroll gesture (NaN once it turned vertical).
+    swipe: f32,
+    /// The doc pane's width, dragged by its left edge; kept while the app runs (the web keeps it per browser).
+    doc_w: f32,
+    /// (pointer x, width) when the drag started: the edge follows the pointer, as on the web.
+    resize_from: Option<(f32, f32)>,
+    /// Message list scroll offset, for the bench's scroll check.
+    msg_scroll: f32,
+    /// Named rects of this frame (bench targets) and the bench's input script, when DECO_PROBE is set.
+    hits: Hits,
+    probe: Option<Probe>,
+    frames_loaded: u32,
 }
 
 enum DocApp {
@@ -177,6 +193,12 @@ enum DocApp {
     Missing,
     App(NativeApp),
 }
+
+const DOC_MIN: f32 = 260.0;
+const DOC_DEFAULT: f32 = 380.0;
+const CHAT_MIN: f32 = 320.0;
+/// Over the rail: room for the macOS traffic lights (the title bar is hidden; the content fills the window).
+const TITLEBAR_H: f32 = 36.0;
 
 struct OpenApp {
     name: String,
@@ -211,7 +233,7 @@ impl App {
             view,
             draft: String::new(),
             search: String::new(),
-            show_doc: true,
+            show_doc: std::env::var("DECO_DOC").as_deref() != Ok("0"),
             error: None,
             sending: false,
             screenshot: std::env::var("DECO_SCREENSHOT").ok().map(|p| (p, Instant::now())),
@@ -221,6 +243,14 @@ impl App {
             bench: (0, Duration::ZERO),
             doc_apps: HashMap::new(),
             doc_bench: (0, Duration::ZERO),
+            history: vec![],
+            swipe: 0.0,
+            doc_w: DOC_DEFAULT,
+            resize_from: None,
+            msg_scroll: 0.0,
+            hits: Hits::new(),
+            probe: Probe::from_env(),
+            frames_loaded: 0,
         };
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
@@ -271,6 +301,9 @@ impl App {
 
     fn open_room(&mut self, id: &str) {
         if self.room_id.as_deref() != Some(id) {
+            if let Some(old) = self.room_id.take() {
+                self.history.push((old, self.view.clone()));
+            }
             self.room_id = Some(id.to_string());
             self.room = None;
             self.view = View::Main;
@@ -278,6 +311,61 @@ impl App {
             self.doc_apps.clear();
         }
         self.tx.send(Cmd::Room(id.to_string())).ok();
+    }
+
+    /// A view change inside the room that back can undo.
+    fn go(&mut self, view: View) {
+        if self.view != view {
+            if let Some(r) = &self.room_id {
+                self.history.push((r.clone(), self.view.clone()));
+            }
+            self.view = view;
+        }
+    }
+
+    /// Back: the previous room/view; with no history, a thread goes up to the main room.
+    fn back(&mut self) {
+        match self.history.pop() {
+            Some((room, view)) => {
+                if self.room_id.as_deref() != Some(&room) {
+                    self.room_id = Some(room.clone());
+                    self.room = None;
+                    self.app = None;
+                    self.tx.send(Cmd::Room(room)).ok();
+                }
+                self.view = view;
+            }
+            None if self.view != View::Main => self.view = View::Main,
+            None => {}
+        }
+    }
+
+    /// ⌘[ , the mouse back button, or a two-finger swipe right (natural scrolling) of 120 pt or more.
+    fn back_input(&mut self, ctx: &egui::Context) {
+        let mut back = false;
+        ctx.input(|i| {
+            back |= i.pointer.button_pressed(egui::PointerButton::Extra1);
+            for e in &i.events {
+                match e {
+                    egui::Event::Key { key: Key::OpenBracket, pressed: true, modifiers, .. }
+                        if modifiers.command && !modifiers.shift => back = true,
+                    // ponytail: any horizontal swipe counts, even over a horizontally scrolling block; scope it when one exists.
+                    egui::Event::MouseWheel { delta, phase, .. } => match phase {
+                        egui::TouchPhase::Start => self.swipe = 0.0,
+                        egui::TouchPhase::Move if delta.y.abs() > delta.x.abs() => self.swipe = f32::NAN,
+                        egui::TouchPhase::Move => self.swipe += delta.x,
+                        _ => {
+                            back |= self.swipe >= 120.0;
+                            self.swipe = 0.0;
+                        }
+                    },
+                    _ => {}
+                }
+            }
+        });
+        if back {
+            self.back();
+        }
     }
 
     fn open_app(&mut self, name: &str) {
@@ -371,6 +459,11 @@ impl App {
 
     fn send_draft(&mut self) {
         let text = self.draft.trim().to_string();
+        if let Some(p) = self.probe.as_mut() {
+            p.sent = Some(text); // the bench never posts
+            self.draft.clear();
+            return;
+        }
         let Some(room) = self.room_id.clone() else { return };
         if text.is_empty() || self.sending {
             return;
@@ -434,6 +527,7 @@ fn apply_visuals(ctx: &egui::Context, p: &Palette) {
         s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.0));
         s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
         s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
+        s.spacing.scroll = egui::style::ScrollStyle::floating(); // thin overlay bars, like the web's and macOS'
     });
 }
 
@@ -498,29 +592,50 @@ fn nav_row(ui: &mut egui::Ui, selected: bool, p: &Palette, add: impl FnOnce(&mut
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Empty chrome drags the window (the title bar is hidden); a double-click zooms, as macOS title bars do.
+/// Call before the area's widgets: those drawn after it win the pointer.
+fn window_drag(ui: &mut egui::Ui, rect: egui::Rect, id: &str) {
+    let r = ui.interact(rect, egui::Id::new(id), Sense::click_and_drag());
+    if r.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+    if r.double_clicked() {
+        let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+    }
+}
+
 // ---- the frame ----
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.drain();
+        self.back_input(&ctx);
+        self.hits.clear();
         let p = palette(&ctx);
         apply_visuals(&ctx, &p);
         self.rail(ui, &p);
         self.sidebar(ui, &p);
         self.top_bar(ui, &p);
         let mut rest = ui.available_rect_before_wrap();
+        let mut handle = None;
         if self.show_doc {
-            // ponytail: fixed 380 px like the web default; add the drag handle when asked.
-            // A doc with dashboards in it gets half the room (up to 720 pt).
+            // Web sizes (web/features/room-layout/model.ts): 260 ≤ doc ≤ room − sidebar − 320 of chat, 380 by default.
+            // A doc with dashboards in it starts at half the room (up to 720 pt) until the edge is dragged.
             let wide = self.native.is_some() || self.doc_apps.values().any(|a| matches!(a, DocApp::App(_)));
-            let base = if wide { (rest.width() * 0.5).clamp(380.0, 720.0) } else { 380.0 };
-            let w = base.min(rest.width() - 320.0).max(260.0);
+            if wide && self.doc_w == DOC_DEFAULT && self.resize_from.is_none() {
+                self.doc_w = (rest.width() * 0.5).clamp(DOC_DEFAULT, 720.0);
+            }
+            let max = (rest.width() - CHAT_MIN).max(DOC_MIN);
+            let w = self.doc_w.clamp(DOC_MIN, max);
             let doc = egui::Rect::from_min_max(egui::pos2(rest.max.x - w, rest.min.y), rest.max);
             rest.max.x = doc.min.x;
+            self.hits.insert("doc".into(), doc);
             let mut doc_ui = ui.new_child(egui::UiBuilder::new().id_salt("doc_ui").max_rect(doc));
             doc_ui.set_clip_rect(doc);
             self.doc_pane(&mut doc_ui, &p, frame);
+            handle = Some((doc, max));
         } else {
             self.app = None; // hiding the doc pane closes its app (the webview would float over the chat)
         }
@@ -528,18 +643,102 @@ impl eframe::App for App {
         chat.set_clip_rect(rest);
         self.composer(&mut chat, &p);
         self.messages(&mut chat, &p);
+        if let Some((doc, max)) = handle {
+            self.doc_handle(ui, doc, max, &p);
+        }
+        self.run_probe(&ctx);
         self.maybe_screenshot(&ctx);
+    }
+
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(p) = self.probe.as_mut().filter(|p| p.started()) {
+            match p.next() {
+                Some(events) => raw.events.extend(events),
+                None => p.left = p.left.saturating_sub(1),
+            }
+        }
     }
 }
 
 impl App {
+    /// The doc pane's left edge: 8 px wide, drags the width (the web's range input `data-room-width`).
+    fn doc_handle(&mut self, ui: &mut egui::Ui, doc: egui::Rect, max: f32, p: &Palette) {
+        let rect = egui::Rect::from_min_max(egui::pos2(doc.min.x - 4.0, doc.min.y), egui::pos2(doc.min.x + 4.0, doc.max.y));
+        self.hits.insert("doc_handle".into(), rect);
+        let r = ui.interact(rect, egui::Id::new("doc_handle"), Sense::drag());
+        let x = ui.ctx().pointer_interact_pos().map_or(0.0, |p| p.x);
+        if r.drag_started() {
+            self.resize_from = Some((x, self.doc_w.clamp(DOC_MIN, max)));
+        }
+        if let (true, Some((x0, w0))) = (r.dragged(), self.resize_from) {
+            self.doc_w = (w0 + x0 - x).clamp(DOC_MIN, max);
+        }
+        if r.drag_stopped() {
+            self.resize_from = None;
+        }
+        if r.hovered() || r.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            let line = egui::Rect::from_center_size(rect.center(), vec2(2.0, rect.height() - 16.0));
+            ui.painter().rect_filled(line, 1.0, p.subtle_fg.gamma_multiply(0.6));
+        }
+    }
+
+    /// DECO_PROBE: start the script once the room is drawn, then judge the state and exit.
+    fn run_probe(&mut self, ctx: &egui::Context) {
+        let Some(p) = self.probe.as_mut() else { return };
+        ctx.request_repaint();
+        if self.room.is_none() {
+            if let Some(e) = &self.error {
+                p.report(false, &format!("app error: {e}"));
+            }
+            return;
+        }
+        self.frames_loaded += 1;
+        if !p.started() {
+            if self.frames_loaded > 30 && p.start(&self.hits) {
+                p.before = match p.name.as_str() {
+                    "messages_scroll" => self.msg_scroll,
+                    _ => self.doc_w,
+                };
+            } else if self.frames_loaded > 600 {
+                p.report(false, "a target of this check is not on screen");
+            }
+            return;
+        }
+        if p.left > 0 {
+            return;
+        }
+        let main = self.view == View::Main;
+        let (pass, detail) = match p.name.as_str() {
+            "back_cmd_bracket" | "back_mouse_button" | "back_swipe" => (main, format!("view after back: {}", if main { "main" } else { "thread" })),
+            "doc_drag_resize" => ((self.doc_w - p.before - 120.0).abs() < 4.0, format!("doc {} → {}", p.before, self.doc_w)),
+            "doc_resize_clamp" => (self.doc_w <= DOC_MIN + 1.0, format!("doc {} → {} (min {DOC_MIN})", p.before, self.doc_w)),
+            "doc_width_persists" => (
+                self.show_doc && (self.doc_w - p.before - 100.0).abs() < 4.0,
+                format!("doc {} → {} after close/reopen (shown: {})", p.before, self.doc_w, self.show_doc),
+            ),
+            "doc_toggle_button" => (!self.show_doc, format!("doc shown: {}", self.show_doc)),
+            "thread_back_button" => (main, format!("view: {}", if main { "main" } else { "thread" })),
+            "messages_scroll" => ((self.msg_scroll - p.before).abs() > 1.0, format!("offset {} → {}", p.before, self.msg_scroll)),
+            "composer_enter_sends" => (p.sent.as_deref() == Some("enviado pelo bench"), format!("sent: {:?}, draft: {:?}", p.sent, self.draft)),
+            "composer_shift_enter_newline" => (self.draft == "a\nb" && p.sent.is_none(), format!("draft: {:?}, sent: {:?}", self.draft, p.sent)),
+            "epic_open_from_sidebar" | "thread_card_opens" => (!main, format!("view: {}", if main { "main" } else { "thread" })),
+            "message_hover_toolbar" => (self.hits.contains_key("msg_toolbar"), "no hover toolbar drawn".to_string()),
+            other => (false, format!("unknown probe {other}")),
+        };
+        p.report(pass, &detail);
+    }
+
     fn rail(&mut self, ui: &mut egui::Ui, p: &Palette) {
         egui::Panel::left("rail")
             .exact_size(68.0)
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::new().fill(p.sidebar).inner_margin(Margin { left: 8, right: 8, top: 8, bottom: 12 }))
+            .frame(Frame::new().fill(p.sidebar).inner_margin(Margin { left: 8, right: 8, top: 0, bottom: 12 }))
             .show(ui, |ui| {
+                let strip = egui::Rect::from_min_size(ui.max_rect().min - vec2(8.0, 0.0), vec2(68.0, TITLEBAR_H));
+                window_drag(ui, strip, "rail_drag");
+                ui.add_space(TITLEBAR_H);
                 ui.vertical_centered(|ui| {
                     // logo
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
@@ -582,6 +781,8 @@ impl App {
             .resizable(false)
             .frame(Frame::new().fill(p.sidebar).inner_margin(8).stroke(Stroke::new(1.0, p.border)))
             .show(ui, |ui| {
+                let top = egui::Rect::from_min_size(ui.max_rect().min - vec2(8.0, 8.0), vec2(272.0, 8.0));
+                window_drag(ui, top, "sidebar_drag");
                 egui::Panel::bottom("sidebar_footer").show_separator_line(false).frame(Frame::new().inner_margin(Margin::symmetric(0, 4))).show(ui, |ui| {
                     if nav_row(ui, self.native.is_some(), p, |ui| {
                         ui.label(RichText::new("▶").color(p.muted_fg));
@@ -614,7 +815,7 @@ impl App {
                 })
                 .clicked()
                 {
-                    self.view = View::Main;
+                    self.go(View::Main);
                 }
                 ui.add_space(24.0);
                 ui.label(RichText::new("Épicos").size(12.0).color(p.muted_fg));
@@ -623,7 +824,7 @@ impl App {
                     for e in room.epics.iter().filter(|e| !e.archived) {
                         let selected = self.view == View::Epic(e.id.clone());
                         let done = e.tasks.iter().filter(|t| t.done).count();
-                        if nav_row(ui, selected, p, |ui| {
+                        let row = nav_row(ui, selected, p, |ui| {
                             let owner = e.owner.as_deref().map(|o| split_from(o).0).unwrap_or("?");
                             avatar(ui, owner, 20.0);
                             let label = if selected { RichText::new(&e.title).font(semibold(14.0)) } else { RichText::new(&e.title) };
@@ -635,10 +836,10 @@ impl App {
                                     ui.add(egui::Label::new(label).truncate());
                                 });
                             });
-                        })
-                        .clicked()
-                        {
-                            self.view = View::Epic(e.id.clone());
+                        });
+                        self.hits.entry("epic_row".into()).or_insert(row.rect);
+                        if row.clicked() {
+                            self.go(View::Epic(e.id.clone()));
                         }
                     }
                 });
@@ -655,11 +856,18 @@ impl App {
             .exact_size(52.0)
             .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 20, right: 12, top: 0, bottom: 0 }).stroke(Stroke::new(1.0, p.border)))
             .show(ui, |ui| {
+                window_drag(ui, ui.max_rect().expand2(vec2(20.0, 0.0)), "top_drag");
                 ui.horizontal_centered(|ui| {
                     match self.current_epic() {
                         Some(e) => {
                             let owner = e.owner.as_deref().map(|o| split_from(o).0).unwrap_or("?").to_string();
                             let title = e.title.clone();
+                            // ← back to the main thread, as the web's thread header has
+                            let back = ui.add(egui::Button::new(RichText::new("←").size(16.0).color(p.muted_fg)).frame(false).min_size(Vec2::splat(28.0)));
+                            self.hits.insert("thread_back".into(), back.rect);
+                            if back.on_hover_text("Voltar à sala principal").clicked() {
+                                self.back();
+                            }
                             avatar(ui, &owner, 24.0);
                             ui.label(RichText::new(title).font(semibold(14.0)));
                         }
@@ -673,6 +881,7 @@ impl App {
                                 .min_size(Vec2::splat(32.0))
                                 .fill(if self.show_doc { p.sidebar_accent } else { Color32::TRANSPARENT }),
                         );
+                        self.hits.insert("doc_toggle".into(), doc_btn.rect);
                         if doc_btn.on_hover_text("Doc").clicked() {
                             self.show_doc = !self.show_doc;
                         }
@@ -906,7 +1115,7 @@ impl App {
                     .inner_margin(Margin::symmetric(14, 12))
                     .show(ui, |ui| {
                         ui.set_min_height(96.0);
-                        ui.add(
+                        let field = ui.add(
                             egui::TextEdit::multiline(&mut self.draft)
                                 .id(id)
                                 .hint_text(placeholder)
@@ -914,6 +1123,7 @@ impl App {
                                 .desired_rows(3)
                                 .desired_width(f32::INFINITY),
                         );
+                        self.hits.insert("composer".into(), field.rect);
                         ui.with_layout(Layout::right_to_left(Align::Max), |ui| {
                             let ready = !self.draft.trim().is_empty() && !self.sending;
                             let btn = egui::Button::new(RichText::new(if self.sending { "…" } else { "↑" }).font(semibold(15.0)).color(p.primary_fg))
@@ -947,7 +1157,8 @@ impl App {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.background).inner_margin(Margin::symmetric(24, 0)))
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().id_salt("messages")
+                self.hits.insert("messages".into(), ui.max_rect());
+                let out = egui::ScrollArea::vertical().id_salt("messages")
                     .auto_shrink(false)
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
@@ -965,6 +1176,7 @@ impl App {
                         }
                         ui.add_space(12.0);
                     });
+                self.msg_scroll = out.state.offset.y;
             });
     }
 
@@ -1049,8 +1261,10 @@ impl App {
                         }
                         if self.view == View::Main {
                             for e in room.epics.iter().filter(|e| e.from_message_id == Some(m.id)) {
-                                if thread_card(ui, room, e, p).clicked() {
-                                    self.view = View::Epic(e.id.clone());
+                                let card = thread_card(ui, room, e, p);
+                                self.hits.entry("thread_card".into()).or_insert(card.rect);
+                                if card.clicked() {
+                                    self.go(View::Epic(e.id.clone()));
                                 }
                             }
                         }
@@ -1058,6 +1272,7 @@ impl App {
                 });
             });
         let r = row.response;
+        self.hits.insert("message".into(), r.rect);
         if ui.rect_contains_pointer(r.rect) {
             ui.painter().rect_filled(r.rect, 10.0, p.accent.gamma_multiply(0.35));
             if cont {
@@ -1074,6 +1289,23 @@ impl App {
 
     fn maybe_screenshot(&mut self, ctx: &egui::Context) {
         let Some((path, t0)) = self.screenshot.clone() else { return };
+        // A window manager may resize a new window: ask for DECO_SIZE again until the window has it.
+        if let Some(want) = std::env::var("DECO_SIZE").ok().and_then(|s| {
+            s.split_once('x').and_then(|(w, h)| Some(vec2(w.parse().ok()?, h.parse().ok()?)))
+        }) {
+            let have = ctx.input(|i| i.viewport().inner_rect).map_or(Vec2::ZERO, |r| r.size());
+            // screencapture needs the window on screen: put it at a known spot of the main display
+            let at = egui::pos2(40.0, 60.0);
+            let outer = ctx.input(|i| i.viewport().outer_rect).map_or(at, |r| r.min);
+            if std::env::var_os("DECO_SCREENCAPTURE").is_some() && (outer - at).length() > 1.0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(at));
+            }
+            if (have - want).length() > 1.0 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
+                ctx.request_repaint_after(Duration::from_millis(100));
+                return;
+            }
+        }
         for ev in ctx.input(|i| i.raw.events.clone()) {
             if let egui::Event::Screenshot { image, .. } = ev {
                 save_png(&path, &image);
@@ -1097,6 +1329,12 @@ impl App {
             }
             ctx.request_repaint_after(Duration::from_millis(200));
         } else if self.room.is_some() && t0.elapsed() > Duration::from_secs(6) {
+            if std::env::var_os("DECO_SCREENCAPTURE").is_some() {
+                let r = ctx.input(|i| i.viewport().outer_rect).unwrap_or(egui::Rect::ZERO);
+                let region = format!("-R{},{},{},{}", r.min.x, r.min.y, r.width(), r.height());
+                let _ = std::process::Command::new("screencapture").args(["-x", &region, &path]).status();
+                std::process::exit(0);
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
         } else {
             ctx.request_repaint_after(Duration::from_millis(200));
@@ -1284,11 +1522,22 @@ fn main() -> eframe::Result {
         println!("{}", r.map(|v| v.to_string()).unwrap_or_else(|e| format!("erro: {e:#}")));
         return Ok(());
     }
+    // DECO_SIZE=<w>x<h>: the window size in points (the bench captures web and desktop at the same size).
+    let size = std::env::var("DECO_SIZE")
+        .ok()
+        .and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])))
+        .unwrap_or([1360.0, 860.0]);
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("deco.chat")
-            .with_inner_size([1360.0, 860.0])
-            .with_min_inner_size([900.0, 560.0]),
+            .with_inner_size(size)
+            .with_min_inner_size([900.0, 560.0])
+            // The content fills the window, traffic lights over the rail (like Slack/Linear/Arc).
+            .with_fullsize_content_view(true)
+            .with_titlebar_shown(false)
+            .with_title_shown(false),
+        // a set size wins over the size eframe restored from the last run
+        persist_window: std::env::var_os("DECO_SIZE").is_none(),
         ..Default::default()
     };
     eframe::run_native("deco.chat", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
