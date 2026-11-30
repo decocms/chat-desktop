@@ -93,11 +93,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
             let _ = ev_tx.send(e);
             ctx.request_repaint();
         };
-        let client = match Client::from_cli_session() {
-            Ok(c) => Arc::new(c),
-            Err(e) => return send(Ev::Error(e.to_string())),
-        };
-        send(Ev::Me(client.email.clone()));
+        // The CLI session is optional: without it the app logs in as the person and reads live; only the /mcp
+        // paths (polling, room apps' files, tools) need it, and they say so.
+        let client = Arc::new(Client::from_cli_session().unwrap_or_else(|_| Client::without_session()));
+        if !client.email.is_empty() {
+            send(Ev::Me(client.email.clone()));
+        }
         let origin = person_origin(&client.origin);
         // The Keychain is read at the first post, not at start: reading never touches it.
         // With a person session the open room and the rail come live over the sockets (src/live.rs); else /mcp polls.
@@ -105,6 +106,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
             let (tx, ctx) = (ev_tx.clone(), ctx.clone());
             live::spawn(p, move |o| {
                 let _ = tx.send(match o {
+                    live::Out::Me(e) => Ev::Me(e),
                     live::Out::Room(r) => Ev::Room(r),
                     live::Out::Rooms(r) => Ev::Inbox(r),
                     live::Out::Error(e) => Ev::Error(e),
@@ -118,6 +120,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
         for cmd in cmd_rx {
             let r = match (cmd, &live) {
                 (Cmd::Inbox, Some(_)) => continue,
+                (Cmd::Inbox, None) if client.email.is_empty() => continue,
                 (Cmd::Room(id), Some(l)) => {
                     l.open(&id);
                     continue;

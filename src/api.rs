@@ -66,6 +66,18 @@ impl Client {
         })
     }
 
+    /// No CLI on this machine: the app runs live as the person; /mcp calls fail and say why.
+    pub fn without_session() -> Self {
+        Self {
+            http: reqwest::blocking::Client::new(),
+            origin: "https://chat.decocms.com".into(),
+            token: String::new(),
+            session_id: String::new(),
+            next_id: AtomicU64::new(1),
+            email: String::new(),
+        }
+    }
+
     pub fn call(&self, tool: &str, args: Value) -> Result<Value> {
         let v = self.rpc(tool, args)?;
         let text = v["result"]["content"][0]["text"]
@@ -88,6 +100,9 @@ impl Client {
     }
 
     fn rpc(&self, tool: &str, args: Value) -> Result<Value> {
+        if self.token.is_empty() {
+            bail!("{tool}: needs the deco-chat CLI's session — run `deco-chat login`");
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let body = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
                           "params":{"name":tool,"arguments":args}});

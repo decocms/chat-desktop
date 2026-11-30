@@ -1,7 +1,7 @@
 # deco-chat-desktop
 
 Native desktop client for deco.chat, written from zero in Rust (eframe/egui, glow, no browser engine).
-Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Secret project: only Gui for now.
+Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: decocms/chat-desktop (private, deco team).
 
 ## How it works
 - `src/api.rs`: calls the same `/mcp` tool endpoint as the `deco-chat` CLI (`inbox`, `read_room`, `post`),
@@ -99,10 +99,14 @@ Keep `cargo build` warning-free and `cargo test` green.
 ## Package (macOS)
 ```bash
 scripts/bundle.sh          # cargo build --release → target/deco.chat.app (Info.plist, assets/AppIcon.icns)
+scripts/release.sh         # bundle + zip + `gh release create v<Cargo version>` on decocms/chat-desktop (bump Cargo.toml first)
+scripts/install.sh         # a teammate's install: newest release → /Applications (needs `gh auth login`, Apple Silicon)
 ```
 Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's tray app. No bun, no cargo-bundle. Not signed with a
-certificate and not notarized (the linker's ad hoc signature only), so it runs on the Mac that built it; nothing is
-installed (copy it to /Applications yourself).
+certificate and not notarized (the linker's ad hoc signature only), so macOS would block a browser download of it; nothing is
+installed by bundle.sh; `install.sh` copies the release to /Applications and drops the download quarantine.
+The `deco-chat` CLI is optional: without its session the app logs in as the person and runs live; only room apps'
+files, native app tools and the /mcp fallback need the CLI.
 
 ## Parity bench (web is the reference)
 ```bash

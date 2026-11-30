@@ -463,6 +463,8 @@ fn rooms(books: &[Value], seen: &HashMap<String, i64>) -> Vec<RoomRef> {
 pub enum Out {
     Room(Room),
     Rooms(Vec<RoomRef>),
+    /// The person's email (/api/me), for when there is no CLI session to tell it.
+    Me(String),
     Error(String),
     /// A command (`Live::send`) the room took, by its method.
     Done(String),
@@ -774,6 +776,9 @@ impl<F: Fn(Out)> Worker<F> {
             match self.person.get("/api/me") {
                 Ok(me) => {
                     crate::avatar::learn_me(&me);
+                    if let Some(e) = me["email"].as_str() {
+                        (self.on)(Out::Me(e.to_string()));
+                    }
                     self.books = me["books"].as_array().cloned().unwrap_or_default();
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen)));
                 }
