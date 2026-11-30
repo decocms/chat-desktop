@@ -103,6 +103,11 @@ pub struct RoomRef {
     pub title: String,
     #[serde(default)]
     pub last_activity: String,
+    /// Live (/api/me): "human" or "agent" when the room has news you haven't seen, and about how many (human).
+    #[serde(default)]
+    pub unread: Option<String>,
+    #[serde(default)]
+    pub fresh: u32,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -163,6 +168,16 @@ pub struct Message {
     pub card: Option<Value>,
     #[serde(default)]
     pub reactions: Option<serde_json::Map<String, Value>>,
+    /// Live only: the agent's exact name ("claude-2", "Claude Opus 5.5") and the message tag ("done" = delivered).
+    #[serde(default)]
+    pub via: Option<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
+    /// Live only: edited (shows "(editada)") or deleted ("Mensagem apagada", no text).
+    #[serde(default)]
+    pub edited: bool,
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -181,6 +196,9 @@ pub struct Room {
     /// The agent this session is here: {name: "@claude", …}.
     #[serde(default)]
     pub you_are: Option<Value>,
+    /// What only the room socket gives (receipts, acks, presence, paging); None when read over /mcp.
+    #[serde(skip)]
+    pub live: Option<crate::live::Extra>,
 }
 
 /// read_room fences other people's text as untrusted data and prefixes reply quotes.

@@ -1,6 +1,7 @@
 //! Posting as the person (not as an agent): an OAuth token with scope `person`
 //! (decocms/chat#656), from a loopback login in the system browser, kept in the
-//! macOS Keychain. Posts go over the room WebSocket, like the web app's.
+//! macOS Keychain (or, with `DECO_PERSON_FILE=<path>`, a 0600 JSON file: tests and the bench never touch the
+//! Keychain). Posts go over the room WebSocket, like the web app's; reads too, when live (src/live.rs).
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
@@ -44,20 +45,43 @@ impl Person {
         Ok(keyring::Entry::new(SERVICE, origin)?)
     }
 
+    /// `DECO_PERSON_FILE`: the session lives in this file instead of the Keychain.
+    fn file() -> Option<std::path::PathBuf> {
+        std::env::var_os("DECO_PERSON_FILE").map(Into::into)
+    }
+
     /// The saved session for this server, if any.
     pub fn load(origin: &str) -> Option<Self> {
-        let raw = Self::entry(origin).ok()?.get_password().ok()?;
-        serde_json::from_str(&raw).ok()
+        let raw = match Self::file() {
+            Some(f) => std::fs::read_to_string(f).ok()?,
+            None => Self::entry(origin).ok()?.get_password().ok()?,
+        };
+        serde_json::from_str::<Self>(&raw).ok().filter(|p| p.origin == origin)
     }
 
     fn save(&self) -> Result<()> {
-        Self::entry(&self.origin)?.set_password(&serde_json::to_string(self)?)?;
+        let raw = serde_json::to_string(self)?;
+        match Self::file() {
+            Some(f) => {
+                use std::os::unix::fs::OpenOptionsExt;
+                let mut out = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(f)?;
+                out.write_all(raw.as_bytes())?;
+            }
+            None => Self::entry(&self.origin)?.set_password(&raw)?,
+        }
         Ok(())
     }
 
     pub fn forget(origin: &str) {
-        if let Ok(e) = Self::entry(origin) {
-            let _ = e.delete_credential();
+        match Self::file() {
+            Some(f) => {
+                let _ = std::fs::remove_file(f);
+            }
+            None => {
+                if let Ok(e) = Self::entry(origin) {
+                    let _ = e.delete_credential();
+                }
+            }
         }
     }
 
@@ -146,15 +170,7 @@ impl Person {
     /// Post as the person: open the room socket, send `msg`, wait for its answer, close.
     // ponytail: one socket per post; keep one open per room when the app moves reads to the socket too.
     pub fn post(&mut self, room: &str, thread: &str, text: &str) -> Result<()> {
-        let token = self.token()?;
-        let ws = self.origin.replacen("http", "ws", 1);
-        let mut req = format!("{ws}/ws/{room}?t={thread}").into_client_request()?;
-        req.headers_mut().insert("authorization", format!("Bearer {token}").parse()?);
-        let (mut sock, resp) = tungstenite::connect(req).map_err(|e| match e {
-            tungstenite::Error::Http(r) => anyhow!("socket recusado: {}", r.status()),
-            e => anyhow!(e),
-        })?;
-        debug_assert_eq!(resp.status(), 101);
+        let mut sock = self.socket(&format!("/ws/{room}?t={thread}"))?;
         let msg = json!({"jsonrpc":"2.0","id":1,"method":"msg","params":{"thread":thread,"text":text}});
         sock.send(tungstenite::Message::text(msg.to_string()))?;
         let deadline = std::time::Instant::now() + Duration::from_secs(15);
@@ -172,6 +188,29 @@ impl Person {
         bail!("post sem resposta em 15 s")
     }
 }
+
+impl Person {
+    /// A WebSocket on this server as the person (`/ws/<room>?t=…`, `/ws-me`), the token in the Authorization header.
+    pub fn socket(&mut self, path: &str) -> Result<Socket> {
+        let token = self.token()?;
+        let ws = self.origin.replacen("http", "ws", 1);
+        let mut req = format!("{ws}{path}").into_client_request()?;
+        req.headers_mut().insert("authorization", format!("Bearer {token}").parse()?);
+        let (sock, _) = tungstenite::connect(req).map_err(|e| match e {
+            tungstenite::Error::Http(r) => anyhow!("socket recusado: {}", r.status()),
+            e => anyhow!(e),
+        })?;
+        Ok(sock)
+    }
+
+    /// GET a JSON route of the app's API (`/api/me`) as the person.
+    pub fn get(&mut self, path: &str) -> Result<Value> {
+        let token = self.token()?;
+        Ok(http()?.get(format!("{}{path}", self.origin)).bearer_auth(token).send()?.error_for_status()?.json()?)
+    }
+}
+
+pub type Socket = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
 
 /// Accept connections on the loopback until the browser brings `?code=…&state=…`.
 fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
