@@ -507,7 +507,18 @@ impl App {
         let Some(room) = self.room_id.clone() else { return };
         self.nav.files.insert(id.into(), FileData::Loading);
         let fid = id.to_string();
-        self.nav.jobs.read(Job::File(fid.clone()), move |c| c.call_content("get_file", json!({"room_id": room, "file_id": fid})));
+        // As the person over HTTP (the web's /api/books/<id>/files/<fid>); the /mcp get_file only answers in rooms where
+        // the CLI agent is switched on, so it is the fallback. The answer takes get_file's shape for file_data.
+        self.nav.jobs.run(Job::File(fid.clone()), move || {
+            let path = format!("/api/books/{room}/files/{fid}");
+            match crate::person::get_bytes(&crate::jobs::origin(), &path) {
+                Ok(b) if image::guess_format(&b).is_ok() => {
+                    Ok(json!([{"type": "image", "data": base64::engine::general_purpose::STANDARD.encode(&b)}]))
+                }
+                Ok(b) => Ok(json!([{"type": "text", "text": String::from_utf8_lossy(&b)}])),
+                Err(_) => crate::api::Client::from_cli_session()?.call_content("get_file", json!({"room_id": room, "file_id": fid})),
+            }
+        });
     }
 
     /// The file viewer (web FileViewer): ← back to Arquivos, the name, "Abrir no navegador"; images fit the pane,
