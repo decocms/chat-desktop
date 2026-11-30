@@ -1,0 +1,544 @@
+// Parity bench: the web app (reference) × this desktop client, same data, same window size.
+// Approach copied from ~/Projects/parity: capture both sides per named state, pixel-diff per region,
+// a functional checklist judged on both sides (inconclusive when the reference itself fails),
+// score 100·(…) capped at 79 while any critical check fails.
+//
+//   DECO_BENCH_WEB=<chat checkout with node_modules> bun bench/bench.ts [--label before] [--only a,b] [--no-checks]
+//
+// Writes bench/out/<label>/{report.json,report.md,<state>.png (web | desktop | diff)}.
+// Test data only: a local chat Worker (DEV_EMAIL, loopback) with seeded rooms; no real token, no Keychain.
+import { createRequire } from "node:module";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { $ } from "bun";
+
+const ROOT = resolve(import.meta.dir, "..");
+const args = process.argv.slice(2);
+const opt = (n: string) => (args.includes(`--${n}`) ? args[args.indexOf(`--${n}`) + 1] : undefined);
+const label = opt("label") ?? "latest";
+const only = opt("only")?.split(",");
+const OUT = join(ROOT, "bench/out", label);
+const PORT = 8798;
+const base = process.env.DECO_BENCH_ORIGIN ?? `http://127.0.0.1:${PORT}`;
+const WEB_SRC = process.env.DECO_BENCH_WEB;
+const REF = join(ROOT, "bench/out/web-ref"); // our own copy of the web at the checkout's HEAD
+mkdirSync(OUT, { recursive: true });
+
+// ---------- reference Worker ----------
+async function up() {
+  return fetch(`${base}/api/me`).then((r) => r.ok, () => false);
+}
+let worker: ReturnType<typeof Bun.spawn> | null = null;
+let started = false;
+if (!(await up())) {
+  started = true;
+  if (!WEB_SRC) throw new Error(`nothing at ${base}: set DECO_BENCH_WEB to a decocms/chat checkout with node_modules`);
+  if (!existsSync(join(REF, "package.json"))) {
+    mkdirSync(REF, { recursive: true });
+    await $`git -C ${WEB_SRC} archive HEAD | tar -x -C ${REF}`;
+    await $`ln -s ${join(WEB_SRC, "node_modules")} ${join(REF, "node_modules")}`;
+    const wr = readFileSync(join(REF, "wrangler.jsonc"), "utf8").replace(/8797/g, String(PORT));
+    writeFileSync(join(REF, "wrangler.jsonc"), wr);
+    // Test identity only; the secret is a throwaway for this local Worker.
+    writeFileSync(join(REF, ".dev.vars"), `DEV_EMAIL=ana@example.test\nSESSION_SECRET=${crypto.randomUUID()}\n`);
+  }
+  rmSync(join(REF, ".wrangler/state"), { recursive: true, force: true }); // fresh rooms every run
+  await startWorker();
+}
+/** wrangler leaves workerd behind when its parent dies: free our two ports before (re)starting. */
+async function freePorts() {
+  // an orphaned wrangler from an earlier run restarts its workerd as soon as it is killed: stop wrangler first
+  await $`pkill -f ${`wrangler dev --local --ip 127.0.0.1 --port ${PORT}`}`.nothrow().quiet();
+  for (let i = 0; i < 40; i++) {
+    const pids = (await $`lsof -tiTCP:${PORT} -sTCP:LISTEN; lsof -tiTCP:${PORT + 1000} -sTCP:LISTEN`.nothrow().quiet().text()).trim();
+    if (!pids) return;
+    await $`kill ${i < 6 ? "-TERM" : "-KILL"} ${pids.split(/\s+/)}`.nothrow().quiet(); // workerd may ignore TERM
+    await Bun.sleep(500);
+  }
+}
+async function startWorker() {
+  // own inspector port: another wrangler dev (the chat checkout's own) may hold the default 9229
+  const logPath = join(ROOT, "bench/out/worker.log");
+  writeFileSync(logPath, "");
+  const log = Bun.file(logPath);
+  worker?.kill();
+  await freePorts();
+  await $`bun run build:mcp`.cwd(REF).quiet();
+  // wrangler itself (no sh in between), so a kill reaches it and it stops its workerd
+  worker = Bun.spawn([join(REF, "node_modules/.bin/wrangler"), "dev", "--local", "--ip", "127.0.0.1", "--port", String(PORT), "--inspector-port", String(PORT + 1000)], {
+    cwd: REF, stdin: "ignore", stdout: log, stderr: log,
+  });
+  for (let i = 0; i < 600 && !(await up()); i++) await Bun.sleep(500); // a cold start builds the UI: minutes
+  if (!(await up())) throw new Error("reference Worker did not start: see bench/out/worker.log");
+}
+/** Something else on the machine may kill our workerd mid-run: start it again on the same state (seeded rooms stay). */
+async function ensureUp() {
+  if (!worker) return;
+  for (let i = 0; i < 30; i++) if (await up()) return; else await Bun.sleep(1000); // a reload comes back by itself
+  console.log("reference Worker went away: restarting it");
+  await startWorker();
+}
+const webDir = existsSync(join(REF, "node_modules")) ? REF : WEB_SRC!;
+const req = createRequire(join(webDir, "package.json"));
+const { chromium } = req("playwright") as typeof import("playwright");
+const { switchOn } = (await import(join(webDir, "scripts/test-mcp.ts"))) as {
+  switchOn: (room: string, probe: () => Promise<unknown>, http: { get(p: string): Promise<unknown>; post(p: string, b: unknown): Promise<void> }) => Promise<void>;
+};
+
+// ---------- seed ----------
+// Fake media devices: the web app must never make macOS ask for the microphone or camera.
+const browser = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
+const ctx0 = await browser.newContext();
+const page0 = await ctx0.newPage();
+async function newRoom(title: string) {
+  const r = await fetch(`${base}/api/books`, {
+    method: "POST", headers: { "content-type": "application/json", origin: base }, body: JSON.stringify({ title }),
+  });
+  if (!r.ok) throw new Error(`create room ${r.status}`);
+  return ((await r.json()) as { id: string }).id;
+}
+/** Room commands as the person, over the room socket (as decocms/chat scripts/screens.ts does). */
+async function commands(room: string, list: object[]) {
+  await page0.goto(`${base}/b/${room}`, { waitUntil: "networkidle" });
+  await page0.evaluate(async ({ room, list }) => {
+    const ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/ws/${room}`);
+    await new Promise((ok, fail) => ((ws.onopen = ok), (ws.onerror = fail)));
+    for (const [id, c] of list.entries()) {
+      const { t, ...params } = c as { t: string };
+      const done = new Promise<void>((ok, fail) => {
+        const on = (e: MessageEvent) => {
+          const f = JSON.parse(String(e.data));
+          if (f.id !== id) return;
+          ws.removeEventListener("message", on);
+          f.error ? fail(new Error(`${t}: ${f.error.message}`)) : ok();
+        };
+        ws.addEventListener("message", on);
+      });
+      ws.send(JSON.stringify({ jsonrpc: "2.0", id, method: t, params }));
+      await done;
+    }
+    ws.close();
+  }, { room, list });
+}
+const EPIC = "be7c4b3e"; // the room picks 8 hex chars
+const other = await newRoom("Outra sala de teste");
+const room = await newRoom("Sala de bench");
+const token = await agentToken(page0);
+const agent = async (name: string, a: Record<string, unknown>) => {
+  const r = await fetch(`${base}/mcp`, {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: a } }),
+  });
+  const j = (await r.json()) as any;
+  return j.result?.structuredContent ?? JSON.parse(j.result?.content?.[0]?.text ?? "null");
+};
+const http = {
+  get: async (p: string) => (await fetch(base + p)).json(),
+  post: async (p: string, data: unknown) =>
+    void (await fetch(base + p, { method: "POST", headers: { origin: base, "content-type": "application/json" }, body: JSON.stringify(data) })),
+};
+for (const r of [room, other]) await switchOn(r, () => agent("open_doc", { room_id: r }), http);
+/** A loopback OAuth/PKCE agent token (scope rooms), the flow of decocms/chat scripts/test-mcp.ts testAgent. */
+async function agentToken(page: any) {
+  // plain fetch: Playwright's APIRequest breaks on redirects under Bun
+  const redirect = `${base}/verification-callback`;
+  const reg = await fetch(`${base}/oauth/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+    client_name: "Parity bench", redirect_uris: [redirect], grant_types: ["authorization_code"],
+    response_types: ["code"], token_endpoint_auth_method: "none",
+  }) });
+  const { client_id } = await reg.json();
+  const b64 = (u: Uint8Array) => Buffer.from(u).toString("base64url");
+  const verifier = b64(crypto.getRandomValues(new Uint8Array(32)));
+  const challenge = b64(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
+  const params = new URLSearchParams({ response_type: "code", client_id, redirect_uri: redirect, scope: "rooms",
+    code_challenge: challenge, code_challenge_method: "S256", state: "bench" });
+  await page.goto(`${base}/authorize?${params}`);
+  const handle = await page.locator('input[name="handle"]').getAttribute("value");
+  const cookie = (await page.context().cookies(base)).map((c: any) => `${c.name}=${c.value}`).join("; ");
+  const consent = await fetch(`${base}/authorize`, {
+    method: "POST", redirect: "manual", headers: { origin: base, cookie },
+    body: new URLSearchParams({ handle: handle ?? "", decision: "approve" }),
+  });
+  const code = new URL(consent.headers.get("location") ?? "", base).searchParams.get("code") ?? "";
+  const t = await fetch(`${base}/oauth/token`, { method: "POST", body: new URLSearchParams({
+    grant_type: "authorization_code", code, redirect_uri: redirect, client_id, code_verifier: verifier,
+  }) });
+  return ((await t.json()) as { access_token: string }).access_token;
+}
+const say = (thread: string, text: string) => ({ t: "msg", thread, text, client_id: crypto.randomUUID() });
+await commands(room, [
+  { t: "doc", text: "# Plano de teste\n\n**Objetivo:** medir a paridade entre o web e o desktop.\n\n## Contexto\n- Dados de teste, sala local\n- Mesma janela dos dois lados\n\n## Decisões\n- O web é a referência" },
+  ...Array.from({ length: 60 }, (_, i) => say("main", `Mensagem de teste ${i + 1}: aquecendo a conversa da sala.`)),
+  say("main", "Bom dia! Vamos medir a paridade do desktop hoje."),
+  say("main", "Segunda linha, mesma pessoa, logo depois."),
+]);
+await agent("post", { room_id: room, thread: "main", text: "Feito. Resumo:\n\n- **web** é a referência\n- desktop em `egui`\n- score por região\n\n```\nbun bench/bench.ts\n```" });
+const first = (await agent("read_room", { room_id: room, all: true })) as any;
+const anchor = first?.messages?.at?.(-2)?.id;
+await commands(room, [
+  { t: "epic", id: EPIC, title: "Paridade do desktop", ...(anchor ? { from: anchor } : {}) },
+  { t: "task.add", epic: EPIC, title: "Capturar web e desktop" },
+  { t: "task.add", epic: EPIC, title: "Pontuar por região" },
+  { t: "task.add", epic: EPIC, title: "Voltar com ⌘[ e gesto" },
+  { t: "doc", epic: EPIC, text: "# Paridade do desktop\n\n**Objetivo:** fechar a distância visual e de interação.\n\n## Contexto\n- bench/bench.ts\n\n## Decisões\n- Back e resize primeiro" },
+  say(EPIC, "Abri este épico para acompanhar o bench."),
+]);
+await agent("post", { room_id: room, thread: EPIC, text: "Vou começar pela captura dos dois lados." });
+await commands(other, [say("main", "Uma sala a mais para o rail.")]);
+await ctx0.close();
+
+// Desktop reads with the test agent's token, from a scratch VIBEBOOK_HOME (never ~/.vibebook).
+const home = join(ROOT, "bench/out/.home");
+mkdirSync(home, { recursive: true });
+writeFileSync(join(home, "session.json"), JSON.stringify({ origin: base, access_token: token, expires_at: Date.now() + 86_400_000 }));
+
+// ---------- states ----------
+type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean };
+const STATES: State[] = [
+  { name: "main-light", w: 1360, h: 860, theme: "light" },
+  { name: "main-dark", w: 1360, h: 860, theme: "dark" },
+  { name: "epic-light", w: 1360, h: 860, theme: "light", epic: EPIC },
+  { name: "epic-dark", w: 1360, h: 860, theme: "dark", epic: EPIC },
+  { name: "main-nodoc", w: 1360, h: 860, theme: "light", doc: false },
+  { name: "epic-narrow", w: 1000, h: 720, theme: "light", epic: EPIC },
+].filter((s) => !only || only.includes(s.name));
+const REGIONS: Record<string, string> = {
+  rail: "[data-app-navigation]",
+  sidebar: "[data-room-sidebar]",
+  topbar: "[data-room-header]",
+  messages: "[data-room-chat]",
+  composer: "[data-room-composer]",
+  doc: "[data-room-document]",
+};
+type Box = { x: number; y: number; w: number; h: number };
+
+async function webPage(s: Pick<State, "w" | "h" | "theme" | "doc">) {
+  const ctx = await browser.newContext({
+    viewport: { width: s.w, height: s.h }, deviceScaleFactor: 2, colorScheme: s.theme, reducedMotion: "reduce",
+  });
+  await ctx.addInitScript((closed: boolean) => {
+    try { localStorage.setItem("vb.docClosed", closed ? "1" : "0"); } catch {}
+  }, s.doc === false);
+  return ctx.newPage();
+}
+const url = (epic?: string) => `${base}/b/${room}${epic ? `?t=${epic}` : ""}`;
+
+async function captureWeb(s: State) {
+  const page = await webPage(s);
+  await page.goto(url(s.epic), { waitUntil: "networkidle" });
+  await page.locator("[data-chat-message]").first().waitFor({ timeout: 15000 });
+  await page.mouse.move(1, s.h - 1);
+  await page.waitForTimeout(800);
+  const png = await page.screenshot();
+  const boxes = await page.evaluate((sel) => {
+    const out: Record<string, { x: number; y: number; w: number; h: number }> = {};
+    for (const [k, q] of Object.entries(sel)) {
+      const el = [...document.querySelectorAll(q)].find((e) => (e as HTMLElement).offsetParent !== null);
+      const r = el?.getBoundingClientRect();
+      if (r && r.width > 4 && r.height > 4) out[k] = { x: r.x, y: r.y, w: r.width, h: r.height };
+    }
+    return out;
+  }, REGIONS);
+  await page.context().close();
+  return { png, boxes: boxes as Record<string, Box> };
+}
+
+const BIN = join(ROOT, "target/debug/deco-chat-desktop");
+function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc">, extra: Record<string, string> = {}) {
+  return {
+    ...process.env, VIBEBOOK_HOME: home, DECO_ORIGIN: base, DECO_ROOM: room, DECO_THEME: s.theme,
+    DECO_SIZE: `${s.w}x${s.h}`, ...(s.epic ? { DECO_EPIC: s.epic } : {}), ...(s.doc === false ? { DECO_DOC: "0" } : {}), ...extra,
+  };
+}
+let lastRun = "";
+async function run(env: Record<string, string | undefined>, ms = 45000) {
+  const p = Bun.spawn([BIN], { env, stdout: "pipe", stderr: "pipe" });
+  let timedOut = false;
+  const t = setTimeout(() => ((timedOut = true), p.kill()), ms);
+  const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+  const code = await p.exited;
+  clearTimeout(t);
+  lastRun = `exit ${code}${timedOut ? " (killed at timeout)" : ""}: ${err.trim().split("\n").slice(-2).join(" | ")}`;
+  return out;
+}
+async function captureDesktop(s: State) {
+  const file = join(OUT, `${s.name}.desktop.png`);
+  rmSync(file, { force: true });
+  await run(desktopEnv(s, { DECO_SCREENSHOT: file }));
+  return existsSync(file) ? readFileSync(file) : null;
+}
+
+// ---------- diff (in the browser: it decodes PNGs and draws the side-by-side, no extra deps) ----------
+const diffPage = await (await browser.newContext()).newPage();
+async function diff(s: State, web: Buffer, desk: Buffer | null, boxes: Record<string, Box>) {
+  return diffPage.evaluate(async ({ w, h, web, desk, boxes }) => {
+    const load = (b64: string) => new Promise<HTMLImageElement>((ok, fail) => {
+      const i = new Image(); i.onload = () => ok(i); i.onerror = fail; i.src = `data:image/png;base64,${b64}`;
+    });
+    const B = 4; // compare 4×4 px blocks at 1× scale: layout, colour and weight count, glyph anti-aliasing does not
+    const gw = Math.ceil(w / B), gh = Math.ceil(h / B);
+    const grid = async (b64: string | null) => {
+      const c = new OffscreenCanvas(w, h), g = c.getContext("2d")!;
+      g.fillStyle = "#ff00ff"; g.fillRect(0, 0, w, h); // missing desktop shot = all different
+      if (b64) g.drawImage(await load(b64), 0, 0, w, h);
+      const small = new OffscreenCanvas(gw, gh), sg = small.getContext("2d")!;
+      sg.imageSmoothingQuality = "high";
+      sg.drawImage(c, 0, 0, gw, gh);
+      // ink: a block whose luminance spans more than a flat fill does (text, icons, borders, avatars)
+      const px = g.getImageData(0, 0, w, h).data, ink = new Uint8Array(gw * gh);
+      for (let k = 0; k < gw * gh; k++) {
+        let lo = 255, hi = 0;
+        for (let y = Math.floor(k / gw) * B; y < Math.min(h, Math.floor(k / gw) * B + B); y++)
+          for (let x = (k % gw) * B; x < Math.min(w, (k % gw) * B + B); x++) {
+            const i = (y * w + x) * 4, l = (px[i] * 3 + px[i + 1] * 6 + px[i + 2]) / 10;
+            if (l < lo) lo = l; if (l > hi) hi = l;
+          }
+        ink[k] = hi - lo > 24 ? 1 : 0;
+      }
+      return { full: c, data: sg.getImageData(0, 0, gw, gh).data, ink };
+    };
+    const a = await grid(web), b = await grid(desk);
+    // pixelmatch's YIQ distance, threshold 0.1 (parity's default)
+    const yiq = (i: number, j: number) => {
+      const dr = a.data[i] - b.data[j], dg = a.data[i + 1] - b.data[j + 1], db = a.data[i + 2] - b.data[j + 2];
+      const y = dr * 0.29889531 + dg * 0.58662247 + db * 0.11448223;
+      const ii = dr * 0.59597799 - dg * 0.2741761 - db * 0.32180189;
+      const q = dr * 0.21147017 - dg * 0.52261711 + db * 0.31114992;
+      return 0.5053 * y * y + 0.299 * ii * ii + 0.1957 * q * q;
+    };
+    const MAX = 35215 * 0.1 * 0.1;
+    // A web block matches when a desktop block within R blocks (8 px) has its colour and ink:
+    // near-alignment counts, a whole line or panel in the wrong place does not.
+    const R = 2, bad = new Uint8Array(gw * gh);
+    for (let k = 0; k < gw * gh; k++) {
+      const x = k % gw, y = Math.floor(k / gw);
+      let ok = false;
+      for (let dy = -R; dy <= R && !ok; dy++)
+        for (let dx = -R; dx <= R && !ok; dx++) {
+          const xx = x + dx, yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= gw || yy >= gh) continue;
+          const j = yy * gw + xx;
+          ok = a.ink[k] === b.ink[j] && yiq(k * 4, j * 4) <= MAX;
+        }
+      bad[k] = ok ? 0 : 1;
+    }
+    // Similarity over blocks with ink on either side: a block counts when its colour (average, YIQ ≤ 0.1)
+    // and its ink match. Flat background on both sides is not counted, so empty space cannot inflate the score.
+    const sim = (x0: number, y0: number, x1: number, y1: number) => {
+      let n = 0, d = 0;
+      for (let y = Math.max(0, Math.floor(y0 / B)); y < Math.min(gh, Math.ceil(y1 / B)); y++)
+        for (let x = Math.max(0, Math.floor(x0 / B)); x < Math.min(gw, Math.ceil(x1 / B)); x++) {
+          const k = y * gw + x;
+          if (!a.ink[k] && !b.ink[k] && !bad[k]) continue; // flat on both sides and same colour: not counted
+          n++;
+          d += bad[k];
+        }
+      return n ? Math.round(1000 * (1 - d / n)) / 10 : null;
+    };
+    const regions: Record<string, number | null> = {};
+    for (const [k, r] of Object.entries(boxes)) regions[k] = sim(r.x, r.y, r.x + r.w, r.y + r.h);
+    // side by side: web | desktop | diff (web dimmed, differing blocks red, region boxes outlined)
+    const out = new OffscreenCanvas(w * 3 + 16, h), g = out.getContext("2d")!;
+    g.fillStyle = "#888"; g.fillRect(0, 0, out.width, h);
+    g.drawImage(a.full, 0, 0); g.drawImage(b.full, w + 8, 0);
+    g.globalAlpha = 0.35; g.drawImage(a.full, 2 * w + 16, 0); g.globalAlpha = 1;
+    g.fillStyle = "rgba(230,30,30,0.6)";
+    for (let k = 0; k < gw * gh; k++) if (bad[k]) g.fillRect(2 * w + 16 + (k % gw) * B, Math.floor(k / gw) * B, B, B);
+    g.strokeStyle = "#1e6fff"; g.lineWidth = 2; g.font = "12px sans-serif"; g.fillStyle = "#1e6fff";
+    for (const [k, r] of Object.entries(boxes)) {
+      g.strokeRect(2 * w + 16 + r.x, r.y, r.w, r.h);
+      g.fillText(`${k} ${regions[k]}`, 2 * w + 20 + r.x, r.y + 14);
+    }
+    const blob = await out.convertToBlob({ type: "image/png" });
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return { score: sim(0, 0, w, h), regions, png: btoa(bin), missing: !desk };
+  }, { w: s.w, h: s.h, web: web.toString("base64"), desk: desk?.toString("base64") ?? null, boxes });
+}
+
+// ---------- interactions ----------
+// Each check: what the web does (judged live on the reference), and DECO_PROBE=<id> on the desktop,
+// which injects the same input into egui and prints {"probe","pass","detail"}.
+type Check = { id: string; title: string; critical?: boolean; web: (page: any) => Promise<boolean> };
+const docWidth = (page: any) => page.locator("[data-room-document]").first().evaluate((e: Element) => e.getBoundingClientRect().width);
+const inThread = (page: any) => new URL(page.url()).searchParams.get("t") === EPIC;
+const historyBack = async (page: any) => {
+  await page.goto(url(), { waitUntil: "networkidle" });
+  await page.locator(`[data-epic="${EPIC}"] button, [data-epic="${EPIC}"] a`).first().click();
+  await page.waitForTimeout(400);
+  if (!inThread(page)) return false;
+  await page.goBack(); // the browser maps ⌘[, the mouse back button and the trackpad swipe to this
+  await page.waitForTimeout(400);
+  return !inThread(page);
+};
+const dragHandle = async (page: any, dx: number) => {
+  const b = await page.locator("[data-room-width]").boundingBox();
+  if (!b) return false;
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + b.width / 2 + dx / 2, b.y + b.height / 2, { steps: 4 });
+  await page.mouse.move(b.x + b.width / 2 + dx, b.y + b.height / 2, { steps: 4 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  return true;
+};
+const CHECKS: Check[] = [
+  { id: "back_cmd_bracket", title: "⌘[ goes back (thread → main)", critical: true, web: historyBack },
+  { id: "back_mouse_button", title: "Mouse back button goes back", critical: true, web: historyBack },
+  { id: "back_swipe", title: "Two-finger swipe right goes back", critical: true, web: historyBack },
+  { id: "doc_drag_resize", title: "Dragging the doc pane's left edge resizes it", critical: true, web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    const w0 = await docWidth(page);
+    return (await dragHandle(page, -120)) && Math.abs((await docWidth(page)) - w0 - 120) < 12;
+  } },
+  { id: "doc_resize_clamp", title: "Doc width clamps to [260, room − 272 − 320]", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await dragHandle(page, 2000);
+    return Math.round(await docWidth(page)) <= 262;
+  } },
+  { id: "doc_width_persists", title: "Doc width survives closing and reopening the pane", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await dragHandle(page, -100);
+    const w1 = await docWidth(page);
+    const btn = page.locator("[data-room-pane-button]").first();
+    await btn.click(); await page.waitForTimeout(500);
+    await btn.click(); await page.waitForTimeout(500);
+    return Math.abs((await docWidth(page)) - w1) < 4;
+  } },
+  { id: "doc_toggle_button", title: "Top bar button toggles the doc pane", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-room-pane-button]").first().click(); await page.waitForTimeout(500);
+    return !(await page.locator("[data-room-document]").first().isVisible().catch(() => false));
+  } },
+  // (Escape closes the doc only as the phone's sheet on the web: not a desktop check.)
+  { id: "thread_back_button", title: "The thread's header has a back button to the main thread", web: async (page) => {
+    await page.goto(url(EPIC), { waitUntil: "networkidle" });
+    await page.locator("[data-room-header] [data-phone-back]").first().click(); await page.waitForTimeout(400);
+    return !inThread(page);
+  } },
+  { id: "messages_scroll", title: "Wheel scrolls the message list", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    const b = await page.locator("[data-room-chat]").first().boundingBox();
+    const top = () => page.evaluate(() => [...document.querySelectorAll("[data-room-chat], [data-room-chat] *")].map((e) => e.scrollTop).reduce((a, b) => a + b, 0));
+    const t0 = await top();
+    await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await page.mouse.wheel(0, -600); await page.waitForTimeout(400);
+    return (await top()) !== t0;
+  } },
+  { id: "composer_enter_sends", title: "Enter sends the composer", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    const f = page.locator('[data-composer-field] [contenteditable="true"], [data-composer-field] textarea').first();
+    await f.click(); await page.keyboard.type("enviado pelo bench");
+    await page.keyboard.press("Enter"); await page.waitForTimeout(800);
+    return (await page.locator("[data-chat-message]", { hasText: "enviado pelo bench" }).count()) > 0;
+  } },
+  { id: "composer_shift_enter_newline", title: "Shift+Enter breaks the line", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    const f = page.locator('[data-composer-field] [contenteditable="true"], [data-composer-field] textarea').first();
+    await f.click(); await page.keyboard.type("a"); await page.keyboard.press("Shift+Enter"); await page.keyboard.type("b");
+    return /a\s*\n\s*b/.test(await f.evaluate((e: HTMLElement) => (e as HTMLTextAreaElement).value ?? e.innerText));
+  } },
+  { id: "epic_open_from_sidebar", title: "Clicking a thread in the sidebar opens it", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator(`[data-epic="${EPIC}"] button, [data-epic="${EPIC}"] a`).first().click(); await page.waitForTimeout(400);
+    return inThread(page);
+  } },
+  { id: "thread_card_opens", title: "The thread card under its message opens the thread", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    const card = page.locator("[data-chat-message] [data-epic-thread], [data-thread-card]").first();
+    if (!(await card.count())) return false;
+    await card.click(); await page.waitForTimeout(400);
+    return inThread(page);
+  } },
+  { id: "message_hover_toolbar", title: "Hovering a message shows its action toolbar", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-chat-message]").last().hover(); await page.waitForTimeout(300);
+    return page.locator("[data-message-toolbar]").first().isVisible();
+  } },
+];
+
+async function webCheck(c: Check) {
+  const page = await webPage({ w: 1360, h: 860, theme: "light" });
+  try { return await c.web(page); } catch { return false; } finally { await page.context().close(); }
+}
+async function desktopCheck(c: Check) {
+  const s = { w: 1360, h: 860, theme: "light" as const, epic: c.id.startsWith("back_") || c.id === "thread_back_button" ? EPIC : undefined };
+  const out = await run(desktopEnv(s, { DECO_PROBE: c.id }), 40000);
+  const line = out.split("\n").reverse().find((l) => l.startsWith("{") && l.includes('"probe"'));
+  if (!line) return { pass: false, detail: `no probe answer (${lastRun})` };
+  const j = JSON.parse(line);
+  return { pass: !!j.pass, detail: String(j.detail ?? "") };
+}
+
+// ---------- run ----------
+await $`cargo build`.cwd(ROOT).quiet();
+const states: any[] = [];
+for (const s of STATES) {
+  let web: Awaited<ReturnType<typeof captureWeb>> | null = null, desk: Buffer | null = null;
+  for (let attempt = 0; attempt < 2 && !(web && desk); attempt++) {
+    await ensureUp();
+    web = await captureWeb(s).catch(() => null);
+    desk = web && (await captureDesktop(s));
+  }
+  if (!web) throw new Error(`web capture of ${s.name} failed twice`);
+  const d = await diff(s, web.png, desk, web.boxes);
+  writeFileSync(join(OUT, `${s.name}.web.png`), web.png);
+  writeFileSync(join(OUT, `${s.name}.png`), Buffer.from(d.png, "base64"));
+  states.push({ state: s.name, size: `${s.w}x${s.h}`, theme: s.theme, score: d.score, regions: d.regions, desktopMissing: d.missing });
+  console.log(`${s.name.padEnd(14)} ${String(d.score).padStart(5)}  ${Object.entries(d.regions).map(([k, v]) => `${k} ${v}`).join("  ")}`);
+}
+const checks: any[] = [];
+if (!args.includes("no-checks") && !args.includes("--no-checks"))
+  for (const c of CHECKS.filter((c) => !only || only.includes(c.id) || only.some((o) => STATES.find((s) => s.name === o)))) {
+    let web = false, desk = { pass: false, detail: "" };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await ensureUp();
+      web = await webCheck(c);
+      desk = await desktopCheck(c);
+      if (!/Connection refused|no probe answer/.test(desk.detail)) break;
+    }
+    const status = !web ? "inconclusive" : desk.pass ? "pass" : "fail";
+    checks.push({ id: c.id, title: c.title, critical: !!c.critical, web, desktop: desk.pass, status, detail: desk.detail });
+    console.log(`${status.padEnd(12)} ${c.critical ? "!" : " "} ${c.id}  ${desk.detail}`);
+  }
+await browser.close();
+// wrangler leaves workerd running when its parent dies: stop whatever we started on our port
+if (started) (worker?.kill(), await freePorts());
+
+// ---------- score ----------
+const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
+const visual = Math.round(mean(states.map((s) => s.score ?? 0)) * 10) / 10;
+const judged = checks.filter((c) => c.status !== "inconclusive");
+const weight = (c: any) => (c.critical ? 3 : 1);
+const interactions = judged.length
+  ? Math.round((1000 * judged.filter((c) => c.status === "pass").reduce((a, c) => a + weight(c), 0)) / judged.reduce((a, c) => a + weight(c), 0)) / 10
+  : null;
+const criticalFail = judged.some((c) => c.critical && c.status === "fail");
+let overall = Math.round(interactions === null ? visual : (visual + interactions) / 2);
+if (criticalFail) overall = Math.min(overall, 79); // parity's FAIL_SCORE_CAP
+const regionMeans = Object.fromEntries(
+  Object.keys(REGIONS).map((k) => [k, Math.round(mean(states.map((s) => s.regions[k]).filter((v) => v != null)) * 10) / 10]),
+);
+const report = { label, at: new Date().toISOString(), base, overall, visual, interactions, criticalFail, regionMeans, states, checks };
+writeFileSync(join(OUT, "report.json"), JSON.stringify(report, null, 2));
+const md = [
+  `# Parity bench — ${label}`,
+  "",
+  `Overall **${overall}** (visual ${visual}, interactions ${interactions ?? "n/a"}${criticalFail ? ", capped at 79: a critical check fails" : ""})`,
+  "",
+  "Visual = of the 4×4 px blocks (1× scale) with ink on either side, the share that has a desktop block within 8 px with the same ink and an average colour within YIQ 0.1. Region boxes come from the web's DOM.",
+  "",
+  "| state | size | score | " + Object.keys(REGIONS).join(" | ") + " |",
+  "|---|---|---|" + Object.keys(REGIONS).map(() => "---").join("|") + "|",
+  ...states.map((s) => `| ${s.state} | ${s.size} | ${s.score} | ${Object.keys(REGIONS).map((k) => s.regions[k] ?? "–").join(" | ")} |`),
+  `| **mean** | | **${visual}** | ${Object.keys(REGIONS).map((k) => regionMeans[k]).join(" | ")} |`,
+  "",
+  "| check | critical | web | desktop | status | detail |",
+  "|---|---|---|---|---|---|",
+  ...checks.map((c) => `| ${c.title} (\`${c.id}\`) | ${c.critical ? "yes" : ""} | ${c.web ? "✓" : "✗"} | ${c.desktop ? "✓" : "✗"} | ${c.status} | ${c.detail} |`),
+  "",
+  "Side by side (web | desktop | diff): " + states.map((s) => `\`${s.state}.png\``).join(", "),
+].join("\n");
+writeFileSync(join(OUT, "report.md"), md + "\n");
+console.log(`\noverall ${overall}  visual ${visual}  interactions ${interactions}  → ${OUT}/report.md`);
+process.exit(0); // the Worker child keeps Bun alive otherwise

@@ -41,3 +41,20 @@ DECO_ORIGIN=http://127.0.0.1:8797 DECO_NO_BROWSER=1 cargo run -- post-me …  # 
 cargo test
 ```
 Keep `cargo build` warning-free and `cargo test` green.
+
+## Parity bench (web is the reference)
+```bash
+DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --label <name> [--only <state|check>,…] [--no-checks]
+```
+- Exports the checkout's HEAD to `bench/out/web-ref`, runs it on 127.0.0.1:8798 (DEV_EMAIL test identity, fresh
+  state each run), seeds two test rooms (messages, an agent, a thread with tasks, docs) and mints a local agent
+  token (OAuth/PKCE) into `bench/out/.home/session.json`; the desktop reads with it via `VIBEBOOK_HOME`. No real
+  token, no Keychain. Chromium runs with fake media devices (no OS prompts).
+- Visual: 6 states (main/epic × light/dark, doc closed, narrow) captured from both at the same size
+  (`DECO_SIZE`, `DECO_DOC=0`). Per region (boxes from the web's DOM) and per state: of the 4×4 px blocks with ink,
+  the share with a desktop block within 8 px of the same ink and colour (YIQ 0.1, parity's threshold).
+- Interactions: each check is run live on the web (inconclusive if the web fails it) and on the desktop with
+  `DECO_PROBE=<check>` (src/probe.rs feeds egui scripted input, prints a verdict; posts are swallowed).
+- Score: overall = mean(visual, interactions) (critical checks weigh 3), capped at 79 while a critical check fails
+  (parity's cap). Output: `bench/out/<label>/{report.md,report.json,<state>.png}` (web | desktop | diff).
+- `bench/GAPS.md`: the prioritized gap list, one subagent task per item.
