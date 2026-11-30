@@ -2533,6 +2533,8 @@ fn main() -> eframe::Result {
             .with_title("deco.chat")
             .with_inner_size(size)
             .with_min_inner_size([900.0, 560.0])
+            // The deco.chat icon (the tray app's) for the Dock when run as a bare binary; the .app has AppIcon.icns.
+            .with_icon(app_icon())
             // The content fills the window, traffic lights over the rail (like Slack/Linear/Arc).
             .with_fullsize_content_view(true)
             .with_titlebar_shown(false)
@@ -2542,6 +2544,13 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("deco.chat", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}
+
+/// The window and Dock icon, decoded once at start (256 px PNG embedded in the binary).
+fn app_icon() -> egui::IconData {
+    let img = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("assets/icon.png").into_rgba8();
+    let (width, height) = img.dimensions();
+    egui::IconData { rgba: img.into_raw(), width, height }
 }
 
 #[cfg(test)]
