@@ -234,25 +234,19 @@ function webview(url: string): () => Promise<Launched> {
   };
 }
 
-/** `shot`: a PNG of the tab's page (only the page, never the screen) as it was measured. */
-function chrome(chromium: any, url: string, base: string, shot: string): () => Promise<Launched> {
+const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+function chrome(url: string): () => Promise<Launched> {
   return async () => {
     const dir = mkdtempSync(join(tmpdir(), "mem-chrome-"));
-    // the installed Google Chrome with its own temp profile (never the user's), fake media devices (no OS prompts);
-    // headless: the full Chrome engine without a window (Chrome 132+ `--headless` is the new headless; the old one is a separate
-    // binary), so it never takes the keyboard; the page at the window size, scale 2 as on Retina
-    const ctx = await chromium.launchPersistentContext(dir, {
-      channel: "chrome", headless: true, viewport: { width: W, height: H }, deviceScaleFactor: 2, colorScheme: "light", locale: "pt-BR",
-      args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
-    });
-    await ctx.addCookies([{ name: "vb_lang", value: "pt", url: base }]);
-    const page = ctx.pages()[0] ?? (await ctx.newPage());
-    await page.goto(url, { waitUntil: "networkidle" });
-    const main = (await procs()).find((x) => x.cmd.includes(`--user-data-dir=${dir}`) && !x.cmd.includes("--type="))!;
+    // The installed Google Chrome, started directly (Playwright under Bun hung for good now and then after launch): its
+    // own temp profile (never the user's), fake media devices (no OS prompts), headless (Chrome 132+ `--headless` is the
+    // new headless: the full engine without a window, so it never takes the keyboard), the page 1360×860 at scale 2.
+    const p = Bun.spawn([CHROME, "--headless", `--user-data-dir=${dir}`, "--no-first-run", "--no-default-browser-check", `--window-size=${W},${H}`,
+      "--force-device-scale-factor=2", "--lang=pt-BR", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", url], { stdout: "ignore", stderr: "ignore" });
     return {
-      pids: async () => tree(await procs(), main.pid), role: (x) => chromeRole(x, main.pid), renderer: "renderer",
+      pids: async () => tree(await procs(), p.pid), role: (x) => chromeRole(x, p.pid), renderer: "renderer",
       mine: () => true, // every pid seen is a descendant of this Chrome
-      stop: async () => { await page.screenshot({ path: shot }).catch(() => {}); await ctx.close(); rmSync(dir, { recursive: true, force: true }); },
+      stop: async () => { p.kill(); await Promise.race([p.exited, Bun.sleep(10000)]); rmSync(dir, { recursive: true, force: true }); },
     };
   };
 }
@@ -329,7 +323,7 @@ try {
 
   const results: Partial<Record<Client, Run[]>> = {};
   const launchers: Record<Client, () => () => Promise<Launched>> = {
-    desktop: () => desktop(base, room, home), webview: () => webview(url), chrome: () => chrome(chromium, url, base, join(OUT, "chrome.png")),
+    desktop: () => desktop(base, room, home), webview: () => webview(url), chrome: () => chrome(url),
   };
   for (let r = 1; r <= runs; r++) {
     console.log(`run ${r}/${runs}`);
