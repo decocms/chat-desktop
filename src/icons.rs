@@ -22,6 +22,8 @@ pub enum Icon {
     ChevronDown,
     Check,
     ReplyBack,
+    Copy,
+    Branch,
 }
 
 /// Draws `icon` centred in `rect` at `size` px.
@@ -125,6 +127,21 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             line(&[(4.0, 9.0), (14.5, 9.0)]);
             arc(14.5, 14.5, 5.5, -90.0, 90.0);
             line(&[(14.5, 20.0), (11.0, 20.0)]);
+        }
+        Icon::Copy => {
+            p.rect_stroke(Rect::from_min_max(at(8.0, 8.0), at(22.0, 22.0)), 2.0 * s, st, egui::StrokeKind::Middle);
+            line(&[(4.0, 16.0), (4.0, 16.0)]);
+            arc(4.0, 14.0, 2.0, 90.0, 180.0);
+            line(&[(2.0, 14.0), (2.0, 4.0)]);
+            arc(4.0, 4.0, 2.0, 180.0, 270.0);
+            line(&[(4.0, 2.0), (14.0, 2.0)]);
+            arc(14.0, 4.0, 2.0, 270.0, 360.0);
+        }
+        Icon::Branch => {
+            line(&[(6.0, 3.0), (6.0, 15.0)]);
+            circle(18.0, 6.0, 3.0);
+            circle(6.0, 18.0, 3.0);
+            arc(9.0, 9.0, 9.0, 0.0, 90.0);
         }
     }
 }

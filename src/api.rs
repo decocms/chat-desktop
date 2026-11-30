@@ -153,6 +153,12 @@ pub struct Message {
     pub text: String,
     #[serde(default)]
     pub reply_to: Option<i64>,
+    /// What it answers: {id, from, text}.
+    #[serde(default)]
+    pub reply_quote: Option<Value>,
+    /// An agent's question: {options: [..], multi?, closed?}.
+    #[serde(default)]
+    pub choices: Option<Value>,
     #[serde(default)]
     pub files: Vec<Value>,
     #[serde(default)]

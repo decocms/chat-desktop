@@ -1,5 +1,6 @@
 mod api;
 mod apps;
+mod avatar;
 mod chart;
 mod icons;
 mod md;
@@ -192,6 +193,8 @@ struct App {
     frames_loaded: u32,
     /// The doc's "nova task" field.
     new_task: String,
+    /// The message whose hover toolbar is up, and the toolbar's rect (the pointer may move onto it, above the row).
+    toolbar: Option<(i64, egui::Rect)>,
 }
 
 enum DocApp {
@@ -259,6 +262,7 @@ impl App {
             probe: Probe::from_env(),
             frames_loaded: 0,
             new_task: String::new(),
+            toolbar: None,
         };
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
@@ -578,38 +582,52 @@ fn apply_visuals(ctx: &egui::Context, p: &Palette) {
 
 // ---- small painters ----
 
-fn avatar(ui: &mut egui::Ui, name: &str, size: f32) -> egui::Response {
+/// A person's face (the web's PersonAvatar without a picture: the generated face of their email).
+fn face(ui: &mut egui::Ui, email: &str, size: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    let c = rect.center();
-    ui.painter().circle_filled(c, size / 2.0, theme::person_color(name));
-    ui.painter().text(
-        c,
-        egui::Align2::CENTER_CENTER,
-        theme::initials(name),
-        semibold(size * 0.38),
-        Color32::WHITE,
-    );
+    avatar::paint(ui.ctx(), ui.painter(), rect, email);
     resp
 }
 
-fn agent_tile(ui: &mut egui::Ui, via: &str, human: &str, p: &Palette) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-    let (glyph, bg, fg) = theme::agent_glyph(via);
-    ui.painter().rect_filled(rect, 14.0, bg);
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(20.0), fg);
-    // the person it speaks for, 20 px at the bottom right with a background ring
-    let c = rect.right_bottom() + vec2(-4.0, -4.0);
-    ui.painter().circle_filled(c, 12.0, p.background);
-    ui.painter().circle_filled(c, 10.0, theme::person_color(human));
-    ui.painter().text(c, egui::Align2::CENTER_CENTER, theme::initials(human), semibold(8.0), Color32::WHITE);
+/// (name, email) of a `from` ("Name <email>" or a bare email): the room's name for them, else the email's local part,
+/// as the web's roomName.
+fn person(from: &str) -> (String, String) {
+    let (n, e) = split_from(from);
+    if e.is_empty() { (n.split('@').next().unwrap_or(n).to_string(), n.to_string()) } else { (n.to_string(), e.to_string()) }
 }
 
-fn badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
-    Frame::new()
-        .fill(bg)
-        .corner_radius(6.0)
-        .inner_margin(Margin::symmetric(5, 1))
-        .show(ui, |ui| ui.label(RichText::new(text).size(11.0).color(fg)));
+/// An agent's @name family from its model or client (read_room has no agent_name): "claude", "codex", …
+fn agent_base(via: &str) -> &'static str {
+    match theme::agent_glyph(via).0 {
+        "◎" => "codex",
+        "✦" => "gemini",
+        "▲" => "cursor",
+        "◉" => "copilot",
+        _ => "claude",
+    }
+}
+
+/// The time zone after a message's time, as the web's chatZone ("GMT-3").
+fn zone(t: &DateTime<Local>) -> String {
+    use chrono::Offset;
+    let secs = t.offset().fix().local_minus_utc();
+    let (h, m) = (secs / 3600, (secs.abs() % 3600) / 60);
+    match (secs, m) {
+        (0, _) => "GMT".into(),
+        (_, 0) => format!("GMT{h:+}"),
+        _ => format!("GMT{h:+}:{m:02}"),
+    }
+}
+
+/// The agent's 40 px tile with the person it speaks for at its corner (20 px, ringed in the background colour).
+fn agent_tile(ui: &mut egui::Ui, via: &str, email: &str, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+    let (glyph, bg, fg) = theme::agent_glyph(via);
+    ui.painter().rect_filled(rect, 12.0, bg);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(18.0), fg);
+    let c = rect.right_bottom() + vec2(-4.0, -4.0);
+    ui.painter().circle_filled(c, 12.0, p.background);
+    avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(c, Vec2::splat(20.0)), email);
 }
 
 fn local_time(at: &str) -> Option<DateTime<Local>> {
@@ -853,7 +871,7 @@ impl App {
                 let flipped = task_done != (p.before == 1.0);
                 (flipped && p.sent.as_deref().is_some_and(|s| s.starts_with("set_task_status")), format!("first task done: {} → {task_done}, write: {:?}", p.before == 1.0, p.sent))
             }
-            "message_hover_toolbar" => (self.hits.contains_key("msg_toolbar"), "no hover toolbar drawn".to_string()),
+            "message_hover_toolbar" => { let t = self.hits.contains_key("msg_toolbar"); (t, if t { "toolbar drawn over the hovered message" } else { "no hover toolbar drawn" }.to_string()) }
             other => (false, format!("unknown probe {other}")),
         };
         p.report(pass, &detail);
@@ -955,8 +973,7 @@ impl App {
                         let selected = self.view == View::Epic(e.id.clone());
                         let done = e.tasks.iter().filter(|t| t.done).count();
                         let row = nav_row(ui, selected, p, |ui| {
-                            let owner = e.owner.as_deref().map(|o| split_from(o).0).unwrap_or("?");
-                            avatar(ui, owner, 20.0);
+                            face(ui, &person(e.owner.as_deref().unwrap_or("")).1, 20.0);
                             let label = if selected { RichText::new(&e.title).font(semibold(14.0)) } else { RichText::new(&e.title) };
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if !e.tasks.is_empty() {
@@ -997,13 +1014,13 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     match &epic {
                         Some(e) => {
-                            let owner = e.owner.as_deref().map(|o| split_from(o).0).unwrap_or("?").to_string();
+                            let owner = person(e.owner.as_deref().unwrap_or("")).1;
                             let back = icon_button(ui, Icon::ArrowLeft, p, "Voltar à sala principal");
                             self.hits.insert("thread_back".into(), back.rect);
                             if back.clicked() {
                                 self.back();
                             }
-                            avatar(ui, &owner, 24.0);
+                            face(ui, &owner, 24.0);
                             ui.label(RichText::new(&e.title).font(semibold(14.0)));
                             ui.spacing_mut().item_spacing.x = 4.0;
                             act = status_pill(ui, e, p);
@@ -1374,8 +1391,9 @@ impl App {
                     .auto_shrink(false)
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
-                        let row_w = ui.clip_rect().width() - 12.0;
+                        let row_w = ui.available_width() - 12.0;
                         ui.set_max_width(row_w);
+                        ui.spacing_mut().item_spacing.y = 0.0;
                         ui.add_space(12.0);
                         if let Some(e) = self.current_epic() {
                             let origin = e.from_message_id.and_then(|id| room.messages.iter().find(|m| m.id == id));
@@ -1387,6 +1405,10 @@ impl App {
                             ui.label(RichText::new("Nada por aqui nas últimas 40 mensagens.").color(p.muted_fg));
                         }
                         let today = Local::now().date_naive();
+                        // Your agent read the room with this very session: its "delivered" face goes on the thread's
+                        // last message that isn't its own (web chat/model.ts messageFooters). Other readers: not in read_room.
+                        let me = self.me.clone();
+                        let seen_at = msgs.iter().rev().find(|m| !(m.by_agent && person(&m.from).1 == me)).map(|m| m.id);
                         let mut prev: Option<&Message> = None;
                         for m in &msgs {
                             let day = local_time(&m.at).map(|t| t.date_naive());
@@ -1395,11 +1417,25 @@ impl App {
                                 day_divider(ui, &day_label(d, today), p);
                             }
                             let cont = !new_day && prev.is_some_and(|pm| continues(pm, m));
-                            if !cont {
-                                ui.add_space(12.0);
+                            self.message_row(ui, &room, m, cont, row_w, false, p);
+                            if seen_at == Some(m.id) && !me.is_empty() {
+                                // under a thread card the row keeps a gap instead of pulling up into it (web mt-1.5)
+                                if self.view == View::Main && room.epics.iter().any(|e| e.from_message_id == Some(m.id)) {
+                                    ui.add_space(14.0); // mt-1.5 + the card's own margin
+                                }
+                                receipt_row(ui, &me, row_w, p);
                             }
-                            self.message_row(ui, &room, m, cont, row_w, p);
                             prev = Some(m);
+                        }
+                        if let Some(e) = self.current_epic() {
+                            // The web's fallback when no ack says who works (chat/model.ts threadWorkers): the thread's
+                            // last agent message, under 3 minutes old.
+                            let last = msgs.iter().rev().find(|m| m.by_agent);
+                            let age = last.and_then(|m| local_time(&m.at)).map(|t| (Local::now() - t).num_seconds());
+                            if let (true, Some(m), Some(age @ 0..180)) = (e.status != "done", last, age) {
+                                working_banner(ui, m, row_w, p);
+                                ui.ctx().request_repaint_after(Duration::from_secs((180 - age) as u64));
+                            }
                         }
                         ui.add_space(12.0);
                     });
@@ -1407,16 +1443,27 @@ impl App {
             });
     }
 
-    fn message_row(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, cont: bool, row_w: f32, p: &Palette) {
-        let (human, _email) = split_from(&m.from);
-        let via = m.from_agent.clone().unwrap_or_else(|| "claude".into());
+    /// One message as the web's (chat/Message.svelte): the reply line, then a 40 px avatar column and the body
+    /// (name, time and zone on a 20 px line, the text on 24 px lines); a follow-up shows its time on hover only.
+    /// `origin`: drawn inside the thread's origin card (no toolbar, no thread cards).
+    fn message_row(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, cont: bool, row_w: f32, origin: bool, p: &Palette) {
+        let (name, email) = person(&m.from);
+        let via = m.from_agent.clone().unwrap_or_default();
         let is_vibe = m.from == "@vibe";
-        let agent = m.by_agent || is_vibe;
+        let agent = m.by_agent;
         let time = local_time(&m.at);
         let hhmm = time.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
+        if !cont {
+            ui.add_space(4.0); // mt-1
+        }
+        if let Some(q) = &m.reply_quote {
+            quote_line(ui, q, row_w, p);
+        }
+        let body_w = row_w - 24.0 - 56.0;
+        let mut copy = None;
+        let hover_bg = ui.painter().add(egui::Shape::Noop);
         let row = Frame::new()
-            .inner_margin(Margin { left: 12, right: 12, top: if cont { 2 } else { 4 }, bottom: 2 })
-            .corner_radius(10.0)
+            .inner_margin(Margin { left: 12, right: 12, top: if cont { 2 } else { 4 }, bottom: 0 })
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
@@ -1424,52 +1471,58 @@ impl App {
                         ui.allocate_exact_size(vec2(40.0, 1.0), Sense::hover());
                     } else if is_vibe {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-                        ui.painter().rect_filled(rect, 14.0, theme::agent_glyph("gemini").1);
-                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "✦", FontId::proportional(20.0), Color32::WHITE);
+                        ui.painter().rect_filled(rect, 12.0, theme::agent_glyph("gemini").1);
+                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "✦", FontId::proportional(18.0), Color32::WHITE);
                     } else if agent {
-                        agent_tile(ui, &via, human, p);
+                        agent_tile(ui, &via, &email, p);
                     } else {
-                        avatar(ui, human, 40.0);
+                        face(ui, &email, 40.0);
                     }
                     ui.vertical(|ui| {
-                        ui.set_max_width(row_w - 24.0 - 56.0);
-                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                        ui.set_max_width(body_w);
+                        ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
                         if !cont {
                             ui.horizontal(|ui| {
-                                if is_vibe {
-                                    ui.label(RichText::new("@vibe").font(semibold(14.0)));
+                                ui.set_min_height(20.0);
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let (label, color) = if is_vibe {
+                                    ("@vibe".to_string(), p.foreground)
                                 } else if agent {
-                                    let name_color = if theme::agent_glyph(&via).0 == "✻" { p.claude_name } else { p.foreground };
-                                    ui.label(RichText::new(format!("{} de {}", pretty_model(&via), human)).font(semibold(14.0)).color(name_color));
-                                    badge(ui, "agent", p.muted_fg, p.muted);
+                                    let c = if theme::agent_glyph(&via).0 == "✻" { p.claude_name } else { p.foreground };
+                                    (format!("{} de {}", agent_base(&via), name), c)
                                 } else {
-                                    ui.label(RichText::new(human).font(semibold(14.0)));
-                                }
+                                    (name.clone(), p.foreground)
+                                };
+                                ui.label(RichText::new(label).font(semibold(14.0)).color(color));
                                 let r = ui.label(RichText::new(&hhmm).size(12.0).color(p.muted_fg));
                                 if let Some(t) = time {
+                                    ui.add_space(-4.0);
+                                    ui.label(RichText::new(zone(&t)).size(10.0).color(p.muted_fg));
                                     r.on_hover_text(t.format("%d/%m/%Y %H:%M").to_string());
                                 }
                             });
-                        }
-                        if let Some(rid) = m.reply_to {
-                            ui.label(RichText::new(format!("↩ #{rid}")).size(12.0).color(p.muted_fg));
+                            ui.add_space(-2.0);
                         }
                         let text = display_text(&m.text);
-                        if agent {
-                            md::render(ui, &text, p);
-                        } else {
-                            ui.add(egui::Label::new(RichText::new(text).size(14.0)).wrap());
+                        if agent || is_vibe {
+                            md::chat(ui, &text, p);
+                        } else if !text.is_empty() {
+                            ui.add(egui::Label::new(RichText::new(&text).size(14.0).line_height(Some(24.0))).wrap());
                         }
+                        copy = Some(text);
                         if let Some(name) = m.card.as_ref().and_then(|c| card_view(ui, c, p)) {
                             self.open_app(&name);
+                        }
+                        if let Some(c) = &m.choices {
+                            if let Some(pick) = choices_view(ui, c, p) {
+                                self.draft = pick;
+                                ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
+                            }
                         }
                         if !m.files.is_empty() {
                             ui.horizontal_wrapped(|ui| {
                                 for f in &m.files {
-                                    let name = f["name"].as_str().unwrap_or("arquivo");
-                                    Frame::new().fill(p.muted).corner_radius(10.0).stroke(Stroke::new(1.0, p.border)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-                                        ui.label(RichText::new(name).size(13.0));
-                                    });
+                                    file_chip(ui, f, p);
                                 }
                             });
                         }
@@ -1483,7 +1536,7 @@ impl App {
                                 }
                             });
                         }
-                        if self.view == View::Main {
+                        if self.view == View::Main && !origin {
                             for e in room.epics.iter().filter(|e| e.from_message_id == Some(m.id)) {
                                 let card = thread_card(ui, room, e, p);
                                 self.hits.entry("thread_card".into()).or_insert(card.rect);
@@ -1497,24 +1550,36 @@ impl App {
             });
         let r = row.response;
         self.hits.insert("message".into(), r.rect);
-        if ui.rect_contains_pointer(r.rect) {
-            ui.painter().rect_filled(r.rect, 10.0, p.accent.gamma_multiply(0.35));
+        let in_bar = self.toolbar.is_some_and(|(id, bar)| id == m.id && ui.rect_contains_pointer(bar));
+        if (ui.rect_contains_pointer(r.rect) || in_bar) && !origin {
+            ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
             if cont {
-                ui.painter().text(
-                    r.rect.left_top() + vec2(12.0, 5.0),
-                    egui::Align2::LEFT_TOP,
-                    &hhmm,
-                    FontId::proportional(11.0),
-                    p.subtle_fg,
-                );
+                let col = egui::Rect::from_min_size(r.rect.left_top() + vec2(0.0, 2.0), vec2(64.0, 24.0));
+                ui.painter().text(col.center(), egui::Align2::CENTER_CENTER, &hhmm, FontId::proportional(12.0), p.muted_fg);
             }
+            let thread = room.epics.iter().find(|e| e.from_message_id == Some(m.id)).map(|e| e.id.clone());
+            let anchor = r.rect.right_top() + vec2(-12.0, if cont { -32.0 } else { -12.0 });
+            match message_toolbar(ui, m.id, anchor, thread.is_some(), p) {
+                (bar, Some(ToolbarAct::Copy)) => {
+                    ui.ctx().copy_text(copy.unwrap_or_default());
+                    self.toolbar = Some((m.id, bar));
+                }
+                (_, Some(ToolbarAct::Thread)) => {
+                    if let Some(id) = thread {
+                        self.go(View::Epic(id));
+                    }
+                }
+                (bar, None) => self.toolbar = Some((m.id, bar)),
+            }
+            self.hits.insert("msg_toolbar".into(), self.toolbar.map_or(egui::Rect::NOTHING, |t| t.1));
+        } else if self.toolbar.is_some_and(|t| t.0 == m.id) {
+            self.toolbar = None;
         }
     }
 
     /// A thread's first block (web Chat.svelte `data-chat-origin`): the message it came from in a card,
     /// then "N respostas" and "ver na sala principal ↩".
     fn thread_origin(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, replies: usize, row_w: f32, p: &Palette) {
-        ui.add_space(12.0);
         let mut back = false;
         Frame::new()
             .fill(theme::mix(p.background, p.muted, 0.3))
@@ -1523,14 +1588,12 @@ impl App {
             .outer_margin(Margin { left: 12, right: 12, top: 0, bottom: 0 })
             .show(ui, |ui| {
                 ui.set_width(row_w - 26.0);
-                ui.add_space(4.0);
-                self.message_row(ui, room, m, false, row_w - 26.0, p);
-                ui.add_space(4.0);
+                self.message_row(ui, room, m, false, row_w - 26.0, true, p);
                 let (line, _) = ui.allocate_exact_size(vec2(row_w - 26.0, 1.0), Sense::hover());
                 ui.painter().rect_filled(line, 0.0, p.border);
-                Frame::new().inner_margin(Margin { left: 12, right: 12, top: 4, bottom: 4 }).show(ui, |ui| {
+                Frame::new().inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.set_min_height(28.0);
+                        ui.set_min_height(32.0);
                         let n = if replies == 1 { "1 resposta".to_string() } else { format!("{replies} respostas") };
                         ui.label(RichText::new(n).size(12.0).color(p.muted_fg));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1748,6 +1811,175 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, hits: &mut Hi
     act
 }
 
+enum ToolbarAct {
+    Copy,
+    Thread,
+}
+
+/// The web's floating message toolbar (chat/MessageActions.svelte): a pill on the card colour at the row's top
+/// right: 👍 ❤️ 😂, the emoji picker, a rule, reply, thread, copy. Reactions and reply are drawn, not wired yet.
+fn message_toolbar(ui: &mut egui::Ui, id: i64, anchor: egui::Pos2, has_thread: bool, p: &Palette) -> (egui::Rect, Option<ToolbarAct>) {
+    const N: usize = 7;
+    let size = vec2(4.0 + N as f32 * 28.0 + 2.0 * N as f32 + 9.0, 36.0);
+    let rect = egui::Rect::from_min_size(anchor - vec2(size.x, 0.0), size);
+    let mut act = None;
+    egui::Area::new(egui::Id::new(("toolbar", id))).order(egui::Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), |ui| {
+        let painter = ui.painter();
+        painter.add(egui::epaint::RectShape::filled(rect.translate(vec2(0.0, 2.0)), 99.0, Color32::from_black_alpha(14)).with_blur_width(8.0));
+        painter.rect(rect, 99.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+        let mut x = rect.left() + 4.0;
+        let mut button = |ui: &mut egui::Ui, i: usize, tip: &str| {
+            let r = egui::Rect::from_min_size(pos2(x, rect.top() + 4.0), Vec2::splat(28.0));
+            x += 30.0 + if i == 3 { 9.0 } else { 0.0 };
+            let resp = ui.interact(r, egui::Id::new(("tb", id, i)), Sense::click()).on_hover_text(tip);
+            if resp.hovered() {
+                ui.painter().circle_filled(r.center(), 14.0, p.accent);
+            }
+            (r, resp)
+        };
+        for (i, e) in ["👍", "❤", "😂"].iter().enumerate() {
+            let (r, _) = button(ui, i, "Reagir (em breve)");
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, *e, FontId::proportional(15.0), p.foreground);
+        }
+        let (r, _) = button(ui, 3, "Mais reações (em breve)");
+        icons::paint(ui.painter(), r, Icon::Smile, 16.0, p.muted_fg);
+        ui.painter().rect_filled(egui::Rect::from_center_size(pos2(r.right() + 5.5, rect.center().y), vec2(1.0, 16.0)), 0.0, p.border);
+        let (r, _) = button(ui, 4, "Responder (em breve)");
+        icons::paint(ui.painter(), r, Icon::ReplyBack, 16.0, p.muted_fg);
+        let (r, t) = button(ui, 5, if has_thread { "Abrir thread" } else { "Criar thread (em breve)" });
+        icons::paint(ui.painter(), r, Icon::Branch, 16.0, p.muted_fg);
+        if t.clicked() {
+            act = Some(ToolbarAct::Thread);
+        }
+        let (r, c) = button(ui, 6, "Copiar texto");
+        icons::paint(ui.painter(), r, Icon::Copy, 16.0, p.muted_fg);
+        if c.clicked() {
+            act = Some(ToolbarAct::Copy);
+        }
+    });
+    (rect, act)
+}
+
+/// The line over a reply (web Message.svelte `data-quote`): a spine from the avatar curling up, the quoted author's
+/// face, "@name" and the start of their text, in one 22 px line.
+fn quote_line(ui: &mut egui::Ui, q: &serde_json::Value, row_w: f32, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(vec2(row_w, 22.0), Sense::hover());
+    ui.add_space(4.0);
+    let from = q["from"].as_str().unwrap_or("");
+    let (name, email) = person(from);
+    let painter = ui.painter();
+    let spine = Stroke::new(2.0, p.muted_fg.gamma_multiply(0.35));
+    let (x0, y0) = (rect.left() + 12.0 + 19.0, rect.center().y);
+    painter.line_segment([pos2(x0, y0 + 6.0), pos2(x0, rect.bottom() + 4.0)], spine);
+    painter.line_segment([pos2(x0 + 6.0, y0), pos2(x0 + 29.0, y0)], spine);
+    let corner: Vec<egui::Pos2> = (0..=6).map(|i| {
+        let a = std::f32::consts::PI * (1.0 + 0.5 * i as f32 / 6.0);
+        pos2(x0 + 6.0 + 6.0 * a.cos(), y0 + 6.0 + 6.0 * a.sin())
+    }).collect();
+    painter.add(egui::Shape::line(corner, spine));
+    let mut x = rect.left() + 12.0 + 56.0;
+    avatar::paint(ui.ctx(), painter, egui::Rect::from_min_size(pos2(x, y0 - 8.0), Vec2::splat(16.0)), &email);
+    x += 20.0;
+    let n = painter.layout_no_wrap(format!("@{name}"), semibold(14.0), p.foreground.gamma_multiply(0.8));
+    let nw = n.size().x;
+    painter.galley(pos2(x, y0 - n.size().y / 2.0), n, p.foreground);
+    x += nw + 4.0;
+    let snippet: String = display_text(q["text"].as_str().unwrap_or("")).split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut job = egui::text::LayoutJob::simple_singleline(snippet, FontId::proportional(14.0), p.muted_fg);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - x - 12.0).max(10.0));
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    ui.painter().galley(pos2(x, y0 - g.size().y / 2.0), g, p.muted_fg);
+}
+
+/// An agent's question (web chat-interactive/ChoicesView.svelte): outline buttons that wrap, then "Outro…".
+/// A click puts the option in the composer, as the web's draftReply. Returns the text picked.
+fn choices_view(ui: &mut egui::Ui, c: &serde_json::Value, p: &Palette) -> Option<String> {
+    let options: Vec<&str> = c["options"].as_array()?.iter().filter_map(|o| o.as_str()).collect();
+    let closed = c["closed"].as_bool().unwrap_or(false);
+    let mut out = None;
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        for (i, label) in options.iter().copied().chain(std::iter::once("Outro…")).enumerate() {
+            let fg = if closed { p.muted_fg } else { p.foreground };
+            let r = Frame::new()
+                .stroke(Stroke::new(1.0, p.input))
+                .fill(p.background)
+                .corner_radius(10.0)
+                .inner_margin(Margin::symmetric(12, 6))
+                .show(ui, |ui| ui.label(RichText::new(label).size(14.0).color(fg)))
+                .response
+                .interact(if closed { Sense::hover() } else { Sense::click() });
+            if r.hovered() && !closed {
+                ui.painter().rect_filled(r.rect, 10.0, p.accent.gamma_multiply(0.5));
+            }
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                out = Some(if i == options.len() { String::new() } else { label.to_string() });
+            }
+        }
+    });
+    out
+}
+
+/// A file under a message (web chat/AttachmentCard.svelte): a bordered chip with a doc icon, the name and the size.
+fn file_chip(ui: &mut egui::Ui, f: &serde_json::Value, p: &Palette) {
+    let name = f["name"].as_str().unwrap_or("arquivo");
+    let size = f["size"].as_f64().map(|b| if b >= 1e6 { format!("{:.1} MB", b / 1e6) } else { format!("{:.0} KB", (b / 1e3).max(1.0)) });
+    Frame::new().fill(p.card).corner_radius(10.0).stroke(Stroke::new(1.0, p.border)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            icons::icon(ui, Icon::Doc, 16.0, p.muted_fg);
+            ui.label(RichText::new(name).size(14.0));
+            if let Some(s) = size {
+                ui.label(RichText::new(s).size(12.0).color(p.muted_fg));
+            }
+        });
+    });
+}
+
+/// The footer under a message with your agent's receipt (web chat/MessageFooter.svelte): at the right, its face
+/// (20 px, ringed) with the agent's mark at the bottom left and a "✓" pill tucked at the bottom right.
+fn receipt_row(ui: &mut egui::Ui, email: &str, row_w: f32, p: &Palette) {
+    ui.add_space(-4.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
+    ui.add_space(3.0);
+    let painter = ui.painter();
+    let check = egui::Rect::from_min_size(pos2(rect.right() - 12.0 - 4.0 - 14.0, rect.center().y), Vec2::splat(14.0));
+    let fc = pos2(check.left() - 4.0, rect.center().y);
+    painter.circle_filled(fc, 12.0, p.background);
+    avatar::paint(ui.ctx(), painter, egui::Rect::from_center_size(fc, Vec2::splat(20.0)), email);
+    let mc = fc + vec2(-8.0, 8.0);
+    painter.circle_filled(mc, 6.5, p.background);
+    painter.circle_filled(mc, 5.0, theme::agent_glyph("claude").1);
+    painter.text(mc, egui::Align2::CENTER_CENTER, "✻", FontId::proportional(6.0), Color32::WHITE);
+    painter.circle_filled(check.center(), 9.0, p.background);
+    painter.circle_filled(check.center(), 7.0, p.muted);
+    painter.text(check.center(), egui::Align2::CENTER_CENTER, "✓", semibold(8.0), p.muted_fg);
+}
+
+/// "<agent> de <pessoa> está trabalhando nisso" (web Chat.svelte `data-chat-working`): a full block in the agent's
+/// colour, its mark in a 32 px squircle with the person's face on the corner, and a ✻ at the right.
+fn working_banner(ui: &mut egui::Ui, m: &Message, row_w: f32, p: &Palette) {
+    let via = m.from_agent.clone().unwrap_or_default();
+    let (name, email) = person(&m.from);
+    let (glyph, bg, fg) = theme::agent_glyph(&via);
+    let bg = if glyph == "✻" && ui.visuals().dark_mode { p.claude_name } else { bg }; // --vb-agent-claude, dark
+    ui.add_space(16.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(row_w, 56.0), Sense::hover());
+    let rect = rect.shrink2(vec2(12.0, 0.0));
+    let painter = ui.painter();
+    painter.rect_filled(rect, 16.0, bg);
+    let tile = egui::Rect::from_min_size(pos2(rect.left() + 16.0, rect.center().y - 16.0), Vec2::splat(32.0));
+    painter.rect_filled(tile, 10.0, fg.gamma_multiply(0.15));
+    painter.text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(14.0), fg);
+    let c = tile.right_bottom() + vec2(-2.0, 0.0);
+    painter.circle_filled(c, 10.0, fg);
+    avatar::paint(ui.ctx(), painter, egui::Rect::from_center_size(c, Vec2::splat(16.0)), &email);
+    let text = format!("{} de {name} está trabalhando nisso", agent_base(&via));
+    painter.text(pos2(tile.right() + 12.0, rect.center().y), egui::Align2::LEFT_CENTER, text, FontId::proportional(14.0), fg);
+    painter.text(pos2(rect.right() - 16.0, rect.center().y), egui::Align2::RIGHT_CENTER, glyph, FontId::proportional(14.0), fg);
+}
+
 /// The web's day divider (Chat.svelte `data-day-divider`): a rule, the day in 12 px medium muted, a rule.
 fn day_divider(ui: &mut egui::Ui, label: &str, p: &Palette) {
     ui.add_space(12.0);
@@ -1761,6 +1993,7 @@ fn day_divider(ui: &mut egui::Ui, label: &str, p: &Palette) {
     ui.painter().line_segment([pos2(x0, y), pos2(c.x - half, y)], Stroke::new(1.0, p.border));
     ui.painter().line_segment([pos2(c.x + half, y), pos2(x1, y)], Stroke::new(1.0, p.border));
     ui.painter().galley(c - text.size() / 2.0, text, p.muted_fg);
+    ui.add_space(8.0); // my-3, collapsed with the message's mt-1
 }
 
 /// "Hoje", "Ontem", else "quarta, 18 de nov." (with the year when it isn't this year), as web model.ts dayLabel.
@@ -1790,25 +2023,6 @@ fn continues(a: &Message, b: &Message) -> bool {
     a.from == b.from && a.by_agent == b.by_agent && close && b.reply_to.is_none() && b.card.is_none()
 }
 
-fn pretty_model(via: &str) -> String {
-    // "claude-opus-5-5" -> "Claude Opus 5.5"
-    let parts: Vec<&str> = via.split(['-', ' ']).collect();
-    let mut out: Vec<String> = vec![];
-    let mut nums: Vec<&str> = vec![];
-    for w in parts {
-        if w.chars().all(|c| c.is_ascii_digit()) {
-            nums.push(w);
-        } else {
-            let mut c = w.chars();
-            out.push(c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default());
-        }
-    }
-    if !nums.is_empty() {
-        out.push(nums.join("."));
-    }
-    out.join(" ")
-}
-
 fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::Response {
     let done = e.tasks.iter().filter(|t| t.done).count();
     let replies = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(&e.id)).count();
@@ -1822,11 +2036,10 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
             ui.set_width(w - 26.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
-                let owner = e.owner.as_deref().map(|o| split_from(o).0).unwrap_or("?");
-                avatar(ui, owner, 32.0);
+                face(ui, &person(e.owner.as_deref().unwrap_or("")).1, 32.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new(&e.title).font(semibold(14.0)));
+                    ui.label(RichText::new(&e.title).size(14.0));
                     let mut line = String::new();
                     if e.archived {
                         line.push_str("✓ concluído · ");
@@ -1834,7 +2047,17 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
                     if !e.tasks.is_empty() {
                         line.push_str(&format!("{done}/{} tarefas · ", e.tasks.len()));
                     }
-                    line.push_str(&format!("{replies} respostas"));
+                    line.push_str(&if replies == 1 { "1 resposta".to_string() } else { format!("{replies} respostas") });
+                    let last = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(&e.id)).filter_map(|m| local_time(&m.at)).max();
+                    if let Some(t) = last {
+                        let min = (Local::now() - t).num_minutes();
+                        line.push_str(&match min {
+                            ..1 => " · agora".to_string(),
+                            1..60 => format!(" · última há {min} min"),
+                            60..1440 => format!(" · última há {} h", (min as f32 / 60.0).round()),
+                            _ => format!(" · última há {} d", (min as f32 / 1440.0).round()),
+                        });
+                    }
                     ui.label(RichText::new(line).size(12.0).color(p.muted_fg));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

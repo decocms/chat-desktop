@@ -10,8 +10,8 @@ pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
 }
 
-fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, p: &Palette) {
-    let base = |font: FontId, color: Color32| TextFormat { font_id: font, color, ..Default::default() };
+fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32>, p: &Palette) {
+    let base = |font: FontId, color: Color32| TextFormat { font_id: font, color, line_height: lh, ..Default::default() };
     let normal = if bold { semibold(size) } else { FontId::proportional(size) };
     let mut rest = line;
     while !rest.is_empty() {
@@ -60,19 +60,44 @@ fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, p: &Palette) {
 }
 
 pub fn render(ui: &mut Ui, text: &str, p: &Palette) {
-    ui.spacing_mut().item_spacing.y = 4.0;
+    render_with(ui, text, p, false);
+}
+
+/// A chat message's Markdown with the web's metrics (rich-text/RichNodes.svelte): 24 px lines, paragraphs 8 px
+/// apart, list items 4 px apart, code blocks 12 px on 20 px lines in a muted box with 12 px padding.
+pub fn chat(ui: &mut Ui, text: &str, p: &Palette) {
+    render_with(ui, text, p, true);
+}
+
+fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool) {
+    ui.spacing_mut().item_spacing.y = if chat { 0.0 } else { 4.0 };
+    let lh = chat.then_some(24.0);
+    let mut prev_item = false;
+    // chat: margins collapse as CSS block margins do (the larger one wins); nothing before the first block
+    let mut gap: f32 = 0.0;
+    let mut started = false;
     let mut in_code = false;
     let mut code = String::new();
     for line in text.lines() {
         if line.trim_start().starts_with("```") {
             if in_code {
+                if chat {
+                    if started {
+                        ui.add_space(gap.max(12.0));
+                    }
+                    started = true;
+                }
                 egui::Frame::new()
                     .fill(p.muted)
                     .corner_radius(8.0)
-                    .inner_margin(8.0)
+                    .inner_margin(if chat { 12.0 } else { 8.0 })
                     .show(ui, |ui| {
-                        ui.label(RichText::new(code.trim_end()).monospace().size(12.0).color(p.foreground));
+                        if chat {
+                            ui.set_width(ui.available_width());
+                        }
+                        ui.label(RichText::new(code.trim_end()).monospace().size(12.0).line_height(chat.then_some(20.0)).color(p.foreground));
                     });
+                gap = 12.0;
                 code.clear();
             }
             in_code = !in_code;
@@ -100,16 +125,35 @@ pub fn render(ui: &mut Ui, text: &str, p: &Palette) {
             (14.0, false, line, "")
         };
         if body.trim().is_empty() {
-            ui.add_space(4.0);
+            if chat {
+                gap = gap.max(8.0);
+            } else {
+                ui.add_space(4.0);
+            }
+            prev_item = false;
             continue;
         }
-        let indent = (line.len() - t.len()) as f32 * 4.0 + if prefix.is_empty() { 0.0 } else { 4.0 };
+        let item = !prefix.is_empty();
+        if chat {
+            if started {
+                ui.add_space(if item && prev_item && gap == 0.0 { 4.0 } else { gap });
+            }
+            started = true;
+            gap = 0.0;
+        }
+        prev_item = item;
+        let indent = (line.len() - t.len()) as f32 * 4.0 + if prefix.is_empty() { 0.0 } else if chat { 3.0 } else { 4.0 };
         let mut job = LayoutJob::default();
         job.wrap.max_width = ui.available_width() - indent;
-        if !prefix.is_empty() {
-            job.append(prefix, 0.0, TextFormat { font_id: FontId::proportional(size), color: p.muted_fg, ..Default::default() });
+        if chat && prefix == "•  " {
+            // the web's list-disc: the marker 3 px in, the text at 20 px (pl-5)
+            let f = TextFormat { font_id: FontId::proportional(size), color: p.foreground, line_height: lh, ..Default::default() };
+            job.append("•", 0.0, f.clone());
+            job.append(" ", 8.0, f);
+        } else if !prefix.is_empty() {
+            job.append(prefix, 0.0, TextFormat { font_id: FontId::proportional(size), color: p.muted_fg, line_height: lh, ..Default::default() });
         }
-        inline(&mut job, body, size, bold, p);
+        inline(&mut job, body, size, bold, lh, p);
         ui.horizontal(|ui| {
             ui.add_space(indent);
             ui.add(egui::Label::new(job).wrap());
