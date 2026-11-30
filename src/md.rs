@@ -60,16 +60,22 @@ fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32
 }
 
 pub fn render(ui: &mut Ui, text: &str, p: &Palette) {
-    render_with(ui, text, p, false);
+    render_with(ui, text, p, false, false);
+}
+
+/// A doc's Markdown (web DocumentPreview → RichNodes): the chat's metrics, headings as the web's h1/h2/h3
+/// (20/18/16 px on 28/24/24 px lines, 12 px above and below).
+pub fn doc(ui: &mut Ui, text: &str, p: &Palette) {
+    render_with(ui, text, p, true, true);
 }
 
 /// A chat message's Markdown with the web's metrics (rich-text/RichNodes.svelte): 24 px lines, paragraphs 8 px
 /// apart, list items 4 px apart, code blocks 12 px on 20 px lines in a muted box with 12 px padding.
 pub fn chat(ui: &mut Ui, text: &str, p: &Palette) {
-    render_with(ui, text, p, true);
+    render_with(ui, text, p, true, false);
 }
 
-fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool) {
+fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
     ui.spacing_mut().item_spacing.y = if chat { 0.0 } else { 4.0 };
     let lh = chat.then_some(24.0);
     let mut prev_item = false;
@@ -78,8 +84,12 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool) {
     let mut started = false;
     let mut in_code = false;
     let mut code = String::new();
+    let mut lang = String::new();
     for line in text.lines() {
-        if line.trim_start().starts_with("```") {
+        if let Some(fence) = line.trim_start().strip_prefix("```") {
+            if !in_code {
+                lang = fence.trim().to_lowercase();
+            }
             if in_code {
                 if chat {
                     if started {
@@ -95,6 +105,10 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool) {
                         if chat {
                             ui.set_width(ui.available_width());
                         }
+                        // ponytail: Mermaid is drawn as its source under a label; render it when docs lean on diagrams
+                        if lang == "mermaid" {
+                            ui.label(RichText::new(crate::i18n::tr("Diagrama")).size(12.0).color(p.muted_fg));
+                        }
                         ui.label(RichText::new(code.trim_end()).monospace().size(12.0).line_height(chat.then_some(20.0)).color(p.foreground));
                     });
                 gap = 12.0;
@@ -109,12 +123,13 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool) {
             continue;
         }
         let t = line.trim_start();
+        let heading = if doc { [16.0, 18.0, 20.0] } else { [15.0, 17.0, 20.0] };
         let (size, bold, body, prefix) = if let Some(h) = t.strip_prefix("### ") {
-            (15.0, true, h, "")
+            (heading[0], true, h, "")
         } else if let Some(h) = t.strip_prefix("## ") {
-            (17.0, true, h, "")
+            (heading[1], true, h, "")
         } else if let Some(h) = t.strip_prefix("# ") {
-            (20.0, true, h, "")
+            (heading[2], true, h, "")
         } else if let Some(b) = t.strip_prefix("- [ ] ").or(t.strip_prefix("* [ ] ")) {
             (14.0, false, b, "☐  ")
         } else if let Some(b) = t.strip_prefix("- [x] ").or(t.strip_prefix("* [x] ")) {
@@ -134,13 +149,19 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool) {
             continue;
         }
         let item = !prefix.is_empty();
+        let head = doc && size > 14.0;
         if chat {
+            if head {
+                gap = gap.max(12.0);
+            }
             if started {
                 ui.add_space(if item && prev_item && gap == 0.0 { 4.0 } else { gap });
             }
             started = true;
-            gap = 0.0;
+            gap = if head { 12.0 } else { 0.0 };
         }
+        // a doc's list items sit on 20 px lines (the web's prose there), headings on 28/24
+        let lh = if head { Some(if size >= 20.0 { 28.0 } else { 24.0 }) } else if doc && item { Some(20.0) } else { lh };
         prev_item = item;
         let indent = (line.len() - t.len()) as f32 * 4.0 + if prefix.is_empty() { 0.0 } else if chat { 3.0 } else { 4.0 };
         let mut job = LayoutJob::default();
@@ -153,7 +174,7 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool) {
         } else if !prefix.is_empty() {
             job.append(prefix, 0.0, TextFormat { font_id: FontId::proportional(size), color: p.muted_fg, line_height: lh, ..Default::default() });
         }
-        inline(&mut job, body, size, bold, lh, p);
+        inline(&mut job, body, size, bold && !head, lh, p);
         ui.horizontal(|ui| {
             ui.add_space(indent);
             ui.add(egui::Label::new(job).wrap());

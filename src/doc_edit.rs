@@ -1,0 +1,720 @@
+//! The doc pane's bar and editing, as the web's (web/features/documents: DocumentPanel, DocumentVersions): the
+//! doc's title, "Atual (ao vivo) ⌄" (its versions; an old one opens read-only with Restaurar), ✎ edit / Pronto,
+//! ⤢ expand (the doc takes the room; Esc leaves) and, in a thread, ⋯ Doc da sala / Doc da thread.
+//! Edits go as the person over the room socket like the web's plain-text path (session.ts writeInput): `doc
+//! {text, epic}` 400 ms after the last key, then `doc.get` to read back what the server kept. A change from
+//! elsewhere over edits not sent yet is a conflict the person settles (the web's Yjs merges; this client can't).
+
+use crate::i18n::tr;
+use crate::icons::{self, Icon};
+use crate::md::{self, semibold};
+use crate::theme::Palette;
+use crate::{App, Cmd};
+use egui::{Align2, FontId, Frame, Margin, RichText, Sense, Stroke, Vec2, pos2, vec2};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+const SEND_AFTER: Duration = Duration::from_millis(400);
+/// A write whose read-back has not come in this long stops holding the editor (the web says "not confirmed" at 30 s).
+const ECHO_WAIT: Duration = Duration::from_secs(5);
+
+#[derive(Default)]
+pub struct DocEdit {
+    pub editing: bool,
+    /// ⤢: the doc fills the room (the web's paneFocus).
+    pub expanded: bool,
+    /// ⋯ → "Doc da sala" in this thread: the pane shows the room's doc while it stays open.
+    pub room_doc_in: Option<String>,
+    pub text: String,
+    /// The server's text the editor's text is based on.
+    base: String,
+    /// (room, epic or "") the editor belongs to.
+    key: Option<(String, String)>,
+    typed: Option<Instant>,
+    /// The text sent and not read back yet.
+    sent: Option<(String, Instant)>,
+    /// The server's text that came in over unsent edits.
+    pub conflict: Option<String>,
+    picker: bool,
+    more: bool,
+    /// The old version asked for (doc.version); drawn once its answer is here.
+    pub want: Option<i64>,
+    /// doc.versions was asked for this doc (once the room socket is up).
+    asked: bool,
+}
+
+impl DocEdit {
+    /// The server's text for the doc on screen came in (every frame): follow it unless edits of ours are in the way.
+    /// Some(text) = send this now.
+    pub fn sync(&mut self, server: &str, now: Instant) -> Option<String> {
+        if let Some((s, at)) = &self.sent {
+            if s == server || now.duration_since(*at) > ECHO_WAIT {
+                self.sent = None;
+            } else {
+                return None; // our write is on its way: the old text coming back is not news
+            }
+        }
+        if !self.editing || self.text == server {
+            (self.text, self.base) = (server.to_string(), server.to_string());
+            self.conflict = None;
+        } else if server != self.base {
+            if self.text == self.base {
+                (self.text, self.base) = (server.to_string(), server.to_string());
+            } else {
+                self.conflict = Some(server.to_string());
+            }
+        }
+        let due = self
+            .typed
+            .is_some_and(|t| now.duration_since(t) >= SEND_AFTER);
+        (self.editing && due && self.conflict.is_none() && self.text != self.base)
+            .then(|| self.take_send(now))
+    }
+
+    fn take_send(&mut self, now: Instant) -> String {
+        self.typed = None;
+        self.base = self.text.clone();
+        self.sent = Some((self.text.clone(), now));
+        self.text.clone()
+    }
+
+    /// "Pronto", or leaving the doc: what is typed and not sent yet goes now.
+    pub fn flush(&mut self, now: Instant) -> Option<String> {
+        (self.editing && self.conflict.is_none() && self.text != self.base)
+            .then(|| self.take_send(now))
+    }
+
+    pub fn pending(&self) -> bool {
+        self.sent.is_some() || self.typed.is_some()
+    }
+}
+
+/// A 32 px icon button of the doc bar (the web's IconButton size="icon"): muted, hover/pressed fill.
+fn bar_button(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    icon: Icon,
+    on: bool,
+    tip: &str,
+    p: &Palette,
+) -> egui::Response {
+    let r = ui.interact(rect, ui.id().with(tip), Sense::click());
+    if on || r.hovered() {
+        ui.painter().rect_filled(rect, 8.0, p.accent);
+    }
+    icons::paint(
+        ui.painter(),
+        rect,
+        icon,
+        18.0,
+        if on || r.hovered() {
+            p.foreground
+        } else {
+            p.muted_fg
+        },
+    );
+    r.on_hover_text(tip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn menu_row(ui: &mut egui::Ui, label: &str, checked: bool, p: &Palette) -> egui::Response {
+    let (r, resp) =
+        ui.allocate_exact_size(vec2(ui.available_width().max(200.0), 32.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, 8.0, p.accent);
+    }
+    ui.painter().text(
+        pos2(r.left() + 10.0, r.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(14.0),
+        p.foreground,
+    );
+    if checked {
+        icons::paint(
+            ui.painter(),
+            egui::Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), Vec2::splat(16.0)),
+            Icon::Check,
+            14.0,
+            p.foreground,
+        );
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A version's authors as the web names them.
+fn who(by: &Value, room: &crate::api::Room) -> String {
+    let live = room.live.as_ref();
+    by.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| w.as_str())
+        .map(|w| match w {
+            "agent" => "Claude".to_string(),
+            "yjs" => tr("editor ao vivo").to_string(),
+            "tasks" => tr("tarefas").to_string(),
+            e => live.map_or_else(
+                || e.split('@').next().unwrap_or(e).to_string(),
+                |l| l.name(e),
+            ),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn when(ts: f64) -> String {
+    chrono::DateTime::from_timestamp_millis(ts as i64)
+        .map(|t| {
+            t.with_timezone(&chrono::Local)
+                .format("%d/%m, %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
+impl App {
+    /// The room command goes over the live socket (or a one-off socket as the person when not live).
+    pub(crate) fn room_cmd(&self, cmd: Value) {
+        if let Some(room) = self.room_id.clone() {
+            self.tx.send(Cmd::RoomCmd { room, cmd }).ok();
+        }
+    }
+
+    /// The thread whose doc the pane shows: None = the room's (main, or ⋯ → Doc da sala).
+    pub(crate) fn doc_epic(&self) -> Option<crate::api::Epic> {
+        let e = self.current_epic()?;
+        (self.doc.room_doc_in.as_deref() != Some(&e.id)).then(|| e.clone())
+    }
+
+    fn send_doc(&self, text: String, epic: &str) {
+        let epic = if epic.is_empty() {
+            Value::Null
+        } else {
+            json!(epic)
+        };
+        self.room_cmd(json!({"t": "doc", "text": text, "epic": epic}));
+        self.room_cmd(json!({"t": "doc.get", "epic": epic}));
+    }
+
+    /// This doc's versions, newest first (the last `docVersions` answer, when it is for this doc).
+    fn versions(&self) -> Vec<Value> {
+        let epic = self.doc.key.as_ref().map_or("", |k| k.1.as_str());
+        let v = self
+            .room
+            .as_ref()
+            .and_then(|r| r.live.as_ref())
+            .and_then(|l| l.doc_versions.as_ref());
+        v.filter(|v| v["epic"].as_str().unwrap_or("") == epic)
+            .and_then(|v| v["versions"].as_array().cloned())
+            .unwrap_or_default()
+    }
+
+    /// The old version on screen, once doc.version answered.
+    fn open_version(&self) -> Option<Value> {
+        let want = self.doc.want?;
+        let v = self.room.as_ref()?.live.as_ref()?.doc_version.as_ref()?;
+        (v["id"].as_i64() == Some(want)).then(|| v.clone())
+    }
+
+    /// The doc bar (48 px with its rule) and the editor's bookkeeping; `server` is the doc's text as the room has it.
+    pub(crate) fn doc_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        name: &str,
+        epic: Option<&str>,
+        server: &str,
+    ) {
+        let now = Instant::now();
+        let key = (
+            self.room_id.clone().unwrap_or_default(),
+            epic.unwrap_or("").to_string(),
+        );
+        if self.doc.key.as_ref() != Some(&key) {
+            if let (Some(t), Some(old)) = (self.doc.flush(now), self.doc.key.clone()) {
+                self.send_doc(t, &old.1);
+            }
+            let (expanded, room_doc_in) = (self.doc.expanded, self.doc.room_doc_in.clone());
+            self.doc = DocEdit {
+                expanded,
+                room_doc_in,
+                key: Some(key.clone()),
+                ..Default::default()
+            };
+        }
+        if !self.doc.asked
+            && self
+                .room
+                .as_ref()
+                .and_then(|r| r.live.as_ref())
+                .is_some_and(|l| l.connected)
+        {
+            self.doc.asked = true;
+            self.room_cmd(json!({"t": "doc.versions", "epic": if key.1.is_empty() { Value::Null } else { json!(key.1) }}));
+        }
+        if let Some(t) = self.doc.sync(server, now) {
+            self.send_doc(t, &key.1);
+        }
+        if self.doc.typed.is_some() || self.doc.sent.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+        if self.doc.expanded && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.doc.expanded = false;
+        }
+
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 47.0), Sense::hover());
+        let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+        ui.painter().rect_filled(rule, 0.0, p.border);
+        let y = row.center().y;
+        let mut x = row.right() - 8.0;
+        // the bar's controls, right to left, 2 px apart
+        fn slot(x: &mut f32, y: f32, w: f32) -> egui::Rect {
+            *x -= w;
+            let r = egui::Rect::from_min_size(pos2(*x, y - 16.0), vec2(w, 32.0));
+            *x -= 2.0;
+            r
+        }
+        let live = self.room.as_ref().is_some_and(|r| r.live.is_some());
+        if self.current_epic().is_some() {
+            let r = slot(&mut x, y, 32.0);
+            self.hits.insert("doc_more".into(), r);
+            if bar_button(ui, r, Icon::MoreH, self.doc.more, tr("Mais opções"), p).clicked() {
+                self.doc.more = !self.doc.more;
+            }
+            if self.doc.more {
+                let thread = self
+                    .current_epic()
+                    .map(|e| e.id.clone())
+                    .unwrap_or_default();
+                let area = egui::Area::new(egui::Id::new("doc_more_menu"))
+                    .order(egui::Order::Foreground)
+                    .pivot(Align2::RIGHT_TOP)
+                    .fixed_pos(r.right_bottom() + vec2(0.0, 6.0));
+                let m = area.show(ui.ctx(), |ui| {
+                    Frame::popup(ui.style())
+                        .fill(p.card)
+                        .corner_radius(12.0)
+                        .inner_margin(Margin::same(4))
+                        .show(ui, |ui| {
+                            ui.set_min_width(224.0);
+                            let room_on = self.doc.room_doc_in.as_deref() == Some(thread.as_str());
+                            let a = menu_row(ui, tr("Doc da sala"), room_on, p);
+                            self.hits.insert("doc_scope_room".into(), a.rect);
+                            if a.clicked() {
+                                self.doc.room_doc_in = Some(thread.clone());
+                                self.doc.more = false;
+                            }
+                            if menu_row(ui, tr("Doc da thread"), !room_on, p).clicked() {
+                                self.doc.room_doc_in = None;
+                                self.doc.more = false;
+                            }
+                        });
+                });
+                if ui.input(|i| i.pointer.any_pressed())
+                    && !m.response.contains_pointer()
+                    && !r.contains(ui.input(|i| i.pointer.interact_pos()).unwrap_or_default())
+                {
+                    self.doc.more = false;
+                }
+            }
+        }
+        let r = slot(&mut x, y, 32.0);
+        if bar_button(
+            ui,
+            r,
+            if self.doc.expanded {
+                Icon::Shrink
+            } else {
+                Icon::Expand
+            },
+            self.doc.expanded,
+            tr(if self.doc.expanded {
+                "Sair da tela cheia"
+            } else {
+                "Expandir"
+            }),
+            p,
+        )
+        .clicked()
+        {
+            self.doc.expanded = !self.doc.expanded;
+        }
+        let r = slot(&mut x, y, 32.0);
+        self.hits.insert("doc_edit".into(), r);
+        if bar_button(
+            ui,
+            r,
+            Icon::Pencil,
+            self.doc.editing,
+            tr(if self.doc.editing { "Pronto" } else { "Editar" }),
+            p,
+        )
+        .clicked()
+        {
+            if self.doc.editing {
+                if let Some(t) = self.doc.flush(now) {
+                    self.send_doc(t, &key.1);
+                }
+                self.doc.editing = false;
+            } else {
+                (self.doc.editing, self.doc.want) = (true, None);
+                ui.memory_mut(|m| m.request_focus(egui::Id::new("doc_editor")));
+            }
+        }
+        // the versions picker, in preview only and once there is a version (the web's)
+        let versions = self.versions();
+        let mut title_right = x;
+        if !self.doc.editing && !versions.is_empty() && live {
+            let n = versions.len();
+            let at = self
+                .doc
+                .want
+                .and_then(|w| versions.iter().position(|v| v["id"].as_i64() == Some(w)));
+            let label = match at {
+                Some(i) => format!(
+                    "v{} · {}",
+                    n - i,
+                    when(versions[i]["ts"].as_f64().unwrap_or(0.0))
+                ),
+                None => tr("Atual (ao vivo)").to_string(),
+            };
+            let g = ui
+                .painter()
+                .layout_no_wrap(label, FontId::proportional(14.0), p.foreground);
+            let w = (g.size().x + 36.0).min(row.width() * 0.55);
+            x -= 8.0;
+            let r = slot(&mut x, y, w);
+            title_right = r.left();
+            let resp = ui
+                .interact(r, egui::Id::new("doc_versions"), Sense::click())
+                .on_hover_text(tr("Versões do doc"))
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            self.hits.insert("doc_versions".into(), r);
+            ui.painter().rect(
+                r,
+                8.0,
+                if resp.hovered() {
+                    p.accent
+                } else {
+                    p.background
+                },
+                Stroke::new(1.0, p.border),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().with_clip_rect(r.shrink(1.0)).galley(
+                pos2(r.left() + 10.0, y - g.size().y / 2.0),
+                g,
+                p.foreground,
+            );
+            icons::paint(
+                ui.painter(),
+                egui::Rect::from_center_size(pos2(r.right() - 16.0, y), Vec2::splat(16.0)),
+                Icon::ChevronDown,
+                16.0,
+                p.muted_fg,
+            );
+            if resp.clicked() {
+                self.doc.picker = !self.doc.picker;
+                if self.doc.picker {
+                    self.room_cmd(json!({"t": "doc.versions", "epic": if key.1.is_empty() { Value::Null } else { json!(key.1) }}));
+                }
+            }
+            if self.doc.picker {
+                let room = self.room.clone().unwrap_or_default();
+                let area = egui::Area::new(egui::Id::new("doc_versions_menu"))
+                    .order(egui::Order::Foreground)
+                    .pivot(Align2::RIGHT_TOP)
+                    .fixed_pos(r.right_bottom() + vec2(0.0, 6.0));
+                let m = area.show(ui.ctx(), |ui| {
+                    Frame::popup(ui.style())
+                        .fill(p.card)
+                        .corner_radius(12.0)
+                        .inner_margin(Margin::same(4))
+                        .show(ui, |ui| {
+                            ui.set_min_width(260.0);
+                            if menu_row(ui, tr("Atual (ao vivo)"), self.doc.want.is_none(), p)
+                                .clicked()
+                            {
+                                (self.doc.want, self.doc.picker) = (None, false);
+                            }
+                            egui::ScrollArea::vertical()
+                                .max_height(320.0)
+                                .show(ui, |ui| {
+                                    for (i, v) in versions.iter().enumerate() {
+                                        let id = v["id"].as_i64();
+                                        let label = format!(
+                                            "v{} · {} · {}",
+                                            n - i,
+                                            when(v["ts"].as_f64().unwrap_or(0.0)),
+                                            who(&v["by"], &room)
+                                        );
+                                        let row = menu_row(
+                                            ui,
+                                            &label,
+                                            self.doc.want.is_some() && self.doc.want == id,
+                                            p,
+                                        );
+                                        self.hits
+                                            .insert(format!("doc_version_{}", i + 1), row.rect);
+                                        if row.clicked() {
+                                            (self.doc.want, self.doc.picker) = (id, false);
+                                            self.room_cmd(json!({"t": "doc.version", "id": id}));
+                                        }
+                                    }
+                                });
+                        });
+                });
+                if ui.input(|i| i.pointer.any_pressed())
+                    && !m.response.contains_pointer()
+                    && !r.contains(ui.input(|i| i.pointer.interact_pos()).unwrap_or_default())
+                {
+                    self.doc.picker = false;
+                }
+            }
+        }
+        // the title: semibold 14, cut where the controls start
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            name.to_string(),
+            semibold(14.0),
+            p.foreground,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(
+            (title_right - row.left() - 16.0 - 8.0).max(40.0),
+        );
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        ui.painter().galley(
+            pos2(row.left() + 16.0, y - g.size().y / 2.0),
+            g,
+            p.foreground,
+        );
+    }
+
+    /// The editor or an old version in place of the doc's preview; false = draw the preview.
+    pub(crate) fn doc_body(&mut self, ui: &mut egui::Ui, p: &Palette) -> bool {
+        let epic = self
+            .doc
+            .key
+            .as_ref()
+            .map(|k| k.1.clone())
+            .unwrap_or_default();
+        if self.doc.editing {
+            if let Some(server) = self.doc.conflict.clone() {
+                let (mut take, mut keep) = (false, false);
+                Frame::new()
+                    .fill(p.muted)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(tr("O doc mudou enquanto você editava."))
+                                .size(14.0)
+                                .color(p.foreground),
+                        );
+                        ui.horizontal(|ui| {
+                            take =
+                                crate::panels::button(ui, tr("Usar o atual"), false, p).clicked();
+                            keep = crate::panels::button(ui, tr("Manter o meu"), true, p).clicked();
+                        });
+                    });
+                if take {
+                    (self.doc.text, self.doc.base, self.doc.typed) = (server.clone(), server, None);
+                    self.doc.conflict = None;
+                } else if keep {
+                    // ours wins: the server's becomes a version (nothing lost), ours goes now
+                    (self.doc.base, self.doc.conflict) = (server, None);
+                    if let Some(t) = self.doc.flush(Instant::now()) {
+                        self.send_doc(t, &epic);
+                    }
+                }
+            }
+            let foot = 33.0;
+            let h = (ui.available_height() - foot).max(80.0);
+            egui::ScrollArea::vertical()
+                .id_salt("doc_editor_scroll")
+                .max_height(h)
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    let out = egui::TextEdit::multiline(&mut self.doc.text)
+                        .id(egui::Id::new("doc_editor"))
+                        .font(FontId::monospace(14.0))
+                        .frame(Frame::NONE)
+                        .margin(Margin::same(16))
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(((h - 32.0) / 18.0) as usize)
+                        .lock_focus(true)
+                        .show(ui);
+                    self.hits.insert(
+                        "doc_editor".into(),
+                        out.response.rect.intersect(ui.clip_rect()),
+                    );
+                    if out.response.changed() {
+                        self.doc.typed = Some(Instant::now());
+                    }
+                });
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), foot), Sense::hover());
+            ui.painter()
+                .hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
+            let status = if self.doc.pending() {
+                tr("Alterações enviadas; confirmação pendente.")
+            } else {
+                tr("Edição em texto simples, pela conexão da sala.")
+            };
+            ui.painter().text(
+                pos2(r.left() + 12.0, r.center().y),
+                Align2::LEFT_CENTER,
+                status,
+                FontId::proportional(12.0),
+                p.muted_fg,
+            );
+            return true;
+        }
+        let Some(v) = self.open_version() else {
+            return false;
+        };
+        let versions = self.versions();
+        let n = versions.len()
+            - versions
+                .iter()
+                .position(|x| x["id"] == v["id"])
+                .unwrap_or(versions.len());
+        let room = self.room.clone().unwrap_or_default();
+        let (mut restore, mut back) = (false, false);
+        egui::ScrollArea::vertical()
+            .id_salt("doc_version")
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                Frame::new()
+                    .inner_margin(Margin {
+                        left: 12,
+                        right: 12,
+                        top: 12,
+                        bottom: 0,
+                    })
+                    .show(ui, |ui| {
+                        let card = Frame::new()
+                            .fill(p.muted)
+                            .stroke(Stroke::new(1.0, p.border))
+                            .corner_radius(10.0)
+                            .inner_margin(Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                let head = format!(
+                                    "{} {n} · {} · {}",
+                                    tr("Versão"),
+                                    when(v["ts"].as_f64().unwrap_or(0.0)),
+                                    who(&v["by"], &room)
+                                );
+                                ui.label(
+                                    RichText::new(head).font(semibold(14.0)).color(p.foreground),
+                                );
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    restore = crate::panels::button(ui, tr("Restaurar"), true, p)
+                                        .clicked();
+                                    back =
+                                        crate::panels::button(ui, tr("Voltar ao atual"), false, p)
+                                            .clicked();
+                                });
+                            });
+                        self.hits
+                            .insert("doc_version_open".into(), card.response.rect);
+                    });
+                Frame::new()
+                    .inner_margin(Margin {
+                        left: 16,
+                        right: 16,
+                        top: 16,
+                        bottom: 12,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_max_width(ui.clip_rect().width() - 40.0);
+                        md::doc(ui, v["text"].as_str().unwrap_or(""), p);
+                    });
+            });
+        if restore {
+            // ponytail: no confirm dialog (the web asks); the live doc becomes a version too, nothing is lost
+            self.send_doc(v["text"].as_str().unwrap_or("").to_string(), &epic);
+        }
+        if restore || back {
+            self.doc.want = None;
+        }
+        true
+    }
+
+    /// The bench's doc checks (DECO_PROBE), judged after the script: None = not there yet.
+    pub(crate) fn doc_verdict(&self, name: &str, waited: bool) -> Option<(bool, String)> {
+        let out = |ok: bool, d: String| if ok || waited { Some((ok, d)) } else { None };
+        match name {
+            "doc_edit_saves" => {
+                let doc = self
+                    .room
+                    .as_ref()
+                    .map(|r| r.doc.clone())
+                    .unwrap_or_default();
+                let ok = !self.doc.editing
+                    && !self.doc.pending()
+                    && doc.contains("Editado pelo desktop");
+                out(
+                    ok,
+                    format!(
+                        "editing: {}, room doc has the edit: {}",
+                        self.doc.editing,
+                        doc.contains("Editado pelo desktop")
+                    ),
+                )
+            }
+            "doc_versions" => {
+                let v = self.open_version();
+                out(
+                    v.is_some() && self.hits.contains_key("doc_version_open"),
+                    format!(
+                        "versions: {}, open: {:?}",
+                        self.versions().len(),
+                        v.map(|v| v["id"].clone())
+                    ),
+                )
+            }
+            _ => crate::board::verdict(self, name, waited),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edits_follow_the_server_until_they_conflict() {
+        let t0 = Instant::now();
+        let mut d = DocEdit::default();
+        assert_eq!(d.sync("a", t0), None);
+        assert_eq!(d.text, "a");
+        d.editing = true;
+        // a change from elsewhere with nothing typed: taken
+        d.sync("b", t0);
+        assert_eq!(d.text, "b");
+        // typed, sent after 400 ms; the old text coming back meanwhile is not a conflict
+        d.text = "b!".into();
+        d.typed = Some(t0);
+        assert_eq!(d.sync("b", t0 + Duration::from_millis(100)), None);
+        assert_eq!(
+            d.sync("b", t0 + Duration::from_millis(450)),
+            Some("b!".into())
+        );
+        assert_eq!(d.sync("b", t0 + Duration::from_millis(500)), None);
+        assert_eq!(d.text, "b!");
+        assert_eq!(d.sync("b!", t0 + Duration::from_millis(600)), None);
+        assert!(!d.pending());
+        // typed again, and someone else wrote first: a conflict, nothing sent
+        d.text = "b!?".into();
+        d.typed = Some(t0);
+        assert_eq!(d.sync("c", t0 + Duration::from_secs(1)), None);
+        assert_eq!(d.conflict.as_deref(), Some("c"));
+        assert_eq!(d.text, "b!?");
+        // leaving edit mode drops the conflict and shows the server's
+        d.editing = false;
+        d.sync("c", t0 + Duration::from_secs(2));
+        assert_eq!((d.text.as_str(), d.conflict.is_none()), ("c", true));
+    }
+}

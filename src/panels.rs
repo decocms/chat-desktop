@@ -22,6 +22,8 @@ pub enum Side {
     People,
     Files,
     Pins,
+    Decisions,
+    Reminders,
     /// The file viewer, with the file's meta ({id, name, type, size}).
     File(Value),
 }
@@ -119,7 +121,7 @@ fn size_label(f: &Value) -> String {
 }
 
 /// A section title in the pane (the web's PaneHeader): 15 px semibold, a count after it.
-fn pane_header(ui: &mut egui::Ui, title: &str, count: Option<usize>, p: &Palette) -> egui::Rect {
+pub(crate) fn pane_header(ui: &mut egui::Ui, title: &str, count: Option<usize>, p: &Palette) -> egui::Rect {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
     let g = ui.painter().layout_no_wrap(title.into(), semibold(15.0), p.foreground);
     let w = g.size().x;
@@ -131,7 +133,7 @@ fn pane_header(ui: &mut egui::Ui, title: &str, count: Option<usize>, p: &Palette
 }
 
 /// A bordered button with a label (the web's outline Button, sm).
-fn button(ui: &mut egui::Ui, label: &str, primary: bool, p: &Palette) -> egui::Response {
+pub(crate) fn button(ui: &mut egui::Ui, label: &str, primary: bool, p: &Palette) -> egui::Response {
     let g = ui.painter().layout_no_wrap(label.into(), semibold(13.0), if primary { p.primary_fg } else { p.foreground });
     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 32.0), Sense::click());
     let fill = if primary { p.primary } else if resp.hovered() { p.accent } else { p.background };
@@ -140,7 +142,7 @@ fn button(ui: &mut egui::Ui, label: &str, primary: bool, p: &Palette) -> egui::R
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn field(ui: &mut egui::Ui, text: &mut String, hint: &str, id: &str, rows: usize) -> egui::Response {
+pub(crate) fn field(ui: &mut egui::Ui, text: &mut String, hint: &str, id: &str, rows: usize) -> egui::Response {
     let edit = if rows > 1 { egui::TextEdit::multiline(text).desired_rows(rows) } else { egui::TextEdit::singleline(text) };
     ui.add(edit.id(egui::Id::new(id)).hint_text(hint).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)).font(FontId::proportional(14.0)))
 }
@@ -169,6 +171,7 @@ impl App {
                     };
                     self.nav.files.insert(id, data);
                 }
+                Job::Write("reminder") => self.reminder_saved(r),
                 Job::Write(kind) => {
                     self.nav.busy = false;
                     match r {
@@ -348,6 +351,8 @@ impl App {
             Side::People => self.people(ui, p),
             Side::Files => self.files_pane(ui, p),
             Side::Pins => self.pins_pane(ui, p),
+            Side::Decisions => self.decisions_pane(ui, p),
+            Side::Reminders => self.reminders_pane(ui, p),
             Side::File(f) => self.file_viewer(ui, &f, p),
         });
         true
@@ -586,7 +591,12 @@ impl App {
         let r = area.show(ui.ctx(), |ui| {
             Frame::popup(ui.style()).fill(p.card).corner_radius(12.0).inner_margin(Margin::same(4)).show(ui, |ui| {
                 ui.set_min_width(224.0);
-                for (side, icon, label) in [(Side::Files, Icon::Doc, tr("Arquivos")), (Side::Pins, Icon::Pin, tr("Fixados"))] {
+                for (side, icon, label, hit) in [
+                    (Side::Files, Icon::Doc, tr("Arquivos"), "more_files"),
+                    (Side::Pins, Icon::Pin, tr("Fixados"), "more_pins"),
+                    (Side::Decisions, Icon::Flag, tr("Decisões"), "more_decisions"),
+                    (Side::Reminders, Icon::Bell, tr("Lembretes"), "more_reminders"),
+                ] {
                     let (r, resp) = ui.allocate_exact_size(vec2(224.0, 32.0), Sense::click());
                     if resp.hovered() {
                         ui.painter().rect_filled(r, 8.0, p.accent);
@@ -596,7 +606,7 @@ impl App {
                     if self.nav.side.as_ref() == Some(&side) {
                         icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), Vec2::splat(16.0)), Icon::Check, 14.0, p.foreground);
                     }
-                    self.hits.insert(format!("more_{}", if side == Side::Files { "files" } else { "pins" }), r);
+                    self.hits.insert(hit.into(), r);
                     if resp.clicked() {
                         self.nav.more = false;
                         self.show_doc = true;
@@ -769,7 +779,7 @@ impl App {
                 };
                 out(viewer && loaded, format!("viewer: {viewer}, content loaded: {loaded}"))
             }
-            _ => Some((false, format!("unknown probe {name}"))),
+            other => self.doc_verdict(other, waited),
         }
     }
 }

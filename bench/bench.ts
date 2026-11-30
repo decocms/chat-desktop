@@ -200,6 +200,9 @@ await commands(room, [
   say(EPIC, "Abri este épico para acompanhar o bench."),
 ]);
 await agent("post", { room_id: room, thread: EPIC, text: "Vou começar pela captura dos dois lados." });
+// The decision log (the Decisões pane): one each for the web's check and the desktop's (each deletes one), one stays.
+for (const [text, kind] of [["Aprovado: o web é a referência", "approval"], ["Decidido: back e resize primeiro", "decision"], ["Aprovado: bench local, sem token real", "approval"]])
+  await agent("log_decision", { room_id: room, text, kind });
 // Files for the files pane, in the other room (the captured room stays as before): an image and a text, uploaded as the
 // web does (raw body, type and name in headers; DEV_EMAIL on loopback), then one message carrying both.
 const upload = async (r: string, name: string, type: string, body: Uint8Array | string) => {
@@ -638,6 +641,46 @@ const CHECKS: Check[] = [
     await page.locator("[data-view='files'] [data-file-id]").first().click(); await page.waitForTimeout(800);
     return page.locator("[data-file-viewer]").first().isVisible();
   } },
+  // ---- the doc side (src/doc_edit.rs, src/board.rs): writes to this local room only ----
+  { id: "doc_edit_saves", title: "✎ edits the room doc; Pronto saves it (and the desktop's edit shows on the web)", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-document-edit]").first().click();
+    const ed = page.locator("[data-document-editor] .cm-content, [data-document] textarea").first();
+    await ed.waitFor({ timeout: 8000 }); await ed.click();
+    await page.keyboard.type(" Editado no web"); await page.waitForTimeout(1500);
+    await page.locator("[data-document-edit]").first().click(); await page.waitForTimeout(800);
+    await page.reload({ waitUntil: "networkidle" }); await page.waitForTimeout(800);
+    return (await page.locator("[data-document]").first().innerText()).includes("Editado no web");
+  } },
+  { id: "doc_versions", title: "\"Atual (ao vivo) ⌄\" lists the doc's versions; picking one opens it", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    const pick = page.locator("[data-doc-versions] button, [data-doc-versions] [role=combobox]").first();
+    await pick.waitFor({ timeout: 8000 }); await pick.click(); await page.waitForTimeout(400);
+    await page.locator("[role=option]").nth(1).click(); await page.waitForTimeout(1000);
+    return page.locator("[data-doc-version-open]").first().isVisible();
+  } },
+  { id: "decisions_panel", title: "⋮ → Decisões lists the decision log; × deletes an entry", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-desktop-more]").first().click();
+    await page.locator("[data-desktop-more-item='decisions']").first().click(); await page.waitForTimeout(500);
+    const n = await page.locator("[data-decision-id]").count();
+    if (!n) return false;
+    await page.locator("[data-decision-id]").first().hover();
+    await page.locator("[data-ddel]").first().click();
+    await page.getByRole("button", { name: "Apagar registro" }).last().click(); await page.waitForTimeout(1500);
+    return (await page.locator("[data-decision-id]").count()) === n - 1;
+  } },
+  { id: "reminders_panel", title: "⋮ → Lembretes: Novo lembrete saves reminders/<name>.md and lists it", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-desktop-more]").first().click();
+    await page.locator("[data-desktop-more-item='reminders']").first().click(); await page.waitForTimeout(500);
+    await page.locator("#remNew").first().click();
+    await page.locator("#remForm input[name=name]").fill("lembrete-do-web");
+    await page.locator("#remForm textarea[name=text]").fill("Todo dia às 9h: resumo da sala.");
+    await page.locator("#remSave").click();
+    await page.locator("[data-rem-open]", { hasText: "lembrete-do-web" }).first().waitFor({ timeout: 30000 });
+    return true;
+  } },
 ];
 const field = (page: any) => page.locator('[data-composer-field] [contenteditable="true"], [data-composer-field] textarea').first();
 const fieldText = (e: HTMLElement) => (e as HTMLTextAreaElement).value ?? e.innerText;
@@ -660,6 +703,15 @@ async function desktopCheck(c: Check) {
   const line = out.split("\n").reverse().find((l) => l.startsWith("{") && l.includes('"probe"'));
   if (!line) return { pass: false, detail: `no probe answer (${lastRun})` };
   const j = JSON.parse(line);
+  if (c.id === "doc_edit_saves" && j.pass) {
+    // saved as the person: the web, opened afresh, shows the desktop's edit
+    const page = await webPage({ w: 1360, h: 860, theme: "light" });
+    try {
+      await page.goto(url(), { waitUntil: "networkidle" }); await page.waitForTimeout(800);
+      const ok = (await page.locator("[data-document]").first().innerText()).includes("Editado pelo desktop");
+      return { pass: ok, detail: `${j.detail}; on the web: ${ok}` };
+    } finally { await page.context().close(); }
+  }
   return { pass: !!j.pass, detail: String(j.detail ?? "") };
 }
 
