@@ -348,6 +348,9 @@ struct App {
     /// Message cards by message id, with the card they were built from (a rewritten card starts over): each keeps
     /// this viewer's own state (inputs, setState), like the web's CardView. Key `m:<id>` for their `$file` read.
     cards: HashMap<i64, (serde_json::Value, NativeApp)>,
+    /// Other rooms' cards and doc apps, kept while you're away so going back draws them at once (no rebuild, no reload).
+    // ponytail: unbounded (one entry per visited room this run); cap with the room LRU if it ever matters.
+    stash: HashMap<String, (HashMap<String, DocApp>, HashMap<i64, (serde_json::Value, NativeApp)>)>,
     /// (frames, total) of the doc pane's render time once its apps are loaded.
     doc_bench: (u32, Duration),
     /// Where back goes: (room, view) before each navigation. Back = ⌘[, the mouse back button, a two-finger swipe right.
@@ -477,6 +480,7 @@ impl App {
             bench: (0, Duration::ZERO),
             doc_apps: HashMap::new(),
             cards: HashMap::new(),
+            stash: HashMap::new(),
             doc_bench: (0, Duration::ZERO),
             history: vec![],
             swipe: 0.0,
@@ -562,14 +566,15 @@ impl App {
         self.nav.home = false;
         if self.room_id.as_deref() != Some(id) {
             if let Some(old) = self.room_id.take() {
-                self.history.push((old, self.view.clone()));
+                self.history.push((old.clone(), self.view.clone()));
+                let parked = (std::mem::take(&mut self.doc_apps), std::mem::take(&mut self.cards));
+                self.stash.insert(old, parked);
             }
             self.room_id = Some(id.to_string());
             self.swap_room(id);
             self.view = View::Main;
             self.app = None;
-            self.doc_apps.clear();
-            self.cards.clear();
+            (self.doc_apps, self.cards) = self.stash.remove(id).unwrap_or_default();
         }
         self.tx.send(Cmd::Room(id.to_string())).ok();
     }
