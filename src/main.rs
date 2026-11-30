@@ -10,6 +10,7 @@ mod emoji;
 mod i18n;
 mod icons;
 mod jobs;
+mod update;
 #[cfg(target_os = "macos")]
 mod mac;
 mod live;
@@ -969,6 +970,7 @@ pub(crate) fn window_drag(ui: &mut egui::Ui, rect: egui::Rect, id: &str) {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let t0 = Instant::now();
+        update::tick(ui.ctx(), cache_on());
         self.frame(ui, frame);
         self.time_frames(ui.ctx(), t0.elapsed());
     }
