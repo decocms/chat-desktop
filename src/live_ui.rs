@@ -295,33 +295,19 @@ pub fn badge(ui: &mut egui::Ui, text: &str, tone: Color32, p: &Palette) {
     ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
 }
 
-/// The web's unread badge at a rail tile's top right: people wrote = a red pill with the count, only agents = a dot.
+/// The web's unread mark on a rail tile (rooms/RoomAvatar.svelte): an 8 pt dot on the tile's left edge, where the rail
+/// draws its pill, ringed in the rail colour; people wrote = foreground, only agents = muted.
 pub fn unread_badge(painter: &egui::Painter, tile: Rect, r: &RoomRef, selected: bool, p: &Palette, hits: &mut Hits) {
-    if selected {
-        return;
-    }
-    let red = p.bad;
-    let ring = p.sidebar;
-    match r.unread.as_deref() {
-        Some("human") if r.fresh > 0 => {
-            let n = if r.fresh > 99 { "99+".to_string() } else { r.fresh.to_string() };
-            let g = painter.layout_no_wrap(n, semibold(10.0), Color32::WHITE);
-            let w = (g.size().x + 8.0).max(16.0);
-            let pill = Rect::from_min_size(pos2(tile.right() + 6.0 - w, tile.top() - 6.0), vec2(w, 16.0));
-            painter.rect_filled(pill.expand(2.0), 10.0, ring);
-            painter.rect_filled(pill, 8.0, red);
-            painter.galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
-            hits.insert("unread_pill".into(), pill);
-        }
-        Some("human" | "agent") => {
-            let off = if r.unread.as_deref() == Some("human") { 6.0 } else { 4.0 };
-            let c = pos2(tile.right() + off - 5.0, tile.top() - off + 5.0);
-            painter.circle_filled(c, 7.0, ring);
-            painter.circle_filled(c, 5.0, red);
-            hits.insert("unread_pill".into(), Rect::from_center_size(c, Vec2::splat(10.0)));
-        }
-        _ => {}
-    }
+    let color = match r.unread.as_deref() {
+        _ if selected => return,
+        Some("human") => p.foreground,
+        Some("agent") => p.muted_fg,
+        _ => return,
+    };
+    let c = pos2(tile.left() - 2.0, tile.center().y);
+    painter.circle_filled(c, 6.0, p.sidebar);
+    painter.circle_filled(c, 4.0, color);
+    hits.insert("unread_pill".into(), Rect::from_center_size(c, Vec2::splat(8.0)));
 }
 
 /// Your status dot (the sidebar foot): lime while the room socket has you online, muted while it reconnects.

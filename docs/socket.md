@@ -1,6 +1,7 @@
 # The room socket (what `src/live.rs` speaks)
 
-Read from decocms/chat: `src/index.ts` (routes), `src/book.ts` (the room's Durable Object: `fetch` sends the state,
+Read from decocms/chat `main` (the bench's reference export, `bench/out/web-ref`; an older checkout lacks `msgEdit`,
+`agent_name`, person receipts and `unread`): `src/index.ts` (routes), `src/book.ts` (the room's Durable Object: `fetch` sends the state,
 `webSocketMessage`/`runCommand` take commands, `broadcast` pushes events), `shared/jsonRpc.ts`, `shared/events.ts`,
 `shared/room.ts`, `shared/person.ts`, and the web's `web/app/roomStore.ts` (how it applies each event),
 `web/features/chat/model.ts` (footers, workers), `web/features/home/model.ts` (unread).
@@ -50,6 +51,7 @@ Events (shared/events.ts) and what the desktop does with them:
 | `msgCard` | `id, card` | card replaced |
 | `closed` | `id, choices` | choices closed |
 | `delta` | `id, text` | text replaced (not sent by the server today) |
+| `msgEdit` | `id, text, edited?, deleted?` | edited ("(editada)") or deleted ("Mensagem apagada", no text/files/card) |
 | `reactions` | `id, reactions` | the message's whole map |
 | `epics` / `epicsPatch` | `epics` / `changed, order` | epics replaced / patched in that order |
 | `doc` | `text, epic?` or `epic, stale: true` | doc set; stale → `doc.get {epic}` |
@@ -62,12 +64,17 @@ Events (shared/events.ts) and what the desktop does with them:
 | `pins` | `pins` | replaced |
 | `typing`, `files`, `fileAdd`, `openSide`, `openApp`, `openDoc`, `reminders`, `decisions`, `poll`, `suggestions`, `requests`, `briefs`, `docNotes`, `docVersions`, `docVersion`, `conns`, `error`, `blocked` | | ignored for now |
 
-Commands used: `older {thread, before?}` (100 messages of a thread before an id; none = its newest; answers with
+Commands used: `thread.open {thread}`, `older {thread, before?}` (100 messages of a thread before an id; none = its newest; answers with
 `ackRows` for that page and `older`), `doc.get {epic}`, `msg {thread, text, reply_to?, files?}` (src/person.rs posts).
 Others the server takes: `react`, `ack.dismiss`, `task.*`, `epic.*`, `doc`, `title`, `pin.*`, `vote`, `poll.*`,
 `files.get`, `brief.*`, `reminder.*`, `suggestion`, `decision.del`.
 
-No event deletes or edits a message's text (there is no message delete or edit in the server today).
+Messages also carry `agent_name` (the agent's @name here, "claude-2"; shown as "claude-2 de Ana") and `agent_kind`
+(its mark); receipts and acks carry `name`/`kind`, and person receipts (`person: true`, agent `p:<email>`) are people's
+read points (a face with no agent mark; your own is not drawn). State `unread` = threads with a line you haven't seen
+(bold rows); a new `msg` not by you (not quiet, not for someone else) adds its thread; `thread.open {thread}` tells the
+server which thread is on screen (it reads it for you) — the desktop sends it, plus `doc.get` for an epic's doc,
+whenever the view changes and after every reconnect.
 
 ## `GET /ws-me` (the person's channel)
 

@@ -588,6 +588,10 @@ impl<F: Fn(Out)> Worker<F> {
             In::Thread(t) => {
                 if let Some((_, l)) = self.room.as_mut() {
                     l.send(json!({"jsonrpc": "2.0", "method": "thread.open", "params": {"thread": t}}));
+                    // the state carries only the open thread's doc: an epic opened later asks for its own (as the web)
+                    if t != "main" && !self.wire.as_ref().is_some_and(|w| w.docs.contains_key(&t)) {
+                        l.send(json!({"jsonrpc": "2.0", "method": "doc.get", "params": {"epic": t}}));
+                    }
                 }
                 if let Some(w) = self.wire.as_mut() {
                     w.unread.retain(|u| u != &t);
@@ -641,6 +645,9 @@ impl<F: Fn(Out)> Worker<F> {
                         Ok(w) => {
                             if self.thread != "main" {
                                 link.send(json!({"jsonrpc": "2.0", "method": "thread.open", "params": {"thread": self.thread}}));
+                                if !w.docs.contains_key(&self.thread) {
+                                    link.send(json!({"jsonrpc": "2.0", "method": "doc.get", "params": {"epic": self.thread}}));
+                                }
                             }
                             self.complete = w.full.iter().cloned().collect();
                             self.asked.clear();
