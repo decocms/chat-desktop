@@ -10,6 +10,7 @@ use crate::icons::{self, Icon};
 use crate::md::semibold;
 use crate::probe::{Step, key, steps, text, wait};
 use crate::theme::Palette;
+use crate::i18n::{tr, trf};
 use crate::{App, Cmd, View, person};
 use egui::{Color32, FontId, Frame, Key, Margin, Modifiers, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
@@ -129,10 +130,10 @@ impl App {
 
     fn name_of(&self, email: &str) -> String {
         if email == self.me_email() {
-            return "você".into();
+            return tr("você").into();
         }
         if let Some(base) = email.strip_suffix("#agent") {
-            return format!("Claude de {}", self.name_of(base));
+            return trf("Claude de {who}", &[("who", &self.name_of(base))]);
         }
         match self.room.as_ref().and_then(|r| r.live.as_ref()) {
             Some(l) => l.name(email),
@@ -182,40 +183,41 @@ impl App {
             for e in toolbar_reactions(m, &me) {
                 items.push((Bar::React(e.clone()), e));
             }
-            items.push((Bar::Picker, "Mais reações".into()));
+            items.push((Bar::Picker, tr("Mais reações").into()));
         }
         let split = items.len();
-        let thread_tip = if thread.is_some() { "Abrir thread" } else { "Criar thread" };
-        items.push((Bar::Reply, "Responder".into()));
+        let thread_tip = tr(if thread.is_some() { "Abrir thread" } else { "Criar thread" });
+        items.push((Bar::Reply, tr("Responder").into()));
         if mine {
             if can_edit {
-                items.push((Bar::Edit, "Editar mensagem".into()));
+                items.push((Bar::Edit, tr("Editar mensagem").into()));
             }
             if can_thread {
                 items.push((Bar::Thread, thread_tip.into()));
             }
         } else {
-            items.push((Bar::Copy, "Copiar texto".into()));
+            items.push((Bar::Copy, tr("Copiar texto").into()));
         }
         // the ⋯ menu: what the bar left out (web menuGroups), delete last
         let menu: Vec<(&str, &str)> = [
-            (mine, "copy", "Copiar texto"),
+            (mine, "copy", tr("Copiar texto")),
             (!mine && can_thread, "thread", thread_tip),
-            (!mine && can_edit, "edit", "Editar mensagem"),
-            (can_delete, "delete", "Apagar mensagem"),
+            (!mine && can_edit, "edit", tr("Editar mensagem")),
+            (can_delete, "delete", tr("Apagar mensagem")),
         ]
         .into_iter()
         .filter(|x| x.0)
         .map(|x| (x.1, x.2))
         .collect();
         if !menu.is_empty() {
-            items.push((Bar::More, "Mais ações".into()));
+            items.push((Bar::More, tr("Mais ações").into()));
         }
         let n = items.len();
         let size = vec2(4.0 + n as f32 * 30.0 + if split > 0 { 9.0 } else { 0.0 } + 2.0, 36.0);
         let rect = Rect::from_min_size(anchor - vec2(size.x, 0.0), size);
         let mut act = None;
         egui::Area::new(egui::Id::new(("toolbar", m.id))).order(egui::Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), |ui| {
+            ui.set_min_size(rect.size()); // the layer takes the pointer only over what it holds
             let painter = ui.painter();
             painter.add(egui::epaint::RectShape::filled(rect.translate(vec2(0.0, 2.0)), 99.0, Color32::from_black_alpha(14)).with_blur_width(8.0));
             painter.rect(rect, 99.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
@@ -286,10 +288,11 @@ impl App {
             let pr = Rect::from_min_size(at, pick_size);
             let mut picked = None;
             egui::Area::new(egui::Id::new(("picker", id))).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
+            ui.set_min_size(pr.size()); // the layer takes the pointer only over what it holds
                 ui.painter().rect(pr, 12.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                 for (i, e) in all.iter().enumerate() {
                     let r = Rect::from_min_size(at + vec2(4.0 + (i % cols) as f32 * 32.0, 4.0 + (i / cols) as f32 * 32.0), Vec2::splat(32.0));
-                    let resp = ui.interact(r, egui::Id::new(("pick", id, i)), Sense::click()).on_hover_text(format!("Reagir com {e}"));
+                    let resp = ui.interact(r, egui::Id::new(("pick", id, i)), Sense::click()).on_hover_text(trf("Reagir com {emoji}", &[("emoji", e)]));
                     if resp.hovered() {
                         ui.painter().rect_filled(r.shrink(2.0), 8.0, p.accent);
                     }
@@ -314,6 +317,7 @@ impl App {
             let mr = Rect::from_min_size(at, vec2(mw, 8.0 + 32.0 * menu.len() as f32 + if can_delete && menu.len() > 1 { 9.0 } else { 0.0 }));
             let mut chosen = None;
             egui::Area::new(egui::Id::new(("more", id))).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
+            ui.set_min_size(mr.size()); // the layer takes the pointer only over what it holds
                 ui.painter().add(egui::epaint::RectShape::filled(mr.translate(vec2(0.0, 2.0)), 10.0, Color32::from_black_alpha(14)).with_blur_width(8.0));
                 ui.painter().rect(mr, 10.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                 let mut y = at.y + 4.0;
@@ -432,15 +436,15 @@ impl App {
                 ui.painter().rect(r, 12.0, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
                 crate::emoji::paint(ui, Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 8.0), Vec2::splat(16.0)), e);
                 ui.painter().galley(pos2(r.left() + 8.0 + 16.0 + 6.0, r.center().y - c.size().y / 2.0), c, count_color);
-                self.hits.entry("reaction_chip".into()).or_insert(r);
+                self.hits.insert("reaction_chip".into(), r); // the newest message's (a write check's target)
                 let names: Vec<String> = who.iter().map(|w| self.name_of(w)).collect();
                 let people = match names.len() {
                     0 => String::new(),
                     1 => names[0].clone(),
-                    n if n > 6 => format!("{} e mais {}", names[..6].join(", "), n - 6),
-                    n => format!("{} e {}", names[..n - 1].join(", "), names[n - 1]),
+                    n if n > 6 => trf("{names} e mais {n}", &[("names", &names[..6].join(", ")), ("n", &(n - 6).to_string())]),
+                    n => trf("{names} e {last}", &[("names", &names[..n - 1].join(", ")), ("last", &names[n - 1])]),
                 };
-                let line = format!("{} {people} {}", glyph(e), if names.len() > 1 { "reagiram" } else { "reagiu" });
+                let line = format!("{} {people} {}", glyph(e), tr(if names.len() > 1 { "reagiram" } else { "reagiu" }));
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(line).clicked() {
                     self.act("react", json!({"id": m.id, "emoji": e}), None);
                 }
@@ -493,7 +497,7 @@ impl App {
                 s.store(ui.ctx(), box_id);
             }
         }
-        ui.label(RichText::new("esc para cancelar · enter para salvar").size(12.0).color(p.muted_fg));
+        ui.label(RichText::new(tr("esc para cancelar · enter para salvar")).size(12.0).color(p.muted_fg));
         if cancel {
             return;
         }
@@ -529,19 +533,19 @@ impl App {
         match &m {
             Some(m) => {
                 let (name, email) = person(&m.from);
-                let who = if m.from == "@vibe" { "@vibe".to_string() } else if m.by_agent { format!("Agent de {}", self.name_of(&email)) } else if email.is_empty() { name } else { self.name_of(&email) };
-                job.append("Respondendo a ", 0.0, plain.clone());
+                let who = if m.from == "@vibe" { "@vibe".to_string() } else if m.by_agent { trf("{via} de {who}", &[("via", "Agent"), ("who", &self.name_of(&email))]) } else if email.is_empty() { name } else { self.name_of(&email) };
+                job.append(tr("Respondendo a "), 0.0, plain.clone());
                 job.append(&who, 0.0, egui::TextFormat::simple(semibold(12.0), p.foreground));
                 let snippet: String = display_text(&m.text).split_whitespace().collect::<Vec<_>>().join(" ");
-                job.append(&format!(" · {}", if snippet.is_empty() && m.poll.is_some() { "votação".into() } else { snippet }), 0.0, plain);
+                job.append(&format!(" · {}", if snippet.is_empty() && m.poll.is_some() { tr("votação").into() } else { snippet }), 0.0, plain);
             }
-            None => job.append("A mensagem não está mais disponível.", 0.0, plain),
+            None => job.append(tr("A mensagem não está mais disponível."), 0.0, plain),
         }
         job.wrap = egui::text::TextWrapping::truncate_at_width(w - 70.0);
         let g = ui.fonts_mut(|f| f.layout_job(job));
         ui.painter().galley(pos2(rect.left() + 34.0, rect.center().y - g.size().y / 2.0), g, p.muted_fg);
         let x = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(22.0));
-        let resp = ui.interact(x, egui::Id::new("reply_cancel"), Sense::click()).on_hover_text("Cancelar resposta");
+        let resp = ui.interact(x, egui::Id::new("reply_cancel"), Sense::click()).on_hover_text(tr("Cancelar resposta"));
         if resp.hovered() {
             ui.painter().rect_filled(x, 6.0, p.accent);
         }
@@ -582,9 +586,9 @@ impl App {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             let mut labels: Vec<(i32, String)> = options.iter().cloned().enumerate().map(|(i, o)| (i as i32, o)).collect();
             if answer.is_none() && actionable {
-                labels.push((-1, "Outro…".into()));
+                labels.push((-1, tr("Outro…").into()));
             } else if answer.is_some() && !options.iter().any(|o| picked.contains(o)) {
-                labels.push((-2, "Outro".into()));
+                labels.push((-2, tr("Outro").into()));
             }
             for (i, label) in labels {
                 let on = if answer.is_some() { picked.contains(&label) || i == -2 } else { selected.contains(&i) };
@@ -604,7 +608,9 @@ impl App {
                         });
                     })
                     .response
-                    .interact(if actionable { Sense::click() } else { Sense::hover() });
+                    .rect;
+                // a stable id: a picked option grows a ✓, which would shift the auto ids between press and release
+                let r = ui.interact(r, egui::Id::new(("choice", m.id, i)), if actionable { Sense::click() } else { Sense::hover() });
                 if i >= 0 && actionable {
                     self.hits.insert(format!("choice_{i}"), r.rect);
                 }
@@ -636,10 +642,10 @@ impl App {
         }
         if answer.is_none() && actionable {
             if selected.contains(&-1) {
-                ui.label(RichText::new("Escreva sua resposta na caixa de mensagem e envie. Seu Claude espera por ela.").size(12.0).font(semibold(12.0)));
+                ui.label(RichText::new(tr("Escreva sua resposta na caixa de mensagem e envie. Seu Claude espera por ela.")).size(12.0).font(semibold(12.0)));
             }
         } else if answer.is_none() {
-            ui.label(RichText::new(if closed { "foi pro terminal".to_string() } else { format!("esperando {who}") }).size(12.0).color(p.muted_fg));
+            ui.label(RichText::new(if closed { tr("foi pro terminal").to_string() } else { trf("esperando {who}", &[("who", &who)]) }).size(12.0).color(p.muted_fg));
         }
     }
 
@@ -649,14 +655,14 @@ impl App {
         if let Some(a) = answer {
             let ok = display_text(&a.text).trim().to_lowercase().starts_with("aprov");
             let t = crate::local_time(&a.at).map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
-            let line = format!("{} por {} · {t}", if ok { "✓ Aprovado" } else { "✕ Negado" }, self.name_of(&author(a)));
+            let line = format!("{} · {t}", trf(if ok { "✓ Aprovado por {who}" } else { "✕ Negado por {who}" }, &[("who", &self.name_of(&author(a)))]));
             Frame::new().fill(p.muted).stroke(Stroke::new(1.0, p.border)).corner_radius(10.0).inner_margin(Margin::same(12)).show(ui, |ui| {
                 ui.label(RichText::new(line).size(14.0));
             });
             return;
         }
         if closed {
-            ui.label(RichText::new("foi pro terminal").size(14.0).color(p.muted_fg));
+            ui.label(RichText::new(tr("foi pro terminal")).size(14.0).color(p.muted_fg));
             return;
         }
         ui.horizontal(|ui| {
@@ -668,9 +674,10 @@ impl App {
                     .fill(fill)
                     .corner_radius(10.0)
                     .inner_margin(Margin::symmetric(14, 7))
-                    .show(ui, |ui| ui.label(RichText::new(v).size(14.0).color(fg)))
+                    .show(ui, |ui| ui.label(RichText::new(tr(v)).size(14.0).color(fg)))
                     .response
-                    .interact(if actionable { Sense::click() } else { Sense::hover() });
+                    .rect;
+                let r = ui.interact(r, egui::Id::new(("perm", m.id, v)), if actionable { Sense::click() } else { Sense::hover() });
                 if actionable {
                     self.hits.insert(format!("perm_{}", v.to_lowercase()), r.rect);
                 }
@@ -680,7 +687,7 @@ impl App {
             }
         });
         if !actionable {
-            ui.label(RichText::new(format!("esperando {who}")).size(12.0).color(p.muted_fg));
+            ui.label(RichText::new(trf("esperando {who}", &[("who", who)])).size(12.0).color(p.muted_fg));
         }
     }
 
@@ -709,7 +716,7 @@ impl App {
         let sum: usize = counts.iter().sum();
         let max = counts.iter().copied().max().unwrap_or(0);
         let voters = votes.iter().flatten().collect::<std::collections::HashSet<_>>().len();
-        let n = |c: usize| if c == 1 { "1 voto".to_string() } else { format!("{c} votos") };
+        let n = |c: usize| if c == 1 { tr("1 voto").to_string() } else { trf("{n} votos", &[("n", &c.to_string())]) };
         ui.add_space(8.0);
         Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(12.0).inner_margin(Margin::same(14)).show(ui, |ui| {
             ui.set_max_width(448.0);
@@ -744,9 +751,9 @@ impl App {
                 ui.add_space(6.0);
             }
             if closed {
-                ui.label(RichText::new("Votação encerrada").size(12.0).color(p.muted_fg));
+                ui.label(RichText::new(tr("Votação encerrada")).size(12.0).color(p.muted_fg));
             } else if can_close {
-                let r = ui.add(egui::Button::new(RichText::new("Encerrar votação").size(12.0).color(p.muted_fg)).frame(false));
+                let r = ui.add(egui::Button::new(RichText::new(tr("Encerrar votação")).size(12.0).color(p.muted_fg)).frame(false));
                 self.hits.insert("poll_close".into(), r.rect);
                 if r.clicked() {
                     self.acts.confirm = Some(Confirm::ClosePoll(id.to_string()));
@@ -787,7 +794,7 @@ impl App {
         if members.is_empty() && !me.is_empty() {
             members.push(me.clone());
         }
-        std::iter::once((String::new(), "sem dono".to_string())).chain(members.iter().map(|e| (e.clone(), self.name_of(e)))).collect()
+        std::iter::once((String::new(), tr("sem dono").to_string())).chain(members.iter().map(|e| (e.clone(), self.name_of(e)))).collect()
     }
 
     // ---- confirms ----
@@ -796,10 +803,10 @@ impl App {
     pub fn confirms(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(c) = &self.acts.confirm else { return };
         let (title, body, ok) = match c {
-            Confirm::Delete(_) => ("Apagar mensagem?", "Ela some para todo mundo e fica \"Mensagem apagada\" no lugar. Só o dono da sala ainda vê o que ela dizia.", "Apagar"),
-            Confirm::Answer(_, _, v) if v == "Aprovar" => ("Aprovar este pedido?", "", "Confirmar"),
-            Confirm::Answer(..) => ("Negar este pedido?", "", "Confirmar"),
-            Confirm::ClosePoll(_) => ("Encerrar a votação?", "", "Confirmar"),
+            Confirm::Delete(_) => (tr("Apagar mensagem?"), tr("Ela some para todo mundo e fica \"Mensagem apagada\" no lugar. Só o dono da sala ainda vê o que ela dizia."), tr("Apagar")),
+            Confirm::Answer(_, _, v) if v == "Aprovar" => (tr("Aprovar este pedido?"), "", tr("Confirmar")),
+            Confirm::Answer(..) => (tr("Negar este pedido?"), "", tr("Confirmar")),
+            Confirm::ClosePoll(_) => (tr("Encerrar a votação?"), "", tr("Confirmar")),
         };
         let (mut yes, mut no) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("confirm")).show(ctx, |ui| {
@@ -816,7 +823,7 @@ impl App {
                 let r = ui.add(egui::Button::new(RichText::new(ok).color(if danger { Color32::WHITE } else { p.primary_fg })).fill(fill).corner_radius(8.0));
                 self.hits.insert("confirm_ok".into(), r.rect);
                 yes = r.clicked() || ui.input(|i| i.key_pressed(Key::Enter));
-                no = ui.add(egui::Button::new("Cancelar").corner_radius(8.0)).clicked();
+                no = ui.add(egui::Button::new(tr("Cancelar")).corner_radius(8.0)).clicked();
             });
         });
         if no || modal.should_close() && !yes {
@@ -843,8 +850,9 @@ impl App {
 }
 
 /// A write check's verdict: once the room took the write (None while it waits), or the error it gave.
-pub fn write_verdict(error: &Option<String>, done: u32, sent: Option<&str>, waited: bool) -> Option<(bool, String)> {
+pub fn write_verdict(error: &Option<String>, done: u32, sent: Option<&str>, missing: Option<&str>, waited: bool) -> Option<(bool, String)> {
     match (error, done) {
+        (_, 0) if missing.is_some() => Some((false, format!("target {} never drawn (sent {sent:?})", missing.unwrap_or("")))),
         (Some(e), _) => Some((false, format!("error: {e} (sent {sent:?})"))),
         (None, 0) if !waited => None,
         (None, 0) => Some((false, format!("no answer from the room (sent {sent:?})"))),

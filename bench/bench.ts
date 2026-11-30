@@ -212,8 +212,18 @@ const files = [
   await upload(other, "notas.txt", "text/plain", "Notas do bench\nlinha dois\n"),
 ];
 await commands(other, [say("main", "Uma sala a mais para o rail."), { ...say("main", "Arquivos do bench"), files }]);
+// Writes (the write_* checks) happen in a room of their own, so the captured room and the other checks stay as seeded.
+const WEPIC = "a11ce0de";
+const wroom = await newRoom("Sala de escrita");
+await commands(wroom, [
+  say("main", "Sala para os checks de escrita."),
+  { t: "epic", id: WEPIC, title: "Escritas do desktop" },
+  { t: "task.add", epic: WEPIC, title: "Tarefa de escrita" },
+  { t: "task.add", epic: WEPIC, title: "Segunda tarefa" },
+]);
+await switchOn(wroom, () => agent("open_doc", { room_id: wroom }), http); // ana's agent posts the questions and cards
 await ctx0.close();
-console.log(`seeded: room ${room}, other ${other}, epic ${EPIC}`);
+console.log(`seeded: room ${room}, other ${other}, epic ${EPIC}, writes ${wroom}`);
 // Live data: her agent is on the message the epic came from (ack lines, the working banner), news in the other room
 // after ana last had it open (the rail's unread badge; page0 had it open until now, which reads what arrives), and a
 // second agent of hers that read the room (a face under the messages: the first one's ack line stands for its own).
@@ -414,7 +424,10 @@ async function diff(s: State, web: Buffer, desk: Buffer | null, boxes: Record<st
 // ---------- interactions ----------
 // Each check: what the web does (judged live on the reference), and DECO_PROBE=<id> on the desktop,
 // which injects the same input into egui and prints {"probe","pass","detail"}.
-type Check = { id: string; title: string; critical?: boolean; web: (page: any) => Promise<boolean> };
+type Check = { id: string; title: string; critical?: boolean; web: (page: any) => Promise<boolean>; write?: Write };
+/** A write check: seed a fresh target, do the write (web: Playwright; desktop: DECO_PROBE=<id> with DECO_PROBE_MSG),
+ *  then read the room's state on the server and say whether it landed. */
+type Write = { epic?: boolean; seed: () => Promise<any>; web: (page: any, ctx: any) => Promise<unknown>; verify: (ctx: any) => Promise<[boolean, string]> };
 const docWidth = (page: any) => page.locator("[data-room-document]").first().evaluate((e: Element) => e.getBoundingClientRect().width);
 const inThread = (page: any) => new URL(page.url()).searchParams.get("t") === EPIC;
 const historyBack = async (page: any) => {
@@ -639,14 +652,226 @@ const CHECKS: Check[] = [
     return page.locator("[data-file-viewer]").first().isVisible();
   } },
 ];
+// ---------- writes (src/actions.rs): each lands on the server as ana, checked through the room's own state ----------
+const wsBase = base.replace(/^http/, "ws");
+/** A room socket as ana (the person token), and its first frame (the state). */
+function sock(r: string, thread = "main") {
+  return new Promise<{ ws: WebSocket; state: any }>((ok, fail) => {
+    const ws = new WebSocket(`${wsBase}/ws/${r}?t=${thread}`, { headers: { authorization: `Bearer ${personTok.access_token}` } } as any);
+    const t = setTimeout(() => fail(new Error("socket timeout")), 10000);
+    ws.onmessage = (e) => {
+      const f = JSON.parse(String(e.data));
+      if (f.method === "state") (clearTimeout(t), ok({ ws, state: f.params }));
+    };
+    ws.onerror = () => fail(new Error("socket error"));
+  });
+}
+async function stateOf(thread = "main") {
+  const { ws, state } = await sock(wroom, thread);
+  ws.close();
+  return state;
+}
+async function cmd(c: Record<string, unknown>) {
+  const { ws } = await sock(wroom, String(c.thread ?? "main"));
+  const { t, ...params } = c;
+  await new Promise((ok, fail) => {
+    const timer = setTimeout(() => fail(new Error(`${t}: timeout`)), 10000);
+    ws.onmessage = (e) => {
+      const f = JSON.parse(String(e.data));
+      if (f.id === 1) (clearTimeout(timer), f.error ? fail(new Error(`${t}: ${f.error.message}`)) : ok(null));
+    };
+    ws.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: t, params }));
+  });
+  ws.close();
+}
+const ANA = "ana@example.test";
+let seq = 0;
+const byText = async (text: string) => (await stateOf()).messages.find((m: any) => m.text === text);
+const msgOf = async (id: number) => {
+  const s = await stateOf();
+  return s.messages.find((m: any) => m.id === id) ?? s.origins?.find((m: any) => m.id === id);
+};
+/** The answer to message `id`: ana's newest reply to it. */
+const replyTo = async (id: number) => (await stateOf()).messages.filter((m: any) => m.reply_to === id && m.kind !== "agent").at(-1);
+const own = async () => {
+  const text = `Alvo de escrita ${++seq} ${Date.now()}`;
+  await cmd(say("main", text));
+  return { id: (await byText(text))?.id };
+};
+const fromAgent = async (a: Record<string, unknown>) => {
+  const text = String(a.text ?? `Pergunta ${++seq} ${Date.now()}`);
+  await agent("post", { room_id: wroom, thread: "main", ...a, text });
+  return { id: (await byText(text))?.id };
+};
+const newPoll = async () => {
+  const question = `Votação ${++seq} ${Date.now()}`;
+  await cmd({ t: "poll.create", thread: "main", question, options: ["Sim", "Não"], multi: false });
+  const s = await stateOf();
+  const poll = Object.values(s.polls ?? {}).find((p: any) => p.question === question) as any;
+  return { id: s.messages.find((m: any) => m.poll === poll?.id)?.id, poll: poll?.id };
+};
+const wepic = async () => (await stateOf(WEPIC)).epics.find((e: any) => e.id === WEPIC);
+const wurl = (epic?: boolean) => `${base}/b/${wroom}${epic ? `?t=${WEPIC}` : ""}`;
+const msgEl = (page: any, id: number) => page.locator(`[data-chat-message="${id}"]`).first();
+const hoverMsg = async (page: any, id: number) => {
+  await msgEl(page, id).waitFor({ timeout: 15000 });
+  await msgEl(page, id).hover();
+  await page.waitForTimeout(300);
+};
+const sendField = async (page: any, text = "") => {
+  await field(page).click();
+  if (text) await page.keyboard.type(text);
+  await page.keyboard.press("Enter");
+};
+const confirmBtn = (page: any, name: string) => page.getByRole("alertdialog").getByRole("button", { name, exact: true });
+const reacted = (m: any, e: string) => !!m?.reactions?.[e]?.includes(ANA);
+const card = { root: "c", elements: {
+  c: { type: "Card", props: { title: "Publicar a versão?" }, children: ["a"] },
+  a: { type: "Actions", props: {}, children: ["b1", "b2"] },
+  b1: { type: "Button", props: { label: "Sim", value: "sim" } },
+  b2: { type: "Button", props: { label: "Não", value: "nao" } },
+} };
+const W = (id: string, title: string, w: Write): Check => ({ id, title, web: async () => false, write: w });
+const answered = (want: string) => async (c: any): Promise<[boolean, string]> => {
+  const r = await replyTo(c.id);
+  return [r?.text === want, `answer ${JSON.stringify(r?.text)}`];
+};
+CHECKS.push(
+  W("write_react", "Toolbar 👍 reacts to a message as you", { seed: own,
+    web: async (page, c) => (await hoverMsg(page, c.id), msgEl(page, c.id).locator('[data-quick-react="👍"]').first().click()),
+    verify: async (c) => { const m = await msgOf(c.id); return [reacted(m, "👍"), `reactions ${JSON.stringify(m?.reactions ?? {})}`]; } }),
+  W("write_react_picker", "The toolbar's emoji picker reacts with any emoji", { seed: own,
+    web: async (page, c) => {
+      await hoverMsg(page, c.id);
+      await page.locator(`[data-more-reactions="${c.id}"]`).first().click();
+      await page.locator('[data-emoji-picker="popover"] [data-emoji-grid] button', { hasText: "🎉" }).first().click();
+    },
+    verify: async (c) => { const m = await msgOf(c.id); return [reacted(m, "🎉"), `reactions ${JSON.stringify(m?.reactions ?? {})}`]; } }),
+  W("write_reaction_chip", "Clicking your reaction chip takes it back", {
+    seed: async () => { const c = await own(); await cmd({ t: "react", id: c.id, emoji: "👍" }); return c; },
+    web: async (page, c) => (await msgEl(page, c.id).waitFor({ timeout: 15000 }), msgEl(page, c.id).locator('[data-message-reactions] button[aria-pressed="true"]').first().click()),
+    verify: async (c) => { const m = await msgOf(c.id); return [!reacted(m, "👍"), `reactions ${JSON.stringify(m?.reactions ?? {})}`]; } }),
+  W("write_reply", "Reply: the quote above the composer, the sent message carries reply_to", { seed: own,
+    web: async (page, c) => (await hoverMsg(page, c.id), await page.locator(`[data-reply="${c.id}"]`).first().click(), sendField(page, "resposta do web")),
+    verify: async (c) => { const r = await replyTo(c.id); return [!!r && /^resposta do/.test(r.text), `reply ${r ? `#${r.id} ${JSON.stringify(r.text)}` : "none"}`]; } }),
+  W("write_thread_start", "Toolbar 'Criar thread' makes a thread from the message", { seed: own,
+    web: async (page, c) => (await hoverMsg(page, c.id), page.locator(`[data-start-thread="${c.id}"]`).first().click()),
+    verify: async (c) => { const e = (await stateOf()).epics.find((e: any) => e.from_msg === c.id); return [!!e, e ? `thread ${e.id} "${e.title}"` : "no thread from it"]; } }),
+  W("write_edit", "Edit your message in place (Enter saves)", { seed: own,
+    web: async (page, c) => {
+      await hoverMsg(page, c.id);
+      await page.locator(`[data-edit-message="${c.id}"]`).first().click();
+      const box = msgEl(page, c.id).locator("textarea").first();
+      await box.fill("editada no web");
+      await box.press("Enter");
+    },
+    verify: async (c) => { const m = await msgOf(c.id); return [/^editada/.test(m?.text ?? "") && !!m?.edited, `text ${JSON.stringify(m?.text)} edited ${!!m?.edited}`]; } }),
+  W("write_delete", "Delete your message (⋯ → Apagar, confirmed)", { seed: own,
+    web: async (page, c) => {
+      await hoverMsg(page, c.id);
+      await page.locator(`[data-more-actions="${c.id}"]`).first().click();
+      await page.locator(`[data-delete-message="${c.id}"]`).first().click();
+      await confirmBtn(page, "Apagar").click();
+    },
+    verify: async (c) => { const m = await msgOf(c.id); return [!!m?.deleted, `deleted ${!!m?.deleted}`]; } }),
+  W("write_choice", "Picking an agent's option answers it (draft → send with reply_to)", {
+    seed: () => fromAgent({ choices: ["Opção A", "Opção B"] }),
+    web: async (page, c) => (await msgEl(page, c.id).locator("[data-choices] button").first().click(), await page.waitForTimeout(300), sendField(page)),
+    verify: answered("Opção A") }),
+  W("write_choice_multi", "A multi-choice question takes several options", {
+    seed: () => fromAgent({ choices: ["Opção A", "Opção B", "Opção C"], multi: true }),
+    web: async (page, c) => {
+      const b = msgEl(page, c.id).locator("[data-choices] button");
+      await b.nth(0).click();
+      await b.nth(1).click();
+      await page.waitForTimeout(300);
+      await sendField(page);
+    },
+    verify: answered("Opção A · Opção B") }),
+  W("write_card_answer", "A card's button posts its value as your answer", {
+    seed: () => fromAgent({ text: `Card ${Date.now()}`, card }),
+    web: async (page, c) => msgEl(page, c.id).locator('[data-card-answer="sim"]').first().click(),
+    verify: answered("sim") }),
+  W("write_permission", "A permission ask: Aprovar, confirmed, answers it", {
+    seed: () => fromAgent({ text: `⏸ Seu Claude quer rodar \`ls\` (${Date.now()})`, choices: ["Aprovar", "Negar"] }),
+    web: async (page, c) => (await msgEl(page, c.id).locator('[data-permission-value="Aprovar"]').first().click(), confirmBtn(page, "Confirmar").click()),
+    verify: answered("Aprovar") }),
+  W("write_poll_vote", "Voting in a poll", { seed: newPoll,
+    web: async (page, c) => msgEl(page, c.id).locator('[data-vote="0"]').first().click(),
+    verify: async (c) => { const p = (await stateOf()).polls?.[c.poll]; return [!!p?.votes?.[0]?.includes(ANA), `votes ${JSON.stringify(p?.votes)}`]; } }),
+  W("write_poll_close", "Closing your poll (confirmed)", { seed: newPoll,
+    web: async (page, c) => (await msgEl(page, c.id).locator("[data-poll-close]").first().click(), confirmBtn(page, "Confirmar").click()),
+    verify: async (c) => { const p = (await stateOf()).polls?.[c.poll]; return [!!p?.closed, `closed ${!!p?.closed}`]; } }),
+  W("write_task_toggle", "A task's checkbox toggles it on the server (task.toggle)", { epic: true,
+    seed: async () => ({ before: (await wepic())?.tasks?.[0] }),
+    web: async (page) => page.locator('[data-task] [data-slot="checkbox"]').first().click(),
+    verify: async (c) => { const t = (await wepic())?.tasks?.find((t: any) => t.id === c.before?.id); return [!!t && t.done !== c.before.done, `done ${c.before?.done} → ${t?.done}`]; } }),
+  W("write_task_add", "'nova task' adds a task (task.add)", { epic: true,
+    seed: async () => ({ n: (await wepic())?.tasks?.length ?? 0 }),
+    web: async (page) => {
+      const f = page.getByPlaceholder("nova task").first();
+      await f.fill("task do web");
+      await f.press("Enter");
+    },
+    verify: async (c) => { const n = (await wepic())?.tasks?.length ?? 0; return [n > c.n, `tasks ${c.n} → ${n}`]; } }),
+  W("write_task_rename", "Clicking a task's title renames it (task.rename)", { epic: true,
+    seed: async () => { const t = (await wepic())?.tasks?.[0]; await cmd({ t: "task.rename", id: t.id, title: "Tarefa de escrita" }); return { id: t.id }; },
+    web: async (page, c) => {
+      await page.locator(`[data-task-title="${c.id}"]`).first().click();
+      const f = page.locator(`[data-task-edit="${c.id}"]`).first();
+      await f.fill("renomeada no web");
+      await f.press("Enter");
+    },
+    verify: async (c) => { const t = (await wepic())?.tasks?.find((t: any) => t.id === c.id); return [/^renomeada/.test(t?.title ?? ""), `title ${JSON.stringify(t?.title)}`]; } }),
+  W("write_task_owner", "A task's owner select assigns it (task.assign)", { epic: true,
+    seed: async () => { const t = (await wepic())?.tasks?.[0]; await cmd({ t: "task.assign", id: t.id, owner: "" }); return { id: t.id }; },
+    web: async (page, c) => {
+      await page.locator(`[data-owner="${c.id}"]`).first().click();
+      await page.locator('[data-slot="select-item"]').nth(1).click();
+    },
+    verify: async (c) => { const t = (await wepic())?.tasks?.find((t: any) => t.id === c.id); return [t?.owner === ANA, `owner ${JSON.stringify(t?.owner)}`]; } }),
+  W("write_thread_status", "The thread's status menu sets it (epic.status)", { epic: true,
+    seed: async () => (await cmd({ t: "epic.status", id: WEPIC, status: "todo" }), {}),
+    web: async (page) => (await page.locator("[data-epic-status]").first().click(), page.locator('[data-epic-status-choice="review"]').first().click()),
+    verify: async () => { const e = await wepic(); return [e?.status === "review", `status ${e?.status}`]; } }),
+);
+
+async function writeWeb(w: Write) {
+  const page = await webPage({ w: 1360, h: 860, theme: "light" });
+  try {
+    const ctx = await w.seed();
+    await page.goto(wurl(w.epic), { waitUntil: "networkidle" });
+    await w.web(page, ctx);
+    await page.waitForTimeout(1200);
+    return (await w.verify(ctx))[0];
+  } catch {
+    return false;
+  } finally {
+    await page.context().close();
+  }
+}
+async function writeDesktop(c: Check, w: Write) {
+  const ctx = await w.seed();
+  const env = desktopEnv({ w: 1360, h: 860, theme: "light", epic: w.epic ? WEPIC : undefined }, { DECO_ROOM: wroom, DECO_PROBE: c.id, DECO_PROBE_MSG: String(ctx.id ?? "") });
+  const out = await run(env, 40000);
+  const line = out.split("\n").reverse().find((l) => l.startsWith("{") && l.includes('"probe"'));
+  if (!line) return { pass: false, detail: `no probe answer (${lastRun})` };
+  const j = JSON.parse(line);
+  await Bun.sleep(300);
+  const [ok, detail] = await w.verify(ctx).catch((e) => [false, String(e)] as [boolean, string]);
+  return { pass: !!j.pass && ok, detail: `${j.detail} · server: ${detail}` };
+}
+
 const field = (page: any) => page.locator('[data-composer-field] [contenteditable="true"], [data-composer-field] textarea').first();
 const fieldText = (e: HTMLElement) => (e as HTMLTextAreaElement).value ?? e.innerText;
 
 async function webCheck(c: Check) {
+  if (c.write) return writeWeb(c.write);
   const page = await webPage({ w: 1360, h: 860, theme: "light" });
   try { return await c.web(page); } catch { return false; } finally { await page.context().close(); }
 }
 async function desktopCheck(c: Check) {
+  if (c.write) return writeDesktop(c, c.write);
   const s = { w: 1360, h: 860, theme: "light" as const, epic: c.id.startsWith("back_") || c.id === "thread_back_button" || c.id === "task_toggle" ? EPIC : undefined };
   // live_message: post once the desktop says its script started (the message must arrive over the socket)
   let posted = false;

@@ -1055,7 +1055,7 @@ impl App {
                 (flipped && p.sent.as_deref().is_some_and(|s| s.starts_with("task.toggle")), format!("first task done: {} → {task_done}, write: {:?}", p.before == 1.0, p.sent))
             }
             "message_hover_toolbar" => { let t = self.hits.contains_key("msg_toolbar"); (t, if t { "toolbar drawn over the hovered message" } else { "no hover toolbar drawn" }.to_string()) }
-            w if w.starts_with("write_") => match actions::write_verdict(&self.error, self.acts.done, p.sent.as_deref(), self.frames_loaded > 1500) {
+            w if w.starts_with("write_") => match actions::write_verdict(&self.error, self.acts.done, p.sent.as_deref(), p.missing, self.frames_loaded > 1500) {
                 None => return,
                 Some(v) => v,
             },
@@ -1845,6 +1845,9 @@ impl App {
                         }
                         copy = Some(text);
                         let (actionable, picked) = (self.can_answer(room, m), actions::answer_of(room, m).map(|a| display_text(&a.text)));
+                        if actionable && m.card.is_some() {
+                            self.hits.remove("card_answer"); // the newest card's first button
+                        }
                         match m.card.as_ref().and_then(|c| card_view(ui, c, actionable, picked.as_deref(), &mut self.hits, p)) {
                             Some(CardAct::App(name)) => self.open_app(&name),
                             Some(CardAct::Answer(v)) => self.card_answer(m, &v),
@@ -1878,7 +1881,9 @@ impl App {
             });
         let r = row.response;
         self.hits.insert("message".into(), r.rect);
-        let in_bar = self.toolbar.is_some_and(|(id, bar)| id == m.id && ui.rect_contains_pointer(bar));
+        // the bar is its own layer on top: test the pointer itself (rect_contains_pointer is false under another layer)
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        let in_bar = self.toolbar.is_some_and(|(id, bar)| id == m.id && pointer.is_some_and(|p| bar.contains(p)));
         self.probe_target(m, r.rect);
         if (ui.rect_contains_pointer(r.rect) || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
@@ -1886,7 +1891,7 @@ impl App {
                 let col = egui::Rect::from_min_size(r.rect.left_top() + vec2(0.0, 2.0), vec2(64.0, 24.0));
                 ui.painter().text(col.center(), egui::Align2::CENTER_CENTER, &hhmm, FontId::proportional(12.0), p.muted_fg);
             }
-            let anchor = r.rect.right_top() + vec2(-12.0, if cont { -32.0 } else { -12.0 });
+            let anchor = pos2(r.rect.left() + row_w - 12.0, r.rect.top() + if cont { -32.0 } else { -12.0 });
             let bar = self.message_toolbar(ui, room, m, anchor, &copy.unwrap_or_default(), p);
             self.toolbar = Some((m.id, bar));
             self.hits.insert("msg_toolbar".into(), self.toolbar.map_or(egui::Rect::NOTHING, |t| t.1));
@@ -2127,7 +2132,7 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
                 None => {
                     ui.painter().galley(top + vec2(text_x, (20.0 - galley.size().y).max(0.0) / 2.0), galley, p.foreground);
                     hits.entry("task_title".into()).or_insert(title_rect);
-                    let r = ui.interact(title_rect, egui::Id::new(("task_title", &t.id)), Sense::click()).on_hover_text("Clique para editar");
+                    let r = ui.interact(title_rect, egui::Id::new(("task_title", &t.id)), Sense::click()).on_hover_text(i18n::tr("Clique para editar"));
                     if r.clicked() {
                         acts.renaming = Some((t.id.clone(), t.title.clone()));
                     }
@@ -2142,7 +2147,7 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
             icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(ox + ow + 12.0, oy), Vec2::splat(12.0)), Icon::ChevronDown, 12.0, p.muted_fg);
             let owner_rect = egui::Rect::from_min_max(pos2(ox - 6.0, oy - 12.0), pos2(ox + ow + 20.0, oy + 12.0));
             hits.entry("task_owner".into()).or_insert(owner_rect);
-            let or = ui.interact(owner_rect, egui::Id::new(("owner", &t.id)), Sense::click()).on_hover_text("Responsável");
+            let or = ui.interact(owner_rect, egui::Id::new(("owner", &t.id)), Sense::click()).on_hover_text(i18n::tr("Responsável"));
             let current = t.owner.as_deref().map(|o| match split_from(o) { (_, "") => o.to_string(), (_, e) => e.to_string() }).unwrap_or_default();
             egui::Popup::menu(&or).show(|ui| {
                 for (value, label) in owners {

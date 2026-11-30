@@ -19,6 +19,8 @@ pub struct Probe {
     pub before: f32,
     /// What Enter sent: the probe swallows posts, nothing reaches the server.
     pub sent: Option<String>,
+    /// A Click/Hover target that never appeared.
+    pub missing: Option<&'static str>,
 }
 
 /// A file the probe drops on the window, as winit would.
@@ -88,7 +90,7 @@ fn wheel(at: Pos2, delta: Vec2) -> Vec<Vec<Event>> {
 impl Probe {
     pub fn from_env() -> Option<Self> {
         let name = std::env::var("DECO_PROBE").ok()?;
-        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None })
+        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None })
     }
 
     pub fn started(&self) -> bool {
@@ -202,7 +204,10 @@ impl Probe {
                 frames.push_front(step);
                 Some(vec![])
             }
-            None => Some(vec![]), // never appeared: the verdict will say what is missing
+            None => {
+                self.missing.get_or_insert(name); // never appeared: the verdict says what is missing
+                Some(vec![])
+            }
         }
     }
 
