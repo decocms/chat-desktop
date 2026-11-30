@@ -202,7 +202,14 @@ pub fn typed(text: &str, caret: usize) -> Option<(usize, Vec<(&'static str, &'st
 
 /// PNG/JPEG bytes → an egui image (Twemoji, thumbnails, the file viewer).
 pub fn decode(bytes: &[u8]) -> Option<ColorImage> {
-    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    decode_max(bytes, u32::MAX)
+}
+
+/// Decoded and shrunk to fit `max` px: a 2880 px screenshot as a full RGBA texture costs ~75 MB (bench/mem.ts).
+pub fn decode_max(bytes: &[u8], max: u32) -> Option<ColorImage> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let img = if img.width() > max || img.height() > max { img.thumbnail(max, max) } else { img };
+    let img = img.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     Some(ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
 }

@@ -782,7 +782,8 @@ fn file_data(ctx: &egui::Context, id: &str, content: &Value) -> FileData {
     let parts = content.as_array().cloned().unwrap_or_default();
     if let Some(img) = parts.iter().find(|c| c["type"] == "image") {
         let bytes = base64::engine::general_purpose::STANDARD.decode(img["data"].as_str().unwrap_or("")).unwrap_or_default();
-        return match emoji::decode(&bytes) {
+        // ponytail: one texture for the thumbnail and the viewer, capped at 1600 px; full size only if the viewer needs it
+        return match emoji::decode_max(&bytes, 1600) {
             Some(i) => FileData::Image(ctx.load_texture(format!("file-{id}"), i, egui::TextureOptions::LINEAR)),
             None => FileData::Failed("imagem ilegível".into()),
         };

@@ -208,6 +208,8 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
             if poll_tx.send(Cmd::Inbox).is_err() {
                 break;
             }
+            #[cfg(target_os = "macos")]
+            mac::release_free_memory();
         }
     });
     (cmd_tx, ev_rx)

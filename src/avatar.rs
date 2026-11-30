@@ -367,7 +367,7 @@ fn texture(ctx: &Context, path: &str, v: u64) -> Option<TextureHandle> {
 /// decodes). A photo comes back square and round, 128 px.
 fn fetch(path: &str, v: u64) -> Option<ColorImage> {
     let photo = path.starts_with("/api/avatar/");
-    let decode = |b: &[u8]| if photo { round_photo(b) } else { crate::emoji::decode(b) };
+    let decode = |b: &[u8]| if photo { round_photo(b) } else { crate::emoji::decode_max(b, 128) };
     let name = format!("{}-{v}", path.trim_start_matches('/').replace('/', "_"));
     let file = dirs::cache_dir().map(|d| d.join("deco-chat-desktop/images").join(name));
     if let Some(img) = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| decode(&b)) {

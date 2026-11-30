@@ -43,3 +43,14 @@ pub fn watch_paste() {
 pub fn take_paste() -> bool {
     PASTED.swap(false, Ordering::Relaxed)
 }
+
+/// Hands freed malloc pages back to the system (decodes leave tens of MB freed but still counted). Cheap; every 15 s.
+pub fn release_free_memory() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    // SAFETY: a libSystem call; a null zone means all zones, goal 0 means as much as possible.
+    unsafe {
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
