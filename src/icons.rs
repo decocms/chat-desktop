@@ -24,6 +24,8 @@ pub enum Icon {
     ReplyBack,
     Copy,
     Branch,
+    Grid,
+    Pin,
 }
 
 /// Draws `icon` centred in `rect` at `size` px.
@@ -136,6 +138,17 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             arc(4.0, 4.0, 2.0, 180.0, 270.0);
             line(&[(4.0, 2.0), (14.0, 2.0)]);
             arc(14.0, 4.0, 2.0, 270.0, 360.0);
+        }
+        Icon::Pin => {
+            line(&[(12.0, 17.0), (12.0, 22.0)]);
+            line(&[(9.0, 10.76), (9.0, 4.0), (15.0, 4.0), (15.0, 10.76)]);
+            line(&[(9.0, 10.76), (5.0, 15.0), (19.0, 15.0), (15.0, 10.76)]);
+            line(&[(8.0, 4.0), (16.0, 4.0)]);
+        }
+        Icon::Grid => {
+            for (x, y) in [(3.0, 3.0), (14.0, 3.0), (3.0, 14.0), (14.0, 14.0)] {
+                p.rect_stroke(Rect::from_min_max(at(x, y), at(x + 7.0, y + 7.0)), 1.5 * s, st, egui::StrokeKind::Middle);
+            }
         }
         Icon::Branch => {
             line(&[(6.0, 3.0), (6.0, 15.0)]);

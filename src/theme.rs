@@ -19,7 +19,6 @@ pub struct Palette {
     pub sidebar_accent: Color32,
     pub link: Color32,
     pub brand: Color32,
-    pub brand_fg: Color32,
     pub claude_name: Color32,
     /// Chart categorical slots 1-8 (the dataviz reference palette, validated on this surface).
     pub series: [Color32; 8],
@@ -52,7 +51,6 @@ pub const LIGHT: Palette = Palette {
     sidebar_accent: hex(0xedecea),
     link: hex(0x216bf2),
     brand: hex(0xd0ec1a),
-    brand_fg: hex(0x07401a),
     claude_name: hex(0xa84a25),
     series: [hex(0x257de0), hex(0xf47230), hex(0x00b894), hex(0xf2a600), hex(0xee7fac), hex(0x008a17), hex(0x6a4ce2), hex(0xec4647)],
     good: hex(0x006c10),
@@ -77,7 +75,6 @@ pub const DARK: Palette = Palette {
     sidebar_accent: hex(0x1d1d1d),
     link: hex(0x739eff),
     brand: hex(0xd0ec1a),
-    brand_fg: hex(0x07401a),
     claude_name: hex(0xe07f55),
     series: [hex(0x338ced), hex(0xe76624), hex(0x00a888), hex(0xd28e05), hex(0xe24d8b), hex(0x0aac23), hex(0x9887ef), hex(0xeb6263)],
     good: hex(0x53c556),
@@ -100,23 +97,6 @@ pub fn agent_glyph(via: &str) -> (&'static str, Color32, Color32) {
     } else {
         ("✻", hex(0xd97757), Color32::WHITE)
     }
-}
-
-/// Stable soft colour for a person's initials avatar.
-pub fn person_color(key: &str) -> Color32 {
-    const SWATCH: [u32; 8] = [
-        0x8b5cf6, 0x0ea5e9, 0x10b981, 0xf59e0b, 0xef4444, 0xec4899, 0x6366f1, 0x14b8a6,
-    ];
-    let h = key.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
-    hex(SWATCH[(h % 8) as usize])
-}
-
-pub fn initials(name: &str) -> String {
-    name.split_whitespace()
-        .filter_map(|w| w.chars().find(|c| c.is_alphanumeric()))
-        .take(2)
-        .flat_map(char::to_uppercase)
-        .collect()
 }
 
 /// `a` moved towards `b` by `t` (0..1): the web's `bg-x/NN` over a known background.

@@ -195,6 +195,8 @@ struct App {
     new_task: String,
     /// The message whose hover toolbar is up, and the toolbar's rect (the pointer may move onto it, above the row).
     toolbar: Option<(i64, egui::Rect)>,
+    /// The sidebar's thread filter: "mine", "open" or "done".
+    filter: &'static str,
 }
 
 enum DocApp {
@@ -207,8 +209,6 @@ enum DocApp {
 const DOC_MIN: f32 = 260.0;
 const DOC_DEFAULT: f32 = 380.0;
 const CHAT_MIN: f32 = 320.0;
-/// Over the rail: room for the macOS traffic lights (the title bar is hidden; the content fills the window).
-const TITLEBAR_H: f32 = 36.0;
 
 struct OpenApp {
     name: String,
@@ -263,6 +263,7 @@ impl App {
             frames_loaded: 0,
             new_task: String::new(),
             toolbar: None,
+            filter: "open",
         };
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
@@ -582,6 +583,41 @@ fn apply_visuals(ctx: &egui::Context, p: &Palette) {
 
 // ---- small painters ----
 
+/// A dashed rounded rectangle (the web's `border-dashed`).
+fn dashed_round_rect(painter: &egui::Painter, rect: egui::Rect, r: f32, stroke: Stroke) {
+    let mut pts = vec![];
+    for (c, a0) in [(rect.right_top() + vec2(-r, r), -90.0f32), (rect.right_bottom() + vec2(-r, -r), 0.0), (rect.left_bottom() + vec2(r, -r), 90.0), (rect.left_top() + vec2(r, r), 180.0)] {
+        for i in 0..=6 {
+            let a = (a0 + 15.0 * i as f32).to_radians();
+            pts.push(c + r * vec2(a.cos(), a.sin()));
+        }
+    }
+    pts.push(pts[0]);
+    painter.extend(egui::Shape::dashed_line(&pts, stroke, 4.0, 3.0));
+}
+
+/// The rail's cube (the web draws a lit 3D cube on a canvas, RailCube.svelte): three shaded faces of a hexagon.
+fn cube(painter: &egui::Painter, c: egui::Pos2, r: f32) {
+    let (dx, dy) = (r * 0.866, r * 0.5);
+    let top = c - vec2(0.0, r);
+    let (ur, lr, bottom, ll, ul) = (c + vec2(dx, -dy), c + vec2(dx, dy), c + vec2(0.0, r), c + vec2(-dx, dy), c + vec2(-dx, -dy));
+    let hex = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    let mut mesh = egui::Mesh::default();
+    for quad in [
+        [(top, 0xf1ecff), (ur, 0xb3a3ff), (c, 0xf6f3ff), (ul, 0xa9c8ff)],
+        [(ul, 0xa6e3f0), (c, 0xeef27a), (bottom, 0x8fd94e), (ll, 0x9be6a0)],
+        [(c, 0xffe36b), (ur, 0xd3a8ff), (lr, 0xff9d45), (bottom, 0xf4a23a)],
+    ] {
+        let i = mesh.vertices.len() as u32;
+        for (pt, col) in quad {
+            mesh.colored_vertex(pt, hex(col));
+        }
+        mesh.add_triangle(i, i + 1, i + 2);
+        mesh.add_triangle(i, i + 2, i + 3);
+    }
+    painter.add(mesh);
+}
+
 /// A person's face (the web's PersonAvatar without a picture: the generated face of their email).
 fn face(ui: &mut egui::Ui, email: &str, size: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
@@ -632,27 +668,6 @@ fn agent_tile(ui: &mut egui::Ui, via: &str, email: &str, p: &Palette) {
 
 fn local_time(at: &str) -> Option<DateTime<Local>> {
     DateTime::parse_from_rfc3339(at).ok().map(|t| t.with_timezone(&Local))
-}
-
-fn nav_row(ui: &mut egui::Ui, selected: bool, p: &Palette, add: impl FnOnce(&mut egui::Ui)) -> egui::Response {
-    let w = ui.available_width();
-    let resp = Frame::new()
-        .fill(if selected { p.sidebar_accent } else { Color32::TRANSPARENT })
-        .corner_radius(10.0)
-        .inner_margin(Margin::symmetric(8, 4))
-        .show(ui, |ui| {
-            ui.set_min_width(w - 16.0);
-            ui.horizontal(|ui| {
-                ui.set_min_height(28.0);
-                add(ui)
-            });
-        })
-        .response
-        .interact(Sense::click());
-    if resp.hovered() && !selected {
-        ui.painter().rect_filled(resp.rect, 10.0, p.sidebar_accent.gamma_multiply(0.6));
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A 32 px ghost icon button (the web's IconButton size="icon"): muted glyph, hover fill.
@@ -877,120 +892,214 @@ impl App {
         p.report(pass, &detail);
     }
 
+    /// The web's rail (app-navigation/AppNavigation.svelte): the cube, a short rule, the rooms as 36 px marble tiles
+    /// 10 px apart (the open one marked by a 3×24 bar at the rail's edge), then grid, search and + at the bottom.
+    /// The cube sits a little lower than the web's, under the macOS traffic lights; the tiles start where the web's do.
     fn rail(&mut self, ui: &mut egui::Ui, p: &Palette) {
         egui::Panel::left("rail")
             .exact_size(68.0)
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::new().fill(p.sidebar).inner_margin(Margin { left: 8, right: 8, top: 0, bottom: 12 }))
+            .frame(Frame::new().fill(p.sidebar))
             .show(ui, |ui| {
-                let strip = egui::Rect::from_min_size(ui.max_rect().min - vec2(8.0, 0.0), vec2(68.0, TITLEBAR_H));
-                window_drag(ui, strip, "rail_drag");
-                ui.add_space(TITLEBAR_H);
-                ui.vertical_centered(|ui| {
-                    // logo
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                    ui.painter().rect_filled(r, 14.0, p.primary);
-                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "d", semibold(18.0), p.primary_fg);
-                    ui.add_space(7.0);
-                    let (r, _) = ui.allocate_exact_size(vec2(24.0, 1.0), Sense::hover());
-                    ui.painter().rect_filled(r, 0.0, p.border);
-                    ui.add_space(8.0);
-                    egui::ScrollArea::vertical().id_salt("rail").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 10.0;
-                        let rooms = self.rooms.clone();
-                        for r in &rooms {
-                            let selected = self.room_id.as_deref() == Some(&r.room_id);
-                            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
-                            let painter = ui.painter();
-                            if selected {
-                                painter.rect_stroke(rect.expand(3.0), 16.0, Stroke::new(2.0, p.foreground), egui::StrokeKind::Outside);
-                            }
-                            painter.rect_filled(rect, 14.0, theme::person_color(&r.room_id));
-                            painter.text(rect.center(), egui::Align2::CENTER_CENTER, theme::initials(&r.title), semibold(13.0), Color32::WHITE);
-                            if r.new_messages > 0 && !selected {
-                                let c = rect.right_top() + vec2(-2.0, 2.0);
-                                painter.circle_filled(c, 8.0, p.brand);
-                                let n = if r.new_messages > 99 { "99+".into() } else { r.new_messages.to_string() };
-                                painter.text(c, egui::Align2::CENTER_CENTER, n, semibold(9.0), p.brand_fg);
-                            }
-                            if resp.on_hover_text(&r.title).clicked() {
-                                self.open_room(&r.room_id);
-                            }
+                let full = ui.max_rect();
+                window_drag(ui, egui::Rect::from_min_size(full.min, vec2(68.0, 62.0)), "rail_drag");
+                cube(ui.painter(), pos2(full.center().x, full.top() + 42.0), 14.0);
+                ui.painter().rect_filled(egui::Rect::from_center_size(pos2(full.center().x, full.top() + 62.5), vec2(24.0, 1.0)), 0.0, p.border);
+                // bottom: company rooms, search, new (inert for now)
+                let mut y = full.bottom() - 28.0;
+                for (icon, tip) in [(Icon::Plus, "Nova sala (em breve)"), (Icon::Search, "Buscar (em breve)"), (Icon::Grid, "Salas da empresa (em breve)")] {
+                    let r = egui::Rect::from_center_size(pos2(full.center().x, y), Vec2::splat(32.0));
+                    let resp = ui.interact(r, egui::Id::new(("rail_btn", tip)), Sense::click()).on_hover_text(tip);
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, 8.0, p.sidebar_accent);
+                    }
+                    icons::paint(ui.painter(), r, icon, 18.0, if resp.hovered() { p.foreground } else { p.muted_fg });
+                    y -= 36.0;
+                }
+                let list = egui::Rect::from_min_max(pos2(full.left(), full.top() + 68.0), pos2(full.right(), y + 4.0));
+                let mut list_ui = ui.new_child(egui::UiBuilder::new().id_salt("rail_list").max_rect(list));
+                list_ui.set_clip_rect(list);
+                egui::ScrollArea::vertical().id_salt("rail").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut list_ui, |ui| {
+                    ui.add_space(6.0);
+                    ui.spacing_mut().item_spacing.y = 10.0;
+                    let rooms = self.rooms.clone();
+                    for r in &rooms {
+                        let selected = self.room_id.as_deref() == Some(&r.room_id);
+                        let (row, resp) = ui.allocate_exact_size(vec2(68.0, 36.0), Sense::click());
+                        let tile = egui::Rect::from_center_size(row.center(), Vec2::splat(36.0));
+                        avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.title, 11.0);
+                        if selected {
+                            let bar = egui::Rect::from_min_size(pos2(row.left(), row.center().y - 12.0), vec2(3.0, 24.0));
+                            ui.painter().rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, p.foreground);
+                        } else if resp.hovered() {
+                            let bar = egui::Rect::from_min_size(pos2(row.left(), row.center().y - 4.0), vec2(4.0, 8.0));
+                            ui.painter().rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, p.muted_fg);
                         }
-                    });
+                        if resp.on_hover_text(&r.title).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            self.open_room(&r.room_id);
+                        }
+                    }
                 });
             });
     }
 
+    /// The web's room sidebar (room-sidebar/Sidebar.svelte, navigation/EpicTree.svelte): the room's name on a 52 px
+    /// bar (it opens the main thread), Mine / Open / Done over the threads (owner = you; not done; done), one row per
+    /// thread (owner's face, title, task bar, status), "Fixados", and at the foot a card with your agent and you.
     fn sidebar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         egui::Panel::left("sidebar")
             .exact_size(271.0)
             .resizable(false)
-            .frame(Frame::new().fill(p.sidebar).inner_margin(8).stroke(Stroke::new(1.0, p.border)))
+            .frame(Frame::new().fill(p.sidebar).stroke(Stroke::new(1.0, p.border)))
             .show(ui, |ui| {
-                let top = egui::Rect::from_min_size(ui.max_rect().min - vec2(8.0, 8.0), vec2(272.0, 8.0));
-                window_drag(ui, top, "sidebar_drag");
-                egui::Panel::bottom("sidebar_footer").show_separator_line(false).frame(Frame::new().inner_margin(Margin::symmetric(0, 4))).show(ui, |ui| {
-                    if nav_row(ui, self.native.is_some(), p, |ui| {
-                        ui.label(RichText::new("▶").color(p.muted_fg));
-                        ui.label("Abrir Salas com novidades");
-                    })
-                    .clicked()
-                    {
-                        self.open_native("rooms-news");
-                    }
-                });
+                let full = ui.max_rect();
+                let (l, r) = (full.left() + 9.0, full.right() - 8.0);
+                window_drag(ui, egui::Rect::from_min_size(full.min - vec2(0.0, 8.0), vec2(full.width(), 8.0)), "sidebar_drag");
                 let Some(room) = self.room.clone() else {
-                    ui.add_space(12.0);
-                    ui.label(RichText::new("Carregando…").color(p.muted_fg));
+                    ui.painter().text(pos2(l + 8.0, full.top() + 26.0), egui::Align2::LEFT_CENTER, "Carregando…", FontId::proportional(13.0), p.muted_fg);
                     return;
                 };
-                ui.spacing_mut().item_spacing.y = 2.0;
-                nav_row(ui, false, p, |ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                    ui.painter().rect_filled(r, 6.0, theme::person_color(&room.room_id));
-                    ui.label(RichText::new(&room.title).font(semibold(14.0)));
-                });
-                ui.add_space(16.0);
-                let main_count = room.messages.iter().filter(|m| m.epic_id.as_deref().is_none_or(|e| e == "main")).count();
-                if nav_row(ui, self.view == View::Main, p, |ui| {
-                    ui.label(RichText::new("#").color(p.muted_fg));
-                    ui.label("Sala principal");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(main_count.to_string()).size(12.0).color(p.muted_fg));
-                    });
-                })
-                .clicked()
-                {
+                // the room's bar: marble, name; opens the main thread
+                let head = egui::Rect::from_min_max(pos2(l, full.top() + 6.0), pos2(r, full.top() + 42.0));
+                let h = ui.interact(head, egui::Id::new("room_home"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if h.hovered() {
+                    ui.painter().rect_filled(head, 8.0, p.sidebar_accent);
+                }
+                avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), &room.title, 7.0);
+                ui.painter().text(pos2(l + 40.0, head.center().y), egui::Align2::LEFT_CENTER, &room.title, semibold(14.0), p.foreground);
+                if h.clicked() {
                     self.go(View::Main);
                 }
-                ui.add_space(24.0);
-                ui.label(RichText::new("Épicos").size(12.0).color(p.muted_fg));
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical().id_salt("epics").show(ui, |ui| {
-                    for e in room.epics.iter().filter(|e| !e.archived) {
+                ui.painter().rect_filled(egui::Rect::from_min_max(pos2(full.left(), full.top() + 51.0), pos2(full.right(), full.top() + 52.0)), 0.0, p.border);
+                // Mine / Open / Done
+                let seg = egui::Rect::from_min_max(pos2(l, full.top() + 63.0), pos2(r, full.top() + 95.0));
+                ui.painter().rect_filled(seg, 16.0, p.muted);
+                let w = (seg.width() - 8.0) / 3.0;
+                for (i, (key, label)) in [("mine", "Mine"), ("open", "Open"), ("done", "Done")].into_iter().enumerate() {
+                    let cell = egui::Rect::from_min_size(pos2(seg.left() + 4.0 + w * i as f32, seg.top() + 4.0), vec2(w, 24.0));
+                    let on = self.filter == key;
+                    let resp = ui.interact(cell, egui::Id::new(("filter", key)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if on {
+                        ui.painter().rect_filled(cell, 12.0, p.card);
+                    }
+                    let c = if on || resp.hovered() { p.foreground } else { p.muted_fg };
+                    ui.painter().text(cell.center(), egui::Align2::CENTER_CENTER, label, FontId::proportional(14.0), c);
+                    if resp.clicked() {
+                        self.filter = key;
+                    }
+                }
+                // the foot: your agent and you, in a muted card
+                let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 160.0), pos2(r, full.bottom() - 8.0));
+                self.sidebar_foot(ui, foot, &room, p);
+                // threads, then pinned, scrolling between the tabs and the foot
+                let mid = egui::Rect::from_min_max(pos2(full.left(), seg.bottom() + 8.0), pos2(full.right(), foot.top() - 8.0));
+                let mut mid_ui = ui.new_child(egui::UiBuilder::new().id_salt("sidebar_mid").max_rect(mid));
+                mid_ui.set_clip_rect(mid);
+                let me = self.me.clone();
+                let filter = self.filter;
+                egui::ScrollArea::vertical().id_salt("epics").auto_shrink(false).show(&mut mid_ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let done = |e: &Epic| e.archived || e.status == "done" || e.status == "dismissed";
+                    for e in room.epics.iter().filter(|e| match filter {
+                        "mine" => !done(e) && e.owner.as_deref().is_some_and(|o| person(o).1 == me),
+                        "done" => done(e),
+                        _ => !done(e),
+                    }) {
                         let selected = self.view == View::Epic(e.id.clone());
-                        let done = e.tasks.iter().filter(|t| t.done).count();
-                        let row = nav_row(ui, selected, p, |ui| {
-                            face(ui, &person(e.owner.as_deref().unwrap_or("")).1, 20.0);
-                            let label = if selected { RichText::new(&e.title).font(semibold(14.0)) } else { RichText::new(&e.title) };
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if !e.tasks.is_empty() {
-                                    ui.label(RichText::new(format!("{done}/{}", e.tasks.len())).size(12.0).color(p.muted_fg));
-                                }
-                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                    ui.add(egui::Label::new(label).truncate());
-                                });
-                            });
-                        });
-                        self.hits.entry("epic_row".into()).or_insert(row.rect);
-                        if row.clicked() {
+                        let (row, resp) = ui.allocate_exact_size(vec2(mid.width(), if e.tasks.is_empty() { 36.0 } else { 40.0 }), Sense::click());
+                        let row = egui::Rect::from_min_max(pos2(l, row.top()), pos2(r, row.bottom()));
+                        if selected || resp.hovered() {
+                            ui.painter().rect_filled(row, 10.0, p.sidebar_accent);
+                        }
+                        let cy = row.top() + 20.0 - if e.tasks.is_empty() { 2.0 } else { 0.0 };
+                        avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(l + 21.0, cy), Vec2::splat(24.0)), &person(e.owner.as_deref().unwrap_or("")).1);
+                        let font = if selected { semibold(14.0) } else { FontId::proportional(14.0) };
+                        let mut job = egui::text::LayoutJob::simple_singleline(e.title.clone(), font, p.foreground);
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(r - 30.0 - (l + 44.0));
+                        let g = ui.fonts_mut(|f| f.layout_job(job));
+                        ui.painter().galley(pos2(l + 44.0, cy - g.size().y / 2.0), g, p.foreground);
+                        let (icon, c) = match e.status.as_str() {
+                            "doing" => (Icon::Circle, p.series[3]),
+                            "review" => (Icon::Circle, p.series[6]),
+                            "done" | "dismissed" => (Icon::CircleCheck, p.success),
+                            _ => (Icon::Circle, p.muted_fg),
+                        };
+                        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r - 16.0, cy), Vec2::splat(16.0)), icon, 16.0, c);
+                        if !e.tasks.is_empty() {
+                            let bar = egui::Rect::from_min_max(pos2(l + 44.0, row.top() + 33.0), pos2(r - 11.0, row.top() + 36.0));
+                            ui.painter().rect_filled(bar, 2.0, p.foreground.gamma_multiply(0.1));
+                            let n = e.tasks.iter().filter(|t| t.done).count() as f32 / e.tasks.len() as f32;
+                            ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, vec2(bar.width() * n, 3.0)), 2.0, p.foreground);
+                        }
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&e.title);
+                        self.hits.entry("epic_row".into()).or_insert(row);
+                        if resp.clicked() {
                             self.go(View::Epic(e.id.clone()));
                         }
                     }
+                    // Fixados
+                    ui.add_space(21.0);
+                    let (hr, _) = ui.allocate_exact_size(vec2(mid.width(), 28.0), Sense::hover());
+                    ui.painter().text(pos2(l + 8.0, hr.center().y), egui::Align2::LEFT_CENTER, "Fixados", FontId::proportional(12.5), p.muted_fg);
+                    icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r - 14.0, hr.center().y), Vec2::splat(16.0)), Icon::Plus, 16.0, p.foreground);
+                    for pin in &room.pins {
+                        let (row, _) = ui.allocate_exact_size(vec2(mid.width(), 32.0), Sense::hover());
+                        let title = pin["title"].as_str().or(pin["ref"].as_str()).unwrap_or("");
+                        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(l + 18.0, row.center().y), Vec2::splat(16.0)), Icon::Pin, 16.0, p.muted_fg);
+                        ui.painter().text(pos2(l + 36.0, row.center().y), egui::Align2::LEFT_CENTER, title, FontId::proportional(14.0), p.foreground);
+                    }
+                    if room.pins.is_empty() {
+                        let (b, _) = ui.allocate_exact_size(vec2(mid.width(), 36.0), Sense::hover());
+                        let b = egui::Rect::from_min_max(pos2(l, b.top()), pos2(r, b.bottom()));
+                        dashed_round_rect(ui.painter(), b, 10.0, Stroke::new(1.0, p.input));
+                        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(l + 19.0, b.center().y), Vec2::splat(16.0)), Icon::Pin, 16.0, p.muted_fg);
+                        ui.painter().text(pos2(l + 37.0, b.center().y), egui::Align2::LEFT_CENTER, "Fixar site, repo ou app", FontId::proportional(14.0), p.muted_fg);
+                    }
                 });
             });
+    }
+
+    /// The sidebar's foot (web UserCenter): the native "Salas com novidades" app, your agent, you with a lime
+    /// "online" dot. Rows of 28 px tiles in a muted card.
+    fn sidebar_foot(&mut self, ui: &mut egui::Ui, foot: egui::Rect, room: &Room, p: &Palette) {
+        ui.painter().rect_filled(foot, 16.0, p.muted);
+        let (x, w) = (foot.left() + 14.0, foot.width());
+        let row = |i: usize| foot.top() + [30.0, 84.0, 134.0][i];
+        let text = |ui: &mut egui::Ui, y: f32, title: &str, sub: &str| {
+            ui.painter().text(pos2(x + 38.0, y - 8.0), egui::Align2::LEFT_CENTER, title, FontId::proportional(14.0), p.foreground);
+            ui.painter().text(pos2(x + 38.0, y + 9.0), egui::Align2::LEFT_CENTER, sub, FontId::proportional(12.0), p.muted_fg);
+        };
+        // 1: rooms with news (a native app)
+        let y = row(0);
+        let tile = egui::Rect::from_center_size(pos2(x + 14.0, y), Vec2::splat(28.0));
+        let hit = egui::Rect::from_min_max(pos2(foot.left() + 4.0, y - 24.0), pos2(foot.right() - 4.0, y + 24.0));
+        let news = ui.interact(hit, egui::Id::new("news_row"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if news.hovered() || self.native.is_some() {
+            ui.painter().rect_filled(hit, 12.0, p.sidebar_accent);
+        }
+        ui.painter().rect_filled(tile, 8.0, p.sidebar_accent);
+        icons::paint(ui.painter(), tile, Icon::Grid, 16.0, p.muted_fg);
+        text(ui, y, "Salas com novidades", "app nativo");
+        if news.clicked() {
+            self.open_native("rooms-news");
+        }
+        // 2: your agent: its @name here (read_room's you_are)
+        let y = row(1);
+        let tile = egui::Rect::from_center_size(pos2(x + 14.0, y), Vec2::splat(28.0));
+        dashed_round_rect(ui.painter(), tile, 8.0, Stroke::new(1.0, p.muted_fg));
+        ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, "✻", FontId::proportional(13.0), p.muted_fg);
+        let name = room.you_are.as_ref().and_then(|y| y["name"].as_str()).unwrap_or("agent");
+        text(ui, y, "Seu agent", name);
+        // 3: you
+        let y = row(2);
+        let c = pos2(x + 14.0, y);
+        avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(c, Vec2::splat(28.0)), &self.me);
+        let dot = c + vec2(10.0, 9.0);
+        ui.painter().circle_filled(dot, 6.0, p.muted);
+        ui.painter().circle_filled(dot, 4.5, p.brand);
+        text(ui, y, &self.me, "Online");
+        let _ = w;
     }
 
     fn current_epic(&self) -> Option<&Epic> {

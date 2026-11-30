@@ -102,8 +102,6 @@ pub struct RoomRef {
     pub room_id: String,
     pub title: String,
     #[serde(default)]
-    pub new_messages: u32,
-    #[serde(default)]
     pub last_activity: String,
 }
 
@@ -177,6 +175,12 @@ pub struct Room {
     pub epics: Vec<Epic>,
     #[serde(default)]
     pub messages: Vec<Message>,
+    /// Pinned sites, repos and apps: {id, kind, ref, title}.
+    #[serde(default)]
+    pub pins: Vec<Value>,
+    /// The agent this session is here: {name: "@claude", …}.
+    #[serde(default)]
+    pub you_are: Option<Value>,
 }
 
 /// read_room fences other people's text as untrusted data and prefixes reply quotes.

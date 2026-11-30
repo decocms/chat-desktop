@@ -1,6 +1,6 @@
 //! A person's generated face, as the web draws it without a picture (web/lib/components/boring.ts `beam`, from
 //! Boring Avatars, MIT): the same email gives the same face on both. Rasterized once per (email, pixel size) into a
-//! texture kept in egui's memory.
+//! texture kept in egui's memory. Rooms get the `marble` tile (blurred brand-colour shapes) the same way.
 
 use egui::{Color32, ColorImage, Context, Painter, Pos2, Rect, TextureHandle, TextureOptions, vec2};
 
@@ -14,16 +14,18 @@ fn hash_code(s: &str) -> u32 {
     (h as i64).unsigned_abs() as u32
 }
 
-fn digit(n: u32, place: u32) -> u32 {
-    (n / 10u32.pow(place)) % 10
+fn digit(n: impl Into<u64>, place: u32) -> u64 {
+    (n.into() / 10u64.pow(place)) % 10
 }
 
-fn unit(n: u32, range: u32, place: u32) -> f32 {
+fn unit(n: impl Into<u64>, range: u64, place: u32) -> f32 {
+    let n = n.into();
     let v = (n % range) as f32;
     if place > 0 && digit(n, place) % 2 == 0 { -v } else { v }
 }
 
-fn pick(n: u32) -> Color32 {
+fn pick(n: impl Into<u64>) -> Color32 {
+    let n = n.into();
     let v = PALETTE[n as usize % PALETTE.len()];
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
@@ -143,6 +145,113 @@ impl Beam {
     }
 }
 
+/// A room's tile (web boring.ts `marble` in OrgAvatar.svelte): on an 80×80 canvas, two blurred shapes over the
+/// background, the second blended as overlay. Returns the colour grid, `px` wide.
+fn marble(name: &str, px: usize) -> Vec<[f32; 3]> {
+    let n = hash_code(name) as u64;
+    let part = |i: u64| {
+        let k = n * (i + 1);
+        (pick(n + i), unit(k, 8, 1), unit(k, 8, 2), 1.2 + unit(k, 4, 0) / 10.0, unit(k, 360, 1))
+    };
+    let (a, b, c) = (part(0), part(1), part(2));
+    let rgb = |c: Color32| [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0];
+    const P1: [(f32, f32); 7] = [(32.414, 59.35), (50.376, 70.5), (72.5, 70.5), (72.5, -0.5), (33.728, -0.5), (26.5, 13.381), (45.557, 40.461)];
+    const P2: [(f32, f32); 9] = [(22.216, 24.0), (0.0, 46.75), (14.108, 84.879), (78.0, 86.0), (74.919, 26.724), (52.541, 30.729), (65.513, 50.915), (42.163, 78.31), (22.215, 24.0)];
+    // coverage of a polygon under translate(tx ty) rotate(deg 40 40) scale(s), blurred (σ 7 in the shape's units)
+    let layer = |poly: &[(f32, f32)], tx: f32, ty: f32, deg: f32, s: f32| -> Vec<f32> {
+        let (sn, cs) = (-deg.to_radians()).sin_cos();
+        let mut m: Vec<f32> = (0..px * px)
+            .map(|i| {
+                let (x, y) = ((i % px) as f32 + 0.5, (i / px) as f32 + 0.5);
+                let (x, y) = (x * 80.0 / px as f32 - tx - 40.0, y * 80.0 / px as f32 - ty - 40.0);
+                let (x, y) = ((x * cs - y * sn + 40.0) / s, (x * sn + y * cs + 40.0) / s);
+                let mut inside = false;
+                for k in 0..poly.len() {
+                    let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+                    if (a.1 > y) != (b.1 > y) && x < a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0) {
+                        inside = !inside;
+                    }
+                }
+                inside as u8 as f32
+            })
+            .collect();
+        blur(&mut m, px, 7.0 * s * px as f32 / 80.0);
+        m
+    };
+    let l1 = layer(&P1, b.1, b.2, b.4, c.3);
+    let l2 = layer(&P2, c.1, c.2, c.4, c.3);
+    let (bg, f1, f2) = (rgb(a.0), rgb(b.0), rgb(c.0));
+    (0..px * px)
+        .map(|i| {
+            let mut o = [0.0; 3];
+            for k in 0..3 {
+                let base = bg[k] + (f1[k] - bg[k]) * l1[i];
+                let ov = if base < 0.5 { 2.0 * base * f2[k] } else { 1.0 - 2.0 * (1.0 - base) * (1.0 - f2[k]) };
+                o[k] = base + (ov - base) * l2[i];
+            }
+            o
+        })
+        .collect()
+}
+
+/// Three box blurs ≈ a gaussian of `sigma` px, edges clamped.
+fn blur(m: &mut [f32], px: usize, sigma: f32) {
+    let r = ((sigma * sigma * 4.0 + 1.0).sqrt() / 2.0).round().max(1.0) as isize; // 3 passes of width 2r+1 ≈ σ
+    let mut tmp = vec![0.0; m.len()];
+    for _ in 0..3 {
+        for y in 0..px {
+            for x in 0..px {
+                let mut sum = 0.0;
+                for d in -r..=r {
+                    let xx = (x as isize + d).clamp(0, px as isize - 1) as usize;
+                    sum += m[y * px + xx];
+                }
+                tmp[y * px + x] = sum / (2 * r + 1) as f32;
+            }
+        }
+        for y in 0..px {
+            for x in 0..px {
+                let mut sum = 0.0;
+                for d in -r..=r {
+                    let yy = (y as isize + d).clamp(0, px as isize - 1) as usize;
+                    sum += tmp[yy * px + x];
+                }
+                m[y * px + x] = sum / (2 * r + 1) as f32;
+            }
+        }
+    }
+}
+
+/// A room's marble tile in `rect`, rounded by `radius` (points).
+pub fn paint_room(ctx: &Context, painter: &Painter, rect: Rect, title: &str, radius: f32) {
+    let ppp = ctx.pixels_per_point();
+    let px = (rect.width() * ppp).round().max(4.0) as usize;
+    let r = radius * ppp;
+    let id = egui::Id::new(("marble", title, px, r as u32));
+    let tex = ctx.data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
+        let colors = marble(title, px);
+        let edge = px as f32;
+        let pixels = (0..px * px)
+            .map(|i| {
+                let (x, y) = ((i % px) as f32 + 0.5, (i / px) as f32 + 0.5);
+                // rounded-square coverage, 1 px of anti-aliasing
+                let qx = (x - edge / 2.0).abs() - (edge / 2.0 - r);
+                let qy = (y - edge / 2.0).abs() - (edge / 2.0 - r);
+                let d = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r;
+                let a = (0.5 - d).clamp(0.0, 1.0);
+                let c = colors[i];
+                let v = |k: usize| (c[k] * a * 255.0).round() as u8;
+                Color32::from_rgba_premultiplied(v(0), v(1), v(2), (a * 255.0).round() as u8)
+            })
+            .collect();
+        let img = ColorImage { size: [px, px], pixels, source_size: vec2(px as f32, px as f32) };
+        let t = ctx.load_texture(format!("marble-{title}-{px}"), img, TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+        t
+    });
+    painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+}
+
 /// The face of `email` (trimmed, lowercased, as the web seeds it), round, in `rect`.
 pub fn paint(ctx: &Context, painter: &Painter, rect: Rect, email: &str) {
     let key = email.trim().to_lowercase();
@@ -170,5 +279,12 @@ mod tests {
         let g = beam("gui@deco.cx");
         assert_eq!((g.wt.0, g.wt.1, g.wt.2, g.round, g.face), (5.0, 5.0, 311.0, false, Color32::WHITE));
         assert_eq!((g.ft, g.mouth), ((7.0, 5.0, 1.0), 21.0));
+        // marble("Sala de bench"): background #a595ff, first #ffc116 translate(-4 4) rotate(-124), second #69daec
+        // translate(-6 -6) rotate(-6), both scale 1.4
+        let n = hash_code("Sala de bench") as u64;
+        assert_eq!((pick(n), pick(n + 1), pick(n + 2)), (Color32::from_rgb(0xa5, 0x95, 0xff), Color32::from_rgb(0xff, 0xc1, 0x16), Color32::from_rgb(0x69, 0xda, 0xec)));
+        assert_eq!((unit(n * 2, 8, 1), unit(n * 2, 8, 2), unit(n * 2, 360, 1)), (-4.0, 4.0, -124.0));
+        assert_eq!((unit(n * 3, 8, 1), unit(n * 3, 8, 2), unit(n * 3, 360, 1)), (-6.0, -6.0, -6.0));
+        assert!((unit(n * 3, 4, 0) / 10.0 - 0.2).abs() < 1e-6);
     }
 }
