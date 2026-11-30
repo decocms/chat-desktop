@@ -61,6 +61,12 @@ pub struct Nav {
     pub org_err: Option<String>,
     pub agents: Option<(String, Value)>,
     pub agents_for: Option<String>,
+    /// People: a quiet line under the card (the invite message was copied).
+    pub status: Option<String>,
+    /// The invite message last copied (the bench's `people_copy_invite`).
+    pub copied: Option<String>,
+    /// The last write as the person that came back: its kind and its error (the bench's people verdicts).
+    pub wrote: Option<(&'static str, Option<String>)>,
     pin_url: String,
     pin_title: String,
     files: HashMap<String, FileData>,
@@ -89,6 +95,9 @@ impl Nav {
             org_err: None,
             agents: None,
             agents_for: None,
+            status: None,
+            copied: None,
+            wrote: None,
             pin_url: String::new(),
             pin_title: String::new(),
             files: HashMap::new(),
@@ -208,6 +217,7 @@ impl App {
                 }
                 Job::Write(kind) => {
                     self.nav.busy = false;
+                    self.nav.wrote = Some((kind, r.as_ref().err().cloned()));
                     match r {
                         Err(e) => self.nav.notice = Some(e),
                         Ok(v) => {
@@ -762,6 +772,13 @@ impl App {
             "home_view" => out(self.nav.home && self.hits.contains_key("home_room"), format!("home: {}", self.nav.home)),
             "new_room_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("room ")), format!("write: {:?}", self.nav.swallowed)),
             "new_dm_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("dm ")), format!("write: {:?}", self.nav.swallowed)),
+            "people_copy_invite" => {
+                let who = std::env::var("DECO_PROBE_MSG").unwrap_or_default();
+                let room = self.room_id.clone().unwrap_or_default();
+                let ok = self.nav.copied.as_deref().is_some_and(|t| t.contains(&format!("/b/{room}")) && t.contains(&who) && t.contains("llms.txt"));
+                out(ok, format!("copied: {:?}", self.nav.copied.as_deref().map(|t| t.lines().next().unwrap_or(""))))
+            }
+            "agent_hover_card" => out(self.hits.contains_key("agent_card"), format!("hover card drawn: {}", self.hits.contains_key("agent_card"))),
             "people_panel" => out(self.nav.side == Some(Side::People) && self.hits.contains_key("member"), format!("side: {:?}", self.nav.side)),
             "pins_panel" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("pin ")), format!("write: {:?}", self.nav.swallowed)),
             "files_panel" => {

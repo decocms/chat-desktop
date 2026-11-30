@@ -4,6 +4,11 @@
 //! domain), then Online — N / Offline — N / Convidados — N, each person with a presence dot and, under them, their
 //! agents (`GET /api/books/<id>/agents`, refetched on `/ws-me` `agents`): model · repo, @name, "ouvindo" or when seen,
 //! and a context bar. Presence, invites and both reads are live only; without a person session it is the member list.
+//! Row actions as the web's (people/PeoplePanel.svelte, api.ts), as the person over HTTP: a name opens your DM with
+//! them (`POST /api/friends`); on hover, an invite's "copiar" (the invite message to the clipboard) and "reenviar"
+//! (`POST /members` again), × removes someone or cancels an invite (`DELETE /api/books/<id>/members/<email>`, after the
+//! web's confirm); "Pedindo pra entrar" lists access requests with "liberar" and × (`POST /requests {email, ok}`).
+//! An agent row's hover card says model · person, repo · status, and its context and plan limits as meters.
 
 use crate::App;
 use crate::i18n::{tr, trf};
@@ -29,11 +34,66 @@ pub struct AgentRow {
     pub seen_at: Option<i64>,
     /// Context use, 0–100.
     pub ctx: Option<u8>,
+    pub all_rooms: bool,
+    /// {tokens, window, limits: {five_hour|seven_day: {p, r}}} or null: the hover card's meters.
+    pub context: Value,
 }
 
 fn ctx_percent(c: &Value) -> Option<u8> {
     let (t, w) = (c["tokens"].as_f64()?, c["window"].as_f64()?);
     Some(if w > 0.0 { (t / w * 100.0).round().clamp(0.0, 100.0) as u8 } else { 0 })
+}
+
+/// Short token counts (web compactTokens): 1.2M, 180k.
+fn compact_tokens(v: f64) -> String {
+    if v >= 1e6 { format!("{}M", (v / 1e5).round() / 10.0) } else { format!("{}k", (v / 1000.0).round()) }
+}
+
+/// The hover card's meters (web contextSections): context, then the plan's limits not yet reset. (label, %, detail)
+pub fn context_sections(c: &Value, now_ms: i64) -> Vec<(&'static str, u8, String)> {
+    let Some(pct) = ctx_percent(c) else { return vec![] };
+    let mut out = vec![(tr("Contexto"), pct, format!("{pct}% · {}/{}", compact_tokens(c["tokens"].as_f64().unwrap_or(0.0)), compact_tokens(c["window"].as_f64().unwrap_or(0.0))))];
+    for key in ["five_hour", "seven_day"] {
+        let l = &c["limits"][key];
+        let (Some(p), Some(r)) = (l["p"].as_f64(), l["r"].as_i64()) else { continue };
+        if r * 1000 < now_ms {
+            continue;
+        }
+        let Some(at) = chrono::DateTime::from_timestamp(r, 0).map(|t| t.with_timezone(&chrono::Local)) else { continue };
+        let at = if key == "five_hour" { at.format("%H:%M").to_string() } else { format!("{} {}", weekday(at.format("%u").to_string().parse().unwrap_or(1)), at.format("%H:%M")) };
+        let label = if key == "five_hour" { tr("Sessão de 5h") } else { tr("Semana") };
+        out.push((label, p.round().clamp(0.0, 100.0) as u8, trf("{p}% · reseta {at}", &[("p", &(p.round() as i64).to_string()), ("at", &at)])));
+    }
+    out
+}
+
+/// toLocaleDateString's short weekday, 1 = Monday.
+fn weekday(n: usize) -> &'static str {
+    let pt = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
+    let en = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    (if crate::i18n::english() { en } else { pt })[(n.clamp(1, 7)) - 1]
+}
+
+/// The web's inviteMessage: the room link and the agent setup, to paste in WhatsApp.
+pub fn invite_message(title: &str, room: &str, email: &str, origin: &str) -> String {
+    let url = format!("{origin}/b/{room}");
+    format!(
+        "{}\n\n{}\n{}\n\nRead {origin}/llms.txt and set up deco.chat for this project. Room: {url}",
+        trf("Te convidei pra sala \"{title}\" no deco.chat: {url}", &[("title", title), ("url", &url)]),
+        trf("1. Entra com {email} (o convite chegou nesse email).", &[("email", email)]),
+        tr("2. Manda isto pro seu Claude Code:"),
+    )
+}
+
+/// A small text button (the web's Button xs, ghost or secondary) ending at `right`; its rect.
+fn xs_button(painter: &egui::Painter, right: f32, cy: f32, label: &str, fill: Option<Color32>, p: &Palette) -> Rect {
+    let g = painter.layout_no_wrap(label.into(), crate::md::semibold(12.0), p.foreground);
+    let r = Rect::from_min_max(pos2(right - g.size().x - 12.0, cy - 12.0), pos2(right, cy + 12.0));
+    if let Some(f) = fill {
+        painter.rect_filled(r, 6.0, f);
+    }
+    painter.galley(r.center() - g.size() / 2.0, g, p.foreground);
+    r
 }
 
 fn s(v: &Value) -> Option<String> {
@@ -60,6 +120,8 @@ pub fn agent_rows(data: &Value, email: &str, me: &str) -> Vec<AgentRow> {
                         listening: r["listening"].as_bool().unwrap_or(false),
                         seen_at: process.and_then(|a| a["seen_at"].as_i64()),
                         ctx: ctx_percent(&r["context"]),
+                        all_rooms: process.is_some_and(|a| a["all_rooms"] == true),
+                        context: r["context"].clone(),
                     }
                 })
                 .collect();
@@ -87,6 +149,8 @@ pub fn agent_rows(data: &Value, email: &str, me: &str) -> Vec<AgentRow> {
             listening: a["listening"].as_bool().unwrap_or(false),
             seen_at: a["seen_at"].as_i64(),
             ctx: ctx_percent(&a["context"]),
+            all_rooms: a["all_rooms"] == true,
+            context: a["context"].clone(),
         })
         .collect()
 }
@@ -114,7 +178,31 @@ pub fn org_verdict(nav: &crate::panels::Nav, waited: bool) -> Option<(bool, Stri
     }
 }
 
+/// The bench's other People writes (`write_people_<kind>`): the write went and came back without an error.
+pub fn people_verdict(nav: &crate::panels::Nav, kind: &str, waited: bool) -> Option<(bool, String)> {
+    let sent = nav.swallowed.as_deref().is_some_and(|s| s.starts_with(&format!("{kind} ")));
+    let detail = format!("write {:?}, answer {:?}", nav.swallowed, nav.wrote);
+    match &nav.wrote {
+        Some((k, None)) if *k == kind && sent => Some((true, detail)),
+        Some((_, Some(_))) => Some((false, detail)),
+        _ if waited => Some((false, detail)),
+        _ => None,
+    }
+}
+
 impl App {
+    /// One of People's writes about someone, as the person (web people/api.ts createPeopleRequest).
+    pub(crate) fn people_write(&mut self, action: &'static str, email: &str) {
+        let Some(room) = self.room_id.clone() else { return };
+        let who = email.to_string();
+        self.nav.status = None;
+        self.person_write(action, format!("{room} {who}"), move |pe| match action {
+            "remove" => pe.api_delete(&format!("/api/books/{room}/members/{}", crate::person::url_encode(&who))),
+            "approve" | "deny" => pe.api_post(&format!("/api/books/{room}/requests"), json!({"email": who, "ok": action == "approve"})),
+            _ => pe.api_post(&format!("/api/books/{room}/members"), json!({"email": who})), // resend: the invite again
+        });
+    }
+
     /// The reads People needs for the open room, once per room (live only: they go as the person).
     fn people_reads(&mut self, room: &str) {
         if !self.live {
@@ -146,6 +234,54 @@ impl App {
             None => names.get(e).cloned().unwrap_or_else(|| e.split('@').next().unwrap_or(e).to_string()),
         };
         let w = ui.available_width();
+        // the bench's write checks name the person they act on (DECO_PROBE_MSG): their row's actions are `target_*`
+        let target = self.probe.as_ref().and_then(|_| std::env::var("DECO_PROBE_MSG").ok());
+        let writes = self.live && !self.nav.busy;
+
+        // ---- "Pedindo pra entrar": access requests, liberar / × (confirmed) ----
+        let requests = live.map(|l| l.requests.clone()).unwrap_or_default();
+        if !requests.is_empty() {
+            let (h, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+            ui.painter().text(pos2(h.left() + 8.0, h.center().y), Align2::LEFT_CENTER, tr("Pedindo pra entrar"), FontId::proportional(12.0), p.muted_fg);
+            for a in &requests {
+                let email = a["email"].as_str().unwrap_or("").to_string();
+                let (row, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
+                if ui.rect_contains_pointer(row) {
+                    ui.painter().rect_filled(row, 8.0, p.accent);
+                }
+                let face = Rect::from_center_size(pos2(row.left() + 18.0, row.center().y), Vec2::splat(20.0));
+                crate::avatar::paint(ui.ctx(), ui.painter(), face, &email);
+                let x = row.right() - 4.0;
+                let deny = Rect::from_center_size(pos2(x - 12.0, row.center().y), Vec2::splat(24.0));
+                let deny_resp = ui.interact(deny, egui::Id::new(("req_deny", &email)), Sense::click());
+                if deny_resp.hovered() {
+                    ui.painter().rect_filled(deny, 6.0, p.muted);
+                }
+                icons::paint(ui.painter(), deny.shrink(5.0), Icon::X, 14.0, p.muted_fg);
+                let ok = xs_button(ui.painter(), deny.left() - 4.0, row.center().y, tr("liberar"), Some(p.muted), p);
+                let ok_resp = ui.interact(ok, egui::Id::new(("req_ok", &email)), Sense::click());
+                let ago_s = a["ts"].as_i64().map(ago).unwrap_or_default();
+                let left = row.left() + 36.0;
+                let room_for = (ok.left() - 8.0 - left).max(20.0);
+                for (i, (text, size, color)) in [(s(&a["name"]).unwrap_or_else(|| email.clone()), 14.0, p.foreground), (format!("{email} · {}", trf("pediu {ago}", &[("ago", &ago_s)])), 12.0, p.muted_fg)].into_iter().enumerate() {
+                    let mut job = egui::text::LayoutJob::simple_singleline(text, FontId::proportional(size), color);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(room_for);
+                    let g = ui.painter().layout_job(job);
+                    ui.painter().galley(pos2(left, row.center().y + if i == 0 { -18.0 } else { 1.0 }), g, color);
+                }
+                if target.as_deref() == Some(email.as_str()) {
+                    self.hits.insert("target_approve".into(), ok);
+                    self.hits.insert("target_deny".into(), deny);
+                }
+                if writes && ok_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.people_write("approve", &email);
+                }
+                if writes && deny_resp.on_hover_text(trf("Recusar {email}", &[("email", &email)])).clicked() {
+                    self.acts.confirm = Some(crate::actions::Confirm::People { email: email.clone(), deny: true, invited: false });
+                }
+            }
+            ui.add_space(24.0);
+        }
 
         // ---- the access card: invite, open to the company ----
         let org = self.nav.org.as_ref().filter(|(r, _)| *r == id).map(|(_, v)| v.clone());
@@ -204,6 +340,10 @@ impl App {
             ui.add_space(4.0);
             ui.label(egui::RichText::new(line).size(12.0).color(p.bad));
         }
+        if let Some(line) = &self.nav.status {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(line).size(12.0).color(p.muted_fg));
+        }
         ui.add_space(16.0);
 
         // ---- the people: Online / Offline / Convidados ----
@@ -227,35 +367,91 @@ impl App {
             ui.painter().text(pos2(h.left() + 8.0, h.center().y - 1.0), Align2::LEFT_CENTER, format!("{title} — {}", list.len()), crate::md::semibold(12.0), p.muted_fg);
             for email in &list {
                 let (row, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
-                if resp.hovered() {
+                let hot = ui.rect_contains_pointer(row);
+                if hot {
                     ui.painter().rect_filled(row, 8.0, p.accent);
                 }
                 let face = Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), Vec2::splat(32.0));
                 crate::avatar::paint(ui.ctx(), ui.painter(), face, email);
                 if key != "invited" {
                     let c = face.right_bottom() - vec2(3.0, 3.0);
-                    ui.painter().circle_filled(c, 7.0, if resp.hovered() { p.accent } else { p.background });
+                    ui.painter().circle_filled(c, 7.0, if hot { p.accent } else { p.background });
                     ui.painter().circle_filled(c, 5.0, if key == "online" { p.brand } else { p.subtle_fg });
                 }
-                let name = name_of(email);
-                let g = ui.painter().layout_no_wrap(name, FontId::proportional(15.0), p.foreground);
-                ui.painter().galley(pos2(row.left() + 52.0, row.center().y - g.size().y / 2.0), g, p.foreground);
+                let mine = target.as_deref() == Some(email.as_str());
+                // right to left: × (remove / cancel the invite), reenviar, copiar, then the invite's badge; the
+                // actions wait behind hover, as the web's (the bench's target shows them)
+                let declined = live.is_some_and(|l| l.declined.contains(email));
+                let can_remove = self.live && *email != me && live.is_some_and(|l| l.owner != *email) && !declined;
+                let mut x = row.right() - 4.0;
+                if can_remove && (hot || mine) {
+                    let xr = Rect::from_center_size(pos2(x - 12.0, row.center().y), Vec2::splat(24.0));
+                    let xresp = ui.interact(xr, egui::Id::new(("member_rm", email)), Sense::click());
+                    if xresp.hovered() {
+                        ui.painter().rect_filled(xr, 6.0, theme::mix(p.accent, p.bad, 0.15));
+                    }
+                    icons::paint(ui.painter(), xr.shrink(5.0), Icon::X, 14.0, p.bad);
+                    if mine {
+                        self.hits.insert("target_remove".into(), xr);
+                    }
+                    let tip = if key == "invited" { tr("Cancelar convite").to_string() } else { trf("Remover {email}", &[("email", email)]) };
+                    if writes && xresp.on_hover_text(tip).clicked() {
+                        self.acts.confirm = Some(crate::actions::Confirm::People { email: email.clone(), deny: false, invited: key == "invited" });
+                    }
+                    x = xr.left() - 2.0;
+                }
+                if key == "invited" && !declined && self.live && (hot || mine) {
+                    let rr = xs_button(ui.painter(), x, row.center().y, tr("reenviar"), None, p);
+                    let rresp = ui.interact(rr, egui::Id::new(("member_resend", email)), Sense::click());
+                    let cr = xs_button(ui.painter(), rr.left() - 2.0, row.center().y, tr("copiar"), None, p);
+                    let cresp = ui.interact(cr, egui::Id::new(("member_copy", email)), Sense::click());
+                    if mine {
+                        self.hits.insert("target_resend".into(), rr);
+                        self.hits.insert("target_copy".into(), cr);
+                    }
+                    if writes && rresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.people_write("resend", email);
+                    }
+                    if cresp.on_hover_text(tr("Copiar a mensagem de convite (link da sala + setup do agent) para mandar no WhatsApp")).clicked() {
+                        let text = invite_message(&room.title, &id, email, &jobs::origin());
+                        ui.ctx().copy_text(text.clone());
+                        self.nav.copied = Some(text);
+                        self.nav.status = Some(trf("Copiei a mensagem com o link da sala e o setup do agent para {name}: cola no WhatsApp.", &[("name", &name_of(email))]));
+                    }
+                    x = cr.left() - 4.0;
+                }
                 if key == "invited" {
-                    let declined = live.is_some_and(|l| l.declined.contains(email));
                     let t = if declined { tr("recusou") } else { tr("aguardando") };
                     let g = ui.painter().layout_no_wrap(t.into(), FontId::proportional(11.0), p.muted_fg);
-                    let b = Rect::from_min_size(pos2(row.right() - 8.0 - g.size().x - 12.0, row.center().y - 9.0), vec2(g.size().x + 12.0, 18.0));
+                    let b = Rect::from_min_size(pos2(x - 4.0 - g.size().x - 12.0, row.center().y - 9.0), vec2(g.size().x + 12.0, 18.0));
                     ui.painter().rect_filled(b, 9.0, p.muted);
                     ui.painter().galley(b.center() - g.size() / 2.0, g, p.muted_fg);
+                    x = b.left() - 4.0;
                 }
-                if key == "offline" && !resp.hovered() {
-                    ui.painter().rect_filled(row, 0.0, p.background.gamma_multiply(0.5)); // the web's opacity-50
+                // the name: a link to your DM with them (the web's `onopen`), not for an invite or yourself
+                let mut job = egui::text::LayoutJob::simple_singleline(name_of(email), FontId::proportional(15.0), p.foreground);
+                job.wrap = egui::text::TextWrapping::truncate_at_width((x - row.left() - 52.0).max(20.0));
+                let g = ui.painter().layout_job(job);
+                let nr = Rect::from_min_size(pos2(row.left() + 52.0, row.center().y - g.size().y / 2.0), g.size());
+                ui.painter().galley(nr.min, g, p.foreground);
+                if key != "invited" && *email != me && self.live {
+                    let nresp = ui.interact(nr, egui::Id::new(("member_dm", email)), Sense::click());
+                    if mine {
+                        self.hits.insert("target_name".into(), nr);
+                    }
+                    if writes && nresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(trf("Abrir conversa com {name}", &[("name", &name_of(email))])).clicked() {
+                        let who = email.clone();
+                        self.person_write("dm", email.clone(), move |pe| pe.api_post("/api/friends", json!({"email": who})));
+                    }
+                }
+                if key != "online" && !hot {
+                    ui.painter().rect_filled(row, 0.0, p.background.gamma_multiply(0.5)); // the web's opacity-50 (offline and invited)
                 }
                 resp.on_hover_text(email);
                 self.hits.entry("member".into()).or_insert(row);
                 if let Some(a) = &agents {
                     for agent in agent_rows(a, email, &me) {
-                        self.agent_row(ui, &agent, p);
+                        self.agent_row(ui, &agent, &name_of(email), p);
                     }
                 }
             }
@@ -264,7 +460,7 @@ impl App {
 
     /// One agent under its person (AgentPresenceRows, `large`): mark + status dot, model · repo, @name, "ouvindo" or
     /// when seen (· N%), then the context bar.
-    fn agent_row(&mut self, ui: &mut egui::Ui, a: &AgentRow, p: &Palette) {
+    fn agent_row(&mut self, ui: &mut egui::Ui, a: &AgentRow, person: &str, p: &Palette) {
         let w = ui.available_width() - 36.0;
         let h = if a.ctx.is_some() { 38.0 } else { 32.0 };
         let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
@@ -326,6 +522,57 @@ impl App {
             painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * n as f32 / 100.0, bar.height())), 2.0, tone);
         }
         self.hits.entry("agent_presence".into()).or_insert(r);
+        if ui.rect_contains_pointer(r) {
+            self.agent_card(ui.ctx(), r, a, person, p);
+        }
+    }
+
+    /// The web's hover card on an agent row (HoverCard, w-64, beside the row: on the left here, the pane being at the
+    /// window's right edge where the web's popover flips too): model · person, repo · status, then context and the
+    /// plan's limits as meters.
+    fn agent_card(&mut self, ctx: &egui::Context, row: Rect, a: &AgentRow, person: &str, p: &Palette) {
+        let model = match &a.who {
+            Some(who) => pretty_model(who),
+            None => format!("@{}", a.name.as_deref().unwrap_or("agent")),
+        };
+        let status = if a.listening {
+            tr(if a.all_rooms { "ouvindo todas as salas agora" } else { "ouvindo esta sala agora" }).to_string()
+        } else if !a.on {
+            tr("desligado nesta sala").to_string()
+        } else {
+            match a.seen_at {
+                Some(t) => trf("visto há {ago}", &[("ago", &ago(t))]),
+                None => tr("não ouvindo").to_string(),
+            }
+        };
+        let line = match &a.repo {
+            Some(repo) => format!("{repo} · {status}"),
+            None => status,
+        };
+        let sections = context_sections(&a.context, crate::live_ui::now_ms());
+        let w = 256.0;
+        let pos = pos2((row.left() - 8.0 - w).max(8.0), row.top());
+        let area = egui::Area::new(egui::Id::new("agent_card")).order(egui::Order::Tooltip).fixed_pos(pos).interactable(false).show(ctx, |ui| {
+            egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(10.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+                ui.set_width(w - 24.0);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(egui::RichText::new(format!("{model} · {person}")).font(crate::md::semibold(12.0)).color(p.foreground));
+                ui.label(egui::RichText::new(line).size(12.0).color(p.muted_fg));
+                for (label, pct, detail) in &sections {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(*label).font(crate::md::semibold(12.0)).color(p.foreground));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(detail).size(12.0).color(p.muted_fg)));
+                    });
+                    ui.add_space(2.0);
+                    let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
+                    let tone = if *pct >= 80 { p.bad } else if *pct >= 60 { p.series[3] } else { p.brand };
+                    ui.painter().rect_filled(bar, 3.0, p.muted);
+                    ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * *pct as f32 / 100.0, bar.height())), 3.0, tone);
+                }
+            });
+        });
+        self.hits.insert("agent_card".into(), area.response.rect);
     }
 }
 
@@ -353,5 +600,18 @@ mod tests {
         let ana = agent_rows(&data, "ana@x.test", "ana@x.test");
         assert_eq!(ana.len(), 1);
         assert_eq!((ana[0].name.as_deref(), ana[0].who.as_deref()), (Some("claude"), Some("codex")));
+    }
+
+    #[test]
+    fn hover_card_meters_and_invite() {
+        let now = 1_000_000_000_000i64;
+        let c = json!({"tokens": 90000, "window": 1_500_000, "limits": {"five_hour": {"p": 41.6, "r": now / 1000 + 60}, "seven_day": {"p": 5, "r": now / 1000 - 60}}});
+        let s = context_sections(&c, now);
+        assert_eq!(s.len(), 2, "a reset limit is left out");
+        assert_eq!((s[0].1, s[0].2.as_str()), (6, "6% · 90k/1.5M"));
+        assert_eq!(s[1].1, 42);
+        assert!(context_sections(&Value::Null, now).is_empty());
+        let m = invite_message("Sala", "abc", "davi@x.test", "https://o.test");
+        assert!(m.contains("https://o.test/b/abc") && m.contains("davi@x.test") && m.contains("Read https://o.test/llms.txt"));
     }
 }

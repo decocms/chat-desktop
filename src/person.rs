@@ -252,6 +252,11 @@ impl Person {
         let res = http()?.post(format!("{}{path}", self.origin)).bearer_auth(token).json(&body).send()?;
         api_answer(res)
     }
+
+    pub fn api_delete(&mut self, path: &str) -> Result<Value> {
+        let token = self.token()?;
+        api_answer(http()?.delete(format!("{}{path}", self.origin)).bearer_auth(token).send()?)
+    }
 }
 
 /// The API's JSON answer, or its `{error}` as the error.
@@ -265,7 +270,7 @@ fn api_answer(res: reqwest::blocking::Response) -> Result<Value> {
 }
 
 /// encodeURIComponent, for the file name header.
-fn url_encode(s: &str) -> String {
+pub fn url_encode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => (b as char).to_string(),

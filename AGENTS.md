@@ -52,6 +52,13 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   `pending`/`invited`/`declined`), faces with presence dots (`online`), and under each person their agents
   (`GET /api/books/<id>/agents`, refetched on `/ws-me` `agents {book}`; yours from its `callable` list): mark + listening
   dot, model · repo, @name, "ouvindo" or when seen · N%, context bar (green, yellow ≥ 60, red ≥ 80). Live only.
+  Row actions as the web's (people/PeoplePanel.svelte + api.ts), as the person over HTTP: a name opens your DM with them
+  (`POST /api/friends`, not for yourself or an invite); on hover an invite shows "copiar" (the web's inviteMessage to
+  the clipboard) and "reenviar" (`POST /members` again); × removes a member or cancels an invite after the web's confirm
+  (`DELETE /api/books/<id>/members/<email>`; not the owner, you, or a declined invite); "Pedindo pra entrar" (state and
+  `requests`/`members` events) lists access requests with "liberar" and × (confirm; `POST /requests {email, ok}`).
+  Hovering an agent row draws the web's hover card on the left: model · person, repo · status, Contexto / Sessão de 5h /
+  Semana meters (`context.limits`, reset ones left out).
 - `src/actions.rs`: every write the web makes from a room, as the person, with the web's UI: the hover toolbar (quick
   reactions, emoji picker, reply, edit, thread, ⋯ copy/delete), reaction chips, reply bar over the composer, edit in
   place, delete confirm, answers to choices / card buttons / permission asks, polls, task toggle/add/rename/owner and
@@ -86,8 +93,9 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   date, the emoji picker's search (a fixed grid of 32), a pending/unconfirmed state on interactive answers.
 - Uploads, new rooms, DMs, invites and pins need the person session on the server (decocms/chat#656), like posts.
 - Arquivos lists the files of the messages read_room gives (newest 40), not the room's whole file list; People without
-  a person session has no presence, org switch or agents (read_room has none). People has no row actions yet (copy /
-  resend an invite, remove someone, approve access requests, open a DM from a name) nor agent hover cards. The home's list is the inbox's rooms with news, not the web's "waits".
+  a person session has no presence, org switch, agents or row actions (read_room has none). People's writes have no
+  "Aguardando confirmação…" / unconfirmed state (the web's 20 s/10 s session timers): an error shows, success is the
+  room's next members event. The home's list is the inbox's rooms with news, not the web's "waits".
 - Dates ("Hoje", weekdays) stay Portuguese; emoji inside message text are monochrome.
 - Message cards: no "Abrir em tela cheia" for tables, no `#m<id>` scroll-to-message; a `$file` card needs the CLI session.
   The web collapses "🚀 No ar" deploy cards into a quiet line; the desktop draws them as cards.
@@ -150,7 +158,12 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
 - Writes: `write_*` checks run in a room of their own; each seeds a target, does the write on the web and on the
   desktop (`DECO_PROBE=write_…`, `DECO_PROBE_MSG=<id>`; only these probes really send, and only to a loopback origin),
   then reads the room's state as ana to check it landed. `write_open_org` toggles "Aberta pra @example.test" and reads
-  `GET /api/books/<id>/org` back.
+  `GET /api/books/<id>/org` back. Other test people act through the local Worker's `dev_as` cookie: in the bench room
+  bia joins (her agent reads it with model, repo and the CLI's `x-deco-chat-context`/`-limits` headers: the agent row
+  under a person in the people-* states), davi stays invited, carla asks to come in. People checks: `people_copy_invite`,
+  `agent_hover_card`, `write_people_dm` (bench room; target via `DECO_PROBE_MSG=<email>`) and, in the write room on a
+  fresh person each, `write_people_remove` / `_resend` / `_approve` / `_deny` (verified on the room state's
+  members/pending/requests; a resend leaves no trace, so it checks the 200 and that the invite stays).
 - Cards: a "Sala de cards" room with one thread per card of `bench/cards.json` (states `card-<name>`; `data/demo.json`
   uploaded with `upload_file`), the check `card_set_state` and the write `write_card_reply`.
 - `bench/GAPS.md`: the prioritized gap list, one subagent task per item.
