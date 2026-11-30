@@ -28,7 +28,7 @@ viewer, Fixados, and item 11 (UI text by `LANG`). The visual states don't show a
 regions stay where round 2 left them; the twelve new checks pass on both sides.
 | live (room socket as the person, 21 checks) | **93** | 86.5 | 100 | 76.1 | 79.8 | 97.4 | 93.1 | 98.4 | 78.5 |
 | merged (live + composer/navigation, 33 checks; unread_pill inconclusive on the web, as on main) | **93** | 86.5 | 100 | 76.1 | 79.8 | 97.4 | 93.1 | 98.4 | 78.5 |
-| doc (doc bar, editing, versions, Decisões, Lembretes; 37 checks) | **95** | 89.6 | 100 | 75.3 | 79.8 | 97.4 | 93.1 | 98.4 | 92.1 |
+| doc (doc bar, editing, versions, Decisões, Lembretes; 37 checks) | **95** | 89.6 | 100 | 76.1 | 79.8 | 97.4 | 93.1 | 98.4 | 92.1 |
 
 Doc side (2026-11-30, src/doc_edit.rs, src/board.rs): the doc bar as the web's (title, "Atual (ao vivo) ⌄", ✎, ⤢, ⋯),
 headings and lists on the web's metrics (item 13 done: doc 78 → 92). New checks, all passing: `doc_edit_saves` (the
