@@ -969,6 +969,9 @@ impl App {
             "message_hover_toolbar" => { let t = self.hits.contains_key("msg_toolbar"); (t, if t { "toolbar drawn over the hovered message" } else { "no hover toolbar drawn" }.to_string()) }
             other => (false, format!("unknown probe {other}")),
         };
+        if self.screenshot.is_some() {
+            return; // DECO_PROBE + DECO_SCREENSHOT: a picture of the state after the script instead of the verdict
+        }
         p.report(pass, &detail);
     }
 
