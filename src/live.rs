@@ -53,6 +53,8 @@ pub struct Extra {
     /// waiting for a yes, then the ones who said no. `declined` marks the last.
     pub invited: Vec<String>,
     pub declined: Vec<String>,
+    /// People's "Pedindo pra entrar": access requests ({email, name, ts}).
+    pub requests: Vec<Value>,
 }
 
 impl Extra {
@@ -144,6 +146,8 @@ struct Wire {
     invited: Vec<String>,
     #[serde(default)]
     declined: Vec<String>,
+    #[serde(default)]
+    requests: Vec<Value>,
     #[serde(default)]
     receipts: Vec<Receipt>,
     #[serde(default)]
@@ -346,6 +350,7 @@ impl Wire {
                     v
                 },
                 declined: self.declined.iter().filter(|e| !self.pending.contains(e)).cloned().collect(),
+                requests: self.requests.clone(),
             }),
         }
     }
@@ -422,7 +427,11 @@ impl Wire {
                 self.pending = get(&p["pending"]).unwrap_or_default();
                 self.invited = get(&p["invited"]).unwrap_or_default();
                 self.declined = get(&p["declined"]).unwrap_or_default();
+                if let Some(r) = get(&p["requests"]) {
+                    self.requests = r;
+                }
             }
+            "requests" => self.requests = get(&p["requests"]).unwrap_or_default(),
             "pins" => self.pins = get(&p["pins"]).unwrap_or_default(),
             "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
             "reminders" => self.reminders = get(&p["reminders"]).unwrap_or_default(),

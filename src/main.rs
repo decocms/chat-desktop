@@ -1205,6 +1205,19 @@ impl App {
                 None => return,
                 Some(v) => v,
             },
+            "write_people_dm" => {
+                let dm = self.room_id.as_deref().is_some_and(|r| r.starts_with("dm"));
+                match people::people_verdict(&self.nav, "dm", self.frames_loaded > 1500) {
+                    None => return,
+                    Some((ok, d)) if !ok || dm => (ok && dm, format!("{d}, open room {:?}", self.room_id)),
+                    Some(_) if self.frames_loaded > 1500 => (false, format!("the DM did not open: room {:?}", self.room_id)),
+                    Some(_) => return,
+                }
+            }
+            w if w.starts_with("write_people_") => match people::people_verdict(&self.nav, &w["write_people_".len()..], self.frames_loaded > 1500) {
+                None => return,
+                Some(v) => v,
+            },
             w if w.starts_with("write_") => match actions::write_verdict(&self.error, self.acts.done, p.sent.as_deref(), p.missing, self.frames_loaded > 1500) {
                 None => return,
                 Some(v) => v,

@@ -38,7 +38,7 @@ pub struct Acts {
     /// The emoji picker / the ⋯ menu open on this message's toolbar, and the popup's rect.
     picker: Option<(i64, Rect)>,
     more: Option<(i64, Rect)>,
-    confirm: Option<Confirm>,
+    pub(crate) confirm: Option<Confirm>,
     /// Picked options of a multi-choice question, by message.
     picks: HashMap<i64, Vec<i32>>,
     /// Task being renamed (id, text).
@@ -47,8 +47,10 @@ pub struct Acts {
     pub done: u32,
 }
 
-enum Confirm {
+pub(crate) enum Confirm {
     Delete(i64),
+    /// People: remove someone (or cancel their invite: `invited`), or decline an access request (`deny`).
+    People { email: String, deny: bool, invited: bool },
     /// A permission ask's answer: (message, thread, "Aprovar"/"Negar").
     Answer(i64, String, String),
     ClosePoll(String),
@@ -818,11 +820,17 @@ impl App {
     /// The confirm dialogs (delete, a permission answer, closing a poll); call once a frame.
     pub fn confirms(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(c) = &self.acts.confirm else { return };
+        let people_title;
         let (title, body, ok) = match c {
             Confirm::Delete(_) => (tr("Apagar mensagem?"), tr("Ela some para todo mundo e fica \"Mensagem apagada\" no lugar. Só o dono da sala ainda vê o que ela dizia."), tr("Apagar")),
             Confirm::Answer(_, _, v) if v == "Aprovar" => (tr("Aprovar este pedido?"), "", tr("Confirmar")),
             Confirm::Answer(..) => (tr("Negar este pedido?"), "", tr("Confirmar")),
             Confirm::ClosePoll(_) => (tr("Encerrar a votação?"), "", tr("Confirmar")),
+            Confirm::People { email, deny, invited } => {
+                let t = if *deny { "Recusar o pedido de {email}?" } else if *invited { "Cancelar o convite de {email}?" } else { "Remover {email} desta sala?" };
+                people_title = trf(t, &[("email", email)]);
+                (people_title.as_str(), email.as_str(), if *deny { tr("Recusar") } else { tr("Remover da sala") })
+            }
         };
         let (mut yes, mut no) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("confirm")).show(ctx, |ui| {
@@ -834,7 +842,7 @@ impl App {
             }
             ui.add_space(14.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let danger = matches!(c, Confirm::Delete(_));
+                let danger = matches!(c, Confirm::Delete(_) | Confirm::People { .. });
                 let fill = if danger { Color32::from_rgb(0xdf, 0x22, 0x25) } else { p.primary };
                 let r = ui.add(egui::Button::new(RichText::new(ok).color(if danger { Color32::WHITE } else { p.primary_fg })).fill(fill).corner_radius(8.0));
                 self.hits.insert("confirm_ok".into(), r.rect);
@@ -851,6 +859,7 @@ impl App {
                     self.act("msg", json!({"thread": thread, "text": v, "files": [], "reply_to": id, "client_id": client_id()}), None)
                 }
                 Some(Confirm::ClosePoll(id)) => self.act("poll.close", json!({"id": id}), None),
+                Some(Confirm::People { email, deny, .. }) => self.people_write(if deny { "deny" } else { "remove" }, &email),
                 None => {}
             }
         }
@@ -904,6 +913,12 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         "write_poll_close" => [at("poll_close"), wait(3), at("confirm_ok"), wait(3)].concat(),
         // People: the pane, then "Aberta pra @domínio" once its state loaded (the switch is drawn enabled then)
         "write_open_org" => [at("people_button"), wait(3), at("org_switch"), wait(3)].concat(),
+        // People's row actions on the bench's target person (DECO_PROBE_MSG = their email)
+        "write_people_remove" => [at("people_button"), wait(3), at("target_remove"), wait(3), at("confirm_ok"), wait(3)].concat(),
+        "write_people_resend" => [at("people_button"), wait(3), at("target_resend"), wait(3)].concat(),
+        "write_people_approve" => [at("people_button"), wait(3), at("target_approve"), wait(3)].concat(),
+        "write_people_deny" => [at("people_button"), wait(3), at("target_deny"), wait(3), at("confirm_ok"), wait(3)].concat(),
+        "write_people_dm" => [at("people_button"), wait(3), at("target_name"), wait(3)].concat(),
         _ => vec![],
     }
 }

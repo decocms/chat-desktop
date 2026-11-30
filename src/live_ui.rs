@@ -11,7 +11,7 @@ use crate::theme::{self, Palette};
 use egui::{Color32, FontId, Rect, Sense, Vec2, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 
-fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 

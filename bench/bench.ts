@@ -241,6 +241,36 @@ await switchOn(croom, () => agent("open_doc", { room_id: croom }), http);
 // as agents do: upload_file, JSON as text (its message carries the file, which is how the desktop finds it by name)
 await agent("upload_file", { room_id: croom, filename: "data/demo.json", content_type: "text/plain", text: JSON.stringify(CARDS.file) });
 for (const c of CARDS.cards) await agent("post", { room_id: croom, thread: cardEpic(c.name), text: c.text, card: c.card });
+// People (the people-* states, People's checks): other test people act through the local Worker's `dev_as` cookie
+// (DEV_EMAIL on loopback picks the identity from it). bia joins the room and her agent touches it (model, repo, context
+// and plan limits as the CLI's headers send them): an agent row under a person other than ana, on both sides. davi
+// stays invited, carla asks to come in.
+const asWho = (email: string) => ({ origin: base, "content-type": "application/json", cookie: `dev_as=${email}` });
+const post = (path: string, body: unknown, email?: string) =>
+  fetch(`${base}${path}`, { method: "POST", headers: email ? asWho(email) : { origin: base, "content-type": "application/json" }, body: JSON.stringify(body) });
+/** Invited by ana and in: an accepted invite. */
+async function joins(r: string, email: string) {
+  await post(`/api/books/${r}/members`, { email });
+  const yes = await post(`/api/books/${r}/invite`, { yes: true }, email);
+  if (!yes.ok) throw new Error(`${email} joining ${r}: ${yes.status}`);
+}
+const BIA = "bia@example.test";
+await joins(room, BIA);
+const ctxBia = await browser.newContext(PT);
+await ctxBia.addCookies([{ name: "dev_as", value: BIA, url: base }]);
+const biaToken = await agentToken(await ctxBia.newPage(), "rooms", "Bia bench");
+await ctxBia.close();
+const resetIn = (s: number) => Math.floor(Date.now() / 1000) + s;
+await fetch(`${base}/mcp`, {
+  method: "POST",
+  headers: {
+    authorization: `Bearer ${biaToken}`, "content-type": "application/json", "x-deco-chat-context": "90000/200000",
+    "x-deco-chat-limits": JSON.stringify({ five_hour: { p: 42, r: resetIn(7200) }, seven_day: { p: 18, r: resetIn(3 * 86400) } }),
+  },
+  body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_room", arguments: { room_id: room, model: "claude-opus-4-5", repo: "chat" } } }),
+});
+await post(`/api/books/${room}/members`, { email: "davi@example.test" });
+await post(`/api/books/${room}/request`, {}, "carla@example.test");
 await ctx0.close();
 console.log(`seeded: room ${room}, other ${other}, epic ${EPIC}, writes ${wroom}`);
 // Live data: her agent is on the message the epic came from (ack lines, the working banner), news in the other room
@@ -681,6 +711,32 @@ const CHECKS: Check[] = [
     await page.locator("[data-room-pane-button='people']").first().click(); await page.waitForTimeout(500);
     return (await page.locator("[data-people-panel] [data-person]").count()) > 0;
   } },
+  // People's row actions in the bench room (seeded: bia with her agent, davi invited); the desktop's target is
+  // DECO_PROBE_MSG=<email> (desktopCheck's `where`)
+  { id: "people_copy_invite", title: "People: an invite's 'copiar' copies the invite message (room link + agent setup)", web: async (page) => {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-room-pane-button='people']").first().click();
+    await page.locator('[data-person="davi@example.test"]').hover();
+    await page.locator('[data-copyinv="davi@example.test"]').click();
+    await page.locator('[data-invite-clipboard="copied"]').waitFor({ timeout: 5000 });
+    return (await page.evaluate(() => navigator.clipboard.readText())).includes("/llms.txt");
+  } },
+  { id: "agent_hover_card", title: "People: hovering an agent row shows its card (model · person, status, context meters)", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-room-pane-button='people']").first().click();
+    await page.locator("[data-people-panel] [data-agent-presence]").first().hover();
+    await page.locator("[data-hover-card]").first().waitFor({ timeout: 5000 });
+    return (await page.locator("[data-hover-card] [data-hover-section]").count()) > 0;
+  } },
+  // a real write (write_*: the desktop's probe sends it), to the local Worker only: opens ana's DM with bia
+  { id: "write_people_dm", title: "People: a person's name opens your DM with them", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-room-pane-button='people']").first().click();
+    await page.locator('[data-open-dm="bia@example.test"]').click();
+    await page.waitForURL(/\/b\/dm[0-9a-f]{20}/, { timeout: 8000 });
+    return true;
+  } },
   { id: "pins_panel", title: "Fixados: + takes a link and pins it", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
     await page.locator("[data-pins] button[aria-label='Fixar um link'], [data-pin-empty]").first().click();
@@ -942,6 +998,38 @@ CHECKS.push(W("write_open_org", "People: 'Aberta pra @domínio' opens the room t
   verify: async () => { const o = await orgOf(); return [!!o.domain && o.org === o.domain, `org ${JSON.stringify(o)}`]; },
 }));
 
+// People's row actions (web people/api.ts), each on a fresh test person in the write room; landed = the room's state.
+// another domain: after write_open_org the room is open to @example.test, and their requests would walk straight in
+const person = (what: string, domain = "example.test") => `${what}${++seq}-${Date.now() % 100000}@${domain}`;
+const openPeople = async (page: any, email: string) => {
+  await page.locator("[data-room-pane-button='people']").first().click();
+  await page.locator(`[data-person="${email}"], [data-access-request="${email}"]`).first().waitFor({ timeout: 8000 });
+  await page.locator(`[data-person="${email}"], [data-access-request="${email}"]`).first().hover();
+};
+const listed = (s: any, email: string) => ({
+  member: (s.members ?? []).includes(email), invited: [...(s.pending ?? []), ...(s.invited ?? [])].includes(email),
+  asks: (s.requests ?? []).some((r: any) => r.email === email),
+});
+CHECKS.push(
+  W("write_people_remove", "People: × removes a member (confirmed)", {
+    seed: async () => { const id = person("sai"); await joins(wroom, id); return { id }; },
+    web: async (page, c) => (await openPeople(page, c.id), await page.locator(`[data-remove="${c.id}"]`).click(), confirmBtn(page, "Remover da sala").click()),
+    verify: async (c) => { const l = listed(await stateOf(), c.id); return [!l.member && !l.invited, JSON.stringify(l)]; } }),
+  W("write_people_resend", "People: an invite's 'reenviar' sends it again", {
+    seed: async () => { const id = person("convite"); await post(`/api/books/${wroom}/members`, { email: id }); return { id }; },
+    web: async (page, c) => (await openPeople(page, c.id), page.locator(`[data-resend="${c.id}"]`).click()),
+    // ponytail: the server keeps no trace of a resend we can read; landed = still invited (and the probe saw a 200)
+    verify: async (c) => { const l = listed(await stateOf(), c.id); return [l.invited && !l.member, JSON.stringify(l)]; } }),
+  W("write_people_approve", "People: 'liberar' lets an access request in", {
+    seed: async () => { const id = person("pede", "outra.test"); await post(`/api/books/${wroom}/request`, {}, id); return { id }; },
+    web: async (page, c) => (await openPeople(page, c.id), page.locator(`[data-ask="${c.id}"][data-ok="1"]`).click()),
+    verify: async (c) => { const l = listed(await stateOf(), c.id); return [l.member && !l.asks, JSON.stringify(l)]; } }),
+  W("write_people_deny", "People: × declines an access request (confirmed)", {
+    seed: async () => { const id = person("pede", "outra.test"); await post(`/api/books/${wroom}/request`, {}, id); return { id }; },
+    web: async (page, c) => (await openPeople(page, c.id), await page.locator(`[data-ask="${c.id}"][data-ok=""]`).click(), confirmBtn(page, "Recusar").click()),
+    verify: async (c) => { const l = listed(await stateOf(), c.id); return [!l.member && !l.asks, JSON.stringify(l)]; } }),
+);
+
 async function writeWeb(w: Write) {
   const page = await webPage({ w: 1360, h: 860, theme: "light" });
   try {
@@ -987,7 +1075,8 @@ async function desktopCheck(c: Check) {
       await agent("post", { room_id: room, thread: "main", text: `Ao vivo no desktop ${Date.now()}` });
     }
   };
-  const where = c.id === "files_panel" ? { DECO_ROOM: other } : c.id === "card_set_state" ? { DECO_ROOM: croom, DECO_EPIC: cardEpic("tabs") } : {};
+  const where = c.id === "files_panel" ? { DECO_ROOM: other } : c.id === "card_set_state" ? { DECO_ROOM: croom, DECO_EPIC: cardEpic("tabs") }
+    : c.id === "people_copy_invite" ? { DECO_PROBE_MSG: "davi@example.test" } : c.id === "write_people_dm" ? { DECO_PROBE_MSG: BIA } : {};
   const out = await run(desktopEnv(s, { DECO_PROBE: c.id, ...where }), 40000, onLine);
   const line = out.split("\n").reverse().find((l) => l.startsWith("{") && l.includes('"probe"'));
   if (!line) return { pass: false, detail: `no probe answer (${lastRun})` };
