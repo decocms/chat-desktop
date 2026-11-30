@@ -46,6 +46,8 @@ pub enum Icon {
     /// Untitled UI clock and eye: a thread's Fazendo and Requer ação (web room-sidebar/model.ts epicStatusLooks).
     Clock,
     Eye,
+    /// untitled-ui volume-max (the call badge's speaker).
+    Volume,
 }
 
 /// Draws `icon` centred in `rect` at `size` px.
@@ -228,6 +230,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::Flag => {
             line(&[(4.0, 22.0), (4.0, 3.0)]);
             line(&[(4.0, 3.0), (8.0, 2.0), (12.0, 3.5), (16.0, 5.0), (20.0, 4.0), (20.0, 15.0), (16.0, 16.0), (12.0, 14.5), (8.0, 13.0), (4.0, 14.0)]);
+        }
+        Icon::Volume => {
+            line(&[(10.0, 4.5), (6.0, 8.0), (2.5, 8.0), (2.5, 16.0), (6.0, 16.0), (10.0, 19.5), (10.0, 4.5)]);
+            arc(11.0, 12.0, 6.0, -42.0, 42.0);
+            arc(10.0, 12.0, 11.0, -40.0, 40.0);
         }
         Icon::Bell => {
             arc(12.0, 8.0, 6.0, 180.0, 360.0);

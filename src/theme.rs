@@ -32,6 +32,11 @@ pub struct Palette {
     /// The web's `text-warning` (a thread's Fazendo clock) and `text-brand-purple-text` (Requer ação eye).
     pub warning: Color32,
     pub purple_text: Color32,
+    /// The red notification number (Count: bg-destructive, text-destructive-foreground).
+    pub destructive: Color32,
+    pub destructive_fg: Color32,
+    /// The web's text-agent-claude (the rail's turning ✻).
+    pub agent_claude: Color32,
 }
 
 const fn hex(v: u32) -> Color32 {
@@ -62,6 +67,9 @@ pub const LIGHT: Palette = Palette {
     success: hex(0x009a41),
     warning: hex(0xc56e00),
     purple_text: hex(0x6a58d6),
+    destructive: hex(0xdf2225),
+    destructive_fg: hex(0xffffff),
+    agent_claude: hex(0xd97757),
 };
 
 pub const DARK: Palette = Palette {
@@ -88,6 +96,10 @@ pub const DARK: Palette = Palette {
     success: hex(0x006a1e),
     warning: hex(0xc87b00),
     purple_text: hex(0xa595ff),
+    // oklch(62% 0.22 27) and oklch(97% 0.01 17)
+    destructive: hex(0xee3533),
+    destructive_fg: hex(0xfcf3f3),
+    agent_claude: hex(0xe07f55),
 };
 
 /// Agent provider from the `via`/model name, same regexes as web/lib/components/agent.ts.

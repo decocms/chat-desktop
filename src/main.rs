@@ -4,6 +4,7 @@ mod apps;
 mod avatar;
 mod board;
 mod chart;
+mod cube;
 mod composer;
 mod doc_edit;
 mod emoji;
@@ -96,6 +97,8 @@ enum Ev {
     Live(bool),
     /// The live channel is up (true) or can't connect (false: offline).
     Online(bool),
+    /// What waits on you in all rooms (/api/me waits): the cube's red number.
+    Waiting(u32),
 }
 
 fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
@@ -127,6 +130,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Done(m) => Ev::Done(m),
                     live::Out::Agents(b) => Ev::Agents(b),
                     live::Out::Online(on) => Ev::Online(on),
+                    live::Out::Waiting(n) => Ev::Waiting(n),
                 });
                 ctx.request_repaint();
             })
@@ -315,6 +319,10 @@ struct App {
     cache: rooms::Rooms,
     /// The live channel can't connect (no network): the foot says "Offline" and the rest is the cache.
     offline: bool,
+    /// What waits on you in all rooms (live): the red number on the rail's cube.
+    waiting: u32,
+    /// The rail cube's turn (while an agent works in one of your rooms).
+    spin: cube::Spin,
     /// The Tema control's choice ("auto", "light", "dark"), kept in eframe storage.
     theme: String,
     view: View,
@@ -434,6 +442,8 @@ impl App {
             room,
             cache: rooms_cache,
             offline: false,
+            waiting: 0,
+            spin: Default::default(),
             theme,
             view,
             draft: String::new(),
@@ -680,6 +690,7 @@ impl App {
                     self.me = e;
                 }
                 Ev::Online(on) => self.offline = !on,
+                Ev::Waiting(n) => self.waiting = n,
                 Ev::Name(n) => self.my_name = n,
                 Ev::Inbox(rooms) => {
                     // Reload the open room only when its activity moved.
@@ -884,28 +895,6 @@ fn dashed_round_rect(painter: &egui::Painter, rect: egui::Rect, r: f32, stroke: 
     }
     pts.push(pts[0]);
     painter.extend(egui::Shape::dashed_line(&pts, stroke, 4.0, 3.0));
-}
-
-/// The rail's cube (the web draws a lit 3D cube on a canvas, RailCube.svelte): three shaded faces of a hexagon.
-fn cube(painter: &egui::Painter, c: egui::Pos2, r: f32) {
-    let (dx, dy) = (r * 0.866, r * 0.5);
-    let top = c - vec2(0.0, r);
-    let (ur, lr, bottom, ll, ul) = (c + vec2(dx, -dy), c + vec2(dx, dy), c + vec2(0.0, r), c + vec2(-dx, dy), c + vec2(-dx, -dy));
-    let hex = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
-    let mut mesh = egui::Mesh::default();
-    for quad in [
-        [(top, 0xf1ecff), (ur, 0xb3a3ff), (c, 0xf6f3ff), (ul, 0xa9c8ff)],
-        [(ul, 0xa6e3f0), (c, 0xeef27a), (bottom, 0x8fd94e), (ll, 0x9be6a0)],
-        [(c, 0xffe36b), (ur, 0xd3a8ff), (lr, 0xff9d45), (bottom, 0xf4a23a)],
-    ] {
-        let i = mesh.vertices.len() as u32;
-        for (pt, col) in quad {
-            mesh.colored_vertex(pt, hex(col));
-        }
-        mesh.add_triangle(i, i + 1, i + 2);
-        mesh.add_triangle(i, i + 2, i + 3);
-    }
-    painter.add(mesh);
 }
 
 /// A person (the web's PersonAvatar: their photo, else the generated face of their email). The rect when the photo was drawn.
@@ -1366,11 +1355,29 @@ impl App {
             .show(ui, |ui| {
                 let full = ui.max_rect();
                 window_drag(ui, egui::Rect::from_min_size(full.min, vec2(68.0, 62.0)), "rail_drag");
-                cube(ui.painter(), pos2(full.center().x, full.top() + 42.0), 14.0);
+                // The web's motion runs on a clock; scripted runs (screenshots, probes) stay still, as the bench's web
+                // does (reduced motion).
+                let still = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some();
+                let now = live_ui::now_ms();
+                let working = !still && self.rooms.iter().any(|r| r.busy_until > now);
+                let mut moving = self.spin.tick(working);
+                // the cube (RailCube.svelte): a 48 pt canvas around the 36 pt tile, the shader's own picture
+                let home_c = pos2(full.center().x, full.top() + 42.0);
+                ui.painter().add(cube::callback(egui::Rect::from_center_size(home_c, Vec2::splat(48.0)), &self.spin, ui.visuals().dark_mode));
+                if self.waiting > 0 {
+                    let tile = egui::Rect::from_center_size(home_c, Vec2::splat(36.0));
+                    self.hits.insert("cube_count".into(), live_ui::count_badge(ui.painter(), tile.max + vec2(2.0, 2.0), self.waiting, p));
+                }
+                // the ✻'s turn: one a second (animate-spin)
+                let star = if still { 0.0 } else { (ui.input(|i| i.time) % 1.0) as f32 };
                 // the cube is Home (web RailButton "home")
-                let home = egui::Rect::from_center_size(pos2(full.center().x, full.top() + 42.0), Vec2::splat(40.0));
+                let home = egui::Rect::from_center_size(home_c, Vec2::splat(40.0));
                 self.hits.insert("rail_home".into(), home);
-                if ui.interact(home, egui::Id::new("rail_home"), Sense::click()).on_hover_text(i18n::tr("Início")).clicked() {
+                let tip = match (working, self.waiting) {
+                    (true, _) => format!("{} · {}", i18n::tr("Caixa de entrada"), i18n::tr("um agente está trabalhando")),
+                    _ => i18n::tr("Caixa de entrada").to_string(),
+                };
+                if ui.interact(home, egui::Id::new("rail_home"), Sense::click()).on_hover_text(tip).clicked() {
                     self.nav.home = !self.nav.home;
                 }
                 ui.painter().rect_filled(egui::Rect::from_center_size(pos2(full.center().x, full.top() + 62.5), vec2(24.0, 1.0)), 0.0, p.border);
@@ -1408,19 +1415,22 @@ impl App {
                         if avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.title, 11.0, r.icon.map(|v| (r.room_id.as_str(), v))) {
                             self.hits.insert("rail_icon".into(), tile);
                         }
-                        live_ui::unread_badge(ui.painter(), tile, r, selected, p, &mut self.hits);
+                        moving |= live_ui::rail_badges(ui.painter(), tile, row.left(), r, selected, star, p, &mut self.hits) && !still;
                         if selected {
                             let bar = egui::Rect::from_min_size(pos2(row.left(), row.center().y - 12.0), vec2(3.0, 24.0));
                             ui.painter().rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, p.foreground);
-                        } else if resp.hovered() {
+                        } else if resp.hovered() && r.unread.is_none() {
                             let bar = egui::Rect::from_min_size(pos2(row.left(), row.center().y - 4.0), vec2(4.0, 8.0));
                             ui.painter().rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, p.muted_fg);
                         }
-                        if resp.on_hover_text(&r.title).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        if resp.on_hover_text(live_ui::rail_tip(r)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             self.open_room(&r.room_id);
                         }
                     }
                 });
+                if moving {
+                    ui.ctx().request_repaint_after(Duration::from_millis(33)); // ponytail: 30 fps while something turns
+                }
             });
     }
 

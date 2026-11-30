@@ -143,6 +143,15 @@ pub struct RoomRef {
     /// Live (/api/me): the room icon's version (`/api/books/<id>/icon?v=<icon>`); None draws the marble.
     #[serde(default)]
     pub icon: Option<u64>,
+    /// Live (/api/me): the messages there that wait on you (the rail tile's red number).
+    #[serde(default)]
+    pub waits: u32,
+    /// Live (/api/me): an agent works here until then (ms since the epoch): the tile's turning ✻.
+    #[serde(default)]
+    pub busy_until: i64,
+    /// Live (/api/me `in_call`): who is in the room's call ("Ana, Bia"); None = no call.
+    #[serde(default)]
+    pub call: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]

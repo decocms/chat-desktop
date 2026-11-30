@@ -27,6 +27,13 @@ const TABLE: &[(&str, &str)] = &[
     ("trabalhando", "working"),
     ("{n} ouvindo", "{n} listening"),
     ("Tema", "Theme"),
+    // the rail (web home/copy.ts)
+    ("um agente está trabalhando", "an agent is working"),
+    ("Na call: {names}", "Call: {names}"),
+    ("{n} esperando você", "{n} waiting for you"),
+    ("mensagens novas de pessoas", "new messages from people"),
+    ("só agents escreveram", "only agents posted"),
+    ("um agent está trabalhando aqui", "an agent is working here"),
     ("Tema automático (do sistema)", "Automatic theme (system)"),
     ("Tema claro", "Light theme"),
     ("Tema escuro", "Dark theme"),
