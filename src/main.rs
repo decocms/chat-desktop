@@ -219,6 +219,8 @@ struct App {
     /// DECO_FRAMES: the UI's time per frame.
     frame_times: Vec<Duration>,
     born: Instant,
+    /// The thread bar's search, unfolded from its icon in a narrow window.
+    search_open: bool,
 }
 
 enum DocApp {
@@ -291,6 +293,7 @@ impl App {
             filter: "open",
             frame_times: vec![],
             born: Instant::now(),
+            search_open: false,
         };
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
@@ -603,8 +606,10 @@ fn apply_visuals(ctx: &egui::Context, p: &Palette) {
         w.corner_radius = CornerRadius::same(10);
     }
     v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-    v.widgets.hovered.weak_bg_fill = p.sidebar_accent;
-    v.widgets.active.weak_bg_fill = p.sidebar_accent;
+    // translucent, so a hover reads on any surface (herdr): foreground at ~5% and ~9%
+    let fg = |a: u8| Color32::from_rgba_unmultiplied(p.foreground.r(), p.foreground.g(), p.foreground.b(), a);
+    v.widgets.hovered.weak_bg_fill = fg(13);
+    v.widgets.active.weak_bg_fill = fg(23);
     v.widgets.hovered.bg_stroke = Stroke::NONE;
     ctx.set_visuals(v);
     ctx.all_styles_mut(|s| {
@@ -1194,6 +1199,13 @@ impl App {
             .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 15, top: 0, bottom: 0 }).stroke(Stroke::new(1.0, p.border)))
             .show(ui, |ui| {
                 window_drag(ui, ui.max_rect().expand2(vec2(16.0, 0.0)), "top_drag");
+                // A thread's bar under ~900 pt (a 1000 px window): the search folds to an icon, "Pessoas" to its icon,
+                // and the title gives way, so nothing overlaps (the web's own bar overlaps there).
+                let bar_w = ui.available_width();
+                let narrow = epic.is_some() && bar_w < 900.0;
+                let fold_search = narrow && !self.search_open;
+                let right_w = if narrow { 250.0 + if fold_search { 0.0 } else { 144.0 } } else { 440.0 };
+                let title_max = (bar_w - 290.0 - right_w).max(40.0);
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     match &epic {
@@ -1205,7 +1217,11 @@ impl App {
                                 self.back();
                             }
                             face(ui, &owner, 24.0);
-                            ui.label(RichText::new(&e.title).font(semibold(14.0)));
+                            let mut job = egui::text::LayoutJob::simple_singleline(e.title.clone(), semibold(14.0), p.foreground);
+                            job.wrap = egui::text::TextWrapping::truncate_at_width(title_max);
+                            let g = ui.fonts_mut(|f| f.layout_job(job));
+                            let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                            ui.painter().galley(r.min, g, p.foreground);
                             ui.spacing_mut().item_spacing.x = 4.0;
                             act = status_pill(ui, e, p);
                             if e.status != "done" && e.status != "dismissed" {
@@ -1224,10 +1240,14 @@ impl App {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         icon_button(ui, Icon::MoreV, p, "Mais (em breve)");
                         ui.add_space(16.0);
-                        let people = ui.add(egui::Label::new(RichText::new("Pessoas").size(14.0).color(p.muted_fg)).sense(Sense::click()));
-                        ui.add_space(6.0);
-                        icons::icon(ui, Icon::Users, 16.0, p.muted_fg);
-                        people.on_hover_text("Pessoas (em breve)");
+                        if narrow {
+                            icon_button(ui, Icon::Users, p, "Pessoas (em breve)");
+                        } else {
+                            let people = ui.add(egui::Label::new(RichText::new("Pessoas").size(14.0).color(p.muted_fg)).sense(Sense::click()));
+                            ui.add_space(6.0);
+                            icons::icon(ui, Icon::Users, 16.0, p.muted_fg);
+                            people.on_hover_text("Pessoas (em breve)");
+                        }
                         ui.add_space(16.0);
                         // Doc: a raised pill while the pane is open, like the web's pressed pane button.
                         let count = epic.as_ref().filter(|e| !e.tasks.is_empty()).map(|e| format!("{}/{}", e.tasks.iter().filter(|t| t.done).count(), e.tasks.len()));
@@ -1258,7 +1278,18 @@ impl App {
                         }
                         if epic.is_some() {
                             ui.add_space(8.0);
-                            self.search_field(ui, &room_title, 176.0, p);
+                            if fold_search {
+                                if icon_button(ui, Icon::Search, p, &format!("Buscar em {room_title}")).clicked() {
+                                    self.search_open = true;
+                                    ui.memory_mut(|m| m.request_focus(egui::Id::from("search")));
+                                }
+                            } else {
+                                self.search_field(ui, &room_title, 176.0, p);
+                                let focused = ui.memory(|m| m.has_focus(egui::Id::from("search")));
+                                if !focused && self.search.is_empty() {
+                                    self.search_open = false;
+                                }
+                            }
                         }
                     });
                 });
