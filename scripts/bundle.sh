@@ -36,4 +36,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
+# ad hoc signature over the whole bundle (Info.plist and resources sealed), so other Macs open it
+codesign --force --sign - "$APP"
 echo "$APP ($VERSION, $(du -sh "$APP" | cut -f1))"
