@@ -295,6 +295,8 @@ impl Wire {
             edited: m.edited.is_some(),
             deleted: m.deleted.is_some(),
             poll: m.poll.clone(),
+            quiet: m.quiet == Some(true),
+            for_who: m.for_who.clone(),
         }
     }
 
@@ -523,8 +525,12 @@ pub enum Out {
     Done(String),
     /// `/ws-me` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
     Agents(String),
-    /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`).
-    Waiting(u32),
+    /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`) is how many; notify.rs banners
+    /// the new ones.
+    Waiting(Vec<crate::api::Wait>),
+    /// `/ws-me` `alert {book}`: something in a room you don't have open is for you (a mention, a DM, your agent asks;
+    /// sent with the web push, src/book.ts notify). The room's title (DMs too, which the rail leaves out).
+    Alert { book: String, title: String },
     /// The person's channel connected (true) or can't (false: no network, the app runs on its cache).
     Online(bool),
 }
@@ -913,6 +919,12 @@ impl<F: Fn(Out)> Worker<F> {
             if v["method"] == "me" && self.me_due.is_none() {
                 self.me_due = Some(Instant::now() + Duration::from_millis(300));
             }
+            if v["method"] == "alert" {
+                let book = v["params"]["book"].as_str().unwrap_or("").to_string();
+                let title = self.books.iter().find(|b| b["id"] == book.as_str()).and_then(|b| b["title"].as_str()).unwrap_or("").to_string();
+                (self.on)(Out::Alert { book, title });
+                self.me_due = Some(Instant::now()); // its wait (an ask), if any, is in /api/me now: the banner's words
+            }
         }
         let online = if self.me.sock.is_some() { Some(true) } else if self.me.fails > 0 { Some(false) } else { self.online };
         if online != self.online {
@@ -934,7 +946,7 @@ impl<F: Fn(Out)> Worker<F> {
                     }
                     self.books = me["books"].as_array().cloned().unwrap_or_default();
                     self.waits = me["waits"].as_array().cloned().unwrap_or_default();
-                    (self.on)(Out::Waiting(self.waits.len() as u32));
+                    (self.on)(Out::Waiting(self.waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()));
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
                 }
                 Err(e) => {
