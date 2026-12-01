@@ -82,6 +82,8 @@ enum Cmd {
     Login,
     /// Live only: keep these rooms' sockets warm (peeks), newest first.
     Warm(Vec<String>),
+    /// Live only: read /api/me again (the window came forward: the rail may have changed elsewhere, e.g. reordered).
+    Me,
 }
 
 enum Ev {
@@ -183,6 +185,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::Me, l) => {
+                    if let Some(l) = l {
+                        l.me();
+                    }
+                    continue;
+                }
                 (cmd, _) => cmd,
             };
             let r = match r {
@@ -232,7 +240,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                 Cmd::Write { room, tool, args } => client.call(tool, args).map(|_| Ev::Posted(room)),
                 // ponytail: not live, the command opens its own socket on this thread (up to 15 s)
                 Cmd::RoomCmd { room, cmd } => person::with(&origin, |p| p.command(&room, "main", cmd)).map(|_| Ev::Posted(room)),
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) => continue, // handled above
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me => continue, // handled above
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
         }
@@ -1193,6 +1201,12 @@ impl eframe::App for App {
     /// events keep coming in and the Dock badge and banners keep up (notify.rs).
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let here = self.here(ctx);
+        // The web reads /api/me again when its tab comes back (personal-channel onVisible); a rail reorder or a folder
+        // change pushes no `me` notice, so without this the rail kept the old order until a restart.
+        let was = ctx.data_mut(|d| std::mem::replace(d.get_temp_mut_or(egui::Id::new("was_focused"), false), here.focused));
+        if here.focused && !was {
+            self.tx.send(Cmd::Me).ok();
+        }
         self.drain(&here);
         self.notify_frame(ctx, &here);
         self.tray_frame(ctx);

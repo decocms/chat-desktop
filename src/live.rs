@@ -544,6 +544,8 @@ enum In {
     Send(Value),
     /// Keep these rooms warm (peek sockets), the first one newest.
     Warm(Vec<String>),
+    /// Read /api/me again now.
+    Me,
 }
 
 pub struct Live {
@@ -572,6 +574,11 @@ impl Live {
 
     pub fn warm(&self, rooms: Vec<String>) {
         let _ = self.tx.send(In::Warm(rooms));
+    }
+
+    /// Read /api/me again (the rail), as the web does when its tab comes back.
+    pub fn me(&self) {
+        let _ = self.tx.send(In::Me);
     }
 }
 
@@ -778,6 +785,7 @@ impl<F: Fn(Out)> Worker<F> {
                 }
             }
             In::Warm(ids) => self.warm(ids),
+            In::Me => self.me_due = Some(Instant::now()),
             In::Older { thread, before } => {
                 let key = (thread.clone(), before.unwrap_or(0));
                 if self.complete.contains(&thread) || !self.asked.insert(key) {
