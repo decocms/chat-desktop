@@ -1,6 +1,9 @@
 //! Always the newest build: when the app's own executable is replaced on disk (`scripts/bundle.sh` + a copy to
 //! /Applications), the app saves its state and reopens itself — only after 10 s without input, and in the
 //! background (`open -g`) unless its window has focus, so it never takes the keyboard from another app.
+//! Not in the deco.chat app (a `deco-chat` beside the executable): there the core's update line owns updates (setup.sh
+//! stops this app and opens the new one; "Reabrir para concluir" when it could not), and an `open -n` of our own would
+//! be a second copy beside the one the core opens.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -20,6 +23,9 @@ static WATCH: Mutex<Option<Option<Watch>>> = Mutex::new(None);
 
 fn start() -> Option<Watch> {
     let exe = std::env::current_exe().ok()?;
+    if exe.with_file_name("deco-chat").exists() {
+        return None;
+    }
     let bundle = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"))?.to_path_buf();
     let built = std::fs::metadata(&exe).ok()?.modified().ok()?;
     let now = Instant::now();

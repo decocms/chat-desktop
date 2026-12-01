@@ -1,5 +1,5 @@
 // Memory/CPU of the same room in three clients, rerunnable over time:
-//   - desktop: this app (release, from scripts/bundle.sh's deco.chat.app)
+//   - desktop: this app (release, from scripts/bundle.sh: deco.chat Desktop.app)
 //   - webview: a Tauri-equivalent shell (examples/webview.rs: wry's WKWebView, as Tauri uses on macOS)
 //   - chrome:  a tab of the installed Google Chrome, headless (own temp profile, fake media devices; never the user's profile)
 //
@@ -196,7 +196,7 @@ async function measureOnce(c: Client, launch: () => Promise<Launched>): Promise<
 }
 
 // ---------- the clients ----------
-const APP = join(ROOT, "target/deco.chat.app");
+const APP = join(ROOT, "target/deco.chat Desktop.app");
 const WEBVIEW = join(ROOT, "target/release/examples/webview");
 
 function desktop(base: string, room: string, home: string): () => Promise<Launched> {

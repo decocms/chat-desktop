@@ -133,10 +133,12 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   room and thread. Preferences under Tema in the account menu (Banners / Som / Número no Dock) and per room on the rail's
   right click (Silenciar notificações: no banner, no sound; its waits still count), in eframe storage `notify`. Runs in
   `App::logic`, which eframe also calls while the window is minimized or covered (no `ui` pass then). Off in scripted runs.
-- `src/tray.rs`: the menu bar icon; this app is the shell of the deco.chat menu bar app (decocms/chat `tray/`, step 1 of
-  the merge). No logic of its own: it runs the core as a child (`core_command`, the tray's: `DECO_CHAT_TRAY_CORE`, else a
-  `deco-chat` next to the executable as `watch --menu` with `DECO_CHAT_HERDR_DIR`/`DECO_CHAT_TRAY_VERSION`, else
-  `deco-chat tray` from PATH), draws each JSON line it writes (`{"menu":[{id,label,checked?,enabled?}|{"sep":true}],
+- `src/tray.rs`: the menu bar icon; on macOS this app IS the deco.chat app (decocms/chat's `release-tray.yml` builds it
+  into `deco.chat.app` with `scripts/bundle.sh`, in place of the Tauri tray, which stays for Windows/Linux). No logic of
+  its own: it runs the core as a child (`core_command`, the tray's: `DECO_CHAT_TRAY_CORE`, else the `deco-chat` next to
+  the executable as `watch --menu` with `DECO_CHAT_HERDR_DIR` (its `hc`) and `DECO_CHAT_TRAY_VERSION` = the bundle's
+  CFBundleShortVersionString (the tray-v version the core compares); never `deco-chat tray` from PATH: a build without a
+  bundled CLI has no icon, so a dev build beside the installed app is not a second one), draws each JSON line it writes (`{"menu":[{id,label,checked?,enabled?}|{"sep":true}],
   "icon":"on"|"off"}`) with `tray-icon`/`muda` (the crates Tauri uses; the tray's icons `assets/tray-{on,off}.png`, MIT, as
   template images) and writes `{"click":id}` per click. Two changes: the core's `open` (Abrir o deco.chat) shows this
   window instead of the browser, and "Abrir no navegador" under it sends the core that `open`. The core's stdout ending
@@ -146,7 +148,9 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   Finder, Dock, Spotlight, a second `open`, which sends the reopen event that `mac.rs` adds to winit's delegate) shows
   it with its Dock icon. `--menu-bar` / `DECO_START_HIDDEN=1` (what a login LaunchAgent passes) starts in the menu bar
   only (first frame at alpha 0, then hidden); any other launch shows the window. ⌘Q and update.rs's reopen still quit
-  (`tray::quit`). The sidebar foot's first row is the web's UpdateRow ("Nova versão · Clique pra atualizar", brand lime)
+  (`tray::quit`); update.rs is off in the deco.chat app (a `deco-chat` beside the exe): its updates are the core's
+  (setup.sh stops the app and opens the new one; "Reabrir para concluir" = the core opens the bundle and exits, so the
+  app quits). The sidebar foot's first row is the web's UpdateRow ("Nova versão · Clique pra atualizar", brand lime)
   while the core's menu has an update line a click acts on (`update` enabled: install or try again; `relaunch`); a click
   sends that id to the core. Hide/show go through the app's hide/unhide, not the window's order: for an app that is not
   active, ordering the window alone did not match the window server's list (mac.rs).
@@ -207,8 +211,10 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   computer, and a machine with two agents is one row (the web adds a line per agent).
 - Dates ("Hoje", weekdays) stay Portuguese; emoji inside message text are monochrome.
 - Menu bar: the real menu bar rendering (icon, menu, clicks from the menu itself) is unverified by scripts (no OS
-  automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. A desktop app and the
-  tray app both running show two menu bar icons (the desktop's core is `deco-chat tray` from PATH, menu only).
+  automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. `deco.chat Desktop.app`
+  (this repo's own release/dev-install) has no CLI inside, so no menu bar icon: only the deco.chat app has one. The
+  release workflow in decocms/chat that builds the deco.chat app was not run from here (only `bundle.sh` with a fake core).
+  An app opened by an update (setup.sh's `open`, "Reabrir") shows its window, as a first install does.
 - Message cards: no "Abrir em tela cheia" for tables, no `#m<id>` scroll-to-message.
   The web collapses "🚀 No ar" deploy cards into a quiet line; the desktop draws them as cards.
 
@@ -248,6 +254,8 @@ Keep `cargo build` warning-free and `cargo test` green.
 ## Package (macOS)
 ```bash
 scripts/bundle.sh          # cargo build --release → target/deco.chat Desktop.app (Info.plist, assets/AppIcon.icns)
+APP_NAME=deco.chat APP_VERSION=<tray-v version> APP_TARGET=<triple> APP_CLI=<deco-chat> APP_HC=<hc> \
+  APP_LICENSES=<herdr-core licenses dir> scripts/bundle.sh   # → target/deco.chat.app: the deco.chat app (decocms/chat CI)
 scripts/release.sh         # bundle + zip + `gh release create v<Cargo version>` on decocms/chat-desktop (bump Cargo.toml first)
 scripts/dev-install.sh     # bundle → /Applications on this Mac; the running app reopens itself on the new build (src/update.rs)
 scripts/install.sh         # a teammate's install: newest release → /Applications (needs `gh auth login`, Apple Silicon)
@@ -255,6 +263,11 @@ scripts/install.sh         # a teammate's install: newest release → /Applicati
 Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's tray app. No bun, no cargo-bundle. Not signed with a
 certificate and not notarized (the linker's ad hoc signature only), so macOS would block a browser download of it; nothing is
 installed by bundle.sh; `install.sh` copies the release to /Applications and drops the download quarantine.
+The deco.chat app (`APP_*`): the same exe as CFBundleExecutable, `deco-chat` and `hc` beside it in Contents/MacOS, herdr-core's
+licenses in Resources/licenses/herdr-core, no LSUIElement (tray.rs switches the activation policy), `codesign --deep` ad hoc.
+decocms/chat's `release-tray.yml` checks out this repo (public) and runs it; setup.sh puts it in ~/Applications/deco.chat.app
+with the LaunchAgent `com.decochat.tray` (`open … --args --menu-bar`). Test it with a fake CLI (`APP_CLI` = a script that
+runs bench/fake-core.sh), never the real one.
 The `deco-chat` CLI is optional: without its session the app logs in as the person and runs live; only native app
 tools and the /mcp fallbacks need the CLI (room files: apps, `$file` data, load as the person).
 

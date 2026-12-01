@@ -1,26 +1,45 @@
 #!/bin/sh
-# deco.chat Desktop.app in target/: a release build wrapped in a macOS bundle by hand (Info.plist, and the icon of
-# decocms/chat's own tray app, tray/icons/icon.icns, copied to assets/AppIcon.icns). No bun, no cargo-bundle.
-# Not signed with a certificate and not notarized (only the linker's ad hoc signature): it runs on this Mac.
-# Copy it to /Applications yourself if you want it there.
-#   scripts/bundle.sh          → target/deco.chat Desktop.app
+# A release build wrapped in a macOS bundle by hand (Info.plist, and the icon of decocms/chat's own tray app,
+# tray/icons/icon.icns, copied to assets/AppIcon.icns). No bun, no cargo-bundle.
+# Not signed with a certificate and not notarized (only an ad hoc signature over the bundle).
+#   scripts/bundle.sh          → target/deco.chat Desktop.app (this repo's own release and dev-install.sh)
 #   open "target/deco.chat Desktop.app"
+# The deco.chat app (decocms/chat's release-tray.yml builds its macOS app with this): the same binary as the app's
+# executable, with the deco-chat CLI and herdr-core (hc) beside it in Contents/MacOS (tray.rs runs that deco-chat as
+# the menu bar core), named deco.chat.app, versioned as the tray-v release (the core compares that version):
+#   APP_NAME=deco.chat APP_VERSION=1.10.14 APP_TARGET=aarch64-apple-darwin APP_CLI=<deco-chat> APP_HC=<hc> \
+#     APP_LICENSES=<dir with herdr-core's LICENSE, THIRD-PARTY-NOTICES> scripts/bundle.sh   → target/deco.chat.app
+# No LSUIElement: the window shows with its Dock icon; in the menu bar only, tray.rs switches the activation policy.
 set -eu
 cd "$(dirname "$0")/.."
-cargo build --release
-APP="target/deco.chat Desktop.app"
-VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+NAME="${APP_NAME:-deco.chat Desktop}"
+VERSION="${APP_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)}"
+case "$VERSION" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "bundle.sh: version '$VERSION' is not x.y.z" >&2; exit 1 ;; esac
+if [ -n "${APP_TARGET:-}" ]; then
+  cargo build --release --target "$APP_TARGET"
+  EXE="target/$APP_TARGET/release/deco-chat-desktop"
+else
+  cargo build --release
+  EXE=target/release/deco-chat-desktop
+fi
+APP="target/$NAME.app"
 rm -rf "${APP:?}"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/deco-chat-desktop "$APP/Contents/MacOS/deco-chat-desktop"
+cp "$EXE" "$APP/Contents/MacOS/deco-chat-desktop"
+[ -z "${APP_CLI:-}" ] || install -m 755 "$APP_CLI" "$APP/Contents/MacOS/deco-chat"
+[ -z "${APP_HC:-}" ] || install -m 755 "$APP_HC" "$APP/Contents/MacOS/hc"
+if [ -n "${APP_LICENSES:-}" ]; then
+  mkdir -p "$APP/Contents/Resources/licenses"
+  cp -R "$APP_LICENSES" "$APP/Contents/Resources/licenses/herdr-core"
+fi
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>deco.chat Desktop</string>
-  <key>CFBundleDisplayName</key><string>deco.chat Desktop</string>
+  <key>CFBundleName</key><string>$NAME</string>
+  <key>CFBundleDisplayName</key><string>$NAME</string>
   <key>CFBundleIdentifier</key><string>com.decocms.chat.desktop</string>
   <key>CFBundleExecutable</key><string>deco-chat-desktop</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -36,6 +55,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
-# ad hoc signature over the whole bundle (Info.plist and resources sealed), so other Macs open it
-codesign --force --sign - "$APP"
+# ad hoc signature over the whole bundle and the programs in it (Info.plist and resources sealed), so other Macs open it
+codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict "$APP"
 echo "$APP ($VERSION, $(du -sh "$APP" | cut -f1))"

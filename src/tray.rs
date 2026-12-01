@@ -61,26 +61,38 @@ fn with_browser(menu: &[Item]) -> Vec<Item> {
 }
 
 /// The core's command (tray/src/main.rs `core_command`): DECO_CHAT_TRAY_CORE (or its old name; words split by
-/// spaces); else the `deco-chat` binary next to this app's executable (or its old name) as `watch --menu`, with
-/// DECO_CHAT_HERDR_DIR=<that dir> and DECO_CHAT_TRAY_VERSION; (not yet: `deco-chat tray` from PATH, see below).
+/// spaces); else the `deco-chat` binary next to this app's executable (or its old name; the deco.chat app of the
+/// tray-v release ships it there) as `watch --menu`, with DECO_CHAT_HERDR_DIR=<that dir> (its `hc`) and
+/// DECO_CHAT_TRAY_VERSION (`app_version`). Unlike the Tauri tray, never `deco-chat tray` from PATH: the app has its own
+/// CLI, and a build without one (`cargo run`, deco.chat Desktop.app) beside the installed app would be a second icon.
 fn core_command() -> Option<Command> {
     let spec = std::env::var("DECO_CHAT_TRAY_CORE").or_else(|_| std::env::var("VIBEBOOK_TRAY_CORE")).ok();
     if spec.is_none() {
-        if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
-            if let Some(cli) = ["deco-chat", "vibebook"].iter().map(|name| dir.join(name)).find(|p| p.exists()) {
-                let mut cmd = Command::new(cli);
-                cmd.args(["watch", "--menu"]).env("DECO_CHAT_HERDR_DIR", &dir).env("DECO_CHAT_TRAY_VERSION", env!("CARGO_PKG_VERSION"));
-                return Some(cmd);
-            }
-        }
+        let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        let cli = ["deco-chat", "vibebook"].iter().map(|name| dir.join(name)).find(|p| p.exists())?;
+        let mut cmd = Command::new(cli);
+        cmd.args(["watch", "--menu"]).env("DECO_CHAT_HERDR_DIR", &dir).env("DECO_CHAT_TRAY_VERSION", app_version(&dir));
+        return Some(cmd);
     }
-    // ponytail: no `deco-chat tray` from PATH while the shipped tray app still runs beside this one (two menu bar
-    // icons); add it back when this app ships the CLI in its bundle and replaces the tray.
     let spec = spec?;
     let mut words = spec.split_whitespace();
     let mut cmd = Command::new(words.next().unwrap_or("deco-chat"));
     cmd.args(words);
     Some(cmd)
+}
+
+/// The app's version for the core (its version line; the update line compares it with the newest tray-v release and
+/// with the app on disk): the bundle's CFBundleShortVersionString (`exe_dir` is Contents/MacOS; the release sets it to
+/// the tray-v version), else this crate's.
+fn app_version(exe_dir: &std::path::Path) -> String {
+    std::fs::read_to_string(exe_dir.join("../Info.plist")).ok().and_then(|p| plist_version(&p)).unwrap_or_else(|| env!("CARGO_PKG_VERSION").into())
+}
+
+/// CFBundleShortVersionString of an Info.plist's text (the core reads it the same way).
+fn plist_version(plist: &str) -> Option<String> {
+    let after = plist.split("<key>CFBundleShortVersionString</key>").nth(1)?;
+    let v = after.trim_start().strip_prefix("<string>")?.split("</string>").next()?.trim();
+    (!v.is_empty()).then(|| v.to_string())
 }
 
 /// Set before a close that must really quit (the update's reopen, a timed run): otherwise closing hides.
@@ -269,6 +281,19 @@ mod tests {
         assert!(update_item(&line(r#"{"id":"update","label":"Instalando atualização…","enabled":false}"#)).is_none());
         assert!(update_item(&line(r#"{"id":"update","label":"O deco.chat não atualizou. Tentar de novo"}"#)).is_some());
         assert_eq!(update_item(&line(r#"{"id":"relaunch","label":"Reabrir para concluir a atualização · deco.chat 0.4.0"}"#)).map(|i| i.id.as_str()), Some("relaunch"));
+    }
+
+    #[test]
+    fn bundle_version() {
+        let plist = "<dict>\n  <key>CFBundleName</key><string>deco.chat</string>\n  <key>CFBundleShortVersionString</key>\n  <string>1.10.14</string>\n</dict>";
+        assert_eq!(plist_version(plist).as_deref(), Some("1.10.14"));
+        assert_eq!(plist_version("<dict><key>CFBundleName</key><string>x</string></dict>"), None);
+        let dir = std::env::temp_dir().join(format!("tray-version-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Contents/MacOS")).unwrap();
+        std::fs::write(dir.join("Contents/Info.plist"), plist).unwrap();
+        assert_eq!(app_version(&dir.join("Contents/MacOS")), "1.10.14");
+        assert_eq!(app_version(&dir), env!("CARGO_PKG_VERSION")); // no Info.plist there
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
