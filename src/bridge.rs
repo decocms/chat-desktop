@@ -561,7 +561,7 @@ impl crate::App {
         match (allow, q.then) {
             (true, Then::Run(job)) => self.app_run(g, job),
             (true, Then::Open { id, url }) => {
-                let _ = std::process::Command::new("open").arg(&url).status();
+                let _ = crate::open_url(&url);
                 self.app_send(g, &rpc_ok(id, json!({})));
             }
             (false, _) => self.app_send(g, &q.cancel),

@@ -69,23 +69,35 @@ fn core_command() -> Option<Command> {
     let spec = std::env::var("DECO_CHAT_TRAY_CORE").or_else(|_| std::env::var("VIBEBOOK_TRAY_CORE")).ok();
     if spec.is_none() {
         let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-        let cli = ["deco-chat", "vibebook"].iter().map(|name| dir.join(name)).find(|p| p.exists())?;
+        let cli = ["deco-chat", "vibebook"].iter().map(|name| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))).find(|p| p.exists())?;
         let mut cmd = Command::new(cli);
         cmd.args(["watch", "--menu"]).env("DECO_CHAT_HERDR_DIR", &dir).env("DECO_CHAT_TRAY_VERSION", app_version(&dir));
-        return Some(cmd);
+        return Some(no_window(cmd));
     }
     let spec = spec?;
     let mut words = spec.split_whitespace();
     let mut cmd = Command::new(words.next().unwrap_or("deco-chat"));
     cmd.args(words);
-    Some(cmd)
+    Some(no_window(cmd))
+}
+
+/// Windows: a console program started from this (windowed) app would open a console window; CREATE_NO_WINDOW.
+#[cfg_attr(not(windows), allow(unused_mut))]
+fn no_window(mut cmd: Command) -> Command {
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    cmd
 }
 
 /// The app's version for the core (its version line; the update line compares it with the newest tray-v release and
 /// with the app on disk): the bundle's CFBundleShortVersionString (`exe_dir` is Contents/MacOS; the release sets it to
-/// the tray-v version), else this crate's.
+/// the tray-v version), else the one the build was given (`DECO_CHAT_APP_VERSION`: scripts/package.sh on Windows and
+/// Linux, which have no Info.plist), else this crate's.
 fn app_version(exe_dir: &std::path::Path) -> String {
-    std::fs::read_to_string(exe_dir.join("../Info.plist")).ok().and_then(|p| plist_version(&p)).unwrap_or_else(|| env!("CARGO_PKG_VERSION").into())
+    std::fs::read_to_string(exe_dir.join("../Info.plist"))
+        .ok()
+        .and_then(|p| plist_version(&p))
+        .unwrap_or_else(|| option_env!("DECO_CHAT_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).into())
 }
 
 /// CFBundleShortVersionString of an Info.plist's text (the core reads it the same way).
@@ -113,13 +125,33 @@ pub fn quitting() -> bool {
 pub fn show(ctx: &egui::Context, focus: bool) {
     eprintln!("tray: show the window");
     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-    crate::mac::show_window(focus);
+    show_window(ctx, focus);
 }
 
 /// Hides the window and its Dock icon: the app stays in the menu bar.
-pub fn hide() {
+pub fn hide(ctx: &egui::Context) {
     eprintln!("tray: hide the window (menu bar only)");
+    #[cfg(target_os = "macos")]
+    let _ = ctx;
+    #[cfg(target_os = "macos")]
     crate::mac::hide_window();
+    #[cfg(not(target_os = "macos"))]
+    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+}
+
+/// The window on screen: macOS through the app (mac.rs: Dock icon, unhide); elsewhere the window itself.
+pub fn show_window(ctx: &egui::Context, focus: bool) {
+    #[cfg(target_os = "macos")]
+    let _ = ctx;
+    #[cfg(target_os = "macos")]
+    crate::mac::show_window(focus);
+    #[cfg(not(target_os = "macos"))]
+    {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        if focus {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
 }
 
 pub struct Tray {

@@ -420,7 +420,7 @@ impl App {
             }
             Some("sandbox") => {
                 let url = format!("{origin}/settings?room={room}#cloud");
-                let _ = std::process::Command::new("open").arg(url).spawn();
+                let _ = crate::open_url(&url);
             }
             Some(_) => {
                 ui.ctx().copy_text(format!("Read {origin}/llms.txt and set up deco.chat for this project. Room: {origin}/b/{room}"));

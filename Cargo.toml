@@ -17,12 +17,13 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.2"
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
-wry = { version = "0.58", default-features = false }
 # Already in the tree through egui-winit's clipboard: image paste (arboard), thumbnails and Twemoji decoding (image).
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico"] }
 # The menu bar icon (src/tray.rs): the crates the tray app's Tauri uses (tray-icon brings muda, its menus).
 tray-icon = { version = "0.25", default-features = false }
+# Already in the tree through eframe: scripted runs open as an accessory app (main.rs, macOS), and examples/webview.rs.
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 
 # The native file picker and the ⌘V watch (paste of an image): AppKit, already in the tree through wry/arboard.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -34,8 +35,16 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 # The same objc2 0.6 family as above (bindings only, no new transitive crate); mac-notification-sys / notify-rust
 # compile Objective-C with the deprecated NSUserNotification and only report a click by blocking a thread.
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger"] }
-# Already in the tree through eframe: scripted runs open as an accessory app (main.rs), and examples/webview.rs.
-winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+
+# Room apps' webview (apps.rs): WKWebView on macOS, WebView2 on Windows; none on Linux (apps.rs `nowebview`).
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+wry = { version = "0.58", default-features = false }
+
+# Linux: X11 and Wayland windows (eframe's own defaults, off above with its other defaults); the tray over D-Bus
+# StatusNotifierItem (ksni: its own thread, no gtk loop, no libappindicator).
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.36.2", default-features = false, features = ["x11", "wayland"] }
+tray-icon = { version = "0.25", default-features = false, features = ["ksni"] }
 
 [profile.release]
 lto = true

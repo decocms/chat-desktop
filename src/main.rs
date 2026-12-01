@@ -1,3 +1,5 @@
+// Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod actions;
 mod agents;
 mod api;
@@ -14,6 +16,7 @@ mod icons;
 mod jobs;
 mod update;
 #[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))] // notify.rs leaves its outputs out of tests
 mod mac;
 mod live;
 mod login;
@@ -467,7 +470,7 @@ struct OpenApp {
     html: Option<String>,
     /// The host context's `toolInfo.tool` (fetch_app).
     tool: serde_json::Value,
-    view: Option<wry::WebView>,
+    view: Option<apps::WebView>,
     rect: egui::Rect,
     since: Instant,
     /// The MCP Apps host (bridge.rs) and the sender its webview's IPC writes to (taken when the view is built).
@@ -610,11 +613,12 @@ impl App {
             tray_steps: 0,
             tray_row_click: false,
         };
+        #[cfg(target_os = "macos")]
         mac::watch_reopen(&cc.egui_ctx);
         if app.start_hidden && app.tray.is_none() {
             eprintln!("tray: no menu bar core, so the window opens");
             app.start_hidden = false;
-            mac::show_window(false);
+            tray::show_window(&cc.egui_ctx, false);
         }
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
@@ -1292,13 +1296,17 @@ impl App {
         // started hidden: the first frame (which eframe shows once painted) at alpha 0, then hide the app
         if self.start_hidden {
             if ctx.cumulative_frame_nr() == 0 {
+                #[cfg(target_os = "macos")]
                 mac::window_alpha(0.0);
+                #[cfg(not(target_os = "macos"))]
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                 ctx.request_repaint();
             } else {
                 self.start_hidden = false;
-                tray::hide();
+                tray::hide(ctx);
             }
         }
+        #[cfg(target_os = "macos")]
         if mac::take_reopen() {
             tray::show(ctx, focus);
         }
@@ -1311,7 +1319,7 @@ impl App {
         }
         if ctx.input(|i| i.viewport().close_requested()) && !tray::quitting() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            tray::hide();
+            tray::hide(ctx);
         }
     }
 
@@ -1328,6 +1336,7 @@ impl App {
         match step {
             "close" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             "row" => self.tray_row_click = true,
+            #[cfg(target_os = "macos")]
             "reopen" => mac::simulate_reopen(),
             id => {
                 if let Some(t) = &self.tray {
@@ -1924,7 +1933,7 @@ impl App {
                             match (app, link) {
                                 (Some(a), _) => open_app = Some(a),
                                 (None, Some(url)) => {
-                                    let _ = std::process::Command::new("open").arg(url).status();
+                                    let _ = open_url(url);
                                 }
                                 _ => open_pins = true,
                             }
@@ -3387,8 +3396,10 @@ fn main() -> eframe::Result {
     // Started from the menu bar (`--menu-bar`, what a login LaunchAgent passes): no Dock icon until the window opens.
     let scripted = !cache_on();
     let hidden = start_hidden();
+    #[cfg(target_os = "macos")]
     let dock = std::env::var_os("DECO_NOTIFY_DEMO").is_some();
     let opts = eframe::NativeOptions {
+        #[cfg(target_os = "macos")]
         event_loop_builder: (scripted || hidden).then(|| -> eframe::EventLoopBuilderHook {
             Box::new(move |b| {
                 use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
@@ -3412,6 +3423,20 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("deco.chat", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}
+
+/// A URL in the default browser: `open` (macOS), `xdg-open` (Linux), Windows' URL handler (not `cmd /c start`,
+/// which would read a `&` in the URL as its own).
+pub(crate) fn open_url(url: &str) -> std::io::Result<std::process::ExitStatus> {
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(windows)]
+    let mut cmd = std::process::Command::new("rundll32");
+    #[cfg(windows)]
+    cmd.arg("url.dll,FileProtocolHandler");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(url).status()
 }
 
 /// `--menu-bar` or DECO_START_HIDDEN=1: start in the menu bar only (the login LaunchAgent). Any other launch shows
