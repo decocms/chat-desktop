@@ -1465,6 +1465,22 @@ impl App {
     }
 }
 
+/// The menu bar panel's limits: your agent (the room's `callable` rows of yours) whose `context` reports the most
+/// meters, as people.rs's hover card; with "@name · Claude Code".
+fn my_limits(v: &serde_json::Value, me: &str, now_ms: i64) -> Option<(Vec<(&'static str, u8, String)>, String)> {
+    let rows = v["callable"].as_array()?;
+    let (row, sections) = rows
+        .iter()
+        .filter(|r| r["email"].as_str().is_some_and(|e| e.eq_ignore_ascii_case(me)))
+        .map(|r| (r, people::context_sections(&r["context"], now_ms)))
+        .max_by_key(|(_, s)| s.len())?;
+    if sections.is_empty() {
+        return None;
+    }
+    let kind = if row["kind"] == "codex" { "Codex" } else { "Claude Code" };
+    Some((sections, format!("@{} · {kind}", row["name"].as_str().unwrap_or("agent"))))
+}
+
 impl App {
     /// Where the person is, for notify.rs: the window's focus, the open room and thread, and whether Home covers it.
     fn here(&self, ctx: &egui::Context) -> notify::Here {
@@ -1576,6 +1592,11 @@ impl App {
         m.rooms = self.rooms.clone();
         m.online = online.len();
         m.busy = self.rooms.iter().filter(|r| r.busy_until > now).count();
+        // limits are the account's: any room's agents read will do; keep the last ones while another room has none
+        if let Some((sections, of)) = self.nav.agents.as_ref().and_then(|(_, v)| my_limits(v, &me, now)) {
+            m.limits = sections;
+            m.limits_of = of;
+        }
         m.theme = self.theme.clone();
         let after = panel::size(&m);
         drop(m);
@@ -3640,5 +3661,24 @@ mod tests {
         assert_eq!(day_label(d(2026, 11, 28), today), "Ontem");
         assert_eq!(day_label(d(2026, 11, 18), today), "quarta, 18 de nov.");
         assert_eq!(day_label(d(2025, 1, 6), today), "segunda, 6 de jan. de 2025");
+    }
+}
+
+#[cfg(test)]
+mod limits_tests {
+    use serde_json::json;
+
+    #[test]
+    fn panel_limits_are_your_agents() {
+        let now = 1_800_000_000_000i64;
+        let v = json!({"callable": [
+            {"name": "outro", "email": "b@x", "kind": "claude", "context": {"tokens": 1, "window": 2, "limits": {"five_hour": {"p": 90, "r": now / 1000 + 60}}}},
+            {"name": "claude", "email": "A@x", "kind": "claude", "context": {"tokens": 50000, "window": 200000, "limits": {"five_hour": {"p": 41.6, "r": now / 1000 + 60}, "seven_day": {"p": 12, "r": now / 1000 + 3600}}}},
+            {"name": "claude-2", "email": "a@x", "kind": "codex", "context": null}
+        ]});
+        let (s, of) = super::my_limits(&v, "a@x", now).unwrap();
+        assert_eq!(of, "@claude · Claude Code");
+        assert_eq!(s.iter().map(|x| x.1).collect::<Vec<_>>(), vec![25, 42, 12]);
+        assert!(super::my_limits(&json!({"callable": []}), "a@x", now).is_none());
     }
 }

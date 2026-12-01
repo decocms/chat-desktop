@@ -57,6 +57,10 @@ pub struct Model {
     pub rooms: Vec<RoomRef>,
     pub online: usize,
     pub busy: usize,
+    /// Your agent's plan limits and context (people::context_sections of its `context`), with whose they are
+    /// ("@claude · Claude Code"): the hover card's meters. Empty: no agent of yours reported them yet.
+    pub limits: Vec<(&'static str, u8, String)>,
+    pub limits_of: String,
     /// (your company's domain, rooms open to it you haven't joined); None until read (or no domain).
     pub org: Option<(String, usize)>,
     /// Your messages per day, oldest first, today last; None while counting.
@@ -172,7 +176,8 @@ pub fn height(m: &Model) -> f32 {
     let waits = top_waits(&m.waits, 3).len().max(1) as f32;
     let rooms = recent_rooms(&m.rooms, 3).len().max(1) as f32;
     let update = if m.update.is_some() { 56.0 } else { 0.0 };
-    HEADER + update + HERO + 12.0 + STATS + 20.0 + (SECTION + waits * ROW) + 10.0 + (SECTION + rooms * ROW) + 8.0 + FOOT
+    let limits = if m.limits.is_empty() { 0.0 } else { SECTION + m.limits.len() as f32 * METER + 10.0 };
+    HEADER + update + HERO + 12.0 + STATS + 20.0 + limits + (SECTION + waits * ROW) + 10.0 + (SECTION + rooms * ROW) + 8.0 + FOOT
 }
 
 /// The window's size: the card and its shadow's room.
@@ -194,6 +199,7 @@ const STATS: f32 = 58.0;
 const SECTION: f32 = 30.0;
 const ROW: f32 = 50.0;
 const FOOT: f32 = 56.0;
+const METER: f32 = 34.0;
 
 // ---- App's side: opening, the snapshot, the reads ----
 
@@ -476,6 +482,23 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
         ui.interact(r, egui::Id::new(("panel_tile", i)), Sense::hover()).on_hover_text(tip.as_str());
     }
     y += STATS + 20.0;
+
+    // 3b. your agent's limits (the plan's 5 h and week windows, its context), as the People hover card's meters
+    if !m.limits.is_empty() {
+        section(&painter, x0, y, tr("Limites"), None, &p);
+        painter.text(pos2(x1, y + 9.0), egui::Align2::RIGHT_CENTER, &m.limits_of, FontId::proportional(11.5), p.subtle_fg);
+        y += SECTION;
+        for (label, pct, detail) in &m.limits {
+            painter.text(pos2(x0, y + 8.0), egui::Align2::LEFT_CENTER, *label, semibold(12.5), p.foreground);
+            painter.text(pos2(x1, y + 8.0), egui::Align2::RIGHT_CENTER, detail, FontId::proportional(12.0), p.muted_fg);
+            let bar = Rect::from_min_size(pos2(x0, y + 19.0), vec2(x1 - x0, 6.0));
+            let tone = if *pct >= 80 { p.bad } else if *pct >= 60 { p.series[3] } else { p.brand };
+            painter.rect_filled(bar, 3.0, p.muted);
+            painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * *pct as f32 / 100.0, bar.height())), 3.0, tone);
+            y += METER;
+        }
+        y += 10.0;
+    }
 
     // 4. waiting on you
     let waits = top_waits(&m.waits, 3);
