@@ -51,6 +51,8 @@ pub enum Icon {
     /// untitled-ui laptop-01 and cloud-01 (the agent picker's Computador / Nuvem).
     Laptop,
     Cloud,
+    /// untitled-ui link-external-01 (a doc app's "Abrir no painel Apps").
+    LinkExternal,
 }
 
 /// Draws `icon` centred in `rect` at `size` px.
@@ -212,6 +214,17 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::Pencil => {
             line(&[(17.0, 3.0), (21.0, 7.0), (7.5, 20.5), (2.0, 22.0), (3.5, 16.5), (17.0, 3.0)]);
             line(&[(15.0, 5.0), (19.0, 9.0)]);
+        }
+        Icon::LinkExternal => {
+            line(&[(15.0, 3.0), (21.0, 3.0), (21.0, 9.0)]);
+            line(&[(21.0, 3.0), (12.0, 12.0)]);
+            line(&[(10.0, 5.0), (7.0, 5.0)]);
+            arc(7.0, 9.0, 4.0, 180.0, 270.0);
+            line(&[(3.0, 9.0), (3.0, 17.0)]);
+            arc(7.0, 17.0, 4.0, 90.0, 180.0);
+            line(&[(7.0, 21.0), (15.0, 21.0)]);
+            arc(15.0, 17.0, 4.0, 0.0, 90.0);
+            line(&[(19.0, 17.0), (19.0, 14.0)]);
         }
         Icon::Expand => {
             line(&[(15.0, 3.0), (21.0, 3.0), (21.0, 9.0)]);

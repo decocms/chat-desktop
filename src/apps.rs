@@ -29,6 +29,28 @@ pub fn doc_marker(line: &str) -> Option<&str> {
     (conn.eq_ignore_ascii_case("room") && valid_name(name)).then_some(name)
 }
 
+/// The marker's height (web DocumentApp.svelte): `|p` 240, `|g` 680, else (`|m`, none) 420.
+pub fn doc_height(line: &str) -> f32 {
+    match doc_size(line) {
+        'p' => 240.0,
+        'g' => 680.0,
+        _ => 420.0,
+    }
+}
+
+/// `p`, `m` or `g` (none = `m`), as the web's documentAppMarkers.
+pub fn doc_size(line: &str) -> char {
+    let t = line.trim().to_ascii_lowercase();
+    ['p', 'g'].into_iter().find(|c| t.ends_with(&format!("|{c}]]"))).unwrap_or('m')
+}
+
+/// The marker line with another size (web resizeDocumentApp): `[[app:room/x|g]]`.
+pub fn doc_resized(line: &str, size: char) -> String {
+    let t = line.trim().trim_end_matches("]]");
+    let base = t.rsplit_once('|').filter(|(_, s)| s.len() == 1).map_or(t, |(b, _)| b);
+    format!("{base}|{size}]]")
+}
+
 /// A pin of kind app (web pins/model.ts pinAppTarget): `<tool>` (a room app) or `<connection id>/<tool>`, the
 /// connection 12 hex chars (or `room`). Some((None, tool)) for a room app.
 pub fn pin_app(r: &str) -> Option<(Option<String>, String)> {
@@ -121,6 +143,71 @@ pub fn bounds(r: egui::Rect, zoom: f32) -> wry::Rect {
     }
 }
 
+/// An egui popup, menu or modal (an Area above the panels: Middle or Foreground) over `r`: a webview there would cover
+/// it (AppKit draws it above egui's GL surface), so the caller hides it while that's open. Last frame's rects.
+pub fn covered(ctx: &egui::Context, r: egui::Rect) -> bool {
+    ctx.memory(|m| {
+        m.areas()
+            .visible_layer_ids()
+            .into_iter()
+            .filter(|l| matches!(l.order, egui::Order::Middle | egui::Order::Foreground))
+            .filter_map(|l| m.area_rect(l.id))
+            .any(|a| a.intersects(r))
+    })
+}
+
+/// A doc's inline app sits in this NSView, the part of the doc that shows it: the webview (its child, full size) is cut
+/// at its edges, so a half-scrolled app never draws over the doc bar or out of the pane. Leaves the window on drop.
+pub struct Clip(objc2::rc::Retained<objc2_app_kit::NSView>);
+
+impl Clip {
+    pub fn new(parent: &impl HasWindowHandle) -> Option<Self> {
+        use objc2::MainThreadOnly;
+        use objc2_app_kit::NSView;
+        let wry::raw_window_handle::RawWindowHandle::AppKit(h) = parent.window_handle().ok()?.as_raw() else { return None };
+        let mtm = objc2::MainThreadMarker::new()?;
+        // SAFETY: the handle's ns_view is eframe's live content view (main thread, inside its frame).
+        let root: &NSView = unsafe { h.ns_view.cast().as_ref() };
+        let view = NSView::initWithFrame(NSView::alloc(mtm), objc2_foundation::NSRect::ZERO);
+        view.setWantsLayer(true);
+        view.setClipsToBounds(true);
+        root.addSubview(&view);
+        Some(Self(view))
+    }
+
+    /// Shows the part `vis` (egui points) of the app whose whole rect is `full`; None hides it.
+    pub fn place(&self, view: &WebView, full: egui::Rect, vis: Option<egui::Rect>, zoom: f32) {
+        let Some(vis) = vis else { return self.0.setHidden(true) };
+        self.place_frame(vis, zoom);
+        // the webview's bounds are relative to this view (wry flips them)
+        let _ = view.set_bounds(bounds(full.translate(-vis.min.to_vec2()), zoom));    }
+
+    /// This view over `vis` (egui points), shown.
+    pub fn place_frame(&self, vis: egui::Rect, zoom: f32) {
+        use objc2_foundation::{NSPoint, NSRect, NSSize};
+        let Some(root) = (unsafe { self.0.superview() }) else { return };
+        let (x, y, w, h) = ((vis.min.x * zoom) as f64, (vis.min.y * zoom) as f64, (vis.width() * zoom) as f64, (vis.height() * zoom) as f64);
+        let y = if root.isFlipped() { y } else { root.frame().size.height - y - h };
+        self.0.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)));
+        self.0.setHidden(false);
+    }
+}
+
+impl HasWindowHandle for Clip {
+    fn window_handle(&self) -> Result<wry::raw_window_handle::WindowHandle<'_>, wry::raw_window_handle::HandleError> {
+        use wry::raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WindowHandle};
+        let raw = RawWindowHandle::AppKit(AppKitWindowHandle::new(std::ptr::NonNull::from(&*self.0).cast()));
+        // SAFETY: the view lives as long as self.
+        Ok(unsafe { WindowHandle::borrow_raw(raw) })
+    }
+}
+
+impl Drop for Clip {
+    fn drop(&mut self) {
+        self.0.removeFromSuperview();
+    }
+}
+
 /// A WKWebView as a subview of eframe's own window (no second window, no browser engine of ours).
 /// HTML loads with a null origin: it can't read deco.chat cookies or call our APIs with a session. The only way out
 /// is the MCP Apps bridge (src/bridge.rs): the page's `parent.postMessage` of JSON-RPC goes to `ipc` as text, and
@@ -208,6 +295,9 @@ mod tests {
         assert_eq!(doc_marker("[[app:rituals/board]]"), None);
         assert_eq!(doc_marker("[[app:room/<nome>]]"), None);
         assert_eq!(doc_marker("veja [[app:room/x]]"), None);
+        assert_eq!((doc_height("[[app:room/x|P]]"), doc_height("[[app:room/x]]"), doc_height("[[app:room/x|g]]")), (240.0, 420.0, 680.0));
+        assert_eq!(doc_resized(" [[app:room/x]]", 'g'), "[[app:room/x|g]]");
+        assert_eq!(doc_resized("[[app:room/x|m]]", 'p'), "[[app:room/x|p]]");
         assert_eq!(card_link("#app:room/topbar"), Some("topbar"));
         assert_eq!(card_link("#app:room/../x y"), None);
         assert_eq!(card_link("https://x"), None);

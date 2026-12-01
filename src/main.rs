@@ -59,6 +59,8 @@ enum Cmd {
     Post { room: String, thread: String, text: String, files: Vec<String> },
     /// A room app (conn None) or a connection's MCP app: its HTML and tool.
     App { room: String, name: String, conn: Option<String> },
+    /// A room app for the doc (`[[app:room/<name>]]` with no `.json`): its HTML and tool, or why not.
+    DocWeb { room: String, name: String },
     /// Key: None = the native pane's app, Some(name) = the doc's inline app `name`.
     Tool(native_app::Call, Option<String>),
     /// A room's `apps/<name>.json` spec.
@@ -88,6 +90,7 @@ enum Ev {
     Room(Room),
     Posted(String),
     App { name: String, html: String, tool: serde_json::Value },
+    DocWeb { room: String, name: String, r: Result<(String, serde_json::Value), String> },
     Tool(native_app::Call, Option<String>, Result<serde_json::Value, String>),
     Spec { name: String, key: Option<String>, r: Result<serde_json::Value, String> },
     File { key: Option<String>, r: Result<String, String> },
@@ -203,6 +206,10 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     Ev::Live(true)
                 }),
                 Cmd::App { room, name, conn } => apps::fetch_app(&client, &origin, &room, conn.as_deref(), &name).map(|(html, tool)| Ev::App { name, html, tool }),
+                Cmd::DocWeb { room, name } => {
+                    let r = apps::fetch_app(&client, &origin, &room, None, &name).map_err(|e| format!("{e:#}"));
+                    Ok(Ev::DocWeb { room, name, r })
+                }
                 Cmd::Tool(c, key) => {
                     let r = client.call(&c.name, c.args.clone()).map_err(|e| format!("{e:#}"));
                     Ok(Ev::Tool(c, key, r))
@@ -399,9 +406,34 @@ struct App {
 
 enum DocApp {
     Loading,
-    /// No `apps/<name>.json`: the line stays a button that opens `apps/<name>.html`.
+    /// No `apps/<name>.json` and its `apps/<name>.html` failed to embed: the line stays a button that opens it.
     Missing,
     App(NativeApp),
+    /// `apps/<name>.html` embedded in the doc (web DocumentApp), with its HTML to rebuild it after a teardown.
+    Web(Box<OpenApp>, String),
+}
+
+impl DocApp {
+    /// Out of sight (another room, the pane closed): its webview goes, the HTML stays for the next time it shows.
+    fn park(self) -> Self {
+        match self {
+            DocApp::Web(a, html) if a.view.is_some() => {
+                let tool = a.tool.clone();
+                DocApp::Web(Box::new(OpenApp::new(None, &a.name).inline(html.clone(), tool)), html)
+            }
+            d => d,
+        }
+    }
+}
+
+/// The pane's app or a doc's inline one, by its opening (generation).
+fn web_app<'a>(pane: &'a mut Option<OpenApp>, docs: &'a mut HashMap<String, DocApp>, g: u64) -> Option<&'a mut OpenApp> {
+    pane.as_mut().filter(|a| a.generation == g).or_else(|| {
+        docs.values_mut().find_map(|d| match d {
+            DocApp::Web(a, _) if a.generation == g => Some(&mut **a),
+            _ => None,
+        })
+    })
 }
 
 const DOC_MIN: f32 = 260.0;
@@ -428,6 +460,44 @@ struct OpenApp {
     page_eval: Option<Arc<std::sync::Mutex<Option<String>>>>,
     /// DECO_PROBE=write_app_post: the page's post button was pressed.
     poked: bool,
+    /// In the doc (web DocumentApp, displayMode inline) rather than the pane.
+    inline: bool,
+    /// The part of `rect` on screen (NOTHING: hidden); a doc app's clipping view, dropped after `view`.
+    visible: egui::Rect,
+    clip: Option<apps::Clip>,
+    /// The frame that last laid it out in the doc: one that wasn't is torn down (App::sweep_doc_apps).
+    shown: u64,
+}
+
+impl OpenApp {
+    fn new(conn: Option<String>, name: &str) -> Self {
+        static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let (bridge, ipc) = bridge::Bridge::new(conn, name.into());
+        OpenApp {
+            name: name.into(),
+            html: None,
+            tool: serde_json::Value::Null,
+            view: None,
+            rect: egui::Rect::NOTHING,
+            since: Instant::now(),
+            bridge,
+            ipc: Some(ipc),
+            generation: GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            snap: None,
+            page: serde_json::Value::Null,
+            page_eval: None,
+            poked: false,
+            inline: false,
+            visible: egui::Rect::NOTHING,
+            clip: None,
+            shown: 0,
+        }
+    }
+
+    fn inline(mut self, html: String, tool: serde_json::Value) -> Self {
+        (self.html, self.tool, self.inline) = (Some(html), tool, true);
+        self
+    }
 }
 
 impl App {
@@ -567,7 +637,8 @@ impl App {
         if self.room_id.as_deref() != Some(id) {
             if let Some(old) = self.room_id.take() {
                 self.history.push((old.clone(), self.view.clone()));
-                let parked = (std::mem::take(&mut self.doc_apps), std::mem::take(&mut self.cards));
+                let docs = std::mem::take(&mut self.doc_apps).into_iter().map(|(k, d)| (k, d.park())).collect();
+                let parked = (docs, std::mem::take(&mut self.cards));
                 self.stash.insert(old, parked);
             }
             self.room_id = Some(id.to_string());
@@ -681,28 +752,11 @@ impl App {
 
     /// A room app (`conn` None: `apps/<name>.html`) or the MCP app `name` of connection `conn`, in the doc pane.
     fn open_app_in(&mut self, conn: Option<String>, name: &str) {
-        static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let Some(room) = self.room_id.clone() else { return };
         self.show_doc = true;
         self.native = None;
         self.nav.side = None; // the app takes the right pane, as the web's apps panel
-        let (bridge, ipc) = bridge::Bridge::new(conn.clone(), name.into());
-        let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.app = Some(OpenApp {
-            name: name.into(),
-            html: None,
-            tool: serde_json::Value::Null,
-            view: None,
-            rect: egui::Rect::NOTHING,
-            since: Instant::now(),
-            bridge,
-            ipc: Some(ipc),
-            generation,
-            snap: None,
-            page: serde_json::Value::Null,
-            page_eval: None,
-            poked: false,
-        });
+        self.app = Some(OpenApp::new(conn.clone(), name));
         self.tx.send(Cmd::App { room, name: name.into(), conn }).ok();
     }
 
@@ -796,13 +850,30 @@ impl App {
                         let (a, calls) = NativeApp::from_spec(&name, spec);
                         self.start_native(a, calls, key);
                     }
-                    Err(e) => match key {
-                        Some(k) => {
+                    Err(e) => match (key, self.room_id.clone()) {
+                        // no `.json`: its `apps/<name>.html` goes in the doc, as the web's DocumentApp
+                        (Some(name), Some(room)) => {
+                            self.tx.send(Cmd::DocWeb { room, name }).ok();
+                        }
+                        (Some(k), None) => {
                             self.doc_apps.insert(k, DocApp::Missing);
                         }
-                        None => self.error = Some(e),
+                        (None, _) => self.error = Some(e),
                     },
                 },
+                Ev::DocWeb { room, name, r } => {
+                    let docs = if self.room_id.as_deref() == Some(&room) { Some(&mut self.doc_apps) } else { self.stash.get_mut(&room).map(|s| &mut s.0) };
+                    let app = match r {
+                        Ok((html, tool)) => DocApp::Web(Box::new(OpenApp::new(None, &name).inline(html.clone(), tool)), html),
+                        Err(e) => {
+                            eprintln!("doc app {name}: {e}");
+                            DocApp::Missing
+                        }
+                    };
+                    if let Some(d) = docs {
+                        d.insert(name, app);
+                    }
+                }
                 Ev::File { key, r } => {
                     if let Some(a) = self.app_for(&key) {
                         a.file_loaded(r);
@@ -1085,6 +1156,7 @@ impl eframe::App for App {
         let t0 = Instant::now();
         update::tick(ui.ctx(), cache_on());
         self.frame(ui, frame);
+        self.sweep_doc_apps(ui.ctx().cumulative_frame_nr());
         self.time_frames(ui.ctx(), t0.elapsed());
     }
 
@@ -1179,7 +1251,7 @@ impl App {
         if self.show_doc {
             // Web sizes (web/features/room-layout/model.ts): 260 ≤ doc ≤ room − sidebar − 320 of chat, 380 by default.
             // A doc with dashboards in it starts at half the room (up to 720 pt) until the edge is dragged.
-            let wide = self.native.is_some() || self.doc_apps.values().any(|a| matches!(a, DocApp::App(_)));
+            let wide = self.native.is_some() || self.doc_apps.values().any(|a| matches!(a, DocApp::App(_) | DocApp::Web(..)));
             if wide && self.doc_w == DOC_DEFAULT && self.resize_from.is_none() {
                 self.doc_w = (rest.width() * 0.5).clamp(DOC_DEFAULT, 720.0);
             }
@@ -2016,6 +2088,8 @@ impl App {
         };
         let doc = if epic.is_some() { tasks_slot(&raw) } else { raw.clone() };
         let (mut calls, mut want, mut settled, mut act) = (vec![], vec![], false, None);
+        // the doc's HTML apps laid out this frame (name, opening, rect, the doc's visible part) and a marker resized
+        let (mut webs, mut resize) = (vec![], None);
         egui::CentralPanel::default_margins()
             .frame(Frame::new().fill(p.background).stroke(Stroke::new(1.0, p.border)))
             .show(ui, |ui| {
@@ -2061,7 +2135,22 @@ impl App {
                                         calls.extend(a.ui(ui, p).into_iter().map(|c| (c, name.to_string())));
                                         ui.add_space(6.0);
                                     }
-                                    Some(DocApp::Missing) => {
+                                    // ponytail: one webview per name, so a second marker of the same app is a button
+                                    Some(DocApp::Web(a, _)) if !webs.iter().any(|w: &(String, u64, egui::Rect, egui::Rect)| w.0 == name) => {
+                                        let g = a.generation;
+                                        if std::env::var("DECO_DOC_APP").is_ok_and(|n| n == name) {
+                                            ui.scroll_to_rect(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(1.0, 1.0)), Some(egui::Align::TOP));
+                                        }
+                                        let (size, panel, rect) = self.doc_web(ui, name, line, g, p);
+                                        if panel {
+                                            open = Some(name.to_string());
+                                        }
+                                        if let Some(s) = size {
+                                            resize = Some((line.to_string(), s));
+                                        }
+                                        webs.push((name.to_string(), g, rect, ui.clip_rect()));
+                                    }
+                                    Some(DocApp::Missing | DocApp::Web(..)) => {
                                         if ui.add(egui::Button::new(format!("▶ Abrir {name}")).fill(p.muted).stroke(Stroke::new(1.0, p.border))).clicked() {
                                             open = Some(name.to_string());
                                         }
@@ -2082,7 +2171,7 @@ impl App {
                             settled = !self.doc_apps.is_empty()
                                 && self.doc_apps.values().all(|a| match a {
                                     DocApp::App(a) => a.file_request().is_none(),
-                                    DocApp::Missing => true,
+                                    DocApp::Missing | DocApp::Web(..) => true,
                                     DocApp::Loading => false,
                                 });
                             if settled {
@@ -2099,6 +2188,17 @@ impl App {
         if let Some(a) = act {
             self.task_act(a);
         }
+        if let Some((line, size)) = resize {
+            // the web's resizeDocumentApp: the marker's `|p`/`|m`/`|g`, saved as the person like a doc edit
+            let text = raw.replacen(line.as_str(), &apps::doc_resized(&line, size), 1);
+            self.send_doc(text, epic.as_ref().map_or("", |e| e.id.as_str()));
+        }
+        if self.app.is_none() {
+            for (name, g, rect, clip) in webs {
+                self.app_bridge(ui.ctx(), g, rect);
+                self.place_doc_web(ui.ctx(), frame, &name, rect, clip);
+            }
+        }
         for (c, key) in calls {
             self.tx.send(Cmd::Tool(c, Some(key))).ok();
         }
@@ -2113,6 +2213,88 @@ impl App {
                 ..100 => ui.ctx().request_repaint(),
                 100 => eprintln!("doc pane: {:?}/frame (avg of 100)", self.doc_bench.1 / 100),
                 _ => {}
+            }
+        }
+    }
+
+    /// A doc's HTML app as the web's DocumentApp: edge to edge, a rule above and below, a muted 40 pt bar (its name, the
+    /// height select, open in the Apps panel), the app's question when it asks, then its frame (240 / 420 / 680 pt).
+    /// Returns (a new size, open in the pane, the frame's rect); the webview goes there after the doc (place_doc_web).
+    fn doc_web(&mut self, ui: &mut egui::Ui, name: &str, line: &str, g: u64, p: &Palette) -> (Option<char>, bool, egui::Rect) {
+        ui.add_space(12.0); // my-3
+        let x = ui.clip_rect().x_range(); // -mx-4: the doc's whole width
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+        let head = egui::Rect::from_x_y_ranges(x, bar.y_range());
+        let painter = ui.painter().clone();
+        painter.rect_filled(head, 0.0, p.muted);
+        painter.hline(x, head.min.y, Stroke::new(1.0, p.border));
+        let open = egui::Rect::from_center_size(pos2(head.max.x - 30.0, head.center().y), Vec2::splat(28.0));
+        let r = ui.interact(open, egui::Id::new(("doc_app_open", name)), Sense::click());
+        if r.hovered() {
+            painter.rect_filled(open, 8.0, p.accent);
+        }
+        icons::paint(&painter, open, Icon::LinkExternal, 16.0, p.foreground);
+        let panel = r.on_hover_text(i18n::tr("Abrir no painel Apps")).clicked();
+        let sizes = [('p', "Pequeno"), ('m', "Médio"), ('g', "Grande")];
+        let (cur, mut pick) = (apps::doc_size(line), apps::doc_size(line));
+        let label = sizes.iter().find(|s| s.0 == cur).map_or("", |s| i18n::tr(s.1));
+        let select = egui::Rect::from_min_max(pos2(open.min.x - 92.0, open.min.y), pos2(open.min.x - 8.0, open.max.y));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(select).layout(Layout::right_to_left(Align::Center)), |ui| {
+            egui::ComboBox::from_id_salt(("doc_app_size", name)).selected_text(RichText::new(label).size(12.0)).width(76.0).show_ui(ui, |ui| {
+                for (s, l) in sizes {
+                    ui.selectable_value(&mut pick, s, i18n::tr(l));
+                }
+            });
+        });
+        let title = egui::Rect::from_min_max(pos2(head.min.x + 16.0, head.min.y), pos2(select.min.x - 8.0, head.max.y));
+        painter.with_clip_rect(title.intersect(ui.clip_rect())).text(title.left_center(), egui::Align2::LEFT_CENTER, name, semibold(14.0), p.foreground);
+        self.app_question(ui, g, p);
+        let (frame, _) = ui.allocate_exact_size(vec2(ui.available_width(), apps::doc_height(line)), Sense::hover());
+        let rect = egui::Rect::from_x_y_ranges(x, frame.y_range());
+        painter.hline(x, rect.max.y, Stroke::new(1.0, p.border));
+        ui.add_space(12.0);
+        ((pick != cur).then_some(pick), panel, rect)
+    }
+
+    /// The doc app's webview over `rect`, cut to the doc's visible part `clip`, hidden while scrolled out or under an
+    /// egui popup/modal. Built the first frame it shows; a failure leaves the "▶ Abrir" button.
+    fn place_doc_web(&mut self, ctx: &egui::Context, frame: &eframe::Frame, name: &str, rect: egui::Rect, clip: egui::Rect) {
+        let zoom = ctx.zoom_factor();
+        let vis = rect.intersect(clip);
+        let show = (vis.height() >= 1.0 && vis.width() >= 1.0 && !apps::covered(ctx, vis)).then_some(vis);
+        let Some(DocApp::Web(a, _)) = self.doc_apps.get_mut(name) else { return };
+        a.shown = ctx.cumulative_frame_nr();
+        let want = show.unwrap_or(egui::Rect::NOTHING);
+        if let (Some(v), Some(c)) = (&a.view, &a.clip) {
+            if (a.rect, a.visible) != (rect, want) {
+                c.place(v, rect, show, zoom);
+                (a.rect, a.visible) = (rect, want);
+            }
+            return;
+        }
+        let (Some(vis), Some(html)) = (show, a.html.take()) else { return };
+        let built = apps::Clip::new(frame).ok_or_else(|| "no window".to_string()).and_then(|c| {
+            c.place_frame(vis, zoom);
+            let ipc = a.ipc.take().expect("one view per opening");
+            let v = apps::open(&c, html, apps::bounds(rect.translate(-vis.min.to_vec2()), zoom), ipc, ctx.clone()).map_err(|e| e.to_string())?;
+            Ok((v, c))
+        });
+        match built {
+            Ok((v, c)) => {
+                (a.view, a.clip, a.rect, a.visible, a.since) = (Some(v), Some(c), rect, vis, Instant::now());
+            }
+            Err(e) => {
+                eprintln!("doc app {name}: {e}");
+                self.doc_apps.insert(name.into(), DocApp::Missing);
+            }
+        }
+    }
+
+    /// A doc app's webview that no frame laid out (the pane closed or changed, another doc, editing) goes.
+    fn sweep_doc_apps(&mut self, frame: u64) {
+        for d in self.doc_apps.values_mut() {
+            if matches!(d, DocApp::Web(a, _) if a.view.is_some() && a.shown != frame) {
+                *d = std::mem::replace(d, DocApp::Loading).park();
             }
         }
     }
@@ -2177,15 +2359,20 @@ impl App {
                     return;
                 }
                 // the app's question (a write as you) sits above it, as the web's AppFrame
-                self.app_question(ui, p);
+                let Some(g) = self.app.as_ref().map(|a| a.generation) else { return };
+                self.app_question(ui, g, p);
                 let rect = ui.available_rect_before_wrap();
-                self.app_bridge(ui.ctx(), rect);
+                self.app_bridge(ui.ctx(), g, rect);
+                let covered = apps::covered(ui.ctx(), rect);
                 let Some(a) = self.app.as_mut() else { return };
+                if let Some(v) = &a.view {
+                    let _ = v.set_visible(!covered); // an egui menu or modal over it stays on top
+                }
                 match (&a.view, a.html.take()) {
                     (None, Some(html)) => match apps::open(frame, html, apps::bounds(rect, zoom), a.ipc.take().expect("one view per opening"), ui.ctx().clone()) {
                         Ok(v) => {
                             a.view = Some(v);
-                            a.rect = rect;
+                            (a.rect, a.visible) = (rect, rect);
                             a.since = Instant::now();
                         }
                         Err(e) => {
@@ -2195,7 +2382,7 @@ impl App {
                     },
                     (Some(v), _) if a.rect != rect => {
                         let _ = v.set_bounds(apps::bounds(rect, zoom));
-                        a.rect = rect;
+                        (a.rect, a.visible) = (rect, rect);
                     }
                     (None, None) => {
                         ui.add_space(12.0);
@@ -2531,13 +2718,21 @@ impl App {
         if Self::resizing(ctx) {
             return;
         }
+        let loading = self.app.is_some() || self.doc_apps.values().any(|d| matches!(d, DocApp::Loading));
+        // the webviews on screen: the pane's app and the doc's
+        let docs = self.doc_apps.values_mut().filter_map(|d| match d {
+            DocApp::Web(a, _) => Some(&mut **a),
+            _ => None,
+        });
+        let mut webs: Vec<&mut OpenApp> = self.app.iter_mut().chain(docs).filter(|a| a.view.is_some() && a.visible.is_positive()).collect();
         for ev in ctx.input(|i| i.raw.events.clone()) {
             if let egui::Event::Screenshot { image, .. } = ev {
                 let mut image = (*image).clone();
-                // egui's pixels have a hole where the webview is: paste its own snapshot there
-                let snap = self.app.as_ref().and_then(|a| Some((a.rect, a.snap.as_ref()?.lock().ok()?.clone()?)));
-                if let Some((r, png)) = snap {
-                    paste_png(&mut image, &png, r * ctx.pixels_per_point());
+                // egui's pixels have a hole where a webview is: paste its own snapshot there, cut to what shows
+                for a in &webs {
+                    if let Some(png) = a.snap.as_ref().and_then(|s| s.lock().ok()?.clone()) {
+                        paste_png(&mut image, &png, a.rect * ctx.pixels_per_point(), a.visible * ctx.pixels_per_point());
+                    }
                 }
                 save_png(&path, &image);
                 std::process::exit(0);
@@ -2550,14 +2745,17 @@ impl App {
             } else {
                 ctx.request_repaint_after(Duration::from_millis(200));
             }
-        } else if let Some(a) = self.app.as_mut() {
-            // egui's screenshot has no webview pixels: WebKit's own snapshot of it goes in (no Screen Recording)
-            if let Some(view) = a.view.as_ref().filter(|_| a.since.elapsed() > Duration::from_secs(3)) {
-                match &a.snap {
-                    None => a.snap = Some(apps::snapshot(view)),
-                    Some(s) if s.lock().is_ok_and(|s| s.is_some()) => ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default())),
-                    Some(_) => {}
+        } else if !webs.is_empty() || loading {
+            // egui's screenshot has no webview pixels: WebKit's own snapshot of each goes in (no Screen Recording)
+            let mut ready = !webs.is_empty();
+            for a in &mut webs {
+                ready &= a.snap.as_ref().is_some_and(|s| s.lock().is_ok_and(|s| s.is_some()));
+                if let Some(view) = a.view.as_ref().filter(|_| a.snap.is_none() && a.since.elapsed() > Duration::from_secs(3)) {
+                    a.snap = Some(apps::snapshot(view));
                 }
+            }
+            if ready {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             ctx.request_repaint_after(Duration::from_millis(200));
         } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some()) && t0.elapsed() > Duration::from_secs(6) {
@@ -2942,18 +3140,21 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
     resp
 }
 
-/// `png` scaled into `r` (pixels) of `img`.
-fn paste_png(img: &mut egui::ColorImage, png: &[u8], r: egui::Rect) {
+/// `png` scaled into `r` (pixels) of `img`, only its part inside `clip`.
+fn paste_png(img: &mut egui::ColorImage, png: &[u8], r: egui::Rect, clip: egui::Rect) {
     let Ok(snap) = image::load_from_memory(png) else { return };
-    let (x0, y0) = (r.min.x.round().max(0.0) as usize, r.min.y.round().max(0.0) as usize);
-    let (w, h) = ((r.width().round() as usize).min(img.size[0].saturating_sub(x0)), (r.height().round() as usize).min(img.size[1].saturating_sub(y0)));
+    let (w, h) = (r.width().round() as u32, r.height().round() as u32);
     if w == 0 || h == 0 {
         return;
     }
-    let snap = image::imageops::resize(&snap.to_rgba8(), w as u32, h as u32, image::imageops::FilterType::Triangle);
+    let clip = clip.intersect(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(img.size[0] as f32, img.size[1] as f32)));
+    let snap = image::imageops::resize(&snap.to_rgba8(), w, h, image::imageops::FilterType::Triangle);
     for (x, y, px) in snap.enumerate_pixels() {
-        let [r, g, b, a] = px.0;
-        img.pixels[(y0 + y as usize) * img.size[0] + x0 + x as usize] = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+        let at = pos2(r.min.x.round() + x as f32, r.min.y.round() + y as f32);
+        if clip.contains(at) && (at.x as usize) < img.size[0] && (at.y as usize) < img.size[1] {
+            let [r, g, b, a] = px.0;
+            img.pixels[at.y as usize * img.size[0] + at.x as usize] = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+        }
     }
 }
 

@@ -137,8 +137,17 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   tools/call goes to its own connection (as the web). 16 pending calls, 16 questions. Screenshots paste WebKit's own
   snapshot (`takeSnapshot`) into egui's: no Screen Recording permission.
 - Rich doc: a doc line `[[app:room/<name>]]` with a room file `apps/<name>.json` draws that native app inline in the doc
-  (its `$file` data too); without the `.json` it stays a button that opens `apps/<name>.html`. A doc with
-  dashboards gets half the window (up to 720 pt). Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
+  (its `$file` data too); without the `.json`, `apps/<name>.html` is embedded as the web's DocumentApp (main.rs
+  `doc_web` / `place_doc_web`): edge to edge with a rule above and below, a muted 40 pt bar (name, Pequeno/Médio/Grande
+  select that rewrites the marker's `|p`/`|m`/`|g` with `send_doc`, ↗ opens it in the pane), the app's question, then
+  a WKWebView 240/420/680 pt tall. The webview is the child of a clipping NSView (`apps::Clip`) sized to the doc's
+  visible part, so it follows the scroll and never draws over the doc bar; it hides when scrolled out or when an egui
+  Area (menu, popover, modal, switcher: `apps::covered`) overlaps it (the pane app hides the same way). Same untrusted
+  setup and MCP Apps bridge as the pane (displayMode `inline`); bridge calls find their app by opening (`web_app`).
+  One webview per name (a second marker of the same app is a button); a frame that doesn't lay it out (room or thread
+  changed, pane closed, editing, an app in the pane) drops the webview and keeps the HTML (`sweep_doc_apps`, `park`).
+  "▶ Abrir" stays only when fetching or building the embed fails. Bench states `docapp-light`/`docapp-dark`. A doc with
+  dashboards or embedded apps gets half the window (up to 720 pt). Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
 
 ## Known limits (v0.1)
 - Without a person session reads go through `/mcp` with the CLI session (40 newest messages, no receipts/acks/presence).
@@ -151,6 +160,9 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   `deco_chat_call_connection`'s question names the connection by id (the web lists them first and shows its title).
   task_add/task_status trust the room's ack (the web also checks the new state). A room app's file sent in a message
   is a file chip, not the web's app card. Connection apps are untested against a real connection (the bench has none).
+  Doc-embedded apps: only `room/` markers (a connection's `[[app:<cid>/<tool>]]` is plain text), no "Carregando…" /
+  "Tentar de novo" states inside the frame (a failure falls back to the button), the webview is rebuilt (page state
+  lost) after another room/thread or a closed pane (scrolling out only hides it), and the size select is egui's ComboBox, not the web's Select.
 - Not yet: forward, copy link, message history (owner), task delete and due
   date, the emoji picker's search (a fixed grid of 32), a pending/unconfirmed state on interactive answers.
 - Uploads, new rooms, DMs, invites and pins need the person session on the server (decocms/chat#656), like posts.

@@ -440,19 +440,22 @@ const PAGE_JS: &str = r#"JSON.stringify({ready:document.body.dataset.ready||"",p
 // ---- the glue in the app: the pane's question, the page's messages each frame, jobs as the person ----
 
 impl crate::App {
-    /// Once a frame while an app's webview is up: its messages answered, a changed context sent, scripted probes.
-    pub(crate) fn app_bridge(&mut self, ctx: &egui::Context, rect: egui::Rect) {
+    /// Once a frame while an app's webview is up (the pane's or a doc's, by opening `g`): its messages answered, a
+    /// changed context sent, scripted probes.
+    pub(crate) fn app_bridge(&mut self, ctx: &egui::Context, g: u64, rect: egui::Rect) {
         let thread = match &self.view {
             crate::View::Main => "main".to_string(),
             crate::View::Epic(id) => id.clone(),
         };
-        let (Some(a), Some(room)) = (self.app.as_mut(), self.room.as_ref()) else { return };
+        let (Some(a), Some(room)) = (crate::web_app(&mut self.app, &mut self.doc_apps, g), self.room.as_ref()) else { return };
         let Some(view) = a.view.as_ref() else { return };
         let name = if self.my_name.is_empty() { room.live.as_ref().map(|x| x.name(&self.me)).unwrap_or_default() } else { self.my_name.clone() };
+        // the web's AppFrame: inline in a doc, fullscreen in the Apps panel
+        let mode = if a.inline { "inline" } else { "fullscreen" };
         let context = json!({
             "theme": if ctx.global_style().visuals.dark_mode { "dark" } else { "light" },
-            "displayMode": "fullscreen",
-            "availableDisplayModes": ["fullscreen"],
+            "displayMode": mode,
+            "availableDisplayModes": [mode],
             "containerDimensions": {"height": rect.height().round(), "width": rect.width().round()},
             "locale": if crate::i18n::english() { "en-US" } else { "pt-BR" },
             "timeZone": time_zone(),
@@ -487,50 +490,50 @@ impl crate::App {
         }
         for d in todo {
             match d {
-                Do::Reply(v) => self.app_send(&v),
-                Do::Ask(q) => match self.app.as_mut() {
+                Do::Reply(v) => self.app_send(g, &v),
+                Do::Ask(q) => match crate::web_app(&mut self.app, &mut self.doc_apps, g) {
                     Some(a) if a.bridge.asks.len() < MAX => a.bridge.asks.push_back(q),
-                    _ => self.app_send(&q.cancel),
+                    _ => self.app_send(g, &q.cancel),
                 },
-                Do::Run(job) => self.app_run(job),
+                Do::Run(job) => self.app_run(g, job),
                 Do::Compose(text) => self.draft = text,
             }
         }
     }
 
-    fn app_send(&self, v: &Value) {
-        if let Some(view) = self.app.as_ref().and_then(|a| a.view.as_ref()).filter(|_| !v.is_null()) {
+    fn app_send(&mut self, g: u64, v: &Value) {
+        if let Some(view) = crate::web_app(&mut self.app, &mut self.doc_apps, g).and_then(|a| a.view.as_ref()).filter(|_| !v.is_null()) {
             crate::apps::reply(view, v);
         }
     }
 
     /// A job as the person on its own thread; its answer comes back as `Job::App` (app_answered).
-    fn app_run(&mut self, job: Job) {
-        let Some(a) = self.app.as_mut() else { return };
+    fn app_run(&mut self, g: u64, job: Job) {
+        let Some(a) = crate::web_app(&mut self.app, &mut self.doc_apps, g) else { return };
         let room = self.room_id.clone().unwrap_or_default();
         // probes don't write, except the bench's write_* checks against its local server
         let swallowed = self.probe.as_ref().is_some_and(|p| !crate::actions::probe_writes(&p.name));
         if swallowed || a.bridge.inflight >= MAX {
             let why = if swallowed { "probe: not sent" } else { "This app already has too many pending requests" };
             let v = Bridge::finish(&job, tool_error(why));
-            return self.app_send(&v);
+            return self.app_send(g, &v);
         }
         a.bridge.inflight += 1;
         let origin = crate::jobs::origin();
-        self.nav.jobs.run(crate::jobs::Job::App(a.generation), move || Ok(Bridge::finish(&job, run(job.work.clone(), &origin, &room))));
+        self.nav.jobs.run(crate::jobs::Job::App(g), move || Ok(Bridge::finish(&job, run(job.work.clone(), &origin, &room))));
     }
 
-    pub(crate) fn app_answered(&mut self, generation: u64, r: Result<Value, String>) {
-        let Some(a) = self.app.as_mut().filter(|a| a.generation == generation) else { return };
+    pub(crate) fn app_answered(&mut self, g: u64, r: Result<Value, String>) {
+        let Some(a) = crate::web_app(&mut self.app, &mut self.doc_apps, g) else { return };
         a.bridge.inflight = a.bridge.inflight.saturating_sub(1);
         if let Ok(v) = r {
-            self.app_send(&v);
+            self.app_send(g, &v);
         }
     }
 
     /// The web's "Permissão do app": "Este app quer {what}, como você:", the detail, Cancelar / Permitir.
-    pub(crate) fn app_question(&mut self, ui: &mut egui::Ui, p: &crate::theme::Palette) {
-        let Some(q) = self.app.as_ref().and_then(|a| a.bridge.asks.front()) else { return };
+    pub(crate) fn app_question(&mut self, ui: &mut egui::Ui, g: u64, p: &crate::theme::Palette) {
+        let Some(q) = crate::web_app(&mut self.app, &mut self.doc_apps, g).and_then(|a| a.bridge.asks.front()) else { return };
         let (what, detail) = (q.what.clone(), q.detail.clone());
         let (mut allow, mut cancel) = (false, false);
         egui::Frame::new().inner_margin(12).show(ui, |ui| {
@@ -554,14 +557,14 @@ impl crate::App {
         if !(allow || cancel) {
             return;
         }
-        let Some(q) = self.app.as_mut().and_then(|a| a.bridge.asks.pop_front()) else { return };
+        let Some(q) = crate::web_app(&mut self.app, &mut self.doc_apps, g).and_then(|a| a.bridge.asks.pop_front()) else { return };
         match (allow, q.then) {
-            (true, Then::Run(job)) => self.app_run(job),
+            (true, Then::Run(job)) => self.app_run(g, job),
             (true, Then::Open { id, url }) => {
                 let _ = std::process::Command::new("open").arg(&url).status();
-                self.app_send(&rpc_ok(id, json!({})));
+                self.app_send(g, &rpc_ok(id, json!({})));
             }
-            (false, _) => self.app_send(&q.cancel),
+            (false, _) => self.app_send(g, &q.cancel),
         }
     }
 }

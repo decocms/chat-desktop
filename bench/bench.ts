@@ -128,6 +128,12 @@ await switchOn(wroom, () => agent("open_doc", { room_id: wroom }), http); // ana
 // A room app that talks to the host (MCP Apps bridge): it reads the room and posts as you (asked first); pinned too.
 const appFile = await upload(wroom, "apps/bridge-test.html", "text/html", readFileSync(join(ROOT, "bench/apps/bridge-test.html"), "utf8"));
 await commands(wroom, [{ ...say("main", "O app do bench"), files: [appFile] }, { t: "pin.add", kind: "app", ref: "bridge-test", title: "bridge-test" }]);
+// The same app inline in a thread's doc (web DocumentApp; desktop: a webview in the doc's scroll), states docapp-*.
+const DEPIC = "d0ca9900";
+await commands(wroom, [
+  { t: "epic", id: DEPIC, title: "Doc com app" },
+  { t: "doc", epic: DEPIC, text: "# App no doc\n\nO app do bench, dentro do doc.\n\n[[app:room/bridge-test]]\n\nDepois do app." },
+]);
 // Message cards (bench/cards.json: the shapes of chat #663/#666's demos and a card with two long Fields, sample data),
 // one thread each, posted by ana's agent; the `$file` card reads data/demo.json of the room.
 const CARDS = JSON.parse(readFileSync(join(ROOT, "bench/cards.json"), "utf8"));
@@ -212,7 +218,7 @@ console.log(`person token: scope "${personTok.scope ?? "?"}"${/\bperson\b/.test(
 // ---------- states ----------
 /** `people`: the right pane shows People & agents instead of the doc (web: vb.restingPane; desktop: DECO_SIDE). */
 /** `agents`: the foot's agent picker open (web: a click on the row; desktop: DECO_AGENTS_OPEN). */
-type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean; people?: boolean; room?: string; agents?: boolean; app?: string };
+type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean; people?: boolean; room?: string; agents?: boolean; app?: string; docapp?: boolean };
 const STATES: State[] = [
   { name: "main-light", w: 1360, h: 860, theme: "light" },
   { name: "main-dark", w: 1360, h: 860, theme: "dark" },
@@ -229,6 +235,9 @@ const STATES: State[] = [
   // the bench's room app open in the pane, showing the room it read through the MCP Apps bridge
   { name: "app-light", w: 1360, h: 860, theme: "light", room: wroom, app: "bridge-test" },
   { name: "app-dark", w: 1360, h: 860, theme: "dark", room: wroom, app: "bridge-test" },
+  // that app inline in a thread's doc (`[[app:room/bridge-test]]`)
+  { name: "docapp-light", w: 1360, h: 860, theme: "light", room: wroom, epic: DEPIC, docapp: true },
+  { name: "docapp-dark", w: 1360, h: 860, theme: "dark", room: wroom, epic: DEPIC, docapp: true },
 ].filter((s) => !only || only.includes(s.name));
 const REGIONS: Record<string, string> = {
   rail: "[data-app-navigation]",
@@ -240,6 +249,7 @@ const REGIONS: Record<string, string> = {
   people: "[data-people-panel]",
   agents: "[data-slot='popover-content']:has([data-agent-personas])",
   app: "[data-app-frame] iframe",
+  docapp: "[data-document-app]",
 };
 type Box = { x: number; y: number; w: number; h: number };
 
@@ -262,7 +272,7 @@ async function captureWeb(s: State) {
   const page = await webPage(s);
   await page.goto(url(s.epic, s.room) + (s.app ? `#app:room/${s.app}` : ""), { waitUntil: "networkidle" });
   await page.locator("[data-chat-message]").first().waitFor({ timeout: 15000 });
-  if (s.app) await appFrame(page).locator("body[data-ready='1']").waitFor({ timeout: 15000 });
+  if (s.app || s.docapp) await appFrame(page).locator("body[data-ready='1']").waitFor({ timeout: 15000 });
   if (s.agents) {
     await page.locator("[data-agent-summary]").first().click();
     await page.locator("[data-agent-personas]").first().waitFor({ timeout: 8000 });

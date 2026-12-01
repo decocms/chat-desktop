@@ -186,7 +186,7 @@ impl App {
         (self.doc.room_doc_in.as_deref() != Some(&e.id)).then(|| e.clone())
     }
 
-    fn send_doc(&self, text: String, epic: &str) {
+    pub(crate) fn send_doc(&self, text: String, epic: &str) {
         let epic = if epic.is_empty() {
             Value::Null
         } else {
