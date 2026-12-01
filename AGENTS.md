@@ -282,6 +282,13 @@ cargo test
 ```
 Keep `cargo build` warning-free and `cargo test` green.
 
+## Herdr layout (`herdr/`)
+A deco.chat look for the Herdr desktop app: `layouts/deco.json`, `themes/deco-{light,dark}.json`, `mods/deco/` (the rail:
+spaces as room tiles, green dot = a `deco-chat listen` runs for that room, ✻ working, red blocked/done, grey no agent).
+`herdr/install.sh` copies them into `~/.config/herdr-app`; switching is the person's (`herdr-app do layout.switch --name
+deco`). Room icons are copied from this app's image cache (`api_books_<id>_icon-<v>`): keep that file naming, or update
+`herdr/mods/deco/main.js`. See `herdr/README.md`.
+
 ## Package
 macOS:
 ```bash
