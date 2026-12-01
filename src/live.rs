@@ -1,5 +1,6 @@
 //! Live rooms as the person, like the web app: the open room's WebSocket (`/ws/<room>`) and the person's own channel
-//! (`/ws-me`, "something you see changed": refetch `/api/me` for the rail). Protocol: docs/socket.md.
+//! (`/ws-me`, "something you see changed": refetch `/api/me` for the rail, and `/api/inbox` while the home is open).
+//! Protocol: docs/socket.md.
 //! One thread, both sockets polled with a short read timeout; each reconnects with a capped backoff, passing the
 //! previous close code as `rc` (the web's). The room state is kept in the socket's shape and handed to the UI as the
 //! same `api::Room` that read_room fills, plus `Room::live` (receipts, acks, presence, paging).
@@ -21,6 +22,9 @@ const PING_EVERY: Duration = Duration::from_secs(25);
 /// switch draws them fresh. A peek is read with a 1 ms wait: it never holds up the open room.
 pub const PEEKS: usize = 3;
 const PEEK_WAIT: Duration = Duration::from_millis(1);
+/// The home's Inbox (`/api/inbox`, a fan-out over your 30 newest rooms): read again on a `/ws-me` change at most this
+/// often while the home is open.
+const INBOX_GAP: Duration = Duration::from_secs(3);
 
 /// What the room socket knows beyond read_room.
 #[derive(Clone, Debug, Default)]
@@ -537,6 +541,8 @@ pub enum Out {
     Alert { book: String, title: String },
     /// The person's channel connected (true) or can't (false: no network, the app runs on its cache).
     Online(bool),
+    /// `/api/inbox` (the home is open), with the /api/me it was read after; or why it could not be read.
+    HomeInbox(Result<crate::inbox::InboxResult, String>),
 }
 
 enum In {
@@ -550,6 +556,8 @@ enum In {
     Warm(Vec<String>),
     /// Read /api/me again now.
     Me,
+    /// The home opened (read the Inbox now, and again on each change) or closed (stop).
+    Home(bool),
 }
 
 pub struct Live {
@@ -584,12 +592,17 @@ impl Live {
     pub fn me(&self) {
         let _ = self.tx.send(In::Me);
     }
+
+    /// The home opened (its Inbox is read now and on each `/ws-me` change) or closed.
+    pub fn home(&self, open: bool) {
+        let _ = self.tx.send(In::Home(open));
+    }
 }
 
 pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let mut w = Worker { person, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), peeks: vec![], online: None };
+        let mut w = Worker { person, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None };
         loop {
             loop {
                 match rx.try_recv() {
@@ -730,6 +743,12 @@ struct Worker<F> {
     peeks: Vec<Peek>,
     /// The person's channel: up, down after trying, or not tried yet.
     online: Option<bool>,
+    /// The last /api/me, for the Inbox's names.
+    me_raw: Value,
+    /// The home is open: its Inbox is read when due (on open, then after each /api/me while open, INBOX_GAP apart).
+    home: bool,
+    inbox_due: Option<Instant>,
+    inbox_at: Option<Instant>,
 }
 
 struct Peek {
@@ -790,6 +809,10 @@ impl<F: Fn(Out)> Worker<F> {
             }
             In::Warm(ids) => self.warm(ids),
             In::Me => self.me_due = Some(Instant::now()),
+            In::Home(open) => {
+                self.home = open;
+                self.inbox_due = open.then(Instant::now);
+            }
             In::Older { thread, before } => {
                 let key = (thread.clone(), before.unwrap_or(0));
                 if self.complete.contains(&thread) || !self.asked.insert(key) {
@@ -960,12 +983,23 @@ impl<F: Fn(Out)> Worker<F> {
                     self.waits = me["waits"].as_array().cloned().unwrap_or_default();
                     (self.on)(Out::Waiting(self.waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()));
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
+                    self.me_raw = me;
+                    // what you see changed: the open home's Inbox too (the same trigger), not more often than INBOX_GAP
+                    if self.home && self.inbox_due.is_none() {
+                        self.inbox_due = Some(self.inbox_at.map_or_else(Instant::now, |at| (at + INBOX_GAP).max(Instant::now())));
+                    }
                 }
                 Err(e) => {
                     self.me_due = Some(Instant::now() + Duration::from_secs(30));
                     (self.on)(Out::Error(format!("/api/me: {e:#}")));
                 }
             }
+        }
+        // the home's Inbox (after /api/me above, when both are due: its names)
+        if self.home && self.online != Some(false) && self.inbox_due.is_some_and(|t| Instant::now() >= t) {
+            (self.inbox_due, self.inbox_at) = (None, Some(Instant::now()));
+            let r = self.person.get("/api/inbox").and_then(|v| crate::inbox::parse(v, &self.me_raw));
+            (self.on)(Out::HomeInbox(r.map_err(|e| format!("/api/inbox: {e:#}"))));
         }
         if idle {
             std::thread::sleep(Duration::from_millis(50)); // nothing connected: don't spin while waiting to retry

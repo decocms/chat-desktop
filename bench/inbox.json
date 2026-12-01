@@ -1,0 +1,2049 @@
+{
+ "about": "The home's Inbox: synthetic cases (no account) and, under `web`, what decocms/chat's own homeInboxLists gives for each (bun bench/inbox-ref.ts). src/inbox.rs's tests check the port against it.",
+ "cases": [
+  {
+   "name": "mixed",
+   "me": {
+    "email": "ana.silva@example.test",
+    "name": "Ana Silva",
+    "avatar": null,
+    "dm": "dmself",
+    "books": [
+     {
+      "id": "dmbia",
+      "title": "Ana Silva & Bia",
+      "dm": 1,
+      "members": "ana.silva@example.test,bia@example.test",
+      "peer_name": "Bia Souza"
+     },
+     {
+      "id": "dmdavi",
+      "title": "Ana Silva & Davi",
+      "dm": 1,
+      "members": "ana.silva@example.test,davi@example.test",
+      "peer_name": null
+     },
+     {
+      "id": "dmself",
+      "title": "Ana Silva",
+      "dm": 1,
+      "members": "ana.silva@example.test"
+     },
+     {
+      "id": "r1",
+      "title": "Lançamento",
+      "dm": 0,
+      "members": ""
+     },
+     {
+      "id": "r2",
+      "title": "Vendas",
+      "dm": 0,
+      "members": ""
+     }
+    ],
+    "friends": [
+     {
+      "email": "bia@example.test",
+      "name": "Bia"
+     },
+     {
+      "email": "eva@example.test",
+      "name": "Eva"
+     }
+    ],
+    "requests": [],
+    "people": [
+     {
+      "email": "caio@example.test",
+      "name": "Caio"
+     },
+     {
+      "email": "davi@example.test",
+      "name": null
+     }
+    ],
+    "waits": []
+   },
+   "inbox": {
+    "waits": [
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "m17",
+      "thread": "main",
+      "topic": null,
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "@ana pode revisar o texto da página antes das 15h?",
+      "ts": 1000
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "m18",
+      "thread": "main",
+      "topic": null,
+      "author": "caio@example.test",
+      "author_name": null,
+      "text": "Alguém sabe quando o relatório fecha?",
+      "ts": 990
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "m19",
+      "thread": "e1",
+      "topic": "Proposta",
+      "author": "eva@example.test",
+      "author_name": null,
+      "text": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "ts": 980
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "m20",
+      "thread": "main",
+      "topic": null,
+      "author": "ai",
+      "author_name": null,
+      "text": "@ána, uma dúvida",
+      "ts": 980
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "m21",
+      "thread": "main",
+      "topic": null,
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "fala com @bia e com ana@example.test",
+      "ts": 970
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "m22",
+      "thread": "main",
+      "topic": null,
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "@ana. ok",
+      "ts": 960
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "a41",
+      "thread": "be7c4b3e",
+      "topic": "Paridade",
+      "author": "ana.silva@example.test",
+      "author_name": "Ana Silva",
+      "text": "⏸ Seu Claude pede permissão: rodar `cargo test`?",
+      "ts": 950,
+      "about": "{\"options\":[\"Permitir\",\"Negar\"],\"multi\":false}"
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "b42",
+      "thread": "main",
+      "topic": null,
+      "author": "",
+      "author_name": null,
+      "text": "⏸ Seu agent espera você no terminal: uma pergunta no terminal",
+      "ts": 940
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "a43",
+      "thread": "main",
+      "topic": null,
+      "author": "",
+      "author_name": null,
+      "text": "❓ Seu agent pergunta · **Deploy**: qual ambiente?",
+      "ts": 935,
+      "about": "{\"options\":[\"só uma\"]}"
+     },
+     {
+      "book_id": "dmself",
+      "room": "Ana Silva",
+      "ref": "r52",
+      "thread": "main",
+      "topic": null,
+      "author": "ai",
+      "author_name": null,
+      "text": "Pronto: a sala Vendas tem 3 pedidos.",
+      "ts": 930,
+      "about": "O que está parado?"
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "r53",
+      "thread": "main",
+      "topic": null,
+      "author": "ana.silva@example.test",
+      "author_name": "Ana Silva",
+      "text": "Fiz o resumo pedido.",
+      "ts": 925,
+      "about": "Resuma a semana"
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "tt1",
+      "thread": "e1",
+      "topic": "Proposta",
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "Revisar a proposta",
+      "ts": 920
+     },
+     {
+      "book_id": "dmbia",
+      "room": "Ana Silva & Bia",
+      "ref": "m5",
+      "thread": "main",
+      "topic": null,
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "Pode me ligar?",
+      "ts": 915
+     },
+     {
+      "book_id": "dmdavi",
+      "room": "Ana Silva & Davi",
+      "ref": "m6",
+      "thread": "main",
+      "topic": null,
+      "author": "davi@example.test",
+      "author_name": null,
+      "text": "Olá",
+      "ts": 915
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "x7",
+      "thread": "main",
+      "topic": null,
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "ref desconhecida",
+      "ts": 910
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "m0",
+      "thread": "main",
+      "topic": null,
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "sem id de mensagem",
+      "ts": 905
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "e1t",
+      "thread": "1t",
+      "topic": "Checklist",
+      "author": "",
+      "author_name": null,
+      "text": "review|3/3",
+      "ts": 900
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "e2t",
+      "thread": "2t",
+      "topic": "Metas",
+      "author": "ai",
+      "author_name": null,
+      "text": "doing|1/4",
+      "ts": 10
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "e9t",
+      "thread": "9t",
+      "topic": "Quebrada",
+      "author": "",
+      "author_name": null,
+      "text": "done|1/1",
+      "ts": 5
+     }
+    ],
+    "mentions": [
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "msg_id": 17,
+      "thread": "main",
+      "author": "carla@example.test",
+      "author_name": "Carla",
+      "text": "@ana pode revisar o texto da página antes das 15h?",
+      "ts": 1000
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "msg_id": 120,
+      "thread": "main",
+      "author": "carla@example.test",
+      "author_name": "Carla",
+      "text": "Valeu @ana, ficou ótimo!\n\n- item 1\n- item 2",
+      "ts": 995
+     },
+     {
+      "book_id": "dmbia",
+      "room": "Ana Silva & Bia",
+      "msg_id": 130,
+      "thread": "main",
+      "author": "bia@example.test",
+      "author_name": null,
+      "text": "[link](http://x) para @Ana",
+      "ts": 985
+     }
+    ],
+    "tasks": [
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "epic_id": "e1",
+      "epic": "Proposta",
+      "task_id": "t1",
+      "title": "Revisar a proposta",
+      "status": "review",
+      "due": null
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "epic_id": "e3",
+      "epic": "Planilha",
+      "task_id": "t2",
+      "title": "Atualizar a meta",
+      "status": "doing",
+      "due": "5 dez"
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "epic_id": "be7c4b3e",
+      "epic": "Paridade",
+      "task_id": "t3",
+      "title": "Capturar web e desktop",
+      "status": "todo",
+      "due": null
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "epic_id": "e3",
+      "epic": "Planilha",
+      "task_id": "t4",
+      "title": "Conferir fórmulas",
+      "status": "todo",
+      "due": null
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "epic_id": "be7c4b3e",
+      "epic": null,
+      "task_id": "t5",
+      "title": "Pontuar por região",
+      "status": "todo",
+      "due": null
+     }
+    ],
+    "threads": [
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "e1t",
+      "thread": "1t",
+      "topic": "Checklist",
+      "author": "",
+      "author_name": null,
+      "text": "doing|2/3",
+      "ts": 800
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "e4t",
+      "thread": "4t",
+      "topic": "Quieta",
+      "author": "",
+      "author_name": null,
+      "text": "todo|0/0",
+      "ts": 700
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "e5t",
+      "thread": "5t",
+      "topic": null,
+      "author": "",
+      "author_name": null,
+      "text": "doing|0/2",
+      "ts": 600
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "e5t",
+      "thread": "5t",
+      "topic": "Duplicada",
+      "author": "",
+      "author_name": null,
+      "text": "doing|1/2",
+      "ts": 650
+     }
+    ]
+   },
+   "web": {
+    "foryou": [
+     {
+      "key": "w:r1:m17",
+      "kind": "ask",
+      "room": "Lançamento",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "@ana pode revisar o texto da página antes das 15h?",
+      "about": "",
+      "ts": 1000,
+      "who": "Bia",
+      "said": "@ana pode revisar o texto da página antes das 15h?",
+      "choices": null
+     },
+     {
+      "key": "m:r2:120",
+      "kind": "mention",
+      "room": "Vendas",
+      "where": "",
+      "author": "carla@example.test",
+      "text": "Valeu @ana, ficou ótimo!\n\n- item 1\n- item 2",
+      "about": "",
+      "ts": 995,
+      "who": "Carla",
+      "said": "Valeu @ana, ficou ótimo!\n\n- item 1\n- item 2",
+      "choices": null
+     },
+     {
+      "key": "w:r1:m18",
+      "kind": "ask",
+      "room": "Lançamento",
+      "where": "",
+      "author": "caio@example.test",
+      "text": "Alguém sabe quando o relatório fecha?",
+      "about": "",
+      "ts": 990,
+      "who": "caio",
+      "said": "Alguém sabe quando o relatório fecha?",
+      "choices": null
+     },
+     {
+      "key": "m:dmbia:130",
+      "kind": "mention",
+      "room": "Bia",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "[link](http://x) para @Ana",
+      "about": "",
+      "ts": 985,
+      "who": "Bia",
+      "said": "[link](http://x) para @Ana",
+      "choices": null
+     },
+     {
+      "key": "w:r2:m19",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "Proposta",
+      "author": "eva@example.test",
+      "text": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "about": "",
+      "ts": 980,
+      "who": "Eva",
+      "said": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "choices": null
+     },
+     {
+      "key": "w:r2:m20",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "",
+      "author": "ai",
+      "text": "@ána, uma dúvida",
+      "about": "",
+      "ts": 980,
+      "who": "@vibe",
+      "said": "@ána, uma dúvida",
+      "choices": null
+     },
+     {
+      "key": "w:r2:m21",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "fala com @bia e com ana@example.test",
+      "about": "",
+      "ts": 970,
+      "who": "Bia",
+      "said": "fala com @bia e com ana@example.test",
+      "choices": null
+     },
+     {
+      "key": "w:r2:m22",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "@ana. ok",
+      "about": "",
+      "ts": 960,
+      "who": "Bia",
+      "said": "@ana. ok",
+      "choices": null
+     },
+     {
+      "key": "w:r1:a41",
+      "kind": "claude",
+      "room": "Lançamento",
+      "where": "Paridade",
+      "author": "ana.silva@example.test",
+      "text": "⏸ Seu Claude pede permissão: rodar `cargo test`?",
+      "about": "",
+      "ts": 950,
+      "who": "Seu Claude",
+      "said": "rodar `cargo test`?",
+      "choices": [
+       "Permitir",
+       "Negar"
+      ]
+     },
+     {
+      "key": "w:r1:b42",
+      "kind": "claude",
+      "room": "Lançamento",
+      "where": "",
+      "author": "",
+      "text": "⏸ Seu agent espera você no terminal: uma pergunta no terminal",
+      "about": "",
+      "ts": 940,
+      "who": "Seu Claude",
+      "said": "uma pergunta no terminal",
+      "choices": null
+     },
+     {
+      "key": "w:r1:a43",
+      "kind": "claude",
+      "room": "Lançamento",
+      "where": "",
+      "author": "",
+      "text": "❓ Seu agent pergunta · **Deploy**: qual ambiente?",
+      "about": "",
+      "ts": 935,
+      "who": "Seu Claude",
+      "said": "qual ambiente?",
+      "choices": null
+     },
+     {
+      "key": "w:dmself:r52",
+      "kind": "reply",
+      "room": "Você",
+      "where": "",
+      "author": "ai",
+      "text": "Pronto: a sala Vendas tem 3 pedidos.",
+      "about": "O que está parado?",
+      "ts": 930,
+      "who": "@vibe",
+      "said": "Pronto: a sala Vendas tem 3 pedidos.",
+      "choices": null
+     },
+     {
+      "key": "w:r2:r53",
+      "kind": "reply",
+      "room": "Vendas",
+      "where": "",
+      "author": "ana.silva@example.test",
+      "text": "Fiz o resumo pedido.",
+      "about": "Resuma a semana",
+      "ts": 925,
+      "who": "Seu Claude",
+      "said": "Fiz o resumo pedido.",
+      "choices": null
+     },
+     {
+      "key": "w:r2:tt1",
+      "kind": "review",
+      "room": "Vendas",
+      "where": "Proposta",
+      "author": "bia@example.test",
+      "text": "Revisar a proposta",
+      "about": "",
+      "ts": 920,
+      "who": "Sua tarefa",
+      "said": "Revisar a proposta",
+      "choices": null
+     },
+     {
+      "key": "w:dmbia:m5",
+      "kind": "ask",
+      "room": "Bia",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "Pode me ligar?",
+      "about": "",
+      "ts": 915,
+      "who": "Bia",
+      "said": "Pode me ligar?",
+      "choices": null
+     },
+     {
+      "key": "w:dmdavi:m6",
+      "kind": "ask",
+      "room": "davi@example.test",
+      "where": "",
+      "author": "davi@example.test",
+      "text": "Olá",
+      "about": "",
+      "ts": 915,
+      "who": "davi",
+      "said": "Olá",
+      "choices": null
+     },
+     {
+      "key": "w:r1:x7",
+      "kind": "claude",
+      "room": "Lançamento",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "ref desconhecida",
+      "about": "",
+      "ts": 910,
+      "who": "Seu Claude",
+      "said": "ref desconhecida",
+      "choices": null
+     },
+     {
+      "key": "w:r1:m0",
+      "kind": "ask",
+      "room": "Lançamento",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "sem id de mensagem",
+      "about": "",
+      "ts": 905,
+      "who": "Bia",
+      "said": "sem id de mensagem",
+      "choices": null
+     },
+     {
+      "key": "e:r1:e1t",
+      "kind": "thread",
+      "room": "Lançamento",
+      "where": "3/3 tarefas",
+      "author": "",
+      "text": "Checklist",
+      "about": "",
+      "ts": 900,
+      "who": "",
+      "said": "Checklist",
+      "choices": null
+     },
+     {
+      "key": "e:r2:e2t",
+      "kind": "thread",
+      "room": "Vendas",
+      "where": "1/4 tarefas",
+      "author": "ai",
+      "text": "Metas",
+      "about": "",
+      "ts": 10,
+      "who": "@vibe",
+      "said": "Metas",
+      "choices": null
+     }
+    ],
+    "mentions": [
+     {
+      "key": "w:r1:m17",
+      "kind": "ask",
+      "room": "Lançamento",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "@ana pode revisar o texto da página antes das 15h?",
+      "about": "",
+      "ts": 1000,
+      "who": "Bia",
+      "said": "@ana pode revisar o texto da página antes das 15h?",
+      "choices": null
+     },
+     {
+      "key": "m:r2:120",
+      "kind": "mention",
+      "room": "Vendas",
+      "where": "",
+      "author": "carla@example.test",
+      "text": "Valeu @ana, ficou ótimo!\n\n- item 1\n- item 2",
+      "about": "",
+      "ts": 995,
+      "who": "Carla",
+      "said": "Valeu @ana, ficou ótimo!\n\n- item 1\n- item 2",
+      "choices": null
+     },
+     {
+      "key": "m:dmbia:130",
+      "kind": "mention",
+      "room": "Bia",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "[link](http://x) para @Ana",
+      "about": "",
+      "ts": 985,
+      "who": "Bia",
+      "said": "[link](http://x) para @Ana",
+      "choices": null
+     },
+     {
+      "key": "w:r2:m19",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "Proposta",
+      "author": "eva@example.test",
+      "text": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "about": "",
+      "ts": 980,
+      "who": "Eva",
+      "said": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "choices": null
+     },
+     {
+      "key": "w:r2:m20",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "",
+      "author": "ai",
+      "text": "@ána, uma dúvida",
+      "about": "",
+      "ts": 980,
+      "who": "@vibe",
+      "said": "@ána, uma dúvida",
+      "choices": null
+     }
+    ],
+    "tasks": [
+     {
+      "key": "e:r1:e1t",
+      "kind": "thread",
+      "room": "Lançamento",
+      "where": "3/3 tarefas",
+      "author": "",
+      "text": "Checklist",
+      "about": "",
+      "ts": 900,
+      "who": "",
+      "said": "Checklist",
+      "choices": null
+     },
+     {
+      "key": "e:r2:e2t",
+      "kind": "thread",
+      "room": "Vendas",
+      "where": "1/4 tarefas",
+      "author": "ai",
+      "text": "Metas",
+      "about": "",
+      "ts": 10,
+      "who": "@vibe",
+      "said": "Metas",
+      "choices": null
+     },
+     {
+      "key": "e:r1:e4t",
+      "kind": "thread",
+      "room": "Lançamento",
+      "where": "Sem tarefas",
+      "author": "",
+      "text": "Quieta",
+      "about": "",
+      "ts": 700,
+      "who": "",
+      "said": "Quieta",
+      "choices": null
+     },
+     {
+      "key": "e:r2:e5t",
+      "kind": "thread",
+      "room": "Vendas",
+      "where": "0/2 tarefas",
+      "author": "",
+      "text": "",
+      "about": "",
+      "ts": 600,
+      "who": "",
+      "said": "",
+      "choices": null
+     },
+     {
+      "key": "e:r2:e5t",
+      "kind": "thread",
+      "room": "Vendas",
+      "where": "1/2 tarefas",
+      "author": "",
+      "text": "Duplicada",
+      "about": "",
+      "ts": 650,
+      "who": "",
+      "said": "Duplicada",
+      "choices": null
+     },
+     {
+      "key": "t:r2:t2",
+      "kind": "task",
+      "room": "Vendas",
+      "where": "Planilha",
+      "author": "",
+      "text": "Atualizar a meta",
+      "about": "",
+      "ts": 0,
+      "who": "",
+      "said": "Atualizar a meta",
+      "choices": null
+     },
+     {
+      "key": "t:r2:t4",
+      "kind": "task",
+      "room": "Vendas",
+      "where": "Planilha",
+      "author": "",
+      "text": "Conferir fórmulas",
+      "about": "",
+      "ts": 0,
+      "who": "",
+      "said": "Conferir fórmulas",
+      "choices": null
+     },
+     {
+      "key": "t:r1:t3",
+      "kind": "task",
+      "room": "Lançamento",
+      "where": "Paridade",
+      "author": "",
+      "text": "Capturar web e desktop",
+      "about": "",
+      "ts": 0,
+      "who": "",
+      "said": "Capturar web e desktop",
+      "choices": null
+     },
+     {
+      "key": "t:r1:t5",
+      "kind": "task",
+      "room": "Lançamento",
+      "where": "Paridade",
+      "author": "",
+      "text": "Pontuar por região",
+      "about": "",
+      "ts": 0,
+      "who": "",
+      "said": "Pontuar por região",
+      "choices": null
+     }
+    ]
+   }
+  },
+  {
+   "name": "hidden",
+   "me": {
+    "email": "ana.silva@example.test",
+    "name": "Ana Silva",
+    "avatar": null,
+    "dm": "dmself",
+    "books": [
+     {
+      "id": "dmbia",
+      "title": "Ana Silva & Bia",
+      "dm": 1,
+      "members": "ana.silva@example.test,bia@example.test",
+      "peer_name": "Bia Souza"
+     },
+     {
+      "id": "dmdavi",
+      "title": "Ana Silva & Davi",
+      "dm": 1,
+      "members": "ana.silva@example.test,davi@example.test",
+      "peer_name": null
+     },
+     {
+      "id": "dmself",
+      "title": "Ana Silva",
+      "dm": 1,
+      "members": "ana.silva@example.test"
+     },
+     {
+      "id": "r1",
+      "title": "Lançamento",
+      "dm": 0,
+      "members": ""
+     },
+     {
+      "id": "r2",
+      "title": "Vendas",
+      "dm": 0,
+      "members": ""
+     }
+    ],
+    "friends": [
+     {
+      "email": "bia@example.test",
+      "name": "Bia"
+     },
+     {
+      "email": "eva@example.test",
+      "name": "Eva"
+     }
+    ],
+    "requests": [],
+    "people": [
+     {
+      "email": "caio@example.test",
+      "name": "Caio"
+     },
+     {
+      "email": "davi@example.test",
+      "name": null
+     }
+    ],
+    "waits": []
+   },
+   "hidden": [
+    "r1/m17",
+    "r2/d120",
+    "r2/tt1",
+    "r2/tt2",
+    "r1/e1t",
+    "dmbia/d130"
+   ],
+   "inbox": {
+    "waits": [
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "m17",
+      "thread": "main",
+      "topic": null,
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "@ana pode revisar o texto da página antes das 15h?",
+      "ts": 1000
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "m18",
+      "thread": "main",
+      "topic": null,
+      "author": "caio@example.test",
+      "author_name": null,
+      "text": "Alguém sabe quando o relatório fecha?",
+      "ts": 990
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "m19",
+      "thread": "e1",
+      "topic": "Proposta",
+      "author": "eva@example.test",
+      "author_name": null,
+      "text": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "ts": 980
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "m20",
+      "thread": "main",
+      "topic": null,
+      "author": "ai",
+      "author_name": null,
+      "text": "@ána, uma dúvida",
+      "ts": 980
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "m21",
+      "thread": "main",
+      "topic": null,
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "fala com @bia e com ana@example.test",
+      "ts": 970
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "m22",
+      "thread": "main",
+      "topic": null,
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "@ana. ok",
+      "ts": 960
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "a41",
+      "thread": "be7c4b3e",
+      "topic": "Paridade",
+      "author": "ana.silva@example.test",
+      "author_name": "Ana Silva",
+      "text": "⏸ Seu Claude pede permissão: rodar `cargo test`?",
+      "ts": 950,
+      "about": "{\"options\":[\"Permitir\",\"Negar\"],\"multi\":false}"
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "b42",
+      "thread": "main",
+      "topic": null,
+      "author": "",
+      "author_name": null,
+      "text": "⏸ Seu agent espera você no terminal: uma pergunta no terminal",
+      "ts": 940
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "a43",
+      "thread": "main",
+      "topic": null,
+      "author": "",
+      "author_name": null,
+      "text": "❓ Seu agent pergunta · **Deploy**: qual ambiente?",
+      "ts": 935,
+      "about": "{\"options\":[\"só uma\"]}"
+     },
+     {
+      "book_id": "dmself",
+      "room": "Ana Silva",
+      "ref": "r52",
+      "thread": "main",
+      "topic": null,
+      "author": "ai",
+      "author_name": null,
+      "text": "Pronto: a sala Vendas tem 3 pedidos.",
+      "ts": 930,
+      "about": "O que está parado?"
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "r53",
+      "thread": "main",
+      "topic": null,
+      "author": "ana.silva@example.test",
+      "author_name": "Ana Silva",
+      "text": "Fiz o resumo pedido.",
+      "ts": 925,
+      "about": "Resuma a semana"
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "tt1",
+      "thread": "e1",
+      "topic": "Proposta",
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "Revisar a proposta",
+      "ts": 920
+     },
+     {
+      "book_id": "dmbia",
+      "room": "Ana Silva & Bia",
+      "ref": "m5",
+      "thread": "main",
+      "topic": null,
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "Pode me ligar?",
+      "ts": 915
+     },
+     {
+      "book_id": "dmdavi",
+      "room": "Ana Silva & Davi",
+      "ref": "m6",
+      "thread": "main",
+      "topic": null,
+      "author": "davi@example.test",
+      "author_name": null,
+      "text": "Olá",
+      "ts": 915
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "x7",
+      "thread": "main",
+      "topic": null,
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "ref desconhecida",
+      "ts": 910
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "m0",
+      "thread": "main",
+      "topic": null,
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "sem id de mensagem",
+      "ts": 905
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "e1t",
+      "thread": "1t",
+      "topic": "Checklist",
+      "author": "",
+      "author_name": null,
+      "text": "review|3/3",
+      "ts": 900
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "e2t",
+      "thread": "2t",
+      "topic": "Metas",
+      "author": "ai",
+      "author_name": null,
+      "text": "doing|1/4",
+      "ts": 10
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "e9t",
+      "thread": "9t",
+      "topic": "Quebrada",
+      "author": "",
+      "author_name": null,
+      "text": "done|1/1",
+      "ts": 5
+     }
+    ],
+    "mentions": [
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "msg_id": 17,
+      "thread": "main",
+      "author": "carla@example.test",
+      "author_name": "Carla",
+      "text": "@ana pode revisar o texto da página antes das 15h?",
+      "ts": 1000
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "msg_id": 120,
+      "thread": "main",
+      "author": "carla@example.test",
+      "author_name": "Carla",
+      "text": "Valeu @ana, ficou ótimo!\n\n- item 1\n- item 2",
+      "ts": 995
+     },
+     {
+      "book_id": "dmbia",
+      "room": "Ana Silva & Bia",
+      "msg_id": 130,
+      "thread": "main",
+      "author": "bia@example.test",
+      "author_name": null,
+      "text": "[link](http://x) para @Ana",
+      "ts": 985
+     }
+    ],
+    "tasks": [
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "epic_id": "e1",
+      "epic": "Proposta",
+      "task_id": "t1",
+      "title": "Revisar a proposta",
+      "status": "review",
+      "due": null
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "epic_id": "e3",
+      "epic": "Planilha",
+      "task_id": "t2",
+      "title": "Atualizar a meta",
+      "status": "doing",
+      "due": "5 dez"
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "epic_id": "be7c4b3e",
+      "epic": "Paridade",
+      "task_id": "t3",
+      "title": "Capturar web e desktop",
+      "status": "todo",
+      "due": null
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "epic_id": "e3",
+      "epic": "Planilha",
+      "task_id": "t4",
+      "title": "Conferir fórmulas",
+      "status": "todo",
+      "due": null
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "epic_id": "be7c4b3e",
+      "epic": null,
+      "task_id": "t5",
+      "title": "Pontuar por região",
+      "status": "todo",
+      "due": null
+     }
+    ],
+    "threads": [
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "e1t",
+      "thread": "1t",
+      "topic": "Checklist",
+      "author": "",
+      "author_name": null,
+      "text": "doing|2/3",
+      "ts": 800
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "e4t",
+      "thread": "4t",
+      "topic": "Quieta",
+      "author": "",
+      "author_name": null,
+      "text": "todo|0/0",
+      "ts": 700
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "e5t",
+      "thread": "5t",
+      "topic": null,
+      "author": "",
+      "author_name": null,
+      "text": "doing|0/2",
+      "ts": 600
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "e5t",
+      "thread": "5t",
+      "topic": "Duplicada",
+      "author": "",
+      "author_name": null,
+      "text": "doing|1/2",
+      "ts": 650
+     }
+    ]
+   },
+   "web": {
+    "foryou": [
+     {
+      "key": "w:r1:m18",
+      "kind": "ask",
+      "room": "Lançamento",
+      "where": "",
+      "author": "caio@example.test",
+      "text": "Alguém sabe quando o relatório fecha?",
+      "about": "",
+      "ts": 990,
+      "who": "caio",
+      "said": "Alguém sabe quando o relatório fecha?",
+      "choices": null
+     },
+     {
+      "key": "w:r2:m19",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "Proposta",
+      "author": "eva@example.test",
+      "text": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "about": "",
+      "ts": 980,
+      "who": "Eva",
+      "said": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "choices": null
+     },
+     {
+      "key": "w:r2:m20",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "",
+      "author": "ai",
+      "text": "@ána, uma dúvida",
+      "about": "",
+      "ts": 980,
+      "who": "@vibe",
+      "said": "@ána, uma dúvida",
+      "choices": null
+     },
+     {
+      "key": "w:r2:m21",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "fala com @bia e com ana@example.test",
+      "about": "",
+      "ts": 970,
+      "who": "Bia",
+      "said": "fala com @bia e com ana@example.test",
+      "choices": null
+     },
+     {
+      "key": "w:r2:m22",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "@ana. ok",
+      "about": "",
+      "ts": 960,
+      "who": "Bia",
+      "said": "@ana. ok",
+      "choices": null
+     },
+     {
+      "key": "w:r1:a41",
+      "kind": "claude",
+      "room": "Lançamento",
+      "where": "Paridade",
+      "author": "ana.silva@example.test",
+      "text": "⏸ Seu Claude pede permissão: rodar `cargo test`?",
+      "about": "",
+      "ts": 950,
+      "who": "Seu Claude",
+      "said": "rodar `cargo test`?",
+      "choices": [
+       "Permitir",
+       "Negar"
+      ]
+     },
+     {
+      "key": "w:r1:b42",
+      "kind": "claude",
+      "room": "Lançamento",
+      "where": "",
+      "author": "",
+      "text": "⏸ Seu agent espera você no terminal: uma pergunta no terminal",
+      "about": "",
+      "ts": 940,
+      "who": "Seu Claude",
+      "said": "uma pergunta no terminal",
+      "choices": null
+     },
+     {
+      "key": "w:r1:a43",
+      "kind": "claude",
+      "room": "Lançamento",
+      "where": "",
+      "author": "",
+      "text": "❓ Seu agent pergunta · **Deploy**: qual ambiente?",
+      "about": "",
+      "ts": 935,
+      "who": "Seu Claude",
+      "said": "qual ambiente?",
+      "choices": null
+     },
+     {
+      "key": "w:dmself:r52",
+      "kind": "reply",
+      "room": "Você",
+      "where": "",
+      "author": "ai",
+      "text": "Pronto: a sala Vendas tem 3 pedidos.",
+      "about": "O que está parado?",
+      "ts": 930,
+      "who": "@vibe",
+      "said": "Pronto: a sala Vendas tem 3 pedidos.",
+      "choices": null
+     },
+     {
+      "key": "w:r2:r53",
+      "kind": "reply",
+      "room": "Vendas",
+      "where": "",
+      "author": "ana.silva@example.test",
+      "text": "Fiz o resumo pedido.",
+      "about": "Resuma a semana",
+      "ts": 925,
+      "who": "Seu Claude",
+      "said": "Fiz o resumo pedido.",
+      "choices": null
+     },
+     {
+      "key": "w:dmbia:m5",
+      "kind": "ask",
+      "room": "Bia",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "Pode me ligar?",
+      "about": "",
+      "ts": 915,
+      "who": "Bia",
+      "said": "Pode me ligar?",
+      "choices": null
+     },
+     {
+      "key": "w:dmdavi:m6",
+      "kind": "ask",
+      "room": "davi@example.test",
+      "where": "",
+      "author": "davi@example.test",
+      "text": "Olá",
+      "about": "",
+      "ts": 915,
+      "who": "davi",
+      "said": "Olá",
+      "choices": null
+     },
+     {
+      "key": "w:r1:x7",
+      "kind": "claude",
+      "room": "Lançamento",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "ref desconhecida",
+      "about": "",
+      "ts": 910,
+      "who": "Seu Claude",
+      "said": "ref desconhecida",
+      "choices": null
+     },
+     {
+      "key": "w:r1:m0",
+      "kind": "ask",
+      "room": "Lançamento",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "sem id de mensagem",
+      "about": "",
+      "ts": 905,
+      "who": "Bia",
+      "said": "sem id de mensagem",
+      "choices": null
+     },
+     {
+      "key": "e:r2:e2t",
+      "kind": "thread",
+      "room": "Vendas",
+      "where": "1/4 tarefas",
+      "author": "ai",
+      "text": "Metas",
+      "about": "",
+      "ts": 10,
+      "who": "@vibe",
+      "said": "Metas",
+      "choices": null
+     }
+    ],
+    "mentions": [
+     {
+      "key": "w:r2:m19",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "Proposta",
+      "author": "eva@example.test",
+      "text": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "about": "",
+      "ts": 980,
+      "who": "Eva",
+      "said": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "choices": null
+     },
+     {
+      "key": "w:r2:m20",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "",
+      "author": "ai",
+      "text": "@ána, uma dúvida",
+      "about": "",
+      "ts": 980,
+      "who": "@vibe",
+      "said": "@ána, uma dúvida",
+      "choices": null
+     }
+    ],
+    "tasks": [
+     {
+      "key": "e:r2:e2t",
+      "kind": "thread",
+      "room": "Vendas",
+      "where": "1/4 tarefas",
+      "author": "ai",
+      "text": "Metas",
+      "about": "",
+      "ts": 10,
+      "who": "@vibe",
+      "said": "Metas",
+      "choices": null
+     },
+     {
+      "key": "e:r1:e4t",
+      "kind": "thread",
+      "room": "Lançamento",
+      "where": "Sem tarefas",
+      "author": "",
+      "text": "Quieta",
+      "about": "",
+      "ts": 700,
+      "who": "",
+      "said": "Quieta",
+      "choices": null
+     },
+     {
+      "key": "e:r2:e5t",
+      "kind": "thread",
+      "room": "Vendas",
+      "where": "0/2 tarefas",
+      "author": "",
+      "text": "",
+      "about": "",
+      "ts": 600,
+      "who": "",
+      "said": "",
+      "choices": null
+     },
+     {
+      "key": "e:r2:e5t",
+      "kind": "thread",
+      "room": "Vendas",
+      "where": "1/2 tarefas",
+      "author": "",
+      "text": "Duplicada",
+      "about": "",
+      "ts": 650,
+      "who": "",
+      "said": "Duplicada",
+      "choices": null
+     },
+     {
+      "key": "t:r2:t4",
+      "kind": "task",
+      "room": "Vendas",
+      "where": "Planilha",
+      "author": "",
+      "text": "Conferir fórmulas",
+      "about": "",
+      "ts": 0,
+      "who": "",
+      "said": "Conferir fórmulas",
+      "choices": null
+     },
+     {
+      "key": "t:r1:t3",
+      "kind": "task",
+      "room": "Lançamento",
+      "where": "Paridade",
+      "author": "",
+      "text": "Capturar web e desktop",
+      "about": "",
+      "ts": 0,
+      "who": "",
+      "said": "Capturar web e desktop",
+      "choices": null
+     },
+     {
+      "key": "t:r1:t5",
+      "kind": "task",
+      "room": "Lançamento",
+      "where": "Paridade",
+      "author": "",
+      "text": "Pontuar por região",
+      "about": "",
+      "ts": 0,
+      "who": "",
+      "said": "Pontuar por região",
+      "choices": null
+     }
+    ]
+   }
+  },
+  {
+   "name": "no me, no threads",
+   "me": null,
+   "inbox": {
+    "waits": [
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "m17",
+      "thread": "main",
+      "topic": null,
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "@ana pode revisar o texto da página antes das 15h?",
+      "ts": 1000
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "ref": "m18",
+      "thread": "main",
+      "topic": null,
+      "author": "caio@example.test",
+      "author_name": null,
+      "text": "Alguém sabe quando o relatório fecha?",
+      "ts": 990
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "m19",
+      "thread": "e1",
+      "topic": "Proposta",
+      "author": "eva@example.test",
+      "author_name": null,
+      "text": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "ts": 980
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "m20",
+      "thread": "main",
+      "topic": null,
+      "author": "ai",
+      "author_name": null,
+      "text": "@ána, uma dúvida",
+      "ts": 980
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "m21",
+      "thread": "main",
+      "topic": null,
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "fala com @bia e com ana@example.test",
+      "ts": 970
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "ref": "m22",
+      "thread": "main",
+      "topic": null,
+      "author": "bia@example.test",
+      "author_name": "Bia",
+      "text": "@ana. ok",
+      "ts": 960
+     }
+    ],
+    "mentions": [
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "msg_id": 17,
+      "thread": "main",
+      "author": "carla@example.test",
+      "author_name": "Carla",
+      "text": "@ana pode revisar o texto da página antes das 15h?",
+      "ts": 1000
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "msg_id": 120,
+      "thread": "main",
+      "author": "carla@example.test",
+      "author_name": "Carla",
+      "text": "Valeu @ana, ficou ótimo!\n\n- item 1\n- item 2",
+      "ts": 995
+     },
+     {
+      "book_id": "dmbia",
+      "room": "Ana Silva & Bia",
+      "msg_id": 130,
+      "thread": "main",
+      "author": "bia@example.test",
+      "author_name": null,
+      "text": "[link](http://x) para @Ana",
+      "ts": 985
+     }
+    ],
+    "tasks": [
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "epic_id": "e1",
+      "epic": "Proposta",
+      "task_id": "t1",
+      "title": "Revisar a proposta",
+      "status": "review",
+      "due": null
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "epic_id": "e3",
+      "epic": "Planilha",
+      "task_id": "t2",
+      "title": "Atualizar a meta",
+      "status": "doing",
+      "due": "5 dez"
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "epic_id": "be7c4b3e",
+      "epic": "Paridade",
+      "task_id": "t3",
+      "title": "Capturar web e desktop",
+      "status": "todo",
+      "due": null
+     },
+     {
+      "book_id": "r2",
+      "room": "Vendas",
+      "epic_id": "e3",
+      "epic": "Planilha",
+      "task_id": "t4",
+      "title": "Conferir fórmulas",
+      "status": "todo",
+      "due": null
+     },
+     {
+      "book_id": "r1",
+      "room": "Lançamento",
+      "epic_id": "be7c4b3e",
+      "epic": null,
+      "task_id": "t5",
+      "title": "Pontuar por região",
+      "status": "todo",
+      "due": null
+     }
+    ]
+   },
+   "web": {
+    "foryou": [
+     {
+      "key": "w:r1:m17",
+      "kind": "ask",
+      "room": "Lançamento",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "@ana pode revisar o texto da página antes das 15h?",
+      "about": "",
+      "ts": 1000,
+      "who": "Bia",
+      "said": "@ana pode revisar o texto da página antes das 15h?",
+      "choices": null
+     },
+     {
+      "key": "m:r2:120",
+      "kind": "mention",
+      "room": "Vendas",
+      "where": "",
+      "author": "carla@example.test",
+      "text": "Valeu @ana, ficou ótimo!\n\n- item 1\n- item 2",
+      "about": "",
+      "ts": 995,
+      "who": "Carla",
+      "said": "Valeu @ana, ficou ótimo!\n\n- item 1\n- item 2",
+      "choices": null
+     },
+     {
+      "key": "w:r1:m18",
+      "kind": "ask",
+      "room": "Lançamento",
+      "where": "",
+      "author": "caio@example.test",
+      "text": "Alguém sabe quando o relatório fecha?",
+      "about": "",
+      "ts": 990,
+      "who": "caio",
+      "said": "Alguém sabe quando o relatório fecha?",
+      "choices": null
+     },
+     {
+      "key": "m:dmbia:130",
+      "kind": "mention",
+      "room": "Ana Silva & Bia",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "[link](http://x) para @Ana",
+      "about": "",
+      "ts": 985,
+      "who": "bia",
+      "said": "[link](http://x) para @Ana",
+      "choices": null
+     },
+     {
+      "key": "w:r2:m19",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "Proposta",
+      "author": "eva@example.test",
+      "text": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "about": "",
+      "ts": 980,
+      "who": "eva",
+      "said": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "choices": null
+     },
+     {
+      "key": "w:r2:m20",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "",
+      "author": "ai",
+      "text": "@ána, uma dúvida",
+      "about": "",
+      "ts": 980,
+      "who": "@vibe",
+      "said": "@ána, uma dúvida",
+      "choices": null
+     },
+     {
+      "key": "w:r2:m21",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "fala com @bia e com ana@example.test",
+      "about": "",
+      "ts": 970,
+      "who": "Bia",
+      "said": "fala com @bia e com ana@example.test",
+      "choices": null
+     },
+     {
+      "key": "w:r2:m22",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "@ana. ok",
+      "about": "",
+      "ts": 960,
+      "who": "Bia",
+      "said": "@ana. ok",
+      "choices": null
+     }
+    ],
+    "mentions": [
+     {
+      "key": "m:r2:120",
+      "kind": "mention",
+      "room": "Vendas",
+      "where": "",
+      "author": "carla@example.test",
+      "text": "Valeu @ana, ficou ótimo!\n\n- item 1\n- item 2",
+      "about": "",
+      "ts": 995,
+      "who": "Carla",
+      "said": "Valeu @ana, ficou ótimo!\n\n- item 1\n- item 2",
+      "choices": null
+     },
+     {
+      "key": "m:dmbia:130",
+      "kind": "mention",
+      "room": "Ana Silva & Bia",
+      "where": "",
+      "author": "bia@example.test",
+      "text": "[link](http://x) para @Ana",
+      "about": "",
+      "ts": 985,
+      "who": "bia",
+      "said": "[link](http://x) para @Ana",
+      "choices": null
+     }
+    ],
+    "tasks": [
+     {
+      "key": "t:r2:t1",
+      "kind": "task",
+      "room": "Vendas",
+      "where": "Proposta",
+      "author": "",
+      "text": "Revisar a proposta",
+      "about": "",
+      "ts": 0,
+      "who": "",
+      "said": "Revisar a proposta",
+      "choices": null
+     },
+     {
+      "key": "t:r2:t2",
+      "kind": "task",
+      "room": "Vendas",
+      "where": "Planilha",
+      "author": "",
+      "text": "Atualizar a meta",
+      "about": "",
+      "ts": 0,
+      "who": "",
+      "said": "Atualizar a meta",
+      "choices": null
+     },
+     {
+      "key": "t:r2:t4",
+      "kind": "task",
+      "room": "Vendas",
+      "where": "Planilha",
+      "author": "",
+      "text": "Conferir fórmulas",
+      "about": "",
+      "ts": 0,
+      "who": "",
+      "said": "Conferir fórmulas",
+      "choices": null
+     },
+     {
+      "key": "t:r1:t3",
+      "kind": "task",
+      "room": "Lançamento",
+      "where": "Paridade",
+      "author": "",
+      "text": "Capturar web e desktop",
+      "about": "",
+      "ts": 0,
+      "who": "",
+      "said": "Capturar web e desktop",
+      "choices": null
+     },
+     {
+      "key": "t:r1:t5",
+      "kind": "task",
+      "room": "Lançamento",
+      "where": "Paridade",
+      "author": "",
+      "text": "Pontuar por região",
+      "about": "",
+      "ts": 0,
+      "who": "",
+      "said": "Pontuar por região",
+      "choices": null
+     }
+    ]
+   }
+  },
+  {
+   "name": "empty",
+   "me": {
+    "email": "ana.silva@example.test",
+    "name": "Ana Silva",
+    "avatar": null,
+    "dm": "dmself",
+    "books": [
+     {
+      "id": "dmbia",
+      "title": "Ana Silva & Bia",
+      "dm": 1,
+      "members": "ana.silva@example.test,bia@example.test",
+      "peer_name": "Bia Souza"
+     },
+     {
+      "id": "dmdavi",
+      "title": "Ana Silva & Davi",
+      "dm": 1,
+      "members": "ana.silva@example.test,davi@example.test",
+      "peer_name": null
+     },
+     {
+      "id": "dmself",
+      "title": "Ana Silva",
+      "dm": 1,
+      "members": "ana.silva@example.test"
+     },
+     {
+      "id": "r1",
+      "title": "Lançamento",
+      "dm": 0,
+      "members": ""
+     },
+     {
+      "id": "r2",
+      "title": "Vendas",
+      "dm": 0,
+      "members": ""
+     }
+    ],
+    "friends": [
+     {
+      "email": "bia@example.test",
+      "name": "Bia"
+     },
+     {
+      "email": "eva@example.test",
+      "name": "Eva"
+     }
+    ],
+    "requests": [],
+    "people": [
+     {
+      "email": "caio@example.test",
+      "name": "Caio"
+     },
+     {
+      "email": "davi@example.test",
+      "name": null
+     }
+    ],
+    "waits": []
+   },
+   "inbox": {
+    "waits": [],
+    "mentions": [],
+    "tasks": []
+   },
+   "web": {
+    "foryou": [],
+    "mentions": [],
+    "tasks": []
+   }
+  }
+ ]
+}

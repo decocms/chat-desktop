@@ -715,7 +715,7 @@ mod tests {
     use chrono::NaiveDate;
 
     fn wait(r: &str, ts: i64) -> Wait {
-        Wait { book_id: "b".into(), room: "Vendas".into(), r#ref: r.into(), thread: "main".into(), author: "bia@x.test".into(), author_name: Some("Bia".into()), text: "oi".into(), ts, topic: None }
+        Wait { book_id: "b".into(), room: "Vendas".into(), r#ref: r.into(), thread: "main".into(), author: "bia@x.test".into(), author_name: Some("Bia".into()), text: "oi".into(), ts, topic: None, about: None }
     }
 
     #[test]

@@ -1,0 +1,1385 @@
+//! The web's Inbox on the home (web/features/application/homeInboxLists.ts + roomInboxModel.ts, shared/threadWait.ts):
+//! `GET /api/inbox` as the person (shared/schemas.ts InboxResult: `{waits, mentions, tasks, threads}`) made into the
+//! home's three tabs. Pra você: everything that needs you, newest first (asks and @mentions, your tasks in review, your
+//! Claude's questions, answers to what you sent from the home's box, your threads ready to close or that @vibe called
+//! you about). Menções: the held @mentions and the asks that @ you by first name or handle. Tarefas: your open threads,
+//! then your open tasks. ✓ hides a card at once and tells the server 5 s later (`POST /api/waits/resolve`), so Desfazer
+//! only puts it back (web inbox.ts `resolveLater`, INBOX_UNDO_MS).
+//! No egui here: live.rs fetches, panels.rs draws, main.rs sends what the Undo window lets go.
+
+use crate::api::Wait;
+use crate::i18n::{tr, trf};
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+/// How long ✓ waits before it calls the server, so Desfazer only puts the card back (web INBOX_UNDO_MS).
+pub const UNDO: Duration = Duration::from_millis(5000);
+/// A card resolved and sent stays hidden until an answer no longer has it, at most this long.
+const SENT_HOLD: Duration = Duration::from_secs(30);
+
+// ---- the answer (lenient: a field missing or a row the server changed never breaks the home) ----
+
+/// A list whose rows that don't read are dropped (one odd row, not the whole Inbox); anything but a list is empty.
+fn rows<'de, D: Deserializer<'de>, T: DeserializeOwned>(d: D) -> Result<Vec<T>, D::Error> {
+    Ok(match Value::deserialize(d)? {
+        Value::Array(list) => list.into_iter().filter_map(|r| serde_json::from_value(r).ok()).collect(),
+        _ => vec![],
+    })
+}
+
+/// An @mention of you held back for the digest (digest_items): ✓ clears it as `d<msg_id>`.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct InboxMention {
+    pub book_id: String,
+    pub room: String,
+    pub msg_id: i64,
+    pub thread: String,
+    pub author: String,
+    pub author_name: Option<String>,
+    pub text: String,
+    pub ts: f64,
+}
+
+/// One of your open tasks (todo/doing/review) in one of your 30 most recently opened rooms.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct InboxTask {
+    pub book_id: String,
+    pub room: String,
+    pub epic_id: String,
+    pub epic: Option<String>,
+    pub task_id: String,
+    pub title: String,
+    pub status: String,
+    pub due: Option<String>,
+}
+
+/// `GET /api/inbox`. `waits` are /api/me's (MeWait, `api::Wait`); `threads` every open thread you own (waits e<epic>).
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct InboxResult {
+    #[serde(deserialize_with = "rows")]
+    pub waits: Vec<Wait>,
+    #[serde(deserialize_with = "rows")]
+    pub mentions: Vec<InboxMention>,
+    #[serde(deserialize_with = "rows")]
+    pub tasks: Vec<InboxTask>,
+    #[serde(deserialize_with = "rows")]
+    pub threads: Vec<Wait>,
+    /// Who you are and whom you know (/api/me), for the cards' names: not in the answer, live.rs adds it.
+    #[serde(skip)]
+    pub who: Who,
+}
+
+/// The answer read with the /api/me it goes with.
+pub fn parse(inbox: Value, me: &Value) -> anyhow::Result<InboxResult> {
+    let mut r: InboxResult = serde_json::from_value(inbox)?;
+    r.who = Who::from_me(me);
+    Ok(r)
+}
+
+/// The part of /api/me the Inbox names people and rooms with (web home/model.ts roomLabel, personName).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Who {
+    pub email: String,
+    pub name: String,
+    /// Your own DM ("Você").
+    pub dm: String,
+    /// The DMs you have talked in: room id → the other person's email.
+    pub dms: HashMap<String, String>,
+    /// Names your home knows, the first one found (people, friends, requests, then DM peers: web `known`).
+    pub names: HashMap<String, String>,
+    /// Your friends' names: who a card is from reads only these (web homeInboxWho).
+    pub friends: HashMap<String, String>,
+}
+
+impl Who {
+    pub fn from_me(me: &Value) -> Self {
+        let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+        let email = s(&me["email"]);
+        let list = |k: &str| me[k].as_array().cloned().unwrap_or_default();
+        let mut names = HashMap::new();
+        let mut know = |e: String, n: String| {
+            if !n.is_empty() {
+                names.entry(e).or_insert(n);
+            }
+        };
+        for k in ["people", "friends", "requests"] {
+            for p in list(k) {
+                know(s(&p["email"]), s(&p["name"]));
+            }
+        }
+        let dm = s(&me["dm"]);
+        let mut dms = HashMap::new();
+        for b in list("books").iter().filter(|b| b["dm"].as_f64().unwrap_or(0.0) != 0.0 || b["dm"] == true) {
+            let members: Vec<String> = s(&b["members"]).split(',').filter(|m| !m.is_empty()).map(String::from).collect();
+            for m in members.iter().filter(|m| **m != email) {
+                know(m.clone(), s(&b["peer_name"]));
+            }
+            let id = s(&b["id"]);
+            if let Some(other) = members.iter().find(|m| **m != email).filter(|_| id != dm) {
+                dms.insert(id, other.clone());
+            }
+        }
+        let friends = list("friends").iter().filter(|f| !s(&f["name"]).is_empty()).map(|f| (s(&f["email"]), s(&f["name"]))).collect();
+        Self { name: s(&me["name"]), email, dm, dms, names, friends }
+    }
+
+    /// Their name when your home knows it, else their email (web personName).
+    pub fn person_name(&self, email: &str) -> String {
+        let name = if email == self.email { Some(&self.name) } else { self.names.get(email) };
+        name.filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| email.to_string())
+    }
+
+    /// A room's name in a list across rooms: a DM is named after the other person, yours is "Você" (web roomLabel).
+    pub fn room_label(&self, book: &str, title: &str) -> String {
+        if !self.dm.is_empty() && book == self.dm {
+            return tr("Você").into();
+        }
+        match self.dms.get(book) {
+            Some(other) => self.person_name(other),
+            None => title.to_string(),
+        }
+    }
+
+    /// Your first name and your email's handle, folded: what an @ of you looks like (web homeInboxHandles).
+    pub fn handles(&self) -> Vec<String> {
+        [self.name.split(' ').next().unwrap_or(""), self.email.split('@').next().unwrap_or("")]
+            .iter()
+            .map(|h| fold(h))
+            .filter(|h| !h.is_empty())
+            .collect()
+    }
+}
+
+// ---- text helpers (web home/model.ts fold, composer/model.ts mentionSpans, roomInboxModel.ts inboxPreview) ----
+
+/// Lowercase without accents (web `fold`: NFD, no diacritics, toLowerCase), for the Latin letters names use.
+pub fn fold(s: &str) -> String {
+    s.chars()
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .map(|c| match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => 'a',
+            'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'Ā' | 'Ă' | 'Ą' => 'a',
+            'ç' | 'ć' | 'č' | 'Ç' | 'Ć' | 'Č' => 'c',
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ė' | 'ę' | 'ě' | 'È' | 'É' | 'Ê' | 'Ë' | 'Ē' | 'Ė' | 'Ę' | 'Ě' => 'e',
+            'ì' | 'í' | 'î' | 'ï' | 'ī' | 'Ì' | 'Í' | 'Î' | 'Ï' | 'Ī' => 'i',
+            'ñ' | 'ń' | 'Ñ' | 'Ń' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ō' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ō' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' | 'ū' | 'ů' | 'Ù' | 'Ú' | 'Û' | 'Ü' | 'Ū' | 'Ů' => 'u',
+            'ý' | 'ÿ' | 'Ý' | 'Ÿ' => 'y',
+            'š' | 'ś' | 'Š' | 'Ś' => 's',
+            'ž' | 'ź' | 'ż' | 'Ž' | 'Ź' | 'Ż' => 'z',
+            c => c,
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn handle_char(c: char) -> bool {
+    c.is_alphabetic() || c.is_numeric() || matches!(c, '.' | '_' | '-')
+}
+
+/// Byte ranges of the `@handle`s in a text, as the chat finds them: `(^|[\s(])@([\p{L}\p{N}._-]+)` (web mentionSpans
+/// with every handle known).
+pub fn mention_spans(text: &str) -> Vec<(usize, usize)> {
+    let mut out = vec![];
+    if !text.contains('@') {
+        return out;
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i].1;
+        let at = if i == 0 && c == '@' {
+            Some(0)
+        } else if (c.is_whitespace() || c == '(') && chars.get(i + 1).is_some_and(|n| n.1 == '@') {
+            Some(i + 1)
+        } else {
+            None
+        };
+        if let Some(a) = at {
+            let mut j = a + 1;
+            while j < chars.len() && handle_char(chars[j].1) {
+                j += 1;
+            }
+            if j > a + 1 {
+                out.push((chars[a].0, chars.get(j).map_or(text.len(), |n| n.0)));
+                i = j; // the next match starts after this one (a global regex's lastIndex)
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Does this text @ you (one of `handles`, folded)?
+pub fn ats(text: &str, handles: &[String]) -> bool {
+    mention_spans(text).iter().any(|&(a, b)| handles.contains(&fold(&text[a + 1..b])))
+}
+
+/// One line of a message for the Inbox: no Markdown marks, no line breaks (web inboxPreview).
+pub fn preview(text: &str) -> String {
+    // fenced code → a space
+    let mut s = String::new();
+    let mut rest = text;
+    while let Some(a) = rest.find("```") {
+        match rest[a + 3..].find("```") {
+            Some(b) => {
+                s.push_str(&rest[..a]);
+                s.push(' ');
+                rest = &rest[a + 3 + b + 3..];
+            }
+            None => break,
+        }
+    }
+    s.push_str(rest);
+    // a line's heading, quote, bullet or number mark
+    let s: Vec<String> = s
+        .split('\n')
+        .map(|line| {
+            let t = line.trim_start_matches([' ', '\t']);
+            if line.len() - t.len() > 3 {
+                return line.to_string();
+            }
+            let hashes = t.chars().take_while(|c| *c == '#').count();
+            let digits = t.chars().take_while(|c| c.is_ascii_digit()).count();
+            let mark = if (1..=6).contains(&hashes) {
+                hashes
+            } else if t.starts_with(['>', '-', '*', '+']) {
+                1
+            } else if digits > 0 && t[digits..].starts_with('.') {
+                digits + 1
+            } else {
+                0
+            };
+            let after = &t[mark..];
+            let body = after.trim_start_matches([' ', '\t']);
+            if mark > 0 && body.len() < after.len() { body.to_string() } else { line.to_string() }
+        })
+        .collect();
+    let s = s.join("\n");
+    // links and images: their text
+    let mut out = String::new();
+    let mut rest = s.as_str();
+    while let Some(a) = rest.find('[') {
+        let close = rest[a..].find("](").map(|b| a + b);
+        let end = close.and_then(|c| rest[c + 2..].find(')').map(|e| c + 2 + e));
+        match (close, end) {
+            (Some(c), Some(e)) if !rest[a + 1..c].contains(']') => {
+                let bang = a > 0 && rest[..a].ends_with('!');
+                out.push_str(&rest[..if bang { a - 1 } else { a }]);
+                out.push_str(&rest[a + 1..c]);
+                rest = &rest[e + 1..];
+            }
+            _ => {
+                out.push_str(&rest[..a + 1]);
+                rest = &rest[a + 1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    // emphasis and code: their content
+    let mut s = String::new();
+    let mut i = 0;
+    'scan: while i < out.len() {
+        for d in ["**", "__", "*", "_", "~~", "`"] {
+            if out[i..].starts_with(d) {
+                let from = i + d.len();
+                let first = out[from..].chars().next();
+                if let Some(f) = first.filter(|f| *f != '\n') {
+                    let line_end = out[from..].find('\n').map_or(out.len(), |n| from + n);
+                    if let Some(e) = out[from + f.len_utf8()..line_end].find(d) {
+                        let end = from + f.len_utf8() + e;
+                        s.push_str(&out[from..end]);
+                        i = end + d.len();
+                        continue 'scan;
+                    }
+                }
+            }
+        }
+        let c = out[i..].chars().next().unwrap_or(' ');
+        s.push(c);
+        i += c.len_utf8();
+    }
+    // line breaks → " · "
+    let mut lines = s.split('\n').map(str::trim).collect::<Vec<_>>();
+    lines.retain(|l| !l.is_empty());
+    lines.join(" · ").trim().to_string()
+}
+
+/// "agora", "5 min", "2h", "3d", then the date (the home's relative time, web HomeDesk `since`).
+pub fn since(ts: f64, now: f64) -> String {
+    let minutes = ((now - ts) / 60_000.0).floor() as i64;
+    if minutes < 1 {
+        return tr("agora").into();
+    }
+    if minutes < 60 {
+        return format!("{minutes} min");
+    }
+    if minutes < 60 * 24 {
+        return format!("{}h", minutes / 60);
+    }
+    if minutes < 60 * 24 * 7 {
+        return format!("{}d", minutes / 60 / 24);
+    }
+    use chrono::{Datelike, TimeZone};
+    let Some(d) = chrono::Local.timestamp_millis_opt(ts as i64).single() else { return String::new() };
+    let i = d.month0() as usize;
+    if crate::i18n::english() {
+        const EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        format!("{} {}", EN[i], d.day())
+    } else {
+        const PT: [&str; 12] = ["jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."];
+        format!("{} de {}", d.day(), PT[i])
+    }
+}
+
+/// Your Claude's question's buttons (an a<msg> wait carries them in `about`: `{options, multi}`; web choicesOf).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choices {
+    pub options: Vec<String>,
+    pub multi: bool,
+    pub closed: bool,
+}
+
+pub fn choices_of(raw: Option<&str>) -> Option<Choices> {
+    let raw = raw?;
+    if raw.encode_utf16().count() > 16384 {
+        return None;
+    }
+    let v: Value = serde_json::from_str(raw).ok()?;
+    let options: Vec<String> = v["options"].as_array()?.iter().map(|o| o.as_str().map(String::from)).collect::<Option<_>>()?;
+    let bad = |o: &String| o.trim().is_empty() || o.encode_utf16().count() > 120;
+    if !(2..=8).contains(&options.len()) || options.iter().any(bad) {
+        return None;
+    }
+    let closed = match &v["closed"] {
+        Value::Null | Value::Bool(false) => false,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    };
+    Some(Choices { options, multi: v["multi"] == true, closed })
+}
+
+// ---- threads you own (shared/threadWait.ts) ----
+
+/// An open thread of yours, from its wait (e<epic>, text `status|done/total`, author "ai" once @vibe called you).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ThreadWait {
+    pub status: &'static str,
+    pub done: u64,
+    pub total: u64,
+    /// All its tasks are done: it only waits for you to mark it done.
+    pub ready: bool,
+    /// @vibe called you: it stood still for 3 days.
+    pub stale: bool,
+}
+
+impl ThreadWait {
+    /// The thread's state in a word (web waits/model.ts threadWaitLabel), as a key for `tr`.
+    pub fn label(&self) -> &'static str {
+        if self.stale {
+            "Parada há 3 dias"
+        } else if self.ready {
+            "Pronta pra fechar"
+        } else if self.status == "doing" {
+            "Em andamento"
+        } else {
+            "A fazer"
+        }
+    }
+}
+
+pub fn thread_wait(w: &Wait) -> Option<ThreadWait> {
+    if !w.r#ref.starts_with('e') {
+        return None;
+    }
+    let (status, count) = w.text.split_once('|')?;
+    let status = ["todo", "doing", "review"].into_iter().find(|s| *s == status)?;
+    let (done, total) = count.split_once('/')?;
+    let num = |s: &str| (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u64>().ok()).flatten();
+    Some(ThreadWait { status, done: num(done)?, total: num(total)?, ready: status == "review", stale: w.author == "ai" })
+}
+
+// ---- the model (roomInboxModel.ts) ----
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// m<msg>: a message that asks you.
+    Ask,
+    /// A held @mention of you (no wait).
+    Mention,
+    /// a/b<msg>: your Claude waits on you.
+    Claude,
+    /// t<task>: your task in review.
+    Review,
+    /// r<msg>: an answer to what you sent from the home's box.
+    Reply,
+    /// One of your open tasks (Tarefas).
+    Task,
+    /// e<epic>: an open thread of yours.
+    Thread,
+}
+
+/// A message-like item: an ask, your Claude's question, an answer to your request, or a held mention.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub kind: Kind,
+    pub key: String,
+    pub book: String,
+    pub room: String,
+    pub thread: String,
+    pub topic: Option<String>,
+    pub message_id: Option<i64>,
+    pub author: String,
+    pub author_name: Option<String>,
+    pub text: String,
+    pub ts: f64,
+    pub wait: Option<Wait>,
+    pub mention: Option<InboxMention>,
+}
+
+/// The open tasks of one thread, in the order they came.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Group {
+    pub book: String,
+    pub epic_id: String,
+    pub epic: Option<String>,
+    pub tasks: Vec<InboxTask>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Model {
+    /// Oldest first.
+    pub messages: Vec<Message>,
+    /// Your tasks in review (t<task>).
+    pub oks: Vec<Wait>,
+    /// Your open threads: the fresher copy from your waits first, then the quiet ones.
+    pub threads: Vec<Wait>,
+    pub groups: Vec<Group>,
+}
+
+/// m/a/b/r<id> → the message id.
+fn message_id(r: &str) -> Option<i64> {
+    let (k, n) = r.split_at_checked(1)?;
+    if !matches!(k, "m" | "a" | "b" | "r") || n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    n.parse::<i64>().ok().filter(|id| *id > 0 && *id <= 9_007_199_254_740_991)
+}
+
+/// `room`: only that room's (None: all rooms, the home's).
+pub fn model(data: &InboxResult, room: Option<&str>) -> Model {
+    let mine = |book: &str| room.is_none_or(|r| r.is_empty() || r == book);
+    let waits: Vec<&Wait> = data.waits.iter().filter(|w| mine(&w.book_id)).collect();
+    let asks: Vec<&Wait> = waits.iter().copied().filter(|w| !w.r#ref.starts_with(['t', 'e'])).collect();
+    let oks: Vec<Wait> = waits.iter().filter(|w| w.r#ref.starts_with('t')).map(|w| (*w).clone()).collect();
+    // your open threads: the fresher copy from your waits where there is one (a Map keeps the first place, the last value)
+    let mut fresh: Vec<(String, Wait)> = vec![];
+    for w in waits.iter().filter(|w| w.r#ref.starts_with('e')) {
+        let k = format!("{}/{}", w.book_id, w.r#ref);
+        match fresh.iter_mut().find(|(f, _)| *f == k) {
+            Some(slot) => slot.1 = (*w).clone(),
+            None => fresh.push((k, (*w).clone())),
+        }
+    }
+    let quiet: Vec<Wait> = data.threads.iter().filter(|w| mine(&w.book_id) && !fresh.iter().any(|(k, _)| *k == format!("{}/{}", w.book_id, w.r#ref))).cloned().collect();
+    let threads: Vec<Wait> = fresh.into_iter().map(|(_, w)| w).chain(quiet).collect();
+    let seen: HashSet<String> = asks.iter().filter_map(|w| message_id(&w.r#ref).map(|id| format!("{}/{id}", w.book_id))).collect();
+    let mut messages: Vec<Message> = asks
+        .iter()
+        .map(|w| Message {
+            kind: if w.r#ref.starts_with('m') {
+                Kind::Ask
+            } else if w.r#ref.starts_with('r') {
+                Kind::Reply
+            } else {
+                Kind::Claude
+            },
+            key: format!("w:{}:{}", w.book_id, w.r#ref),
+            book: w.book_id.clone(),
+            room: w.room.clone(),
+            thread: w.thread.clone(),
+            topic: w.topic.clone(),
+            message_id: message_id(&w.r#ref),
+            author: w.author.clone(),
+            author_name: w.author_name.clone(),
+            text: w.text.clone(),
+            ts: w.ts as f64, // ms; the mentions' ts is a JSON number: one scale to sort them together
+            wait: Some((*w).clone()),
+            mention: None,
+        })
+        .chain(data.mentions.iter().filter(|m| mine(&m.book_id) && !seen.contains(&format!("{}/{}", m.book_id, m.msg_id))).map(|m| Message {
+            kind: Kind::Mention,
+            key: format!("m:{}:{}", m.book_id, m.msg_id),
+            book: m.book_id.clone(),
+            room: m.room.clone(),
+            thread: m.thread.clone(),
+            topic: None,
+            message_id: Some(m.msg_id),
+            author: m.author.clone(),
+            author_name: m.author_name.clone(),
+            text: m.text.clone(),
+            ts: m.ts,
+            wait: None,
+            mention: Some(m.clone()),
+        }))
+        .collect();
+    messages.sort_by(|a, b| a.ts.total_cmp(&b.ts));
+    let waiting: HashSet<String> = oks.iter().map(|w| format!("{}/{}", w.book_id, &w.r#ref[1..])).collect();
+    let mut groups: Vec<Group> = vec![];
+    for t in data.tasks.iter().filter(|t| mine(&t.book_id) && !waiting.contains(&format!("{}/{}", t.book_id, t.task_id))) {
+        match groups.iter_mut().find(|g| g.book == t.book_id && g.epic_id == t.epic_id) {
+            Some(g) => g.tasks.push(t.clone()),
+            None => groups.push(Group { book: t.book_id.clone(), epic_id: t.epic_id.clone(), epic: t.epic.clone(), tasks: vec![t.clone()] }),
+        }
+    }
+    Model { messages, oks, threads, groups }
+}
+
+// ---- the home's tabs (homeInboxLists.ts) ----
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    ForYou,
+    Mentions,
+    Tasks,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 3] = [Tab::ForYou, Tab::Mentions, Tab::Tasks];
+    /// Its label, a key for `tr`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::ForYou => "Pra você",
+            Tab::Mentions => "Menções",
+            Tab::Tasks => "Tarefas",
+        }
+    }
+    /// The empty state's title (web HomeDesk), a key for `tr`.
+    pub fn empty(self) -> &'static str {
+        match self {
+            Tab::ForYou => "Nada esperando você.",
+            Tab::Mentions => "Nenhuma menção.",
+            Tab::Tasks => "Nenhuma tarefa aberta.",
+        }
+    }
+}
+
+/// One item of a tab, as the home draws it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    pub key: String,
+    pub kind: Kind,
+    pub book: String,
+    /// The room's name in a list across rooms (a DM: the other person).
+    pub room: String,
+    pub thread: String,
+    /// The thread's topic; a thread's "2/3 tarefas"; a task's thread title (web `where`).
+    pub place: String,
+    pub author: String,
+    pub author_name: Option<String>,
+    pub text: String,
+    /// reply: what you asked from the home's box.
+    pub about: String,
+    pub ts: f64,
+    pub wait: Option<Wait>,
+    pub mention: Option<InboxMention>,
+    pub task: Option<InboxTask>,
+    pub message_id: Option<i64>,
+    /// claude: the question's buttons.
+    pub choices: Option<Choices>,
+    /// thread: its state and how far its tasks went.
+    pub open: Option<ThreadWait>,
+}
+
+/// What ✓ clears on the server: a wait, or a held @mention as `d<msg_id>` (POST /api/waits/resolve `{book_id, ref}`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Clear {
+    pub book_id: String,
+    pub r#ref: String,
+}
+
+impl Clear {
+    /// Its key in `hidden` (web `${book_id}/${ref}`).
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.book_id, self.r#ref)
+    }
+}
+
+impl Card {
+    /// Your own Claude: a/b waits, and an answer posted by your agent (its author is you).
+    pub fn your_claude(&self, who: &Who) -> bool {
+        self.kind == Kind::Claude || (self.kind == Kind::Reply && !who.email.is_empty() && self.author == who.email)
+    }
+
+    /// Who the item is from, as its row names them (web homeInboxWho).
+    pub fn who(&self, who: &Who) -> String {
+        if self.your_claude(who) {
+            return tr("Seu Claude").into();
+        }
+        if self.kind == Kind::Review {
+            return tr("Sua tarefa").into();
+        }
+        if self.author == "ai" {
+            return "@vibe".into();
+        }
+        let mine = (who.email == self.author).then(|| who.name.clone());
+        [self.author_name.clone(), mine.or_else(|| who.friends.get(&self.author).cloned()), Some(self.author.split('@').next().unwrap_or("").to_string())]
+            .into_iter()
+            .flatten()
+            .find(|n| !n.is_empty())
+            .unwrap_or_default()
+    }
+
+    /// Your Claude's wait without its opener ("⏸ Seu Claude pede permissão: …"): the row's name says who (homeInboxSaid).
+    pub fn said(&self) -> &str {
+        let t = if self.kind == Kind::Claude { strip_opener(&self.text).unwrap_or(&self.text) } else { &self.text };
+        let t = t.trim();
+        if t.is_empty() { &self.text } else { t }
+    }
+
+    /// What ✓ clears: anything that waits on you (not a task or a thread: those are done in their room).
+    pub fn clear(&self) -> Option<Clear> {
+        if matches!(self.kind, Kind::Task | Kind::Thread) {
+            return None;
+        }
+        if let Some(w) = &self.wait {
+            // web resolveLater: /^(?:[mabr]\d|t)/
+            let r = w.r#ref.as_bytes();
+            let ok = r.first() == Some(&b't') || (matches!(r.first(), Some(b'm' | b'a' | b'b' | b'r')) && r.get(1).is_some_and(u8::is_ascii_digit));
+            return ok.then(|| Clear { book_id: w.book_id.clone(), r#ref: w.r#ref.clone() });
+        }
+        self.mention.as_ref().map(|m| Clear { book_id: m.book_id.clone(), r#ref: format!("d{}", m.msg_id) })
+    }
+
+    /// Where "Abrir na sala" goes: the room and its thread (a task: its thread).
+    pub fn target(&self) -> (String, String) {
+        let thread = match &self.task {
+            Some(t) => t.epic_id.clone(),
+            None => self.thread.clone(),
+        };
+        (self.book.clone(), if thread.is_empty() { "main".into() } else { thread })
+    }
+
+    /// ✓'s word on it (web doneLabel).
+    pub fn done_label(&self) -> &'static str {
+        if matches!(self.kind, Kind::Task | Kind::Thread) { tr("Concluir") } else { tr("Ciente") }
+    }
+}
+
+/// ⏸/❓ "Seu Claude pede permissão:" and the like, as the server writes them (homeInboxSaid's pattern).
+fn strip_opener(t: &str) -> Option<&str> {
+    let rest = t.strip_prefix("⏸ ").or_else(|| t.strip_prefix("❓ "))?;
+    let rest = ["Seu Claude", "Seu agent", "Your agent"].iter().find_map(|w| rest.strip_prefix(w))?;
+    let verbs = [" pede permissão:", " quer seguir com este plano:", " espera você no terminal:", " is waiting for you in the terminal:"];
+    let rest = match verbs.iter().find_map(|v| rest.strip_prefix(v)) {
+        Some(r) => r,
+        None => {
+            let r = rest.strip_prefix(" pergunta")?;
+            // ` · **topic**`, optional
+            let r = match r.strip_prefix(" · **").and_then(|x| x.find("**").map(|e| (x, e))) {
+                Some((x, e)) if !x[..e].contains(['*', '\n']) => &x[e + 2..],
+                _ => r,
+            };
+            r.strip_prefix(':').unwrap_or(r)
+        }
+    };
+    Some(rest.trim_start())
+}
+
+/// The three tabs' lists.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lists {
+    pub foryou: Vec<Card>,
+    pub mentions: Vec<Card>,
+    pub tasks: Vec<Card>,
+}
+
+impl Lists {
+    pub fn get(&self, tab: Tab) -> &[Card] {
+        match tab {
+            Tab::ForYou => &self.foryou,
+            Tab::Mentions => &self.mentions,
+            Tab::Tasks => &self.tasks,
+        }
+    }
+}
+
+/// The home's tabs (web homeInboxLists). `hidden`: resolved here, not yet gone (`${book_id}/${ref}`).
+pub fn lists(data: &InboxResult, hidden: &HashSet<String>) -> Lists {
+    let who = &data.who;
+    let m = model(data, None);
+    let visible = |w: &Wait| !hidden.contains(&format!("{}/{}", w.book_id, w.r#ref));
+    let shown = |msg: &Message| msg.wait.as_ref().is_none_or(visible) && msg.mention.as_ref().is_none_or(|x| !hidden.contains(&format!("{}/d{}", x.book_id, x.msg_id)));
+    let from_message = |msg: &Message| Card {
+        key: msg.key.clone(),
+        kind: msg.kind,
+        book: msg.book.clone(),
+        room: who.room_label(&msg.book, &msg.room),
+        thread: msg.thread.clone(),
+        place: msg.topic.clone().unwrap_or_default(),
+        author: msg.author.clone(),
+        author_name: msg.author_name.clone(),
+        text: msg.text.clone(),
+        about: if msg.kind == Kind::Reply { msg.wait.as_ref().and_then(|w| w.about.clone()).unwrap_or_default() } else { String::new() },
+        ts: msg.ts,
+        wait: msg.wait.clone(),
+        mention: msg.mention.clone(),
+        task: None,
+        message_id: msg.message_id,
+        choices: msg.wait.as_ref().filter(|w| msg.kind == Kind::Claude && w.r#ref.starts_with('a')).and_then(|w| choices_of(w.about.as_deref())),
+        open: None,
+    };
+    // your open threads: all of them in Tarefas; in Pra você only the ones ready to close or that @vibe called you about
+    let threads: Vec<Card> = m
+        .threads
+        .iter()
+        .filter(|w| visible(w))
+        .filter_map(|w| {
+            let open = thread_wait(w)?;
+            Some(Card {
+                key: format!("e:{}:{}", w.book_id, w.r#ref),
+                kind: Kind::Thread,
+                book: w.book_id.clone(),
+                room: who.room_label(&w.book_id, &w.room),
+                thread: w.thread.clone(),
+                place: if open.total > 0 { trf("{done}/{total} tarefas", &[("done", &open.done.to_string()), ("total", &open.total.to_string())]) } else { tr("Sem tarefas").into() },
+                author: w.author.clone(),
+                author_name: None,
+                text: w.topic.clone().unwrap_or_default(),
+                about: String::new(),
+                ts: w.ts as f64,
+                wait: Some(w.clone()),
+                mention: None,
+                task: None,
+                message_id: None,
+                choices: None,
+                open: Some(open),
+            })
+        })
+        .collect();
+    let reviews = m.oks.iter().filter(|w| visible(w)).map(|w| Card {
+        key: format!("w:{}:{}", w.book_id, w.r#ref),
+        kind: Kind::Review,
+        book: w.book_id.clone(),
+        room: who.room_label(&w.book_id, &w.room),
+        thread: w.thread.clone(),
+        place: w.topic.clone().unwrap_or_default(),
+        author: w.author.clone(),
+        author_name: w.author_name.clone(),
+        text: w.text.clone(),
+        about: String::new(),
+        ts: w.ts as f64,
+        wait: Some(w.clone()),
+        mention: None,
+        task: None,
+        message_id: None,
+        choices: None,
+        open: None,
+    });
+    let mut foryou: Vec<Card> = m
+        .messages
+        .iter()
+        .filter(|msg| shown(msg))
+        .map(from_message)
+        .chain(reviews)
+        .chain(threads.iter().filter(|c| c.open.as_ref().is_some_and(|o| o.ready || o.stale)).cloned())
+        .collect();
+    foryou.sort_by(|a, b| b.ts.total_cmp(&a.ts)); // newest first (stable, as Array.sort)
+    let handles = who.handles();
+    let mentions = foryou.iter().filter(|c| c.kind == Kind::Mention || (c.kind == Kind::Ask && ats(&c.text, &handles))).cloned().collect();
+    let tasks = threads
+        .iter()
+        .cloned()
+        .chain(m.groups.iter().flat_map(|g| {
+            g.tasks.iter().filter(|t| !hidden.contains(&format!("{}/t{}", t.book_id, t.task_id))).map(|t| Card {
+                key: format!("t:{}:{}", t.book_id, t.task_id),
+                kind: Kind::Task,
+                book: t.book_id.clone(),
+                room: who.room_label(&t.book_id, &t.room),
+                thread: t.epic_id.clone(),
+                place: g.epic.clone().unwrap_or_default(),
+                author: String::new(),
+                author_name: None,
+                text: t.title.clone(),
+                about: String::new(),
+                ts: 0.0,
+                wait: None,
+                mention: None,
+                task: Some(t.clone()),
+                message_id: None,
+                choices: None,
+                open: None,
+            })
+        }))
+        .collect();
+    Lists { foryou, mentions, tasks }
+}
+
+// ---- the home's state: the answer, the tab, the open item, ✓'s Undo window (web inbox.ts + HomeDesk) ----
+
+#[derive(Default)]
+pub struct Inbox {
+    /// The last answer (None: not read yet).
+    pub data: Option<InboxResult>,
+    /// The last read failed (the list keeps the answer before it).
+    pub error: Option<String>,
+    pub tab: Tab,
+    /// The item open on the right, by key; None: the tab's first.
+    pub chosen: Option<String>,
+    /// Its place in the list: when it leaves (resolved), the one under it opens.
+    pub at: usize,
+    /// ✕ / Esc closed the right side until an item is picked.
+    pub closed: bool,
+    /// Resolved here and not gone from the server's answer yet: `${book_id}/${ref}`.
+    pub hidden: HashSet<String>,
+    /// The Undo window: what ✓ took, and when it goes to the server.
+    later: Option<(Vec<Clear>, Instant)>,
+    /// Sent and accepted, hidden until an answer no longer has them.
+    sent: Vec<(String, Instant)>,
+    /// The last ✓ failed on the server: "Não deu pra resolver agora".
+    pub failed: bool,
+    /// `DECO_INBOX_DEMO=1`: sample data, nothing read or sent.
+    pub demo: bool,
+    /// What happened, in order (the probe's verdict): "hide <key>", "undo", "send <keys>", "landed", "failed".
+    pub trace: Vec<String>,
+}
+
+impl Inbox {
+    pub fn lists(&self) -> Lists {
+        self.data.as_ref().map(|d| lists(d, &self.hidden)).unwrap_or_default()
+    }
+
+    /// A new answer: what was sent and is gone from it shows again if it ever comes back.
+    pub fn answered(&mut self, data: InboxResult, now: Instant) {
+        let present: HashSet<String> =
+            data.waits.iter().chain(&data.threads).map(|w| format!("{}/{}", w.book_id, w.r#ref)).chain(data.mentions.iter().map(|m| format!("{}/d{}", m.book_id, m.msg_id))).collect();
+        let hidden = &mut self.hidden;
+        self.sent.retain(|(k, at)| {
+            let keep = present.contains(k) && now.duration_since(*at) < SENT_HOLD;
+            if !keep {
+                hidden.remove(k);
+            }
+            keep
+        });
+        self.data = Some(data);
+        self.error = None;
+    }
+
+    /// ✓ on a card: it leaves the list now and goes to the server when the Undo window closes. A window still open
+    /// closes first: what it held is returned, to send now.
+    pub fn resolve(&mut self, card: &Card, now: Instant) -> Option<Vec<Clear>> {
+        let c = card.clear()?;
+        if self.hidden.contains(&c.key()) {
+            return None;
+        }
+        let flushed = self.flush();
+        self.trace.push(format!("hide {}", c.key()));
+        self.hidden.insert(c.key());
+        self.later = Some((vec![c], now + UNDO));
+        self.failed = false;
+        flushed
+    }
+
+    /// Desfazer: the cards in the window come back; nothing reaches the server.
+    pub fn undo(&mut self) -> bool {
+        let Some((items, _)) = self.later.take() else { return false };
+        for c in &items {
+            self.hidden.remove(&c.key());
+        }
+        self.trace.push("undo".into());
+        true
+    }
+
+    /// How many asks the Undo toast offers back (0: no toast).
+    pub fn undoing(&self) -> usize {
+        self.later.as_ref().map_or(0, |l| l.0.len())
+    }
+
+    /// The window closed: what to send now.
+    pub fn due(&mut self, now: Instant) -> Option<Vec<Clear>> {
+        if self.later.as_ref().is_some_and(|l| now >= l.1) { self.flush() } else { None }
+    }
+
+    /// Close the window now (the home closes, another ✓): what it held, to send.
+    pub fn flush(&mut self) -> Option<Vec<Clear>> {
+        let (items, _) = self.later.take()?;
+        self.trace.push(format!("send {}", items.iter().map(Clear::key).collect::<Vec<_>>().join(",")));
+        Some(items)
+    }
+
+    /// Until the window closes (a repaint then).
+    pub fn remaining(&self, now: Instant) -> Option<Duration> {
+        self.later.as_ref().map(|l| l.1.saturating_duration_since(now))
+    }
+
+    /// The server's answer to a send: accepted, they stay hidden until an answer drops them; refused, they come back.
+    pub fn landed(&mut self, items: &[Clear], ok: bool, now: Instant) {
+        if ok {
+            self.sent.extend(items.iter().map(|c| (c.key(), now)));
+            self.trace.push("landed".into());
+        } else {
+            for c in items {
+                self.hidden.remove(&c.key());
+            }
+            self.failed = true;
+            self.trace.push("failed".into());
+        }
+    }
+
+    /// A tab opens its first item.
+    pub fn pick(&mut self, tab: Tab) {
+        (self.tab, self.chosen, self.at, self.closed) = (tab, None, 0, false);
+    }
+
+    /// An item clicked: it opens on the right.
+    pub fn choose(&mut self, order: &[Card], key: &str) {
+        self.at = order.iter().position(|c| c.key == key).unwrap_or(0);
+        (self.chosen, self.closed) = (Some(key.to_string()), false);
+    }
+
+    /// The item open on the right: the chosen one; when it left the list, the one now at its place; else the first.
+    pub fn open<'a>(&self, order: &'a [Card]) -> Option<&'a Card> {
+        if self.closed {
+            return None;
+        }
+        self.chosen.as_ref().and_then(|k| order.iter().find(|c| &c.key == k)).or_else(|| order.get(self.at.min(order.len().saturating_sub(1))))
+    }
+}
+
+// ---- sample data (`DECO_INBOX_DEMO=1`: screenshots and the ✓/Desfazer probe without an account) ----
+
+pub fn demo(now: f64) -> InboxResult {
+    let min = 60_000.0;
+    let w = |book: &str, room: &str, r: &str, thread: &str, topic: Option<&str>, author: &str, name: Option<&str>, text: &str, ago: f64| Wait {
+        book_id: book.into(),
+        room: room.into(),
+        r#ref: r.into(),
+        thread: thread.into(),
+        topic: topic.map(String::from),
+        author: author.into(),
+        author_name: name.map(String::from),
+        text: text.into(),
+        ts: (now - ago * min) as i64,
+        about: None,
+    };
+    let me = "ana@example.test";
+    let mut claude = w("r1", "Lançamento", "a41", "be7c4b3e", Some("Paridade do desktop"), me, Some("Ana"), "⏸ Seu Claude pede permissão: rodar `cargo test` no repositório?", 12.0);
+    claude.about = Some(r#"{"options":["Permitir","Negar"]}"#.into());
+    let mut reply = w("dm1", "Você", "r52", "main", None, "ai", None, "Pronto: a sala **Vendas** tem 3 pedidos esperando você.", 95.0);
+    reply.about = Some("O que está parado nas minhas salas?".into());
+    let waits = vec![
+        w("r1", "Lançamento", "m17", "main", None, "bia@example.test", Some("Bia Souza"), "@ana pode revisar o texto da página antes das 15h?", 3.0),
+        claude,
+        w("r2", "Vendas", "tk9", "5e000001", Some("Proposta do cliente"), "bia@example.test", Some("Bia Souza"), "Revisar a proposta", 40.0),
+        reply,
+        w("r2", "Vendas", "m88", "main", None, "davi@example.test", Some("Davi"), "Alguém sabe quando o relatório fecha?", 60.0 * 26.0),
+        w("r1", "Lançamento", "e5e000002", "5e000002", Some("Checklist do lançamento"), "", None, "review|3/3", 60.0 * 5.0),
+    ];
+    let threads = vec![w("r2", "Vendas", "e5e000003", "5e000003", Some("Planilha de metas"), "", None, "doing|1/4", 60.0 * 30.0)];
+    let mentions = vec![InboxMention {
+        book_id: "r2".into(),
+        room: "Vendas".into(),
+        msg_id: 120,
+        thread: "main".into(),
+        author: "carla@example.test".into(),
+        author_name: Some("Carla".into()),
+        text: "Valeu @ana, ficou ótimo! Vou mandar pro time.".into(),
+        ts: now - 7.0 * min,
+    }];
+    let task = |book: &str, room: &str, epic_id: &str, epic: &str, id: &str, title: &str, status: &str, due: Option<&str>| InboxTask {
+        book_id: book.into(),
+        room: room.into(),
+        epic_id: epic_id.into(),
+        epic: Some(epic.into()),
+        task_id: id.into(),
+        title: title.into(),
+        status: status.into(),
+        due: due.map(String::from),
+    };
+    let tasks = vec![
+        task("r2", "Vendas", "5e000003", "Planilha de metas", "tq1", "Atualizar a meta de dezembro", "doing", Some("5 dez")),
+        task("r2", "Vendas", "5e000003", "Planilha de metas", "tq2", "Conferir as fórmulas", "todo", None),
+        task("r1", "Lançamento", "be7c4b3e", "Paridade do desktop", "tq3", "Capturar web e desktop", "todo", None),
+    ];
+    let who = Who { email: me.into(), name: "Ana Silva".into(), dm: "dm1".into(), ..Default::default() };
+    InboxResult { waits, mentions, tasks, threads, who }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    // the web's own fixtures (scripts/room-inbox.test.ts)
+    fn wait(r: &str, ts: f64, book: &str) -> Wait {
+        Wait {
+            book_id: book.into(),
+            room: "Room".into(),
+            r#ref: r.into(),
+            thread: "main".into(),
+            topic: None,
+            author: "me@test.com".into(),
+            author_name: Some("Me".into()),
+            text: r.into(),
+            ts: ts as i64,
+            about: None,
+        }
+    }
+    fn mention(id: i64, ts: f64, book: &str) -> InboxMention {
+        InboxMention {
+            book_id: book.into(),
+            room: "Room".into(),
+            msg_id: id,
+            thread: "main".into(),
+            author: "other@test.com".into(),
+            author_name: Some("Other".into()),
+            text: format!("Mention {id}"),
+            ts,
+        }
+    }
+    fn task(id: &str, book: &str) -> InboxTask {
+        InboxTask { book_id: book.into(), room: "Room".into(), epic_id: "other".into(), epic: Some("Other".into()), task_id: id.into(), title: format!("Task {id}"), status: "todo".into(), due: None }
+    }
+    fn data(waits: Vec<Wait>, mentions: Vec<InboxMention>, tasks: Vec<InboxTask>) -> InboxResult {
+        InboxResult { waits, mentions, tasks, ..Default::default() }
+    }
+    fn keys(cards: &[Card]) -> Vec<&str> {
+        cards.iter().map(|c| c.key.as_str()).collect()
+    }
+
+    #[test]
+    fn room_inbox_is_oldest_first_without_repeated_message_cards() {
+        // "room Inbox projects oldest-first asks/Claude/mentions without repeated message cards"
+        let d = data(vec![wait("m7", 4.0, "aaaaaa"), wait("a9", 1.0, "aaaaaa"), wait("tt1", 2.0, "aaaaaa")], vec![mention(7, 3.0, "aaaaaa"), mention(11, 3.0, "aaaaaa")], vec![task("t1", "aaaaaa"), task("t2", "aaaaaa")]);
+        let v = model(&d, Some("aaaaaa"));
+        let got: Vec<(Kind, Option<i64>)> = v.messages.iter().map(|m| (m.kind, m.message_id)).collect();
+        assert_eq!(got, vec![(Kind::Claude, Some(9)), (Kind::Mention, Some(11)), (Kind::Ask, Some(7))]);
+        assert_eq!(v.oks.iter().map(|w| w.r#ref.as_str()).collect::<Vec<_>>(), vec!["tt1"]);
+        assert_eq!(v.groups.iter().flat_map(|g| g.tasks.iter().map(|t| t.task_id.as_str())).collect::<Vec<_>>(), vec!["t2"]);
+        assert_eq!(v.groups[0].tasks[0], d.tasks[1]);
+    }
+
+    #[test]
+    fn open_threads_take_the_fresher_copy_and_are_never_asks() {
+        // "your open threads: never an ask, the fresher copy from your waits, quiet ones from the Inbox's list"
+        let ready = Wait { thread: "T1".into(), text: "review|2/2".into(), ..wait("eT1", 5.0, "aaaaaa") };
+        let quiet = Wait { thread: "T2".into(), text: "todo|0/3".into(), author: String::new(), ..wait("eT2", 3.0, "aaaaaa") };
+        let d = InboxResult { waits: vec![wait("m7", 4.0, "aaaaaa"), ready.clone()], threads: vec![Wait { text: "doing|1/2".into(), ..ready }, quiet], ..Default::default() };
+        let v = model(&d, None);
+        assert_eq!(v.messages.iter().map(|m| m.kind).collect::<Vec<_>>(), vec![Kind::Ask]);
+        assert_eq!(v.threads.iter().map(|w| (w.r#ref.as_str(), w.text.as_str())).collect::<Vec<_>>(), vec![("eT1", "review|2/2"), ("eT2", "todo|0/3")]);
+        let t = thread_wait(&v.threads[0]).unwrap();
+        assert_eq!((t.label(), t.done, t.total), ("Pronta pra fechar", 2, 2));
+        let stale = thread_wait(&Wait { author: "ai".into(), ..v.threads[1].clone() }).unwrap();
+        assert_eq!((stale.label(), stale.done, stale.total), ("Parada há 3 dias", 0, 3));
+        assert_eq!(thread_wait(&wait("m7", 1.0, "a")), None, "only e<epic> waits are threads");
+        assert_eq!(thread_wait(&Wait { text: "done|1/1".into(), ..wait("eX", 1.0, "a") }), None);
+    }
+
+    #[test]
+    fn room_filter_and_task_wait_dedupe_keep_book_identities() {
+        // "current/all room filtering and task-wait dedupe retain exact book identities"
+        let d = data(vec![wait("tt1", 2.0, "aaaaaa")], vec![mention(1, 3.0, "aaaaaa"), mention(2, 1.0, "bbbbbb")], vec![task("t1", "aaaaaa"), task("t1", "bbbbbb")]);
+        assert!(model(&d, Some("aaaaaa")).groups.is_empty());
+        let all = model(&d, None);
+        assert_eq!(all.messages.iter().map(|m| m.book.as_str()).collect::<Vec<_>>(), vec!["bbbbbb", "aaaaaa"]);
+        assert_eq!(all.groups.iter().map(|g| (g.book.as_str(), g.tasks[0].task_id.as_str())).collect::<Vec<_>>(), vec![("bbbbbb", "t1")]);
+    }
+
+    fn me() -> Who {
+        Who::from_me(&json!({
+            "email": "ana.silva@x.test", "name": "Ana Silva", "dm": "dmself",
+            "friends": [{"email": "bia@x.test", "name": "Bia"}],
+            "people": [{"email": "caio@x.test", "name": "Caio"}],
+            "books": [{"id": "dmbia", "dm": 1, "members": "ana.silva@x.test,bia@x.test", "title": "Ana & Bia"}],
+        }))
+    }
+
+    #[test]
+    fn foryou_is_newest_first_with_ready_or_stale_threads_only() {
+        let thread = |r: &str, text: &str, author: &str, ts: f64| Wait { thread: r[1..].into(), text: text.into(), author: author.into(), topic: Some(format!("T {r}")), ..wait(r, ts, "aaaaaa") };
+        let mut d = data(
+            vec![wait("m1", 10.0, "aaaaaa"), wait("a2", 30.0, "aaaaaa"), wait("tk", 20.0, "aaaaaa"), wait("r4", 5.0, "aaaaaa"), thread("eR", "review|2/2", "", 25.0)],
+            vec![mention(9, 15.0, "aaaaaa")],
+            vec![task("t1", "aaaaaa")],
+        );
+        d.threads = vec![thread("eQ", "doing|0/1", "", 40.0), thread("eS", "todo|0/0", "ai", 1.0), thread("eR", "doing|1/2", "", 25.0)];
+        d.who = me();
+        let l = lists(&d, &HashSet::new());
+        assert_eq!(keys(&l.foryou), vec!["w:aaaaaa:a2", "e:aaaaaa:eR", "w:aaaaaa:tk", "m:aaaaaa:9", "w:aaaaaa:m1", "w:aaaaaa:r4", "e:aaaaaa:eS"]);
+        let kinds: Vec<Kind> = l.foryou.iter().map(|c| c.kind).collect();
+        assert_eq!(kinds, vec![Kind::Claude, Kind::Thread, Kind::Review, Kind::Mention, Kind::Ask, Kind::Reply, Kind::Thread]);
+        // Tarefas: every open thread (the fresher copy first), then the open tasks; a quiet thread isn't in Pra você
+        assert_eq!(keys(&l.tasks), vec!["e:aaaaaa:eR", "e:aaaaaa:eQ", "e:aaaaaa:eS", "t:aaaaaa:t1"]);
+        assert_eq!(l.tasks[0].place, trf("{done}/{total} tarefas", &[("done", "2"), ("total", "2")]));
+        assert_eq!(l.tasks[2].place, tr("Sem tarefas"));
+        assert_eq!(l.tasks[3].place, "Other");
+    }
+
+    #[test]
+    fn mentions_are_held_mentions_and_asks_that_at_you() {
+        let ask = |r: &str, text: &str, ts: f64| Wait { text: text.into(), ..wait(r, ts, "aaaaaa") };
+        let mut d = data(
+            vec![
+                ask("m1", "@Ana pode ver?", 1.0),
+                ask("m2", "oi (@ana.silva) tudo bem", 2.0),
+                ask("m3", "@ána, uma dúvida", 3.0), // the comma ends the handle, the accent folds: "ana"
+                ask("m4", "fala com @bia", 4.0),
+                ask("m5", "email ana@x.test", 5.0), // not an @ at a word's start
+                ask("m6", "@ana. ok", 6.0),        // "ana." (a dot is part of a handle), as the web reads it
+            ],
+            vec![mention(7, 7.0, "aaaaaa")],
+            vec![],
+        );
+        d.who = me();
+        let l = lists(&d, &HashSet::new());
+        assert_eq!(keys(&l.mentions), vec!["m:aaaaaa:7", "w:aaaaaa:m3", "w:aaaaaa:m2", "w:aaaaaa:m1"]);
+        assert_eq!(me().handles(), vec!["ana", "ana.silva"]);
+    }
+
+    #[test]
+    fn hidden_cards_leave_every_tab() {
+        let mut d = data(vec![wait("m1", 1.0, "aaaaaa"), wait("tt9", 2.0, "aaaaaa")], vec![mention(5, 3.0, "aaaaaa")], vec![task("t1", "aaaaaa")]);
+        d.who = me();
+        let hidden: HashSet<String> = ["aaaaaa/m1", "aaaaaa/d5", "aaaaaa/tt1"].map(String::from).into();
+        let l = lists(&d, &hidden);
+        assert_eq!(keys(&l.foryou), vec!["w:aaaaaa:tt9"]);
+        assert!(l.tasks.is_empty(), "a task leaves Tarefas by its own key");
+    }
+
+    #[test]
+    fn names_rooms_and_people_as_the_web() {
+        let who = me();
+        assert_eq!(who.room_label("dmself", "Ana & Ana"), tr("Você"));
+        assert_eq!(who.room_label("dmbia", "Ana & Bia"), "Bia");
+        assert_eq!(who.room_label("r1", "Vendas"), "Vendas");
+        let card = |kind, author: &str, name: Option<&str>| Card {
+            key: "k".into(),
+            kind,
+            book: "r1".into(),
+            room: "Vendas".into(),
+            thread: "main".into(),
+            place: String::new(),
+            author: author.into(),
+            author_name: name.map(String::from),
+            text: "⏸ Seu Claude pede permissão: rodar os testes?".into(),
+            about: String::new(),
+            ts: 0.0,
+            wait: None,
+            mention: None,
+            task: None,
+            message_id: None,
+            choices: None,
+            open: None,
+        };
+        assert_eq!(card(Kind::Ask, "zé@x.test", Some("Zé")).who(&who), "Zé");
+        assert_eq!(card(Kind::Ask, "bia@x.test", None).who(&who), "Bia");
+        assert_eq!(card(Kind::Ask, "caio@x.test", None).who(&who), "caio", "only friends name an author, else the handle");
+        assert_eq!(card(Kind::Ask, "ai", None).who(&who), "@vibe");
+        assert_eq!(card(Kind::Claude, "ana.silva@x.test", None).who(&who), tr("Seu Claude"));
+        assert_eq!(card(Kind::Reply, "ana.silva@x.test", None).who(&who), tr("Seu Claude"));
+        assert_eq!(card(Kind::Review, "bia@x.test", Some("Bia")).who(&who), tr("Sua tarefa"));
+        assert_eq!(card(Kind::Claude, "", None).said(), "rodar os testes?");
+        assert_eq!(card(Kind::Ask, "", None).said(), "⏸ Seu Claude pede permissão: rodar os testes?");
+        assert_eq!(strip_opener("❓ Seu agent pergunta · **Deploy**: qual ambiente?"), Some("qual ambiente?"));
+        assert_eq!(strip_opener("❓ Your agent pergunta qual?"), Some("qual?"));
+    }
+
+    #[test]
+    fn what_check_clears() {
+        let l = lists(&demo(1e12), &HashSet::new());
+        let clear = |k: &str| l.foryou.iter().chain(&l.tasks).find(|c| c.key == k).and_then(Card::clear).map(|c| c.key());
+        assert_eq!(clear("w:r1:m17").as_deref(), Some("r1/m17"));
+        assert_eq!(clear("w:r2:tk9").as_deref(), Some("r2/tk9"));
+        assert_eq!(clear("m:r2:120").as_deref(), Some("r2/d120"), "a held mention as d<msg>");
+        assert_eq!(clear("e:r1:e5e000002"), None, "a thread is done in its room");
+        assert_eq!(clear("t:r2:tq1"), None, "a task is done in its room");
+    }
+
+    #[test]
+    fn check_hides_at_once_and_undo_puts_it_back_before_the_server_hears() {
+        let mut inbox = Inbox { data: Some(demo(1e12)), ..Default::default() };
+        let t0 = Instant::now();
+        let before = inbox.lists();
+        let first = before.foryou[0].clone();
+        assert_eq!(inbox.resolve(&first, t0), None, "nothing was waiting to be sent");
+        assert_eq!(inbox.lists().foryou.len(), before.foryou.len() - 1, "hidden at once");
+        assert!(!inbox.lists().foryou.iter().any(|c| c.key == first.key));
+        assert_eq!(inbox.undoing(), 1);
+        assert_eq!(inbox.due(t0 + Duration::from_millis(4900)), None, "the window is still open");
+        assert!(inbox.undo());
+        assert_eq!(inbox.lists(), before, "Desfazer: back as it was");
+        assert_eq!(inbox.due(t0 + UNDO * 2), None, "and nothing goes to the server");
+        assert_eq!(inbox.trace, vec![format!("hide {}", first.clear().unwrap().key()), "undo".to_string()]);
+    }
+
+    #[test]
+    fn check_sends_after_five_seconds_and_a_refusal_brings_it_back() {
+        let mut inbox = Inbox { data: Some(demo(1e12)), ..Default::default() };
+        let t0 = Instant::now();
+        let l = inbox.lists();
+        let (a, b) = (l.foryou[0].clone(), l.foryou[1].clone());
+        inbox.resolve(&a, t0);
+        // a second ✓ sends the first window now and opens its own
+        let flushed = inbox.resolve(&b, t0 + Duration::from_secs(1)).expect("the first one goes now");
+        assert_eq!(flushed, vec![a.clear().unwrap()]);
+        assert_eq!(inbox.undoing(), 1);
+        assert_eq!(inbox.due(t0 + Duration::from_secs(5)), None);
+        let sent = inbox.due(t0 + Duration::from_secs(6)).expect("5 s after the second ✓");
+        assert_eq!(sent, vec![b.clear().unwrap()]);
+        assert!(!inbox.undo(), "too late to undo");
+        // the server took a, refused b
+        inbox.landed(&flushed, true, t0);
+        inbox.landed(&sent, false, t0);
+        assert!(inbox.failed);
+        let now = inbox.lists();
+        assert!(now.foryou.iter().any(|c| c.key == b.key), "refused: back in the list");
+        assert!(!now.foryou.iter().any(|c| c.key == a.key), "accepted: stays hidden");
+        // an answer that still has a (read before the resolve landed) keeps it hidden; one without it lets go
+        inbox.answered(demo(1e12), t0 + Duration::from_secs(1));
+        assert!(inbox.hidden.contains(&a.clear().unwrap().key()));
+        let mut gone = demo(1e12);
+        gone.waits.retain(|w| format!("w:{}:{}", w.book_id, w.r#ref) != a.key);
+        inbox.answered(gone, t0 + Duration::from_secs(2));
+        assert!(inbox.hidden.is_empty());
+        assert_eq!(inbox.lists().foryou.len(), l.foryou.len() - 1);
+    }
+
+    #[test]
+    fn the_open_item_follows_the_list() {
+        let mut inbox = Inbox { data: Some(demo(1e12)), ..Default::default() };
+        let l = inbox.lists();
+        assert_eq!(inbox.open(&l.foryou).map(|c| &c.key), Some(&l.foryou[0].key), "the tab's first item");
+        inbox.choose(&l.foryou, &l.foryou[2].key);
+        assert_eq!(inbox.open(&l.foryou).map(|c| &c.key), Some(&l.foryou[2].key));
+        // resolved: the one under it opens
+        inbox.resolve(&l.foryou[2], Instant::now());
+        let after = inbox.lists();
+        assert_eq!(inbox.open(&after.foryou).map(|c| &c.key), Some(&l.foryou[3].key));
+        inbox.pick(Tab::Tasks);
+        let after = inbox.lists();
+        assert_eq!(inbox.open(after.get(Tab::Tasks)).map(|c| c.kind), Some(Kind::Thread));
+        inbox.closed = true;
+        assert_eq!(inbox.open(after.get(Tab::Tasks)), None);
+        assert_eq!(inbox.open(&[]), None);
+    }
+
+    #[test]
+    fn a_changed_server_answer_still_reads() {
+        // unknown fields, missing fields, nulls and one row of the wrong shape: the rest of the Inbox still shows
+        let v = json!({
+            "waits": [{"book_id": "a", "ref": "m1", "ts": 5, "text": "oi", "new_field": {"x": 1}}, {"book_id": 7}, "junk"],
+            "mentions": null,
+            "tasks": [{"book_id": "a", "task_id": "t1", "title": "T", "epic_id": "e"}],
+            "extra": true,
+        });
+        let r = parse(v, &json!({"email": "ana@x.test", "name": null})).unwrap();
+        assert_eq!(r.waits.len(), 1);
+        assert_eq!((r.waits[0].r#ref.as_str(), r.waits[0].ts, r.waits[0].room.as_str()), ("m1", 5, ""));
+        assert!(r.mentions.is_empty() && r.threads.is_empty());
+        assert_eq!(r.tasks[0].status, "");
+        assert_eq!(r.who.handles(), vec!["ana"]);
+        let l = lists(&r, &HashSet::new());
+        assert_eq!((l.foryou.len(), l.mentions.len(), l.tasks.len()), (1, 0, 1));
+    }
+
+    /// bench/inbox.json: synthetic cases and, under `web`, what decocms/chat's own homeInboxLists / homeInboxWho /
+    /// homeInboxSaid give for them (bun bench/inbox-ref.ts). Every card of every tab, field by field.
+    #[test]
+    fn matches_the_web_on_the_bench_fixture() {
+        let fixture: Value = serde_json::from_str(include_str!("../bench/inbox.json")).unwrap();
+        // the web's words are pt-BR; ours follow the locale
+        let local = |web: &str| -> String {
+            if let Some((d, t)) = web.strip_suffix(" tarefas").and_then(|n| n.split_once('/')) {
+                return trf("{done}/{total} tarefas", &[("done", d), ("total", t)]);
+            }
+            ["Você", "Seu Claude", "Sua tarefa", "Sem tarefas"].into_iter().find(|k| *k == web).map_or_else(|| web.to_string(), |k| tr(k).to_string())
+        };
+        let kind = |k: Kind| match k {
+            Kind::Ask => "ask",
+            Kind::Mention => "mention",
+            Kind::Claude => "claude",
+            Kind::Review => "review",
+            Kind::Reply => "reply",
+            Kind::Task => "task",
+            Kind::Thread => "thread",
+        };
+        let mut checked = 0;
+        for case in fixture["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let data = parse(case["inbox"].clone(), &case["me"]).unwrap();
+            let hidden: HashSet<String> = case["hidden"].as_array().map(|h| h.iter().filter_map(|k| k.as_str().map(String::from)).collect()).unwrap_or_default();
+            let l = lists(&data, &hidden);
+            for (tab, ours) in [("foryou", &l.foryou), ("mentions", &l.mentions), ("tasks", &l.tasks)] {
+                let web = case["web"][tab].as_array().unwrap();
+                let keys = |v: &[Value]| v.iter().map(|c| c["key"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+                assert_eq!(ours.iter().map(|c| c.key.clone()).collect::<Vec<_>>(), keys(web), "{name}: {tab}'s items and order");
+                for (c, w) in ours.iter().zip(web) {
+                    let at = format!("{name}: {tab} {}", c.key);
+                    assert_eq!(kind(c.kind), w["kind"], "{at}: kind");
+                    assert_eq!(c.room, local(w["room"].as_str().unwrap()), "{at}: room");
+                    assert_eq!(c.place, local(w["where"].as_str().unwrap()), "{at}: where");
+                    assert_eq!((c.author.as_str(), c.text.as_str(), c.about.as_str()), (w["author"].as_str().unwrap(), w["text"].as_str().unwrap(), w["about"].as_str().unwrap()), "{at}");
+                    assert_eq!(c.ts, w["ts"].as_f64().unwrap(), "{at}: ts");
+                    assert_eq!(c.who(&data.who), local(w["who"].as_str().unwrap()), "{at}: who");
+                    assert_eq!(c.said(), w["said"].as_str().unwrap(), "{at}: said");
+                    let choices = c.choices.as_ref().map(|ch| json!(ch.options)).unwrap_or(Value::Null);
+                    assert_eq!(choices, w["choices"], "{at}: choices");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 40, "the fixture covers enough cards ({checked})");
+    }
+
+    /// `DECO_INBOX_FILES=<inbox.json>,<me.json> cargo test saved_answer -- --ignored --nocapture`: the tabs' counts
+    /// (and their keys' digest, to compare with the web's on the same answer) of a saved /api/inbox + /api/me. Prints
+    /// numbers only.
+    #[test]
+    #[ignore]
+    fn saved_answer() {
+        let files = std::env::var("DECO_INBOX_FILES").expect("DECO_INBOX_FILES=<inbox.json>,<me.json>");
+        let (inbox, me) = files.split_once(',').expect("two files");
+        let read = |f: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(f).unwrap()).unwrap();
+        let l = lists(&parse(read(inbox), &read(me)).unwrap(), &HashSet::new());
+        let digest = |cards: &[Card]| {
+            use sha2::Digest;
+            let keys: Vec<&str> = cards.iter().map(|c| c.key.as_str()).collect();
+            sha2::Sha256::digest(keys.join("\n")).iter().take(6).map(|b| format!("{b:02x}")).collect::<String>()
+        };
+        println!("desktop: foryou {} ({}), mentions {} ({}), tasks {} ({})", l.foryou.len(), digest(&l.foryou), l.mentions.len(), digest(&l.mentions), l.tasks.len(), digest(&l.tasks));
+    }
+
+    #[test]
+    fn text_helpers_match_the_web() {
+        assert_eq!(fold("Ána ÇÃO"), "ana cao");
+        assert_eq!(mention_spans("@a @b(@c) x@d (@e"), vec![(0, 2), (3, 5), (6, 8), (15, 17)]);
+        assert_eq!(mention_spans("@ @x"), vec![(2, 4)]);
+        assert_eq!(preview("# Título\n\n- **um** item\n> citação com [link](http://x)\n```\ncode\n```\nfim `x`"), "Título · um item · citação com link · fim x");
+        assert_eq!(preview("1. primeiro\n2. _segundo_ ~~riscado~~"), "primeiro · segundo riscado");
+        let now = 1_000_000_000_000.0;
+        assert_eq!(since(now - 30_000.0, now), tr("agora"));
+        assert_eq!(since(now - 5.0 * 60_000.0, now), "5 min");
+        assert_eq!(since(now - 125.0 * 60_000.0, now), "2h");
+        assert_eq!(since(now - 3.0 * 86_400_000.0, now), "3d");
+        assert!(!since(now - 30.0 * 86_400_000.0, now).is_empty());
+        let ch = choices_of(Some(r#"{"options":["Sim","Não"],"multi":false}"#)).unwrap();
+        assert_eq!((ch.options.len(), ch.multi, ch.closed), (2, false, false));
+        assert_eq!(choices_of(Some(r#"{"options":["só uma"]}"#)), None);
+        assert_eq!(choices_of(Some("not json")), None);
+        assert_eq!(choices_of(None), None);
+        assert_eq!(message_id("m12"), Some(12));
+        assert_eq!(message_id("m0"), None);
+        assert_eq!(message_id("t12"), None);
+        assert_eq!(message_id("mx"), None);
+    }
+}
