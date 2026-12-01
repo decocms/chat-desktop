@@ -105,12 +105,12 @@ for (const [text, kind] of [["Aprovado: o web é a referência", "approval"], ["
 // Files for the files pane, in the other room (the captured room stays as before): an image and a text, uploaded as the
 // web does (raw body, type and name in headers; DEV_EMAIL on loopback), then one message carrying both.
 const files = [
-  await upload(other, "polegar.png", "image/png", readFileSync(join(ROOT, "assets/emoji/1f44d.png"))),
+  await upload(other, "polegar.png", "image/png", readFileSync(join(ROOT, "assets/icon.png"))),
   await upload(other, "notas.txt", "text/plain", "Notas do bench\nlinha dois\n"),
 ];
 await commands(other, [say("main", "Uma sala a mais para o rail."), { ...say("main", "Arquivos do bench"), files }]);
 // The other room's icon, set as the web's room settings do (raw PNG body, same origin): the rail draws it on both sides.
-const iconRes = await fetch(`${base}/api/books/${other}/icon`, { method: "POST", headers: { origin: base, "content-type": "image/png" }, body: readFileSync(join(ROOT, "assets/emoji/1f44d.png")) });
+const iconRes = await fetch(`${base}/api/books/${other}/icon`, { method: "POST", headers: { origin: base, "content-type": "image/png" }, body: readFileSync(join(ROOT, "assets/icon.png")) });
 if (!iconRes.ok) throw new Error(`room icon ${iconRes.status}`);
 // ana's profile photo, uploaded as the web's settings do (raw PNG body, same origin): her messages draw it on both sides.
 const photoRes = await fetch(`${base}/api/me/avatar`, { method: "POST", headers: { origin: base, "content-type": "image/png" }, body: readFileSync(join(ROOT, "assets/icon.png")) });
@@ -593,7 +593,7 @@ const CHECKS: Check[] = [
   // ---- composer ----
   { id: "composer_attach", title: "A file attached to the composer uploads and shows as a chip (Pronto)", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
-    await page.locator("[data-composer] input[type=file]").first().setInputFiles(join(ROOT, "assets/emoji/1f44d.png"));
+    await page.locator("[data-composer] input[type=file]").first().setInputFiles(join(ROOT, "assets/icon.png"));
     await page.locator("[data-composer-attachment]", { hasText: "Pronto" }).first().waitFor({ timeout: 8000 });
     return true;
   } },

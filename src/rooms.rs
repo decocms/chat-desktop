@@ -79,6 +79,16 @@ impl Rooms {
         }
     }
 
+    /// The rooms in memory, newest first (the menu bar panel's online people and its chart).
+    pub fn list(&self) -> &[Room] {
+        &self.list
+    }
+
+    /// The account's directory on disk (None: memory only).
+    pub fn dir(&self) -> Option<PathBuf> {
+        self.dir.clone()
+    }
+
     fn file(&self, id: &str) -> Option<PathBuf> {
         let safe = id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') && !id.is_empty();
         Some(self.dir.as_ref()?.join(format!("{id}.json"))).filter(|_| safe)
