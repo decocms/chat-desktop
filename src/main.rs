@@ -1317,6 +1317,11 @@ impl App {
             Some(tray::Act::Quit) => tray::quit(ctx),
             None => {}
         }
+        // ⌘W closes the window like any Mac app (winit's default menu has no Close item, so nothing did): with the menu
+        // bar icon that hides it, as the red button does
+        if t.has_icon() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::W)) {
+            tray::hide(ctx);
+        }
         // without an icon (the core runs but the menu bar refused it) a hidden window could not come back: close quits
         if ctx.input(|i| i.viewport().close_requested()) && !tray::quitting() && t.has_icon() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
