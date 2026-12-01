@@ -74,6 +74,7 @@ Maintainer: decocms <noreply@decocms.com>
 Section: net
 Priority: optional
 Homepage: https://chat.decocms.com
+Depends: libc6 (>= 2.35), libgl1, libegl1, libxkbcommon-x11-0, xdg-utils
 Description: deco.chat
  Your deco.chat rooms in a window, and the menu bar app that keeps your agents running.
 CONTROL

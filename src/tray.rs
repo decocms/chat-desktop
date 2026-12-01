@@ -245,6 +245,11 @@ impl Tray {
         act
     }
 
+    /// Whether the menu bar took the icon (close-to-tray and `--menu-bar` need a way back).
+    pub fn has_icon(&self) -> bool {
+        self.icon.is_some()
+    }
+
     /// A click on a menu item, as if from the menu (tests: DECO_TRAY_CLICK).
     pub fn menu_click(&self, id: &str) {
         self.click_tx.send(id.to_string()).ok();
@@ -324,7 +329,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("Contents/MacOS")).unwrap();
         std::fs::write(dir.join("Contents/Info.plist"), plist).unwrap();
         assert_eq!(app_version(&dir.join("Contents/MacOS")), "1.10.14");
-        assert_eq!(app_version(&dir), env!("CARGO_PKG_VERSION")); // no Info.plist there
+        // no Info.plist there: the build's version (package.sh), else the crate's
+        assert_eq!(app_version(&dir), option_env!("DECO_CHAT_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")));
         std::fs::remove_dir_all(&dir).ok();
     }
 

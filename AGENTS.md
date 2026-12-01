@@ -233,6 +233,7 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   The web collapses "🚀 No ar" deploy cards into a quiet line; the desktop draws them as cards.
 - Windows and Linux (what works: rooms, live, posting, cards, native apps, the tray with its core, close-to-tray,
   `--menu-bar`; verified by CI builds/tests, packaging, and on Linux one Xvfb frame; the GUI was never run by hand there):
+  - Without a menu bar icon (the tray refused it) closing the window quits and `--menu-bar` shows the window.
   - No-ops: notifications (no banners, chime or taskbar badge: notify.rs decides, nothing draws), the composer's
     "Anexar arquivo" picker and Ctrl+V of an image (egui-winit drops it; drag and drop works), the "reopen" event (a
     second launch is a second process: no single instance; with a menu core both run), the window's titlebar is the
@@ -243,8 +244,10 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
     the macOS template PNGs (black). No autostart (as the Tauri tray), no "launch after install".
   - Linux: no HTML room apps (no wry/WebKitGTK: `apps::nowebview`, the pane says so); the tray is D-Bus
     StatusNotifierItem (tray-icon's ksni: GNOME needs the AppIndicator extension; setup.sh runs `deco-chat watch`
-    without a menu when no StatusNotifierWatcher is on the bus). The AppImage carries no libraries (glibc ≥ 2.35, X11 or
-    Wayland, OpenGL from the system).
+    without a menu when no StatusNotifierWatcher is on the bus; started by hand on a desktop with no watcher, the icon
+    may be built yet never shown, and a closed window then only comes back by quitting the process). The AppImage
+    carries no libraries (glibc ≥ 2.35, X11 or Wayland, OpenGL, `xdg-open` for links and the login from the system;
+    the .deb depends on them).
 
 ## Run
 ```bash
@@ -300,8 +303,10 @@ runs bench/fake-core.sh), never the real one.
 Windows and Linux (`scripts/package.sh`, run by decocms/chat's `release-tray.yml` on its windows-latest and ubuntu-22.04
 runners; CI runs it with stand-ins):
 ```bash
-APP_VERSION=<tray-v version> APP_TARGET=<triple> APP_CLI=<deco-chat[.exe]> APP_HC=<hc[.exe]> APP_LICENSES=<dir> \
-  [APP_CONPTY=<hc's conpty dir>] scripts/package.sh
+APP_VERSION=<tray-v version> APP_TARGET=x86_64-unknown-linux-gnu APP_CLI=<deco-chat> APP_HC=<hc> APP_LICENSES=<dir> \
+  scripts/package.sh
+APP_VERSION=<tray-v version> APP_TARGET=x86_64-pc-windows-msvc APP_CLI=<deco-chat.exe> APP_HC=<hc.exe> APP_LICENSES=<dir> \
+  APP_CONPTY=<hc's conpty dir> scripts/package.sh
 # Windows → target/deco.chat.msi (`wix` 4+, scripts/deco.chat.wxs: Program Files\deco.chat, per machine, Start menu,
 #   the Tauri tray's UpgradeCode so it replaces that app). Linux → target/deco.chat.AppImage (appimagetool) + .deb.
 ```

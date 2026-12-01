@@ -615,8 +615,8 @@ impl App {
         };
         #[cfg(target_os = "macos")]
         mac::watch_reopen(&cc.egui_ctx);
-        if app.start_hidden && app.tray.is_none() {
-            eprintln!("tray: no menu bar core, so the window opens");
+        if app.start_hidden && !app.tray.as_ref().is_some_and(|t| t.has_icon()) {
+            eprintln!("tray: no menu bar icon, so the window opens");
             app.start_hidden = false;
             tray::show_window(&cc.egui_ctx, false);
         }
@@ -1317,7 +1317,8 @@ impl App {
             Some(tray::Act::Quit) => tray::quit(ctx),
             None => {}
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !tray::quitting() {
+        // without an icon (the core runs but the menu bar refused it) a hidden window could not come back: close quits
+        if ctx.input(|i| i.viewport().close_requested()) && !tray::quitting() && t.has_icon() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             tray::hide(ctx);
         }
