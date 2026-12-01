@@ -9,6 +9,10 @@ herdr/install.sh                              # copies into ~/.config/herdr-app 
 herdr-app do layout.switch --name deco        # or Settings → Look, or ctrl-shift-l to cycle; back: layout.switch --name win98
 ```
 
+The app installs it by itself: `scripts/bundle.sh` puts `herdr/` in the bundle's `Contents/Resources/herdr`, and at launch
+(`tray.rs` `install_herdr_look`) the app runs its `install.sh` when `~/.config/herdr-app` exists and the copy there is of
+another app version (`mods/deco/.installed`). It never switches the shown layout or theme: pick deco yourself.
+
 ## The rail
 
 - One tile per Herdr space, in Herdr's order. Click: show it. Right-click: Herdr's space menu (rename, close…).
