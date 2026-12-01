@@ -62,23 +62,25 @@ fn with_browser(menu: &[Item]) -> Vec<Item> {
 
 /// The core's command (tray/src/main.rs `core_command`): DECO_CHAT_TRAY_CORE (or its old name; words split by
 /// spaces); else the `deco-chat` binary next to this app's executable (or its old name) as `watch --menu`, with
-/// DECO_CHAT_HERDR_DIR=<that dir> and DECO_CHAT_TRAY_VERSION; else `deco-chat tray` from PATH.
-fn core_command() -> Command {
+/// DECO_CHAT_HERDR_DIR=<that dir> and DECO_CHAT_TRAY_VERSION; (not yet: `deco-chat tray` from PATH, see below).
+fn core_command() -> Option<Command> {
     let spec = std::env::var("DECO_CHAT_TRAY_CORE").or_else(|_| std::env::var("VIBEBOOK_TRAY_CORE")).ok();
     if spec.is_none() {
         if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
             if let Some(cli) = ["deco-chat", "vibebook"].iter().map(|name| dir.join(name)).find(|p| p.exists()) {
                 let mut cmd = Command::new(cli);
                 cmd.args(["watch", "--menu"]).env("DECO_CHAT_HERDR_DIR", &dir).env("DECO_CHAT_TRAY_VERSION", env!("CARGO_PKG_VERSION"));
-                return cmd;
+                return Some(cmd);
             }
         }
     }
-    let spec = spec.unwrap_or_else(|| "deco-chat tray".into());
+    // ponytail: no `deco-chat tray` from PATH while the shipped tray app still runs beside this one (two menu bar
+    // icons); add it back when this app ships the CLI in its bundle and replaces the tray.
+    let spec = spec?;
     let mut words = spec.split_whitespace();
     let mut cmd = Command::new(words.next().unwrap_or("deco-chat"));
     cmd.args(words);
-    cmd
+    Some(cmd)
 }
 
 /// Set before a close that must really quit (the update's reopen, a timed run): otherwise closing hides.
@@ -129,7 +131,7 @@ impl Tray {
     /// Starts the core; None (logged) when it can't run: the app works as before, without a menu bar icon.
     /// Main thread, after the event loop started (App::new).
     pub fn start(ctx: &egui::Context) -> Option<Tray> {
-        let mut cmd = core_command();
+        let mut cmd = core_command()?;
         let mut child = match cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn() {
             Ok(c) => c,
             Err(e) => {
