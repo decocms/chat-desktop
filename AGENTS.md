@@ -47,7 +47,8 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   (`POST /api/books/<id>/files`, raw body + `x-filename`) and show as chips; the message carries their ids (`msg.files`).
   `@par` (read_room's members + @room) and `:sho` suggestions, emoji picker, drafts per room/thread in eframe storage.
 - `src/emoji.rs`: colour emoji as Twemoji PNGs (CC-BY 4.0, `assets/emoji/LICENSE.txt`) for the web's shortcode set
-  (picker, suggestions, reactions); text in messages stays the font's monochrome glyphs.
+  (picker, suggestions, reactions); other text draws emoji as monochrome glyphs from the full Noto Emoji
+  (`assets/NotoEmoji.ttf`, OFL, after Inter and Menlo: egui's own is an old subset, 🦸 was a box).
 - `src/palette.rs`: ⌘K (rooms from the inbox at once; threads and messages from the `search` tool, 250 ms debounce).
 - `src/panels.rs`: home (cube or grid on the rail), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
   dialogs, the right pane's Pessoas / Arquivos / Fixados and the file viewer (`get_file`), images under messages.

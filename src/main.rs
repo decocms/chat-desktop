@@ -997,6 +997,9 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
         fonts.font_data.insert("symbols".into(), Arc::new(FontData::from_owned(bytes)));
         fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("symbols".into());
     }
+    // Every emoji (egui's NotoEmoji is an old subset: 🦸 was a box): the full Noto Emoji, monochrome, OFL.
+    fonts.font_data.insert("noto-emoji".into(), Arc::new(FontData::from_static(include_bytes!("../assets/NotoEmoji.ttf"))));
+    fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("noto-emoji".into());
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "inter".into());
     let mut semi = vec!["inter-semibold".to_string()];
@@ -3412,6 +3415,18 @@ fn app_icon() -> egui::IconData {
 #[cfg(test)]
 mod tests {
     use super::{TASKS_SLOT, day_label, tasks_slot};
+
+    #[test]
+    fn newer_emoji_have_a_glyph() {
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        let id = egui::FontId::proportional(14.0);
+        // Ones egui's own NotoEmoji lacks (has_glyph is a false negative for its face: it owns the replacement ◻).
+        for c in ['🦸', '🫠', '🧑'] {
+            assert!(ctx.fonts_mut(|f| f.has_glyph(&id, c)), "{c} has no glyph");
+        }
+    }
 
     #[test]
     fn tasks_go_where_the_web_puts_them() {
