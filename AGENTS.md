@@ -46,9 +46,15 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   (`mac.rs` watches ⌘V: egui-winit drops it when the clipboard has no text). Files upload at once as the person
   (`POST /api/books/<id>/files`, raw body + `x-filename`) and show as chips; the message carries their ids (`msg.files`).
   `@par` (read_room's members + @room) and `:sho` suggestions, emoji picker, drafts per room/thread in eframe storage.
-- `src/emoji.rs`: colour emoji as Twemoji PNGs (CC-BY 4.0, `assets/emoji/LICENSE.txt`) for the web's shortcode set
-  (picker, suggestions, reactions); other text draws emoji as monochrome glyphs from the full Noto Emoji
-  (`assets/NotoEmoji.ttf`, OFL, after Inter and Menlo: egui's own is an old subset, 🦸 was a box).
+- `src/emoji.rs`: every emoji in colour, as Twemoji 72×72 PNGs (CC-BY 4.0, `assets/emoji/LICENSE.txt`): all 4009 of
+  Twemoji 17.0.3 unmodified in `assets/emoji/twemoji.bin` (4.3 MB; `scripts/twemoji.sh [tag]` repacks it), decoded on
+  first use into a mipmapped texture. The picker, suggestions and reactions paint them (`paint`); all other text goes
+  through `install`'s end-of-pass hook: each painted text shape with emoji is taken out of its layer, its emoji glyphs
+  collapsed and the images drawn in their place (font size × 1.1, on the text's baseline), same layer, order and clip;
+  swapped galleys cached by address (~16 µs/frame median on an emoji room, release). Sequences (ZWJ, skin tones, flags,
+  keycaps) match longest-first against Twemoji's names; a lone text-style symbol (↗ ▶ ☑ ©, the UI's glyphs) stays text
+  unless U+FE0F follows, as in a browser. Layout stays the font's: the glyphs underneath are the full Noto Emoji
+  (`assets/NotoEmoji.ttf`, OFL, after Inter and Menlo), also the fallback for an emoji Twemoji lacks.
 - `src/palette.rs`: ⌘K (rooms from the inbox at once; threads and messages from the `search` tool, 250 ms debounce).
 - `src/panels.rs`: home (cube or grid on the rail), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
   dialogs, the right pane's Pessoas / Arquivos / Fixados and the file viewer (`get_file`), images under messages.
@@ -205,7 +211,10 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   room's next members event. The home's list is the inbox's rooms with news, not the web's "waits".
 - Agent picker: no rename/remove of an agent on hover (the web's ✎ and 🗑), no "deco-chat herdr" fix line for an offline
   computer, and a machine with two agents is one row (the web adds a line per agent).
-- Dates ("Hoje", weekdays) stay Portuguese; emoji inside message text are monochrome.
+- Dates ("Hoje", weekdays) stay Portuguese.
+- Emoji in text: a sequence the font draws as several glyphs (👨‍👩‍👧, 🇧🇷) is drawn one emoji wide and the rest of its
+  line slides left, but wrapping, the caret and selection keep the font's wider spacing after it; emoji in code
+  spans are sized from Inter's metrics (a few % off).
 - Menu bar: the real menu bar rendering (icon, menu, clicks from the menu itself) is unverified by scripts (no OS
   automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. A desktop app and the
   tray app both running show two menu bar icons (the desktop's core is `deco-chat tray` from PATH, menu only).
