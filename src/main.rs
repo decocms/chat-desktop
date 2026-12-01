@@ -28,6 +28,7 @@ mod palette;
 mod blur;
 mod bridge;
 mod switcher;
+mod panel;
 mod panels;
 mod people;
 mod person;
@@ -347,6 +348,8 @@ struct App {
     offline: bool,
     /// What waits on you in all rooms (live): the red number on the rail's cube.
     waiting: u32,
+    /// Those waits (/api/me): the menu bar panel's "Esperando você".
+    waits: Vec<api::Wait>,
     /// The rail cube's turn (while an agent works in one of your rooms).
     spin: cube::Spin,
     /// The Tema control's choice ("auto", "light", "dark"), kept in eframe storage.
@@ -427,6 +430,8 @@ struct App {
     /// DECO_TRAY_CLICK (tray_test): steps done, and a click on the update row to inject.
     tray_steps: usize,
     tray_row_click: bool,
+    /// The menu bar icon's panel (panel.rs): a left click on the icon.
+    panel: panel::Panel,
 }
 
 enum DocApp {
@@ -561,6 +566,7 @@ impl App {
             cache: rooms_cache,
             offline: false,
             waiting: 0,
+            waits: vec![],
             spin: Default::default(),
             theme,
             view,
@@ -612,6 +618,7 @@ impl App {
             start_hidden: start_hidden(),
             tray_steps: 0,
             tray_row_click: false,
+            panel: panel::Panel::new(),
         };
         #[cfg(target_os = "macos")]
         mac::watch_reopen(&cc.egui_ctx);
@@ -838,6 +845,7 @@ impl App {
                 Ev::Waiting(w) => {
                     self.waiting = w.len() as u32;
                     self.notify.waits(&w, here);
+                    self.waits = w;
                 }
                 Ev::Alert { book, title } => self.notify.alert(book, title, here),
                 Ev::Name(n) => self.my_name = n,
@@ -1215,11 +1223,17 @@ impl eframe::App for App {
         self.drain(&here);
         self.notify_frame(ctx, &here);
         self.tray_frame(ctx);
+        self.panel_frame(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let t0 = Instant::now();
         update::tick(ui.ctx(), cache_on());
+        // the menu bar panel's window, registered on every pass (hidden until a click): only with a menu bar icon whose
+        // left click is ours (not Linux: there it opens the menu)
+        if (cfg!(not(target_os = "linux")) && self.tray.as_ref().is_some_and(|t| t.has_icon())) || self.panel.lock().pinned {
+            panel::register(ui.ctx(), &self.panel.model);
+        }
         self.frame(ui, frame);
         self.sweep_doc_apps(ui.ctx().cumulative_frame_nr());
         self.time_frames(ui.ctx(), t0.elapsed());
@@ -1239,6 +1253,11 @@ impl eframe::App for App {
             eframe::set_value(storage, switcher::MRU_KEY, &self.switcher.mru);
         }
         self.notify.save(storage);
+    }
+
+    /// Transparent, for the menu bar panel's rounded corners (panel.rs); the main window paints all of itself.
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
     }
 
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -1338,10 +1357,20 @@ impl App {
         ctx.request_repaint_after(Duration::from_millis(500));
         let Some(step) = steps.split(',').nth(self.tray_steps).filter(|_| self.tray_steps < due) else { return };
         self.tray_steps += 1;
+        #[cfg(target_os = "macos")]
+        eprintln!("tray test: {step} (main window {})", if mac::main_visible() { "on screen" } else { "hidden" });
+        #[cfg(not(target_os = "macos"))]
         eprintln!("tray test: {step}");
         match step {
             "close" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             "row" => self.tray_row_click = true,
+            // a left click on the icon (as the menu bar sends it): the panel opens or closes
+            "panel" => {
+                let screen = ctx.input(|i| i.viewport().monitor_size.unwrap_or(vec2(1440.0, 900.0)));
+                if !self.panel.close(ctx) {
+                    self.open_panel(ctx, Some(egui::Rect::from_min_size(pos2(screen.x - 240.0, 0.0), vec2(24.0, 24.0))), screen);
+                }
+            }
             #[cfg(target_os = "macos")]
             "reopen" => mac::simulate_reopen(),
             id => {
@@ -1447,16 +1476,127 @@ impl App {
         if let Some(w) = self.notify.demo_waits() {
             self.waiting = w.len() as u32;
             self.notify.waits(&w, here);
+            self.waits = w;
         }
         let Some((room, thread)) = self.notify.tick(ctx, here, self.live, self.waiting, &self.rooms) else { return };
+        self.reveal_room(ctx, &room, thread);
+    }
+
+    /// The window forward (it may be hidden in the menu bar) on `room` and `thread`: a banner's or the panel's click.
+    fn reveal_room(&mut self, ctx: &egui::Context, room: &str, thread: String) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         if self.tray.is_some() {
-            tray::show(ctx, true); // it may be hidden in the menu bar
+            tray::show(ctx, true);
         }
-        self.open_room(&room);
+        self.open_room(room);
         if thread != "main" {
             self.go(View::Epic(thread));
+        }
+    }
+
+    /// The menu bar panel (panel.rs): a left click on the icon opens or closes it; while open it gets a snapshot of
+    /// the rail, the waits and you; its clicks come back here. `DECO_TRAY_PANEL=1` opens it at start (screenshots).
+    fn panel_frame(&mut self, ctx: &egui::Context) {
+        let click = self.tray.as_ref().and_then(|t| t.panel_click());
+        let (ppp, screen) = ctx.input(|i| (i.viewport().native_pixels_per_point.unwrap_or(1.0), i.viewport().monitor_size.unwrap_or(vec2(1440.0, 900.0))));
+        if let Some([x, y, w, h]) = click {
+            if !self.panel.close(ctx) {
+                let icon = egui::Rect::from_min_size(pos2(x, y) / ppp, vec2(w, h) / ppp);
+                self.open_panel(ctx, Some(icon), screen);
+            }
+        }
+        if self.panel.lock().pinned && !self.panel.is_open() && ctx.cumulative_frame_nr() > 0 && self.panel.lock().shot.is_none() {
+            self.panel.lock().shot = std::env::var("DECO_SCREENSHOT").ok().map(|p| (p, Instant::now()));
+            self.open_panel(ctx, None, screen);
+        }
+        let (actions, hide) = self.panel.take();
+        for a in actions {
+            match a {
+                panel::Action::Open { room, thread } => self.reveal_room(ctx, &room, thread),
+                panel::Action::Show => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    tray::show(ctx, true);
+                }
+                panel::Action::Browser => match self.tray.as_mut() {
+                    Some(t) => t.click("open"), // the core opens its own server in the browser
+                    None => {
+                        let _ = open_url(&jobs::origin());
+                    }
+                },
+                panel::Action::Theme => {
+                    self.theme = match self.theme.as_str() {
+                        "auto" => "light",
+                        "light" => "dark",
+                        _ => "auto",
+                    }
+                    .into();
+                    set_theme(ctx, &self.theme);
+                }
+                panel::Action::Update(id) => {
+                    if let Some(t) = self.tray.as_mut() {
+                        t.click(&id);
+                    }
+                }
+                panel::Action::Quit => match self.tray.as_mut() {
+                    Some(t) => t.click("quit"), // the core quits, its stdout ends, so does the app
+                    None => tray::quit(ctx),
+                },
+                panel::Action::Closed => {}
+            }
+        }
+        if hide && cache_on() {
+            tray::hide(ctx); // it opened over another app with the window in the menu bar: back to that app
+        }
+        if !self.panel.is_open() {
+            return;
+        }
+        let me = self.me.clone();
+        let (room, cache) = (&self.room, &self.cache);
+        self.panel.refresh(ctx, self.live, &me, || (room.iter().chain(cache.list()).cloned().collect(), cache.dir()));
+        let mut online: std::collections::HashSet<&str> = Default::default();
+        for l in self.room.iter().chain(self.cache.list()).filter_map(|r| r.live.as_ref()).filter(|l| l.connected) {
+            online.extend(l.online.iter().map(String::as_str));
+        }
+        online.retain(|e| !e.eq_ignore_ascii_case(&me));
+        let now = live_ui::now_ms();
+        let update = self.tray.as_ref().and_then(|t| tray::update_item(&t.menu)).map(|i| (i.id.clone(), i.label.clone()));
+        let mut m = self.panel.lock();
+        let before = panel::size(&m);
+        m.me = me.clone();
+        m.name = self.my_name.clone();
+        m.offline = self.offline;
+        m.update = update;
+        m.waits = self.waits.clone();
+        m.rooms = self.rooms.clone();
+        m.online = online.len();
+        m.busy = self.rooms.iter().filter(|r| r.busy_until > now).count();
+        m.theme = self.theme.clone();
+        let after = panel::size(&m);
+        drop(m);
+        if after != before {
+            ctx.send_viewport_cmd_to(panel::id(), egui::ViewportCommand::InnerSize(after));
+        }
+        ctx.request_repaint_of(panel::id());
+    }
+
+    /// Opens the panel under the menu bar icon at `icon` (logical points), else at the screen's top right.
+    fn open_panel(&mut self, ctx: &egui::Context, icon: Option<egui::Rect>, screen: Vec2) {
+        let size = panel::size(&self.panel.lock());
+        let at = match icon {
+            Some(icon) => panel::place(icon, screen, size),
+            None => pos2((screen.x - size.x - 24.0).max(0.0), 30.0),
+        };
+        #[cfg(target_os = "macos")]
+        let main_hidden = !mac::main_visible();
+        #[cfg(not(target_os = "macos"))]
+        let main_hidden = false;
+        #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+        let opened = self.panel.open(ctx, at, main_hidden);
+        // scripted runs never take the keyboard, but the tray test's `panel` step (it checks the hidden-window path)
+        #[cfg(target_os = "macos")]
+        if opened && (cache_on() || std::env::var("DECO_TRAY_CLICK").is_ok_and(|s| s.contains("panel"))) {
+            mac::reveal_panel();
         }
     }
 
@@ -2915,6 +3055,9 @@ impl App {
 
     fn maybe_screenshot(&mut self, ctx: &egui::Context) {
         let Some((path, t0)) = self.screenshot.clone() else { return };
+        if self.panel.lock().pinned {
+            return; // DECO_TRAY_PANEL: the panel takes its own (panel.rs)
+        }
         if Self::resizing(ctx) {
             return;
         }

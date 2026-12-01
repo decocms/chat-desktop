@@ -158,6 +158,16 @@ pub struct RoomRef {
     /// Live (/api/me `in_call`): who is in the room's call ("Ana, Bia"); None = no call.
     #[serde(default)]
     pub call: Option<String>,
+    /// Live (/api/me `last_by`, `last_by_name`, `last_text`, `last_agent`): the room's newest line, for the menu bar
+    /// panel's "Salas recentes" (who: an email or "ai"; the start of its text).
+    #[serde(default)]
+    pub last_by: String,
+    #[serde(default)]
+    pub last_by_name: String,
+    #[serde(default)]
+    pub last_text: String,
+    #[serde(default)]
+    pub last_agent: bool,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -296,6 +306,12 @@ pub struct Wait {
     pub author_name: Option<String>,
     #[serde(default)]
     pub text: String,
+    /// When it started waiting (ms since the epoch): the menu bar panel's age.
+    #[serde(default)]
+    pub ts: i64,
+    /// The thread's title (an e… wait: your open thread).
+    #[serde(default)]
+    pub topic: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]

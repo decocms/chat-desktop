@@ -86,11 +86,11 @@ pub enum Sent {
 
 /// A line to notify: `key` is its room + message (each once), `thread` where a click goes.
 #[derive(Clone, Debug)]
-struct Line {
+pub(crate) struct Line {
     key: String,
-    thread: String,
-    title: String,
-    body: String,
+    pub(crate) thread: String,
+    pub(crate) title: String,
+    pub(crate) body: String,
 }
 
 pub struct Notifier {
@@ -343,6 +343,8 @@ impl Notifier {
             author: format!("{author}@example.test"),
             author_name: Some(author.into()),
             text: text.into(),
+            ts: 0,
+            topic: None,
         };
         let base = w("m1", "Ana", "primeira");
         let t = born.elapsed();
@@ -446,7 +448,7 @@ fn title(m: &Message, room: &Room) -> String {
 }
 
 /// One line of the message for the banner's body.
-fn body(text: &str) -> String {
+pub(crate) fn body(text: &str) -> String {
     let flat = display_text(text).split_whitespace().collect::<Vec<_>>().join(" ");
     match flat.char_indices().nth(180) {
         Some((i, _)) => format!("{}…", &flat[..i]),
@@ -456,7 +458,7 @@ fn body(text: &str) -> String {
 }
 
 /// A new wait's banner (the server's push titles, src/book.ts). Open threads of yours (e…) are state, not news.
-fn wait_line(w: &Wait) -> Option<Line> {
+pub(crate) fn wait_line(w: &Wait) -> Option<Line> {
     let kind = w.r#ref.get(..1)?;
     let id = &w.r#ref[1..];
     let name = match (w.author.as_str(), w.author_name.as_deref().filter(|n| !n.is_empty())) {
@@ -589,7 +591,7 @@ mod tests {
     #[test]
     fn new_waits_banner_once_and_launch_waits_dont() {
         let mut n = notifier();
-        let w = |r: &str, thread: &str| Wait { book_id: "r2".into(), room: "Vendas".into(), r#ref: r.into(), thread: thread.into(), author: "bia@x.test".into(), author_name: Some("Bia".into()), text: "pode olhar?".into() };
+        let w = |r: &str, thread: &str| Wait { book_id: "r2".into(), room: "Vendas".into(), r#ref: r.into(), thread: thread.into(), author: "bia@x.test".into(), author_name: Some("Bia".into()), text: "pode olhar?".into(), ts: 0, topic: None };
         let away = here(true, "r1", "main");
         n.waits(&[w("m7", "main")], &away);
         assert!(n.sent.is_empty(), "what waited at launch");

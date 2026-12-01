@@ -55,6 +55,8 @@ pub enum Icon {
     LinkExternal,
     /// untitled-ui refresh-cw-01 (the foot's "Nova versão").
     Refresh,
+    /// Lucide power (the menu bar panel's Sair).
+    Power,
 }
 
 /// Draws `icon` centred in `rect` at `size` px.
@@ -307,6 +309,10 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             line(&lid(-1.0));
             line(&lid(1.0));
             circle(12.0, 12.0, 3.0);
+        }
+        Icon::Power => {
+            line(&[(12.0, 2.0), (12.0, 12.0)]);
+            arc(12.0, 13.0, 9.0, -50.0, 230.0);
         }
         Icon::Branch => {
             line(&[(6.0, 3.0), (6.0, 15.0)]);

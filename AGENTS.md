@@ -165,6 +165,23 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   while the core's menu has an update line a click acts on (`update` enabled: install or try again; `relaunch`); a click
   sends that id to the core. Hide/show go through the app's hide/unhide, not the window's order: for an app that is not
   active, ordering the window alone did not match the window server's list (mac.rs).
+- `src/panel.rs`: the menu bar panel. A left click on the icon (macOS, Windows; Linux keeps the menu there) opens it under
+  the icon (tray-icon's click rect), a right click shows the core's menu as before. A deferred egui viewport (borderless,
+  transparent, always on top, no taskbar; `clear_color` is transparent for its rounded corners), registered on every root
+  pass while there is an icon, hidden until opened: it draws on its own, so it works while the main window is hidden in
+  the menu bar (mac.rs `reveal_panel` orders the main window out before unhiding the app and activates it, so the panel
+  takes the keyboard; closing it then hides the app again). Closes on focus loss, Esc, a row's click, a second click on the
+  icon (300 ms guard). App hands it a `Model` snapshot each frame while open (`panel_frame`) and takes back `Action`s
+  (open room/thread via `reveal_room`, the notification's path; Abrir o deco.chat; navegador = the core's `open`; Tema
+  cycles auto/claro/escuro; the update line's id; Sair = the core's `quit`). Shows: you (name, photo, Online/Offline), the
+  core's update line, "Você enviou" (your messages per day for 14 days, counted off the main thread in the rooms this
+  computer keeps: rooms.rs memory + disk; no server endpoint gives it), rooms you're in, `+N @<domain>` (`GET
+  /api/org/rooms`: rooms open to your company you haven't joined, ≤50), people online in the rooms with a live socket (open
+  + peeks), rooms with an agent at work (busy_until), the 3 newest /api/me waits (badge: all of them; `Wait.ts`/`topic`),
+  the 3 most active rooms with their last line (/api/me books' `last_by_name`/`last_text`, now in `RoomRef`). Cost of an
+  opening: at most one HTTP request (`/api/org/rooms`, live only, at most once a minute, failures retried a minute later)
+  and one disk read of the room cache (at most once a minute). `DECO_TRAY_PANEL=1` opens it at start, held open (with
+  DECO_SCREENSHOT: the panel's own PNG); the tray test's `panel` step clicks the icon.
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
@@ -224,6 +241,9 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 - Emoji in text: a sequence the font draws as several glyphs (👨‍👩‍👧, 🇧🇷) is drawn one emoji wide and the rest of its
   line slides left, but wrapping, the caret and selection keep the font's wider spacing after it; emoji in code
   spans are sized from Inter's metrics (a few % off).
+- Menu bar panel: no server endpoint for message stats (the chart counts the rooms cached on this computer, newest 400
+  messages a room, 30 rooms); "online" is only the rooms with a live socket; waits aren't cached, so offline it shows none;
+  focus-loss close and the icon's real click rect are unverified by scripts (they can't click the menu bar).
 - Menu bar: the real menu bar rendering (icon, menu, clicks from the menu itself) is unverified by scripts (no OS
   automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. `deco.chat Desktop.app`
   (this repo's own release/dev-install) has no CLI inside, so no menu bar icon: only the deco.chat app has one. The
@@ -274,6 +294,8 @@ cargo run -- --menu-bar                               # starts in the menu bar o
 DECO_CHAT_TRAY_CORE="sh bench/fake-core.sh" FAKE_CORE_LOG=/tmp/clicks.log VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 \
   DECO_ROOM=x DECO_SKELETON=1 DECO_SCREENSHOT=/tmp/x.png cargo run   # the foot's update row from a fake core (never run the real one in tests)
 DECO_TRAY_CLICK=close,open,close,reopen,desktop:browser,row,quit <fake-core env> cargo run  # one step every 3 s; the core logs clicks
+DECO_TRAY_CLICK=close,panel,wait,panel,quit <fake-core env> cargo run   # the panel over a hidden window (logs main window state)
+<bench env> DECO_TRAY_PANEL=1 DECO_THEME=dark DECO_SCREENSHOT=/tmp/p.png cargo run   # the menu bar panel's PNG
 LANG=en_US.UTF-8 cargo run                            # English UI (pt-BR when the locale is Portuguese or unset)
 DECO_ORIGIN=http://127.0.0.1:8797 DECO_NO_BROWSER=1 cargo run -- post-me …  # against a local chat Worker
 DECO_PERSON_FILE=/tmp/p.json DECO_ORIGIN=… cargo run   # live as the person from that file session

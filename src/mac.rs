@@ -231,7 +231,7 @@ pub fn show_window(activate: bool) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    for w in app.windows().iter().filter(|w| w.canBecomeMainWindow()) {
+    for w in app.windows().iter().filter(|w| is_main(w)) {
         w.setAlphaValue(1.0); // see `window_alpha`
         w.orderFrontRegardless(); // eframe's window (status bar items can't become main)
         if activate {
@@ -243,6 +243,41 @@ pub fn show_window(activate: bool) {
         #[allow(deprecated)] // `activate` is macOS 14+; this one works everywhere and still does it
         app.activateIgnoringOtherApps(true);
     }
+}
+
+/// eframe's main window: not the menu bar panel (panel.rs, told by its title); status bar items can't become main.
+fn is_main(w: &objc2_app_kit::NSWindow) -> bool {
+    w.canBecomeMainWindow() && w.title().to_string() != crate::panel::TITLE
+}
+
+/// The menu bar panel opens: the app comes forward so the panel takes the keyboard (and a click elsewhere takes it
+/// away: the panel closes). A main window hidden in the menu bar stays hidden: ordered out before the app unhides.
+/// The panel joins every Space and full-screen apps, like a menu.
+pub fn reveal_panel() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSWindowCollectionBehavior};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    for w in app.windows().iter().filter(|w| w.title().to_string() == crate::panel::TITLE) {
+        w.setCollectionBehavior(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::FullScreenAuxiliary | NSWindowCollectionBehavior::Transient);
+    }
+    if app.isHidden() {
+        for w in app.windows().iter().filter(|w| is_main(w)) {
+            w.orderOut(None);
+        }
+        app.unhideWithoutActivation();
+    }
+    #[allow(deprecated)] // see show_window
+    app.activateIgnoringOtherApps(true);
+}
+
+/// Whether the main window is on screen (the app not hidden, the window not ordered out).
+pub fn main_visible() -> bool {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    let Some(mtm) = MainThreadMarker::new() else { return true };
+    let app = NSApplication::sharedApplication(mtm);
+    !app.isHidden() && app.windows().iter().any(|w| is_main(&w) && w.isVisible())
 }
 
 /// Hides the window and its Dock icon (Accessory: the menu bar icon stays): the app hides, as with ⌘H. Opening it
@@ -261,7 +296,7 @@ pub fn window_alpha(alpha: f64) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;
     let Some(mtm) = MainThreadMarker::new() else { return };
-    for w in NSApplication::sharedApplication(mtm).windows().iter().filter(|w| w.canBecomeMainWindow()) {
+    for w in NSApplication::sharedApplication(mtm).windows().iter().filter(|w| is_main(w)) {
         w.setAlphaValue(alpha);
     }
 }

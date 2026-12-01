@@ -3,7 +3,8 @@
 //! the core writes, one JSON line per menu, `{"menu":[{id,label,checked?,enabled?}|{"sep":true}],"icon":"on"|"off"}`,
 //! and writes one line per click, `{"click":id}`. Two things differ from the tray app: the core's "open" (Abrir o
 //! deco.chat) shows this window instead of the browser, and a local "Abrir no navegador" under it sends the core
-//! that "open" (the core opens its own server). The core's stdout ending (Sair, a crash) quits the app.
+//! that "open" (the core opens its own server). The core's stdout ending (Sair, a crash) quits the app. A left click on
+//! the icon opens the panel instead (panel.rs; not on Linux), a right click the menu.
 
 use serde::Deserialize;
 use std::io::{BufRead, BufReader, Write};
@@ -11,7 +12,7 @@ use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Item {
@@ -160,6 +161,8 @@ pub struct Tray {
     clicks: Receiver<String>,
     click_tx: std::sync::mpsc::Sender<String>,
     icon: Option<TrayIcon>,
+    /// Left clicks on the icon (the panel, panel.rs): the icon's rect, physical pixels [x, y, w, h], top-left origin.
+    panel: Receiver<[f32; 4]>,
     /// The core's last menu (without our item).
     pub menu: Vec<Item>,
     lit: Option<bool>,
@@ -206,6 +209,18 @@ impl Tray {
             tx.send(e.id.0).ok();
             wake.request_repaint();
         }));
+        // a left click opens the panel (panel.rs), a right click the menu; Linux (ksni) keeps the menu on a left click
+        let (panel_tx, panel) = channel();
+        let wake = ctx.clone();
+        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+            if cfg!(target_os = "linux") {
+                return;
+            }
+            if let TrayIconEvent::Click { rect, button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                panel_tx.send([rect.position.x as f32, rect.position.y as f32, rect.size.width as f32, rect.size.height as f32]).ok();
+                wake.request_repaint();
+            }
+        }));
         let loading = [Item { id: "loading".into(), label: "deco.chat…".into(), checked: None, enabled: Some(false), sep: false }];
         let icon = TrayIconBuilder::new()
             .with_id("main")
@@ -213,11 +228,11 @@ impl Tray {
             .with_icon_as_template(true)
             .with_tooltip("deco.chat")
             .with_menu(Box::new(menu_of(&loading)))
-            .with_menu_on_left_click(true)
+            .with_menu_on_left_click(cfg!(target_os = "linux"))
             .build()
             .map_err(|e| eprintln!("tray: no menu bar icon: {e}"))
             .ok();
-        Some(Tray { stdin, frames, clicks, click_tx, icon, menu: vec![], lit: None })
+        Some(Tray { stdin, frames, clicks, click_tx, icon, panel, menu: vec![], lit: None })
     }
 
     /// Each frame (also while the window is hidden): redraw the menu on a new frame line, act on clicks.
@@ -243,6 +258,11 @@ impl Tray {
             }
         }
         act
+    }
+
+    /// The newest left click on the icon since the last call: the icon's rect (physical pixels [x, y, w, h]).
+    pub fn panel_click(&self) -> Option<[f32; 4]> {
+        self.panel.try_iter().last()
     }
 
     /// Whether the menu bar took the icon (close-to-tray and `--menu-bar` need a way back).

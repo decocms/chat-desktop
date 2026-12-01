@@ -505,6 +505,10 @@ fn rooms(books: &[Value], seen: &HashMap<String, i64>, waits: &[Value]) -> Vec<R
                     .and_then(|j| serde_json::from_str::<Vec<String>>(j).ok())
                     .filter(|names| !names.is_empty())
                     .map(|names| names.join(", ")),
+                last_by: b["last_by"].as_str().unwrap_or("").to_string(),
+                last_by_name: b["last_by_name"].as_str().unwrap_or("").to_string(),
+                last_text: b["last_text"].as_str().unwrap_or("").to_string(),
+                last_agent: n(b, "last_agent") == 1,
                 room_id: id,
             }
         })
