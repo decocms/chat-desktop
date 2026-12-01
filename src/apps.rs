@@ -7,9 +7,36 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::json;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use winit::raw_window_handle::HasWindowHandle;
+#[cfg(target_os = "linux")]
+pub use nowebview::{Rect, WebView};
+#[cfg(not(target_os = "linux"))]
 use wry::dpi::{LogicalPosition, LogicalSize};
-use wry::raw_window_handle::HasWindowHandle;
-use wry::{NewWindowResponse, WebView, WebViewBuilder};
+#[cfg(not(target_os = "linux"))]
+pub use wry::{Rect, WebView};
+#[cfg(not(target_os = "linux"))]
+use wry::{NewWindowResponse, WebViewBuilder};
+
+/// Linux has no embedded webview: WebKitGTK would make the AppImage carry WebKit, its helper processes and gtk (what
+/// the Tauri bundler did), and the menu bar app there never had one. A room's HTML app says so (`open`'s error);
+/// native apps (JSON) and cards are egui and work. ponytail: wry + WebKitGTK (X11 child, gtk loop pumped per frame)
+/// and an AppImage that ships WebKit, when Linux users need HTML apps.
+#[cfg(target_os = "linux")]
+mod nowebview {
+    pub enum WebView {}
+    pub struct Rect;
+    impl WebView {
+        pub fn set_visible(&self, _: bool) -> Result<(), ()> {
+            match *self {}
+        }
+        pub fn set_bounds(&self, _: Rect) -> Result<(), ()> {
+            match *self {}
+        }
+        pub fn evaluate_script(&self, _: &str) -> Result<(), ()> {
+            match *self {}
+        }
+    }
+}
 
 /// The web's rule for a room app's name: `[\w.-]{1,60}`.
 pub fn valid_name(n: &str) -> bool {
@@ -136,11 +163,16 @@ pub fn fetch_text(c: &Client, room: &str, file: &str, cap: usize) -> Result<Stri
 }
 
 /// `r` in egui points; `zoom` = egui's zoom factor (points → window logical pixels).
-pub fn bounds(r: egui::Rect, zoom: f32) -> wry::Rect {
-    wry::Rect {
+#[cfg(not(target_os = "linux"))]
+pub fn bounds(r: egui::Rect, zoom: f32) -> Rect {
+    Rect {
         position: LogicalPosition::new(r.min.x * zoom, r.min.y * zoom).into(),
         size: LogicalSize::new(r.width() * zoom, r.height() * zoom).into(),
     }
+}
+#[cfg(target_os = "linux")]
+pub fn bounds(_r: egui::Rect, _zoom: f32) -> Rect {
+    Rect
 }
 
 /// An egui popup, menu or modal (an Area above the panels: Middle or Foreground) over `r`: a webview there would cover
@@ -158,13 +190,40 @@ pub fn covered(ctx: &egui::Context, r: egui::Rect) -> bool {
 
 /// A doc's inline app sits in this NSView, the part of the doc that shows it: the webview (its child, full size) is cut
 /// at its edges, so a half-scrolled app never draws over the doc bar or out of the pane. Leaves the window on drop.
+#[cfg(target_os = "macos")]
 pub struct Clip(objc2::rc::Retained<objc2_app_kit::NSView>);
 
+/// Windows and Linux: no clipping view yet, so a doc's inline app stays its "▶ Abrir" button (it opens in the pane).
+/// ponytail: a child HWND / GtkFixed would clip it the same way, when inline apps matter there.
+#[cfg(not(target_os = "macos"))]
+pub enum Clip {}
+
+#[cfg(not(target_os = "macos"))]
+impl Clip {
+    pub fn new(_parent: &impl HasWindowHandle) -> Option<Self> {
+        None
+    }
+    pub fn place(&self, _view: &WebView, _full: egui::Rect, _vis: Option<egui::Rect>, _zoom: f32) {
+        match *self {}
+    }
+    pub fn place_frame(&self, _vis: egui::Rect, _zoom: f32) {
+        match *self {}
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl HasWindowHandle for Clip {
+    fn window_handle(&self) -> Result<winit::raw_window_handle::WindowHandle<'_>, winit::raw_window_handle::HandleError> {
+        match *self {}
+    }
+}
+
+#[cfg(target_os = "macos")]
 impl Clip {
     pub fn new(parent: &impl HasWindowHandle) -> Option<Self> {
         use objc2::MainThreadOnly;
         use objc2_app_kit::NSView;
-        let wry::raw_window_handle::RawWindowHandle::AppKit(h) = parent.window_handle().ok()?.as_raw() else { return None };
+        let winit::raw_window_handle::RawWindowHandle::AppKit(h) = parent.window_handle().ok()?.as_raw() else { return None };
         let mtm = objc2::MainThreadMarker::new()?;
         // SAFETY: the handle's ns_view is eframe's live content view (main thread, inside its frame).
         let root: &NSView = unsafe { h.ns_view.cast().as_ref() };
@@ -193,15 +252,17 @@ impl Clip {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl HasWindowHandle for Clip {
-    fn window_handle(&self) -> Result<wry::raw_window_handle::WindowHandle<'_>, wry::raw_window_handle::HandleError> {
-        use wry::raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WindowHandle};
+    fn window_handle(&self) -> Result<winit::raw_window_handle::WindowHandle<'_>, winit::raw_window_handle::HandleError> {
+        use winit::raw_window_handle::{AppKitWindowHandle, RawWindowHandle, WindowHandle};
         let raw = RawWindowHandle::AppKit(AppKitWindowHandle::new(std::ptr::NonNull::from(&*self.0).cast()));
         // SAFETY: the view lives as long as self.
         Ok(unsafe { WindowHandle::borrow_raw(raw) })
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Drop for Clip {
     fn drop(&mut self) {
         self.0.removeFromSuperview();
@@ -212,7 +273,9 @@ impl Drop for Clip {
 /// HTML loads with a null origin: it can't read deco.chat cookies or call our APIs with a session. The only way out
 /// is the MCP Apps bridge (src/bridge.rs): the page's `parent.postMessage` of JSON-RPC goes to `ipc` as text, and
 /// the host's answers come back as `message` events (`reply`).
-pub fn open(parent: &impl HasWindowHandle, html: String, r: wry::Rect, ipc: Sender<String>, ctx: egui::Context) -> wry::Result<WebView> {
+/// Windows: WebView2 (the Edge runtime Windows 10/11 ship). Linux: none (`nowebview`).
+#[cfg(not(target_os = "linux"))]
+pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<String>, ctx: egui::Context) -> wry::Result<WebView> {
     WebViewBuilder::new()
         .with_html(html)
         .with_bounds(r)
@@ -231,13 +294,20 @@ pub fn open(parent: &impl HasWindowHandle, html: String, r: wry::Rect, ipc: Send
         .build_as_child(parent)
 }
 
+#[cfg(target_os = "linux")]
+pub fn open(_parent: &impl HasWindowHandle, _html: String, _r: Rect, _ipc: Sender<String>, _ctx: egui::Context) -> Result<WebView> {
+    bail!("apps HTML ainda não abrem no Linux (use o navegador)")
+}
+
 /// A host message (JSON-RPC) to the page, as a `message` event from `parent` (the bridge's init script).
+#[cfg(not(target_os = "linux"))]
 pub fn reply(view: &WebView, msg: &serde_json::Value) {
     // serde_json's output is a valid JS expression (strings escaped); nothing else is spliced in
     let _ = view.evaluate_script(&format!("window.__decoHost&&window.__decoHost({msg})"));
 }
 
 /// Scripted runs (probes, screenshots): the page's answer to `js` lands in the returned cell (JSON text).
+#[cfg(not(target_os = "linux"))]
 pub fn eval(view: &WebView, js: &str) -> Arc<Mutex<Option<String>>> {
     let cell = Arc::new(Mutex::new(None));
     let out = cell.clone();
@@ -282,6 +352,26 @@ pub fn snapshot(view: &WebView) -> Arc<Mutex<Option<Vec<u8>>>> {
     // SAFETY: a nil configuration snapshots the visible bounds; WebKit copies the block.
     let _: () = unsafe { msg_send![&*wk, takeSnapshotWithConfiguration: none, completionHandler: &*block] };
     cell
+}
+
+/// Windows: no webview snapshot (an empty PNG, so a screenshot run doesn't wait for one; the frame stays egui's,
+/// with a hole where the webview is).
+#[cfg(windows)]
+pub fn snapshot(_view: &WebView) -> Arc<Mutex<Option<Vec<u8>>>> {
+    Arc::new(Mutex::new(Some(vec![])))
+}
+
+#[cfg(target_os = "linux")]
+pub fn reply(view: &WebView, _msg: &serde_json::Value) {
+    match *view {}
+}
+#[cfg(target_os = "linux")]
+pub fn eval(view: &WebView, _js: &str) -> Arc<Mutex<Option<String>>> {
+    match *view {}
+}
+#[cfg(target_os = "linux")]
+pub fn snapshot(view: &WebView) -> Arc<Mutex<Option<Vec<u8>>>> {
+    match *view {}
 }
 
 #[cfg(test)]

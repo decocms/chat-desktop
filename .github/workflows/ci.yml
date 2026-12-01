@@ -1,0 +1,84 @@
+# Build and test on the three systems the deco.chat app ships on (decocms/chat's release-tray.yml builds this app on
+# each), then package it on Windows and Linux with stand-in CLI/hc files (scripts/package.sh, as the release runs it)
+# and, on Linux, draw the window once under Xvfb (its PNG is in the run's artifacts). Warnings fail the build.
+# Releases nothing.
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --all-targets
+      - run: cargo test
+      - name: Packaging tools (WiX; appimagetool)
+        if: runner.os != 'macOS'
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            dotnet tool install --global wix --version 5.0.2
+          else
+            curl -fsSL -o "$RUNNER_TEMP/appimagetool" https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+            echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $RUNNER_TEMP/appimagetool" | sha256sum -c
+            chmod +x "$RUNNER_TEMP/appimagetool"
+            echo "APPIMAGETOOL=$RUNNER_TEMP/appimagetool" >> "$GITHUB_ENV"
+            echo "APPIMAGE_EXTRACT_AND_RUN=1" >> "$GITHUB_ENV"
+          fi
+      - name: Package with stand-in deco-chat and hc
+        if: runner.os != 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bins/licenses" "$RUNNER_TEMP/bins/conpty"
+          printf '#!/bin/sh\necho stand-in\n' > "$RUNNER_TEMP/bins/cli"
+          cp "$RUNNER_TEMP/bins/cli" "$RUNNER_TEMP/bins/hc"
+          echo stand-in > "$RUNNER_TEMP/bins/licenses/LICENSE"
+          echo stand-in > "$RUNNER_TEMP/bins/conpty/README"
+          conpty=; [ "$RUNNER_OS" = Windows ] && conpty="$RUNNER_TEMP/bins/conpty"
+          APP_VERSION=0.0.1 APP_TARGET=${{ matrix.target }} APP_CLI="$RUNNER_TEMP/bins/cli" APP_HC="$RUNNER_TEMP/bins/hc" \
+            APP_LICENSES="$RUNNER_TEMP/bins/licenses" APP_CONPTY="$conpty" scripts/package.sh
+          ls -la target/deco.chat target/deco.chat.*
+      - name: Draw the window once (Linux, Xvfb), with the fake menu bar core
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgl1-mesa-dri libegl1 libxkbcommon-x11-0 dbus-x11
+          export HOME="$(mktemp -d)" VIBEBOOK_HOME="$(mktemp -d)" DECO_ORIGIN=http://127.0.0.1:9 DECO_ROOM=x DECO_SKELETON=1
+          export DECO_SCREENSHOT="$GITHUB_WORKSPACE/linux.png" DECO_CHAT_TRAY_CORE="sh bench/fake-core.sh" FAKE_CORE_LOG="$GITHUB_WORKSPACE/core.log"
+          ldd target/deco.chat/deco-chat-desktop
+          timeout 90 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" target/deco.chat/deco-chat-desktop
+          test -s linux.png
+          cat core.log
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os != 'macOS'
+        with:
+          name: app-${{ matrix.target }}
+          path: |
+            target/deco.chat.msi
+            target/deco.chat.AppImage
+            target/deco.chat.deb
+            linux.png
+          if-no-files-found: ignore
+          retention-days: 7

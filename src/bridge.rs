@@ -21,7 +21,8 @@ pub const PROTOCOL: &str = "2026-01-26";
 
 /// Before the app's own scripts: `postMessage` of a JSON-RPC object (or the old `{vbEmbed: 1}`) to `parent` goes to
 /// the host (at the top level `parent` is `window`); anything else stays the page's own. `__decoHost` is how the host
-/// answers: a `message` event whose source is `parent`, as an iframe host's would be.
+/// answers: a `message` event whose source is `parent`, as an iframe host's would be. (Linux has no webview.)
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub const INIT_JS: &str = r#"(()=>{const ipc=window.ipc;if(!ipc)return;const own=window.postMessage.bind(window);
 const fix=(k,v)=>Object.defineProperty(window,k,{value:v,writable:false,configurable:false});
 fix("postMessage",function(m,...a){if(m&&typeof m==="object"&&(m.jsonrpc==="2.0"||m.vbEmbed===1)){try{ipc.postMessage(JSON.stringify(m))}catch(e){}}else own(m,...a)});
@@ -561,7 +562,7 @@ impl crate::App {
         match (allow, q.then) {
             (true, Then::Run(job)) => self.app_run(g, job),
             (true, Then::Open { id, url }) => {
-                let _ = std::process::Command::new("open").arg(&url).status();
+                let _ = crate::open_url(&url);
                 self.app_send(g, &rpc_ok(id, json!({})));
             }
             (false, _) => self.app_send(g, &q.cancel),

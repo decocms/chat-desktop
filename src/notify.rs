@@ -27,7 +27,9 @@ use std::time::{Duration, Instant};
 
 /// eframe storage key of the preferences.
 pub const KEY: &str = "notify";
-/// The chime: a system sound near the web's (two soft sine notes, notifications/audio.ts).
+/// The chime: a system sound near the web's (two soft sine notes, notifications/audio.ts). macOS only for now.
+#[cfg(target_os = "macos")]
+#[cfg_attr(test, allow(dead_code))]
 const CHIME: &str = "Glass";
 /// How long an `alert {book}` waits for its words (a new wait, the warm room's line) before a plain banner.
 const ALERT_WAIT: Duration = Duration::from_millis(2500);

@@ -1,6 +1,11 @@
 # deco-chat-desktop
 
 Native desktop client for deco.chat, written from zero in Rust (eframe/egui, glow, no browser engine).
+Runs on macOS (the reference), Windows (x86_64-pc-windows-msvc) and Linux (x86_64-unknown-linux-gnu, X11 or Wayland):
+it is the deco.chat app of decocms/chat's `tray-v` release on all four runners (the Tauri `tray/` is gone). macOS-only
+code sits behind `cfg(target_os = "macos")` (`src/mac.rs`, objc2/AppKit); what Windows and Linux do instead is in
+"Known limits" → "Windows and Linux". CI (`.github/workflows/ci.yml`) builds and tests on all three, packages Windows
+and Linux with stand-in CLI/hc, and draws the Linux window once under Xvfb (`linux.png` in the run's artifacts).
 Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: decocms/chat-desktop (public, MIT).
 
 ## How it works
@@ -226,6 +231,23 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   An app opened by an update (setup.sh's `open`, "Reabrir") shows its window, as a first install does.
 - Message cards: no "Abrir em tela cheia" for tables, no `#m<id>` scroll-to-message.
   The web collapses "🚀 No ar" deploy cards into a quiet line; the desktop draws them as cards.
+- Windows and Linux (what works: rooms, live, posting, cards, native apps, the tray with its core, close-to-tray,
+  `--menu-bar`; verified by CI builds/tests, packaging, and on Linux one Xvfb frame; the GUI was never run by hand there):
+  - Without a menu bar icon (the tray refused it) closing the window quits and `--menu-bar` shows the window.
+  - No-ops: notifications (no banners, chime or taskbar badge: notify.rs decides, nothing draws), the composer's
+    "Anexar arquivo" picker and Ctrl+V of an image (egui-winit drops it; drag and drop works), the "reopen" event (a
+    second launch is a second process: no single instance; with a menu core both run), the window's titlebar is the
+    system's (no full-size content view), agent marks/arrows from Menlo (`install_fonts` reads a macOS path).
+  - Windows: room apps in WebView2 (needs the Edge WebView2 runtime: Windows 11 has it; the .msi doesn't bundle it),
+    but a doc's inline app stays its "▶ Abrir" button (no clipping view: `apps::Clip`), and screenshots have no webview
+    pixels. The core runs with CREATE_NO_WINDOW; release builds have no console (`windows_subsystem`). Tray icons are
+    the macOS template PNGs (black). No autostart (as the Tauri tray), no "launch after install".
+  - Linux: no HTML room apps (no wry/WebKitGTK: `apps::nowebview`, the pane says so); the tray is D-Bus
+    StatusNotifierItem (tray-icon's ksni: GNOME needs the AppIndicator extension; setup.sh runs `deco-chat watch`
+    without a menu when no StatusNotifierWatcher is on the bus; started by hand on a desktop with no watcher, the icon
+    may be built yet never shown, and a closed window then only comes back by quitting the process). The AppImage
+    carries no libraries (glibc ≥ 2.35, X11 or Wayland, OpenGL, `xdg-open` for links and the login from the system;
+    the .deb depends on them).
 
 ## Run
 ```bash
@@ -260,7 +282,8 @@ cargo test
 ```
 Keep `cargo build` warning-free and `cargo test` green.
 
-## Package (macOS)
+## Package
+macOS:
 ```bash
 scripts/bundle.sh          # cargo build --release → target/deco.chat Desktop.app (Info.plist, assets/AppIcon.icns)
 APP_NAME=deco.chat APP_VERSION=<tray-v version> APP_TARGET=<triple> APP_CLI=<deco-chat> APP_HC=<hc> \
@@ -277,6 +300,17 @@ licenses in Resources/licenses/herdr-core, no LSUIElement (tray.rs switches the 
 decocms/chat's `release-tray.yml` checks out this repo (public) and runs it; setup.sh puts it in ~/Applications/deco.chat.app
 with the LaunchAgent `com.decochat.tray` (`open … --args --menu-bar`). Test it with a fake CLI (`APP_CLI` = a script that
 runs bench/fake-core.sh), never the real one.
+Windows and Linux (`scripts/package.sh`, run by decocms/chat's `release-tray.yml` on its windows-latest and ubuntu-22.04
+runners; CI runs it with stand-ins):
+```bash
+APP_VERSION=<tray-v version> APP_TARGET=x86_64-unknown-linux-gnu APP_CLI=<deco-chat> APP_HC=<hc> APP_LICENSES=<dir> \
+  scripts/package.sh
+APP_VERSION=<tray-v version> APP_TARGET=x86_64-pc-windows-msvc APP_CLI=<deco-chat.exe> APP_HC=<hc.exe> APP_LICENSES=<dir> \
+  APP_CONPTY=<hc's conpty dir> scripts/package.sh
+# Windows → target/deco.chat.msi (`wix` 4+, scripts/deco.chat.wxs: Program Files\deco.chat, per machine, Start menu,
+#   the Tauri tray's UpgradeCode so it replaces that app). Linux → target/deco.chat.AppImage (appimagetool) + .deb.
+```
+The version reaches the core as `DECO_CHAT_TRAY_VERSION` from `DECO_CHAT_APP_VERSION` at build time (no Info.plist).
 The `deco-chat` CLI is optional: without its session the app logs in as the person and runs live; only native app
 tools and the /mcp fallbacks need the CLI (room files: apps, `$file` data, load as the person).
 

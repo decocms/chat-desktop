@@ -76,7 +76,8 @@ pub fn get_bytes(origin: &str, path: &str) -> Result<Vec<u8>> {
 }
 
 impl Person {
-    /// The session file: `DECO_PERSON_FILE`, else `~/Library/Application Support/deco-chat-desktop/person-<host>.json` (0600).
+    /// The session file: `DECO_PERSON_FILE`, else `~/Library/Application Support/deco-chat-desktop/person-<host>.json` (0600;
+    /// Linux `~/.local/share/…`, Windows `%APPDATA%\…`).
     /// Not the Keychain while the app is ad hoc signed: its signature changes with every build, so the Keychain asked for
     /// the login password on every update. Same protection as the CLI's `~/.vibebook/session.json`.
     // ponytail: back to the Keychain once the app has a stable Developer ID signature.
@@ -94,14 +95,22 @@ impl Person {
         serde_json::from_str::<Self>(&raw).ok().filter(|p| p.origin == origin)
     }
 
+    /// 0700 folder, 0600 file on macOS and Linux; on Windows the folder is the user's own %APPDATA% (its ACL).
     fn save(&self) -> Result<()> {
+        #[cfg(unix)]
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         let raw = serde_json::to_string(self)?;
         let f = Self::file(&self.origin).ok_or_else(|| anyhow!("sem pasta pra sessão"))?;
         if let Some(dir) = f.parent() {
-            std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+            let mut b = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            b.mode(0o700);
+            b.recursive(true).create(dir)?;
         }
-        let mut out = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&f)?;
+        let mut o = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        o.mode(0o600);
+        let mut out = o.write(true).create(true).truncate(true).open(&f)?;
         out.write_all(raw.as_bytes())?;
         Ok(())
     }
@@ -138,7 +147,7 @@ impl Person {
         if std::env::var_os("DECO_NO_BROWSER").is_some() {
             println!("LOGIN_URL {url}");
         } else {
-            std::process::Command::new("open").arg(url.as_str()).status().context("abrir o navegador")?;
+            crate::open_url(url.as_str()).context("abrir o navegador")?;
         }
         let code = wait_for_code(&listener, &state)?;
         let tok: Value = http

@@ -1,0 +1,29 @@
+<!--
+  The deco.chat app for Windows (scripts/package.sh builds it with `wix build`, WiX 4 or newer): every file of
+  target\deco.chat (the app, deco-chat.exe, hc.exe, conpty\, licenses\) in Program Files\deco.chat, per machine, and a
+  Start menu shortcut. UpgradeCode is the Tauri tray's (uuid v5, DNS namespace, "deco.chat.exe.app.x64": tauri-bundler's
+  default for the product name deco.chat), so this package replaces that app (MajorUpgrade) instead of installing beside it.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="deco.chat" Manufacturer="decocms" Version="$(var.Version)" Scope="perMachine"
+           UpgradeCode="77606bf2-1732-5e47-9ced-1ca94e10fc7e">
+    <MajorUpgrade DowngradeErrorMessage="A newer deco.chat is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="deco.chat.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="deco.chat.ico" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="deco.chat">
+        <Files Include="$(var.AppDir)\**" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut">
+        <Shortcut Id="StartMenu" Name="deco.chat" Target="[INSTALLFOLDER]deco-chat-desktop.exe"
+                  WorkingDirectory="INSTALLFOLDER" Icon="deco.chat.ico" />
+        <RegistryValue Root="HKLM" Key="Software\decocms\deco.chat" Name="shortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+  </Package>
+</Wix>

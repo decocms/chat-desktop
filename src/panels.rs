@@ -471,7 +471,7 @@ impl App {
                 if pin["kind"] == "app" {
                     open_app = pin["ref"].as_str().and_then(crate::apps::pin_app);
                 } else if let Some(url) = pin["ref"].as_str().filter(|u| u.starts_with("http")) {
-                    let _ = std::process::Command::new("open").arg(url).status();
+                    let _ = crate::open_url(url);
                 }
             }
         }
@@ -551,7 +551,7 @@ impl App {
             if ui.link(RichText::new(tr("Abrir no navegador")).size(12.0)).clicked() {
                 if let Some(room) = &self.room_id {
                     let url = format!("{}/api/books/{room}/files/{id}", jobs::origin());
-                    let _ = std::process::Command::new("open").arg(url).status();
+                    let _ = crate::open_url(&url);
                 }
             }
         });
