@@ -1,3 +1,3 @@
-Emoji graphics: Twemoji 15.1 (https://github.com/jdecked/twemoji), Copyright Twitter, Inc and other contributors,
-licensed under CC-BY 4.0 (https://creativecommons.org/licenses/by/4.0/). 72x72 PNGs, unmodified.
-The set is the web app's shortcode vocabulary (decocms/chat shared/emoji.ts).
+Emoji graphics: Twemoji 17.0.3 (https://github.com/jdecked/twemoji), Copyright Twitter, Inc and other contributors,
+licensed under CC-BY 4.0 (https://creativecommons.org/licenses/by/4.0/). All of its 72x72 PNGs, unmodified, packed
+into twemoji.bin by scripts/twemoji.sh (an index of names and lengths, then the PNG files as they are).

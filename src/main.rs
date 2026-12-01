@@ -525,6 +525,7 @@ impl OpenApp {
 impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         install_fonts(&cc.egui_ctx);
+        emoji::install(&cc.egui_ctx);
         let (tx, rx) = spawn_worker(cc.egui_ctx.clone());
         tx.send(Cmd::Inbox).ok();
         // The last rail and room, drawn on the first frame while the network refreshes them (herdr's snapshot).
