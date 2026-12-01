@@ -306,6 +306,9 @@ fn set_theme(ctx: &egui::Context, theme: &str) {
     });
 }
 
+/// The sidebar foot's card without the update row: your agent (52) and you (46), 4 pt inside.
+const FOOT_H: f32 = 102.0;
+
 /// Not for the bench or scripted runs: their test rooms must not replace the person's.
 fn cache_on() -> bool {
     ["VIBEBOOK_HOME", "DECO_PROBE", "DECO_SCREENSHOT", "DECO_ORIGIN"].iter().all(|k| std::env::var_os(k).is_none())
@@ -1706,8 +1709,8 @@ impl App {
                         self.filter = key;
                     }
                 }
-                // the foot: your agent and you, in a muted card
-                let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0), pos2(r, full.bottom() - 8.0));
+                // the foot: a new version (update.rs), your agent and you, in a muted card
+                let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - FOOT_H - update::card_height()), pos2(r, full.bottom() - 8.0));
                 self.sidebar_foot(ui, foot, &room, p);
                 // threads, then pinned, scrolling between the tabs and the foot
                 let mid = egui::Rect::from_min_max(pos2(full.left(), seg.bottom() + 8.0), pos2(full.right(), foot.top() - 8.0));
@@ -1852,11 +1855,19 @@ impl App {
             });
     }
 
-    /// The sidebar's foot (web UserCenter: room-sidebar/Sidebar.svelte): a card with your agent (agents/AgentFoot.svelte:
-    /// its mark and status dot, "Seu agent" over how it is, ⌃⌄ lists your agents) and you (app-navigation/AccountRow:
-    /// photo, full name, Online; the web's row opens Settings, here the Tema control).
+    /// The sidebar's foot (web UserCenter: room-sidebar/Sidebar.svelte): a card with, first when there is one, the new
+    /// version (user-center/UpdateRow, update.rs), your agent (agents/AgentFoot.svelte: its mark and status dot,
+    /// "Seu agent" over how it is, ⌃⌄ lists your agents) and you (app-navigation/AccountRow: photo, full name, Online;
+    /// the web's row opens Settings, here the Tema control).
     fn sidebar_foot(&mut self, ui: &mut egui::Ui, foot: egui::Rect, room: &Room, p: &Palette) {
         ui.painter().rect_filled(foot, 12.0, theme::mix(p.sidebar, p.sidebar_accent, 0.5));
+        // 0: the update card (48 pt, then the card's 2 pt gap); the rows below move down by what it takes
+        let upd = (foot.height() - FOOT_H).round();
+        if upd > 0.0 {
+            let card = egui::Rect::from_min_max(foot.min + vec2(4.0, 4.0), pos2(foot.right() - 4.0, foot.top() + 4.0 + upd - 2.0));
+            update::card(ui, card, p, &mut self.hits);
+        }
+        let foot = egui::Rect::from_min_max(pos2(foot.left(), foot.top() + upd), foot.max);
         if let Some(id) = self.room_id.clone() {
             self.people_reads(&id); // /api/books/<id>/agents, as People
         }

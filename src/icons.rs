@@ -53,6 +53,8 @@ pub enum Icon {
     Cloud,
     /// untitled-ui link-external-01 (a doc app's "Abrir no painel Apps").
     LinkExternal,
+    /// untitled-ui refresh-cw-01 (the update card, web user-center/UpdateRow).
+    Refresh,
 }
 
 /// Draws `icon` centred in `rect` at `size` px.
@@ -299,6 +301,13 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             line(&lid(-1.0));
             line(&lid(1.0));
             circle(12.0, 12.0, 3.0);
+        }
+        Icon::Refresh => {
+            // M21 10 s… a9 9 0 1 0 2.282 8.862: from the arrow's corner, the long way round the circle at (11, 12)
+            let mut pts = vec![(21.0, 10.0)];
+            pts.extend((0..=24).map(|i| (-45.0 - 298.9 * i as f32 / 24.0).to_radians()).map(|a| (11.0 + 9.0 * a.cos(), 12.0 + 9.0 * a.sin())));
+            line(&pts);
+            line(&[(21.0, 4.0), (21.0, 10.0), (15.0, 10.0)]);
         }
         Icon::Branch => {
             line(&[(6.0, 3.0), (6.0, 15.0)]);

@@ -112,7 +112,8 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   (todo circle, doing amber clock, review purple eye, done green check; pin-02 before it when pinned) and, with tasks,
   a 3 pt green bar under the title. The list stops at the web's page (`Epic::sidebar_page`: as many as fit above the
   foot, 3 to 10, the open thread always) with "⌄ Ver mais (n)" / "Ver menos".
-- Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
+- Sidebar foot (main.rs `sidebar_foot`, web UserCenter): first, when there is one, the new version (update.rs card), then
+  your agent (AgentFoot: mark + status dot, "Seu agent" over
   não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from
   `/api/books/<id>/agents` `callable`), then you (photo, full name from /api/me, Online / Reconectando… / Offline).
   Clicking you opens Tema (the web's Settings → Dispositivo): automatic / light / dark, kept in eframe storage
@@ -132,6 +133,24 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   room and thread. Preferences under Tema in the account menu (Banners / Som / Número no Dock) and per room on the rail's
   right click (Silenciar notificações: no banner, no sound; its waits still count), in eframe storage `notify`. Runs in
   `App::logic`, which eframe also calls while the window is minimized or covered (no `ui` pass then). Off in scripted runs.
+- `src/update.rs`: always the newest build, two ways. (1) The watch: when its own executable changes on disk
+  (dev-install.sh) the app reopens itself after 10 s without input, in the background unless focused. (2) The release
+  check, the web's UpdateRow (user-center/UpdateRow.svelte; the web compares /api/me's version, which is the web's, not
+  ours): at launch and every 30 min a thread GETs the manifest `{"version", "url", "sha256", "notes"}` from
+  `update::MANIFEST_URL`, a placeholder until the public hosting is decided (it 404s: the app stays quiet), or from
+  `DECO_UPDATE_URL=<url>`. A semver greater than `CARGO_PKG_VERSION` (pre-releases sort before their release; garbage is
+  never newer) puts "Nova versão · Clique pra atualizar" (bg-brand, refresh-cw-01, 48 pt) at the top of the sidebar's
+  foot; offline, 404 and a bad manifest only log (`update: …` on stderr). The click, on a thread: download (reqwest,
+  redirects followed, https or loopback http, ≤ 512 MB, "Baixando… N%" with a bar), sha256 against the manifest,
+  `ditto -x -k` into `.<app>.new-<pid>` next to the running bundle (same volume), Info.plist `CFBundleIdentifier` =
+  `com.decocms.chat.desktop`, `CFBundleShortVersionString` = the manifest's version and the executable present,
+  quarantine dropped (install.sh's steps), then the swap: bundle → `.<app>.old-<pid>`, new → bundle (the old one goes
+  back if that fails), old deleted; "Instalando…", then the watch's reopen (`open -n`; a scripted run hands its `DECO_*`,
+  HOME, VIBEBOOK_HOME and locale to the new process with `--env`). An error stays in the card (red; hover for the
+  detail, click tries again). The bundle is the running one (`current_exe`), never a fixed /Applications path; one under
+  `target/` is refused (`DECO_UPDATE_IN_TARGET=1` allows it). The check runs in a normal launch from a .app outside
+  `target/`, or in any run with `DECO_UPDATE_URL`; `DECO_UPDATE_AUTO=1` installs as soon as it finds one (tests).
+  Publishing the manifest (hosting + workflow) is a pending proposal: `docs/update-hosting.md`.
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
@@ -188,6 +207,9 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 - Agent picker: no rename/remove of an agent on hover (the web's ✎ and 🗑), no "deco-chat herdr" fix line for an offline
   computer, and a machine with two agents is one row (the web adds a line per agent).
 - Dates ("Hoje", weekdays) stay Portuguese; emoji inside message text are monochrome.
+- Update card: only in the room sidebar (not on the login screen); no release is published to the manifest yet
+  (`docs/update-hosting.md`), so today it never shows outside tests. A download cut by quitting leaves its partial
+  zip in `$TMPDIR/deco-chat-update-<pid>` (the OS cleans it).
 - Message cards: no "Abrir em tela cheia" for tables, no `#m<id>` scroll-to-message.
   The web collapses "🚀 No ar" deploy cards into a quiet line; the desktop draws them as cards.
 
@@ -206,6 +228,10 @@ DECO_AGENTS_OPEN=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the foot's agent pick
 DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab panel held open (DECO_PROBE=room_switcher checks keys)
 DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_NOTIFY_DEMO=1 "target/deco.chat Desktop.app/Contents/MacOS/deco-chat-desktop"  # sample waits: Dock badge 3, two banners; prints both at 5 s (no account touched)
+# self-update against a local manifest (no account touched): serve a latest.json for a newer zip (python3 -m http.server),
+# copy target/deco.chat Desktop.app somewhere outside target/, and run that copy; DECO_UPDATE_AUTO=1 clicks the card
+HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_ROOM=x DECO_SKELETON=1 DECO_UPDATE_URL=http://127.0.0.1:8765/latest.json "<copy>.app/Contents/MacOS/deco-chat-desktop"
+# + DECO_SCREENSHOT=/tmp/x.png: the card (or its error) in the skeleton's sidebar
 DECO_SWITCH_BENCH=1 <live env> cargo run --release     # prints ms from click to messages drawn: first visit, visited, visited
 DECO_CACHE_DIR=<dir> <live env> DECO_FRAMES=20 cargo run  # writes the room cache there; then a dead DECO_ORIGIN = the offline launch
 cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)
@@ -223,13 +249,15 @@ Keep `cargo build` warning-free and `cargo test` green.
 ## Package (macOS)
 ```bash
 scripts/bundle.sh          # cargo build --release → target/deco.chat Desktop.app (Info.plist, assets/AppIcon.icns)
-scripts/release.sh         # bundle + zip + `gh release create v<Cargo version>` on decocms/chat-desktop (bump Cargo.toml first)
+scripts/release.sh         # bundle + zip + `gh release create v<Cargo version>` on decocms/chat-desktop (bump Cargo.toml first;
+                           # the app's update card reads a public latest.json instead: pending, docs/update-hosting.md)
 scripts/dev-install.sh     # bundle → /Applications on this Mac; the running app reopens itself on the new build (src/update.rs)
 scripts/install.sh         # a teammate's install: newest release → /Applications (needs `gh auth login`, Apple Silicon)
 ```
 Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's tray app. No bun, no cargo-bundle. Not signed with a
 certificate and not notarized (the linker's ad hoc signature only), so macOS would block a browser download of it; nothing is
-installed by bundle.sh; `install.sh` copies the release to /Applications and drops the download quarantine.
+installed by bundle.sh; `install.sh` copies the release to /Applications and drops the download quarantine; the app's
+own update (src/update.rs) does the same checks and swap on the bundle it runs from.
 The `deco-chat` CLI is optional: without its session the app logs in as the person and runs live; only native app
 tools and the /mcp fallbacks need the CLI (room files: apps, `$file` data, load as the person).
 
