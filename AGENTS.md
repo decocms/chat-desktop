@@ -1,7 +1,7 @@
 # deco-chat-desktop
 
 Native desktop client for deco.chat, written from zero in Rust (eframe/egui, glow, no browser engine).
-Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: decocms/chat-desktop (private, deco team).
+Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: decocms/chat-desktop (public, MIT).
 
 ## How it works
 - `src/api.rs`: calls the same `/mcp` tool endpoint as the `deco-chat` CLI (`inbox`, `read_room`, `post`),
