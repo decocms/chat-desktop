@@ -33,6 +33,11 @@ if [ -n "${APP_LICENSES:-}" ]; then
   cp -R "$APP_LICENSES" "$APP/Contents/Resources/licenses/herdr-core"
 fi
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# the deco look for the Herdr app (herdr/README.md): tray.rs install_herdr_look runs its install.sh at launch, which
+# takes Inter from ../assets
+cp -R herdr "$APP/Contents/Resources/herdr"
+mkdir -p "$APP/Contents/Resources/assets"
+cp assets/Inter-Regular.ttf assets/Inter-SemiBold.ttf assets/Inter-LICENSE.txt "$APP/Contents/Resources/assets/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

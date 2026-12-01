@@ -165,6 +165,10 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   while the core's menu has an update line a click acts on (`update` enabled: install or try again; `relaunch`); a click
   sends that id to the core. Hide/show go through the app's hide/unhide, not the window's order: for an app that is not
   active, ordering the window alone did not match the window server's list (mac.rs).
+- Herdr look (`herdr/`, `tray.rs` `install_herdr_look`): `scripts/bundle.sh` ships `herdr/` in Contents/Resources/herdr (Inter in
+  Resources/assets); at launch (not scripted runs) its `install.sh` runs in the background into `~/.config/herdr-app` (or
+  `$HERDR_APP_HOME`) when that folder exists and `mods/deco/.installed` is not this app version. It never switches the
+  shown layout or theme and never touches settings.json/keys.json. Not on Windows or without the bundle (`cargo run`).
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract

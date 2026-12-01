@@ -107,6 +107,48 @@ fn plist_version(plist: &str) -> Option<String> {
     (!v.is_empty()).then(|| v.to_string())
 }
 
+/// The deco look for the Herdr app (herdr.dev): `herdr/` ships in the bundle's Contents/Resources/herdr (scripts/bundle.sh),
+/// and at launch it goes into ~/.config/herdr-app (or $HERDR_APP_HOME) when Herdr is set up there and the copy there is
+/// of another app version (stamp `mods/deco/.installed`). herdr/install.sh copies deco's own files only: it never
+/// switches the shown layout or theme, and never touches settings.json or keys.json. In the background; once per
+/// version. Not on Windows (a sh script) nor where the bundle has no Resources/herdr (`cargo run`, AppImage).
+pub fn install_herdr_look() {
+    let Some(exe_dir) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf())) else { return };
+    let dest = match std::env::var_os("HERDR_APP_HOME") {
+        Some(d) => std::path::PathBuf::from(d),
+        None => match std::env::var_os("HOME") {
+            Some(h) => std::path::Path::new(&h).join(".config/herdr-app"),
+            None => return,
+        },
+    };
+    let src = exe_dir.join("../Resources/herdr");
+    if cfg!(windows) || !src.join("install.sh").exists() || !dest.is_dir() {
+        return;
+    }
+    let version = app_version(&exe_dir);
+    std::thread::spawn(move || {
+        if let Some(ok) = herdr_look(&src, &dest, &version) {
+            eprintln!("herdr: deco look {version} {}", if ok { "installed" } else { "not installed (install.sh failed)" });
+        }
+    });
+}
+
+/// Runs `src/install.sh` into `dest` unless `dest` has this version's stamp: None when it was already there.
+fn herdr_look(src: &std::path::Path, dest: &std::path::Path, version: &str) -> Option<bool> {
+    let stamp = dest.join("mods/deco/.installed");
+    if std::fs::read_to_string(&stamp).is_ok_and(|v| v.trim() == version) {
+        return None;
+    }
+    let ok = Command::new("/bin/sh")
+        .arg(src.join("install.sh"))
+        .env("HERDR_APP_HOME", dest)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    Some(ok && std::fs::write(&stamp, version).is_ok())
+}
+
 /// Set before a close that must really quit (the update's reopen, a timed run): otherwise closing hides.
 static QUIT: AtomicBool = AtomicBool::new(false);
 
@@ -318,6 +360,25 @@ mod tests {
         assert!(update_item(&line(r#"{"id":"update","label":"Instalando atualização…","enabled":false}"#)).is_none());
         assert!(update_item(&line(r#"{"id":"update","label":"O deco.chat não atualizou. Tentar de novo"}"#)).is_some());
         assert_eq!(update_item(&line(r#"{"id":"relaunch","label":"Reabrir para concluir a atualização · deco.chat 0.4.0"}"#)).map(|i| i.id.as_str()), Some("relaunch"));
+    }
+
+    #[test]
+    fn herdr_look_once_per_version() {
+        let dest = std::env::temp_dir().join(format!("herdr-look-{}", std::process::id()));
+        std::fs::create_dir_all(dest.join("layouts")).unwrap();
+        std::fs::write(dest.join("settings.json"), "{\"zoom\":1}").unwrap();
+        std::fs::write(dest.join("layouts/mine.json"), "{}").unwrap();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("herdr");
+        assert_eq!(herdr_look(&src, &dest, "1.0.0"), Some(true));
+        for f in ["layouts/deco.json", "themes/deco-light.json", "themes/deco-dark.json", "mods/deco/main.js", "mods/deco/fonts/Inter-Regular.ttf"] {
+            assert!(dest.join(f).exists(), "{f}");
+        }
+        assert_eq!(herdr_look(&src, &dest, "1.0.0"), None); // same version: nothing runs
+        assert_eq!(herdr_look(&src, &dest, "1.0.1"), Some(true)); // a new version: again
+        // The person's own files stay as they were.
+        assert_eq!(std::fs::read_to_string(dest.join("settings.json")).unwrap(), "{\"zoom\":1}");
+        assert!(dest.join("layouts/mine.json").exists());
+        std::fs::remove_dir_all(&dest).ok();
     }
 
     #[test]

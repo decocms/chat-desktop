@@ -608,7 +608,12 @@ impl App {
             picker: Default::default(),
             notify: notify::Notifier::new(cc.storage, &cc.egui_ctx),
             // Scripted runs start a core only when DECO_CHAT_TRAY_CORE names one (a fake core): never the real one.
-            tray: (cache_on() || std::env::var_os("DECO_CHAT_TRAY_CORE").is_some()).then(|| tray::Tray::start(&cc.egui_ctx)).flatten(),
+            tray: {
+                if cache_on() {
+                    tray::install_herdr_look(); // the deco look for the Herdr app, when Herdr is set up here
+                }
+                (cache_on() || std::env::var_os("DECO_CHAT_TRAY_CORE").is_some()).then(|| tray::Tray::start(&cc.egui_ctx)).flatten()
+            },
             start_hidden: start_hidden(),
             tray_steps: 0,
             tray_row_click: false,
