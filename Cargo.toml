@@ -20,6 +20,8 @@ wry = { version = "0.58", default-features = false }
 # Already in the tree through egui-winit's clipboard: image paste (arboard), thumbnails and Twemoji decoding (image).
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "ico"] }
+# The menu bar icon (src/tray.rs): the crates the tray app's Tauri uses (tray-icon brings muda, its menus).
+tray-icon = { version = "0.25", default-features = false }
 
 # The native file picker and the ⌘V watch (paste of an image): AppKit, already in the tree through wry/arboard.
 [target.'cfg(target_os = "macos")'.dependencies]

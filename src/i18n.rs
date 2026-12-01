@@ -34,6 +34,9 @@ const TABLE: &[(&str, &str)] = &[
     ("Conectar outro", "Connect another"),
     ("Ouvindo nesta sala", "Listening in this room"),
     ("um sandbox desta sala já usa esse nome: renomeie", "a sandbox in this room has this name: rename it"),
+    // the menu bar (tray.rs) and the foot's update row (web user-center/UpdateRow.svelte)
+    ("Nova versão", "New version"),
+    ("Clique pra atualizar", "Click to update"),
     // shell
     ("Carregando…", "Loading…"),
     ("Copiar link da sala", "Copy link to room"),

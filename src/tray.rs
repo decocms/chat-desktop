@@ -1,0 +1,282 @@
+//! The menu bar icon: this app is the deco.chat menu bar app's shell (decocms/chat tray/src/main.rs, minus Tauri).
+//! The shell has no logic: it runs the core (`deco-chat watch --menu` / `deco-chat tray`) as a child, draws the menu
+//! the core writes, one JSON line per menu, `{"menu":[{id,label,checked?,enabled?}|{"sep":true}],"icon":"on"|"off"}`,
+//! and writes one line per click, `{"click":id}`. Two things differ from the tray app: the core's "open" (Abrir o
+//! deco.chat) shows this window instead of the browser, and a local "Abrir no navegador" under it sends the core
+//! that "open" (the core opens its own server). The core's stdout ending (Sair, a crash) quits the app.
+
+use serde::Deserialize;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct Item {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    pub checked: Option<bool>,
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub sep: bool,
+}
+
+#[derive(Deserialize)]
+struct Frame {
+    menu: Vec<Item>,
+    icon: Option<String>,
+}
+
+/// The core's open item (it would open the browser): here it shows the window.
+const OPEN: &str = "open";
+/// Ours, under it: the browser, through the core's own "open".
+const BROWSER: &str = "desktop:browser";
+
+/// A frame line from the core, or None (not a frame).
+fn parse(line: &str) -> Option<(Vec<Item>, bool)> {
+    let f: Frame = serde_json::from_str(line).ok()?;
+    Some((f.menu, f.icon.as_deref() == Some("on")))
+}
+
+/// The core's update line when a click on it does something now: "Instalar atualização · <v>" (or "Tentar de novo"
+/// after a failed one), "Reabrir para concluir…". Not "Procurar atualizações", "Atualizado", "Instalando…".
+pub fn update_item(menu: &[Item]) -> Option<&Item> {
+    menu.iter().find(|i| !i.sep && (i.id == "update" || i.id == "relaunch") && i.enabled != Some(false))
+}
+
+/// What the menu shows: the core's items, and "Abrir no navegador" after its open item.
+fn with_browser(menu: &[Item]) -> Vec<Item> {
+    let mut out = Vec::with_capacity(menu.len() + 1);
+    for i in menu {
+        out.push(i.clone());
+        if !i.sep && i.id == OPEN {
+            out.push(Item { id: BROWSER.into(), label: crate::i18n::tr("Abrir no navegador").into(), checked: None, enabled: None, sep: false });
+        }
+    }
+    out
+}
+
+/// The core's command (tray/src/main.rs `core_command`): DECO_CHAT_TRAY_CORE (or its old name; words split by
+/// spaces); else the `deco-chat` binary next to this app's executable (or its old name) as `watch --menu`, with
+/// DECO_CHAT_HERDR_DIR=<that dir> and DECO_CHAT_TRAY_VERSION; else `deco-chat tray` from PATH.
+fn core_command() -> Command {
+    let spec = std::env::var("DECO_CHAT_TRAY_CORE").or_else(|_| std::env::var("VIBEBOOK_TRAY_CORE")).ok();
+    if spec.is_none() {
+        if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+            if let Some(cli) = ["deco-chat", "vibebook"].iter().map(|name| dir.join(name)).find(|p| p.exists()) {
+                let mut cmd = Command::new(cli);
+                cmd.args(["watch", "--menu"]).env("DECO_CHAT_HERDR_DIR", &dir).env("DECO_CHAT_TRAY_VERSION", env!("CARGO_PKG_VERSION"));
+                return cmd;
+            }
+        }
+    }
+    let spec = spec.unwrap_or_else(|| "deco-chat tray".into());
+    let mut words = spec.split_whitespace();
+    let mut cmd = Command::new(words.next().unwrap_or("deco-chat"));
+    cmd.args(words);
+    cmd
+}
+
+/// Set before a close that must really quit (the update's reopen, a timed run): otherwise closing hides.
+static QUIT: AtomicBool = AtomicBool::new(false);
+
+/// Closes the window and quits, even with the menu bar icon.
+pub fn quit(ctx: &egui::Context) {
+    QUIT.store(true, Ordering::Relaxed);
+    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+}
+
+/// Whether `quit` was asked (a close then really closes).
+pub fn quitting() -> bool {
+    QUIT.load(Ordering::Relaxed)
+}
+
+/// Shows the window with its Dock icon (un-minimized); `focus` brings it forward (never in scripted runs).
+pub fn show(ctx: &egui::Context, focus: bool) {
+    eprintln!("tray: show the window");
+    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    crate::mac::show_window(focus);
+}
+
+/// Hides the window and its Dock icon: the app stays in the menu bar.
+pub fn hide() {
+    eprintln!("tray: hide the window (menu bar only)");
+    crate::mac::hide_window();
+}
+
+pub struct Tray {
+    stdin: ChildStdin,
+    frames: Receiver<Option<(Vec<Item>, bool)>>,
+    clicks: Receiver<String>,
+    click_tx: std::sync::mpsc::Sender<String>,
+    icon: Option<TrayIcon>,
+    /// The core's last menu (without our item).
+    pub menu: Vec<Item>,
+    lit: Option<bool>,
+}
+
+/// What the frame should do after `tick`.
+pub enum Act {
+    Show,
+    Quit,
+}
+
+impl Tray {
+    /// Starts the core; None (logged) when it can't run: the app works as before, without a menu bar icon.
+    /// Main thread, after the event loop started (App::new).
+    pub fn start(ctx: &egui::Context) -> Option<Tray> {
+        let mut cmd = core_command();
+        let mut child = match cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("tray: no menu bar core ({:?}): {e}", cmd.get_program());
+                return None;
+            }
+        };
+        let stdin = child.stdin.take()?;
+        let stdout = child.stdout.take()?;
+        let (tx, frames) = channel();
+        let wake = ctx.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Some(f) = parse(&line) {
+                    tx.send(Some(f)).ok();
+                    wake.request_repaint();
+                }
+            }
+            let status = child.wait();
+            eprintln!("tray: the core ended ({status:?}), quitting");
+            tx.send(None).ok();
+            wake.request_repaint();
+        });
+        // muda calls this on the main thread when an item is clicked; the frame acts on it
+        let (click_tx, clicks) = channel();
+        let (tx, wake) = (click_tx.clone(), ctx.clone());
+        MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+            tx.send(e.id.0).ok();
+            wake.request_repaint();
+        }));
+        let loading = [Item { id: "loading".into(), label: "deco.chat…".into(), checked: None, enabled: Some(false), sep: false }];
+        let icon = TrayIconBuilder::new()
+            .with_id("main")
+            .with_icon(icon(false))
+            .with_icon_as_template(true)
+            .with_tooltip("deco.chat")
+            .with_menu(Box::new(menu_of(&loading)))
+            .with_menu_on_left_click(true)
+            .build()
+            .map_err(|e| eprintln!("tray: no menu bar icon: {e}"))
+            .ok();
+        Some(Tray { stdin, frames, clicks, click_tx, icon, menu: vec![], lit: None })
+    }
+
+    /// Each frame (also while the window is hidden): redraw the menu on a new frame line, act on clicks.
+    pub fn tick(&mut self) -> Option<Act> {
+        let mut act = None;
+        while let Ok(f) = self.frames.try_recv() {
+            let Some((menu, on)) = f else { return Some(Act::Quit) };
+            if let Some(t) = &self.icon {
+                t.set_menu(Some(Box::new(menu_of(&with_browser(&menu)))));
+                if self.lit != Some(on) {
+                    t.set_icon(Some(icon(on))).ok();
+                    t.set_icon_as_template(true);
+                    self.lit = Some(on);
+                }
+            }
+            self.menu = menu;
+        }
+        while let Ok(id) = self.clicks.try_recv() {
+            match id.as_str() {
+                OPEN => act = Some(Act::Show),
+                BROWSER => self.click(OPEN),
+                _ => self.click(&id),
+            }
+        }
+        act
+    }
+
+    /// A click on a menu item, as if from the menu (tests: DECO_TRAY_CLICK).
+    pub fn menu_click(&self, id: &str) {
+        self.click_tx.send(id.to_string()).ok();
+    }
+
+    /// Sends `{"click":id}` to the core.
+    pub fn click(&mut self, id: &str) {
+        let line = format!("{}\n", serde_json::json!({ "click": id }));
+        if let Err(e) = self.stdin.write_all(line.as_bytes()).and_then(|_| self.stdin.flush()) {
+            eprintln!("tray: click {id} not sent: {e}");
+        }
+    }
+}
+
+fn menu_of(items: &[Item]) -> Menu {
+    let menu = Menu::new();
+    for i in items {
+        let enabled = i.enabled.unwrap_or(true);
+        let r = if i.sep {
+            menu.append(&PredefinedMenuItem::separator())
+        } else if let Some(checked) = i.checked {
+            menu.append(&CheckMenuItem::with_id(i.id.as_str(), &i.label, enabled, checked, None))
+        } else {
+            menu.append(&MenuItem::with_id(i.id.as_str(), &i.label, enabled, None))
+        };
+        r.ok();
+    }
+    menu
+}
+
+/// The tray app's own icons (decocms/chat tray/icons, MIT), drawn as template images (the menu bar tints them).
+fn icon(on: bool) -> Icon {
+    let bytes: &[u8] = if on { include_bytes!("../assets/tray-on.png") } else { include_bytes!("../assets/tray-off.png") };
+    let img = image::load_from_memory(bytes).expect("tray icon").into_rgba8();
+    let (w, h) = img.dimensions();
+    Icon::from_rgba(img.into_raw(), w, h).expect("tray icon")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIGNED_IN: &str = r#"{"icon":"on","menu":[{"id":"who","label":"ana@x.test","enabled":false},{"id":"version","label":"deco.chat 0.3.0","enabled":false},{"sep":true},{"id":"update","label":"Instalar atualização · deco.chat 0.4.0"},{"id":"open","label":"Abrir o deco.chat"},{"sep":true},{"id":"quit","label":"Sair"}]}"#;
+
+    #[test]
+    fn frames_parse() {
+        let (menu, on) = parse(SIGNED_IN).unwrap();
+        assert!(on);
+        assert_eq!(menu.len(), 7);
+        assert!(menu[2].sep);
+        assert_eq!(menu[0].enabled, Some(false));
+        let (menu, on) = parse(r#"{"icon":"off","menu":[{"id":"login","label":"Entrar"},{"sep":true},{"id":"quit","label":"Sair"}]}"#).unwrap();
+        assert!(!on);
+        assert_eq!(menu[2].id, "quit");
+        assert!(parse("deco.chat: starting").is_none());
+        assert!(parse(r#"{"click":"x"}"#).is_none());
+    }
+
+    #[test]
+    fn update_items() {
+        let (menu, _) = parse(SIGNED_IN).unwrap();
+        assert_eq!(update_item(&menu).map(|i| i.id.as_str()), Some("update"));
+        let line = |item: &str| parse(&format!(r#"{{"menu":[{item},{{"id":"open","label":"Abrir"}}]}}"#)).unwrap().0;
+        assert!(update_item(&line(r#"{"id":"check","label":"Procurar atualizações"}"#)).is_none());
+        assert!(update_item(&line(r#"{"id":"check","label":"Atualizado","enabled":false}"#)).is_none());
+        assert!(update_item(&line(r#"{"id":"update","label":"Instalando atualização…","enabled":false}"#)).is_none());
+        assert!(update_item(&line(r#"{"id":"update","label":"O deco.chat não atualizou. Tentar de novo"}"#)).is_some());
+        assert_eq!(update_item(&line(r#"{"id":"relaunch","label":"Reabrir para concluir a atualização · deco.chat 0.4.0"}"#)).map(|i| i.id.as_str()), Some("relaunch"));
+    }
+
+    #[test]
+    fn browser_item_follows_open() {
+        let (menu, _) = parse(SIGNED_IN).unwrap();
+        let shown = with_browser(&menu);
+        let ids: Vec<&str> = shown.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["who", "version", "", "update", "open", BROWSER, "", "quit"]);
+        // no open item (signed out): nothing added
+        let (menu, _) = parse(r#"{"menu":[{"id":"login","label":"Entrar"},{"sep":true},{"id":"quit","label":"Sair"}]}"#).unwrap();
+        assert_eq!(with_browser(&menu).len(), 3);
+    }
+}

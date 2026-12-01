@@ -54,7 +54,7 @@ pub fn tick(ctx: &egui::Context, enabled: bool) {
             eprintln!("update: {} changed, reopening", w.exe.display());
             w.seen = None;
             w.built = SystemTime::now();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            crate::tray::quit(ctx); // really quits, even with the menu bar icon
         }
     }
     drop(g);

@@ -132,6 +132,23 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   room and thread. Preferences under Tema in the account menu (Banners / Som / Número no Dock) and per room on the rail's
   right click (Silenciar notificações: no banner, no sound; its waits still count), in eframe storage `notify`. Runs in
   `App::logic`, which eframe also calls while the window is minimized or covered (no `ui` pass then). Off in scripted runs.
+- `src/tray.rs`: the menu bar icon; this app is the shell of the deco.chat menu bar app (decocms/chat `tray/`, step 1 of
+  the merge). No logic of its own: it runs the core as a child (`core_command`, the tray's: `DECO_CHAT_TRAY_CORE`, else a
+  `deco-chat` next to the executable as `watch --menu` with `DECO_CHAT_HERDR_DIR`/`DECO_CHAT_TRAY_VERSION`, else
+  `deco-chat tray` from PATH), draws each JSON line it writes (`{"menu":[{id,label,checked?,enabled?}|{"sep":true}],
+  "icon":"on"|"off"}`) with `tray-icon`/`muda` (the crates Tauri uses; the tray's icons `assets/tray-{on,off}.png`, MIT, as
+  template images) and writes `{"click":id}` per click. Two changes: the core's `open` (Abrir o deco.chat) shows this
+  window instead of the browser, and "Abrir no navegador" under it sends the core that `open`. The core's stdout ending
+  (Sair, a crash) quits the app. No core (spawn fails): no icon, one log line, the app as before. Scripted runs start a
+  core only when `DECO_CHAT_TRAY_CORE` names one (never the real one). With a core, closing the window hides the app
+  (⌘H's hide, activation policy Accessory: no Dock icon) instead of quitting; opening it (the menu, or the app opened again:
+  Finder, Dock, Spotlight, a second `open`, which sends the reopen event that `mac.rs` adds to winit's delegate) shows
+  it with its Dock icon. `--menu-bar` / `DECO_START_HIDDEN=1` (what a login LaunchAgent passes) starts in the menu bar
+  only (first frame at alpha 0, then hidden); any other launch shows the window. ⌘Q and update.rs's reopen still quit
+  (`tray::quit`). The sidebar foot's first row is the web's UpdateRow ("Nova versão · Clique pra atualizar", brand lime)
+  while the core's menu has an update line a click acts on (`update` enabled: install or try again; `relaunch`); a click
+  sends that id to the core. Hide/show go through the app's hide/unhide, not the window's order: for an app that is not
+  active, ordering the window alone did not match the window server's list (mac.rs).
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
@@ -188,6 +205,9 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 - Agent picker: no rename/remove of an agent on hover (the web's ✎ and 🗑), no "deco-chat herdr" fix line for an offline
   computer, and a machine with two agents is one row (the web adds a line per agent).
 - Dates ("Hoje", weekdays) stay Portuguese; emoji inside message text are monochrome.
+- Menu bar: the real menu bar rendering (icon, menu, clicks from the menu itself) is unverified by scripts (no OS
+  automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. A desktop app and the
+  tray app both running show two menu bar icons (the desktop's core is `deco-chat tray` from PATH, menu only).
 - Message cards: no "Abrir em tela cheia" for tables, no `#m<id>` scroll-to-message.
   The web collapses "🚀 No ar" deploy cards into a quiet line; the desktop draws them as cards.
 
@@ -212,6 +232,10 @@ cargo run -- post <room> <thread|main> "text"         # smoke test of the agent 
 cargo run -- post-me <room> <thread|main> "text"      # the same as the person (logs in on first use)
 cargo run -- logout                                   # forget the person session (deletes its file)
 DECO_PERSON_FILE=bench/out/.home/person.json cargo run  # the person session in that 0600 file (tests)
+cargo run -- --menu-bar                               # starts in the menu bar only (DECO_START_HIDDEN=1 too): what a LaunchAgent runs
+DECO_CHAT_TRAY_CORE="sh bench/fake-core.sh" FAKE_CORE_LOG=/tmp/clicks.log VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 \
+  DECO_ROOM=x DECO_SKELETON=1 DECO_SCREENSHOT=/tmp/x.png cargo run   # the foot's update row from a fake core (never run the real one in tests)
+DECO_TRAY_CLICK=close,open,close,reopen,desktop:browser,row,quit <fake-core env> cargo run  # one step every 3 s; the core logs clicks
 LANG=en_US.UTF-8 cargo run                            # English UI (pt-BR when the locale is Portuguese or unset)
 DECO_ORIGIN=http://127.0.0.1:8797 DECO_NO_BROWSER=1 cargo run -- post-me …  # against a local chat Worker
 DECO_PERSON_FILE=/tmp/p.json DECO_ORIGIN=… cargo run   # live as the person from that file session

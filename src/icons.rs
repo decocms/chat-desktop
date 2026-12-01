@@ -53,6 +53,8 @@ pub enum Icon {
     Cloud,
     /// untitled-ui link-external-01 (a doc app's "Abrir no painel Apps").
     LinkExternal,
+    /// untitled-ui refresh-cw-01 (the foot's "Nova versão").
+    Refresh,
 }
 
 /// Draws `icon` centred in `rect` at `size` px.
@@ -225,6 +227,12 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             line(&[(7.0, 21.0), (15.0, 21.0)]);
             arc(15.0, 17.0, 4.0, 0.0, 90.0);
             line(&[(19.0, 17.0), (19.0, 14.0)]);
+        }
+        Icon::Refresh => {
+            arc(12.0, 12.0, 9.0, 195.0, 360.0);
+            line(&[(3.0, 4.0), (3.0, 10.0), (9.0, 10.0)]);
+            arc(12.0, 12.0, 9.0, 15.0, 180.0);
+            line(&[(21.0, 20.0), (21.0, 14.0), (15.0, 14.0)]);
         }
         Icon::Expand => {
             line(&[(15.0, 3.0), (21.0, 3.0), (21.0, 9.0)]);

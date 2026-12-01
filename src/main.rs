@@ -32,6 +32,7 @@ mod probe;
 mod rooms;
 mod skeleton;
 mod theme;
+mod tray;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
 use chrono::{DateTime, Local};
@@ -408,6 +409,13 @@ struct App {
     picker: agents::Picker,
     /// The Dock badge, banners and sound (notify.rs).
     notify: notify::Notifier,
+    /// The menu bar icon and its core (tray.rs), None when no core runs.
+    tray: Option<tray::Tray>,
+    /// Started from the menu bar (`--menu-bar`): the window is hidden from the first frames.
+    start_hidden: bool,
+    /// DECO_TRAY_CLICK (tray_test): steps done, and a click on the update row to inject.
+    tray_steps: usize,
+    tray_row_click: bool,
 }
 
 enum DocApp {
@@ -587,7 +595,18 @@ impl App {
             },
             picker: Default::default(),
             notify: notify::Notifier::new(cc.storage, &cc.egui_ctx),
+            // Scripted runs start a core only when DECO_CHAT_TRAY_CORE names one (a fake core): never the real one.
+            tray: (cache_on() || std::env::var_os("DECO_CHAT_TRAY_CORE").is_some()).then(|| tray::Tray::start(&cc.egui_ctx)).flatten(),
+            start_hidden: start_hidden(),
+            tray_steps: 0,
+            tray_row_click: false,
         };
+        mac::watch_reopen(&cc.egui_ctx);
+        if app.start_hidden && app.tray.is_none() {
+            eprintln!("tray: no menu bar core, so the window opens");
+            app.start_hidden = false;
+            mac::show_window(false);
+        }
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
         }
@@ -1173,6 +1192,7 @@ impl eframe::App for App {
         let here = self.here(ctx);
         self.drain(&here);
         self.notify_frame(ctx, &here);
+        self.tray_frame(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1216,6 +1236,12 @@ impl eframe::App for App {
             }
         }
         self.switcher_input(raw);
+        // DECO_TRAY_CLICK's `row` (tray_test): a click on the foot's update row
+        if let Some(r) = self.hits.get("update_row").filter(|_| self.tray_row_click) {
+            self.tray_row_click = false;
+            let b = |pressed| egui::Event::PointerButton { pos: r.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            raw.events.extend([egui::Event::PointerMoved(r.center()), b(true), b(false)]);
+        }
     }
 }
 
@@ -1237,7 +1263,59 @@ impl App {
             t.sort();
             let at = |q: f32| t[((t.len() - 1) as f32 * q) as usize];
             println!("frames: {} · median {:?} · p90 {:?} · max {:?}", t.len(), at(0.5), at(0.9), t[t.len() - 1]);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close); // a normal close: eframe saves the cache
+            tray::quit(ctx); // a normal close: eframe saves the cache
+        }
+    }
+
+    /// The menu bar (tray.rs): its core's menu and clicks; closing the window hides it while the core runs; opening
+    /// the app again (the reopen event) shows it.
+    fn tray_frame(&mut self, ctx: &egui::Context) {
+        let focus = cache_on();
+        // started hidden: the first frame (which eframe shows once painted) at alpha 0, then hide the app
+        if self.start_hidden {
+            if ctx.cumulative_frame_nr() == 0 {
+                mac::window_alpha(0.0);
+                ctx.request_repaint();
+            } else {
+                self.start_hidden = false;
+                tray::hide();
+            }
+        }
+        if mac::take_reopen() {
+            tray::show(ctx, focus);
+        }
+        self.tray_test(ctx);
+        let Some(t) = self.tray.as_mut() else { return };
+        match t.tick() {
+            Some(tray::Act::Show) => tray::show(ctx, focus),
+            Some(tray::Act::Quit) => tray::quit(ctx),
+            None => {}
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !tray::quitting() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            tray::hide();
+        }
+    }
+
+    /// `DECO_TRAY_CLICK=<step>,<step>…` (tests, with a fake core): one step every 3 s from 3 s in. `close` = the
+    /// window's close button, `row` = a click on the foot's update row, `reopen` = the reopen message (as AppKit sends
+    /// it), else a click on that menu item (`open`, `desktop:browser`, `quit`…).
+    fn tray_test(&mut self, ctx: &egui::Context) {
+        let Ok(steps) = std::env::var("DECO_TRAY_CLICK") else { return };
+        let due = (ctx.input(|i| i.time) / 3.0) as usize;
+        ctx.request_repaint_after(Duration::from_millis(500));
+        let Some(step) = steps.split(',').nth(self.tray_steps).filter(|_| self.tray_steps < due) else { return };
+        self.tray_steps += 1;
+        eprintln!("tray test: {step}");
+        match step {
+            "close" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            "row" => self.tray_row_click = true,
+            "reopen" => mac::simulate_reopen(),
+            id => {
+                if let Some(t) = &self.tray {
+                    t.menu_click(id);
+                }
+            }
         }
     }
 
@@ -1340,6 +1418,9 @@ impl App {
         let Some((room, thread)) = self.notify.tick(ctx, here, self.live, self.waiting, &self.rooms) else { return };
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        if self.tray.is_some() {
+            tray::show(ctx, true); // it may be hidden in the menu bar
+        }
         self.open_room(&room);
         if thread != "main" {
             self.go(View::Epic(thread));
@@ -1707,7 +1788,9 @@ impl App {
                     }
                 }
                 // the foot: your agent and you, in a muted card
-                let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0), pos2(r, full.bottom() - 8.0));
+                // the update row (tray.rs) goes on top of it: 48 + 2
+                let update_h = if self.tray.as_ref().and_then(|t| tray::update_item(&t.menu)).is_some() { 50.0 } else { 0.0 };
+                let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
                 self.sidebar_foot(ui, foot, &room, p);
                 // threads, then pinned, scrolling between the tabs and the foot
                 let mid = egui::Rect::from_min_max(pos2(full.left(), seg.bottom() + 8.0), pos2(full.right(), foot.top() - 8.0));
@@ -1863,8 +1946,32 @@ impl App {
         let me = self.me.clone();
         let data = self.nav.agents.as_ref().filter(|(r, _)| Some(r) == self.room_id.as_ref()).map(|(_, v)| v.clone());
         let rows = data.as_ref().map(|v| people::agent_rows(v, &me, &me)).unwrap_or_default();
+        // 0: a new version (web UpdateRow, first in the user center): the core's update line, a click goes to the core
+        let mut top = foot.top();
+        if let Some(t) = self.tray.as_mut() {
+            if let Some(id) = tray::update_item(&t.menu).map(|i| i.id.clone()) {
+                let row = egui::Rect::from_min_max(pos2(foot.left() + 4.0, top + 4.0), pos2(foot.right() - 4.0, top + 52.0));
+                top += 50.0;
+                let resp = ui.interact(row, egui::Id::new("update_row"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                self.hits.insert("update_row".into(), row);
+                let fg = Color32::from_rgb(0x07, 0x40, 0x1a); // --vb-brand-foreground
+                let b = p.brand;
+                let dim = |c: u8| (c as f32 * 0.95) as u8; // hover:brightness-95
+                let bg = if resp.hovered() { Color32::from_rgb(dim(b.r()), dim(b.g()), dim(b.b())) } else { b };
+                ui.painter().rect_filled(row, 8.0, bg);
+                let tile = egui::Rect::from_center_size(pos2(row.left() + 10.0 + 14.0, row.center().y), Vec2::splat(28.0));
+                ui.painter().rect_filled(tile, 8.0, fg);
+                icons::paint(ui.painter(), tile, Icon::Refresh, 16.0, p.brand);
+                let tx = tile.right() + 10.0;
+                ui.painter().text(pos2(tx, row.center().y - 8.0), egui::Align2::LEFT_CENTER, i18n::tr("Nova versão"), semibold(14.0), fg);
+                ui.painter().text(pos2(tx, row.center().y + 9.0), egui::Align2::LEFT_CENTER, i18n::tr("Clique pra atualizar"), FontId::proportional(12.0), fg);
+                if resp.clicked() {
+                    t.click(&id);
+                }
+            }
+        }
         // 1: your agent (AgentFoot's `foot`): none / off / down / working / listening
-        let agent = egui::Rect::from_min_max(foot.min + vec2(4.0, 4.0), pos2(foot.right() - 4.0, foot.top() + 52.0));
+        let agent = egui::Rect::from_min_max(pos2(foot.left() + 4.0, top + 4.0), pos2(foot.right() - 4.0, top + 52.0));
         let resp = ui.interact(agent, egui::Id::new("agent_foot"), Sense::click());
         self.hits.insert("agent_foot".into(), agent);
         let listening: Vec<&people::AgentRow> = rows.iter().filter(|r| r.listening).collect();
@@ -3259,18 +3366,20 @@ fn main() -> eframe::Result {
     // Scripted runs (the benches, screenshots, probes) never take the keyboard from the person at the Mac: no Dock icon,
     // never frontmost, the window opens without focus.
     // `DECO_NOTIFY_DEMO=1` keeps the Dock icon (its badge is what it shows), still without taking focus.
+    // Started from the menu bar (`--menu-bar`, what a login LaunchAgent passes): no Dock icon until the window opens.
     let scripted = !cache_on();
+    let hidden = start_hidden();
     let dock = std::env::var_os("DECO_NOTIFY_DEMO").is_some();
     let opts = eframe::NativeOptions {
-        event_loop_builder: scripted.then(|| -> eframe::EventLoopBuilderHook {
+        event_loop_builder: (scripted || hidden).then(|| -> eframe::EventLoopBuilderHook {
             Box::new(move |b| {
                 use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
-                let policy = if dock { ActivationPolicy::Regular } else { ActivationPolicy::Accessory };
+                let policy = if dock && !hidden { ActivationPolicy::Regular } else { ActivationPolicy::Accessory };
                 b.with_activation_policy(policy).with_activate_ignoring_other_apps(false);
             })
         }),
         viewport: egui::ViewportBuilder::default()
-            .with_active(!scripted)
+            .with_active(!scripted && !hidden)
             .with_title("deco.chat")
             .with_inner_size(size)
             .with_min_inner_size([900.0, 560.0])
@@ -3285,6 +3394,12 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native("deco.chat", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+}
+
+/// `--menu-bar` or DECO_START_HIDDEN=1: start in the menu bar only (the login LaunchAgent). Any other launch shows
+/// the window.
+fn start_hidden() -> bool {
+    std::env::args().any(|a| a == "--menu-bar") || std::env::var("DECO_START_HIDDEN").as_deref() == Ok("1")
 }
 
 /// The window and Dock icon, decoded once at start (256 px PNG embedded in the binary).

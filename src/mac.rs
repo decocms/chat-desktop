@@ -216,3 +216,110 @@ fn post(b: &Banner) {
 pub fn take_clicks() -> Vec<String> {
     std::mem::take(&mut *CLICKS.lock().unwrap_or_else(|e| e.into_inner()))
 }
+
+// ---- the menu bar mode (tray.rs): Dock icon on/off, and the reopen event ----
+
+// Hiding and showing go through the app (⌘H's hide/unhide), not only the window: in an app that is not active (a
+// scripted run; at login) ordering the window out or in alone was not what the window server showed (its window list
+// kept an ordered-out window on screen, or an ordered-in one off it), while hide/unhide matched it every time.
+
+/// Shows the window and its Dock icon (activation policy Regular). `activate` brings the app forward too (a person
+/// asked to open it); scripted runs never do.
+pub fn show_window(activate: bool) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    for w in app.windows().iter().filter(|w| w.canBecomeMainWindow()) {
+        w.setAlphaValue(1.0); // see `window_alpha`
+        w.orderFrontRegardless(); // eframe's window (status bar items can't become main)
+        if activate {
+            w.makeKeyAndOrderFront(None);
+        }
+    }
+    app.unhideWithoutActivation();
+    if activate {
+        #[allow(deprecated)] // `activate` is macOS 14+; this one works everywhere and still does it
+        app.activateIgnoringOtherApps(true);
+    }
+}
+
+/// Hides the window and its Dock icon (Accessory: the menu bar icon stays): the app hides, as with ⌘H. Opening it
+/// again (Finder, Dock, a notification) unhides it, as any hidden app.
+pub fn hide_window() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    NSApplication::sharedApplication(mtm).hide(None);
+    set_accessory();
+}
+
+/// Started hidden: eframe shows its window once the first frame is painted, before the app can hide; at alpha 0 that
+/// one frame shows nothing. `show_window` sets it back to 1.
+pub fn window_alpha(alpha: f64) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    for w in NSApplication::sharedApplication(mtm).windows().iter().filter(|w| w.canBecomeMainWindow()) {
+        w.setAlphaValue(alpha);
+    }
+}
+
+/// No Dock icon (the menu bar icon stays).
+pub fn set_accessory() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+}
+
+static REOPEN: AtomicBool = AtomicBool::new(false);
+static REOPEN_WAKE: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+
+/// Opening the app again while it runs (Dock, Finder, Spotlight, `open`) sends it a reopen event. winit's
+/// application delegate has no `applicationShouldHandleReopen:hasVisibleWindows:`, so it is added to that class here
+/// (once, at start, on the main thread): the next frame shows the window (`take_reopen`).
+pub fn watch_reopen(ctx: &egui::Context) {
+    use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
+    if REOPEN_WAKE.set(ctx.clone()).is_err() {
+        return;
+    }
+    extern "C-unwind" fn should_reopen(_this: &AnyObject, _sel: Sel, _app: &AnyObject, _visible: Bool) -> Bool {
+        REOPEN.store(true, Ordering::Relaxed);
+        if let Some(ctx) = REOPEN_WAKE.get() {
+            ctx.request_repaint();
+        }
+        Bool::YES
+    }
+    let Some(cls) = AnyClass::get(c"WinitApplicationDelegate") else {
+        eprintln!("tray: no winit application delegate, reopen not handled");
+        return;
+    };
+    // SAFETY: the function matches the selector's signature (self, _cmd, NSApplication*, BOOL) -> BOOL; the class is
+    // winit's, registered before the app starts, and does not implement this method (class_addMethod would refuse).
+    unsafe {
+        let imp: objc2::runtime::Imp = std::mem::transmute(should_reopen as extern "C-unwind" fn(&AnyObject, Sel, &AnyObject, Bool) -> Bool);
+        let types = if cfg!(target_arch = "aarch64") { c"B@:@B" } else { c"c@:@c" };
+        objc2::ffi::class_addMethod(cls as *const AnyClass as *mut AnyClass, objc2::sel!(applicationShouldHandleReopen:hasVisibleWindows:), imp, types.as_ptr());
+    }
+}
+
+/// Whether the app was opened again since the last call.
+pub fn take_reopen() -> bool {
+    REOPEN.swap(false, Ordering::Relaxed)
+}
+
+
+/// Sends the app the reopen message the way AppKit does (tests: DECO_TRAY_CLICK's `reopen`).
+pub fn simulate_reopen() {
+    use objc2::MainThreadMarker;
+    use objc2::runtime::{AnyObject, Bool};
+    use objc2_app_kit::NSApplication;
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(d) = app.delegate() else { return };
+    let d: &AnyObject = d.as_ref();
+    // SAFETY: the selector watch_reopen added: (NSApplication*, BOOL) -> BOOL.
+    let _: Bool = unsafe { objc2::msg_send![d, applicationShouldHandleReopen: &*app, hasVisibleWindows: Bool::NO] };
+}
