@@ -351,6 +351,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Entrar", "Sign in"),
     ("Entrar com a deco", "Sign in with deco"),
     ("Pronto. Pode voltar pro app.", "Done. You can go back to the app."),
+    ("Pode fechar esta aba.", "You can close this tab."),
+    ("Tente de novo pelo app.", "Try again from the app."),
     ("Login cancelado.", "Sign-in cancelled."),
     ("Resposta inválida.", "Invalid response."),
     ("Suas salas e seus amigos te esperando.", "Your rooms and friends are waiting for you."),

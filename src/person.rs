@@ -366,20 +366,53 @@ fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
             let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n");
             continue;
         }
-        let (body, out) = match (q("code"), q("state"), q("error")) {
-            (Some(c), Some(st), _) if st == state => (crate::i18n::tr("Pronto. Pode voltar pro app."), Ok(c)),
-            (_, _, Some(e)) => (crate::i18n::tr("Login cancelado."), Err(anyhow!("login recusado: {e}"))),
-            _ => (crate::i18n::tr("Resposta inválida."), Err(anyhow!("callback sem code/state válidos"))),
+        let (ok, body, out) = match (q("code"), q("state"), q("error")) {
+            (Some(c), Some(st), _) if st == state => (true, crate::i18n::tr("Pronto. Pode voltar pro app."), Ok(c)),
+            (_, _, Some(e)) => (false, crate::i18n::tr("Login cancelado."), Err(anyhow!("login recusado: {e}"))),
+            _ => (false, crate::i18n::tr("Resposta inválida."), Err(anyhow!("callback sem code/state válidos"))),
         };
-        let page = format!("<!doctype html><meta charset=utf-8><title>deco.chat</title><p style=\"font:16px system-ui;margin:40px\">{body}</p>");
+        let page = done_page(ok, body);
         let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());
         return out;
     }
     bail!("login não terminou em 5 minutos")
 }
 
+/// The browser tab the login ends on: the app's icon, a check (or a ×), the words, in deco.chat's look (light and dark,
+/// brand lime; the web's tokens). No script, nothing loaded from elsewhere: the icon is inline.
+fn done_page(ok: bool, body: &str) -> String {
+    use base64::Engine;
+    let icon = base64::engine::general_purpose::STANDARD.encode(include_bytes!("../assets/icon.png"));
+    let (mark, tone) = if ok { ("✓", "#b7e000") } else { ("×", "#e5484d") };
+    let sub = if ok { crate::i18n::tr("Pode fechar esta aba.") } else { crate::i18n::tr("Tente de novo pelo app.") };
+    let body = body.replace('<', "&lt;");
+    format!(
+        "<!doctype html><html lang=pt-BR><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">\
+<meta name=color-scheme content=\"light dark\"><title>deco.chat</title><style>\
+:root{{--bg:#fafaf9;--card:#fff;--fg:#0c0a09;--muted:#78716c;--border:#e7e5e4}}\
+@media (prefers-color-scheme:dark){{:root{{--bg:#0c0a09;--card:#1c1917;--fg:#fafaf9;--muted:#a8a29e;--border:#292524}}}}\
+html,body{{height:100%;margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 Inter,-apple-system,system-ui,sans-serif}}\
+body{{display:grid;place-items:center}}\
+.card{{background:var(--card);border:1px solid var(--border);border-radius:24px;padding:40px 48px;text-align:center;\
+box-shadow:0 8px 32px rgba(0,0,0,.06);max-width:360px;margin:16px}}\
+.icon{{position:relative;width:72px;height:72px;margin:0 auto 20px}}\
+.icon img{{width:72px;height:72px;border-radius:18px}}\
+.mark{{position:absolute;right:-8px;bottom:-8px;width:28px;height:28px;border-radius:50%;background:{tone};color:#0c0a09;\
+display:grid;place-items:center;font-weight:700;font-size:16px;border:3px solid var(--card)}}\
+h1{{font-size:20px;font-weight:600;margin:0 0 6px}}p{{margin:0;color:var(--muted);font-size:14px}}\
+</style><div class=card><div class=icon><img alt=\"\" src=\"data:image/png;base64,{icon}\"><div class=mark>{mark}</div></div>\
+<h1>{body}</h1><p>{sub}</p></div></html>"
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn done_page_is_whole() {
+        let p = super::done_page(true, "Pronto. <x>");
+        assert!(p.starts_with("<!doctype html>") && p.contains("data:image/png;base64,") && p.contains("&lt;x>") && !p.contains("<x>"));
+    }
+
     #[test]
     fn encodes_like_encode_uri_component() {
         assert_eq!(super::url_encode("print 1.png"), "print%201.png");
