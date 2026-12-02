@@ -905,6 +905,7 @@ dependencies = [
  "sha2",
  "tray-icon",
  "tungstenite",
+ "windows-sys 0.61.2",
  "winit",
  "wry",
 ]

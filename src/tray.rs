@@ -165,9 +165,11 @@ pub fn quitting() -> bool {
 }
 
 /// Shows the window with its Dock icon (un-minimized); `focus` brings it forward (never in scripted runs).
+/// Always the root window: called from the panel's pass or from win.rs's wake thread, `send_viewport_cmd` would aim
+/// at whichever viewport is drawing.
 pub fn show(ctx: &egui::Context, focus: bool) {
     eprintln!("tray: show the window");
-    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Minimized(false));
     show_window(ctx, focus);
 }
 
@@ -179,7 +181,7 @@ pub fn hide(ctx: &egui::Context) {
     #[cfg(target_os = "macos")]
     crate::mac::hide_window();
     #[cfg(not(target_os = "macos"))]
-    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(false));
 }
 
 /// The window on screen: macOS through the app (mac.rs: Dock icon, unhide); elsewhere the window itself.
@@ -190,9 +192,9 @@ pub fn show_window(ctx: &egui::Context, focus: bool) {
     crate::mac::show_window(focus);
     #[cfg(not(target_os = "macos"))]
     {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
         if focus {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
         }
     }
 }
@@ -342,10 +344,17 @@ fn menu_of(items: &[Item]) -> Menu {
     menu
 }
 
-/// The tray app's own icons (decocms/chat tray/icons, MIT), drawn as template images (the menu bar tints them).
+/// macOS: the tray app's own icons (decocms/chat tray/icons, MIT), drawn as template images (the menu bar tints them).
+/// Elsewhere nothing tints them and the black template vanishes on a dark taskbar: the app icon, grey when signed out.
 fn icon(on: bool) -> Icon {
-    let bytes: &[u8] = if on { include_bytes!("../assets/tray-on.png") } else { include_bytes!("../assets/tray-off.png") };
-    let img = image::load_from_memory(bytes).expect("tray icon").into_rgba8();
+    let img = if cfg!(target_os = "macos") {
+        let bytes: &[u8] = if on { include_bytes!("../assets/tray-on.png") } else { include_bytes!("../assets/tray-off.png") };
+        image::load_from_memory(bytes).expect("tray icon").into_rgba8()
+    } else {
+        let app = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("tray icon");
+        let app = app.resize(32, 32, image::imageops::FilterType::Triangle);
+        if on { app.into_rgba8() } else { app.grayscale().into_rgba8() }
+    };
     let (w, h) = img.dimensions();
     Icon::from_rgba(img.into_raw(), w, h).expect("tray icon")
 }

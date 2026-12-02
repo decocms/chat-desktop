@@ -18,6 +18,13 @@ mod update;
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))] // notify.rs leaves its outputs out of tests
 mod mac;
+#[cfg(windows)]
+mod win;
+// The open dialog and the paste watch, one name on both systems that have them (composer.rs).
+#[cfg(target_os = "macos")]
+use mac as os;
+#[cfg(windows)]
+use win as os;
 mod live;
 mod login;
 mod live_ui;
@@ -534,6 +541,8 @@ impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         install_fonts(&cc.egui_ctx);
         emoji::install(&cc.egui_ctx);
+        #[cfg(windows)]
+        win::on_wake(cc.egui_ctx.clone());
         let (tx, rx) = spawn_worker(cc.egui_ctx.clone());
         tx.send(Cmd::Inbox).ok();
         // The last rail and room, drawn on the first frame while the network refreshes them (herdr's snapshot).
@@ -1017,9 +1026,12 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
         "inter-semibold".into(),
         Arc::new(FontData::from_static(include_bytes!("../assets/Inter-SemiBold.ttf"))),
     );
-    // Agent marks (✻ ✦ ◎ ▲ ◉) and arrows: Inter lacks them; the system's Menlo has them.
-    // ponytail: macOS path only; bundle a symbols font when Linux/Windows land.
-    if let Ok(bytes) = std::fs::read("/System/Library/Fonts/Menlo.ttc") {
+    // Agent marks (✻ ✦ ◎ ▲ ◉) and arrows: Inter lacks them; the system has them (macOS Menlo, Windows Segoe UI
+    // Symbol, Linux DejaVu Sans). ponytail: a Linux without DejaVu draws boxes; bundle a symbols font if that shows up.
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let symbols = ["/System/Library/Fonts/Menlo.ttc".to_string(), format!(r"{windir}\Fonts\seguisym.ttf"),
+                   "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf".into(), "/usr/share/fonts/TTF/DejaVuSans.ttf".into()];
+    if let Some(bytes) = symbols.iter().find_map(|f| std::fs::read(f).ok()) {
         fonts.font_data.insert("symbols".into(), Arc::new(FontData::from_owned(bytes)));
         fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("symbols".into());
     }
@@ -1857,10 +1869,10 @@ impl App {
                 ui.painter().rect_filled(egui::Rect::from_center_size(pos2(full.center().x, full.top() + 62.5), vec2(24.0, 1.0)), 0.0, p.border);
                 // bottom: home (grid), search (⌘K), new room
                 let mut y = full.bottom() - 28.0;
-                for (icon, tip) in [(Icon::Plus, i18n::tr("Nova sala")), (Icon::Search, "⌘K"), (Icon::Grid, i18n::tr("Início"))] {
+                let search = format!("{} {MOD_KEY}K", i18n::tr("Buscar"));
+                for (icon, tip) in [(Icon::Plus, i18n::tr("Nova sala")), (Icon::Search, search.as_str()), (Icon::Grid, i18n::tr("Início"))] {
                     let r = egui::Rect::from_center_size(pos2(full.center().x, y), Vec2::splat(32.0));
-                    let tip = if tip == "⌘K" { format!("{} ⌘K", i18n::tr("Buscar")) } else { tip.to_string() };
-                    let resp = ui.interact(r, egui::Id::new(("rail_btn", y as i32)), Sense::click()).on_hover_text(&tip);
+                    let resp = ui.interact(r, egui::Id::new(("rail_btn", y as i32)), Sense::click()).on_hover_text(tip);
                     if resp.hovered() {
                         ui.painter().rect_filled(r, 8.0, p.sidebar_accent);
                     }
@@ -3582,6 +3594,12 @@ fn main() -> eframe::Result {
     // `DECO_NOTIFY_DEMO=1` keeps the Dock icon (its badge is what it shows), still without taking focus.
     // Started from the menu bar (`--menu-bar`, what a login LaunchAgent passes): no Dock icon until the window opens.
     let scripted = !cache_on();
+    // Windows: one app per person. A second launch (the Start menu while the window sits in the tray) shows the
+    // first one's window and quits, as a Dock click reopens the app on macOS.
+    #[cfg(windows)]
+    if !scripted && win::already_running() {
+        return Ok(());
+    }
     let hidden = start_hidden();
     #[cfg(target_os = "macos")]
     let dock = std::env::var_os("DECO_NOTIFY_DEMO").is_some();
@@ -3622,6 +3640,9 @@ pub(crate) fn random_bytes(n: usize) -> Vec<u8> {
     getrandom::fill(&mut b).expect("system random source");
     b
 }
+
+/// The shortcut modifier as menus write it: ⌘ on macOS, Ctrl+ elsewhere (egui's `command` is Ctrl there).
+pub(crate) const MOD_KEY: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
 
 /// A URL in the default browser: `open` (macOS), `xdg-open` (Linux), Windows' URL handler (not `cmd /c start`,
 /// which would read a `&` in the URL as its own).
