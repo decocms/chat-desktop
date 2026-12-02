@@ -107,6 +107,8 @@ enum Ev {
     /// Your full name (/api/me).
     Name(String),
     Inbox(Vec<RoomRef>),
+    /// The home sidebar's DMs (live.rs `Out::Dms`): your own DM's id, the ones you have talked in.
+    Dms(String, Vec<(RoomRef, String)>),
     Room(Room),
     Posted(String),
     App { name: String, html: String, tool: serde_json::Value },
@@ -159,6 +161,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Name(n) => Ev::Name(n),
                     live::Out::Room(r) => Ev::Room(r),
                     live::Out::Rooms(r) => Ev::Inbox(r),
+                    live::Out::Dms { own, talked } => Ev::Dms(own, talked),
                     live::Out::Folders(f) => Ev::Folders(f),
                     live::Out::Error(e) => Ev::Error(e),
                     live::Out::Done(m) => Ev::Done(m),
@@ -371,6 +374,10 @@ struct App {
     login: login::State,
     /// The rail's rooms, in its order (a folder's rooms where the folder is: rail.rs `flat`).
     rooms: Vec<RoomRef>,
+    /// The home sidebar's DMs (live): your own DM's id ("Você"), and the ones you have talked in, newest first, each
+    /// titled with the other person's name, with their email.
+    own_dm: String,
+    dms: Vec<(RoomRef, String)>,
     /// Your folders on the rail (/api/me `folders`).
     folders: Vec<rail::Folder>,
     /// The rail's folders on screen: open ones, a drag, a change not yet saved (folders.rs).
@@ -611,6 +618,8 @@ impl App {
             live: false,
             login: login::State::default(),
             rooms: cache.rooms,
+            own_dm: String::new(),
+            dms: vec![],
             folders: cache.folders,
             rail_ui: folders::RailUi::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default()),
             room_id,
@@ -941,6 +950,7 @@ impl App {
                         if !self.me.is_empty() {
                             // another account than the cached one: drop its rooms (its disk cache stays under its email)
                             self.rooms.clear();
+                            (self.own_dm, self.dms) = Default::default();
                             self.room = None;
                             self.my_name.clear();
                             self.notify.forget();
@@ -966,6 +976,7 @@ impl App {
                     self.inbox.error = Some(e);
                 }
                 Ev::Name(n) => self.my_name = n,
+                Ev::Dms(own, talked) => (self.own_dm, self.dms) = (own, talked),
                 Ev::Folders(f) => self.folders_arrived(f),
                 Ev::Inbox(mut rooms) => {
                     // the rail's order: rooms and folders by position, a folder's rooms where it is
