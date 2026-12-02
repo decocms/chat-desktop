@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tungstenite::client::IntoClientRequest;
 
@@ -33,8 +33,39 @@ fn random(n: usize) -> String {
     B64.encode(crate::random_bytes(n))
 }
 
-fn http() -> Result<reqwest::blocking::Client> {
-    Ok(reqwest::blocking::Client::builder().timeout(Duration::from_secs(30)).build()?)
+/// The app's one HTTP client (a request needing longer sets its own timeout). One, so its connections are kept alive:
+/// a fresh client per call paid DNS, TCP and TLS every time. A connect timeout, split across the host's addresses,
+/// so an address that never answers costs a couple of seconds, not the OS's SYN timeout (~21 s on Windows): seen on a
+/// Brazilian ISP, where one of chat.decocms.com's three Cloudflare addresses drops every SYN.
+pub(crate) fn http() -> Result<reqwest::blocking::Client> {
+    static CLIENT: std::sync::LazyLock<Result<reqwest::blocking::Client, String>> = std::sync::LazyLock::new(|| {
+        reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(6))
+            .build()
+            .map_err(|e| e.to_string())
+    });
+    CLIENT.clone().map_err(|e| anyhow!("http: {e}"))
+}
+
+/// A TCP connection to `host:port` for a socket: every address the host resolves to is tried at once and the first to
+/// answer wins, as browsers do, so one that never answers doesn't hold the live thread (every room) up.
+fn connect_tcp(host: &str, port: u16) -> Result<TcpStream> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    for addr in (host, port).to_socket_addrs()? {
+        let tx = tx.clone();
+        // the losers' streams are dropped (closed) when their send finds nobody listening
+        std::thread::spawn(move || tx.send(TcpStream::connect_timeout(&addr, Duration::from_secs(10))));
+    }
+    drop(tx);
+    let mut last = None;
+    for r in rx {
+        match r {
+            Ok(s) => return Ok(s),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.map_or_else(|| anyhow!("{host}: sem endereço"), |e| anyhow!("{host}: {e}")))
 }
 
 /// One session per process, shared by posts, uploads and the other writes, so a refresh never races another.
@@ -236,10 +267,9 @@ impl Person {
     /// Returns its meta ({id, name, type, size, …}); the id goes with the message.
     pub fn upload(&mut self, room: &str, name: &str, mime: &str, bytes: Vec<u8>) -> Result<Value> {
         let token = self.token()?;
-        let res = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(120))
-            .build()?
+        let res = http()?
             .post(format!("{}/api/books/{room}/files", self.origin))
+            .timeout(Duration::from_secs(120))
             .bearer_auth(token)
             .header("content-type", mime)
             .header("x-filename", url_encode(name))
@@ -288,9 +318,18 @@ impl Person {
         let ws = self.origin.replacen("http", "ws", 1);
         let mut req = format!("{ws}{path}").into_client_request()?;
         req.headers_mut().insert("authorization", format!("Bearer {token}").parse()?);
-        let (sock, _) = tungstenite::connect(req).map_err(|e| match e {
-            tungstenite::Error::Http(r) => anyhow!("socket recusado: {}", r.status()),
-            e => anyhow!(e),
+        let uri = req.uri();
+        // an IPv6 literal comes bracketed (`[::1]`), which the resolver doesn't take
+        let host = uri.host().ok_or_else(|| anyhow!("{ws}: sem host"))?.trim_start_matches('[').trim_end_matches(']').to_string();
+        let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });
+        let tcp = connect_tcp(&host, port)?;
+        // small frames go out at once (as tungstenite::connect set it): `thread.open` then `doc.get` back to back
+        tcp.set_nodelay(true)?;
+        // the handshake's own bound (live.rs sets the poll wait once it is up)
+        tcp.set_read_timeout(Some(Duration::from_secs(15)))?;
+        let (sock, _) = tungstenite::client_tls(req, tcp).map_err(|e| match e {
+            tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r)) => anyhow!("socket recusado: {}", r.status()),
+            e => anyhow!("{e}"),
         })?;
         Ok(sock)
     }
