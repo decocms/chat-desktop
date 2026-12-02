@@ -13,6 +13,7 @@ mod doc_edit;
 mod emoji;
 mod i18n;
 mod icons;
+mod inbox;
 mod jobs;
 mod update;
 #[cfg(target_os = "macos")]
@@ -95,6 +96,8 @@ enum Cmd {
     Warm(Vec<String>),
     /// Live only: read /api/me again (the window came forward: the rail may have changed elsewhere, e.g. reordered).
     Me,
+    /// Live only: the home opened (read its Inbox now and on each change) or closed.
+    Home(bool),
 }
 
 enum Ev {
@@ -122,6 +125,9 @@ enum Ev {
     Waiting(Vec<api::Wait>),
     /// Something in a room you don't have open is for you (`/ws-me` alert): notify.rs.
     Alert { book: String, title: String },
+    /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
+    HomeInbox(inbox::InboxResult),
+    HomeInboxFailed(String),
 }
 
 fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
@@ -155,6 +161,8 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Online(on) => Ev::Online(on),
                     live::Out::Waiting(w) => Ev::Waiting(w),
                     live::Out::Alert { book, title } => Ev::Alert { book, title },
+                    live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
+                    live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
                 });
                 ctx.request_repaint();
             })
@@ -199,6 +207,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                 (Cmd::Me, l) => {
                     if let Some(l) = l {
                         l.me();
+                    }
+                    continue;
+                }
+                (Cmd::Home(open), l) => {
+                    if let Some(l) = l {
+                        l.home(open);
                     }
                     continue;
                 }
@@ -251,7 +265,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                 Cmd::Write { room, tool, args } => client.call(tool, args).map(|_| Ev::Posted(room)),
                 // ponytail: not live, the command opens its own socket on this thread (up to 15 s)
                 Cmd::RoomCmd { room, cmd } => person::with(&origin, |p| p.command(&room, "main", cmd)).map(|_| Ev::Posted(room)),
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me => continue, // handled above
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) => continue, // handled above
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
         }
@@ -328,7 +342,7 @@ fn set_theme(ctx: &egui::Context, theme: &str) {
 
 /// Not for the bench or scripted runs: their test rooms must not replace the person's.
 fn cache_on() -> bool {
-    ["VIBEBOOK_HOME", "DECO_PROBE", "DECO_SCREENSHOT", "DECO_ORIGIN"].iter().all(|k| std::env::var_os(k).is_none())
+    ["VIBEBOOK_HOME", "DECO_PROBE", "DECO_SCREENSHOT", "DECO_ORIGIN", "DECO_INBOX_DEMO"].iter().all(|k| std::env::var_os(k).is_none())
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -442,6 +456,10 @@ struct App {
     tray_row_click: bool,
     /// The menu bar icon's panel (panel.rs): a left click on the icon.
     panel: panel::Panel,
+    /// The home's Inbox: the last /api/inbox, its tab, the open item, ✓'s Undo window (inbox.rs, drawn in panels.rs).
+    inbox: inbox::Inbox,
+    /// Whether the live worker was last told the home is open (it reads the Inbox while it is).
+    home_told: bool,
 }
 
 enum DocApp {
@@ -637,6 +655,8 @@ impl App {
             tray_steps: 0,
             tray_row_click: false,
             panel: panel::Panel::new(),
+            inbox: Default::default(),
+            home_told: false,
         };
         #[cfg(target_os = "macos")]
         mac::watch_reopen(&cc.egui_ctx);
@@ -644,6 +664,15 @@ impl App {
             eprintln!("tray: no menu bar icon, so the window opens");
             app.start_hidden = false;
             tray::show_window(&cc.egui_ctx, false);
+        }
+        // `DECO_HOME=1`: open on the home (the bench's home states); `DECO_INBOX_DEMO=1`: with sample Inbox data and no
+        // account (screenshots, the ✓/Desfazer probe): nothing is read or sent.
+        if std::env::var_os("DECO_HOME").is_some() || std::env::var_os("DECO_INBOX_DEMO").is_some() {
+            app.nav.home = true;
+        }
+        if std::env::var_os("DECO_INBOX_DEMO").is_some() {
+            app.inbox.demo = true;
+            app.inbox.data = Some(inbox::demo(live_ui::now_ms() as f64));
         }
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
@@ -868,6 +897,7 @@ impl App {
                     eprintln!("live: {on}");
                     (self.login.checked, self.login.waiting, self.login.error) = (true, false, None);
                     let was = std::mem::replace(&mut self.live, on);
+                    self.home_told = false; // a new live worker: tell it whether the home is open
                     if on && !was {
                         if let Some(id) = self.room_id.clone() {
                             self.tx.send(Cmd::Room(id)).ok();
@@ -897,6 +927,12 @@ impl App {
                     self.waits = w;
                 }
                 Ev::Alert { book, title } => self.notify.alert(book, title, here),
+                Ev::HomeInbox(r) if !self.inbox.demo => self.inbox.answered(r, Instant::now()),
+                Ev::HomeInbox(_) => {}
+                Ev::HomeInboxFailed(e) => {
+                    eprintln!("error: {e}");
+                    self.inbox.error = Some(e);
+                }
                 Ev::Name(n) => self.my_name = n,
                 Ev::Inbox(rooms) => {
                     // Reload the open room only when its activity moved.
@@ -1276,6 +1312,7 @@ impl eframe::App for App {
         self.notify_frame(ctx, &here);
         self.tray_frame(ctx);
         self.panel_frame(ctx);
+        self.inbox_frame(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1289,6 +1326,10 @@ impl eframe::App for App {
         self.frame(ui, frame);
         self.sweep_doc_apps(ui.ctx().cumulative_frame_nr());
         self.time_frames(ui.ctx(), t0.elapsed());
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.resolve_on_exit();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -1745,9 +1786,13 @@ impl App {
             View::Main => "main".to_string(),
             View::Epic(id) => id.clone(),
         };
+        // the home's Inbox checks need no room: the demo has none (and opening one there can't read it)
+        let home_probe = self.probe.as_ref().is_some_and(|p| p.name.starts_with("home_inbox") || p.name == "write_inbox_resolve");
+        let home_ready = home_probe && self.inbox.data.is_some();
+        let (inbox_trace, inbox_lists) = if home_probe { (self.inbox.trace.clone(), self.inbox.lists()) } else { Default::default() };
         let Some(p) = self.probe.as_mut() else { return };
         ctx.request_repaint();
-        if self.room.is_none() {
+        if self.room.is_none() && !home_ready {
             if let Some(e) = &self.error {
                 p.report(false, &format!("app error: {e}"));
             }
@@ -1762,8 +1807,20 @@ impl App {
                 p.before = match p.name.as_str() {
                     "messages_scroll" => self.msg_scroll,
                     "task_toggle" => task_done as u8 as f32,
+                    "home_inbox_toast" => inbox_lists.foryou.len() as f32,
                     name => live_ui::probe_before(name, self.room.as_ref(), &thread).unwrap_or(self.doc_w),
                 };
+                if p.name == "write_inbox_resolve" {
+                    // the bench's seeded wait (DECO_PROBE_MSG = its message id): open it, so ✓ Ciente is on it
+                    let r = format!("m{}", std::env::var("DECO_PROBE_MSG").unwrap_or_default());
+                    if let Some(c) = inbox_lists.foryou.iter().find(|c| c.wait.as_ref().is_some_and(|w| w.r#ref == r)) {
+                        self.inbox.choose(&inbox_lists.foryou, &c.key);
+                    }
+                }
+                if p.name == "home_inbox_open" {
+                    // the third card of Pra você: its room and thread are where "Abrir na sala" must land
+                    p.want = inbox_lists.foryou.get(2).map(|c| format!("{:?}", c.target()));
+                }
                 if p.name == "room_switcher" {
                     // the room after the current one in the switcher's order: Tab, Tab, Shift+Tab lands there
                     p.want = switcher::order(&self.rooms, &self.switcher.mru, self.room_id.as_deref()).get(1).map(|r| r.room_id.clone());
@@ -1809,6 +1866,35 @@ impl App {
             "room_switcher" => {
                 let ok = p.want.is_some() && self.room_id == p.want && !self.switcher.active();
                 (ok, format!("opened {:?}, expected {:?} ({} rooms)", self.room_id, p.want, self.rooms.len()))
+            }
+            // the tabs count what the web's count (the bench passes the web's "foryou,mentions,tasks")
+            "home_inbox_counts" => {
+                let got = format!("{},{},{}", inbox_lists.foryou.len(), inbox_lists.mentions.len(), inbox_lists.tasks.len());
+                let want = std::env::var("DECO_PROBE_MSG").unwrap_or_default();
+                (got == want, format!("desktop {got}, web {want}"))
+            }
+            // ✓ hides the open card at once and offers Desfazer (nothing sent yet)
+            "home_inbox_toast" => {
+                let n = inbox_lists.foryou.len() as f32;
+                let toast = self.inbox.undoing() == 1 && self.hits.contains_key("inbox_undo");
+                (toast && n == p.before - 1.0 && inbox_trace.len() == 1, format!("Pra você {} → {n}, Desfazer shown: {toast}, trace {inbox_trace:?}", p.before))
+            }
+            // a card picked, then "Abrir na sala": the home closes on that room and thread
+            "home_inbox_open" => {
+                let at = format!("{:?}", (self.room_id.clone().unwrap_or_default(), match &self.view { View::Main => "main".to_string(), View::Epic(e) => e.clone() }));
+                (!self.nav.home && p.want.as_deref() == Some(at.as_str()), format!("opened {at}, expected {:?}, home {}", p.want, self.nav.home))
+            }
+            // ✓ then Desfazer (nothing sent), ✓ again and the window closes (sent once): inbox.rs's trace says so
+            "home_inbox_resolve" | "write_inbox_resolve" => {
+                let sent = inbox_trace.iter().filter(|t| t.starts_with("send ")).count();
+                let landed = inbox_trace.iter().any(|t| t == "landed" || t == "failed");
+                if !landed && self.frames_loaded <= 1500 {
+                    return;
+                }
+                let first = inbox_trace.first().cloned().unwrap_or_default();
+                let want = [first.clone(), "undo".into(), first.clone(), format!("send {}", first.trim_start_matches("hide ")), "landed".into()];
+                let pass = first.starts_with("hide ") && inbox_trace == want && sent == 1;
+                (pass, format!("trace {inbox_trace:?}, write {:?}", self.nav.swallowed))
             }
             "message_hover_toolbar" => { let t = self.hits.contains_key("msg_toolbar"); (t, if t { "toolbar drawn over the hovered message" } else { "no hover toolbar drawn" }.to_string()) }
             "write_open_org" => match people::org_verdict(&self.nav, self.frames_loaded > 1500) {
@@ -1859,6 +1945,9 @@ impl App {
             },
         };
         if self.screenshot.is_some() {
+            if p.name.starts_with("home_inbox") {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default())); // now: the toast lasts 5 s
+            }
             return; // DECO_PROBE + DECO_SCREENSHOT: a picture of the state after the script instead of the verdict
         }
         p.report(pass, &detail);
@@ -3186,7 +3275,7 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             ctx.request_repaint_after(Duration::from_millis(200));
-        } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some()) && t0.elapsed() > Duration::from_secs(6) {
+        } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some() || (self.nav.home && self.inbox.data.is_some())) && t0.elapsed() > Duration::from_secs(6) {
             if std::env::var_os("DECO_SCREENCAPTURE").is_some() {
                 let r = ctx.input(|i| i.viewport().outer_rect).unwrap_or(egui::Rect::ZERO);
                 let region = format!("-R{},{},{},{}", r.min.x, r.min.y, r.width(), r.height());

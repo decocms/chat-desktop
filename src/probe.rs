@@ -161,6 +161,12 @@ impl Probe {
             "search_palette" => Some([cmd(Key::K), wait(3), text("paridade"), wait(150), enter(), wait(4)].concat()),
             "room_search" => Some([tap("room_search"), text("aquecendo"), wait(4)].concat()),
             "home_view" => Some([tap("rail_home"), wait(4)].concat()),
+            // the home open (DECO_HOME / DECO_INBOX_DEMO): ✓ Ciente on the open item, Desfazer, ✓ again, then the window
+            // closes by itself (5 s); the verdict waits for the send
+            "home_inbox_resolve" | "write_inbox_resolve" => Some([tap("home_ack"), wait(3), tap("inbox_undo"), wait(3), tap("home_ack"), wait(3)].concat()),
+            "home_inbox_toast" => Some([tap("home_ack"), wait(3)].concat()),
+            "home_inbox_counts" => Some(wait(5)),
+            "home_inbox_open" => Some([tap("home_card_2"), wait(3), tap("home_open"), wait(3)].concat()),
             "new_room_dialog" => Some([tap("rail_new"), wait(3), text("Sala criada pelo bench"), wait(1), enter(), wait(3)].concat()),
             "new_dm_dialog" => Some([tap("rail_home"), wait(3), tap("new_dm"), wait(3), text("bia@example.test"), wait(3), tap("dm_person"), wait(3), text("oi"), tap("dm_send"), wait(3)].concat()),
             "people_panel" => Some([tap("people_button"), wait(4)].concat()),

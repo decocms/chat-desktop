@@ -306,12 +306,15 @@ pub struct Wait {
     pub author_name: Option<String>,
     #[serde(default)]
     pub text: String,
-    /// When it started waiting (ms since the epoch): the menu bar panel's age.
+    /// When it started waiting (ms since the epoch): the menu bar panel's age; the home's Inbox sorts by it.
     #[serde(default)]
     pub ts: i64,
-    /// The thread's title (an e… wait: your open thread).
+    /// The thread's title (an e… wait: your open thread; else the thread's, when it is not main).
     #[serde(default)]
     pub topic: Option<String>,
+    /// r<msg>: what you asked from the home's box; a<msg>: the question's choices (`{options, multi}` JSON).
+    #[serde(default)]
+    pub about: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]

@@ -23,7 +23,8 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   VIBEBOOK_HOME) never read the session file at start: they go live only with `DECO_PERSON_FILE`. The post
   goes over the room WebSocket (`/ws/<room>`, JSON-RPC `msg`), like the web app's.
 - `src/live.rs`: with a person session the app is live, like the web: the open room's socket (`/ws/<room>`, JSON-RPC
-  state + pushed events), the person's channel (`/ws-me` → refetch `/api/me` for the rail's unread), older pages on
+  state + pushed events), the person's channel (`/ws-me` → refetch `/api/me` for the rail's unread, and `/api/inbox`
+  while the home is open: on open, then after each such /api/me, 3 s apart at most), older pages on
   scroll-up; reconnect with capped backoff. It hands main.rs the same `api::Room` read_room fills, plus `Room::live`
   (receipts, acks, presence, paging). Without a person session (or `DECO_LIVE=0`) reads poll `/mcp` as before.
   Protocol: `docs/socket.md`. `src/live_ui.rs` draws what only live gives (ack lines and readers' faces under messages,
@@ -61,7 +62,23 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   unless U+FE0F follows, as in a browser. Layout stays the font's: the glyphs underneath are the full Noto Emoji
   (`assets/NotoEmoji.ttf`, OFL, after Inter and Menlo), also the fallback for an emoji Twemoji lacks.
 - `src/palette.rs`: ⌘K (rooms from the inbox at once; threads and messages from the `search` tool, 250 ms debounce).
-- `src/panels.rs`: home (cube or grid on the rail), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
+- `src/inbox.rs`: the web's Inbox (application/homeInboxLists.ts + roomInboxModel.ts, shared/threadWait.ts), no egui:
+  `GET /api/inbox` read leniently (`#[serde(default)]`, unknown fields ignored, a row that doesn't read is dropped) with
+  the /api/me it came after (`Who`: names, DMs, your handles), made into the home's tabs. Pra você: asks (m), your
+  Claude (a/b), answers to your home asks (r), tasks in review (t), held @mentions and your threads ready to close or
+  that @vibe called you about, newest first. Menções: the held mentions and the asks that @ your first name or email
+  handle (folded). Tarefas: every open thread of yours, then your open tasks. `Inbox` holds the answer, the tab, the
+  open item and ✓'s Undo window: ✓ hides the card at once, `UNDO` (5 s) later `POST /api/waits/resolve` (several:
+  `resolve-many`) as the person (panels.rs `resolve_send`, Job::Resolve); Desfazer in the window sends nothing; a
+  refusal puts it back; closing the home or quitting sends what the window held. Tests port the web's room-inbox
+  cases and check every card against `bench/inbox.json` (what the chat checkout's own homeInboxLists gives on
+  synthetic cases: `DECO_BENCH_WEB=<chat> bun bench/inbox-ref.ts` regenerates it when the web's model changes).
+- `src/panels.rs`: home (cube or grid on the rail; the web's HomeDesk: Caixa de entrada selected in the sidebar with
+  /api/me's wait count, the ask box over Pra você / Menções / Tarefas with their counts, one card per item in the web's
+  look (face, who, where, when; the text in one line with @mentions; ✓ on hover), the item open on the right with
+  "Abrir na sala" (open_room + its thread) and ✓ Ciente, the Undo toast; a click opens a card on the right, a double
+  click or Enter goes to its room; j/k move, e resolves. Without a person session: the rooms with news and "Entrar
+  para ver sua Inbox"), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
   dialogs, the right pane's Pessoas / Arquivos / Fixados and the file viewer (`get_file`), images under messages.
   `src/jobs.rs`: their background work (one thread per user action). Writes go as the person (`person::with`).
 - `src/people.rs`: the right pane's People & agents as the web's member list (PeoplePanel `members`, 330 pt max): a
@@ -249,7 +266,11 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 - Arquivos lists the files of the messages read_room gives (newest 40), not the room's whole file list; People without
   a person session has no presence, org switch, agents or row actions (read_room has none). People's writes have no
   "Aguardando confirmação…" / unconfirmed state (the web's 20 s/10 s session timers): an error shows, success is the
-  room's next members event. The home's list is the inbox's rooms with news, not the web's "waits".
+  room's next members event.
+- Home Inbox: the right side is the item (who, what, Ciente, Abrir na sala), not the web's TaskWorkspace (its thread's
+  conversation, doc and composer); no reply, Aprovar/Reprovar, your Claude's choice buttons or 👍 from the home (open
+  the room for those), no ✓ Concluir on an open task or thread (done in its room), no "Resolver todos os pedidos" or
+  x-select, no "new since your last visit" dot, and the ask box still opens Nova sala.
 - Agent picker: no rename/remove of an agent on hover (the web's ✎ and 🗑), no "deco-chat herdr" fix line for an offline
   computer, and a machine with two agents is one row (the web adds a line per agent). Adicionar agent: no step
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
@@ -304,6 +325,9 @@ DECO_SIDE=people DECO_ROOM=<id> cargo run              # opens on the People pan
 DECO_AGENTS_OPEN=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the foot's agent picker held open
 DECO_ADD_AGENT=2 <bench env> DECO_SCREENSHOT=/tmp/x.png cargo run  # "Adicionar agent" held open at step 1, 2 or other
 DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab panel held open (DECO_PROBE=room_switcher checks keys)
+DECO_HOME=1 <live env> cargo run                                # opens on the home (its Inbox read live)
+HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 cargo run  # the home with sample Inbox data, no account
+#   + DECO_PROBE=home_inbox_resolve (✓, Desfazer, ✓, sent once after 5 s) | home_inbox_toast | home_inbox_open, + DECO_SCREENSHOT=…
 DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_NOTIFY_DEMO=1 "target/deco.chat Desktop.app/Contents/MacOS/deco-chat-desktop"  # sample waits: Dock badge 3, two banners; prints both at 5 s (no account touched)
 DECO_SWITCH_BENCH=1 <live env> cargo run --release     # prints ms from click to messages drawn: first visit, visited, visited
@@ -407,6 +431,10 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
   room, posts, Permitir; landed = a new "Postado pelo app …" by ana) and `app_pin_opens` (the sidebar pin opens it).
   Room apps pass checkEmbed's Jev review on upload, so `bench/ref.ts` runs a loopback stand-in for the decision API
   (`DECISION_API`, port + 2000) that says "no" to the three deception questions and fails anything else.
+- Home: states `home-light`/`home-dark` (web `/?inbox`, desktop `DECO_HOME=1`; region `inbox` = the list column), the
+  check `home_inbox_counts` (the web's three tab counts handed to the desktop's probe as `DECO_PROBE_MSG`) and the
+  write `write_inbox_resolve` (ana's agent posts in "Sala da inbox", a room nobody opens: an m<id> wait for her; ✓,
+  Desfazer, ✓, then the server's /api/me must no longer have it).
 - `bench/GAPS.md`: the prioritized gap list, one subagent task per item.
 - `bench/ref.ts`: the reference Worker (export, start, stop) and the seeding helpers; `bench/mem.ts` uses them too.
 

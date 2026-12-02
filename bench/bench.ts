@@ -134,6 +134,10 @@ await commands(wroom, [
   { t: "epic", id: DEPIC, title: "Doc com app" },
   { t: "doc", epic: DEPIC, text: "# App no doc\n\nO app do bench, dentro do doc.\n\n[[app:room/bridge-test]]\n\nDepois do app." },
 ]);
+// The home's Inbox write (write_inbox_resolve): a room nobody opens, where ana's agent posts; each post is an m<id>
+// wait for ana (src/book.ts ownAgentWait: her own agent's message while she is not there), cleared only by ✓.
+const iroom = await newRoom("Sala da inbox");
+await switchOn(iroom, () => agent("open_doc", { room_id: iroom }), http);
 // Message cards (bench/cards.json: the shapes of chat #663/#666's demos and a card with two long Fields, sample data),
 // one thread each, posted by ana's agent; the `$file` card reads data/demo.json of the room.
 const CARDS = JSON.parse(readFileSync(join(ROOT, "bench/cards.json"), "utf8"));
@@ -243,7 +247,8 @@ console.log(`person token: scope "${personTok.scope ?? "?"}"${/\bperson\b/.test(
 /** `agents`: the foot's agent picker open (web: a click on the row; desktop: DECO_AGENTS_OPEN). */
 /** `wizard`: "Adicionar agent" open at step 1 or 2 (web: the foot's row, its "Adicionar agent", then Claude Code on
  *  avatar; desktop: DECO_ADD_AGENT). */
-type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean; people?: boolean; room?: string; agents?: boolean; app?: string; docapp?: boolean; wizard?: 1 | 2 | "other" };
+/** `home`: the home's Inbox (web `/?inbox`, HomeDesk; desktop: DECO_HOME). */
+type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean; people?: boolean; room?: string; agents?: boolean; app?: string; docapp?: boolean; wizard?: 1 | 2 | "other"; home?: boolean };
 const STATES: State[] = [
   { name: "main-light", w: 1360, h: 860, theme: "light" },
   { name: "main-dark", w: 1360, h: 860, theme: "dark" },
@@ -268,6 +273,9 @@ const STATES: State[] = [
   // that app inline in a thread's doc (`[[app:room/bridge-test]]`)
   { name: "docapp-light", w: 1360, h: 860, theme: "light", room: wroom, epic: DEPIC, docapp: true },
   { name: "docapp-dark", w: 1360, h: 860, theme: "dark", room: wroom, epic: DEPIC, docapp: true },
+  // the home's Inbox: Pra você / Menções / Tarefas from ana's /api/inbox, its first item open on the right
+  { name: "home-light", w: 1360, h: 860, theme: "light", home: true },
+  { name: "home-dark", w: 1360, h: 860, theme: "dark", home: true },
 ].filter((s) => !only || only.includes(s.name));
 const REGIONS: Record<string, string> = {
   rail: "[data-app-navigation]",
@@ -281,6 +289,7 @@ const REGIONS: Record<string, string> = {
   app: "[data-app-frame] iframe",
   docapp: "[data-document-app]",
   wizard: "[data-agent-wizard]",
+  inbox: "[data-home-list]",
 };
 type Box = { x: number; y: number; w: number; h: number };
 
@@ -301,8 +310,14 @@ const url = (epic?: string, r = room) => `${base}/b/${r}${epic ? `?t=${epic}` : 
 
 async function captureWeb(s: State) {
   const page = await webPage(s);
-  await page.goto(url(s.epic, s.room) + (s.app ? `#app:room/${s.app}` : ""), { waitUntil: "networkidle" });
-  await page.locator("[data-chat-message]").first().waitFor({ timeout: 15000 });
+  if (s.home) {
+    await page.goto(`${base}/?inbox`, { waitUntil: "networkidle" });
+    await page.locator("[data-home-tab='foryou']").waitFor({ timeout: 15000 });
+    await page.locator("[data-inbox-loading]").waitFor({ state: "detached", timeout: 15000 }).catch(() => {});
+  } else {
+    await page.goto(url(s.epic, s.room) + (s.app ? `#app:room/${s.app}` : ""), { waitUntil: "networkidle" });
+    await page.locator("[data-chat-message]").first().waitFor({ timeout: 15000 });
+  }
   if (s.app || s.docapp) await appFrame(page).locator("body[data-ready='1']").waitFor({ timeout: 15000 });
   if (s.wizard) {
     await page.locator("[data-agent-summary]").first().click();
@@ -339,12 +354,13 @@ async function captureWeb(s: State) {
 }
 
 const BIN = join(ROOT, "target/debug/deco-chat-desktop");
-function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "people" | "room" | "agents" | "app" | "wizard">, extra: Record<string, string> = {}) {
+function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "people" | "room" | "agents" | "app" | "wizard" | "home">, extra: Record<string, string> = {}) {
   return {
     // pt-BR like the web reference (the desktop picks its words by the locale)
     ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: s.room ?? room, DECO_THEME: s.theme,
     DECO_SIZE: `${s.w}x${s.h}`, ...(s.epic ? { DECO_EPIC: s.epic } : {}), ...(s.doc === false ? { DECO_DOC: "0" } : {}),
-    ...(s.people ? { DECO_SIDE: "people" } : {}), ...(s.agents ? { DECO_AGENTS_OPEN: "1" } : {}), ...(s.wizard ? { DECO_ADD_AGENT: String(s.wizard) } : {}), ...(s.app ? { DECO_OPEN_APP: s.app } : {}), ...extra,
+    ...(s.people ? { DECO_SIDE: "people" } : {}), ...(s.agents ? { DECO_AGENTS_OPEN: "1" } : {}), ...(s.wizard ? { DECO_ADD_AGENT: String(s.wizard) } : {}), ...(s.app ? { DECO_OPEN_APP: s.app } : {}),
+    ...(s.home ? { DECO_HOME: "1" } : {}), ...extra,
   };
 }
 /** The room app's frame on the web (AppFrame.svelte). */
@@ -1059,6 +1075,52 @@ CHECKS.push(
   } },
 );
 
+// The home's Inbox (src/inbox.rs): the same /api/inbox on both sides. home_inbox_counts reads the web's three tab counts
+// and hands them to the desktop's probe; write_inbox_resolve is a real ✓ (with a Desfazer first) on a fresh wait of ana's.
+const anaWaits = async () => (((await (await fetch(`${base}/api/me`, { headers: { origin: base } })).json()) as any).waits ?? []) as any[];
+let inboxCounts = "";
+const inboxRow = (page: any, text: string) => page.locator("[data-room-inbox-message]", { hasText: text }).first();
+CHECKS.push(
+  { id: "home_inbox_counts", title: "Home: Pra você, Menções and Tarefas count the same items as the web", web: async (page) => {
+    await page.goto(`${base}/?inbox`, { waitUntil: "networkidle" });
+    await page.locator("[data-home-tab='foryou']").waitFor({ timeout: 15000 });
+    await page.locator("[data-inbox-loading]").waitFor({ state: "detached", timeout: 15000 }).catch(() => {});
+    await page.waitForTimeout(1000);
+    const n = async (t: string) => {
+      const c = page.locator(`[data-home-tab='${t}'] [data-home-tab-count]`);
+      return (await c.count()) ? Number(await c.first().innerText()) : 0;
+    };
+    inboxCounts = [await n("foryou"), await n("mentions"), await n("tasks")].join(",");
+    return true;
+  } },
+  W("write_inbox_resolve", "Home: ✓ on an item, Desfazer, ✓ again: resolved on the server once the 5 s window closes", {
+    seed: async () => {
+      const text = `Resumo do agent ${++seq} ${Date.now()}`;
+      await agent("post", { room_id: iroom, thread: "main", text });
+      // its wait (m<message id>) as ana's /api/me lists it
+      let ref = "";
+      for (let i = 0; i < 40 && !ref; i++) {
+        ref = (await anaWaits()).find((w) => w.book_id === iroom && w.text === text)?.ref ?? "";
+        if (!ref) await Bun.sleep(250);
+      }
+      return { id: ref.slice(1) || undefined, text };
+    },
+    web: async (page, c) => {
+      await page.goto(`${base}/?inbox`, { waitUntil: "networkidle" });
+      const row = inboxRow(page, c.text);
+      await row.waitFor({ timeout: 15000 });
+      await row.hover(); await row.locator("[data-inbox-resolve]").click();
+      await page.locator("[data-inbox-undo] button").click({ timeout: 5000 });
+      await row.waitFor({ timeout: 5000 });
+      await row.hover(); await row.locator("[data-inbox-resolve]").click();
+      await page.waitForTimeout(6500);
+    },
+    verify: async (c) => {
+      const left = (await anaWaits()).some((w) => w.book_id === iroom && w.ref === `m${c.id}`);
+      return [!!c.id && !left, `wait m${c.id} ${left ? "still there" : "gone"}`];
+    } }),
+);
+
 async function writeWeb(w: Write) {
   const page = await webPage({ w: 1360, h: 860, theme: "light" });
   try {
@@ -1075,7 +1137,10 @@ async function writeWeb(w: Write) {
 }
 async function writeDesktop(c: Check, w: Write) {
   const ctx = await w.seed();
-  const env = desktopEnv({ w: 1360, h: 860, theme: "light", epic: w.epic ? WEPIC : undefined }, { DECO_ROOM: wroom, DECO_PROBE: c.id, DECO_PROBE_MSG: String(ctx.id ?? ""), ...(c.id === "write_app_post" ? { DECO_OPEN_APP: "bridge-test" } : {}) });
+  const env = desktopEnv({ w: 1360, h: 860, theme: "light", epic: w.epic ? WEPIC : undefined }, {
+    DECO_ROOM: wroom, DECO_PROBE: c.id, DECO_PROBE_MSG: String(ctx.id ?? ""), ...(c.id === "write_app_post" ? { DECO_OPEN_APP: "bridge-test" } : {}),
+    ...(c.id === "write_inbox_resolve" ? { DECO_HOME: "1" } : {}),
+  });
   const out = await run(env, 40000);
   const line = out.split("\n").reverse().find((l) => l.startsWith("{") && l.includes('"probe"'));
   if (!line) return { pass: false, detail: `no probe answer (${lastRun})` };
@@ -1105,7 +1170,8 @@ async function desktopCheck(c: Check) {
     }
   };
   const where = c.id === "files_panel" ? { DECO_ROOM: other } : c.id === "app_pin_opens" ? { DECO_ROOM: wroom } : c.id === "card_set_state" ? { DECO_ROOM: croom, DECO_EPIC: cardEpic("tabs") }
-    : c.id === "people_copy_invite" ? { DECO_PROBE_MSG: "davi@example.test" } : c.id === "write_people_dm" ? { DECO_PROBE_MSG: BIA } : {};
+    : c.id === "people_copy_invite" ? { DECO_PROBE_MSG: "davi@example.test" } : c.id === "write_people_dm" ? { DECO_PROBE_MSG: BIA }
+    : c.id === "home_inbox_counts" ? { DECO_HOME: "1", DECO_PROBE_MSG: inboxCounts } : {};
   const out = await run(desktopEnv(s, { DECO_PROBE: c.id, ...where }), 40000, onLine);
   const line = out.split("\n").reverse().find((l) => l.startsWith("{") && l.includes('"probe"'));
   if (!line) return { pass: false, detail: `no probe answer (${lastRun})` };

@@ -11,7 +11,8 @@ use std::sync::Mutex;
 
 const VERT: &str = "void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }";
 const FRAG: &str = include_str!("../assets/cube.frag");
-/// CUBE.rest (cubeShader.ts): the pose the cube rests in.
+/// CUBE.rest (cubeShader.ts): the pose the cube rests in, its numbers as the web writes them.
+#[allow(clippy::approx_constant)]
 const REST: [f32; 9] = [
     0.707_106_8, 0.0, 0.707_106_8, -0.363_869_5, 0.857_436_9, 0.363_869_5, -0.606_299_4, -0.514_589_2, 0.606_299_4,
 ];

@@ -343,8 +343,7 @@ impl Notifier {
             author: format!("{author}@example.test"),
             author_name: Some(author.into()),
             text: text.into(),
-            ts: 0,
-            topic: None,
+            ..Default::default()
         };
         let base = w("m1", "Ana", "primeira");
         let t = born.elapsed();
@@ -591,7 +590,7 @@ mod tests {
     #[test]
     fn new_waits_banner_once_and_launch_waits_dont() {
         let mut n = notifier();
-        let w = |r: &str, thread: &str| Wait { book_id: "r2".into(), room: "Vendas".into(), r#ref: r.into(), thread: thread.into(), author: "bia@x.test".into(), author_name: Some("Bia".into()), text: "pode olhar?".into(), ts: 0, topic: None };
+        let w = |r: &str, thread: &str| Wait { book_id: "r2".into(), room: "Vendas".into(), r#ref: r.into(), thread: thread.into(), author: "bia@x.test".into(), author_name: Some("Bia".into()), text: "pode olhar?".into(), ..Default::default() };
         let away = here(true, "r1", "main");
         n.waits(&[w("m7", "main")], &away);
         assert!(n.sent.is_empty(), "what waited at launch");

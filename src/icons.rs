@@ -59,6 +59,8 @@ pub enum Icon {
     Refresh,
     /// Lucide power (the menu bar panel's Sair).
     Power,
+    /// untitled-ui message-circle-01 (an open thread in the home's Inbox).
+    MessageCircle,
 }
 
 /// Draws `icon` centred in `rect` at `size` px.
@@ -164,6 +166,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         }
         Icon::Circle => {
             circle(12.0, 12.0, 10.0);
+        }
+        Icon::MessageCircle => {
+            // the bubble, open at its bottom left where the tail is
+            arc(12.0, 12.0, 9.0, 150.0, 480.0);
+            line(&[(4.2, 16.5), (3.0, 21.0), (7.5, 19.8)]);
         }
         Icon::ChevronDown => {
             line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]);

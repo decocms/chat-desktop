@@ -24,6 +24,8 @@ pub enum Job {
     /// An app's call through the MCP Apps bridge (bridge.rs), for the app opened as this generation: the answer to
     /// send to its page.
     App(u64),
+    /// The home's ✓ once its Undo window closed: these waits / held mentions, `POST /api/waits/resolve(-many)`.
+    Resolve(Vec<crate::inbox::Clear>),
 }
 
 pub struct Jobs {
