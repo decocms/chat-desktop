@@ -8,6 +8,59 @@ code sits behind `cfg(target_os = "macos")` (`src/mac.rs`, objc2/AppKit); what W
 and Linux with stand-in CLI/hc, and draws the Linux window once under Xvfb (`linux.png` in the run's artifacts).
 Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: decocms/chat-desktop (public, MIT).
 
+## How changes land (merge policy)
+
+Gui, 2026-12-02. The same section is in decocms/chat, chat-ux, chat-desktop, chat-ios and chat-android. Only "In this
+repo" changes from repo to repo. The goal: fast evolution with little review deadlock. Good tests let everyone on the
+team ship; a senior review is kept for the parts that are expensive to get wrong.
+
+Two tiers:
+
+- **Surfaces**: decocms/chat-desktop, chat-ios, chat-android and chat-ux. A green PR may be merged by its author.
+  Green = every CI check passes and the automated reviewer (cubic, where it is installed) has run, with each of its
+  comments fixed or answered. Everyone on the team is invited to open PRs here and ship them to production. No human
+  approval is needed; ask for one when you want a second opinion.
+- **Core**: decocms/chat, the whole repo: the web app, the Workers and the server, the CLI and the plugins, the data
+  model (D1 and Durable Object schemas, migrations, stored formats), the protocols and APIs that the clients depend on
+  (`/api`, `/ws`, `/realtime`, `/api/rpc`, `/mcp`, OAuth) and the architecture. A PR here also needs an approving review
+  from one senior engineer before it merges: Gimenes (`tlgimenes`), Dex (`vibe-dex`), Tavano (`guitavano`), Guilherme
+  (Gui, `vibegui`), Camudo or França (`pedrofrxncx`). The author is not the approver. In an incident (production
+  broken, `main` red) a fix may merge on green, and a senior reviews it after the merge, in the same PR.
+
+What makes green worth trusting:
+
+1. Tests cover the change. New behavior gets a test that fails without it; a bug fix gets a test that reproduces the
+   bug. A test that still passes with the feature removed does not count. Use the repo's end-to-end tools too ("In this
+   repo").
+2. CI runs on every PR. Never merge red. Never skip, weaken or turn off a check to get green.
+3. `main` is always shippable: a merge to `main` is a release, or goes out with the next one. If `main` breaks, fix
+   forward at once (a revert is a good fix) before other work.
+4. Risky, large or half-done work goes in behind a feature flag, off by default, so it merges early and in small PRs.
+   Remove the flag when the feature is done.
+5. Small PRs: one feature or one epic per PR.
+
+Across repos:
+
+- A surface change that needs a core change waits: the core PR merges and deploys first, then the surface PR.
+- Core keeps protocols backward compatible: add fields and routes; do not change or remove what a released client
+  reads until no supported client reads it (write the compatibility window in the PR). So each surface ships on its own.
+- When what a person sees changes, update decocms/chat-ux (status, `where`, CHANGELOG) in the same delivery.
+
+In this repo:
+
+- Tier: surface. Merge your own PR when it is green.
+- Green: `CI` (`cargo build --all-targets` and `cargo test` with warnings as errors on macOS, Windows and Linux, the
+  Windows and Linux packages, one Linux window under Xvfb) and cubic. Before the PR, also run the parity bench states
+  and checks of the area (`bun bench/bench.ts --only …`) and look at a `DECO_SCREENSHOT` of a visible change; put both
+  in the PR.
+- Shipping: decocms/chat's `release-tray.yml` builds this repo's `main` for each chat release. A merge here ships with
+  the next chat version, so `main` must always be releasable.
+- Flags: none at run time yet. `DECO_*` variables are for scripted runs only. For a per-person flag, read the server's
+  `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
+- Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
+  no branch protection, so nothing stops a red merge. cubic does not review a push that rewrites the branch: after a
+  rebase or force push, start a manual review from cubic's link on the PR.
+
 ## How it works
 - `src/api.rs`: calls the same `/mcp` tool endpoint as the `deco-chat` CLI (`inbox`, `read_room`, `post`),
   with the CLI's session in `~/.vibebook/session.json`. Reads the token, never prints or writes it;
