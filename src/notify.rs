@@ -254,7 +254,7 @@ impl Notifier {
     }
 
     /// Once a frame: the badge, the alerts whose wait is over, a clicked banner's (room, thread).
-    pub fn tick(&mut self, ctx: &egui::Context, here: &Here, live: bool, waiting: u32, rooms: &[RoomRef]) -> Option<(String, String)> {
+    pub fn tick(&mut self, ctx: &egui::Context, here: &Here, live: bool, waiting: u32, rooms: &[RoomRef]) -> Option<(String, String, Option<i64>)> {
         if !self.on {
             return None;
         }
@@ -288,7 +288,11 @@ impl Notifier {
         let clicked = crate::mac::take_clicks().pop();
         #[cfg(any(not(target_os = "macos"), test))]
         let clicked: Option<String> = None;
-        clicked.and_then(|id| id.split_once('\t').map(|(r, t)| (r.to_string(), t.to_string())))
+        clicked.and_then(|id| {
+            let mut parts = id.split('\t');
+            let (room, thread) = (parts.next()?, parts.next()?);
+            Some((room.to_string(), thread.to_string(), parts.next().and_then(|m| m.parse().ok())))
+        })
     }
 
     /// Records `key` as notified; false when it already was.
@@ -308,7 +312,10 @@ impl Notifier {
         if !self.prefs.banners || !self.can_banner {
             return self.chime(); // no banner: the sound still says something came
         }
-        let id = format!("{room}\t{}", line.thread); // a newer banner of the same thread replaces it in Notification Center
+        // room, thread, the message (a click scrolls to it): a newer banner of the same thread replaces it in Notification
+        // Center only when it is the same message, so the id keeps room+thread first and the message last
+        let msg = line.key.rsplit_once(" m").and_then(|(_, id)| id.parse::<i64>().ok()).map(|id| id.to_string()).unwrap_or_default();
+        let id = format!("{room}\t{}\t{msg}", line.thread);
         self.record(Sent::Banner { id: id.clone(), title: line.title.clone(), body: line.body.clone(), sound: self.prefs.sound });
         #[cfg(all(target_os = "macos", not(test)))]
         crate::mac::banner(crate::mac::Banner { id, group: room.to_string(), title: line.title, body: line.body, sound: self.prefs.sound });
@@ -597,7 +604,7 @@ mod tests {
         n.waits(&[w("m7", "main"), w("m8", "e2"), w("e9", "e9")], &away);
         let b = banners(&n);
         assert!(b.len() == 1 && b[0].starts_with("Bia ") && b[0].ends_with(" · Vendas"), "open threads (e…) are not news: {b:?}");
-        assert!(matches!(&n.sent[0], Sent::Banner { id, .. } if id == "r2\te2"), "the click goes to its thread");
+        assert!(matches!(&n.sent[0], Sent::Banner { id, .. } if id == "r2\te2\t8"), "the click goes to its thread and message");
         n.waits(&[w("m8", "e2")], &away);
         n.waits(&[w("m8", "e2"), w("a8", "e2")], &away);
         assert_eq!(n.sent.len(), 1, "the same message as an agent's wait: already told");

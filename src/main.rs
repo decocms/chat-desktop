@@ -405,6 +405,8 @@ struct App {
     /// Where forward goes: what back left (⌘], the mouse forward button, a two-finger swipe left); any new navigation
     /// clears it, as a browser does.
     forward: Vec<(String, View)>,
+    /// A message to bring into view (a clicked banner's), and since when.
+    scroll_to: Option<(i64, Instant)>,
     /// Horizontal travel of the current trackpad scroll gesture (NaN once it turned vertical).
     swipe: f32,
     /// The doc pane's width, dragged by its left edge; kept while the app runs (the web keeps it per browser).
@@ -616,6 +618,7 @@ impl App {
             doc_bench: (0, Duration::ZERO),
             history: vec![],
             forward: vec![],
+            scroll_to: None,
             swipe: f32::NAN,
             doc_w: DOC_DEFAULT,
             resize_from: None,
@@ -1587,8 +1590,10 @@ impl App {
             self.notify.waits(&w, here);
             self.waits = w;
         }
-        let Some((room, thread)) = self.notify.tick(ctx, here, self.live, self.waiting, &self.rooms) else { return };
+        let Some((room, thread, msg)) = self.notify.tick(ctx, here, self.live, self.waiting, &self.rooms) else { return };
         self.reveal_room(ctx, &room, thread);
+        // the banner's message: the list scrolls to it once it is drawn (give up after 10 s: not in the pages loaded)
+        self.scroll_to = msg.map(|m| (m, Instant::now()));
     }
 
     /// The window forward (it may be hidden in the menu bar) on `room` and `thread`: a banner's or the panel's click.
@@ -2918,6 +2923,9 @@ impl App {
             return;
         };
         md::set_mentions(&room.members, &self.me); // whose @handles light up in the messages below
+        if self.scroll_to.is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(10)) {
+            self.scroll_to = None;
+        }
         let view_epic = match &self.view {
             View::Main => "main".to_string(),
             View::Epic(id) => id.clone(),
@@ -2966,7 +2974,13 @@ impl App {
                                 day_divider(ui, &day_label(d, today), p);
                             }
                             let cont = !new_day && prev.is_some_and(|pm| continues(pm, m));
+                            let top = ui.cursor().top();
                             self.message_row(ui, &room, m, cont, row_w, false, p);
+                            if self.scroll_to.is_some_and(|(id, _)| id == m.id) {
+                                let r = egui::Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
+                                ui.scroll_to_rect(r, Some(egui::Align::Center));
+                                self.scroll_to = None;
+                            }
                             if let (Some(f), Some(live)) = (footers.get(&m.id), &room.live) {
                                 live_ui::footer(ui, f, live, row_w, p, &mut self.hits);
                             } else if seen_at == Some(m.id) && !me.is_empty() && room.live.is_none() {
