@@ -61,6 +61,14 @@ impl Default for Prefs {
     }
 }
 
+struct PendingAlert {
+    book: String,
+    title: String,
+    thread: Option<String>,
+    msg: Option<i64>,
+    at: Instant,
+}
+
 /// Where the person is: the window has focus, the open room and thread, and whether that thread is on screen (Home
 /// is not over it).
 #[derive(Clone, Debug, Default)]
@@ -112,8 +120,8 @@ pub struct Notifier {
     done: VecDeque<String>,
     /// Per room, its warm socket's newest line for you not notified yet (and whether it names you): an alert's words.
     words: HashMap<String, (Line, bool, Instant)>,
-    /// `alert {book}`s waiting for their words: (book, title, when).
-    alerts: Vec<(String, String, Instant)>,
+    /// Socket alerts waiting for a message preview.
+    alerts: Vec<PendingAlert>,
     /// When each room last bannered.
     recent: HashMap<String, Instant>,
     chimed: Option<Instant>,
@@ -232,17 +240,17 @@ impl Notifier {
     }
 
     /// `/ws-me` `alert {book}`: something there is for you; its words come from a wait or the warm room, else plain.
-    pub fn alert(&mut self, book: String, title: String, here: &Here) {
+    pub fn alert(&mut self, book: String, title: String, thread: Option<String>, msg: Option<i64>, here: &Here) {
         let busy = self.recent.get(&book).is_some_and(|t| t.elapsed() < ROOM_QUIET);
-        if !self.on || busy || self.muted(&book) || here.room.as_deref() == Some(book.as_str()) || self.alerts.iter().any(|a| a.0 == book) {
+        if !self.on || busy || self.muted(&book) || here.room.as_deref() == Some(book.as_str()) || self.alerts.iter().any(|a| a.book == book) {
             return;
         }
-        self.alerts.push((book, title, Instant::now()));
+        self.alerts.push(PendingAlert { book, title, thread, msg, at: Instant::now() });
     }
 
     /// Something for you elsewhere (a wait, an alert): a banner unless you look at that thread.
     fn for_you(&mut self, room: &str, line: Line, here: &Here) {
-        self.alerts.retain(|a| a.0 != room); // its words are here
+        self.alerts.retain(|a| a.book != room || a.msg.is_some_and(|m| line.key != format!("{room} m{m}")));
         if self.muted(room) || !self.first(&line.key) {
             return;
         }
@@ -265,13 +273,14 @@ impl Notifier {
             crate::mac::dock_badge(label.as_deref());
             self.badge = label;
         }
-        let due: Vec<(String, String, Instant)> = self.alerts.extract_if(.., |a| a.2.elapsed() >= ALERT_WAIT).collect();
-        for (book, title, _) in due {
+        let due: Vec<_> = self.alerts.extract_if(.., |a| a.at.elapsed() >= ALERT_WAIT).collect();
+        for PendingAlert { book, title, thread, msg, .. } in due {
+            let key = msg.map(|m| format!("{book} m{m}"));
             let line = match self.words.remove(&book) {
-                Some((l, _, at)) if at.elapsed() < WORDS_FOR && !self.done.contains(&l.key) => l,
+                Some((l, _, at)) if at.elapsed() < WORDS_FOR && !self.done.contains(&l.key) && key.as_ref().is_none_or(|k| *k == l.key) => l,
                 _ => Line {
-                    key: format!("{book} alert {}", crate::live_ui::now_ms()),
-                    thread: "main".into(),
+                    key: key.unwrap_or_else(|| format!("{book} alert {}", crate::live_ui::now_ms())),
+                    thread: thread.unwrap_or_else(|| "main".into()),
                     title: if title.is_empty() { "deco.chat".into() } else { title },
                     body: tr("Nova mensagem pra você").into(),
                 },
@@ -623,17 +632,18 @@ mod tests {
         warm.messages.push(msg(2, "main", bia, "@aninha vem ver"));
         n.room(&warm, &away);
         assert!(n.sent.is_empty(), "a warm room's line waits for the server's alert");
-        n.alert("r3".into(), "Produto".into(), &away);
-        n.alert("r1".into(), "Aberta".into(), &away);
-        n.alerts.iter_mut().for_each(|a| a.2 -= ALERT_WAIT);
+        n.alert("r3".into(), "Produto".into(), None, None, &away);
+        n.alert("r1".into(), "Aberta".into(), None, None, &away);
+        n.alerts.iter_mut().for_each(|a| a.at -= ALERT_WAIT);
         n.tick(&ctx, &away, true, 0, &[]);
         assert_eq!(banners(&n), ["Bia · Produto"], "its words, and no alert for the open room");
-        n.alert("r3".into(), "Produto".into(), &away);
+        n.alert("r3".into(), "Produto".into(), None, None, &away);
         assert!(n.alerts.is_empty(), "≤1 per room every 20 s");
-        n.alert("r4".into(), "Suporte".into(), &away);
-        n.alerts.iter_mut().for_each(|a| a.2 -= ALERT_WAIT);
+        n.alert("r4".into(), "Suporte".into(), Some("thread4".into()), Some(42), &away);
+        n.alerts.iter_mut().for_each(|a| a.at -= ALERT_WAIT);
         n.tick(&ctx, &away, true, 0, &[]);
         assert_eq!(banners(&n)[1], "Suporte", "no words: the room's name");
+        assert!(matches!(n.sent.last(), Some(Sent::Banner { id, .. }) if id == "r4\tthread4\t42"));
     }
 
     #[test]
