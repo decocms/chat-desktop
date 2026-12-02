@@ -541,15 +541,15 @@ mod tests {
         assert_eq!(next_state(&State::Ready, &fixed, "0.3.0"), None);
     }
 
+    // unix only: the updater runs on macOS, and elsewhere `pid_alive` is a stub
+    #[cfg(unix)]
     #[test]
     fn live_pids() {
         assert!(pid_alive(std::process::id()));
-        if cfg!(unix) {
-            let mut child = std::process::Command::new("true").spawn().unwrap();
-            let pid = child.id();
-            child.wait().unwrap();
-            assert!(!pid_alive(pid), "a reaped child is gone");
-        }
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        assert!(!pid_alive(pid), "a reaped child is gone");
     }
 
     #[test]
