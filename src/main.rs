@@ -128,6 +128,8 @@ enum Ev {
     /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
     HomeInbox(inbox::InboxResult),
     HomeInboxFailed(String),
+    /// Who you can DM at once (/api/me people + friends): the new-message search.
+    Contacts(Vec<(String, String)>),
 }
 
 fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
@@ -163,6 +165,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Alert { book, title } => Ev::Alert { book, title },
                     live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
                     live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
+                    live::Out::Contacts(c) => Ev::Contacts(c),
                 });
                 ctx.request_repaint();
             })
@@ -373,6 +376,8 @@ struct App {
     waiting: u32,
     /// Those waits (/api/me): the menu bar panel's "Esperando você".
     waits: Vec<api::Wait>,
+    /// Who you can DM at once, from all your rooms and connections (/api/me): the new-message search.
+    contacts: Vec<(String, String)>,
     /// The rail cube's turn (while an agent works in one of your rooms).
     spin: cube::Spin,
     /// The Tema control's choice ("auto", "light", "dark"), kept in eframe storage.
@@ -605,6 +610,7 @@ impl App {
             offline: false,
             waiting: 0,
             waits: vec![],
+            contacts: vec![],
             spin: Default::default(),
             theme,
             view,
@@ -952,6 +958,7 @@ impl App {
                     self.inbox.error = Some(e);
                 }
                 Ev::Name(n) => self.my_name = n,
+                Ev::Contacts(c) => self.contacts = c,
                 Ev::Inbox(rooms) => {
                     // Reload the open room only when its activity moved.
                     let changed = |r: &RoomRef| {
