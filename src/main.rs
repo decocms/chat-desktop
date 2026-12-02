@@ -388,6 +388,9 @@ struct App {
     doc_bench: (u32, Duration),
     /// Where back goes: (room, view) before each navigation. Back = ⌘[, the mouse back button, a two-finger swipe right.
     history: Vec<(String, View)>,
+    /// Where forward goes: what back left (⌘], the mouse forward button, a two-finger swipe left); any new navigation
+    /// clears it, as a browser does.
+    forward: Vec<(String, View)>,
     /// Horizontal travel of the current trackpad scroll gesture (NaN once it turned vertical).
     swipe: f32,
     /// The doc pane's width, dragged by its left edge; kept while the app runs (the web keeps it per browser).
@@ -594,7 +597,8 @@ impl App {
             stash: HashMap::new(),
             doc_bench: (0, Duration::ZERO),
             history: vec![],
-            swipe: 0.0,
+            forward: vec![],
+            swipe: f32::NAN,
             doc_w: DOC_DEFAULT,
             resize_from: None,
             msg_scroll: 0.0,
@@ -697,6 +701,7 @@ impl App {
         if self.room_id.as_deref() != Some(id) {
             if let Some(old) = self.room_id.take() {
                 self.history.push((old.clone(), self.view.clone()));
+                self.forward.clear();
                 let docs = std::mem::take(&mut self.doc_apps).into_iter().map(|(k, d)| (k, d.park())).collect();
                 let parked = (docs, std::mem::take(&mut self.cards));
                 self.stash.insert(old, parked);
@@ -756,6 +761,7 @@ impl App {
         if self.view != view {
             if let Some(r) = &self.room_id {
                 self.history.push((r.clone(), self.view.clone()));
+                self.forward.clear();
             }
             self.view = view;
         }
@@ -763,38 +769,65 @@ impl App {
 
     /// Back: the previous room/view; with no history, a thread goes up to the main room.
     fn back(&mut self) {
+        let here = self.room_id.clone().map(|r| (r, self.view.clone()));
         match self.history.pop() {
-            Some((room, view)) => {
-                if self.room_id.as_deref() != Some(&room) {
-                    self.room_id = Some(room.clone());
-                    self.swap_room(&room);
-                    self.app = None;
-                    self.tx.send(Cmd::Room(room)).ok();
-                }
-                self.view = view;
+            Some(to) => {
+                self.forward.extend(here);
+                self.jump(to);
             }
-            None if self.view != View::Main => self.view = View::Main,
+            None if self.view != View::Main => {
+                self.forward.extend(here);
+                self.view = View::Main;
+            }
             None => {}
         }
     }
 
-    /// ⌘[ , the mouse back button, or a two-finger swipe right (natural scrolling) of 120 pt or more.
+    /// Forward: undoes a back.
+    fn forward(&mut self) {
+        if let Some(to) = self.forward.pop() {
+            if let Some(r) = &self.room_id {
+                self.history.push((r.clone(), self.view.clone()));
+            }
+            self.jump(to);
+        }
+    }
+
+    /// Back's and forward's move: that room (swapped in without touching either stack) and view.
+    fn jump(&mut self, (room, view): (String, View)) {
+        if self.room_id.as_deref() != Some(&room) {
+            self.room_id = Some(room.clone());
+            self.swap_room(&room);
+            self.app = None;
+            self.tx.send(Cmd::Room(room)).ok();
+        }
+        self.view = view;
+    }
+
+    /// Back: ⌘[ , the mouse back button, or a two-finger swipe right (natural scrolling) of 120 pt or more. Forward:
+    /// ⌘], the mouse forward button, a swipe left.
     fn back_input(&mut self, ctx: &egui::Context) {
-        let mut back = false;
+        let (mut back, mut fwd) = (false, false);
         ctx.input(|i| {
             back |= i.pointer.button_pressed(egui::PointerButton::Extra1);
+            fwd |= i.pointer.button_pressed(egui::PointerButton::Extra2);
             for e in &i.events {
                 match e {
                     egui::Event::Key { key: Key::OpenBracket, pressed: true, modifiers, .. }
                         if modifiers.command && !modifiers.shift => back = true,
+                    egui::Event::Key { key: Key::CloseBracket, pressed: true, modifiers, .. }
+                        if modifiers.command && !modifiers.shift => fwd = true,
                     // ponytail: any horizontal swipe counts, even over a horizontally scrolling block; scope it when one exists.
+                    // One gesture = Start..End; the momentum after the fingers lift comes with no Start and ends again, so
+                    // `swipe` is NaN outside a gesture (it counted twice: back went back two places).
                     egui::Event::MouseWheel { delta, phase, .. } => match phase {
                         egui::TouchPhase::Start => self.swipe = 0.0,
                         egui::TouchPhase::Move if delta.y.abs() > delta.x.abs() => self.swipe = f32::NAN,
                         egui::TouchPhase::Move => self.swipe += delta.x,
                         _ => {
                             back |= self.swipe >= 120.0;
-                            self.swipe = 0.0;
+                            fwd |= self.swipe <= -120.0;
+                            self.swipe = f32::NAN;
                         }
                     },
                     _ => {}
@@ -803,6 +836,8 @@ impl App {
         });
         if back {
             self.back();
+        } else if fwd {
+            self.forward();
         }
     }
 
