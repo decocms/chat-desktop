@@ -1,0 +1,539 @@
+//! The rail's folders, as the web's (app-navigation/AppNavigation.svelte, RailFolder.svelte, FolderMenu.svelte,
+//! FolderSettings.svelte, RoomMenu.svelte's Mover): the model is rail.rs, this draws it and makes its writes.
+//! A folder closed is one 36 pt tile (the first four rooms' icons 2×2, the red number of all its waits, the edge pill
+//! when any has news, the green speaker for a call); open, a 48 pt rounded block in sidebar-accent with the folder
+//! icon in its colour over its rooms. A click opens or closes it (per device: eframe storage `rail_open`, as the web's
+//! localStorage); a right click is its menu (mark read, settings, move, close all). Drag a tile (rooms and folders):
+//! on another room's middle it makes a folder, on a folder's it joins it, at an edge before/after, out of an open
+//! folder's box it leaves it. Writes go as the person (`POST /api/rail` with the whole rail, `POST
+//! /api/rail/folders/<id>` for name and colour), drawn at once and settled by /api/me (the server pokes `/ws-me` on
+//! every write, so other devices and the web follow); a failed save rolls back with the error.
+
+use crate::api::RoomRef;
+use crate::i18n::{tr, trf};
+use crate::icons::{self, Icon};
+use crate::live_ui;
+use crate::rail::{self, Hit, Intent, Item, Shape, Source};
+use crate::theme::Palette;
+use crate::{App, View, avatar};
+use egui::{Color32, CornerRadius, Id, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+/// eframe storage: the folders open on this device.
+// ponytail: one list for every account on this device; folder ids are random per person, so they never collide.
+pub const OPEN_KEY: &str = "rail_open";
+
+#[derive(Default)]
+pub struct RailUi {
+    /// The folders open on this device.
+    pub open: HashSet<String>,
+    /// A change drawn before the server has it (cleared once /api/me agrees, a failure, or after 10 s, as the web's).
+    pub local: Option<(Shape, Instant)>,
+    drag: Option<Drag>,
+    /// The tiles as drawn on the last frame (drop_intent's input).
+    hits: Vec<Hit>,
+    /// "Configurações da pasta" open: (folder, name, tint, saving, error).
+    settings: Option<Settings>,
+    /// For the probe: the first room standing alone on the rail and the first folder.
+    pub first_loose: Option<String>,
+    pub first_folder: Option<String>,
+}
+
+impl RailUi {
+    pub fn new(open: HashSet<String>) -> Self {
+        Self { open, ..Default::default() }
+    }
+}
+
+struct Drag {
+    id: String,
+    folder: bool,
+    base: Shape,
+    intent: Option<Intent>,
+    preview: Option<Shape>,
+    /// Where the tile was grabbed, from its top left.
+    grab: Vec2,
+}
+
+struct Settings {
+    id: String,
+    name: String,
+    tint: Option<String>,
+    busy: bool,
+    error: Option<String>,
+}
+
+/// A closed folder's signals as one room's (RailFolder folderSignals): news from people over agents, every wait,
+/// everyone in a call; no ✻.
+fn signals(rooms: &[&RoomRef]) -> RoomRef {
+    let unread = if rooms.iter().any(|r| r.unread.as_deref() == Some("human")) {
+        Some("human".into())
+    } else if rooms.iter().any(|r| r.unread.is_some()) {
+        Some("agent".into())
+    } else {
+        None
+    };
+    let mut names: Vec<&str> = vec![];
+    for n in rooms.iter().filter_map(|r| r.call.as_deref()).flat_map(|c| c.split(", ")) {
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    RoomRef { unread, waits: rooms.iter().map(|r| r.waits).sum(), call: (!names.is_empty()).then(|| names.join(", ")), ..Default::default() }
+}
+
+fn folder_name(f: Option<&rail::Folder>) -> String {
+    f.and_then(|f| f.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| tr("Pasta").into())
+}
+
+impl App {
+    /// The rail as /api/me has it.
+    pub(crate) fn server_shape(&self) -> Shape {
+        rail::shape_of(&self.rooms, &self.folders)
+    }
+
+    /// The rail as drawn: the drag's preview, else a change not yet saved, else the server's.
+    fn rail_shape(&self) -> Shape {
+        let d = self.rail_ui.drag.as_ref().and_then(|d| d.preview.clone());
+        d.or_else(|| self.rail_ui.local.as_ref().map(|(s, _)| s.clone())).unwrap_or_else(|| self.server_shape())
+    }
+
+    /// The rail's list (the rooms and folders under the cube): returns true while a ✻ turns.
+    pub(crate) fn rail_list(&mut self, ui: &mut egui::Ui, p: &Palette, star: f32, still: bool) -> bool {
+        if self.rail_ui.local.as_ref().is_some_and(|(s, at)| *s == self.server_shape() || at.elapsed() > Duration::from_secs(10)) {
+            self.rail_ui.local = None;
+        }
+        let shape = self.rail_shape();
+        let rooms = self.rooms.clone();
+        let by_id: HashMap<&str, &RoomRef> = rooms.iter().map(|r| (r.room_id.as_str(), r)).collect();
+        let dragging = self.rail_ui.drag.as_ref().map(|d| d.id.clone());
+        // what the drop would do: the room or folder it would go into gets an outline
+        let into = self.rail_ui.drag.as_ref().and_then(|d| match &d.intent {
+            Some(Intent::Combine(t)) => Some(t.clone()),
+            Some(Intent::Place { into: Some(f), .. }) if Some(f) != rail::folder_of(&d.base, &d.id).as_ref() => Some(f.clone()),
+            _ => None,
+        });
+        let outline = |ui: &egui::Ui, r: Rect, radius: f32| ui.painter().rect_stroke(r.expand(2.0), radius + 2.0, Stroke::new(2.0, p.foreground), egui::StrokeKind::Outside);
+        let mut hits = vec![];
+        let mut moving = false;
+        let (mut first_loose, mut first_folder) = (None, None);
+        for item in &shape {
+            match item {
+                Item::Room(id) => {
+                    let Some(r) = by_id.get(id.as_str()) else { continue };
+                    let (row, _) = ui.allocate_exact_size(vec2(68.0, 36.0), Sense::hover());
+                    if dragging.as_deref() == Some(id) {
+                        continue; // its place, left empty while it follows the pointer
+                    }
+                    let tile = Rect::from_center_size(row.center(), Vec2::splat(36.0));
+                    moving |= self.rail_room(ui, r, row, star, still, p);
+                    if into.as_deref() == Some(id) {
+                        outline(ui, tile, 12.0);
+                    }
+                    if first_loose.is_none() && self.room_id.as_deref() != Some(id) {
+                        first_loose = Some(id.clone());
+                        self.hits.insert("rail_loose".into(), tile);
+                    }
+                    hits.push(Hit { id: id.clone(), folder: false, inside: None, top: tile.top(), bottom: tile.bottom(), head: None });
+                }
+                Item::Folder { id, rooms: ids } => {
+                    let members: Vec<&RoomRef> = ids.iter().filter_map(|i| by_id.get(i.as_str()).copied()).collect();
+                    if members.is_empty() {
+                        continue;
+                    }
+                    let open = self.rail_ui.open.contains(id);
+                    let t = if still { open as u8 as f32 } else { ui.ctx().animate_bool_with_time(Id::new(("rail_folder_open", id)), open, 0.2) };
+                    let h = 36.0 + t * (12.0 + 46.0 * members.len() as f32);
+                    let (row, _) = ui.allocate_exact_size(vec2(68.0, h), Sense::hover());
+                    if dragging.as_deref() == Some(id) {
+                        continue;
+                    }
+                    let block = Rect::from_min_size(pos2(row.center().x - 24.0, row.top()), vec2(48.0, h));
+                    let head = Rect::from_center_size(pos2(row.center().x, row.top() + 6.0 * t + 18.0), Vec2::splat(36.0));
+                    if t > 0.0 {
+                        ui.painter().rect_filled(block, 16.0, p.sidebar_accent.gamma_multiply(t));
+                    }
+                    let folder = self.folders.iter().find(|f| f.id == *id).cloned();
+                    moving |= self.rail_folder_head(ui, id, folder.as_ref(), &members, row.left(), head, open, star, p);
+                    if into.as_deref() == Some(id) {
+                        outline(ui, if open { block } else { head }, if open { 16.0 } else { 12.0 });
+                    }
+                    if first_folder.is_none() {
+                        first_folder = Some(id.clone());
+                        self.hits.insert("rail_folder".into(), head);
+                    }
+                    hits.push(Hit { id: id.clone(), folder: true, inside: None, top: block.top(), bottom: block.bottom(), head: open.then_some((head.top(), head.bottom())) });
+                    if t <= 0.0 {
+                        continue;
+                    }
+                    // its rooms, under the head, clipped to the block while it opens or closes
+                    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(block));
+                    inner.set_clip_rect(block.intersect(ui.clip_rect()));
+                    inner.set_opacity(t);
+                    for (k, r) in members.iter().enumerate() {
+                        let tile = Rect::from_center_size(pos2(row.center().x, head.bottom() + 28.0 + 46.0 * k as f32), Vec2::splat(36.0));
+                        if dragging.as_deref() == Some(r.room_id.as_str()) {
+                            continue;
+                        }
+                        let rrow = Rect::from_min_max(pos2(row.left(), tile.top()), pos2(row.right(), tile.bottom()));
+                        moving |= self.rail_room(&mut inner, r, rrow, star, still, p);
+                        if open {
+                            hits.push(Hit { id: r.room_id.clone(), folder: false, inside: Some(id.clone()), top: tile.top(), bottom: tile.bottom(), head: None });
+                        }
+                    }
+                }
+            }
+        }
+        self.rail_ui.hits = hits;
+        (self.rail_ui.first_loose, self.rail_ui.first_folder) = (first_loose, first_folder);
+        self.rail_drag(ui.ctx(), p);
+        self.folder_settings(ui.ctx(), p);
+        moving
+    }
+
+    /// One room tile (RailRoom): its icon or marble, the edge marks, its tooltip; a click opens it, a right click is
+    /// its menu, a drag moves it. True while its ✻ turns.
+    fn rail_room(&mut self, ui: &mut egui::Ui, r: &RoomRef, row: Rect, star: f32, still: bool, p: &Palette) -> bool {
+        let tile = Rect::from_center_size(row.center(), Vec2::splat(36.0));
+        let selected = !self.nav.home && self.room_id.as_deref() == Some(&r.room_id);
+        let resp = ui.interact(row, Id::new(("rail_room", &r.room_id)), Sense::click_and_drag());
+        let painter = ui.painter();
+        if avatar::paint_room(ui.ctx(), painter, tile, &r.title, 11.0, r.icon.map(|v| (r.room_id.as_str(), v))) {
+            self.hits.insert("rail_icon".into(), tile);
+        }
+        let turning = live_ui::rail_badges(painter, tile, row.left(), r, selected, star, p, &mut self.hits) && !still;
+        if selected {
+            let bar = Rect::from_min_size(pos2(row.left(), row.center().y - 12.0), vec2(3.0, 24.0));
+            painter.rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, p.foreground);
+        } else if resp.hovered() && r.unread.is_none() && self.rail_ui.drag.is_none() {
+            let bar = Rect::from_min_size(pos2(row.left(), row.center().y - 4.0), vec2(4.0, 8.0));
+            painter.rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, p.muted_fg);
+        }
+        let muted = self.notify.muted(&r.room_id);
+        let tip = if muted { format!("{}\n{}", live_ui::rail_tip(r), tr("Notificações silenciadas")) } else { live_ui::rail_tip(r) };
+        let resp = if self.rail_ui.drag.is_none() { resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            self.rail_grab(ui.ctx(), &r.room_id, false, tile);
+        }
+        if resp.clicked() {
+            // the room already open: back to its main thread (out of the epic on screen)
+            let same = self.room_id.as_deref() == Some(r.room_id.as_str()) && !self.nav.home;
+            self.open_room(&r.room_id);
+            if same {
+                self.go(View::Main);
+            }
+        }
+        // right click: this room's banners and sound (notify.rs), and where it sits (RoomMenu's Mover)
+        resp.context_menu(|ui| {
+            let label = if muted { "Ativar notificações" } else { "Silenciar notificações" };
+            if ui.button(tr(label)).clicked() {
+                self.notify.set_muted(&r.room_id, !muted);
+                ui.close();
+            }
+            ui.menu_button(tr("Mover"), |ui| self.move_menu(ui, &r.room_id, p));
+        });
+        turning
+    }
+
+    /// RoomMenu's Mover: up, down, into one of your folders, a new folder, out of its folder.
+    fn move_menu(&mut self, ui: &mut egui::Ui, room: &str, p: &Palette) {
+        let shape = self.rail_shape();
+        let inside = rail::folder_of(&shape, room);
+        let mut next = None;
+        if ui.add_enabled(rail::can_step(&shape, room, -1), egui::Button::new(tr("Para cima"))).clicked() {
+            next = Some(rail::step(&shape, room, -1));
+        }
+        if ui.add_enabled(rail::can_step(&shape, room, 1), egui::Button::new(tr("Para baixo"))).clicked() {
+            next = Some(rail::step(&shape, room, 1));
+        }
+        ui.separator();
+        for f in self.folders.clone().iter().filter(|f| Some(&f.id) != inside.as_ref() && rail::rooms_of(&shape, &f.id).len() > 0) {
+            let color = rail::tint_color(f.tint.as_deref()).unwrap_or(p.muted_fg);
+            let r = ui.horizontal(|ui| {
+                icons::icon(ui, Icon::Folder, 16.0, color);
+                ui.button(folder_name(Some(f)))
+            });
+            if r.inner.clicked() {
+                next = Some(rail::move_to_folder(&shape, room, &f.id));
+            }
+        }
+        if ui.button(tr("Nova pasta")).clicked() {
+            let id = rail::new_folder_id(&crate::random_bytes(11));
+            self.set_open(&id, true);
+            next = Some(rail::new_folder(&shape, room, &id));
+        }
+        if inside.is_some() && ui.button(tr("Tirar da pasta")).clicked() {
+            next = Some(rail::take_out(&shape, room));
+        }
+        if let Some(n) = next {
+            ui.close();
+            self.save_rail(n);
+        }
+    }
+
+    /// A folder's head (RailFolder): closed, the tile with its rooms 2×2 and their signals; open, the folder icon in
+    /// its colour. A click opens or closes it, a right click is its menu, a drag moves it. True while ✻ turns.
+    #[allow(clippy::too_many_arguments)]
+    fn rail_folder_head(&mut self, ui: &mut egui::Ui, id: &str, folder: Option<&rail::Folder>, rooms: &[&RoomRef], edge: f32, head: Rect, open: bool, star: f32, p: &Palette) -> bool {
+        let resp = ui.interact(head, Id::new(("rail_folder", id)), Sense::click_and_drag());
+        let hover = resp.hovered() && self.rail_ui.drag.is_none();
+        let painter = ui.painter();
+        let fill = match (open, hover) {
+            (true, true) => p.sidebar,
+            (true, false) => Color32::TRANSPARENT,
+            (false, true) => p.muted,
+            (false, false) => p.sidebar_accent,
+        };
+        painter.rect_filled(head, 12.0, fill);
+        let name = folder_name(folder);
+        let sig = signals(rooms);
+        let selected = !self.nav.home && rooms.iter().any(|r| Some(r.room_id.as_str()) == self.room_id.as_deref());
+        if open {
+            let color = rail::tint_color(folder.and_then(|f| f.tint.as_deref())).unwrap_or(p.muted_fg);
+            icons::paint(painter, head, Icon::Folder, 20.0, color);
+        } else {
+            // grid-cols-2 gap-1 p-1 of 12 pt marks (RoomMark 3xs), centred in the tile
+            for (k, r) in rooms.iter().take(4).enumerate() {
+                let cell = Rect::from_min_size(head.center() + vec2(-14.0 + 16.0 * (k % 2) as f32, -14.0 + 16.0 * (k / 2) as f32), Vec2::splat(12.0));
+                avatar::paint_room(ui.ctx(), painter, cell, &r.title, 3.0, r.icon.map(|v| (r.room_id.as_str(), v)));
+            }
+            live_ui::rail_badges(painter, head, edge, &sig, selected, star, p, &mut self.hits);
+            if selected {
+                let bar = Rect::from_min_size(pos2(edge, head.center().y - 12.0), vec2(3.0, 24.0));
+                painter.rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, p.foreground);
+            }
+        }
+        let n = rooms.len().to_string();
+        let mut details = vec![trf(if rooms.len() == 1 { "{n} sala" } else { "{n} salas" }, &[("n", &n)])];
+        if let Some(c) = &sig.call {
+            details.push(tr("Na call: {names}").replace("{names}", c));
+        }
+        if sig.waits > 0 {
+            details.push(tr("{n} esperando você").replace("{n}", &sig.waits.to_string()));
+        } else if let Some(u) = sig.unread.as_deref() {
+            details.push(tr(if u == "human" { "mensagens novas de pessoas" } else { "só agents escreveram" }).into());
+        }
+        let resp = if self.rail_ui.drag.is_none() { resp.on_hover_text(format!("{name}\n{}", details.join(" · "))).on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+        if resp.drag_started_by(egui::PointerButton::Primary) {
+            self.rail_grab(ui.ctx(), id, true, head);
+        }
+        if resp.clicked() {
+            self.set_open(id, !open);
+        }
+        resp.context_menu(|ui| self.folder_menu(ui, id, folder, rooms, &sig));
+        false
+    }
+
+    /// The folder's menu (FolderMenu): mark all its rooms read, its settings, move it, close every folder.
+    fn folder_menu(&mut self, ui: &mut egui::Ui, id: &str, folder: Option<&rail::Folder>, rooms: &[&RoomRef], sig: &RoomRef) {
+        let news = sig.unread.is_some() || sig.waits > 0;
+        if ui.add_enabled(news, egui::Button::new(tr("Marcar pasta como lida"))).clicked() {
+            let ids: Vec<String> = rooms.iter().map(|r| r.room_id.clone()).collect();
+            self.person_write("rail_read", ids.join(","), move |pe| {
+                for r in &ids {
+                    pe.api_post(&format!("/api/books/{r}/read"), json!({}))?;
+                }
+                Ok(json!({}))
+            });
+            ui.close();
+        }
+        ui.separator();
+        if ui.button(tr("Configurações da pasta…")).clicked() {
+            self.rail_ui.settings = Some(Settings {
+                id: id.into(),
+                name: folder.and_then(|f| f.name.clone()).unwrap_or_default(),
+                tint: folder.and_then(|f| f.tint.clone()).filter(|t| rail::TINTS.contains(&t.as_str())),
+                busy: false,
+                error: None,
+            });
+            ui.close();
+        }
+        let shape = self.rail_shape();
+        ui.menu_button(tr("Mover"), |ui| {
+            for (label, d) in [("Para cima", -1), ("Para baixo", 1)] {
+                if ui.add_enabled(rail::can_step(&shape, id, d), egui::Button::new(tr(label))).clicked() {
+                    self.save_rail(rail::step(&shape, id, d));
+                    ui.close();
+                }
+            }
+        });
+        ui.separator();
+        if ui.add_enabled(!self.rail_ui.open.is_empty(), egui::Button::new(tr("Fechar todas as pastas"))).clicked() {
+            self.rail_ui.open.clear();
+            ui.close();
+        }
+    }
+
+    pub(crate) fn set_open(&mut self, id: &str, open: bool) {
+        if open {
+            self.rail_ui.open.insert(id.into());
+        } else {
+            self.rail_ui.open.remove(id);
+        }
+    }
+
+    /// A tile's drag began (egui's threshold: a few points of travel with the button down).
+    fn rail_grab(&mut self, ctx: &egui::Context, id: &str, folder: bool, tile: Rect) {
+        let at = ctx.input(|i| i.pointer.press_origin()).unwrap_or(tile.center());
+        self.rail_ui.drag = Some(Drag { id: id.into(), folder, base: self.rail_shape(), intent: None, preview: None, grab: at - tile.min });
+    }
+
+    /// While a tile is dragged: where it would land (rail.rs drop_intent on the tiles as drawn), the preview when it
+    /// stays in its own list, the tile under the pointer; on release the change is saved, Esc cancels.
+    fn rail_drag(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(d) = self.rail_ui.drag.as_mut() else { return };
+        let (pos, down, esc) = ctx.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.key_pressed(egui::Key::Escape)));
+        if esc {
+            self.rail_ui.drag = None;
+            return;
+        }
+        if let Some(pos) = pos {
+            let inside = rail::folder_of(&d.base, &d.id);
+            let source = Source { id: &d.id, folder: d.folder, inside: inside.as_deref() };
+            let next = rail::drop_intent(&source, pos.y, &self.rail_ui.hits);
+            if rail::previewable(&d.base, &d.id, next.as_ref()) {
+                d.preview = next.as_ref().map(|n| rail::apply(&d.base, &d.id, n, &d.id));
+            }
+            d.intent = next;
+            if down {
+                // the tile follows the pointer, over everything
+                let tile = Rect::from_min_size(pos - d.grab, Vec2::splat(36.0));
+                let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("rail_drag")));
+                if d.folder {
+                    painter.rect_filled(tile, 12.0, p.sidebar_accent);
+                    let rooms = rail::rooms_of(&d.base, &d.id).to_vec();
+                    for (k, id) in rooms.iter().take(4).enumerate() {
+                        let r = self.rooms.iter().find(|r| r.room_id == *id);
+                        let cell = Rect::from_min_size(tile.center() + vec2(-14.0 + 16.0 * (k % 2) as f32, -14.0 + 16.0 * (k / 2) as f32), Vec2::splat(12.0));
+                        avatar::paint_room(ctx, &painter, cell, r.map_or("", |r| r.title.as_str()), 3.0, r.and_then(|r| r.icon.map(|v| (r.room_id.as_str(), v))));
+                    }
+                } else if let Some(r) = self.rooms.iter().find(|r| r.room_id == d.id) {
+                    avatar::paint_room(ctx, &painter, tile, &r.title, 11.0, r.icon.map(|v| (r.room_id.as_str(), v)));
+                }
+                ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                ctx.request_repaint();
+                return;
+            }
+        }
+        // let go: the change, from the rail as it was when the drag began
+        let Some(d) = self.rail_ui.drag.take() else { return };
+        let Some(intent) = d.intent else { return };
+        let next = rail::apply(&d.base, &d.id, &intent, &rail::new_folder_id(&crate::random_bytes(11)));
+        if next != d.base {
+            self.save_rail(next);
+        }
+    }
+
+    /// The whole rail, saved (`POST /api/rail`): drawn at once, settled by /api/me.
+    pub(crate) fn save_rail(&mut self, next: Shape) {
+        if next == self.rail_shape() && self.rail_ui.drag.is_none() {
+            return;
+        }
+        self.rail_ui.local = Some((next.clone(), Instant::now()));
+        let body = rail::body(&next);
+        self.person_write("rail", body.to_string(), move |pe| pe.api_post("/api/rail", body));
+    }
+
+    /// A rail write answered (panels.rs nav_frame): read /api/me now (the server also pokes `/ws-me`); a failure
+    /// rolls the rail back and says why.
+    pub(crate) fn rail_wrote(&mut self, kind: &str, r: Result<serde_json::Value, String>) {
+        self.nav.busy = false;
+        match (kind, r) {
+            (_, Ok(_)) => {
+                if let Some(s) = self.rail_ui.settings.take_if(|s| s.busy && kind == "rail_folder") {
+                    if let Some(f) = self.folders.iter_mut().find(|f| f.id == s.id) {
+                        (f.name, f.tint) = (rail::clean_name(&s.name), s.tint);
+                    }
+                }
+                self.tx.send(crate::Cmd::Me).ok();
+            }
+            ("rail_folder", Err(e)) => {
+                if let Some(s) = self.rail_ui.settings.as_mut() {
+                    (s.busy, s.error) = (false, Some(trf("Não deu pra salvar a pasta: {e}", &[("e", &e)])));
+                }
+            }
+            (_, Err(e)) => {
+                eprintln!("error: {kind}: {e}");
+                self.rail_ui.local = None;
+                self.error = Some(trf("Não deu pra salvar o rail: {e}", &[("e", &e)]));
+            }
+        }
+    }
+
+    /// "Configurações da pasta": its name and colour, yours only (`POST /api/rail/folders/<id>`).
+    fn folder_settings(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(mut s) = self.rail_ui.settings.take() else { return };
+        let mut close = false;
+        let frame = egui::Frame::new().fill(p.card).corner_radius(16.0).stroke(Stroke::new(1.0, p.border)).inner_margin(egui::Margin::same(20));
+        let modal = egui::Modal::new(Id::new("folder_settings")).frame(frame).show(ctx, |ui| {
+            ui.set_width(360.0);
+            self.hits.insert("folder_settings".into(), ui.max_rect());
+            ui.label(egui::RichText::new(tr("Configurações da pasta")).font(crate::md::semibold(18.0)));
+            ui.add_space(12.0);
+            ui.label(egui::RichText::new(tr("Nome")).font(crate::md::semibold(13.0)));
+            ui.add_space(4.0);
+            let r = crate::panels::field(ui, &mut s.name, tr("Pasta"), "folder_name", 1);
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            self.hits.insert("folder_name".into(), r.rect);
+            ui.add_space(12.0);
+            ui.label(egui::RichText::new(tr("Cor")).font(crate::md::semibold(13.0)));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for t in std::iter::once(None).chain(rail::TINTS.iter().map(|t| Some(*t))) {
+                    let (cell, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+                    let resp = resp.on_hover_text(tr(rail::tint_name(t))).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let dot = Rect::from_center_size(cell.center(), Vec2::splat(24.0));
+                    match rail::tint_color(t) {
+                        Some(c) => {
+                            ui.painter().circle_filled(dot.center(), 12.0, c);
+                        }
+                        None => {
+                            ui.painter().circle_filled(dot.center(), 12.0, p.background);
+                            ui.painter().circle_stroke(dot.center(), 11.5, Stroke::new(1.0, p.muted_fg));
+                        }
+                    }
+                    if s.tint.as_deref() == t {
+                        ui.painter().circle_stroke(cell.center(), 15.0, Stroke::new(2.0, p.foreground));
+                    }
+                    self.hits.insert(format!("folder_tint_{}", t.unwrap_or("none")), cell);
+                    if resp.clicked() && !s.busy {
+                        s.tint = t.map(Into::into);
+                    }
+                }
+            });
+            ui.add_space(14.0);
+            let mut save = enter;
+            ui.horizontal(|ui| {
+                if crate::panels::button(ui, tr("Cancelar"), false, p).clicked() {
+                    close = true;
+                }
+                let b = crate::panels::button(ui, tr("Salvar"), true, p);
+                self.hits.insert("folder_save".into(), b.rect);
+                save |= b.clicked();
+            });
+            if let Some(e) = &s.error {
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(e).size(13.0).color(p.destructive));
+            }
+            if save && !s.busy {
+                (s.busy, s.error) = (true, None);
+                let (id, body) = (s.id.clone(), json!({"name": rail::clean_name(&s.name), "tint": s.tint}));
+                self.person_write("rail_folder", format!("{id} {body}"), move |pe| pe.api_post(&format!("/api/rail/folders/{id}"), body));
+            }
+        });
+        if !(close || modal.should_close()) {
+            self.rail_ui.settings = Some(s);
+        }
+    }
+
+    /// /api/me's folders (`DECO_RAIL_OPEN=all`: scripted runs draw them all open).
+    pub(crate) fn folders_arrived(&mut self, folders: Vec<rail::Folder>) {
+        if std::env::var("DECO_RAIL_OPEN").as_deref() == Ok("all") {
+            self.rail_ui.open.extend(folders.iter().map(|f| f.id.clone()));
+        }
+        self.folders = folders;
+    }
+}

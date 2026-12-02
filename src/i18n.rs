@@ -6,6 +6,29 @@ use std::sync::OnceLock;
 
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
+    // rail folders (web app-navigation/RailFolder, FolderMenu, FolderSettings, RoomMenu's Mover)
+    ("Pasta", "Folder"),
+    ("{n} sala", "{n} room"),
+    ("{n} salas", "{n} rooms"),
+    ("Marcar pasta como lida", "Mark folder as read"),
+    ("Configurações da pasta…", "Folder settings…"),
+    ("Configurações da pasta", "Folder settings"),
+    ("Mover", "Move"),
+    ("Para cima", "Up"),
+    ("Para baixo", "Down"),
+    ("Fechar todas as pastas", "Close all folders"),
+    ("Nova pasta", "New folder"),
+    ("Tirar da pasta", "Remove from folder"),
+    ("Cor", "Color"),
+    ("Sem cor", "No color"),
+    ("Azul", "Blue"),
+    ("Verde", "Green"),
+    ("Amarelo", "Yellow"),
+    ("Laranja", "Orange"),
+    ("Rosa", "Pink"),
+    ("Roxo", "Purple"),
+    ("Não deu pra salvar o rail: {e}", "Could not save the rail: {e}"),
+    ("Não deu pra salvar a pasta: {e}", "Could not save the folder: {e}"),
     // the foot's agent picker (web agents/roomCopy.ts, AgentFoot)
     ("Seus agents nesta sala", "Your agents in this room"),
     ("{name} nesta sala", "{name} in this room"),
@@ -270,6 +293,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Mande algo na caixa acima. Quando alguém precisar de você, aparece aqui.", "Send something in the box above. When someone needs you, it shows up here."),
     ("Mensagens diretas", "Direct messages"),
     ("Você", "You"),
+    ("Conversas", "Conversations"),
     ("Pra você", "For you"),
     ("O que vamos resolver?", "What are we getting done?"),
     // panels

@@ -54,9 +54,7 @@ impl Client {
             s = read_session()?;
         }
         let email = s.access_token.split(':').next().unwrap_or("").to_string();
-        let http = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(60))
-            .build()?;
+        let http = crate::person::http()?;
         Ok(Self {
             http,
             origin: s.origin.unwrap_or_else(|| "https://chat.decocms.com".into()),
@@ -111,6 +109,7 @@ impl Client {
         let res = self
             .http
             .post(format!("{}/mcp", self.origin))
+            .timeout(Duration::from_secs(60))
             .bearer_auth(&token)
             .header("mcp-session-id", &self.session_id)
             .json(&body)
@@ -168,6 +167,12 @@ pub struct RoomRef {
     pub last_text: String,
     #[serde(default)]
     pub last_agent: bool,
+    /// Live (/api/me `position`): the room's place on your rail (rail.rs orders rooms and folders by it).
+    #[serde(default)]
+    pub position: Option<f64>,
+    /// Live (/api/me `rail_folder`): the folder of yours on the rail this room is in (rail.rs).
+    #[serde(default)]
+    pub rail_folder: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
