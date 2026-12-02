@@ -81,6 +81,17 @@ fn drag(from: Pos2, dx: f32) -> Vec<Vec<Event>> {
     f
 }
 
+/// Press at `from`, move to `to` in a few steps, hold a moment there, let go (a rail tile's drag).
+fn drag_to(from: Pos2, to: Pos2) -> Vec<Vec<Event>> {
+    let b = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let mut f = vec![vec![Event::PointerMoved(from)], vec![b(from, true)]];
+    for i in 1..=10 {
+        f.push(vec![Event::PointerMoved(from + (to - from) * i as f32 / 10.0)]);
+    }
+    f.extend([vec![], vec![], vec![b(to, false)]]);
+    f
+}
+
 fn wheel(at: Pos2, delta: Vec2) -> Vec<Vec<Event>> {
     let w = |phase, d| Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: d, phase, modifiers: Modifiers::NONE };
     let mut f = vec![vec![Event::PointerMoved(at)], vec![w(TouchPhase::Start, Vec2::ZERO)]];
@@ -142,6 +153,8 @@ impl Probe {
             "message_hover_toolbar" => at("message").map(|m| vec![vec![Event::PointerMoved(m)], vec![], vec![]]),
             // the app checks wait for their targets in `flow` (None here keeps the probe waiting)
             "write_app_post" | "app_pin_opens" => None,
+            // folders.rs: the first room alone on the rail dragged onto the middle of the first folder (joins it)
+            "write_rail_folder" => at("rail_loose").zip(at("rail_folder")).map(|(a, b)| drag_to(a, b)),
             _ => Some(vec![]),
         };
         let cmd = |k| steps(key(k, Modifiers::COMMAND));
@@ -185,6 +198,7 @@ impl Probe {
             // question; a pinned app's row in the sidebar opens it
             "write_app_post" => hits.contains_key("app_ready").then(|| [tap("app_allow"), wait(30)].concat()),
             "app_pin_opens" => hits.contains_key("pin_app").then(|| [tap("pin_app"), wait(30)].concat()),
+            "write_rail_folder" => script.clone().map(|s| [steps(s), wait(10)].concat()),
             w if w.starts_with("write_") => Some(crate::actions::probe_script(w)),
             // the doc side (doc_edit.rs, board.rs): these write to the bench's local room, as the web's checks do
             "doc_edit_saves" => Some([tap("doc_edit"), wait(5), tap("doc_editor"), text(" Editado pelo desktop"), wait(40), tap("doc_edit"), wait(10)].concat()),

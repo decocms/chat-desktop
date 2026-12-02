@@ -203,6 +203,7 @@ impl App {
                     self.nav.files.insert(id, data);
                 }
                 Job::Write("reminder") => self.reminder_saved(r),
+                Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
                 Job::App(generation) => self.app_answered(generation, r),
                 Job::Resolve(items) => {
                     if let Err(e) = &r {

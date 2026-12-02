@@ -513,6 +513,8 @@ fn rooms(books: &[Value], seen: &HashMap<String, i64>, waits: &[Value]) -> Vec<R
                 last_by_name: b["last_by_name"].as_str().unwrap_or("").to_string(),
                 last_text: b["last_text"].as_str().unwrap_or("").to_string(),
                 last_agent: n(b, "last_agent") == 1,
+                position: b["position"].as_f64(),
+                rail_folder: b["rail_folder"].as_str().filter(|f| !f.is_empty()).map(Into::into),
                 room_id: id,
             }
         })
@@ -524,6 +526,8 @@ fn rooms(books: &[Value], seen: &HashMap<String, i64>, waits: &[Value]) -> Vec<R
 pub enum Out {
     Room(Room),
     Rooms(Vec<RoomRef>),
+    /// /api/me's `folders` (yours on the rail; none from a server before folders), sent just before its `Rooms`.
+    Folders(Vec<crate::rail::Folder>),
     /// The person's email (/api/me), for when there is no CLI session to tell it.
     Me(String),
     /// The person's full name (/api/me): the sidebar foot's.
@@ -982,6 +986,7 @@ impl<F: Fn(Out)> Worker<F> {
                     self.books = me["books"].as_array().cloned().unwrap_or_default();
                     self.waits = me["waits"].as_array().cloned().unwrap_or_default();
                     (self.on)(Out::Waiting(self.waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()));
+                    (self.on)(Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()));
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
                     self.me_raw = me;
                     // what you see changed: the open home's Inbox too (the same trigger), not more often than INBOX_GAP

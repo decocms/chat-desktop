@@ -11,6 +11,7 @@ mod cube;
 mod composer;
 mod doc_edit;
 mod emoji;
+mod folders;
 mod i18n;
 mod icons;
 mod inbox;
@@ -41,6 +42,7 @@ mod panels;
 mod people;
 mod person;
 mod probe;
+mod rail;
 mod rooms;
 mod skeleton;
 mod theme;
@@ -128,6 +130,8 @@ enum Ev {
     /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
     HomeInbox(inbox::InboxResult),
     HomeInboxFailed(String),
+    /// Your folders on the rail (/api/me `folders`), just before its rooms (`Inbox`).
+    Folders(Vec<rail::Folder>),
 }
 
 fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
@@ -155,6 +159,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Name(n) => Ev::Name(n),
                     live::Out::Room(r) => Ev::Room(r),
                     live::Out::Rooms(r) => Ev::Inbox(r),
+                    live::Out::Folders(f) => Ev::Folders(f),
                     live::Out::Error(e) => Ev::Error(e),
                     live::Out::Done(m) => Ev::Done(m),
                     live::Out::Agents(b) => Ev::Agents(b),
@@ -329,6 +334,8 @@ struct Cache {
     room_id: Option<String>,
     /// Your full name (/api/me), for the sidebar foot.
     name: String,
+    /// Your folders on the rail (/api/me); the rooms carry which one they are in.
+    folders: Vec<rail::Folder>,
 }
 
 const THEME_KEY: &str = "theme";
@@ -362,7 +369,12 @@ struct App {
     /// Reading live as the person. A normal launch without it shows only the login screen (login.rs).
     live: bool,
     login: login::State,
+    /// The rail's rooms, in its order (a folder's rooms where the folder is: rail.rs `flat`).
     rooms: Vec<RoomRef>,
+    /// Your folders on the rail (/api/me `folders`).
+    folders: Vec<rail::Folder>,
+    /// The rail's folders on screen: open ones, a drag, a change not yet saved (folders.rs).
+    rail_ui: folders::RailUi,
     room_id: Option<String>,
     room: Option<Room>,
     /// Every visited room (memory LRU + disk), drawn on the click's frame while the socket refreshes it (rooms.rs).
@@ -599,6 +611,8 @@ impl App {
             live: false,
             login: login::State::default(),
             rooms: cache.rooms,
+            folders: cache.folders,
+            rail_ui: folders::RailUi::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default()),
             room_id,
             room,
             cache: rooms_cache,
@@ -952,7 +966,11 @@ impl App {
                     self.inbox.error = Some(e);
                 }
                 Ev::Name(n) => self.my_name = n,
-                Ev::Inbox(rooms) => {
+                Ev::Folders(f) => self.folders_arrived(f),
+                Ev::Inbox(mut rooms) => {
+                    // the rail's order: rooms and folders by position, a folder's rooms where it is
+                    let order = rail::flat(&rail::shape_of(&rooms, &self.folders));
+                    rooms.sort_by_key(|r| order.iter().position(|id| *id == r.room_id).unwrap_or(usize::MAX));
                     // Reload the open room only when its activity moved.
                     let changed = |r: &RoomRef| {
                         self.rooms
@@ -1353,7 +1371,8 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if cache_on() && !self.me.is_empty() {
             let room_id = self.room_id.clone();
-            eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room_id, name: self.my_name.clone() });
+            eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room_id, name: self.my_name.clone(), folders: self.folders.clone() });
+            eframe::set_value(storage, folders::OPEN_KEY, &self.rail_ui.open);
         }
         if cache_on() && std::env::var_os("DECO_THEME").is_none() {
             storage.set_string(THEME_KEY, self.theme.clone());
@@ -1836,6 +1855,10 @@ impl App {
                     "home_inbox_toast" => inbox_lists.foryou.len() as f32,
                     name => live_ui::probe_before(name, self.room.as_ref(), &thread).unwrap_or(self.doc_w),
                 };
+                if p.name == "write_rail_folder" {
+                    // the room dragged and the folder it is dropped on (folders.rs records them as it draws)
+                    p.want = self.rail_ui.first_loose.clone().zip(self.rail_ui.first_folder.clone()).map(|(r, f)| format!("{r}>{f}"));
+                }
                 if p.name == "write_inbox_resolve" {
                     // the bench's seeded wait (DECO_PROBE_MSG = its message id): open it, so ✓ Ciente is on it
                     let r = format!("m{}", std::env::var("DECO_PROBE_MSG").unwrap_or_default());
@@ -1952,6 +1975,18 @@ impl App {
                 let pass = done && shows && (p.name == "app_pin_opens" || page["posted"] == "1");
                 (pass, format!("app {name:?} shows room {title:?}, post: {status:?}"))
             }
+            // the dragged room is in that folder by the server's own /api/me (the change drawn first is not enough)
+            "write_rail_folder" => {
+                let (room, folder) = p.want.as_deref().and_then(|w| w.split_once('>')).unwrap_or_default();
+                let landed = rail::folder_of(&rail::shape_of(&self.rooms, &self.folders), room).as_deref() == Some(folder);
+                let detail = format!("room {room} in folder {folder} per /api/me: {landed}; error {:?}", self.error);
+                match (landed, &self.error) {
+                    (true, _) => (true, detail),
+                    (false, Some(_)) => (false, detail),
+                    _ if self.frames_loaded > 1500 => (false, detail),
+                    _ => return,
+                }
+            }
             w if w.starts_with("write_people_") => match people::people_verdict(&self.nav, &w["write_people_".len()..], self.frames_loaded > 1500) {
                 None => return,
                 Some(v) => v,
@@ -2043,42 +2078,7 @@ impl App {
                 egui::ScrollArea::vertical().id_salt("rail").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut list_ui, |ui| {
                     ui.add_space(6.0);
                     ui.spacing_mut().item_spacing.y = 10.0;
-                    let rooms = self.rooms.clone();
-                    for r in &rooms {
-                        let selected = !self.nav.home && self.room_id.as_deref() == Some(&r.room_id);
-                        let (row, resp) = ui.allocate_exact_size(vec2(68.0, 36.0), Sense::click());
-                        let tile = egui::Rect::from_center_size(row.center(), Vec2::splat(36.0));
-                        if avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.title, 11.0, r.icon.map(|v| (r.room_id.as_str(), v))) {
-                            self.hits.insert("rail_icon".into(), tile);
-                        }
-                        moving |= live_ui::rail_badges(ui.painter(), tile, row.left(), r, selected, star, p, &mut self.hits) && !still;
-                        if selected {
-                            let bar = egui::Rect::from_min_size(pos2(row.left(), row.center().y - 12.0), vec2(3.0, 24.0));
-                            ui.painter().rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, p.foreground);
-                        } else if resp.hovered() && r.unread.is_none() {
-                            let bar = egui::Rect::from_min_size(pos2(row.left(), row.center().y - 4.0), vec2(4.0, 8.0));
-                            ui.painter().rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, p.muted_fg);
-                        }
-                        let muted = self.notify.muted(&r.room_id);
-                        let tip = if muted { format!("{}\n{}", live_ui::rail_tip(r), i18n::tr("Notificações silenciadas")) } else { live_ui::rail_tip(r) };
-                        let resp = resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if resp.clicked() {
-                            // the room already open: back to its main thread (out of the epic on screen)
-                            let same = self.room_id.as_deref() == Some(r.room_id.as_str()) && !self.nav.home;
-                            self.open_room(&r.room_id);
-                            if same {
-                                self.go(View::Main);
-                            }
-                        }
-                        // right click: this room's banners and sound (notify.rs)
-                        resp.context_menu(|ui| {
-                            let label = if muted { "Ativar notificações" } else { "Silenciar notificações" };
-                            if ui.button(i18n::tr(label)).clicked() {
-                                self.notify.set_muted(&r.room_id, !muted);
-                                ui.close();
-                            }
-                        });
-                    }
+                    moving |= self.rail_list(ui, p, star, still);
                 });
                 if moving {
                     ui.ctx().request_repaint_after(Duration::from_millis(33)); // ponytail: 30 fps while something turns

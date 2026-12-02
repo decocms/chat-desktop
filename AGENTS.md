@@ -143,6 +143,25 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   read with a 1 ms wait. Without network `/ws-me` failing makes the foot say "Offline" (no error banner, no /api/me
   polling) and the app runs on the cache; the sockets keep their capped backoff. Click to messages drawn (release,
   local reference): visited room 3–19 ms (one frame), first visit ~105–125 ms (socket), was 64–115 ms for both.
+- `src/rail.rs` + `src/folders.rs`: the rail's folders, as the web's (app-navigation/railFolders.ts, RailFolder, FolderMenu,
+  FolderSettings, RoomMenu's Mover). rail.rs is the web's model ported line by line (pure, unit-tested): /api/me
+  `folders` + each book's `position`/`rail_folder` → a shape (rooms and folders by position; a room whose folder is gone
+  stands alone, an empty folder is not drawn), the moves (combine, place, take out, new folder, step), `drop_intent`
+  (a tile's middle half = together, its quarters = before/after; inside an open folder's box = among its rooms) and the
+  `POST /api/rail` body (the whole rail). folders.rs draws it: closed, a 36 pt tile in sidebar-accent with the first four
+  rooms 2×2 (12 pt marks) and their signals summed (news pill, red number, call); open, a 48 pt block (rounded 16,
+  sidebar-accent) with the folder icon in its tint over its rooms, 200 ms open/close. Click toggles (open ids per device:
+  eframe storage `rail_open`, the web's localStorage); right click: Marcar pasta como lida (`POST /api/books/<id>/read`
+  each), Configurações da pasta… (name + 7 swatches → `POST /api/rail/folders/<id>`), Mover ▸ up/down, Fechar todas as
+  pastas. A room's right click gains Mover ▸ up/down / each folder / Nova pasta / Tirar da pasta. Drag any tile: it
+  follows the pointer, its list previews the place, a folder or room it would go into gets the 2 pt outline; Esc
+  cancels. Writes as the person (`person_write`), drawn at once (`RailUi::local`, cleared when /api/me agrees or after
+  10 s), a failure rolls back with the error. Sync: every non-GET `/api/*` of the server pokes your `/ws-me`
+  (src/index.ts), so a change on the web or another device re-reads /api/me here, and vice versa. `App::rooms` is kept
+  in the rail's flat order (folder rooms included: the switcher, the menu bar panel), the folders go in the `cache`
+  (`folders`, serde default: an older cache or server without folders = the rail as before). `DECO_RAIL_OPEN=all` opens
+  every folder (screenshots); `bun bench/folders.ts` seeds a folder on the reference, captures web | desktop and runs
+  `DECO_PROBE=write_rail_folder` (drag the first lone room onto the first folder, checked on the server's /api/me).
 - `src/skeleton.rs`: a room never seen draws the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) while its socket
   connects: thread rows, the room's mark and name over "Carregando…", three message rows, doc lines; bars pulse (2 s).
 - Sidebar threads (main.rs `sidebar`, web navigation/EpicTree.svelte): pinned, then the newest made first
@@ -249,7 +268,10 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 ## Known limits (v0.1)
 - Without a person session reads go through `/mcp` with the CLI session (40 newest messages, no receipts/acks/presence).
 - Live: your agent's @name (read_room `you_are`) is not in the socket state, so the foot says "agent". The rail has no
-  DMs-with-news under the cube and no folders yet.
+  DMs-with-news under the cube.
+- Rail folders: no keyboard (the web's Shift+F10 menus and focus ring: the rail takes no focus), no auto-scroll while
+  dragging near the rail's ends, menus are egui's (not the web's DropdownMenu look), and rooms' own tints (the web's
+  tinted runs of same-colour neighbours) are still not drawn.
 - Posting as the person needs decocms/chat#656 deployed; until then the login says the server has no `person` scope.
 - `read_room` (not live) returns the newest 40 messages of the room; epics show the ones among them.
 - Apps in the pane: no app bar (the web's back / pin / put in doc / reload / expand), no "Apps" tab or apps list, no
