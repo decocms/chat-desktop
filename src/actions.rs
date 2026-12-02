@@ -56,6 +56,12 @@ pub(crate) enum Confirm {
     ClosePoll(String),
 }
 
+/// A message's link, as the web's MessageActions copies it: `<origin>/b/<room>[?t=<thread>]#m<id>`.
+pub fn message_link(origin: &str, room: &str, thread: Option<&str>, id: i64) -> String {
+    let t = thread.filter(|t| !t.is_empty() && *t != "main").map(|t| format!("?t={}", crate::person::url_encode(t))).unwrap_or_default();
+    format!("{origin}/b/{room}{t}#m{id}")
+}
+
 /// A random id of `n` hex digits (a thread id is 8, a send's client_id 16).
 fn hex_id(n: usize) -> String {
     crate::random_bytes(n.div_ceil(2)).iter().map(|x| format!("{x:02x}")).collect::<String>()[..n].to_string()
@@ -218,6 +224,7 @@ impl App {
             (mine, "copy", tr("Copiar texto")),
             (!mine && can_thread, "thread", thread_tip),
             (!mine && can_edit, "edit", tr("Editar mensagem")),
+            (true, "link", tr("Copiar link")),
             (can_delete, "delete", tr("Apagar mensagem")),
         ]
         .into_iter()
@@ -357,6 +364,7 @@ impl App {
                         "copy" => Icon::Copy,
                         "thread" => Icon::Branch,
                         "edit" => Icon::Pencil,
+                        "link" => Icon::LinkExternal,
                         _ => Icon::Trash,
                     };
                     icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), Vec2::splat(16.0)), icon, 16.0, fg);
@@ -375,6 +383,7 @@ impl App {
                     "copy" => ui.ctx().copy_text(copy.to_string()),
                     "thread" => self.thread_from(m, thread.clone()),
                     "edit" => self.acts.editing = Some((m.id, m.text.clone(), true)),
+                    "link" => ui.ctx().copy_text(message_link(&crate::jobs::origin(), &room.room_id, m.epic_id.as_deref(), m.id)),
                     _ => self.acts.confirm = Some(Confirm::Delete(m.id)),
                 }
             }
@@ -934,6 +943,13 @@ pub fn probe_script(name: &str) -> Vec<Step> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn message_links_as_the_web() {
+        assert_eq!(message_link("https://c.x", "r1", None, 7), "https://c.x/b/r1#m7");
+        assert_eq!(message_link("https://c.x", "r1", Some("main"), 7), "https://c.x/b/r1#m7");
+        assert_eq!(message_link("https://c.x", "r1", Some("e5"), 7), "https://c.x/b/r1?t=e5#m7");
+    }
 
     /// Ids come from the system RNG on every OS (they were all zeros on Windows, which has no /dev/urandom).
     #[test]
