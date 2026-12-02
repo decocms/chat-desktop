@@ -123,21 +123,41 @@ pub fn install_herdr_look() {
         },
     };
     let src = exe_dir.join("../Resources/herdr");
-    if cfg!(windows) || !src.join("install.sh").exists() || !dest.is_dir() {
+    if cfg!(windows) || !src.join("install.sh").exists() {
         return;
     }
     let version = app_version(&exe_dir);
-    std::thread::spawn(move || {
-        if let Some(ok) = herdr_look(&src, &dest, &version) {
-            eprintln!("herdr: deco look {version} {}", if ok { "installed" } else { "not installed (install.sh failed)" });
+    // Herdr can be installed after this app: look again every 5 minutes until its folder shows up (one stat each).
+    std::thread::spawn(move || loop {
+        if dest.is_dir() {
+            if let Some((ok, first)) = herdr_look(&src, &dest, &version) {
+                eprintln!("herdr: deco look {version} {}", if ok { "installed" } else { "not installed (install.sh failed)" });
+                // the first time on this computer: say so, a click switches Herdr to it (mac.rs HERDR_LOOK)
+                #[cfg(target_os = "macos")]
+                if ok && first {
+                    crate::mac::banner(crate::mac::Banner {
+                        id: crate::mac::HERDR_LOOK.into(),
+                        group: "herdr".into(),
+                        title: crate::i18n::tr("Tema deco.chat no Herdr").into(),
+                        body: crate::i18n::tr("Clique pra usar o layout deco no app Herdr.").into(),
+                        sound: false,
+                    });
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = first;
+            }
+            return;
         }
+        std::thread::sleep(std::time::Duration::from_secs(300));
     });
 }
 
-/// Runs `src/install.sh` into `dest` unless `dest` has this version's stamp: None when it was already there.
-fn herdr_look(src: &std::path::Path, dest: &std::path::Path, version: &str) -> Option<bool> {
+/// Runs `src/install.sh` into `dest` unless `dest` has this version's stamp: None when it was already there, else
+/// (it worked, no stamp of any version was there before: the first install on this computer).
+fn herdr_look(src: &std::path::Path, dest: &std::path::Path, version: &str) -> Option<(bool, bool)> {
     let stamp = dest.join("mods/deco/.installed");
-    if std::fs::read_to_string(&stamp).is_ok_and(|v| v.trim() == version) {
+    let before = std::fs::read_to_string(&stamp).ok();
+    if before.as_deref().is_some_and(|v| v.trim() == version) {
         return None;
     }
     let ok = Command::new("/bin/sh")
@@ -147,7 +167,7 @@ fn herdr_look(src: &std::path::Path, dest: &std::path::Path, version: &str) -> O
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
-    Some(ok && std::fs::write(&stamp, version).is_ok())
+    Some((ok && std::fs::write(&stamp, version).is_ok(), before.is_none()))
 }
 
 /// Set before a close that must really quit (the update's reopen, a timed run): otherwise closing hides.
@@ -400,12 +420,12 @@ mod tests {
         std::fs::write(dest.join("settings.json"), "{\"zoom\":1}").unwrap();
         std::fs::write(dest.join("layouts/mine.json"), "{}").unwrap();
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("herdr");
-        assert_eq!(herdr_look(&src, &dest, "1.0.0"), Some(true));
+        assert_eq!(herdr_look(&src, &dest, "1.0.0"), Some((true, true))); // the first install on this computer
         for f in ["layouts/deco.json", "themes/deco-light.json", "themes/deco-dark.json", "mods/deco/main.js", "mods/deco/fonts/Inter-Regular.ttf"] {
             assert!(dest.join(f).exists(), "{f}");
         }
         assert_eq!(herdr_look(&src, &dest, "1.0.0"), None); // same version: nothing runs
-        assert_eq!(herdr_look(&src, &dest, "1.0.1"), Some(true)); // a new version: again
+        assert_eq!(herdr_look(&src, &dest, "1.0.1"), Some((true, false))); // a new version: again, not the first
         // The person's own files stay as they were.
         assert_eq!(std::fs::read_to_string(dest.join("settings.json")).unwrap(), "{\"zoom\":1}");
         assert!(dest.join("layouts/mine.json").exists());

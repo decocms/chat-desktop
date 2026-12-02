@@ -17,6 +17,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Nenhum computador com o app deco.chat ainda.", "No computer with the deco.chat app yet."),
     ("Adicionar", "Add"),
     ("Limites", "Limits"),
+    ("Tema deco.chat no Herdr", "deco.chat theme in Herdr"),
+    ("Clique pra usar o layout deco no app Herdr.", "Click to use the deco layout in the Herdr app."),
     ("Remover", "Remove"),
     ("Você já tem um agent com esse nome.", "You already have an agent with this name."),
     ("Use letras minúsculas, números e -.", "Use lowercase letters, digits and -."),

@@ -105,6 +105,23 @@ static CLICKS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
 /// Wakes the UI when a banner is clicked (the delegate runs outside egui's frame).
 static WAKE: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
 
+/// The banner tray.rs posts the first time it installs the deco look for the Herdr app; its click switches Herdr to it.
+pub const HERDR_LOOK: &str = "herdr-look";
+
+/// `herdr-app do layout.switch --name deco` (the Herdr app's own command; it is the app's binary): the first one found.
+fn herdr_use_deco() {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let bins = [format!("{home}/.local/bin/herdr-app"), "/opt/homebrew/bin/herdr-app".into(), "/usr/local/bin/herdr-app".into(),
+                "/Applications/Herdr.app/Contents/MacOS/Herdr".into(), format!("{home}/Applications/Herdr.app/Contents/MacOS/Herdr")];
+    match bins.iter().find(|b| std::path::Path::new(b).exists()) {
+        Some(b) => {
+            let r = std::process::Command::new(b).args(["do", "layout.switch", "--name", "deco"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
+            eprintln!("herdr: switch to the deco layout: {}", if r.is_ok() { "asked" } else { "failed" });
+        }
+        None => eprintln!("herdr: no herdr-app to switch the layout"),
+    }
+}
+
 /// Banners need a bundle with an id (`scripts/bundle.sh`): outside one (`cargo run`) UNUserNotificationCenter throws
 /// an Objective-C exception, which would abort the app.
 pub fn banners_supported() -> bool {
@@ -137,6 +154,11 @@ mod delegate {
             #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
             fn did_receive(&self, _center: &UNUserNotificationCenter, response: &UNNotificationResponse, done: &block2::DynBlock<dyn Fn()>) {
                 let id = response.notification().request().identifier().to_string();
+                if id == super::HERDR_LOOK {
+                    super::herdr_use_deco();
+                    done.call(());
+                    return;
+                }
                 super::CLICKS.lock().unwrap_or_else(|e| e.into_inner()).push(id);
                 if let Some(ctx) = super::WAKE.get() {
                     ctx.request_repaint();

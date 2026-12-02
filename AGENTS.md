@@ -176,7 +176,9 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   active, ordering the window alone did not match the window server's list (mac.rs).
 - Herdr look (`herdr/`, `tray.rs` `install_herdr_look`): `scripts/bundle.sh` ships `herdr/` in Contents/Resources/herdr (Inter in
   Resources/assets); at launch (not scripted runs) its `install.sh` runs in the background into `~/.config/herdr-app` (or
-  `$HERDR_APP_HOME`) when that folder exists and `mods/deco/.installed` is not this app version. It never switches the
+  `$HERDR_APP_HOME`) when that folder exists (checked every 5 minutes until it does: Herdr installed later) and
+  `mods/deco/.installed` is not this app version. The first install on a computer (no stamp yet) posts a banner, "Tema
+  deco.chat no Herdr" (mac.rs HERDR_LOOK); its click runs `herdr-app do layout.switch --name deco`. It never switches the
   shown layout or theme and never touches settings.json/keys.json. Not on Windows or without the bundle (`cargo run`).
 - `src/panel.rs`: the menu bar panel. A left click on the icon (macOS, Windows; Linux keeps the menu there) opens it under
   the icon (tray-icon's click rect), a right click shows the core's menu as before. A deferred egui viewport (borderless,
