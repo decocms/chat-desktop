@@ -853,9 +853,11 @@ impl<F: Fn(Out)> Worker<F> {
 
     /// The warm rooms' frames: their state and events kept, each change handed to the UI's cache.
     fn tick_peeks(&mut self) {
-        let online = self.online != Some(false);
+        // a warm room's connect (~1 s: DNS, TLS, the upgrade) waits while the open room has no state yet: it ran
+        // before that state was read, on this one thread
+        let connect = self.online != Some(false) && !(self.room.is_some() && self.wire.is_none());
         for p in &mut self.peeks {
-            if online {
+            if connect {
                 let _ = p.link.ensure(&mut self.person);
             }
             let mut changed = false;

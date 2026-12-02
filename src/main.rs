@@ -150,6 +150,41 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
             send(Ev::Me(client.email.clone()));
         }
         let origin = person_origin(&client.origin);
+        // Room apps, their files and tools go over /mcp and take seconds: they get their own thread, so a room with
+        // doc apps no longer holds up the next room's open behind its fetches (~5 s seen on Windows).
+        let (fetch_tx, fetch_rx) = channel::<Cmd>();
+        {
+            let (client, origin, ev_tx, ctx) = (client.clone(), origin.clone(), ev_tx.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                for cmd in fetch_rx {
+                    let r = match cmd {
+                        Cmd::App { room, name, conn } => apps::fetch_app(&client, &origin, &room, conn.as_deref(), &name).map(|(html, tool)| Ev::App { name, html, tool }),
+                        Cmd::DocWeb { room, name } => {
+                            let r = apps::fetch_app(&client, &origin, &room, None, &name).map_err(|e| format!("{e:#}"));
+                            Ok(Ev::DocWeb { room, name, r })
+                        }
+                        Cmd::Tool(c, key) => {
+                            let r = client.call(&c.name, c.args.clone()).map_err(|e| format!("{e:#}"));
+                            Ok(Ev::Tool(c, key, r))
+                        }
+                        Cmd::Spec { room, name, key } => {
+                            let r = room_file(&client, &origin, &room, &format!("apps/{name}.json"))
+                                .and_then(|t| Ok(serde_json::from_str(&t)?))
+                                .map_err(|e| format!("{e:#}"));
+                            Ok(Ev::Spec { name, key, r })
+                        }
+                        Cmd::File { room, file, key } => {
+                            let r = room_file(&client, &origin, &room, &file).map_err(|e| format!("{e:#}"));
+                            Ok(Ev::File { key, r })
+                        }
+                        Cmd::Write { room, tool, args } => client.call(tool, args).map(|_| Ev::Posted(room)),
+                        _ => continue, // only the fetches come here
+                    };
+                    let _ = ev_tx.send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
+                    ctx.request_repaint();
+                }
+            });
+        }
         // With a person session the open room and the rail come live over the sockets (src/live.rs); else /mcp polls.
         let start_live = |p: Person| {
             let (tx, ctx) = (ev_tx.clone(), ctx.clone());
@@ -221,6 +256,10 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (cmd @ (Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. }), _) => {
+                    let _ = fetch_tx.send(cmd);
+                    continue;
+                }
                 (cmd, _) => cmd,
             };
             let r = match r {
@@ -248,29 +287,11 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live = Some(start_live(p));
                     Ev::Live(true)
                 }),
-                Cmd::App { room, name, conn } => apps::fetch_app(&client, &origin, &room, conn.as_deref(), &name).map(|(html, tool)| Ev::App { name, html, tool }),
-                Cmd::DocWeb { room, name } => {
-                    let r = apps::fetch_app(&client, &origin, &room, None, &name).map_err(|e| format!("{e:#}"));
-                    Ok(Ev::DocWeb { room, name, r })
-                }
-                Cmd::Tool(c, key) => {
-                    let r = client.call(&c.name, c.args.clone()).map_err(|e| format!("{e:#}"));
-                    Ok(Ev::Tool(c, key, r))
-                }
-                Cmd::Spec { room, name, key } => {
-                    let r = room_file(&client, &origin, &room, &format!("apps/{name}.json"))
-                        .and_then(|t| Ok(serde_json::from_str(&t)?))
-                        .map_err(|e| format!("{e:#}"));
-                    Ok(Ev::Spec { name, key, r })
-                }
-                Cmd::File { room, file, key } => {
-                    let r = room_file(&client, &origin, &room, &file).map_err(|e| format!("{e:#}"));
-                    Ok(Ev::File { key, r })
-                }
-                Cmd::Write { room, tool, args } => client.call(tool, args).map(|_| Ev::Posted(room)),
                 // ponytail: not live, the command opens its own socket on this thread (up to 15 s)
                 Cmd::RoomCmd { room, cmd } => person::with(&origin, |p| p.command(&room, "main", cmd)).map(|_| Ev::Posted(room)),
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) => continue, // handled above
+                // handled above (the fetches on their own thread)
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) => continue,
+                Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
         }
