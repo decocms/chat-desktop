@@ -269,8 +269,8 @@ impl App {
         for f in dropped {
             self.comp.add_path(&self.nav.jobs, ctx, &room, f.path());
         }
-        #[cfg(target_os = "macos")]
-        if crate::mac::take_paste() && focused {
+        #[cfg(any(target_os = "macos", windows))]
+        if crate::os::take_paste() && focused {
             if let Some(png) = clipboard_png() {
                 let name = format!("print-{}.png", chrono::Local::now().format("%Y-%m-%d-%H-%M"));
                 self.comp.add(&self.nav.jobs, ctx, &room, name, png);
@@ -397,11 +397,11 @@ impl App {
                     let r = area.show(&ctx, |ui| {
                         Frame::popup(ui.style()).fill(p.card).corner_radius(12.0).inner_margin(Margin::same(4)).show(ui, |ui| {
                             ui.set_min_width(220.0);
-                            if menu_row(ui, &format!("{}  ⌘V", tr("Anexar arquivo")), p).clicked() {
+                            if menu_row(ui, &format!("{}  {}V", tr("Anexar arquivo"), crate::MOD_KEY), p).clicked() {
                                 self.comp.menu = false;
-                                #[cfg(target_os = "macos")]
+                                #[cfg(any(target_os = "macos", windows))]
                                 if let Some(room) = self.room_id.clone() {
-                                    for path in crate::mac::pick_files() {
+                                    for path in crate::os::pick_files() {
                                         self.comp.add_path(&self.nav.jobs, &ctx, &room, &path);
                                     }
                                 }
@@ -595,7 +595,7 @@ fn menu_row(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Response {
 }
 
 /// The clipboard's image as PNG, when it holds an image and no text (text pastes into the field as usual).
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn clipboard_png() -> Option<Vec<u8>> {
     let mut c = arboard::Clipboard::new().ok()?;
     if c.get_text().is_ok_and(|t| !t.is_empty()) {

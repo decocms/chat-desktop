@@ -42,6 +42,10 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 wry = { version = "0.58", default-features = false }
 
+# Windows (src/win.rs): the open dialog, the Ctrl+V watch and the one-app event; already in the tree (winit's).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse"] }
+
 # Linux: X11 and Wayland windows (eframe's own defaults, off above with its other defaults); the tray over D-Bus
 # StatusNotifierItem (ksni: its own thread, no gtk loop, no libappindicator).
 [target.'cfg(target_os = "linux")'.dependencies]

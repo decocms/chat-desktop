@@ -258,14 +258,18 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 - Windows and Linux (what works: rooms, live, posting, cards, native apps, the tray with its core, close-to-tray,
   `--menu-bar`; verified by CI builds/tests, packaging, and on Linux one Xvfb frame; the GUI was never run by hand there):
   - Without a menu bar icon (the tray refused it) closing the window quits and `--menu-bar` shows the window.
-  - No-ops: notifications (no banners, chime or taskbar badge: notify.rs decides, nothing draws), the composer's
-    "Anexar arquivo" picker and Ctrl+V of an image (egui-winit drops it; drag and drop works), the "reopen" event (a
-    second launch is a second process: no single instance; with a menu core both run), the window's titlebar is the
-    system's (no full-size content view), agent marks/arrows from Menlo (`install_fonts` reads a macOS path).
+  - No-ops: notifications (no banners, chime or taskbar badge: notify.rs decides, nothing draws), the window's titlebar
+    is the system's (no full-size content view). Agent marks/arrows come from the system's symbols font
+    (`install_fonts`: Segoe UI Symbol, DejaVu Sans). The tray icon is the app icon, grey when signed out (the macOS
+    template PNGs are black and nothing tints them).
+  - Linux only: the composer's "Anexar arquivo" picker and Ctrl+V of an image do nothing (egui-winit drops it; drag
+    and drop works), and a second launch is a second process (with a menu core both run).
   - Windows: room apps in WebView2 (needs the Edge WebView2 runtime: Windows 11 has it; the .msi doesn't bundle it),
     but a doc's inline app stays its "▶ Abrir" button (no clipping view: `apps::Clip`), and screenshots have no webview
-    pixels. The core runs with CREATE_NO_WINDOW; release builds have no console (`windows_subsystem`). Tray icons are
-    the macOS template PNGs (black). No autostart (as the Tauri tray), no "launch after install".
+    pixels. The core runs with CREATE_NO_WINDOW; release builds have no console (`windows_subsystem`). `src/win.rs` is
+    mac.rs's counterpart: the open dialog (GetOpenFileNameW), the Ctrl+V watch (GetKeyState, once a frame) and one app
+    per person (the `Local\deco.chat-desktop` event: a second launch shows the first one's window and quits; scripted
+    runs skip it). No autostart (as the Tauri tray), no "launch after install".
   - Linux: no HTML room apps (no wry/WebKitGTK: `apps::nowebview`, the pane says so); the tray is D-Bus
     StatusNotifierItem (tray-icon's ksni: GNOME needs the AppIndicator extension; setup.sh runs `deco-chat watch`
     without a menu when no StatusNotifierWatcher is on the bus; started by hand on a desktop with no watcher, the icon

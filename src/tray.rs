@@ -342,10 +342,17 @@ fn menu_of(items: &[Item]) -> Menu {
     menu
 }
 
-/// The tray app's own icons (decocms/chat tray/icons, MIT), drawn as template images (the menu bar tints them).
+/// macOS: the tray app's own icons (decocms/chat tray/icons, MIT), drawn as template images (the menu bar tints them).
+/// Elsewhere nothing tints them and the black template vanishes on a dark taskbar: the app icon, grey when signed out.
 fn icon(on: bool) -> Icon {
-    let bytes: &[u8] = if on { include_bytes!("../assets/tray-on.png") } else { include_bytes!("../assets/tray-off.png") };
-    let img = image::load_from_memory(bytes).expect("tray icon").into_rgba8();
+    let img = if cfg!(target_os = "macos") {
+        let bytes: &[u8] = if on { include_bytes!("../assets/tray-on.png") } else { include_bytes!("../assets/tray-off.png") };
+        image::load_from_memory(bytes).expect("tray icon").into_rgba8()
+    } else {
+        let app = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("tray icon");
+        let app = app.resize(32, 32, image::imageops::FilterType::Triangle);
+        if on { app.into_rgba8() } else { app.grayscale().into_rgba8() }
+    };
     let (w, h) = img.dimensions();
     Icon::from_rgba(img.into_raw(), w, h).expect("tray icon")
 }
