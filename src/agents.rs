@@ -1,10 +1,10 @@
 //! The sidebar foot's agent picker, as the web's (agents/AgentFoot.svelte + AgentPersonas.svelte): ⌃⌄ on "Seu agent"
 //! opens a popover above the row (w-72, p-1.5, rounded 16, shadow-md). With your agents (personas) it is "Seus agents
 //! nesta sala": each one's logo and status dot, @name, "Claude Code · <computer>", and its switch for this room; your
-//! hand-opened sessions the same; then "Adicionar agent" (an inline form: computer, kind, name → `POST /api/personas`)
+//! hand-opened sessions the same; then "Adicionar agent" (an inline form: computer, kind, name → `POST /api/books/<id>/room-agents`)
 //! and "Outras formas de conectar" (three tiles: Computador copies the setup command or turns Claude on here, Nuvem opens
 //! the web's settings, Sessão copies the connect prompt). Without agents: the room's computers with their switches, or
-//! the tiles. Every switch is `POST /api/books/<id>/delivery {on, persona|agent|machine}` as the person, then the room's
+//! the tiles. Every switch is `POST /api/books/<id>/delivery {on, agent|machine}` as the person, then the room's
 //! agents are read again. Data: the room's `GET /api/books/<id>/agents` (People's read, `nav.agents`).
 
 use crate::App;
@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 const KINDS: [(&str, &str); 4] = [("claude", "Claude Code"), ("codex", "Codex"), ("agy", "Antigravity"), ("opencode", "OpenCode")];
 /// The kinds the runner opens today.
 const RUNS: [&str; 2] = ["claude", "codex"];
-const W: f32 = 288.0;
+/// The popover's narrowest width: below it the rows' two lines and switch no longer fit.
+const MIN_W: f32 = 240.0;
 
 #[derive(Default)]
 pub struct Picker {
@@ -48,8 +49,10 @@ pub struct Row {
     pub listening: bool,
     pub online: bool,
     pub line: String,
-    /// "persona" or "agent": the key the switch sends.
+    /// The key the switch sends to /delivery: "agent".
     pub key: &'static str,
+    /// One of your agents in the room (`mine`): it can be removed. A session opened by hand cannot.
+    pub mine: bool,
 }
 
 fn s(v: &Value) -> String {
@@ -71,6 +74,11 @@ fn free_name(kind: &str, taken: &[String]) -> String {
     (1..).map(|i| if i == 1 { kind.to_string() } else { format!("{kind}-{i}") }).find(|n| !taken.contains(n)).unwrap_or_default()
 }
 
+/// Your agents in this room (the server's `mine`, src/api.ts; `personas` before 1.10.10).
+fn yours(v: &Value) -> Vec<Value> {
+    v["mine"].as_array().or(v["personas"].as_array()).cloned().unwrap_or_default()
+}
+
 /// Your rows in the room's `callable` list (shared/callable.ts).
 fn mine<'a>(v: &'a Value, me: &str) -> Vec<&'a Value> {
     v["callable"].as_array().map(|a| a.iter().filter(|r| r["email"] == me).collect()).unwrap_or_default()
@@ -79,7 +87,7 @@ fn mine<'a>(v: &'a Value, me: &str) -> Vec<&'a Value> {
 /// AgentPersonas' list: your agents (with their row's switch; one whose name a sandbox here took, still listed), then
 /// your sessions opened by hand.
 pub fn rows(v: &Value, me: &str) -> Vec<Row> {
-    let personas = v["personas"].as_array().cloned().unwrap_or_default();
+    let personas = yours(v);
     let machines = v["machines"].as_array().cloned().unwrap_or_default();
     let line = |kind: &str, machine: &str, online: bool, taken: bool| {
         let first = if taken { tr("um sandbox desta sala já usa esse nome: renomeie").to_string() } else { kind_name(kind).to_string() };
@@ -100,7 +108,8 @@ pub fn rows(v: &Value, me: &str) -> Vec<Row> {
                 listening: r["listening"] == true,
                 online,
                 line: line(r["kind"].as_str().unwrap_or(""), p["machine_name"].as_str().unwrap_or(""), online, false),
-                key: "persona",
+                key: "agent",
+                mine: true,
             })
         })
         .collect();
@@ -115,7 +124,8 @@ pub fn rows(v: &Value, me: &str) -> Vec<Row> {
                 listening: p["listening"] == true,
                 online,
                 line: line("", p["machine_name"].as_str().unwrap_or(""), online, true),
-                key: "persona",
+                key: "agent",
+                mine: true,
             });
         }
     }
@@ -130,13 +140,14 @@ pub fn rows(v: &Value, me: &str) -> Vec<Row> {
             online: true,
             line: format!("{} · {}", kind_name(r["kind"].as_str().unwrap_or("")), machine_name(m)),
             key: "agent",
+            mine: false,
         });
     }
     out
 }
 
 fn has_personas(v: &Value, me: &str) -> bool {
-    mine(v, me).iter().any(|r| r["source"] == "agent") || v["personas"].as_array().is_some_and(|a| !a.is_empty())
+    mine(v, me).iter().any(|r| r["source"] == "agent") || !yours(v).is_empty()
 }
 
 /// The machines listed under the agents: the sandboxes only when you have agents, else every machine.
@@ -154,7 +165,7 @@ pub fn foot(v: Option<&Value>, me: &str, busy: bool, p: &Palette) -> (String, Op
         return (tr("não conectado").into(), None);
     }
     let rows = mine(v, me);
-    let personas = v["personas"].as_array().cloned().unwrap_or_default();
+    let personas = yours(v);
     // (on, online, a computer)
     let mut on: Vec<(bool, bool, bool)> = rows
         .iter()
@@ -220,7 +231,7 @@ fn two_lines(ui: &egui::Ui, x: f32, cy: f32, right: f32, top: &str, sub: &str, t
 }
 
 impl App {
-    /// The popover over the foot's agent row `anchor` (side top, align start, 8 pt off). `toggled`: the row was clicked
+    /// The popover over the foot's agent row `anchor` (side top, align start, 8 pt off, as wide as the row). `toggled`: the row was clicked
     /// this frame. `DECO_AGENTS_OPEN=1` holds it open (the bench's state).
     pub(crate) fn agent_picker(&mut self, ctx: &egui::Context, anchor: Rect, toggled: bool, p: &Palette) {
         if toggled {
@@ -251,7 +262,9 @@ impl App {
                     .inner_margin(6.0)
                     .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(20) })
                     .show(ui, |ui| {
-                        ui.set_width(W - 14.0);
+                        // As wide as the foot's row that opens it, both edges aligned: never over the sidebar's edge (the web's
+                        // w-72 fits its wider sidebar; the app's is narrower). 14 = inner margin and stroke, both sides.
+                        ui.set_width(anchor.width().max(MIN_W) - 14.0);
                         ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                         self.picker_body(ui, &data, &room, &me, p);
                     });
@@ -276,20 +289,34 @@ impl App {
             ui.painter().text(pos2(r.left() + 8.0, r.top() + 14.0), Align2::LEFT_CENTER, t, FontId::proportional(12.0), p.muted_fg);
         };
         let mut switched: Option<(&'static str, String, bool)> = None;
+        let mut removed: Option<String> = None;
         if personas {
             title(ui, tr("Seus agents nesta sala"));
             for (i, row) in rows(v, me).iter().enumerate() {
-                let (r, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
-                if resp.hovered() {
+                let (r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
+                let hot = ui.rect_contains_pointer(r);
+                if hot {
                     ui.painter().rect_filled(r, 8.0, p.accent);
                 }
                 let tile = Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), Vec2::splat(32.0));
                 logo(ui.painter(), tile, &row.kind, !row.on, p);
-                let c = if row.on && row.listening { p.brand } else if row.online && row.key == "persona" { p.warning } else { p.muted_fg };
+                let c = if row.on && row.listening { p.brand } else if row.online && row.mine { p.warning } else { p.muted_fg };
                 dot(ui.painter(), tile, c, p);
                 let sw = Rect::from_min_size(pos2(r.right() - 4.0 - 32.0, r.center().y - 9.0), vec2(32.0, 18.0));
                 let fg = if row.on { p.foreground } else { p.muted_fg };
-                two_lines(ui, tile.right() + 10.0, r.center().y, sw.left() - 8.0, &format!("@{}", row.name), &row.line, fg, p.muted_fg);
+                // The trash (AgentRows.svelte): on the row's hover, left of its switch; every agent of yours here.
+                let trash = Rect::from_center_size(pos2(sw.left() - 18.0, r.center().y), Vec2::splat(24.0));
+                let removable = hot && writes && row.mine;
+                let right = if removable { trash.left() - 4.0 } else { sw.left() - 8.0 };
+                if removable {
+                    let t = ui.interact(trash, egui::Id::new(("agent_remove", &row.id)), Sense::click());
+                    let c = if t.hovered() { p.destructive } else { p.muted_fg };
+                    icons::paint(ui.painter(), trash, Icon::Trash, 16.0, c);
+                    if t.on_hover_text(tr("Remover")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        removed = Some(row.id.clone());
+                    }
+                }
+                two_lines(ui, tile.right() + 10.0, r.center().y, right, &format!("@{}", row.name), &row.line, fg, p.muted_fg);
                 crate::people::switch(ui.painter(), sw, row.on, writes, p);
                 let b = ui.interact(sw, egui::Id::new(("agent_switch", &row.id)), if writes { Sense::click() } else { Sense::hover() });
                 if i == 0 {
@@ -373,6 +400,9 @@ impl App {
         if let Some((key, id, on)) = switched {
             self.deliver(room, key, &id, on);
         }
+        if let Some(id) = removed {
+            self.remove(room, &id);
+        }
     }
 
     /// The three ways in, side by side (AgentFoot's `data-agent-add`).
@@ -434,7 +464,7 @@ impl App {
     fn deliver(&mut self, room: &str, key: &'static str, id: &str, on: bool) {
         if let Some((r, v)) = self.nav.agents.as_mut().filter(|(r, _)| r == room) {
             let _ = r;
-            for list in ["callable", "personas", "machines"] {
+            for list in ["callable", "mine", "personas", "machines"] {
                 if let Some(a) = v[list].as_array_mut() {
                     for x in a.iter_mut().filter(|x| x["id"] == id) {
                         x["on"] = json!(on);
@@ -449,6 +479,20 @@ impl App {
         self.person_write("delivery", format!("{room} {key} {id} {on}"), move |pe| {
             pe.api_post(&format!("/api/books/{rid}/delivery"), json!({"on": on, key: target}))
         });
+    }
+
+    /// Remove one of your agents from the room (src/agentAdmin.ts removeAgent): its row leaves at once, its runner closes
+    /// its terminal; then the room's agents are read again (an error reads them again too, which puts it back).
+    fn remove(&mut self, room: &str, id: &str) {
+        if let Some((_, v)) = self.nav.agents.as_mut().filter(|(r, _)| r == room) {
+            for list in ["callable", "mine", "personas"] {
+                if let Some(a) = v[list].as_array_mut() {
+                    a.retain(|x| x["id"] != id);
+                }
+            }
+        }
+        let (rid, aid) = (room.to_string(), id.to_string());
+        self.person_write("agent_remove", format!("{room} {id}"), move |pe| pe.api_delete(&format!("/api/books/{rid}/room-agents/{aid}")));
     }
 
     fn start_add(&mut self, v: &Value, me: &str) {
@@ -551,11 +595,12 @@ impl App {
         }
         if save && !add.machine.is_empty() && !add.kind.is_empty() {
             add.error = None;
-            let mut body = json!({"machine": add.machine, "kind": add.kind, "book": room});
+            let mut body = json!({"machine": add.machine, "kind": add.kind});
             if !add.name.trim().is_empty() {
                 body["name"] = json!(add.name.trim());
             }
-            self.person_write("persona", format!("{room} {body}"), move |pe| pe.api_post("/api/personas", body));
+            let rid = room.to_string();
+            self.person_write("persona", format!("{room} {body}"), move |pe| pe.api_post(&format!("/api/books/{rid}/room-agents"), body));
         }
         self.picker.add = Some(add);
     }
@@ -631,7 +676,7 @@ mod tests {
         });
         let r = rows(&v, "a@x");
         assert_eq!(r.len(), 1);
-        assert_eq!((r[0].name.as_str(), r[0].line.as_str(), r[0].key), ("claude", "Claude Code · avatar", "persona"));
+        assert_eq!((r[0].name.as_str(), r[0].line.as_str(), r[0].key), ("claude", "Claude Code · avatar", "agent"));
         let p = theme::LIGHT;
         assert_eq!(foot(Some(&v), "a@x", false, &p).0, format!("{} · 28%", tr("ouvindo")));
         assert_eq!(foot(Some(&v), "a@x", true, &p).0, tr("trabalhando"));
@@ -640,6 +685,12 @@ mod tests {
         off["callable"][0]["listening"] = json!(false);
         assert_eq!(foot(Some(&off), "a@x", false, &p).0, tr("desligado nesta sala"));
         assert_eq!(foot(Some(&json!({"machines": [], "agents": []})), "a@x", false, &p).1, None);
+        // The server since 1.10.10 sends `mine`, not `personas`.
+        let mut now = v.clone();
+        now["mine"] = now["personas"].take();
+        now.as_object_mut().unwrap().remove("personas");
+        assert_eq!(rows(&now, "a@x")[0].line, "Claude Code · avatar");
+        assert_eq!(foot(Some(&now), "a@x", false, &p).0, format!("{} · 28%", tr("ouvindo")));
         assert_eq!(free_name("claude", &["claude".into()]), "claude-2");
         assert_eq!(machine_name("192.168.0.4"), tr("Computador"));
         assert_eq!(offer(None, "codex").0, false);

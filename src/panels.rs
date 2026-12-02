@@ -216,9 +216,13 @@ impl App {
                         Err(e) => self.nav.org_err = Some(e),
                     }
                 }
-                Job::Write(kind @ ("delivery" | "persona" | "claude")) => {
+                Job::Write(kind @ ("delivery" | "persona" | "claude" | "agent_remove")) => {
                     self.nav.busy = false;
                     self.nav.wrote = Some((kind, r.as_ref().err().cloned()));
+                    // A failed remove says why (the row comes back with the re-read).
+                    if kind == "agent_remove" {
+                        self.nav.notice = r.as_ref().err().cloned();
+                    }
                     self.picker_wrote(kind, r.as_ref().err().map(String::as_str));
                 }
                 Job::Write(kind) => {
