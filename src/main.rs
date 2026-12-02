@@ -1622,6 +1622,11 @@ impl App {
     fn open_panel(&mut self, ctx: &egui::Context, icon: Option<egui::Rect>, screen: Vec2) {
         let size = panel::size(&self.panel.lock());
         let at = match icon {
+            #[cfg(target_os = "macos")]
+            Some(_) if mac::panel_anchor().is_some() => {
+                let (x, bar, left, right) = mac::panel_anchor().unwrap_or_default();
+                pos2((x - size.x / 2.0).clamp(left, (right - size.x).max(left)), bar - panel::MARGIN + 4.0)
+            }
             Some(icon) => panel::place(icon, screen, size),
             None => pos2((screen.x - size.x - 24.0).max(0.0), 30.0),
         };
@@ -3603,6 +3608,9 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_active(!scripted && !hidden)
             .with_title("deco.chat")
+            // glow picks one GL config for every window from the root's: transparent, so the menu bar panel's corners
+            // (panel.rs) can be; this window paints all of itself
+            .with_transparent(true)
             .with_inner_size(size)
             .with_min_inner_size([900.0, 560.0])
             // The deco.chat icon (the tray app's) for the Dock when run as a bare binary; the .app has AppIcon.icns.

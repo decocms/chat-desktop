@@ -358,3 +358,23 @@ pub fn simulate_reopen() {
     // SAFETY: the selector watch_reopen added: (NSApplication*, BOOL) -> BOOL.
     let _: Bool = unsafe { objc2::msg_send![d, applicationShouldHandleReopen: &*app, hasVisibleWindows: Bool::NO] };
 }
+
+/// Where the menu bar panel goes on a click of the icon: the cursor's x (it is on the icon) and the bottom of the menu
+/// bar of the screen under it, plus that screen's left and right edges; logical points, top-left origin of the main
+/// screen (winit's). tray-icon's click rect came back with a flipped y on a Mac with more than one screen.
+pub fn panel_anchor() -> Option<(f32, f32, f32, f32)> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSEvent, NSScreen};
+    let mtm = MainThreadMarker::new()?;
+    let at = NSEvent::mouseLocation();
+    let screens = NSScreen::screens(mtm);
+    let top = screens.firstObject()?.frame();
+    let primary_h = top.origin.y + top.size.height;
+    let screen = screens.iter().find(|s| {
+        let f = s.frame();
+        at.x >= f.origin.x && at.x <= f.origin.x + f.size.width && at.y >= f.origin.y && at.y <= f.origin.y + f.size.height
+    })?;
+    let (f, v) = (screen.frame(), screen.visibleFrame());
+    let bar_bottom = primary_h - (v.origin.y + v.size.height);
+    Some((at.x as f32, bar_bottom as f32, f.origin.x as f32, (f.origin.x + f.size.width) as f32))
+}
