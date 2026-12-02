@@ -62,6 +62,9 @@ pub struct Nav {
     pub org_err: Option<String>,
     pub agents: Option<(String, Value)>,
     pub agents_for: Option<String>,
+    /// A read failed: no new ones before this (then asked again; they were never asked again, and the foot said "não
+    /// conectado" until another room was opened).
+    pub read_after: Option<std::time::Instant>,
     /// People: a quiet line under the card (the invite message was copied).
     pub status: Option<String>,
     /// The invite message last copied (the bench's `people_copy_invite`).
@@ -96,6 +99,7 @@ impl Nav {
             org_err: None,
             agents: None,
             agents_for: None,
+            read_after: None,
             status: None,
             copied: None,
             wrote: None,
@@ -210,7 +214,12 @@ impl App {
                     }
                 }
                 Job::Read(kind) => {
-                    let Ok(v) = r else { continue }; // ponytail: a failed read leaves the panel without it; reopening asks again
+                    let Ok(v) = r else {
+                        eprintln!("error: read {kind}: {}", r.err().map(|e| format!("{e:#}")).unwrap_or_default());
+                        if kind == "org" { self.nav.org_for = None } else { self.nav.agents_for = None }
+                        self.nav.read_after = Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
+                        continue;
+                    };
                     let got = Some((v["room"].as_str().unwrap_or("").to_string(), v["v"].clone()));
                     if kind == "org" { self.nav.org = got } else { self.nav.agents = got }
                 }

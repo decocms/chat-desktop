@@ -205,7 +205,7 @@ impl App {
 
     /// The reads People needs for the open room, once per room (live only: they go as the person).
     pub(crate) fn people_reads(&mut self, room: &str) {
-        if !self.live {
+        if !self.live || self.nav.read_after.is_some_and(|t| std::time::Instant::now() < t) {
             return;
         }
         for (kind, asked) in [("org", self.nav.org_for.clone()), ("agents", self.nav.agents_for.clone())] {
