@@ -11,7 +11,7 @@ use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, Wa
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetKeyState, VK_CONTROL};
 
 /// The open dialog, many files. Modal on the main thread (egui's frame is there).
 pub fn pick_files() -> Vec<PathBuf> {
@@ -19,6 +19,9 @@ pub fn pick_files() -> Vec<PathBuf> {
     // SAFETY: OPENFILENAMEW is plain data (null pointers, None hook); the fields the dialog needs are set below.
     let mut o: OPENFILENAMEW = unsafe { std::mem::zeroed() };
     o.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+    // Owned by our window, so a click on it can't bury the dialog under a window that can't repaint meanwhile.
+    // SAFETY: plain Win32 call, no pointers.
+    o.hwndOwner = unsafe { GetActiveWindow() };
     o.lpstrFile = buf.as_mut_ptr();
     o.nMaxFile = buf.len() as u32;
     o.Flags = OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
