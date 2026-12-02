@@ -1,28 +1,32 @@
-//! The menu bar panel: a left click on the menu bar icon opens it under the icon (a right click keeps the core's text
-//! menu, tray.rs). A borderless egui viewport (deferred: it draws on its own, also while the main window is hidden in
+//! The menu bar panel: a click on the menu bar icon, left or right, opens it under the icon (tray.rs; Linux keeps the
+//! core's text menu). A borderless egui viewport (deferred: it draws on its own, also while the main window is hidden in
 //! the menu bar and its own frames don't run); App feeds it a snapshot (`Model`) and takes back its clicks (`Action`).
-//! What it shows and where each number comes from:
-//! - header: you (/api/me name and photo), Online/Offline (`/ws-me`), the core's update line (the foot's UpdateRow);
-//! - "Você enviou": your messages per day, last 14 days, counted in the rooms this computer keeps (rooms.rs: memory
-//!   and disk cache, newest 400 messages a room). No server endpoint gives it yet; the label says so;
-//! - numbers: rooms you're in (/api/me books), rooms open to your company you haven't joined (`GET /api/org/rooms`,
-//!   the one request an opening may make, at most once a minute), people online in the rooms with a live socket
-//!   (the open one and the warm peeks: no new socket), rooms where an agent works now (books' busy_until);
-//! - "Esperando você": the 3 newest /api/me waits (the cube's red number is the badge);
-//! - "Salas recentes": the 3 rooms with the newest activity, their last line (/api/me last_by_name/last_text).
+//! Drawn as a macOS menu bar extra (Control Center, Wi-Fi): a plain neutral surface, 13 pt text, 11 pt grey section
+//! headers, hairline separators, rows that highlight in the system accent like NSMenu items. What it shows and where
+//! each line comes from:
+//! - header: you (/api/me name and photo, Online/Offline from `/ws-me`) over the core's info lines (its leading
+//!   disabled items: the signed-in account, the version);
+//! - "Esperando você": the 3 newest /api/me waits (the count: all of them);
+//! - "Salas recentes": the 3 rooms with the newest activity, their last line (/api/me last_by_name/last_text);
+//! - activity: your messages in 14 days as a sparkline, counted in the rooms this computer keeps (rooms.rs: memory and
+//!   disk cache, newest 400 messages a room; no server endpoint gives it yet), then one line of numbers: rooms you're in
+//!   (/api/me books), rooms open to your company you haven't joined (`GET /api/org/rooms`, the one request an opening
+//!   may make, at most once a minute), people online in the rooms with a live socket (no new socket), rooms where an
+//!   agent works now (books' busy_until); your agent's limits when it reported them;
+//! - the core's menu, item by item (`menu_rows`: its update line in every state, Abrir o deco.chat, our Abrir no
+//!   navegador, Sair, and whatever it adds later); a click goes back as the menu's own click (`Action::Menu`).
 
 use crate::api::{RoomRef, Wait};
 use crate::i18n::{tr, trf};
-use crate::icons::{self, Icon};
 use crate::md::semibold;
-use crate::theme::{self, DARK, LIGHT, Palette};
+use crate::tray::Item;
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The window's title: mac.rs tells the panel from the main window by it.
 pub const TITLE: &str = "deco.chat panel";
-pub const W: f32 = 360.0;
+pub const W: f32 = 320.0;
 /// Room around the card for its shadow (the window is transparent).
 const M: f32 = 14.0;
 /// The shadow's room around the card (the window is this much bigger on each side).
@@ -39,12 +43,8 @@ pub fn id() -> egui::ViewportId {
 pub enum Action {
     /// A wait or a room: the main window on that room and thread.
     Open { room: String, thread: String },
-    Show,
-    Browser,
-    Theme,
-    /// The core's update line (its id).
-    Update(String),
-    Quit,
+    /// A click on one of the core's menu items (or our `desktop:browser`): tray.rs handles it as the menu's own.
+    Menu(String),
     /// The panel closed itself (focus lost, Esc, a click on a row).
     Closed,
 }
@@ -54,21 +54,20 @@ pub struct Model {
     pub me: String,
     pub name: String,
     pub offline: bool,
-    /// The core's update line (id, label) when a click on it does something.
-    pub update: Option<(String, String)>,
+    /// The core's menu as it wrote it last (tray.rs `Tray::menu`); empty without a core.
+    pub menu: Vec<Item>,
     pub waits: Vec<Wait>,
     pub rooms: Vec<RoomRef>,
     pub online: usize,
     pub busy: usize,
     /// Your agent's plan limits and context (people::context_sections of its `context`), with whose they are
-    /// ("@claude · Claude Code"): the hover card's meters. Empty: no agent of yours reported them yet.
+    /// ("@claude · Claude Code"). Empty: no agent of yours reported them yet.
     pub limits: Vec<(&'static str, u8, String)>,
     pub limits_of: String,
     /// (your company's domain, rooms open to it you haven't joined); None until read (or no domain).
     pub org: Option<(String, usize)>,
     /// Your messages per day, oldest first, today last; None while counting.
     pub sent: Option<Vec<u32>>,
-    pub theme: String,
     pub open: bool,
     /// Held open (DECO_TRAY_PANEL: screenshots): no close on focus loss.
     pub pinned: bool,
@@ -82,7 +81,77 @@ pub struct Model {
     pub shot: Option<(String, Instant)>,
 }
 
+impl Model {
+    /// `DECO_TRAY_PANEL=demo` (screenshots without a server): sample people, waits, rooms and numbers.
+    pub fn demo(&mut self) {
+        let now = crate::live_ui::now_ms();
+        let w = |r: &str, who: &str, room: &str, text: &str, min: i64| Wait {
+            book_id: room.to_lowercase(),
+            room: room.into(),
+            r#ref: r.into(),
+            thread: "main".into(),
+            author: format!("{}@example.test", who.to_lowercase()),
+            author_name: Some(who.into()),
+            text: text.into(),
+            ts: now - min * 60_000,
+            ..Default::default()
+        };
+        self.waits = vec![w("m1", "Bia", "Vendas", "Pode revisar a proposta antes das 15h?", 4), w("m2", "Davi", "Produto", "Fechamos o escopo de dezembro?", 26)];
+        let r = |id: &str, by: &str, text: &str, min: i64, unread: bool| RoomRef {
+            room_id: id.to_lowercase(),
+            title: id.into(),
+            last_activity: (now - min * 60_000).to_string(),
+            last_by: format!("{}@example.test", by.to_lowercase()),
+            last_by_name: by.into(),
+            last_text: text.into(),
+            unread: unread.then(|| "human".into()),
+            fresh: 2,
+            ..Default::default()
+        };
+        self.rooms = vec![r("Vendas", "Bia", "fechado, mando o contrato hoje", 4, true), r("deco.chat Desktop", "Davi", "o painel ficou bem mais leve", 18, false), r("Produto", "Carla", "roadmap de dezembro no doc", 95, false)];
+        self.name = "Ana Souza".into();
+        self.online = 4;
+        self.busy = 1;
+        self.org = Some(("example.test".into(), 3));
+        self.sent = Some(vec![3, 5, 0, 8, 12, 6, 2, 0, 9, 14, 7, 11, 4, 6]);
+        self.limits = vec![(tr("Sessão de 5h"), 42, "42%".into()), (tr("Semana"), 67, "67%".into())];
+        self.limits_of = "@claude · Claude Code".into();
+    }
+}
+
 // ---- data shaping (tested) ----
+
+/// The core's menu as the panel draws it: its leading info lines (disabled, unchecked items before the first
+/// separator: the account, the version) go to the header; the rest stay rows in the core's order, with "Abrir no
+/// navegador" after its open item (tray.rs `with_browser`, the text menu's own). No core yet: open and quit only.
+pub fn menu_rows(menu: &[Item]) -> (Vec<String>, Vec<Item>) {
+    let item = |id: &str, label: &'static str| Item { id: id.into(), label: tr(label).into(), checked: None, enabled: None, sep: false };
+    let fallback = [item(crate::tray::OPEN, "Abrir o deco.chat"), Item { sep: true, ..item("", "") }, item("quit", "Sair")];
+    let menu = if menu.iter().any(|i| !i.sep) { menu } else { &fallback[..] };
+    let lead = menu.iter().take_while(|i| !i.sep && i.enabled == Some(false) && i.checked.is_none()).count();
+    let info = menu[..lead].iter().map(|i| i.label.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    let mut rows = crate::tray::with_browser(&menu[lead..]);
+    // no separator at the start, at the end or twice in a row
+    rows.dedup_by(|a, b| a.sep && b.sep);
+    while rows.first().is_some_and(|i| i.sep) {
+        rows.remove(0);
+    }
+    while rows.last().is_some_and(|i| i.sep) {
+        rows.pop();
+    }
+    (info, rows)
+}
+
+/// The core's update line in a state a click acts on (install, try again, reopen): the one row with the brand's dot.
+fn is_update(i: &Item) -> bool {
+    crate::tray::update_item(std::slice::from_ref(i)).is_some()
+}
+
+/// A click on this item leaves the panel open: the update line, whose next states (Procurando…, Atualizado,
+/// Instalando…, an error) show in that same row.
+pub fn keeps_open(id: &str) -> bool {
+    matches!(id, "check" | "update")
+}
 
 /// The newest `n` waits.
 pub fn top_waits(waits: &[Wait], n: usize) -> Vec<Wait> {
@@ -176,13 +245,83 @@ fn wait_words(w: &Wait) -> (String, String) {
     }
 }
 
+/// The numbers line: "12 salas · 4 online · 1 agent trabalhando · +3 @deco.cx" (/api/org/rooms lists at most 50; last,
+/// so a long domain is what gets cut).
+fn numbers(m: &Model) -> String {
+    let mut parts = vec![trf("{n} salas", &[("n", &m.rooms.len().to_string())]), format!("{} online", m.online)];
+    if m.busy > 0 {
+        let key = if m.busy == 1 { "{n} agent trabalhando" } else { "{n} agents trabalhando" };
+        parts.push(trf(key, &[("n", &m.busy.to_string())]));
+    }
+    if let Some((d, n)) = &m.org {
+        parts.push(format!("+{n}{} @{d}", if *n >= 50 { "+" } else { "" }));
+    }
+    parts.join(" · ")
+}
+
+/// One stretch of the panel, top to bottom; `blocks` lays them out, `height` adds them up, `draw` paints them.
+#[derive(Debug, PartialEq)]
+enum Block {
+    Header,
+    Sep,
+    /// A section's grey title, with a grey note on the right.
+    Title(String, String),
+    Wait(Wait),
+    Room(RoomRef),
+    Empty(&'static str),
+    Activity,
+    Numbers,
+    Limit(usize),
+    /// One of the core's menu items.
+    Row(Item),
+}
+
+impl Block {
+    fn height(&self) -> f32 {
+        match self {
+            Block::Header => 50.0,
+            Block::Sep => 11.0,
+            Block::Title(..) => 22.0,
+            Block::Wait(_) | Block::Room(_) => 38.0,
+            Block::Empty(_) | Block::Activity | Block::Row(_) => 24.0,
+            Block::Numbers => 20.0,
+            Block::Limit(_) => 22.0,
+        }
+    }
+}
+
+fn blocks(m: &Model) -> Vec<Block> {
+    let mut b = vec![Block::Header, Block::Sep];
+    let n = m.waits.len();
+    b.push(Block::Title(tr("Esperando você").into(), if n > 0 { n.to_string() } else { String::new() }));
+    let waits = top_waits(&m.waits, 3);
+    if waits.is_empty() {
+        b.push(Block::Empty("Nada esperando você"));
+    }
+    b.extend(waits.into_iter().map(Block::Wait));
+    b.push(Block::Sep);
+    b.push(Block::Title(tr("Salas recentes").into(), String::new()));
+    let rooms = recent_rooms(&m.rooms, 3);
+    if rooms.is_empty() {
+        b.push(Block::Empty("Nenhuma sala ainda"));
+    }
+    b.extend(rooms.into_iter().map(Block::Room));
+    b.extend([Block::Sep, Block::Activity, Block::Numbers]);
+    if !m.limits.is_empty() {
+        b.push(Block::Title(tr("Limites").into(), m.limits_of.clone()));
+        b.extend((0..m.limits.len()).map(Block::Limit));
+    }
+    b.push(Block::Sep);
+    b.extend(menu_rows(&m.menu).1.into_iter().map(|i| if i.sep { Block::Sep } else { Block::Row(i) }));
+    b
+}
+
+/// Space above the first block and below the last (NSMenu's 5 pt).
+const PAD: f32 = 5.0;
+
 /// The card's height for this model (rows come and go).
 pub fn height(m: &Model) -> f32 {
-    let waits = top_waits(&m.waits, 3).len().max(1) as f32;
-    let rooms = recent_rooms(&m.rooms, 3).len().max(1) as f32;
-    let update = if m.update.is_some() { 56.0 } else { 0.0 };
-    let limits = if m.limits.is_empty() { 0.0 } else { SECTION + m.limits.len() as f32 * METER + 10.0 };
-    HEADER + update + HERO + 12.0 + STATS + 20.0 + limits + (SECTION + waits * ROW) + 10.0 + (SECTION + rooms * ROW) + 8.0 + FOOT
+    2.0 * PAD + blocks(m).iter().map(Block::height).sum::<f32>()
 }
 
 /// The window's size: the card and its shadow's room.
@@ -197,14 +336,6 @@ pub fn place(icon: Rect, screen: Vec2, size: Vec2) -> Pos2 {
     let y = if screen.y > 0.0 && icon.center().y > screen.y / 2.0 { icon.top() - size.y + M - 4.0 } else { icon.bottom() - M + 4.0 };
     pos2(x, y.max(0.0))
 }
-
-const HEADER: f32 = 72.0;
-const HERO: f32 = 132.0;
-const STATS: f32 = 58.0;
-const SECTION: f32 = 30.0;
-const ROW: f32 = 50.0;
-const FOOT: f32 = 56.0;
-const METER: f32 = 34.0;
 
 // ---- App's side: opening, the snapshot, the reads ----
 
@@ -322,7 +453,11 @@ impl Panel {
             }
         }
         let actions = std::mem::take(&mut m.actions);
-        let revealed = actions.iter().any(|a| matches!(a, Action::Open { .. } | Action::Show));
+        let revealed = actions.iter().any(|a| match a {
+            Action::Open { .. } => true,
+            Action::Menu(id) => id == crate::tray::OPEN,
+            Action::Closed => false,
+        });
         let closed = actions.contains(&Action::Closed);
         if closed {
             self.closed_at = Some(Instant::now());
@@ -367,7 +502,11 @@ fn close(ctx: &egui::Context, m: &mut Model) {
 }
 
 fn act(ctx: &egui::Context, m: &mut Model, a: Action) {
-    let leaves = matches!(a, Action::Open { .. } | Action::Show | Action::Browser | Action::Quit);
+    let leaves = match &a {
+        Action::Open { .. } => true,
+        Action::Menu(id) => !keeps_open(id),
+        Action::Closed => false,
+    };
     m.actions.push(a);
     if leaves && !m.pinned {
         close(ctx, m);
@@ -375,9 +514,71 @@ fn act(ctx: &egui::Context, m: &mut Model, a: Action) {
     ctx.request_repaint_of(egui::ViewportId::ROOT);
 }
 
+/// macOS menu colours (NSMenu, Control Center), not deco's palette: deco shows only in the update line's dot.
+struct Look {
+    bg: Color32,
+    fg: Color32,
+    secondary: Color32,
+    tertiary: Color32,
+    sep: Color32,
+    stroke: Color32,
+    /// The highlighted row: the system accent (mac.rs), white text on it.
+    accent: Color32,
+    green: Color32,
+    orange: Color32,
+    red: Color32,
+}
+
+/// The system accent, read once (System Settings → Appearance); elsewhere macOS's default blue.
+fn accent() -> Color32 {
+    static ACCENT: std::sync::OnceLock<Color32> = std::sync::OnceLock::new();
+    *ACCENT.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        if let Some([r, g, b]) = crate::mac::accent() {
+            return Color32::from_rgb(r, g, b);
+        }
+        Color32::from_rgb(0x0a, 0x64, 0xd8)
+    })
+}
+
+fn look(dark: bool) -> Look {
+    let rgb = Color32::from_rgb;
+    if dark {
+        Look {
+            bg: rgb(0x2a, 0x2a, 0x2c),
+            fg: rgb(0xf2, 0xf2, 0xf4),
+            secondary: rgb(0x9c, 0x9c, 0xa1),
+            tertiary: rgb(0x6c, 0x6c, 0x70),
+            sep: Color32::from_white_alpha(24),
+            stroke: Color32::from_white_alpha(36),
+            accent: accent(),
+            green: rgb(0x30, 0xd1, 0x58),
+            orange: rgb(0xff, 0x9f, 0x0a),
+            red: rgb(0xff, 0x45, 0x3a),
+        }
+    } else {
+        Look {
+            bg: rgb(0xf2, 0xf2, 0xf2),
+            fg: rgb(0x1d, 0x1d, 0x1f),
+            secondary: rgb(0x7f, 0x7f, 0x84),
+            tertiary: rgb(0xb0, 0xb0, 0xb4),
+            sep: Color32::from_black_alpha(22),
+            stroke: Color32::from_black_alpha(34),
+            accent: accent(),
+            green: rgb(0x28, 0xb4, 0x4a),
+            orange: rgb(0xf0, 0x8a, 0x00),
+            red: rgb(0xff, 0x3b, 0x30),
+        }
+    }
+}
+
+const BODY: f32 = 13.0;
+const SMALL: f32 = 11.0;
+
 fn draw(ui: &mut egui::Ui, m: &mut Model) {
     let ctx = ui.ctx().clone();
-    let p = if ctx.theme() == egui::Theme::Dark { DARK } else { LIGHT };
+    let dark = ctx.theme() == egui::Theme::Dark;
+    let k = look(dark);
     // closes on focus loss (a click elsewhere) and Esc, like a menu
     let focused = ctx.input(|i| i.viewport().focused);
     if focused == Some(true) {
@@ -404,203 +605,138 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
     let full = ctx.content_rect();
     let card = Rect::from_min_size(full.min + vec2(M, M), vec2(W, height(m)));
     let painter = ui.painter().clone();
-    // shadow, card, hairline
-    let shadow = egui::epaint::Shadow { offset: [0, 6], blur: 22, spread: 0, color: Color32::from_black_alpha(if ctx.theme() == egui::Theme::Dark { 150 } else { 46 }) };
-    painter.add(shadow.as_shape(card, 16.0));
-    painter.rect(card, 16.0, p.popover, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    let x0 = card.left() + 16.0;
-    let x1 = card.right() - 16.0;
-    let mut y = card.top();
-
-    // 1. header: you
-    let face = Rect::from_center_size(pos2(x0 + 20.0, y + 36.0), Vec2::splat(40.0));
-    crate::avatar::paint(&ctx, &painter, face, &m.me);
-    let dot = face.right_bottom() - vec2(5.0, 5.0);
-    painter.circle_filled(dot, 7.0, p.popover);
-    painter.circle_filled(dot, 5.0, if m.offline { p.subtle_fg } else { p.success });
-    let name = if m.name.is_empty() { m.me.clone() } else { m.name.clone() };
-    text(&painter, pos2(face.right() + 12.0, y + 27.0), &name, semibold(15.0), p.foreground, x1 - 90.0 - face.right());
-    let status = if m.offline { tr("Offline") } else { tr("Online") };
-    text(&painter, pos2(face.right() + 12.0, y + 46.0), status, FontId::proportional(12.5), p.muted_fg, 200.0);
-    // the brand mark: deco.chat on lime
-    let g = painter.layout_no_wrap("deco.chat".into(), semibold(11.5), Color32::from_rgb(0x07, 0x40, 0x1a));
-    let pill = Rect::from_min_size(pos2(x1 - g.size().x - 20.0, y + 25.0), vec2(g.size().x + 20.0, 22.0));
-    painter.rect_filled(pill, 11.0, p.brand);
-    painter.galley(pill.center() - g.size() / 2.0, g, Color32::from_rgb(0x07, 0x40, 0x1a));
-    y += HEADER;
-
-    // 1b. a new version (the foot's UpdateRow)
-    if let Some((uid, label)) = m.update.clone() {
-        let row = Rect::from_min_max(pos2(x0, y), pos2(x1, y + 48.0));
-        let resp = ui.interact(row, egui::Id::new("panel_update"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let fg = Color32::from_rgb(0x07, 0x40, 0x1a);
-        let b = p.brand;
-        let dim = |c: u8| (c as f32 * 0.95) as u8;
-        painter.rect_filled(row, 10.0, if resp.hovered() { Color32::from_rgb(dim(b.r()), dim(b.g()), dim(b.b())) } else { b });
-        let tile = Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), Vec2::splat(28.0));
-        painter.rect_filled(tile, 8.0, fg);
-        icons::paint(&painter, tile, Icon::Refresh, 16.0, p.brand);
-        painter.text(pos2(tile.right() + 10.0, row.center().y - 8.0), egui::Align2::LEFT_CENTER, tr("Nova versão"), semibold(14.0), fg);
-        text(&painter, pos2(tile.right() + 10.0, row.center().y + 9.0), &label, FontId::proportional(12.0), fg, row.right() - tile.right() - 20.0);
-        if resp.clicked() {
-            act(&ctx, m, Action::Update(uid));
+    // a menu's shadow, surface and hairline
+    let shadow = egui::epaint::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(if dark { 140 } else { 40 }) };
+    painter.add(shadow.as_shape(card, 11.0));
+    painter.rect(card, 11.0, k.bg, Stroke::new(1.0, k.stroke), egui::StrokeKind::Outside);
+    // text inset 14 pt (NSMenu's), highlights 5 pt in from the edges
+    let (x0, x1) = (card.left() + 14.0, card.right() - 14.0);
+    let (hx0, hx1) = (card.left() + 5.0, card.right() - 5.0);
+    let (info, rows) = menu_rows(&m.menu);
+    let checks = rows.iter().any(|i| i.checked.is_some());
+    let mut y = card.top() + PAD;
+    for b in blocks(m) {
+        let h = b.height();
+        let r = Rect::from_min_max(pos2(hx0, y), pos2(hx1, y + h));
+        let cy = r.center().y;
+        match &b {
+            Block::Header => {
+                let face = Rect::from_center_size(pos2(x0 + 14.0, cy), Vec2::splat(28.0));
+                crate::avatar::paint(&ctx, &painter, face, &m.me);
+                let name = [&m.name, &m.me].into_iter().find(|s| !s.is_empty()).cloned().or_else(|| info.first().cloned()).unwrap_or_default();
+                let sub = if info.is_empty() { m.me.clone() } else { info.join(" · ") };
+                // the presence on the right: a dot and its word
+                let status = if m.offline { tr("Offline") } else { tr("Online") };
+                let g = painter.layout_no_wrap(status.into(), FontId::proportional(SMALL), k.secondary);
+                let sx = x1 - g.size().x;
+                painter.galley(pos2(sx, cy - 8.0 - g.size().y / 2.0), g, k.secondary);
+                painter.circle_filled(pos2(sx - 7.0, cy - 8.0), 3.5, if m.offline { k.tertiary } else { k.green });
+                let tx = face.right() + 10.0;
+                text(&painter, pos2(tx, cy - 8.0), &name, semibold(BODY), k.fg, sx - 16.0 - tx);
+                text(&painter, pos2(tx, cy + 9.0), &sub, FontId::proportional(SMALL), k.secondary, x1 - tx);
+            }
+            Block::Sep => {
+                painter.hline(card.left() + 14.0..=card.right() - 14.0, cy.round() - 0.5, Stroke::new(1.0, k.sep));
+            }
+            Block::Title(t, note) => {
+                let ty = r.bottom() - 8.0;
+                painter.text(pos2(x0, ty), egui::Align2::LEFT_CENTER, t, semibold(SMALL), k.secondary);
+                if !note.is_empty() {
+                    painter.text(pos2(x1, ty), egui::Align2::RIGHT_CENTER, note, FontId::proportional(SMALL), k.secondary);
+                }
+            }
+            Block::Empty(words) => {
+                painter.text(pos2(x0, cy), egui::Align2::LEFT_CENTER, tr(words), FontId::proportional(BODY), k.tertiary);
+            }
+            Block::Wait(w) => {
+                let (title, body) = wait_words(w);
+                let icon = m.rooms.iter().find(|r| r.room_id == w.book_id).and_then(|r| r.icon);
+                let age = if w.ts > 0 { crate::live_ui::ago(w.ts) } else { String::new() };
+                if two_line(ui, &painter, r, x0, x1, ("panel_wait", &w.book_id, &w.r#ref), (&w.book_id, &w.room, icon), &title, &body, &age, None, &k) {
+                    let thread = if w.thread.is_empty() { "main".to_string() } else { w.thread.clone() };
+                    act(&ctx, m, Action::Open { room: w.book_id.clone(), thread });
+                }
+            }
+            Block::Room(room) => {
+                let age = match activity(room) {
+                    0 => String::new(),
+                    t => crate::live_ui::ago(t),
+                };
+                let mut body = last_line(room);
+                if body.is_empty() {
+                    body = room.call.as_ref().map(|c| format!("🔊 {c}")).unwrap_or_default();
+                }
+                // what waits on you there (red number), else news (the accent's dot, as Mail's unread), else nothing
+                let mark = if room.waits > 0 {
+                    Some(Mark::Count(room.waits))
+                } else if room.unread.as_deref() == Some("human") {
+                    Some(Mark::Dot(k.accent))
+                } else if room.unread.is_some() {
+                    Some(Mark::Dot(k.tertiary))
+                } else {
+                    None
+                };
+                if two_line(ui, &painter, r, x0, x1, ("panel_room", &room.room_id, ""), (&room.room_id, &room.title, room.icon), &room.title, &body, &age, mark, &k) {
+                    act(&ctx, m, Action::Open { room: room.room_id.clone(), thread: "main".into() });
+                }
+            }
+            Block::Activity => match &m.sent {
+                Some(days) => {
+                    let total: u32 = days.iter().sum();
+                    let unit = if total == 1 { tr("mensagem em 14 dias") } else { tr("mensagens em 14 dias") };
+                    let spark = Rect::from_min_max(pos2(x1 - 76.0, cy - 7.0), pos2(x1, cy + 7.0));
+                    text(&painter, pos2(x0, cy), &format!("{total} {unit}"), FontId::proportional(BODY), k.fg, spark.left() - 10.0 - x0);
+                    sparkline(&painter, spark, days, &k);
+                    let tip = format!("{} · {}", trf("hoje {n}", &[("n", &days.last().copied().unwrap_or(0).to_string())]), tr("nas salas guardadas neste computador"));
+                    ui.interact(r, egui::Id::new("panel_sent"), Sense::hover()).on_hover_text(tip);
+                }
+                None => {
+                    painter.text(pos2(x0, cy), egui::Align2::LEFT_CENTER, tr("Contando…"), FontId::proportional(BODY), k.secondary);
+                    ctx.request_repaint_after(Duration::from_millis(300));
+                }
+            },
+            Block::Numbers => {
+                text(&painter, pos2(x0, r.top() + 7.0), &numbers(m), FontId::proportional(SMALL), k.secondary, x1 - x0);
+            }
+            Block::Limit(i) => {
+                let Some((label, pct, detail)) = m.limits.get(*i) else { continue };
+                painter.text(pos2(x0, cy), egui::Align2::LEFT_CENTER, *label, FontId::proportional(BODY), k.fg);
+                let g = painter.layout_no_wrap(detail.clone(), FontId::proportional(SMALL), k.secondary);
+                let dx = x1 - g.size().x;
+                painter.galley(pos2(dx, cy - g.size().y / 2.0), g, k.secondary);
+                let bar = Rect::from_min_size(pos2(dx - 8.0 - 64.0, cy - 2.0), vec2(64.0, 4.0));
+                let tone = if *pct >= 80 { k.red } else if *pct >= 60 { k.orange } else { k.secondary };
+                painter.rect_filled(bar, 2.0, k.sep);
+                painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * *pct as f32 / 100.0, bar.height())), 2.0, tone);
+            }
+            Block::Row(item) => {
+                let enabled = item.enabled != Some(false);
+                let hovered = enabled && {
+                    let resp = ui.interact(r, egui::Id::new(("panel_menu", &item.id)), Sense::click());
+                    if resp.clicked() {
+                        act(&ctx, m, Action::Menu(item.id.clone()));
+                    }
+                    resp.hovered()
+                };
+                if hovered {
+                    painter.rect_filled(r, 5.0, k.accent);
+                }
+                let fg = if hovered { Color32::WHITE } else if enabled { k.fg } else { k.tertiary };
+                let tx = if checks { x0 + 16.0 } else { x0 };
+                if item.checked == Some(true) {
+                    painter.text(pos2(x0, cy), egui::Align2::LEFT_CENTER, "✓", FontId::proportional(BODY), fg);
+                }
+                let right = if is_update(item) { x1 - 16.0 } else { x1 };
+                text(&painter, pos2(tx, cy), &item.label, FontId::proportional(BODY), fg, right - tx);
+                // the update line a click acts on: deco's lime, the one place the brand shows
+                if is_update(item) {
+                    let c = pos2(x1 - 4.0, cy);
+                    painter.circle_filled(c, 4.5, crate::theme::LIGHT.brand);
+                    painter.circle_stroke(c, 4.5, Stroke::new(1.0, Color32::from_black_alpha(if dark { 0 } else { 40 })));
+                }
+            }
         }
-        y += 56.0;
-    }
-
-    // 2. hero: your messages, 14 days
-    let hero = Rect::from_min_max(pos2(x0, y), pos2(x1, y + HERO));
-    let dark = ctx.theme() == egui::Theme::Dark;
-    painter.rect_filled(hero, 14.0, if dark { theme::mix(p.popover, p.foreground, 0.05) } else { theme::mix(p.popover, p.muted, 0.9) });
-    let (hx0, hx1) = (hero.left() + 14.0, hero.right() - 14.0);
-    painter.text(pos2(hx0, hero.top() + 18.0), egui::Align2::LEFT_CENTER, tr("Você enviou"), FontId::proportional(12.5), p.muted_fg);
-    match &m.sent {
-        Some(days) => {
-            let total: u32 = days.iter().sum();
-            let big = painter.layout_no_wrap(total.to_string(), semibold(30.0), p.foreground);
-            let big_w = big.size().x;
-            painter.galley(pos2(hx0, hero.top() + 30.0), big, p.foreground);
-            let unit = if total == 1 { tr("mensagem em 14 dias") } else { tr("mensagens em 14 dias") };
-            painter.text(pos2(hx0 + big_w + 8.0, hero.top() + 51.0), egui::Align2::LEFT_CENTER, unit, FontId::proportional(13.0), p.muted_fg);
-            // today, as a chip on the right
-            let today = *days.last().unwrap_or(&0);
-            let t = trf("hoje {n}", &[("n", &today.to_string())]);
-            let g = painter.layout_no_wrap(t, semibold(11.5), p.foreground);
-            let chip = Rect::from_min_size(pos2(hx1 - g.size().x - 16.0, hero.top() + 9.0), vec2(g.size().x + 16.0, 20.0));
-            painter.rect_filled(chip, 10.0, p.popover);
-            painter.galley(chip.center() - g.size() / 2.0, g, p.foreground);
-            bars(&painter, Rect::from_min_max(pos2(hx0, hero.top() + 72.0), pos2(hx1, hero.bottom() - 22.0)), days, &p);
-            painter.text(pos2(hx0, hero.bottom() - 11.0), egui::Align2::LEFT_CENTER, tr("nas salas guardadas neste computador"), FontId::proportional(10.5), p.subtle_fg);
-            painter.text(pos2(hx1, hero.bottom() - 11.0), egui::Align2::RIGHT_CENTER, tr("hoje"), FontId::proportional(10.5), p.subtle_fg);
-        }
-        None => {
-            painter.text(pos2(hx0, hero.top() + 50.0), egui::Align2::LEFT_CENTER, tr("Contando…"), FontId::proportional(13.0), p.muted_fg);
-            ctx.request_repaint_after(Duration::from_millis(300));
-        }
-    }
-    y += HERO + 12.0;
-
-    // 3. numbers
-    // /api/org/rooms lists at most 50
-    let (org_n, org_label) = m.org.as_ref().map_or(("–".to_string(), tr("empresa").to_string()), |(d, n)| (format!("+{n}{}", if *n >= 50 { "+" } else { "" }), format!("@{d}")));
-    let tiles: [(String, String, String); 4] = [
-        (m.rooms.len().to_string(), tr("salas").into(), tr("Salas em que você está").into()),
-        (org_n, org_label, tr("Salas abertas pra sua empresa em que você ainda não entrou").into()),
-        (m.online.to_string(), tr("online").into(), tr("Pessoas online nas salas abertas neste app").into()),
-        (m.busy.to_string(), tr("agents").into(), tr("Salas com um agent trabalhando agora").into()),
-    ];
-    let tw = (x1 - x0 - 3.0 * 8.0) / 4.0;
-    for (i, (n, label, tip)) in tiles.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(x0 + i as f32 * (tw + 8.0), y), vec2(tw, STATS));
-        painter.rect(r, 12.0, p.popover, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-        let c = if i == 3 && m.busy > 0 { p.agent_claude } else { p.foreground };
-        painter.text(pos2(r.left() + 10.0, r.top() + 21.0), egui::Align2::LEFT_CENTER, n, semibold(18.0), c);
-        text(&painter, pos2(r.left() + 10.0, r.top() + 42.0), label, FontId::proportional(11.0), p.muted_fg, tw - 14.0);
-        ui.interact(r, egui::Id::new(("panel_tile", i)), Sense::hover()).on_hover_text(tip.as_str());
-    }
-    y += STATS + 20.0;
-
-    // 3b. your agent's limits (the plan's 5 h and week windows, its context), as the People hover card's meters
-    if !m.limits.is_empty() {
-        section(&painter, x0, y, tr("Limites"), None, &p);
-        painter.text(pos2(x1, y + 9.0), egui::Align2::RIGHT_CENTER, &m.limits_of, FontId::proportional(11.5), p.subtle_fg);
-        y += SECTION;
-        for (label, pct, detail) in &m.limits {
-            painter.text(pos2(x0, y + 8.0), egui::Align2::LEFT_CENTER, *label, semibold(12.5), p.foreground);
-            painter.text(pos2(x1, y + 8.0), egui::Align2::RIGHT_CENTER, detail, FontId::proportional(12.0), p.muted_fg);
-            let bar = Rect::from_min_size(pos2(x0, y + 19.0), vec2(x1 - x0, 6.0));
-            let tone = if *pct >= 80 { p.bad } else if *pct >= 60 { p.series[3] } else { p.brand };
-            painter.rect_filled(bar, 3.0, p.muted);
-            painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * *pct as f32 / 100.0, bar.height())), 3.0, tone);
-            y += METER;
-        }
-        y += 10.0;
-    }
-
-    // 4. waiting on you
-    let waits = top_waits(&m.waits, 3);
-    section(&painter, x0, y, tr("Esperando você"), (m.waits.len() as u32 > 0).then_some(m.waits.len() as u32), &p);
-    y += SECTION;
-    if waits.is_empty() {
-        empty(&painter, x0, y, tr("Nada esperando você"), &p);
-        y += ROW;
-    }
-    for w in &waits {
-        let row = Rect::from_min_max(pos2(x0 - 6.0, y), pos2(x1 + 6.0, y + ROW - 4.0));
-        let (title, body) = wait_words(w);
-        let icon = m.rooms.iter().find(|r| r.room_id == w.book_id).and_then(|r| r.icon);
-        let age = if w.ts > 0 { crate::live_ui::ago(w.ts) } else { String::new() };
-        if line_row(ui, &painter, row, ("panel_wait", &w.book_id, &w.r#ref), (&w.book_id, &w.room, icon), &title, &body, &age, None, &p) {
-            let thread = if w.thread.is_empty() { "main".to_string() } else { w.thread.clone() };
-            act(&ctx, m, Action::Open { room: w.book_id.clone(), thread });
-        }
-        y += ROW;
-    }
-    y += 10.0;
-
-    // 5. recent rooms
-    let rooms = recent_rooms(&m.rooms, 3);
-    section(&painter, x0, y, tr("Salas recentes"), None, &p);
-    y += SECTION;
-    if rooms.is_empty() {
-        empty(&painter, x0, y, tr("Nenhuma sala ainda"), &p);
-    }
-    for r in &rooms {
-        let row = Rect::from_min_max(pos2(x0 - 6.0, y), pos2(x1 + 6.0, y + ROW - 4.0));
-        let age = match activity(r) {
-            0 => String::new(),
-            t => crate::live_ui::ago(t),
-        };
-        let mut body = last_line(r);
-        if body.is_empty() {
-            body = r.call.as_ref().map(|c| format!("🔊 {c}")).unwrap_or_default();
-        }
-        let pill = if r.waits > 0 {
-            Some((r.waits.to_string(), p.destructive, p.destructive_fg))
-        } else if r.unread.as_deref() == Some("human") {
-            Some((if r.fresh > 1 { r.fresh.min(99).to_string() } else { "•".into() }, p.brand, Color32::from_rgb(0x07, 0x40, 0x1a)))
-        } else if r.unread.is_some() {
-            Some(("•".into(), p.muted, p.muted_fg))
-        } else {
-            None
-        };
-        if line_row(ui, &painter, row, ("panel_room", &r.room_id, ""), (&r.room_id, &r.title, r.icon), &r.title, &body, &age, pill, &p) {
-            act(&ctx, m, Action::Open { room: r.room_id.clone(), thread: "main".into() });
-        }
-        y += ROW;
-    }
-
-    // 6. footer
-    let foot = Rect::from_min_max(pos2(card.left(), card.bottom() - FOOT), card.max);
-    painter.hline(card.left()..=card.right(), foot.top(), Stroke::new(1.0, p.border));
-    let g = painter.layout_no_wrap(tr("Abrir o deco.chat").into(), semibold(13.0), p.primary_fg);
-    let open = Rect::from_min_size(pos2(x0, foot.center().y - 16.0), vec2(g.size().x + 26.0, 32.0));
-    let resp = ui.interact(open, egui::Id::new("panel_open"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    painter.rect_filled(open, 16.0, if resp.hovered() { theme::mix(p.primary, p.popover, 0.12) } else { p.primary });
-    painter.galley(open.center() - g.size() / 2.0, g, p.primary_fg);
-    if resp.clicked() {
-        act(&ctx, m, Action::Show);
-    }
-    let theme_icon = match m.theme.as_str() {
-        "light" => Icon::Sun,
-        "dark" => Icon::Moon,
-        _ => Icon::Contrast,
-    };
-    let buttons = [
-        (Icon::Power, tr("Sair"), Action::Quit),
-        (theme_icon, tr("Tema"), Action::Theme),
-        (Icon::LinkExternal, tr("Abrir no navegador"), Action::Browser),
-    ];
-    for (i, (icon, tip, a)) in buttons.into_iter().enumerate() {
-        let r = Rect::from_center_size(pos2(x1 - 16.0 - i as f32 * 38.0, foot.center().y), Vec2::splat(32.0));
-        let resp = ui.interact(r, egui::Id::new(("panel_btn", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
-        if resp.hovered() {
-            painter.rect_filled(r, 10.0, p.accent);
-        }
-        icons::paint(&painter, r, icon, 17.0, if resp.hovered() { p.foreground } else { p.muted_fg });
-        if resp.clicked() {
-            act(&ctx, m, a);
-        }
+        y += h;
     }
 }
 
@@ -612,85 +748,79 @@ fn text(painter: &egui::Painter, at: Pos2, s: &str, font: FontId, color: Color32
     painter.galley(pos2(at.x, at.y - g.size().y / 2.0), g, color);
 }
 
-fn section(painter: &egui::Painter, x: f32, y: f32, title: &str, count: Option<u32>, p: &Palette) {
-    let g = painter.layout_no_wrap(title.into(), semibold(13.0), p.foreground);
-    let w = g.size().x;
-    painter.galley(pos2(x, y + 10.0 - g.size().y / 2.0), g, p.foreground);
-    if let Some(n) = count {
-        let g = painter.layout_no_wrap(n.to_string(), semibold(11.0), p.destructive_fg);
-        let r = Rect::from_min_size(pos2(x + w + 8.0, y + 10.0 - 9.0), vec2((g.size().x + 10.0).max(18.0), 18.0));
-        painter.rect_filled(r, 9.0, p.destructive);
-        painter.galley(r.center() - g.size() / 2.0, g, p.destructive_fg);
-    }
+/// A room row's mark on its second line: what waits on you there, or a dot for news.
+enum Mark {
+    Count(u32),
+    Dot(Color32),
 }
 
-fn empty(painter: &egui::Painter, x: f32, y: f32, words: &str, p: &Palette) {
-    let tile = Rect::from_min_size(pos2(x, y + 5.0), Vec2::splat(34.0));
-    painter.rect_filled(tile, 10.0, p.muted);
-    icons::paint(painter, tile, Icon::Check, 16.0, p.success);
-    painter.text(pos2(tile.right() + 12.0, tile.center().y), egui::Align2::LEFT_CENTER, words, FontId::proportional(13.0), p.muted_fg);
-}
-
-/// A row: the room's tile, a bold first line with its age on the right (and a pill), a muted second line.
-/// True when clicked.
+/// A two-line row: the room's 24 pt icon, the title with its age on the right, a grey second line (and a mark);
+/// highlighted in the accent on hover, as a menu item. True when clicked.
 #[allow(clippy::too_many_arguments)]
-fn line_row(
+fn two_line(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
     row: Rect,
+    x0: f32,
+    x1: f32,
     id: (&str, &str, &str),
     room: (&str, &str, Option<u64>),
     title: &str,
     body: &str,
     age: &str,
-    pill: Option<(String, Color32, Color32)>,
-    p: &Palette,
+    mark: Option<Mark>,
+    k: &Look,
 ) -> bool {
-    let resp = ui.interact(row, egui::Id::new(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    if resp.hovered() {
-        painter.rect_filled(row, 10.0, p.accent);
+    let resp = ui.interact(row, egui::Id::new(id), Sense::click());
+    let on = resp.hovered();
+    if on {
+        painter.rect_filled(row, 5.0, k.accent);
     }
-    let ctx = ui.ctx();
-    let tile = Rect::from_min_size(pos2(row.left() + 6.0, row.center().y - 17.0), Vec2::splat(34.0));
-    crate::avatar::paint_room(ctx, painter, tile, room.1, 10.0, room.2.map(|v| (room.0, v)));
-    let tx = tile.right() + 12.0;
-    let mut right = row.right() - 8.0;
+    let (fg, sub) = if on { (Color32::WHITE, Color32::from_white_alpha(210)) } else { (k.fg, k.secondary) };
+    let tile = Rect::from_min_size(pos2(x0, row.center().y - 12.0), Vec2::splat(24.0));
+    crate::avatar::paint_room(ui.ctx(), painter, tile, room.1, 6.0, room.2.map(|v| (room.0, v)));
+    let tx = tile.right() + 9.0;
+    let (y1, y2) = (row.center().y - 7.5, row.center().y + 8.0);
+    let mut right = x1;
     if !age.is_empty() {
-        let g = painter.layout_no_wrap(age.into(), FontId::proportional(11.0), p.subtle_fg);
+        let g = painter.layout_no_wrap(age.into(), FontId::proportional(SMALL), sub);
         right -= g.size().x;
-        painter.galley(pos2(right, row.center().y - 9.0 - g.size().y / 2.0), g, p.subtle_fg);
+        painter.galley(pos2(right, y1 - g.size().y / 2.0), g, sub);
         right -= 8.0;
     }
-    text(painter, pos2(tx, row.center().y - 9.0), title, semibold(13.0), p.foreground, right - tx - 4.0);
-    // the pill sits at the second line's end
-    let mut body_right = row.right() - 8.0;
-    if let Some((label, bg, fg)) = pill {
-        let g = painter.layout_no_wrap(label, semibold(10.5), fg);
-        let w = (g.size().x + 10.0).max(18.0);
-        let r = Rect::from_min_size(pos2(body_right - w, row.center().y + 9.0 - 9.0), vec2(w, 18.0));
-        painter.rect_filled(r, 9.0, bg);
-        painter.galley(r.center() - g.size() / 2.0, g, fg);
-        body_right = r.left() - 8.0;
+    text(painter, pos2(tx, y1), title, FontId::proportional(BODY), fg, right - tx);
+    let mut body_right = x1;
+    match mark {
+        Some(Mark::Count(n)) => {
+            let g = painter.layout_no_wrap(n.min(99).to_string(), semibold(10.0), Color32::WHITE);
+            let w = (g.size().x + 9.0).max(16.0);
+            let r = Rect::from_min_size(pos2(x1 - w, y2 - 8.0), vec2(w, 16.0));
+            painter.rect_filled(r, 8.0, k.red);
+            painter.galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
+            body_right = r.left() - 8.0;
+        }
+        Some(Mark::Dot(c)) => {
+            painter.circle_filled(pos2(x1 - 4.0, y2), 4.0, if on { Color32::WHITE } else { c });
+            body_right = x1 - 16.0;
+        }
+        None => {}
     }
-    text(painter, pos2(tx, row.center().y + 9.0), body, FontId::proportional(12.5), p.muted_fg, body_right - tx);
+    text(painter, pos2(tx, y2), body, FontId::proportional(SMALL), sub, body_right - tx);
     resp.clicked()
 }
 
-/// The 14 days as rounded bars, today's in the brand's lime; a day without messages is a short stub.
-fn bars(painter: &egui::Painter, area: Rect, days: &[u32], p: &Palette) {
+/// The 14 days as thin bars, today's in the accent; a day without messages is a short stub.
+fn sparkline(painter: &egui::Painter, area: Rect, days: &[u32], k: &Look) {
     let n = days.len().max(1) as f32;
-    let gap = 5.0;
-    let bw = ((area.width() - gap * (n - 1.0)) / n).max(2.0);
+    let gap = 2.0;
+    let bw = ((area.width() - gap * (n - 1.0)) / n).max(1.0);
     let max = days.iter().copied().max().unwrap_or(0).max(1) as f32;
-    let dark = p.background == DARK.background;
-    let rest = if dark { Color32::from_white_alpha(46) } else { Color32::from_black_alpha(30) };
     for (i, &v) in days.iter().enumerate() {
-        let h = if v == 0 { 3.0 } else { (area.height() * v as f32 / max).max(6.0) };
+        let h = if v == 0 { 1.5 } else { (area.height() * v as f32 / max).max(3.0) };
         let x = area.left() + i as f32 * (bw + gap);
         let r = Rect::from_min_max(pos2(x, area.bottom() - h), pos2(x + bw, area.bottom()));
-        let today = i + 1 == days.len();
-        let c = if today { p.brand } else if v == 0 { if dark { Color32::from_white_alpha(18) } else { Color32::from_black_alpha(12) } } else { rest };
-        painter.rect_filled(r, (bw / 2.0).min(4.0), c);
+        let c = if i + 1 == days.len() { k.accent } else if v == 0 { k.tertiary } else { k.secondary };
+        painter.rect_filled(r, 1.0, c);
     }
 }
 
@@ -716,6 +846,85 @@ mod tests {
 
     fn wait(r: &str, ts: i64) -> Wait {
         Wait { book_id: "b".into(), room: "Vendas".into(), r#ref: r.into(), thread: "main".into(), author: "bia@x.test".into(), author_name: Some("Bia".into()), text: "oi".into(), ts, topic: None, about: None }
+    }
+
+    fn menu(json: &str) -> Vec<Item> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    const SIGNED_IN: &str = r#"[{"id":"who","label":"ana@x.test","enabled":false},{"id":"version","label":"deco.chat 1.10.16","enabled":false},{"sep":true},{"id":"check","label":"Procurar atualizações"},{"id":"open","label":"Abrir o deco.chat"},{"sep":true},{"id":"quit","label":"Sair"}]"#;
+
+    #[test]
+    fn core_menu_to_rows() {
+        let (info, rows) = menu_rows(&menu(SIGNED_IN));
+        assert_eq!(info, ["ana@x.test", "deco.chat 1.10.16"], "the account and version lines go to the header");
+        let ids: Vec<&str> = rows.iter().map(|i| if i.sep { "-" } else { i.id.as_str() }).collect();
+        assert_eq!(ids, ["check", "open", crate::tray::BROWSER, "-", "quit"], "the leading separator is dropped");
+        // every item of the core's menu is in the panel: in the header or as a row
+        for i in menu(SIGNED_IN).iter().filter(|i| !i.sep) {
+            assert!(info.contains(&i.label) || rows.iter().any(|r| r.id == i.id), "{} missing", i.id);
+        }
+        // a new item the core adds later shows up as a row, with its click
+        let (_, rows) = menu_rows(&menu(r#"[{"id":"who","label":"ana@x.test","enabled":false},{"sep":true},{"id":"herdr","label":"Abrir o Herdr","checked":true},{"sep":true},{"sep":true},{"id":"quit","label":"Sair"},{"sep":true}]"#));
+        let ids: Vec<&str> = rows.iter().map(|i| if i.sep { "-" } else { i.id.as_str() }).collect();
+        assert_eq!(ids, ["herdr", "-", "quit"], "no double or trailing separator");
+        assert_eq!(rows[0].checked, Some(true));
+        // signed out: the login item is enabled, so it stays a row; nothing goes to the header
+        let (info, rows) = menu_rows(&menu(r#"[{"id":"login","label":"Entrar"},{"sep":true},{"id":"quit","label":"Sair"}]"#));
+        assert!(info.is_empty());
+        assert_eq!(rows[0].id, "login");
+        // no core (or not written yet): open, browser, quit
+        let (info, rows) = menu_rows(&[]);
+        assert!(info.is_empty());
+        assert_eq!(rows.iter().filter(|i| !i.sep).map(|i| i.id.as_str()).collect::<Vec<_>>(), ["open", crate::tray::BROWSER, "quit"]);
+    }
+
+    #[test]
+    fn update_states_one_row() {
+        let state = |item: &str| {
+            let (_, rows) = menu_rows(&menu(&format!(r#"[{{"id":"version","label":"deco.chat 1.0","enabled":false}},{{"sep":true}},{item},{{"id":"open","label":"Abrir"}}]"#)));
+            let ups: Vec<Item> = rows.into_iter().filter(|i| ["check", "update", "relaunch"].contains(&i.id.as_str())).collect();
+            assert_eq!(ups.len(), 1, "one update row: {item}");
+            ups[0].clone()
+        };
+        let check = state(r#"{"id":"check","label":"Procurar atualizações"}"#);
+        assert!(!is_update(&check) && check.enabled.is_none(), "a plain row a click acts on");
+        assert!(keeps_open("check"), "it stays open to show Procurando… and what comes after");
+        let looking = state(r#"{"id":"check","label":"Procurando…","enabled":false}"#);
+        assert_eq!(looking.enabled, Some(false));
+        assert!(!is_update(&state(r#"{"id":"check","label":"Atualizado","enabled":false}"#)));
+        assert!(is_update(&state(r#"{"id":"update","label":"Instalar atualização · deco.chat 9.9.9"}"#)), "the brand's dot");
+        assert!(!is_update(&state(r#"{"id":"update","label":"Instalando…","enabled":false}"#)));
+        assert!(is_update(&state(r#"{"id":"update","label":"O deco.chat não atualizou. Tentar de novo"}"#)));
+        assert!(is_update(&state(r#"{"id":"relaunch","label":"Reabrir para concluir"}"#)));
+        assert!(!keeps_open("relaunch") && !keeps_open("open") && !keeps_open("quit") && !keeps_open(crate::tray::BROWSER));
+    }
+
+    #[test]
+    fn blocks_follow_the_model() {
+        let mut m = Model { menu: menu(SIGNED_IN), ..Default::default() };
+        let b = blocks(&m);
+        assert!(b.contains(&Block::Empty("Nada esperando você")) && b.contains(&Block::Empty("Nenhuma sala ainda")));
+        assert!(!b.iter().any(|b| matches!(b, Block::Limit(_))));
+        assert_eq!(b.iter().filter(|b| matches!(b, Block::Row(_))).count(), 4, "check, open, browser, quit");
+        let empty = height(&m);
+        m.demo();
+        let b = blocks(&m);
+        assert_eq!(b.iter().filter(|b| matches!(b, Block::Wait(_))).count(), 2);
+        assert_eq!(b.iter().filter(|b| matches!(b, Block::Room(_))).count(), 3);
+        assert_eq!(b.iter().filter(|b| matches!(b, Block::Limit(_))).count(), 2);
+        assert!(height(&m) > empty);
+        assert_eq!(numbers(&m), format!("{} · 4 online · {} · +3 @example.test", trf("{n} salas", &[("n", "3")]), trf("{n} agent trabalhando", &[("n", "1")])));
+    }
+
+    #[test]
+    fn menu_clicks_reveal_or_not() {
+        let mut p = Panel::new();
+        p.main_hidden = true;
+        p.lock().actions = vec![Action::Menu("check".into()), Action::Closed];
+        assert!(p.take().1, "closed over a hidden window: hide the app again");
+        p.lock().actions = vec![Action::Menu(crate::tray::OPEN.into()), Action::Closed];
+        assert!(!p.take().1, "Abrir o deco.chat shows the window: don't hide it");
     }
 
     #[test]
@@ -776,13 +985,13 @@ mod tests {
 
     #[test]
     fn placed_under_the_icon() {
-        let size = vec2(388.0, 600.0);
+        let size = vec2(348.0, 600.0);
         let icon = Rect::from_min_size(pos2(1200.0, 0.0), vec2(24.0, 24.0));
         let at = place(icon, vec2(1440.0, 900.0), size);
-        assert_eq!(at.x, 1212.0 - 194.0);
+        assert_eq!(at.x, 1212.0 - 174.0);
         assert_eq!(at.y, 24.0 - M + 4.0);
         // at the screen's right edge: kept on screen
-        assert_eq!(place(Rect::from_min_size(pos2(1420.0, 0.0), vec2(20.0, 24.0)), vec2(1440.0, 900.0), size).x, 1440.0 - 388.0);
+        assert_eq!(place(Rect::from_min_size(pos2(1420.0, 0.0), vec2(20.0, 24.0)), vec2(1440.0, 900.0), size).x, 1440.0 - 348.0);
         // a taskbar at the bottom: above the icon
         let low = place(Rect::from_min_size(pos2(1200.0, 860.0), vec2(24.0, 40.0)), vec2(1440.0, 900.0), size);
         assert!(low.y + size.y <= 860.0 + M);
