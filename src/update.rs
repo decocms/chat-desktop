@@ -7,6 +7,7 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 struct Watch {
@@ -20,6 +21,35 @@ struct Watch {
 }
 
 static WATCH: Mutex<Option<Option<Watch>>> = Mutex::new(None);
+/// Set once a reopen is on its way (this watch's or selfupdate.rs's), so the other never starts a second one.
+static REOPENING: AtomicBool = AtomicBool::new(false);
+
+/// Reopens `bundle` once this process is gone and quits (even with the menu bar icon). A detached shell waits a second,
+/// then `open -n` (in the background unless the window has focus). `direct` (scripted runs, selfupdate.rs's test):
+/// the shell execs the bundle's executable instead, with this run's environment, never a normal launch; its pid
+/// (the shell's, kept by exec) is logged so a test can stop it.
+pub fn reopen(ctx: &egui::Context, bundle: &std::path::Path, direct: bool) {
+    if REOPENING.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let mut sh = std::process::Command::new("sh");
+    if direct {
+        sh.args(["-c", "sleep 1; exec \"$0\""]).arg(bundle.join("Contents/MacOS/deco-chat-desktop"));
+    } else {
+        let bg = if ctx.input(|i| i.focused) { "" } else { "-g" };
+        sh.args(["-c", &format!("sleep 1; open {bg} -n \"$0\"")]).arg(bundle);
+    }
+    match sh.spawn() {
+        Ok(child) => {
+            eprintln!("update: reopening {} (pid {})", bundle.display(), child.id());
+            crate::tray::quit(ctx);
+        }
+        Err(e) => {
+            eprintln!("update: could not reopen {}: {e}", bundle.display());
+            REOPENING.store(false, Ordering::Relaxed);
+        }
+    }
+}
 
 fn start() -> Option<Watch> {
     let exe = std::env::current_exe().ok()?;
@@ -52,16 +82,14 @@ pub fn tick(ctx: &egui::Context, enabled: bool) {
         }
     }
     let ready = w.seen.is_some() && now - w.stable_since >= Duration::from_secs(3) && now - w.input >= Duration::from_secs(10);
-    if ready {
-        let bg = if ctx.input(|i| i.focused) { "" } else { "-g" };
-        // a detached shell reopens the bundle once this process is gone
-        let cmd = format!("sleep 1; open {bg} -n \"$0\"");
-        if std::process::Command::new("sh").args(["-c", &cmd]).arg(&w.bundle).spawn().is_ok() {
-            eprintln!("update: {} changed, reopening", w.exe.display());
-            w.seen = None;
-            w.built = SystemTime::now();
-            crate::tray::quit(ctx); // really quits, even with the menu bar icon
-        }
+    if ready && !REOPENING.load(Ordering::Relaxed) {
+        eprintln!("update: {} changed, reopening", w.exe.display());
+        w.seen = None;
+        w.built = SystemTime::now();
+        let bundle = w.bundle.clone();
+        drop(g);
+        reopen(ctx, &bundle, false);
+        return;
     }
     drop(g);
     ctx.request_repaint_after(Duration::from_secs(2));

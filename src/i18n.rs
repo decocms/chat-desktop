@@ -114,6 +114,12 @@ const TABLE: &[(&str, &str)] = &[
     ("Sair", "Quit"),
     ("Nova versão", "New version"),
     ("Clique pra atualizar", "Click to update"),
+    // this app's own update (selfupdate.rs), in the same row
+    ("Atualizando", "Updating"),
+    ("Baixando… {n}%", "Downloading… {n}%"),
+    ("Instalando…", "Installing…"),
+    ("Reabrindo…", "Reopening…"),
+    ("Não deu pra atualizar", "The update failed"),
     // shell
     ("Carregando…", "Loading…"),
     ("Copiar link da sala", "Copy link to room"),
