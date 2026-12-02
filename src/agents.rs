@@ -188,7 +188,7 @@ pub fn foot(v: Option<&Value>, me: &str, busy: bool, p: &Palette) -> (String, Op
         return (pct.map_or_else(|| tr("ouvindo").to_string(), |n| format!("{} · {n}%", tr("ouvindo"))), Some(p.brand));
     }
     if on.iter().any(|x| x.1) {
-        return (tr("Abrindo o Claude Code…").into(), Some(p.warning));
+        return (tr("Abrindo agente…").into(), Some(p.warning));
     }
     if on.iter().any(|x| x.2) { (tr("computador offline").into(), Some(p.warning)) } else { (tr("pausado").into(), Some(p.muted_fg)) }
 }
