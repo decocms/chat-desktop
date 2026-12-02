@@ -89,6 +89,8 @@ pub fn tick(ctx: &egui::Context, enabled: bool) {
         let bundle = w.bundle.clone();
         drop(g);
         reopen(ctx, &bundle, false);
+        // a reopen that could not start leaves the watch armed (the exe still differs from `built`): look again
+        ctx.request_repaint_after(Duration::from_secs(2));
         return;
     }
     drop(g);

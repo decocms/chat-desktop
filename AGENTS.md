@@ -305,12 +305,14 @@ In this repo:
   volume), shows "Baixando… N%" / "Instalando…", checks the sha256, unzips with `ditto`, checks the new app (bundle id
   `com.decocms.chat.desktop`, the manifest's version, `codesign --verify --deep --strict` of its ad hoc seal), drops the
   quarantine, swaps it with the running bundle in one rename (`renamex_np` RENAME_SWAP) and reopens on it
-  (`update::reopen`, "Reabrindo…"); any failure leaves the app as it was and the row says "Não deu pra atualizar ·
-  Tentar de novo" (hover: why). Off on Windows/Linux, under `cargo run`, in the deco.chat app (a `deco-chat` beside the
+  (`update::reopen`, "Reabrindo…"); a failure before the swap leaves the app as it was and the row says "Não deu pra
+  atualizar · Tentar de novo" (hover: why); a retry reads the feed again when it changed. After the swap a reopen that
+  cannot start is logged, and update.rs's watch (which sees the new executable) tries again on the next idle. Off on Windows/Linux, under `cargo run`, in the deco.chat app (a `deco-chat` beside the
   exe: the core's update line owns that row, as before), in a translocated or other app, with `DECO_UPDATE=0`, and in
   scripted runs unless `DECO_UPDATE_FEED` is set; a scripted run reopens by exec'ing the new executable with its own
   environment (never a normal launch) and logs its pid. Why not Velopack: its `vpk` packer is a .NET tool, it builds its
-  own bundle and .pkg, and asks for a signed, notarized app; this is ~300 lines on crates already in the tree.
+  own bundle and .pkg, and asks for a signed, notarized app; this is ~300 lines on crates already in the tree. Only
+  arm64 releases are published: an x86_64 build has no default feed (off unless `DECO_UPDATE_FEED`).
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
