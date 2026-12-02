@@ -10,7 +10,7 @@ mkdir -p "$dest/layouts" "$dest/themes" "$dest/mods/deco/fonts"
 cp "$here/layouts/deco.json" "$here/layouts/deco.svg" "$dest/layouts/"
 cp "$here/themes/deco-light.json" "$here/themes/deco-dark.json" "$dest/themes/"
 # the mod's own files only: mods/deco/.rooms (room icons the mod copies there) stays
-cp "$here/mods/deco/main.js" "$here/mods/deco/mod.json" "$here/mods/deco/star.svg" "$here/mods/deco/plus.svg" "$dest/mods/deco/"
+cp "$here/mods/deco/main.js" "$here/mods/deco/mod.json" "$here/mods/deco/"*.svg "$dest/mods/deco/"
 # Inter, as the desktop app and the web use (OFL), from this repo's assets
 cp "$here/../assets/Inter-Regular.ttf" "$here/../assets/Inter-SemiBold.ttf" "$here/../assets/Inter-LICENSE.txt" "$dest/mods/deco/fonts/"
 

@@ -15,13 +15,20 @@ another app version (`mods/deco/.installed`). It never switches the shown layout
 
 ## The rail
 
+- The desktop app's rail measures (68 px, 36 px tiles rounded 11 with its hairline, 10 apart, the first at 74, 32 px
+  buttons 36 apart at the foot), times the deco.chat app's own zoom (⌘+ there: egui's `zoom_factor` in
+  `~/Library/Application Support/deco.chat/app.ron`, read every minute), so both rails are the same size on screen;
+  the mod sets the rail block's width to match (`layout.resize`, a Herdr click on the deco layout). Herdr's own zoom
+  (⌘+ in Herdr) multiplies on top, as for the rest of Herdr.
 - One tile per Herdr space, in Herdr's order. Click: show it. Right-click: Herdr's space menu (rename, close…).
-  The search button is the palette, + is a new space. The shown space has a bar on the rail's edge. A tooltip gives
-  the space's name and what its agent is doing.
+  The search button is the palette, + is a new space, the sun/moon switches Herdr light ↔ dark (settings.json
+  `appearance`, kept; the layout shows deco-light or deco-dark; also `herdr-app do deco.theme` or a key bound to
+  `deco:theme`). The shown space has a bar on the rail's edge. A tooltip gives the space's name and what its agent is doing.
 - Icon: a space is a room when its folder has `.deco-chat` (or `.vibebook`) with `room_id=<id>`, as the runner leaves
-  it. The picture is the deco.chat desktop app's cached room icon (`~/Library/Caches/deco-chat-desktop/images`), copied
-  once into `mods/deco/.rooms/<id>-<version>.png` (Herdr's `image()` reads only under its own folder). Without one,
-  the name's first letter on a coloured tile.
+  it. The picture is the deco.chat desktop app's cached room icon (`~/Library/Caches/deco-chat-desktop/images`), cut
+  square and resized (`sips`) to the pixels it is drawn at into `mods/deco/.rooms/<id>-<version>-<px>px.png` (Herdr's
+  `image()` reads only under its own folder, and it shrinks a big picture without smoothing: a 512 px icon at 72 px
+  came out jagged). Without one, the name's first letter on a coloured tile.
 - Status, bottom corners of the tile:
 
   | mark | meaning | source |
@@ -43,7 +50,25 @@ another app version (`mods/deco/.installed`). It never switches the shown layout
 ## Limits
 
 - Icons only for rooms the desktop app has shown (its rail fetches every room it lists); others get the letter tile.
-  Old copies in `.rooms/` stay when a room's icon changes.
+  Old copies in `.rooms/` stay when a room's icon or the size changes.
+- Icons are sized for a Retina screen (2×); on a 1× screen they're halved, which stays smooth.
+- The sun/moon sets `appearance` for all of Herdr (every layout), as Settings → Look does; delete the key to follow
+  the system again.
+
+## Preview without touching your Herdr
+
+A second Herdr window with its own folder and its own herdr-core (none of your spaces or terminals):
+
+```sh
+P=/tmp/herdr-deco-preview; mkdir -p $P/app $P/state $P/config
+run() { HERDR_APP_HOME=$P/app XDG_STATE_HOME=$P/state XDG_CONFIG_HOME=$P/config HC_SESSION=decoprev "$@"; }
+echo '{ "appearance": "light" }' > $P/app/settings.json
+run /Applications/Herdr.app/Contents/MacOS/Herdr &        # then:
+HERDR_APP_HOME=$P/app herdr/install.sh
+run herdr-app do space.new --name x --folder ~/Projects/<a room's folder>
+run herdr-app do layout.switch --name deco
+run herdr-app shot $P/light.png; run herdr-app do deco.theme; run herdr-app shot $P/dark.png
+```
 - Spaces on other machines: no icon or listening dot (their folder and processes are there).
 - No drag to reorder on the rail (the spaces mod's sidebar does it), no unread pill or wait count (those are
   deco.chat's, not Herdr's).
