@@ -22,6 +22,8 @@ const PING_EVERY: Duration = Duration::from_secs(25);
 /// switch draws them fresh. A peek is read with a 1 ms wait: it never holds up the open room.
 pub const PEEKS: usize = 3;
 const PEEK_WAIT: Duration = Duration::from_millis(1);
+/// How long warm rooms wait to connect while the room just opened has no state yet.
+const PEEK_HOLD: Duration = Duration::from_secs(3);
 /// The home's Inbox (`/api/inbox`, a fan-out over your 30 newest rooms): read again on a `/ws-me` change at most this
 /// often while the home is open.
 const INBOX_GAP: Duration = Duration::from_secs(3);
@@ -628,7 +630,7 @@ impl Live {
 pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let mut w = Worker { person, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None };
+        let mut w = Worker { person, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now() };
         loop {
             loop {
                 match rx.try_recv() {
@@ -775,6 +777,8 @@ struct Worker<F> {
     home: bool,
     inbox_due: Option<Instant>,
     inbox_at: Option<Instant>,
+    /// When the open room was opened: warm rooms wait for its state, at most PEEK_HOLD after this.
+    opened: Instant,
 }
 
 struct Peek {
@@ -795,6 +799,7 @@ impl<F: Fn(Out)> Worker<F> {
         match c {
             In::Open(id) if self.room.as_ref().is_some_and(|r| r.0 == id) => self.emit_room(),
             In::Open(id) => {
+                self.opened = Instant::now();
                 if let Some((old_id, mut old)) = self.room.take() {
                     old.close();
                     self.warm(vec![old_id]); // the room you leave stays warm
@@ -875,9 +880,13 @@ impl<F: Fn(Out)> Worker<F> {
 
     /// The warm rooms' frames: their state and events kept, each change handed to the UI's cache.
     fn tick_peeks(&mut self) {
-        let online = self.online != Some(false);
+        // a warm room's connect (~1 s: DNS, TLS, the upgrade) waits while the open room has no state yet: it ran
+        // before that state was read, on this one thread. At most PEEK_HOLD: a room whose state never comes (its
+        // socket refused, its state unreadable) doesn't keep the warm rooms cold.
+        let loading = self.room.is_some() && self.wire.is_none() && self.opened.elapsed() < PEEK_HOLD;
+        let connect = self.online != Some(false) && !loading;
         for p in &mut self.peeks {
-            if online {
+            if connect {
                 let _ = p.link.ensure(&mut self.person);
             }
             let mut changed = false;
