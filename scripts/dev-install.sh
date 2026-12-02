@@ -16,6 +16,12 @@ fi
 cargo build --release --quiet
 osascript -e 'quit app id "com.decocms.chat.desktop"' 2>/dev/null || true
 for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -qf "$APP/Contents/MacOS/deco-chat-desktop" || break; sleep 1; done
+# a quit event can be taken as a close (the app hides to the menu bar): then end it, and its core with it
+if pgrep -qf "$APP/Contents/MacOS/deco-chat-desktop"; then
+  pkill -TERM -f "$APP/Contents/MacOS/deco-chat-desktop" || true
+  sleep 2
+  pkill -TERM -f "$APP/Contents/MacOS/deco-chat watch" || true
+fi
 cp target/release/deco-chat-desktop "$APP/Contents/MacOS/deco-chat-desktop"
 codesign --force --deep -s - "$APP" 2>/dev/null
 open "$APP"

@@ -3767,7 +3767,31 @@ fn save_png(path: &str, img: &egui::ColorImage) {
     }
 }
 
+/// A launched app (Finder, Dock, login: stderr is no terminal) keeps its log in `~/Library/Logs/deco-chat-desktop.log`
+/// (Linux: `~/.cache/deco-chat-desktop.log`): its eprintln!s were lost, so "sem conexão com a sala" left nothing to read.
+/// Started over past 5 MB. Not in scripted runs, nor from a terminal.
+#[cfg(unix)]
+fn log_to_file() {
+    use std::io::IsTerminal;
+    use std::os::fd::AsRawFd;
+    if !cache_on() || std::io::stderr().is_terminal() {
+        return;
+    }
+    let Some(home) = std::env::var_os("HOME") else { return };
+    let path = std::path::Path::new(&home).join(if cfg!(target_os = "macos") { "Library/Logs/deco-chat-desktop.log" } else { ".cache/deco-chat-desktop.log" });
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 5 << 20) {
+        let _ = std::fs::remove_file(&path);
+    }
+    if let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        // SAFETY: dup2 onto fd 2 of a file we hold open; the File may then drop (fd 2 keeps the file).
+        unsafe { libc::dup2(f.as_raw_fd(), 2) };
+        eprintln!("---- {} deco-chat-desktop {} started", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), env!("CARGO_PKG_VERSION"));
+    }
+}
+
 fn main() -> eframe::Result {
+    #[cfg(unix)]
+    log_to_file();
     // `deco-chat-desktop post <room> <thread> <text>`: smoke test of the post path, no window.
     let args: Vec<String> = std::env::args().collect();
     // `deco-chat-desktop post-me <room> <thread> <text>`: the same, as the person (logs in on first use).

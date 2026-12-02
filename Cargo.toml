@@ -11,6 +11,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
 # Ids and the login's PKCE verifier/state (main.rs random_bytes); already in the tree (reqwest/tungstenite).
 getrandom = "0.4.3"
+# unix: dup2 of stderr into the app's log file (main.rs log_to_file); already in the tree.
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts", "persistence", "accesskit"] }
 egui = "0.36.2"
 png = "0.18.1"
@@ -43,6 +44,9 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 wry = { version = "0.58", default-features = false }
 
 # Windows (src/win.rs): the open dialog, the Ctrl+V watch and the one-app event; already in the tree (winit's).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse"] }
 
