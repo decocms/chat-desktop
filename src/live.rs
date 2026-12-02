@@ -26,6 +26,22 @@ const PEEK_WAIT: Duration = Duration::from_millis(1);
 /// often while the home is open.
 const INBOX_GAP: Duration = Duration::from_secs(3);
 
+/// `DECO_LIVE_TRACE=1`: the live thread says on stderr where its time goes (it is one thread for the open room, the
+/// warm rooms, /api/me and the Inbox, so one slow step holds up all of them): `what` when `since` is 50 ms or more ago,
+/// or always when `since` is None (an event), with the time since launch.
+fn trace(since: Option<Instant>, what: impl FnOnce() -> String) {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DECO_LIVE_TRACE").is_some());
+    static T0: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+    let took = since.map(|t| t.elapsed());
+    if *ON && took.is_none_or(|d| d >= Duration::from_millis(50)) {
+        let at = T0.elapsed().as_secs_f64() * 1000.0;
+        match took {
+            Some(d) => eprintln!("live {at:>9.0} ms  {} took {:.0} ms", what(), d.as_secs_f64() * 1000.0),
+            None => eprintln!("live {at:>9.0} ms  {}", what()),
+        }
+    }
+}
+
 /// What the room socket knows beyond read_room.
 #[derive(Clone, Debug, Default)]
 pub struct Extra {
@@ -689,7 +705,13 @@ impl Link {
         }
         while closed.is_none() && out.len() < 256 {
             match s.read() {
-                Ok(Frame::Text(t)) => out.extend(serde_json::from_str::<Value>(&t).ok()),
+                Ok(Frame::Text(t)) => {
+                    let at = Instant::now();
+                    out.extend(serde_json::from_str::<Value>(&t).ok());
+                    if t.len() > 64 * 1024 {
+                        trace(None, || format!("{}: a {} KB frame, JSON in {:.0} ms", self.path, t.len() / 1024, at.elapsed().as_secs_f64() * 1000.0));
+                    }
+                }
                 Ok(Frame::Close(f)) => closed = Some(f.map_or(1005, |f| f.code.into())),
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => break,
@@ -769,6 +791,7 @@ impl<F: Fn(Out)> Worker<F> {
         match c {
             In::Open(id) if self.room.as_ref().is_some_and(|r| r.0 == id) => self.emit_room(),
             In::Open(id) => {
+                trace(None, || format!("open {id} (warm: {})", self.peeks.iter().any(|p| p.id == id)));
                 if let Some((old_id, mut old)) = self.room.take() {
                     old.close();
                     self.warm(vec![old_id]); // the room you leave stays warm
@@ -885,13 +908,18 @@ impl<F: Fn(Out)> Worker<F> {
         let mut changed = false;
         if let Some((id, link)) = self.room.as_mut() {
             let was = link.sock.is_some();
+            let t = Instant::now();
             if let Some(e) = link.ensure(&mut self.person) {
                 if self.online != Some(false) {
                     (self.on)(Out::Error(e)); // offline, the foot says so: no error on top
                 }
             }
+            trace(Some(t), || format!("room {id}: connect"));
             idle &= link.sock.is_none();
-            for v in link.read() {
+            let t = Instant::now();
+            let frames = link.read();
+            trace(Some(t), || format!("room {id}: read {} frames", frames.len()));
+            for v in frames {
                 let (Some(t), None) = (v["method"].as_str(), v.get("id")) else {
                     if let Some(e) = v["error"]["message"].as_str() {
                         (self.on)(Out::Error(format!("sala: {e}")));
@@ -902,7 +930,10 @@ impl<F: Fn(Out)> Worker<F> {
                 };
                 let p = &v["params"];
                 if t == "state" {
-                    match serde_json::from_value::<Wire>(p.clone()) {
+                    let at = Instant::now();
+                    let parsed = serde_json::from_value::<Wire>(p.clone());
+                    trace(None, || format!("room {id}: state ({} messages) into Wire in {:.0} ms", p["messages"].as_array().map_or(0, Vec::len), at.elapsed().as_secs_f64() * 1000.0));
+                    match parsed {
                         Ok(w) => {
                             if self.thread != "main" {
                                 link.send(json!({"jsonrpc": "2.0", "method": "thread.open", "params": {"thread": self.thread}}));
@@ -936,13 +967,17 @@ impl<F: Fn(Out)> Worker<F> {
             }
         }
         if changed {
+            let t = Instant::now();
             self.emit_room();
+            trace(Some(t), || "emit the room to the UI".into());
         }
         // the person's channel: a `me` notice means /api/me changed (rooms, unread); refetch at most every 300 ms
         let fresh = self.me.sock.is_none();
+        let t = Instant::now();
         if let Some(e) = self.me.ensure(&mut self.person) {
             eprintln!("{e}");
         }
+        trace(Some(t), || "/ws-me: connect".into());
         if fresh && self.me.sock.is_some() {
             self.me_due = Some(Instant::now()); // pokes may have been missed while it was down
         }
@@ -966,11 +1001,16 @@ impl<F: Fn(Out)> Worker<F> {
             self.online = online;
             (self.on)(Out::Online(online == Some(true)));
         }
+        let t = Instant::now();
         self.tick_peeks();
+        trace(Some(t), || format!("warm rooms ({})", self.peeks.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", ")));
         // offline: no /api/me (the channel coming back asks for it)
         if self.online != Some(false) && self.me_due.is_some_and(|t| Instant::now() >= t) {
             self.me_due = None;
-            match self.person.get("/api/me") {
+            let t = Instant::now();
+            let got = self.person.get("/api/me");
+            trace(Some(t), || "GET /api/me".into());
+            match got {
                 Ok(me) => {
                     crate::avatar::learn_me(&me);
                     if let Some(e) = me["email"].as_str() {
@@ -998,7 +1038,9 @@ impl<F: Fn(Out)> Worker<F> {
         // the home's Inbox (after /api/me above, when both are due: its names)
         if self.home && self.online != Some(false) && self.inbox_due.is_some_and(|t| Instant::now() >= t) {
             (self.inbox_due, self.inbox_at) = (None, Some(Instant::now()));
+            let t = Instant::now();
             let r = self.person.get("/api/inbox").and_then(|v| crate::inbox::parse(v, &self.me_raw));
+            trace(Some(t), || "GET /api/inbox".into());
             (self.on)(Out::HomeInbox(r.map_err(|e| format!("/api/inbox: {e:#}"))));
         }
         if idle {
