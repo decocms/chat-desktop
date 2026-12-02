@@ -1901,7 +1901,12 @@ impl App {
                         let tip = if muted { format!("{}\n{}", live_ui::rail_tip(r), i18n::tr("Notificações silenciadas")) } else { live_ui::rail_tip(r) };
                         let resp = resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
                         if resp.clicked() {
+                            // the room already open: back to its main thread (out of the epic on screen)
+                            let same = self.room_id.as_deref() == Some(r.room_id.as_str()) && !self.nav.home;
                             self.open_room(&r.room_id);
+                            if same {
+                                self.go(View::Main);
+                            }
                         }
                         // right click: this room's banners and sound (notify.rs)
                         resp.context_menu(|ui| {
