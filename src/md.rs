@@ -10,6 +10,75 @@ pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
 }
 
+thread_local! {
+    /// The open room's @handles a mention highlights (lowercase), and yours: set by main.rs before it draws messages.
+    static KNOWN: std::cell::RefCell<(std::collections::HashSet<String>, String)> = Default::default();
+}
+
+/// The room's members (`"email @handle"`, read_room's) and your email: whose @handles light up in messages.
+pub fn set_mentions(members: &[String], me: &str) {
+    let mut known = std::collections::HashSet::new();
+    let mut mine = String::new();
+    for m in members {
+        let (email, handle) = m.split_once(' ').unwrap_or((m.as_str(), ""));
+        let h = handle.trim_start_matches('@').to_lowercase();
+        if h.is_empty() {
+            continue;
+        }
+        if email.eq_ignore_ascii_case(me) {
+            mine = h.clone();
+        }
+        known.insert(h);
+    }
+    KNOWN.with(|k| *k.borrow_mut() = (known, mine));
+}
+
+/// An agent's name (rich-text/project.ts agentMentionTarget's generic ones: claude, claude-2, codex…, and @vibe).
+fn agent_name(h: &str) -> bool {
+    let base = h.rsplit_once('-').filter(|(_, n)| n.parse::<u32>().is_ok()).map_or(h, |(b, _)| b);
+    ["claude", "codex", "agy", "opencode", "gemini", "vibe", "ai"].contains(&base)
+}
+
+/// `text` with its @mentions as the web's chips (rich-text/RichNodes.svelte: purple on a light purple, yours bolder):
+/// `@handle` after the start, a space or `(`, when the handle is a member of the room or an agent's name.
+fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette) {
+    let mut at = 0;
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'@' && (i == 0 || matches!(b[i - 1], b' ' | b'\n' | b'\t' | b'(')) {
+            let end = text[i + 1..].find(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))).map_or(text.len(), |e| i + 1 + e);
+            // a trailing dot ends the sentence, not the handle
+            let end = text[..end].trim_end_matches('.').len().max(i + 1);
+            let h = text[i + 1..end].to_lowercase();
+            let (known, mine) = KNOWN.with(|k| { let k = k.borrow(); (k.0.contains(&h), !k.1.is_empty() && k.1 == h) });
+            if !h.is_empty() && (known || agent_name(&h)) {
+                job.append(&text[at..i], 0.0, fmt.clone());
+                let mut f = fmt.clone();
+                f.color = p.purple_text;
+                f.background = p.purple_text.gamma_multiply(if mine { 0.25 } else { 0.12 });
+                if mine {
+                    f.font_id = semibold(fmt.font_id.size);
+                }
+                job.append(&text[i..end], 0.0, f);
+                at = end;
+                i = end;
+                continue;
+            }
+        }
+        i += text[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    job.append(&text[at..], 0.0, fmt.clone());
+}
+
+/// A person's message (plain text, no Markdown, as the web's): 14 pt on 24 pt lines, mentions as chips.
+pub fn person_text(text: &str, p: &Palette) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let fmt = TextFormat { font_id: FontId::proportional(14.0), color: p.foreground, line_height: Some(24.0), ..Default::default() };
+    plain(&mut job, text, &fmt, p);
+    job
+}
+
 fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32>, p: &Palette) {
     let base = |font: FontId, color: Color32| TextFormat { font_id: font, color, line_height: lh, ..Default::default() };
     let normal = if bold { semibold(size) } else { FontId::proportional(size) };
@@ -17,10 +86,10 @@ fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32
     while !rest.is_empty() {
         let next = ["**", "`", "["].iter().filter_map(|m| rest.find(m).map(|i| (i, *m))).min();
         let Some((i, m)) = next else {
-            job.append(rest, 0.0, base(normal.clone(), p.foreground));
+            plain(job, rest, &base(normal.clone(), p.foreground), p);
             break;
         };
-        job.append(&rest[..i], 0.0, base(normal.clone(), p.foreground));
+        plain(job, &rest[..i], &base(normal.clone(), p.foreground), p);
         let after = &rest[i + m.len()..];
         match m {
             "**" => match after.find("**") {
@@ -179,5 +248,19 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
             ui.add_space(indent);
             ui.add(egui::Label::new(job).wrap());
         });
+    }
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::*;
+
+    #[test]
+    fn mentions_light_up() {
+        set_mentions(&["gui@x @gui".into(), "g@x @gimenes".into()], "gui@x");
+        let p = crate::theme::LIGHT;
+        let job = person_text("oi @gimenes, e o @claude-2 (@gui). mail a@b e @ninguem", &p);
+        let lit: Vec<&str> = job.sections.iter().filter(|s| s.format.color == p.purple_text).map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0]).collect();
+        assert_eq!(lit, vec!["@gimenes", "@claude-2", "@gui"]);
     }
 }

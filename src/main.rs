@@ -2917,6 +2917,7 @@ impl App {
             });
             return;
         };
+        md::set_mentions(&room.members, &self.me); // whose @handles light up in the messages below
         let view_epic = match &self.view {
             View::Main => "main".to_string(),
             View::Epic(id) => id.clone(),
@@ -3083,7 +3084,7 @@ impl App {
                         } else if agent || is_vibe {
                             md::chat(ui, &text, p);
                         } else if !text.is_empty() {
-                            ui.add(egui::Label::new(RichText::new(&text).size(14.0).line_height(Some(24.0))).wrap());
+                            ui.add(egui::Label::new(md::person_text(&text, p)).wrap());
                         }
                         if m.edited && !m.deleted {
                             ui.label(RichText::new("(editada)").size(12.0).color(p.muted_fg));
