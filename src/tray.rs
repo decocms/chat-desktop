@@ -104,9 +104,7 @@ fn app_version(exe_dir: &std::path::Path) -> String {
 
 /// CFBundleShortVersionString of an Info.plist's text (the core reads it the same way).
 fn plist_version(plist: &str) -> Option<String> {
-    let after = plist.split("<key>CFBundleShortVersionString</key>").nth(1)?;
-    let v = after.trim_start().strip_prefix("<string>")?.split("</string>").next()?.trim();
-    (!v.is_empty()).then(|| v.to_string())
+    crate::selfupdate::plist_string(plist, "CFBundleShortVersionString")
 }
 
 /// The deco look for the Herdr app (herdr.dev): `herdr/` ships in the bundle's Contents/Resources/herdr (scripts/bundle.sh),

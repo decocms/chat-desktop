@@ -17,6 +17,7 @@ mod icons;
 mod inbox;
 mod jobs;
 mod update;
+mod selfupdate;
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))] // notify.rs leaves its outputs out of tests
 mod mac;
@@ -507,6 +508,8 @@ struct App {
     /// DECO_TRAY_CLICK (tray_test): steps done, and a click on the update row to inject.
     tray_steps: usize,
     tray_row_click: bool,
+    /// This app's own update (selfupdate.rs): None when off (the deco.chat app, `cargo run`, scripted runs).
+    selfupdate: Option<selfupdate::Updater>,
     /// The menu bar icon's panel (panel.rs): a left click on the icon.
     panel: panel::Panel,
     /// The home's Inbox: the last /api/inbox, its tab, the open item, ✓'s Undo window (inbox.rs, drawn in panels.rs).
@@ -715,6 +718,7 @@ impl App {
             start_hidden: start_hidden(),
             tray_steps: 0,
             tray_row_click: false,
+            selfupdate: selfupdate::Updater::start(&cc.egui_ctx, !cache_on()),
             panel: panel::Panel::new(),
             inbox: Default::default(),
             home_told: false,
@@ -1393,6 +1397,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let t0 = Instant::now();
         update::tick(ui.ctx(), cache_on());
+        if let Some(u) = &self.selfupdate {
+            u.frame(ui.ctx());
+        }
         // the menu bar panel's window, registered on every pass (hidden until a click): only with a menu bar icon whose
         // left click is ours (not Linux: there it opens the menu)
         if (cfg!(not(target_os = "linux")) && self.tray.as_ref().is_some_and(|t| t.has_icon())) || self.panel.lock().pinned {
@@ -2218,7 +2225,7 @@ impl App {
                 }
                 // the foot: your agent and you, in a muted card
                 // the update row (tray.rs) goes on top of it: 48 + 2
-                let update_h = if self.tray.as_ref().and_then(|t| tray::update_item(&t.menu)).is_some() { 50.0 } else { 0.0 };
+                let update_h = if self.update_row_shown() { 50.0 } else { 0.0 };
                 let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
                 self.sidebar_foot(ui, foot, &room, p);
                 // threads, then pinned, scrolling between the tabs and the foot
@@ -2367,6 +2374,11 @@ impl App {
     /// The sidebar's foot (web UserCenter: room-sidebar/Sidebar.svelte): a card with your agent (agents/AgentFoot.svelte:
     /// its mark and status dot, "Seu agent" over how it is, ⌃⌄ lists your agents) and you (app-navigation/AccountRow:
     /// photo, full name, Online; the web's row opens Settings, here the Tema control).
+    /// The foot's update row is up: the core's update line, or this app's own update (selfupdate.rs).
+    fn update_row_shown(&self) -> bool {
+        self.tray.as_ref().and_then(|t| tray::update_item(&t.menu)).is_some() || self.selfupdate.as_ref().is_some_and(|u| u.row().is_some())
+    }
+
     fn sidebar_foot(&mut self, ui: &mut egui::Ui, foot: egui::Rect, room: &Room, p: &Palette) {
         ui.painter().rect_filled(foot, 12.0, theme::mix(p.sidebar, p.sidebar_accent, 0.5));
         if let Some(id) = self.room_id.clone() {
@@ -2375,27 +2387,42 @@ impl App {
         let me = self.me.clone();
         let data = self.nav.agents.as_ref().filter(|(r, _)| Some(r) == self.room_id.as_ref()).map(|(_, v)| v.clone());
         let rows = data.as_ref().map(|v| people::agent_rows(v, &me, &me)).unwrap_or_default();
-        // 0: a new version (web UpdateRow, first in the user center): the core's update line, a click goes to the core
+        // 0: a new version (web UpdateRow, first in the user center): the core's update line (a click goes to the core),
+        // else this app's own update (selfupdate.rs: a click installs it; progress and errors in the row)
         let mut top = foot.top();
-        if let Some(t) = self.tray.as_mut() {
-            if let Some(id) = tray::update_item(&t.menu).map(|i| i.id.clone()) {
-                let row = egui::Rect::from_min_max(pos2(foot.left() + 4.0, top + 4.0), pos2(foot.right() - 4.0, top + 52.0));
-                top += 50.0;
-                let resp = ui.interact(row, egui::Id::new("update_row"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                self.hits.insert("update_row".into(), row);
-                let fg = Color32::from_rgb(0x07, 0x40, 0x1a); // --vb-brand-foreground
-                let b = p.brand;
-                let dim = |c: u8| (c as f32 * 0.95) as u8; // hover:brightness-95
-                let bg = if resp.hovered() { Color32::from_rgb(dim(b.r()), dim(b.g()), dim(b.b())) } else { b };
-                ui.painter().rect_filled(row, 8.0, bg);
-                let tile = egui::Rect::from_center_size(pos2(row.left() + 10.0 + 14.0, row.center().y), Vec2::splat(28.0));
-                ui.painter().rect_filled(tile, 8.0, fg);
-                icons::paint(ui.painter(), tile, Icon::Refresh, 16.0, p.brand);
-                let tx = tile.right() + 10.0;
-                ui.painter().text(pos2(tx, row.center().y - 8.0), egui::Align2::LEFT_CENTER, i18n::tr("Nova versão"), semibold(14.0), fg);
-                ui.painter().text(pos2(tx, row.center().y + 9.0), egui::Align2::LEFT_CENTER, i18n::tr("Clique pra atualizar"), FontId::proportional(12.0), fg);
-                if resp.clicked() {
-                    t.click(&id);
+        let core_line = self.tray.as_ref().and_then(|t| tray::update_item(&t.menu)).map(|i| i.id.clone());
+        let row_text = match &core_line {
+            Some(_) => Some(selfupdate::Row { title: i18n::tr("Nova versão").into(), sub: i18n::tr("Clique pra atualizar").into(), clickable: true, hover: String::new() }),
+            None => self.selfupdate.as_ref().and_then(|u| u.row()),
+        };
+        if let Some(text) = row_text {
+            let row = egui::Rect::from_min_max(pos2(foot.left() + 4.0, top + 4.0), pos2(foot.right() - 4.0, top + 52.0));
+            top += 50.0;
+            let sense = if text.clickable { Sense::click() } else { Sense::hover() };
+            let mut resp = ui.interact(row, egui::Id::new("update_row"), sense);
+            if text.clickable {
+                resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            }
+            if !text.hover.is_empty() {
+                resp = resp.on_hover_text(&text.hover);
+            }
+            self.hits.insert("update_row".into(), row);
+            let fg = Color32::from_rgb(0x07, 0x40, 0x1a); // --vb-brand-foreground
+            let b = p.brand;
+            let dim = |c: u8| (c as f32 * 0.95) as u8; // hover:brightness-95
+            let bg = if resp.hovered() && text.clickable { Color32::from_rgb(dim(b.r()), dim(b.g()), dim(b.b())) } else { b };
+            ui.painter().rect_filled(row, 8.0, bg);
+            let tile = egui::Rect::from_center_size(pos2(row.left() + 10.0 + 14.0, row.center().y), Vec2::splat(28.0));
+            ui.painter().rect_filled(tile, 8.0, fg);
+            icons::paint(ui.painter(), tile, Icon::Refresh, 16.0, p.brand);
+            let tx = tile.right() + 10.0;
+            ui.painter().text(pos2(tx, row.center().y - 8.0), egui::Align2::LEFT_CENTER, &text.title, semibold(14.0), fg);
+            ui.painter().text(pos2(tx, row.center().y + 9.0), egui::Align2::LEFT_CENTER, &text.sub, FontId::proportional(12.0), fg);
+            if resp.clicked() {
+                match (&core_line, self.tray.as_mut(), &self.selfupdate) {
+                    (Some(id), Some(t), _) => t.click(id),
+                    (None, _, Some(u)) => u.click(ui.ctx()),
+                    _ => {}
                 }
             }
         }
