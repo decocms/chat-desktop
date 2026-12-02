@@ -1,7 +1,8 @@
 #!/bin/sh
 # Installs (or updates) deco.chat Desktop.app in /Applications from the newest release of decocms/chat-desktop (this
 # repo's own prototype builds; the app for everyone, every system, is decocms/chat's tray-v release: README.md).
-# Needs the GitHub CLI logged in with access to decocms (`gh auth login`). Apple Silicon Macs.
+# Needs the GitHub CLI logged in (`gh auth login`). Apple Silicon Macs. Once installed, the app updates itself (the
+# sidebar foot's "Nova versão" row, src/selfupdate.rs): this script is for the first install.
 #   gh api repos/decocms/chat-desktop/contents/scripts/install.sh --jq .content | base64 -d | sh
 set -eu
 [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || { echo "this script installs this repo's own Apple Silicon builds; for every system see https://github.com/decocms/chat-desktop#install"; exit 1; }

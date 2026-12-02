@@ -297,6 +297,20 @@ In this repo:
   DECO_SCREENSHOT: the panel's own PNG); `DECO_TRAY_PANEL=demo` also fills it with sample waits, rooms and numbers (no
   server needed). The tray test's steps: `panel` toggles it, `left` / `right` send the icon's click events through
   `panel_click`, `panel:<id>` clicks that row.
+- `src/selfupdate.rs`: this repo's own app (`deco.chat Desktop.app`) updates itself from a click, not install.sh. At start
+  and every 4 h it reads a manifest `{version, url, sha256, notes}` (`DECO_UPDATE_FEED`, http(s) or file://; else
+  `https://github.com/decocms/chat-desktop/releases/latest/download/latest-macos-arm64.json`: the repo is public, no
+  token); a newer version than the bundle's CFBundleShortVersionString lights the foot's UpdateRow ("Nova versão ·
+  Clique pra atualizar"; hover: the version and notes). The click downloads the zip in a folder beside the bundle (same
+  volume), shows "Baixando… N%" / "Instalando…", checks the sha256, unzips with `ditto`, checks the new app (bundle id
+  `com.decocms.chat.desktop`, the manifest's version, `codesign --verify --deep --strict` of its ad hoc seal), drops the
+  quarantine, swaps it with the running bundle in one rename (`renamex_np` RENAME_SWAP) and reopens on it
+  (`update::reopen`, "Reabrindo…"); any failure leaves the app as it was and the row says "Não deu pra atualizar ·
+  Tentar de novo" (hover: why). Off on Windows/Linux, under `cargo run`, in the deco.chat app (a `deco-chat` beside the
+  exe: the core's update line owns that row, as before), in a translocated or other app, with `DECO_UPDATE=0`, and in
+  scripted runs unless `DECO_UPDATE_FEED` is set; a scripted run reopens by exec'ing the new executable with its own
+  environment (never a normal launch) and logs its pid. Why not Velopack: its `vpk` packer is a .NET tool, it builds its
+  own bundle and .pkg, and asks for a signed, notarized app; this is ~300 lines on crates already in the tree.
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
@@ -455,13 +469,19 @@ macOS:
 scripts/bundle.sh          # cargo build --release → target/deco.chat Desktop.app (Info.plist, assets/AppIcon.icns)
 APP_NAME=deco.chat APP_VERSION=<tray-v version> APP_TARGET=<triple> APP_CLI=<deco-chat> APP_HC=<hc> \
   APP_LICENSES=<herdr-core licenses dir> scripts/bundle.sh   # → target/deco.chat.app: the deco.chat app (decocms/chat CI)
-scripts/release.sh         # bundle + zip + `gh release create v<Cargo version>` on decocms/chat-desktop (bump Cargo.toml first)
+scripts/release.sh         # bundle + zip + manifest + `gh release create v<Cargo version>` on decocms/chat-desktop (bump Cargo.toml first)
+APP_VERSION=0.3.1 NO_PUBLISH=1 UPDATE_URL=deco.chat-0.3.1-arm64.zip scripts/release.sh  # zip + manifest in target/ only (a local feed)
 scripts/dev-install.sh     # bundle → /Applications on this Mac; the running app reopens itself on the new build (src/update.rs)
 scripts/install.sh         # a teammate's install: newest release → /Applications (needs `gh auth login`, Apple Silicon)
 ```
 Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's tray app. No bun, no cargo-bundle. Not signed with a
 certificate and not notarized (the linker's ad hoc signature only), so macOS would block a browser download of it; nothing is
-installed by bundle.sh; `install.sh` copies the release to /Applications and drops the download quarantine.
+installed by bundle.sh; `install.sh` copies the release to /Applications and drops the download quarantine (first install
+only: later versions come from the app's own update row, src/selfupdate.rs). Each release carries `latest-macos-arm64.json`
+(`{"version","url","sha256","notes"}`, url = the zip of that tag) beside the zip; the app reads it through
+`releases/latest/download/`, so a release must be marked latest (not draft or pre-release) to reach people. Test the whole
+flow against a local feed, never the real /Applications app: bundle version X into a temp folder, `NO_PUBLISH=1` X+1 into a feed folder served on loopback, run the temp app with `DECO_UPDATE_FEED=…`
+`DECO_TRAY_CLICK=wait,row` and a scripted env (temp HOME, `VIBEBOOK_HOME`, dead `DECO_ORIGIN`, `DECO_ROOM=x DECO_SKELETON=1`).
 The deco.chat app (`APP_*`): the same exe as CFBundleExecutable, `deco-chat` and `hc` beside it in Contents/MacOS, herdr-core's
 licenses in Resources/licenses/herdr-core, no LSUIElement (tray.rs switches the activation policy), `codesign --deep` ad hoc.
 decocms/chat's `release-tray.yml` checks out this repo (public) and runs it; setup.sh puts it in ~/Applications/deco.chat.app
