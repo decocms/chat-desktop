@@ -49,8 +49,10 @@ pub struct Row {
     pub listening: bool,
     pub online: bool,
     pub line: String,
-    /// "persona" or "agent": the key the switch sends.
+    /// The key the switch sends to /delivery: "agent".
     pub key: &'static str,
+    /// One of your agents in the room (`mine`): it can be removed. A session opened by hand cannot.
+    pub mine: bool,
 }
 
 fn s(v: &Value) -> String {
@@ -72,12 +74,12 @@ fn free_name(kind: &str, taken: &[String]) -> String {
     (1..).map(|i| if i == 1 { kind.to_string() } else { format!("{kind}-{i}") }).find(|n| !taken.contains(n)).unwrap_or_default()
 }
 
-/// Your rows in the room's `callable` list (shared/callable.ts).
 /// Your agents in this room (the server's `mine`, src/api.ts; `personas` before 1.10.10).
 fn yours(v: &Value) -> Vec<Value> {
     v["mine"].as_array().or(v["personas"].as_array()).cloned().unwrap_or_default()
 }
 
+/// Your rows in the room's `callable` list (shared/callable.ts).
 fn mine<'a>(v: &'a Value, me: &str) -> Vec<&'a Value> {
     v["callable"].as_array().map(|a| a.iter().filter(|r| r["email"] == me).collect()).unwrap_or_default()
 }
@@ -107,6 +109,7 @@ pub fn rows(v: &Value, me: &str) -> Vec<Row> {
                 online,
                 line: line(r["kind"].as_str().unwrap_or(""), p["machine_name"].as_str().unwrap_or(""), online, false),
                 key: "agent",
+                mine: true,
             })
         })
         .collect();
@@ -122,6 +125,7 @@ pub fn rows(v: &Value, me: &str) -> Vec<Row> {
                 online,
                 line: line("", p["machine_name"].as_str().unwrap_or(""), online, true),
                 key: "agent",
+                mine: true,
             });
         }
     }
@@ -136,6 +140,7 @@ pub fn rows(v: &Value, me: &str) -> Vec<Row> {
             online: true,
             line: format!("{} · {}", kind_name(r["kind"].as_str().unwrap_or("")), machine_name(m)),
             key: "agent",
+            mine: false,
         });
     }
     out
@@ -295,14 +300,15 @@ impl App {
                 }
                 let tile = Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), Vec2::splat(32.0));
                 logo(ui.painter(), tile, &row.kind, !row.on, p);
-                let c = if row.on && row.listening { p.brand } else if row.online { p.warning } else { p.muted_fg };
+                let c = if row.on && row.listening { p.brand } else if row.online && row.mine { p.warning } else { p.muted_fg };
                 dot(ui.painter(), tile, c, p);
                 let sw = Rect::from_min_size(pos2(r.right() - 4.0 - 32.0, r.center().y - 9.0), vec2(32.0, 18.0));
                 let fg = if row.on { p.foreground } else { p.muted_fg };
                 // The trash (AgentRows.svelte): on the row's hover, left of its switch; every agent of yours here.
                 let trash = Rect::from_center_size(pos2(sw.left() - 18.0, r.center().y), Vec2::splat(24.0));
-                let right = if hot && writes { trash.left() - 4.0 } else { sw.left() - 8.0 };
-                if hot && writes {
+                let removable = hot && writes && row.mine;
+                let right = if removable { trash.left() - 4.0 } else { sw.left() - 8.0 };
+                if removable {
                     let t = ui.interact(trash, egui::Id::new(("agent_remove", &row.id)), Sense::click());
                     let c = if t.hovered() { p.destructive } else { p.muted_fg };
                     icons::paint(ui.painter(), trash, Icon::Trash, 16.0, c);
