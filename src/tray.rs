@@ -3,8 +3,9 @@
 //! the core writes, one JSON line per menu, `{"menu":[{id,label,checked?,enabled?}|{"sep":true}],"icon":"on"|"off"}`,
 //! and writes one line per click, `{"click":id}`. Two things differ from the tray app: the core's "open" (Abrir o
 //! deco.chat) shows this window instead of the browser, and a local "Abrir no navegador" under it sends the core
-//! that "open" (the core opens its own server). The core's stdout ending (Sair, a crash) quits the app. A left click on
-//! the icon opens the panel instead (panel.rs; not on Linux), a right click the menu.
+//! that "open" (the core opens its own server). The core's stdout ending (Sair, a crash) quits the app. A click on the
+//! icon, left or right, opens the panel (panel.rs), which draws the core's menu items itself; Linux (ksni) keeps the
+//! text menu.
 
 use serde::Deserialize;
 use std::io::{BufRead, BufReader, Write};
@@ -33,9 +34,9 @@ struct Frame {
 }
 
 /// The core's open item (it would open the browser): here it shows the window.
-const OPEN: &str = "open";
+pub const OPEN: &str = "open";
 /// Ours, under it: the browser, through the core's own "open".
-const BROWSER: &str = "desktop:browser";
+pub const BROWSER: &str = "desktop:browser";
 
 /// A frame line from the core, or None (not a frame).
 fn parse(line: &str) -> Option<(Vec<Item>, bool)> {
@@ -50,7 +51,7 @@ pub fn update_item(menu: &[Item]) -> Option<&Item> {
 }
 
 /// What the menu shows: the core's items, and "Abrir no navegador" after its open item.
-fn with_browser(menu: &[Item]) -> Vec<Item> {
+pub fn with_browser(menu: &[Item]) -> Vec<Item> {
     let mut out = Vec::with_capacity(menu.len() + 1);
     for i in menu {
         out.push(i.clone());
@@ -225,8 +226,9 @@ pub struct Tray {
     clicks: Receiver<String>,
     click_tx: std::sync::mpsc::Sender<String>,
     icon: Option<TrayIcon>,
-    /// Left clicks on the icon (the panel, panel.rs): the icon's rect, physical pixels [x, y, w, h], top-left origin.
+    /// Clicks on the icon (the panel, panel.rs): the icon's rect, physical pixels [x, y, w, h], top-left origin.
     panel: Receiver<[f32; 4]>,
+    panel_tx: std::sync::mpsc::Sender<[f32; 4]>,
     /// The core's last menu (without our item).
     pub menu: Vec<Item>,
     lit: Option<bool>,
@@ -273,15 +275,12 @@ impl Tray {
             tx.send(e.id.0).ok();
             wake.request_repaint();
         }));
-        // a left click opens the panel (panel.rs), a right click the menu; Linux (ksni) keeps the menu on a left click
+        // a click, left or right, opens the panel (panel.rs: it has the menu's items); Linux (ksni) keeps the menu
         let (panel_tx, panel) = channel();
-        let wake = ctx.clone();
+        let (tx, wake) = (panel_tx.clone(), ctx.clone());
         TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-            if cfg!(target_os = "linux") {
-                return;
-            }
-            if let TrayIconEvent::Click { rect, button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-                panel_tx.send([rect.position.x as f32, rect.position.y as f32, rect.size.width as f32, rect.size.height as f32]).ok();
+            if let Some(rect) = panel_click(&e) {
+                tx.send(rect).ok();
                 wake.request_repaint();
             }
         }));
@@ -293,10 +292,18 @@ impl Tray {
             .with_tooltip("deco.chat")
             .with_menu(Box::new(menu_of(&loading)))
             .with_menu_on_left_click(cfg!(target_os = "linux"))
+            .with_menu_on_right_click(cfg!(target_os = "linux"))
             .build()
             .map_err(|e| eprintln!("tray: no menu bar icon: {e}"))
             .ok();
-        Some(Tray { stdin, frames, clicks, click_tx, icon, panel, menu: vec![], lit: None })
+        Some(Tray { stdin, frames, clicks, click_tx, icon, panel, panel_tx, menu: vec![], lit: None })
+    }
+
+    /// An event on the icon as the menu bar sends it (tests: DECO_TRAY_CLICK's `left` / `right`).
+    pub fn icon_event(&self, e: &TrayIconEvent) {
+        if let Some(rect) = panel_click(e) {
+            self.panel_tx.send(rect).ok();
+        }
     }
 
     /// Each frame (also while the window is hidden): redraw the menu on a new frame line, act on clicks.
@@ -324,7 +331,7 @@ impl Tray {
         act
     }
 
-    /// The newest left click on the icon since the last call: the icon's rect (physical pixels [x, y, w, h]).
+    /// The newest click on the icon since the last call: the icon's rect (physical pixels [x, y, w, h]).
     pub fn panel_click(&self) -> Option<[f32; 4]> {
         self.panel.try_iter().last()
     }
@@ -345,6 +352,30 @@ impl Tray {
         if let Err(e) = self.stdin.write_all(line.as_bytes()).and_then(|_| self.stdin.flush()) {
             eprintln!("tray: click {id} not sent: {e}");
         }
+    }
+}
+
+/// A click on the icon that opens the panel: left or right, on release (one surface, no separate text menu); the icon's
+/// rect, physical pixels [x, y, w, h]. Linux (ksni) has no click rect and keeps the menu: None.
+pub fn panel_click(e: &TrayIconEvent) -> Option<[f32; 4]> {
+    match e {
+        TrayIconEvent::Click { rect, button: MouseButton::Left | MouseButton::Right, button_state: MouseButtonState::Up, .. } if cfg!(not(target_os = "linux")) => {
+            Some([rect.position.x as f32, rect.position.y as f32, rect.size.width as f32, rect.size.height as f32])
+        }
+        _ => None,
+    }
+}
+
+/// A click on the icon (tests), at `rect` (physical pixels [x, y, w, h]).
+pub fn click_event(button: MouseButton, state: MouseButtonState, rect: [f32; 4]) -> TrayIconEvent {
+    use tray_icon::dpi::{PhysicalPosition, PhysicalSize};
+    let position = PhysicalPosition::new(rect[0] as f64, rect[1] as f64);
+    TrayIconEvent::Click {
+        id: tray_icon::TrayIconId("main".into()),
+        position,
+        rect: tray_icon::Rect { position, size: PhysicalSize::new(rect[2] as u32, rect[3] as u32) },
+        button,
+        button_state: state,
     }
 }
 
@@ -444,6 +475,20 @@ mod tests {
         // no Info.plist there: the build's version (package.sh), else the crate's
         assert_eq!(app_version(&dir), option_env!("DECO_CHAT_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn both_clicks_open_the_panel() {
+        let at = [1200.0, 0.0, 24.0, 24.0];
+        let up = |b| panel_click(&click_event(b, MouseButtonState::Up, at));
+        if cfg!(target_os = "linux") {
+            assert_eq!(up(MouseButton::Left), None, "Linux keeps the text menu");
+            return;
+        }
+        assert_eq!(up(MouseButton::Left), Some(at));
+        assert_eq!(up(MouseButton::Right), Some(at), "a right click opens the same panel, no text menu");
+        assert_eq!(up(MouseButton::Middle), None);
+        assert_eq!(panel_click(&click_event(MouseButton::Right, MouseButtonState::Down, at)), None, "once, on release");
     }
 
     #[test]

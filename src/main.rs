@@ -1527,6 +1527,16 @@ impl App {
     /// it), else a click on that menu item (`open`, `desktop:browser`, `quit`…).
     fn tray_test(&mut self, ctx: &egui::Context) {
         let Ok(steps) = std::env::var("DECO_TRAY_CLICK") else { return };
+        // a hidden app (window in the menu bar, panel closed) has no frames until something wakes it, as a real click
+        // on the icon does: wake it every 500 ms so the steps keep their time
+        static WAKE: std::sync::Once = std::sync::Once::new();
+        WAKE.call_once(|| {
+            let wake = ctx.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_millis(500));
+                wake.request_repaint();
+            });
+        });
         let due = (ctx.input(|i| i.time) / 3.0) as usize;
         ctx.request_repaint_after(Duration::from_millis(500));
         let Some(step) = steps.split(',').nth(self.tray_steps).filter(|_| self.tray_steps < due) else { return };
@@ -1538,12 +1548,26 @@ impl App {
         match step {
             "close" => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             "row" => self.tray_row_click = true,
-            // a left click on the icon (as the menu bar sends it): the panel opens or closes
+            // a click on the icon: the panel opens or closes
             "panel" => {
                 let screen = ctx.input(|i| i.viewport().monitor_size.unwrap_or(vec2(1440.0, 900.0)));
                 if !self.panel.close(ctx) {
                     self.open_panel(ctx, Some(egui::Rect::from_min_size(pos2(screen.x - 240.0, 0.0), vec2(24.0, 24.0))), screen);
                 }
+            }
+            // a left / right click as the menu bar sends it (tray.rs `panel_click`): next frame's panel_frame acts on it
+            "left" | "right" => {
+                if let Some(t) = &self.tray {
+                    let button = if step == "left" { tray_icon::MouseButton::Left } else { tray_icon::MouseButton::Right };
+                    let ppp = ctx.pixels_per_point();
+                    let x = ctx.input(|i| i.viewport().monitor_size.map_or(1200.0, |s| s.x - 240.0)) * ppp;
+                    t.icon_event(&tray::click_event(button, tray_icon::MouseButtonState::Up, [x, 0.0, 24.0 * ppp, 24.0 * ppp]));
+                }
+            }
+            // a click on that row of the open panel (one of the core's items): goes back as the menu's own click
+            s if s.starts_with("panel:") => {
+                self.panel.lock().actions.push(panel::Action::Menu(s["panel:".len()..].to_string()));
+                eprintln!("tray test: panel open {}", self.panel.is_open());
             }
             #[cfg(target_os = "macos")]
             "reopen" => mac::simulate_reopen(),
@@ -1707,35 +1731,21 @@ impl App {
         for a in actions {
             match a {
                 panel::Action::Open { room, thread } => self.reveal_room(ctx, &room, thread),
-                panel::Action::Show => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    tray::show(ctx, true);
-                }
-                panel::Action::Browser => match self.tray.as_mut() {
-                    Some(t) => t.click("open"), // the core opens its own server in the browser
-                    None => {
+                // the core's item, as clicked in its menu (tray.rs: open shows this window, the browser item sends the
+                // core's open, the rest go to the core: the update line, quit…)
+                panel::Action::Menu(id) => match self.tray.as_ref() {
+                    Some(t) => t.menu_click(&id),
+                    None if id == tray::OPEN => tray::show(ctx, true),
+                    None if id == tray::BROWSER => {
                         let _ = open_url(&jobs::origin());
                     }
+                    None if id == "quit" => tray::quit(ctx),
+                    None => {}
                 },
-                panel::Action::Theme => {
-                    self.theme = match self.theme.as_str() {
-                        "auto" => "light",
-                        "light" => "dark",
-                        _ => "auto",
-                    }
-                    .into();
-                    set_theme(ctx, &self.theme);
+                panel::Action::Closed => {
+                    #[cfg(target_os = "macos")]
+                    mac::status_highlight(false);
                 }
-                panel::Action::Update(id) => {
-                    if let Some(t) = self.tray.as_mut() {
-                        t.click(&id);
-                    }
-                }
-                panel::Action::Quit => match self.tray.as_mut() {
-                    Some(t) => t.click("quit"), // the core quits, its stdout ends, so does the app
-                    None => tray::quit(ctx),
-                },
-                panel::Action::Closed => {}
             }
         }
         if hide && cache_on() {
@@ -1753,13 +1763,13 @@ impl App {
         }
         online.retain(|e| !e.eq_ignore_ascii_case(&me));
         let now = live_ui::now_ms();
-        let update = self.tray.as_ref().and_then(|t| tray::update_item(&t.menu)).map(|i| (i.id.clone(), i.label.clone()));
+        let menu = self.tray.as_ref().map(|t| t.menu.clone()).unwrap_or_default();
         let mut m = self.panel.lock();
         let before = panel::size(&m);
         m.me = me.clone();
         m.name = self.my_name.clone();
         m.offline = self.offline;
-        m.update = update;
+        m.menu = menu;
         m.waits = self.waits.clone();
         m.rooms = self.rooms.clone();
         m.online = online.len();
@@ -1769,7 +1779,9 @@ impl App {
             m.limits = sections;
             m.limits_of = of;
         }
-        m.theme = self.theme.clone();
+        if std::env::var("DECO_TRAY_PANEL").is_ok_and(|v| v == "demo") {
+            m.demo();
+        }
         let after = panel::size(&m);
         drop(m);
         if after != before {
@@ -1802,6 +1814,11 @@ impl App {
         #[cfg(target_os = "macos")]
         if opened && (cache_on() || std::env::var("DECO_TRAY_CLICK").is_ok_and(|s| s.contains("panel"))) {
             mac::reveal_panel();
+        }
+        #[cfg(target_os = "macos")]
+        if opened {
+            let n = mac::status_highlight(true);
+            eprintln!("panel: menu bar icon highlighted ({n} button)");
         }
     }
 

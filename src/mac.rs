@@ -419,3 +419,42 @@ pub fn place_panel(anchor: (f32, f32, f32, f32), margin: f32) {
         w.setFrameTopLeftPoint(NSPoint::new(left_x as f64, primary_h - (bar - margin + 4.0) as f64));
     }
 }
+
+/// The system accent colour (System Settings → Appearance), sRGB: the menu bar panel's highlighted row, as NSMenu's.
+pub fn accent() -> Option<[u8; 3]> {
+    use objc2_app_kit::{NSColor, NSColorSpace};
+    let c = NSColor::controlAccentColor().colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())?;
+    let b = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some([b(c.redComponent()), b(c.greenComponent()), b(c.blueComponent())])
+}
+
+/// The menu bar icon stays highlighted while the panel is open, as a menu bar extra's (Control Center), and goes back
+/// when it closes. tray-icon highlights it on a mouse down without a menu and clears it only on a left mouse up, so
+/// after a right click it would stay lit. The icon's button sits a few views down in the app's status bar window
+/// (NSStatusBarContentView → NSView → NSStatusBarButton on macOS 26). Returns how many buttons it set.
+pub fn status_highlight(on: bool) -> usize {
+    use objc2::MainThreadMarker;
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{NSApplication, NSButton, NSView};
+    fn walk(v: Retained<NSView>, on: bool, depth: u8) -> usize {
+        let subs = v.subviews();
+        if let Ok(b) = v.downcast::<NSButton>() {
+            b.highlight(on);
+            return 1;
+        }
+        if depth == 0 {
+            return 0;
+        }
+        subs.iter().map(|s| walk(s, on, depth - 1)).sum()
+    }
+    let Some(mtm) = MainThreadMarker::new() else { return 0 };
+    let mut n = 0;
+    for w in NSApplication::sharedApplication(mtm).windows().iter() {
+        let obj: &AnyObject = &w;
+        if obj.class().name().to_string_lossy().contains("StatusBar") {
+            n += w.contentView().map_or(0, |v| walk(v, on, 4));
+        }
+    }
+    n
+}

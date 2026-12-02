@@ -1,16 +1,28 @@
 #!/bin/sh
-# A stand-in for the deco.chat menu bar core (`deco-chat tray`) for tests of src/tray.rs: never run the real one from a
-# test (it starts and stops the runner of Claudes). Writes one menu frame (with an update line), appends every click
-# line to $FAKE_CORE_LOG, and exits on {"click":"quit"}.
+# A stand-in for the deco.chat menu bar core (`deco-chat tray`) for tests of src/tray.rs and src/panel.rs: never run the
+# real one from a test (it starts and stops the runner of Claudes). Writes menu frames as the core does (account,
+# version, the update line, open, quit), appends every click line to $FAKE_CORE_LOG, and exits on {"click":"quit"}.
 #   DECO_CHAT_TRAY_CORE="sh bench/fake-core.sh" FAKE_CORE_LOG=/tmp/clicks.log cargo run
-# FAKE_CORE_UPDATE=0: no update line ("Procurar atualizações"). FAKE_CORE_QUIT_AFTER=<s>: quits by itself after s seconds.
+# The update line walks the core's states: FAKE_CORE_UPDATE=1 (default) starts at "Instalar atualização · deco.chat
+# 9.9.9", 0 at "Procurar atualizações"; a click on check shows "Procurando…" for 1 s, then the update (or "Atualizado"
+# with FAKE_CORE_LATEST=1); a click on update shows "Instalando atualização…". LANG=en*: English labels, as the core's.
+# FAKE_CORE_QUIT_AFTER=<s>: quits by itself after s seconds.
 LOG="${FAKE_CORE_LOG:-/dev/null}"
+case "${LANG:-}" in
+  en*) CHECK="Check for updates"; LOOKING="Checking…"; LATEST="Up to date"; INSTALL="Install update · deco.chat 9.9.9"
+       INSTALLING="Installing update…"; OPEN="Open deco.chat"; QUIT="Quit" ;;
+  *) CHECK="Procurar atualizações"; LOOKING="Procurando…"; LATEST="Atualizado"; INSTALL="Instalar atualização · deco.chat 9.9.9"
+     INSTALLING="Instalando atualização…"; OPEN="Abrir o deco.chat"; QUIT="Sair" ;;
+esac
+# frame <update item json>
+frame() {
+  echo "{\"icon\":\"on\",\"menu\":[{\"id\":\"who\",\"label\":\"ana@example.test\",\"enabled\":false},{\"id\":\"version\",\"label\":\"deco.chat 0.3.0\",\"enabled\":false},{\"sep\":true},$1,{\"id\":\"open\",\"label\":\"$OPEN\"},{\"sep\":true},{\"id\":\"quit\",\"label\":\"$QUIT\"}]}"
+}
 if [ "${FAKE_CORE_UPDATE:-1}" = 1 ]; then
-  UPDATE='{"id":"update","label":"Instalar atualização · deco.chat 9.9.9"}'
+  frame "{\"id\":\"update\",\"label\":\"$INSTALL\"}"
 else
-  UPDATE='{"id":"check","label":"Procurar atualizações"}'
+  frame "{\"id\":\"check\",\"label\":\"$CHECK\"}"
 fi
-echo "{\"icon\":\"on\",\"menu\":[{\"id\":\"who\",\"label\":\"ana@example.test\",\"enabled\":false},{\"id\":\"version\",\"label\":\"deco.chat 0.3.0\",\"enabled\":false},{\"sep\":true},$UPDATE,{\"id\":\"open\",\"label\":\"Abrir o deco.chat\"},{\"sep\":true},{\"id\":\"quit\",\"label\":\"Sair\"}]}"
 echo "started" >> "$LOG"
 if [ -n "$FAKE_CORE_QUIT_AFTER" ]; then
   sleep "$FAKE_CORE_QUIT_AFTER"
@@ -19,6 +31,17 @@ if [ -n "$FAKE_CORE_QUIT_AFTER" ]; then
 fi
 while IFS= read -r line; do
   echo "$line" >> "$LOG"
-  case "$line" in *'"quit"'*) exit 0 ;; esac
+  case "$line" in
+    *'"quit"'*) exit 0 ;;
+    *'"check"'*)
+      frame "{\"id\":\"check\",\"label\":\"$LOOKING\",\"enabled\":false}"
+      sleep 1
+      if [ "${FAKE_CORE_LATEST:-0}" = 1 ]; then
+        frame "{\"id\":\"check\",\"label\":\"$LATEST\",\"enabled\":false}"
+      else
+        frame "{\"id\":\"update\",\"label\":\"$INSTALL\"}"
+      fi ;;
+    *'"update"'*) frame "{\"id\":\"update\",\"label\":\"$INSTALLING\",\"enabled\":false}" ;;
+  esac
 done
 echo "stdin ended" >> "$LOG"

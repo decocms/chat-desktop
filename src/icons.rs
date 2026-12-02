@@ -59,8 +59,6 @@ pub enum Icon {
     LinkExternal,
     /// untitled-ui refresh-cw-01 (the foot's "Nova versão").
     Refresh,
-    /// Lucide power (the menu bar panel's Sair).
-    Power,
     /// untitled-ui message-circle-01 (an open thread in the home's Inbox).
     MessageCircle,
 }
@@ -326,10 +324,6 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             line(&lid(-1.0));
             line(&lid(1.0));
             circle(12.0, 12.0, 3.0);
-        }
-        Icon::Power => {
-            line(&[(12.0, 2.0), (12.0, 12.0)]);
-            arc(12.0, 13.0, 9.0, -50.0, 230.0);
         }
         Icon::Folder => {
             line(&[(2.0, 7.0), (2.0, 5.0), (3.2, 3.2), (9.5, 3.0), (10.7, 3.6), (13.0, 7.0)]);
