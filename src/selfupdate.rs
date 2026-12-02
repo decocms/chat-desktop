@@ -24,9 +24,9 @@ const EVERY: Duration = Duration::from_secs(4 * 3600);
 
 /// The newest release of this repo: `releases/latest/download/<asset>` redirects to the asset of the release marked
 /// latest (no API, no token).
-fn default_feed() -> String {
-    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { std::env::consts::ARCH };
-    format!("https://github.com/decocms/chat-desktop/releases/latest/download/latest-macos-{arch}.json")
+/// Only arm64 builds are released (scripts/release.sh): another build has no feed, so no update.
+fn default_feed() -> Option<String> {
+    cfg!(target_arch = "aarch64").then(|| "https://github.com/decocms/chat-desktop/releases/latest/download/latest-macos-arm64.json".into())
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -88,14 +88,18 @@ pub fn row_of(s: &State) -> Option<Row> {
     })
 }
 
-/// `x.y.z` (a leading `v`, `-pre` and `+build` allowed) → its numbers and whether it is a pre-release.
-fn version(v: &str) -> Option<([u64; 3], bool)> {
+/// `x.y.z` (a leading `v`, `-pre` and `+build` allowed) → its numbers and its pre-release identifiers (none for a
+/// release).
+fn version(v: &str) -> Option<([u64; 3], Vec<&str>)> {
     let v = v.trim().trim_start_matches('v');
     let v = v.split('+').next()?;
     let (core, pre) = match v.split_once('-') {
-        Some((c, p)) => (c, !p.is_empty()),
-        None => (v, false),
+        Some((c, p)) => (c, p.split('.').collect::<Vec<_>>()),
+        None => (v, vec![]),
     };
+    if pre.iter().any(|i| i.is_empty()) {
+        return None;
+    }
     let mut n = [0u64; 3];
     let parts: Vec<&str> = core.split('.').collect();
     if parts.is_empty() || parts.len() > 3 {
@@ -107,11 +111,63 @@ fn version(v: &str) -> Option<([u64; 3], bool)> {
     Some((n, pre))
 }
 
-/// Whether `candidate` is newer than `current` (a release beats its own pre-release; unparseable never is).
+/// Pre-release precedence (SemVer 11.4): a release beats any pre-release; identifiers left to right, numbers
+/// numerically and below words, words in ASCII order; a longer list beats its own prefix.
+fn pre_cmp(a: &[&str], b: &[&str]) -> std::cmp::Ordering {
+    use std::cmp::Ordering::*;
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => return Equal,
+        (true, false) => return Greater,
+        (false, true) => return Less,
+        _ => {}
+    }
+    for (x, y) in a.iter().zip(b) {
+        let o = match (x.parse::<u64>(), y.parse::<u64>()) {
+            (Ok(x), Ok(y)) => x.cmp(&y),
+            (Ok(_), Err(_)) => Less,
+            (Err(_), Ok(_)) => Greater,
+            _ => x.cmp(y),
+        };
+        if o != Equal {
+            return o;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// Whether `candidate` is newer than `current` by SemVer precedence (unparseable never is).
 pub fn newer(candidate: &str, current: &str) -> bool {
     match (version(candidate), version(current)) {
-        (Some((a, ap)), Some((b, bp))) => a > b || (a == b && bp && !ap),
+        (Some((a, ap)), Some((b, bp))) => a > b || (a == b && pre_cmp(&ap, &bp).is_gt()),
         _ => false,
+    }
+}
+
+/// What a fetched manifest makes of the state: None to leave it (an install under way, or nothing new). Idle and
+/// Available follow the feed; a failed update takes a manifest that differs from the one that failed (a corrected
+/// release), so "Tentar de novo" uses it.
+fn next_state(s: &State, m: &Manifest, current: &str) -> Option<State> {
+    let fresh = if newer(&m.version, current) { State::Available(m.clone()) } else { State::Idle };
+    let take = match s {
+        State::Idle | State::Available(_) => true,
+        State::Failed(failed, _) => failed != m,
+        _ => false,
+    };
+    (take && fresh != *s).then_some(fresh)
+}
+
+/// Whether the process `pid` still runs (a staging folder of a live update is never removed).
+fn pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: kill with signal 0 only checks that the process exists and may be signalled.
+        let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
     }
 }
 
@@ -297,11 +353,19 @@ impl Updater {
             return None;
         }
         let current = bundle_info(&bundle, "CFBundleShortVersionString").unwrap_or_else(|| env!("CARGO_PKG_VERSION").into());
-        let feed = explicit.unwrap_or_else(default_feed);
-        // what an update that died half-way (a crash, a power cut) left beside the bundle
+        let Some(feed) = explicit.or_else(default_feed) else {
+            eprintln!("self-update: off, no release for this architecture ({})", std::env::consts::ARCH);
+            return None;
+        };
+        // what an update that died half-way (a crash, a power cut) left beside the bundle; never the folder of an
+        // update another copy of the app is running now
         if let Some(Ok(entries)) = bundle.parent().map(std::fs::read_dir) {
-            for e in entries.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".deco-chat-update-")) {
-                let _ = std::fs::remove_dir_all(e.path());
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let Some(pid) = name.strip_prefix(".deco-chat-update-") else { continue };
+                if pid.parse::<u32>().is_ok_and(|p| !pid_alive(p)) {
+                    let _ = std::fs::remove_dir_all(e.path());
+                }
             }
         }
         eprintln!("self-update: {current} at {}, feed {feed}", bundle.display());
@@ -313,13 +377,10 @@ impl Updater {
                 match fetch_manifest(&f) {
                     Ok(m) => {
                         let mut s = st.lock().unwrap_or_else(|e| e.into_inner());
-                        if matches!(*s, State::Idle | State::Available(_)) {
-                            let next = if newer(&m.version, &current) { State::Available(m.clone()) } else { State::Idle };
-                            if next != *s {
-                                eprintln!("self-update: {}", if newer(&m.version, &current) { format!("{} available", m.version) } else { format!("{current} is the newest ({})", m.version) });
-                                *s = next;
-                                c.request_repaint();
-                            }
+                        if let Some(next) = next_state(&s, &m, &current) {
+                            eprintln!("self-update: {}", if newer(&m.version, &current) { format!("{} available", m.version) } else { format!("{current} is the newest ({})", m.version) });
+                            *s = next;
+                            c.request_repaint();
                         }
                     }
                     Err(e) => eprintln!("self-update: check failed: {e:#}"),
@@ -391,6 +452,14 @@ mod tests {
         assert!(!newer("0.3.0-beta", "0.3.0"));
         assert!(!newer("0.3.0+build.7", "0.3.0"));
         assert!(newer("0.4", "0.3.9"), "missing parts are 0");
+        // pre-releases of one version (SemVer 11.4)
+        assert!(newer("1.2.0-beta.2", "1.2.0-beta.1"));
+        assert!(newer("1.2.0-beta.10", "1.2.0-beta.9"), "numeric identifiers compare as numbers");
+        assert!(newer("1.2.0-beta", "1.2.0-alpha.5"));
+        assert!(newer("1.2.0-alpha.1", "1.2.0-alpha"), "a longer list beats its prefix");
+        assert!(newer("1.2.0-rc", "1.2.0-9"), "words above numbers");
+        assert!(!newer("1.2.0-beta.1", "1.2.0-beta.1") && !newer("1.2.0-beta.1", "1.2.0-beta.2"));
+        assert!(!newer("1.2.0-", "1.1.0") && !newer("1.2.0-a..b", "1.1.0"), "empty identifiers are invalid");
         assert!(!newer("garbage", "0.3.0") && !newer("0.4.0", "garbage") && !newer("1.2.3.4", "0.1.0"));
     }
 
@@ -412,7 +481,11 @@ mod tests {
         assert_eq!(resolve(feed, "deco.chat-0.4.0-arm64.zip"), "https://github.com/decocms/chat-desktop/releases/latest/download/deco.chat-0.4.0-arm64.zip");
         assert_eq!(resolve(feed, "https://x.test/a.zip"), "https://x.test/a.zip");
         assert_eq!(resolve("file:///tmp/feed/latest.json", "./a.zip"), "file:///tmp/feed/a.zip");
-        assert!(default_feed().starts_with("https://github.com/decocms/chat-desktop/releases/latest/download/latest-macos-"));
+        if cfg!(target_arch = "aarch64") {
+            assert_eq!(default_feed().as_deref(), Some("https://github.com/decocms/chat-desktop/releases/latest/download/latest-macos-arm64.json"));
+        } else {
+            assert_eq!(default_feed(), None, "no release for this architecture");
+        }
     }
 
     #[test]
@@ -450,6 +523,33 @@ mod tests {
         assert_eq!(plist_string(p, "CFBundleIdentifier").as_deref(), Some(BUNDLE_ID));
         assert_eq!(plist_string(p, "CFBundleShortVersionString").as_deref(), Some("0.3.0"));
         assert_eq!(plist_string(p, "CFBundleName"), None);
+    }
+
+    #[test]
+    fn feed_refreshes_state() {
+        let m = |v: &str, sha: &str| Manifest { version: v.into(), url: "u".into(), sha256: sha.into(), notes: String::new() };
+        let bad = m("0.4.0", &"0".repeat(64));
+        let fixed = m("0.4.0", SHA_ABC);
+        assert_eq!(next_state(&State::Idle, &bad, "0.3.0"), Some(State::Available(bad.clone())));
+        assert_eq!(next_state(&State::Available(bad.clone()), &bad, "0.3.0"), None, "nothing new");
+        assert_eq!(next_state(&State::Available(bad.clone()), &m("0.3.0", SHA_ABC), "0.3.0"), Some(State::Idle), "withdrawn");
+        let failed = State::Failed(bad.clone(), "sha256 mismatch".into());
+        assert_eq!(next_state(&failed, &bad, "0.3.0"), None, "the same manifest: the error stays");
+        assert_eq!(next_state(&failed, &fixed, "0.3.0"), Some(State::Available(fixed.clone())), "a corrected release replaces it");
+        assert_eq!(next_state(&State::Downloading(bad.clone(), 10), &fixed, "0.3.0"), None, "never during an install");
+        assert_eq!(next_state(&State::Installing(bad.clone()), &fixed, "0.3.0"), None);
+        assert_eq!(next_state(&State::Ready, &fixed, "0.3.0"), None);
+    }
+
+    #[test]
+    fn live_pids() {
+        assert!(pid_alive(std::process::id()));
+        if cfg!(unix) {
+            let mut child = std::process::Command::new("true").spawn().unwrap();
+            let pid = child.id();
+            child.wait().unwrap();
+            assert!(!pid_alive(pid), "a reaped child is gone");
+        }
     }
 
     #[test]

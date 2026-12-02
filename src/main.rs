@@ -1392,14 +1392,16 @@ impl eframe::App for App {
         self.tray_frame(ctx);
         self.panel_frame(ctx);
         self.inbox_frame(ctx);
+        // in `logic`, which eframe calls even while the window is minimized or covered (`ui` is skipped then): an
+        // update that finishes then still reopens on the new app
+        if let Some(u) = &self.selfupdate {
+            u.frame(ctx);
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let t0 = Instant::now();
         update::tick(ui.ctx(), cache_on());
-        if let Some(u) = &self.selfupdate {
-            u.frame(ui.ctx());
-        }
         // the menu bar panel's window, registered on every pass (hidden until a click): only with a menu bar icon whose
         // left click is ours (not Linux: there it opens the menu)
         if (cfg!(not(target_os = "linux")) && self.tray.as_ref().is_some_and(|t| t.has_icon())) || self.panel.lock().pinned {
