@@ -81,13 +81,14 @@ pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
         if !latest.insert(key.clone()) || ack.status == "dismissed" {
             continue;
         }
+        // dedup in task order: a HashSet's order is random per instance, and this runs every frame, so the names shuffled
+        let mut uniq = HashSet::new();
         let owners: Vec<String> = room
             .epics
             .iter()
             .filter(|e| e.from_message_id == Some(ack.msg_id) && !e.archived)
             .flat_map(|e| e.tasks.iter().filter(|t| !t.done).filter_map(|t| t.owner.as_deref().map(|o| crate::person(o).0)))
-            .collect::<HashSet<_>>()
-            .into_iter()
+            .filter(|o| uniq.insert(o.clone()))
             .collect();
         let kind = match ack.status.as_str() {
             "blocked" => "blocked",

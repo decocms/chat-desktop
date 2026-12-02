@@ -28,6 +28,8 @@ pub enum Icon {
     ReplyBack,
     Copy,
     Branch,
+    /// untitled-ui folder (a rail folder, open; the room menu's Mover ▸ <pasta>).
+    Folder,
     Grid,
     Pin,
     Trash,
@@ -328,6 +330,10 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::Power => {
             line(&[(12.0, 2.0), (12.0, 12.0)]);
             arc(12.0, 13.0, 9.0, -50.0, 230.0);
+        }
+        Icon::Folder => {
+            line(&[(2.0, 7.0), (2.0, 5.0), (3.2, 3.2), (9.5, 3.0), (10.7, 3.6), (13.0, 7.0)]);
+            p.rect_stroke(Rect::from_min_max(at(2.0, 7.0), at(22.0, 21.0)), 3.0 * s, st, egui::StrokeKind::Middle);
         }
         Icon::Branch => {
             line(&[(6.0, 3.0), (6.0, 15.0)]);

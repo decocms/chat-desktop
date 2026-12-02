@@ -167,6 +167,12 @@ pub struct RoomRef {
     pub last_text: String,
     #[serde(default)]
     pub last_agent: bool,
+    /// Live (/api/me `position`): the room's place on your rail (rail.rs orders rooms and folders by it).
+    #[serde(default)]
+    pub position: Option<f64>,
+    /// Live (/api/me `rail_folder`): the folder of yours on the rail this room is in (rail.rs).
+    #[serde(default)]
+    pub rail_folder: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]

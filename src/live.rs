@@ -22,6 +22,8 @@ const PING_EVERY: Duration = Duration::from_secs(25);
 /// switch draws them fresh. A peek is read with a 1 ms wait: it never holds up the open room.
 pub const PEEKS: usize = 3;
 const PEEK_WAIT: Duration = Duration::from_millis(1);
+/// How long warm rooms wait to connect while the room just opened has no state yet.
+const PEEK_HOLD: Duration = Duration::from_secs(3);
 /// The home's Inbox (`/api/inbox`, a fan-out over your 30 newest rooms): read again on a `/ws-me` change at most this
 /// often while the home is open.
 const INBOX_GAP: Duration = Duration::from_secs(3);
@@ -505,34 +507,56 @@ fn rooms(books: &[Value], seen: &HashMap<String, i64>, waits: &[Value]) -> Vec<R
     let n = |b: &Value, k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
     let mut list: Vec<&Value> = books.iter().filter(|b| n(b, "dm") == 0).collect();
     list.sort_by_key(|b| (b["position"].as_f64().map_or(i64::MAX, |p| p as i64), n(b, "created_at")));
-    list.into_iter()
-        .map(|b| {
-            let id = b["id"].as_str().unwrap_or("").to_string();
-            let read = n(b, "read_id").max(seen.get(&id).copied().unwrap_or(0));
-            let (human, agent) = (n(b, "last_human_id"), n(b, "last_agent_id"));
-            let unread = if human > read { Some("human") } else if agent > read { Some("agent") } else { None };
-            RoomRef {
-                title: b["title"].as_str().unwrap_or("").to_string(),
-                last_activity: n(b, "updated_at").to_string(),
-                unread: unread.map(Into::into),
-                fresh: if unread == Some("human") { (human.max(agent) - read).max(1) as u32 } else { 0 },
-                new_messages: if unread.is_some() { (human.max(agent) - read).max(1) as u64 } else { 0 },
-                icon: b["icon"].as_f64().filter(|v| *v > 0.0).map(|v| v as u64),
-                waits: waits.iter().filter(|w| w["book_id"] == id.as_str() && w["ref"].as_str().is_some_and(|r| r.starts_with('m'))).count() as u32,
-                busy_until: n(b, "busy_until"),
-                call: b["in_call"]
-                    .as_str()
-                    .and_then(|j| serde_json::from_str::<Vec<String>>(j).ok())
-                    .filter(|names| !names.is_empty())
-                    .map(|names| names.join(", ")),
-                last_by: b["last_by"].as_str().unwrap_or("").to_string(),
-                last_by_name: b["last_by_name"].as_str().unwrap_or("").to_string(),
-                last_text: b["last_text"].as_str().unwrap_or("").to_string(),
-                last_agent: n(b, "last_agent") == 1,
-                room_id: id,
-            }
+    list.into_iter().map(|b| room_ref(b, seen, waits)).collect()
+}
+
+/// The home sidebar's DMs (web home/model.ts dmEntries): your own DM's id, then the ones you have talked in, newest
+/// first, each titled with the other person's name, with their email.
+fn dms(me: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> (String, Vec<(RoomRef, String)>) {
+    let who = crate::inbox::Who::from_me(me);
+    let books = me["books"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut talked: Vec<(RoomRef, String)> = books
+        .iter()
+        .filter_map(|b| {
+            let email = who.dms.get(b["id"].as_str()?)?;
+            let mut r = room_ref(b, seen, waits);
+            r.title = who.person_name(email);
+            Some((r, email.clone()))
         })
-        .collect()
+        .collect();
+    talked.sort_by_key(|(r, _)| std::cmp::Reverse(r.last_activity.parse::<i64>().unwrap_or(0)));
+    (who.dm, talked)
+}
+
+/// One /api/me book as a list row: its unread state, waits, busy_until and call.
+fn room_ref(b: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> RoomRef {
+    let n = |k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
+    let id = b["id"].as_str().unwrap_or("").to_string();
+    let read = n("read_id").max(seen.get(&id).copied().unwrap_or(0));
+    let (human, agent) = (n("last_human_id"), n("last_agent_id"));
+    let unread = if human > read { Some("human") } else if agent > read { Some("agent") } else { None };
+    RoomRef {
+        title: b["title"].as_str().unwrap_or("").to_string(),
+        last_activity: n("updated_at").to_string(),
+        unread: unread.map(Into::into),
+        fresh: if unread == Some("human") { (human.max(agent) - read).max(1) as u32 } else { 0 },
+        new_messages: if unread.is_some() { (human.max(agent) - read).max(1) as u64 } else { 0 },
+        icon: b["icon"].as_f64().filter(|v| *v > 0.0).map(|v| v as u64),
+        waits: waits.iter().filter(|w| w["book_id"] == id.as_str() && w["ref"].as_str().is_some_and(|r| r.starts_with('m'))).count() as u32,
+        busy_until: n("busy_until"),
+        call: b["in_call"]
+            .as_str()
+            .and_then(|j| serde_json::from_str::<Vec<String>>(j).ok())
+            .filter(|names| !names.is_empty())
+            .map(|names| names.join(", ")),
+        last_by: b["last_by"].as_str().unwrap_or("").to_string(),
+        last_by_name: b["last_by_name"].as_str().unwrap_or("").to_string(),
+        last_text: b["last_text"].as_str().unwrap_or("").to_string(),
+        last_agent: n("last_agent") == 1,
+        position: b["position"].as_f64(),
+        rail_folder: b["rail_folder"].as_str().filter(|f| !f.is_empty()).map(Into::into),
+        room_id: id,
+    }
 }
 
 // ---- the sockets ----
@@ -540,6 +564,10 @@ fn rooms(books: &[Value], seen: &HashMap<String, i64>, waits: &[Value]) -> Vec<R
 pub enum Out {
     Room(Room),
     Rooms(Vec<RoomRef>),
+    /// /api/me's DMs, for the home sidebar (`dms`): your own DM's id, and the ones you have talked in.
+    Dms { own: String, talked: Vec<(RoomRef, String)> },
+    /// /api/me's `folders` (yours on the rail; none from a server before folders), sent just before its `Rooms`.
+    Folders(Vec<crate::rail::Folder>),
     /// The person's email (/api/me), for when there is no CLI session to tell it.
     Me(String),
     /// The person's full name (/api/me): the sidebar foot's.
@@ -618,7 +646,7 @@ impl Live {
 pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let mut w = Worker { person, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None };
+        let mut w = Worker { person, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now() };
         loop {
             loop {
                 match rx.try_recv() {
@@ -771,6 +799,8 @@ struct Worker<F> {
     home: bool,
     inbox_due: Option<Instant>,
     inbox_at: Option<Instant>,
+    /// When the open room was opened: warm rooms wait for its state, at most PEEK_HOLD after this.
+    opened: Instant,
 }
 
 struct Peek {
@@ -792,6 +822,7 @@ impl<F: Fn(Out)> Worker<F> {
             In::Open(id) if self.room.as_ref().is_some_and(|r| r.0 == id) => self.emit_room(),
             In::Open(id) => {
                 trace(None, || format!("open {id} (warm: {})", self.peeks.iter().any(|p| p.id == id)));
+                self.opened = Instant::now();
                 if let Some((old_id, mut old)) = self.room.take() {
                     old.close();
                     self.warm(vec![old_id]); // the room you leave stays warm
@@ -872,9 +903,13 @@ impl<F: Fn(Out)> Worker<F> {
 
     /// The warm rooms' frames: their state and events kept, each change handed to the UI's cache.
     fn tick_peeks(&mut self) {
-        let online = self.online != Some(false);
+        // a warm room's connect (~1 s: DNS, TLS, the upgrade) waits while the open room has no state yet: it ran
+        // before that state was read, on this one thread. At most PEEK_HOLD: a room whose state never comes (its
+        // socket refused, its state unreadable) doesn't keep the warm rooms cold.
+        let loading = self.room.is_some() && self.wire.is_none() && self.opened.elapsed() < PEEK_HOLD;
+        let connect = self.online != Some(false) && !loading;
         for p in &mut self.peeks {
-            if online {
+            if connect {
                 let _ = p.link.ensure(&mut self.person);
             }
             let mut changed = false;
@@ -1022,7 +1057,10 @@ impl<F: Fn(Out)> Worker<F> {
                     self.books = me["books"].as_array().cloned().unwrap_or_default();
                     self.waits = me["waits"].as_array().cloned().unwrap_or_default();
                     (self.on)(Out::Waiting(self.waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()));
+                    (self.on)(Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()));
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
+                    let (own, talked) = dms(&me, &self.seen, &self.waits);
+                    (self.on)(Out::Dms { own, talked });
                     self.me_raw = me;
                     // what you see changed: the open home's Inbox too (the same trigger), not more often than INBOX_GAP
                     if self.home && self.inbox_due.is_none() {
@@ -1127,5 +1165,23 @@ mod tests {
         assert_eq!((r[1].unread.as_deref(), r[1].fresh), (Some("human"), 5));
         assert_eq!(r[2].unread, None);
         assert_eq!((r[1].waits, r[0].waits), (2, 0), "a room's number counts its asks (m…), not its tasks in review");
+    }
+
+    #[test]
+    fn dms_as_the_web() {
+        let me = json!({
+            "email": "ana@x.test", "dm": "dself", "friends": [{"email": "bia@x.test", "name": "Bia Lima"}],
+            "books": [
+                {"id": "dself", "dm": 1, "members": "ana@x.test", "updated_at": 50},
+                {"id": "dbia", "dm": 1, "members": "ana@x.test,bia@x.test", "updated_at": 10, "last_human_id": 3, "read_id": 1},
+                {"id": "dcau", "dm": 1, "members": "cau@x.test,ana@x.test", "updated_at": 20},
+                {"id": "room", "title": "Vendas", "members": "ana@x.test,bia@x.test", "updated_at": 99},
+            ],
+        });
+        let (own, talked) = dms(&me, &HashMap::new(), &[]);
+        assert_eq!(own, "dself");
+        let rows: Vec<_> = talked.iter().map(|(r, e)| (r.room_id.as_str(), r.title.as_str(), e.as_str())).collect();
+        assert_eq!(rows, [("dcau", "cau@x.test", "cau@x.test"), ("dbia", "Bia Lima", "bia@x.test")], "newest first, named, no rooms, not yours");
+        assert_eq!(talked[1].0.unread.as_deref(), Some("human"));
     }
 }
