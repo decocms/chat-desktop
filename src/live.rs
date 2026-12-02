@@ -30,7 +30,7 @@ const INBOX_GAP: Duration = Duration::from_secs(3);
 
 /// `DECO_LIVE_TRACE=1`: the live thread says on stderr where its time goes (it is one thread for the open room, the
 /// warm rooms, /api/me and the Inbox, so one slow step holds up all of them): `what` when `since` is 50 ms or more ago,
-/// or always when `since` is None (an event), with the time since launch.
+/// or always when `since` is None (an event), with the time since the first trace line.
 fn trace(since: Option<Instant>, what: impl FnOnce() -> String) {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("DECO_LIVE_TRACE").is_some());
     static T0: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
