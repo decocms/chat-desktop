@@ -270,6 +270,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Mande algo na caixa acima. Quando alguém precisar de você, aparece aqui.", "Send something in the box above. When someone needs you, it shows up here."),
     ("Mensagens diretas", "Direct messages"),
     ("Você", "You"),
+    ("Conversas", "Conversations"),
     ("Pra você", "For you"),
     ("O que vamos resolver?", "What are we getting done?"),
     // panels

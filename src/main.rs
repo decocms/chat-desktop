@@ -105,6 +105,8 @@ enum Ev {
     /// Your full name (/api/me).
     Name(String),
     Inbox(Vec<RoomRef>),
+    /// The home sidebar's DMs (live.rs `Out::Dms`): your own DM's id, the ones you have talked in.
+    Dms(String, Vec<(RoomRef, String)>),
     Room(Room),
     Posted(String),
     App { name: String, html: String, tool: serde_json::Value },
@@ -155,6 +157,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Name(n) => Ev::Name(n),
                     live::Out::Room(r) => Ev::Room(r),
                     live::Out::Rooms(r) => Ev::Inbox(r),
+                    live::Out::Dms { own, talked } => Ev::Dms(own, talked),
                     live::Out::Error(e) => Ev::Error(e),
                     live::Out::Done(m) => Ev::Done(m),
                     live::Out::Agents(b) => Ev::Agents(b),
@@ -363,6 +366,10 @@ struct App {
     live: bool,
     login: login::State,
     rooms: Vec<RoomRef>,
+    /// The home sidebar's DMs (live): your own DM's id ("Você"), and the ones you have talked in, newest first, each
+    /// titled with the other person's name, with their email.
+    own_dm: String,
+    dms: Vec<(RoomRef, String)>,
     room_id: Option<String>,
     room: Option<Room>,
     /// Every visited room (memory LRU + disk), drawn on the click's frame while the socket refreshes it (rooms.rs).
@@ -599,6 +606,8 @@ impl App {
             live: false,
             login: login::State::default(),
             rooms: cache.rooms,
+            own_dm: String::new(),
+            dms: vec![],
             room_id,
             room,
             cache: rooms_cache,
@@ -927,6 +936,7 @@ impl App {
                         if !self.me.is_empty() {
                             // another account than the cached one: drop its rooms (its disk cache stays under its email)
                             self.rooms.clear();
+                            (self.own_dm, self.dms) = Default::default();
                             self.room = None;
                             self.my_name.clear();
                             self.notify.forget();
@@ -952,6 +962,7 @@ impl App {
                     self.inbox.error = Some(e);
                 }
                 Ev::Name(n) => self.my_name = n,
+                Ev::Dms(own, talked) => (self.own_dm, self.dms) = (own, talked),
                 Ev::Inbox(rooms) => {
                     // Reload the open room only when its activity moved.
                     let changed = |r: &RoomRef| {
