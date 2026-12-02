@@ -383,6 +383,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))] // install.sh is a shell script: the look is not installed on Windows
     fn herdr_look_once_per_version() {
         let dest = std::env::temp_dir().join(format!("herdr-look-{}", std::process::id()));
         std::fs::create_dir_all(dest.join("layouts")).unwrap();
