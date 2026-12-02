@@ -25,7 +25,8 @@ pub const TITLE: &str = "deco.chat panel";
 pub const W: f32 = 360.0;
 /// Room around the card for its shadow (the window is transparent).
 const M: f32 = 14.0;
-/// The shadow's room around the card (the window is this much bigger on each side).
+/// The shadow's room around the card (the window is this much bigger on each side). Read on macOS only (mac.rs anchor).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub const MARGIN: f32 = M;
 /// Days in the chart.
 pub const DAYS: usize = 14;
