@@ -3615,6 +3615,14 @@ fn main() -> eframe::Result {
     eframe::run_native("deco.chat", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }
 
+/// `n` bytes from the system's secure random source (getrandom: /dev/urandom-like on unix, ProcessPrng on Windows,
+/// where /dev/urandom does not exist). Never fails in practice; a failure panics rather than return zeros.
+pub(crate) fn random_bytes(n: usize) -> Vec<u8> {
+    let mut b = vec![0u8; n];
+    getrandom::fill(&mut b).expect("system random source");
+    b
+}
+
 /// A URL in the default browser: `open` (macOS), `xdg-open` (Linux), Windows' URL handler (not `cmd /c start`,
 /// which would read a `&` in the URL as its own).
 pub(crate) fn open_url(url: &str) -> std::io::Result<std::process::ExitStatus> {

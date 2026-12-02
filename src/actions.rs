@@ -58,10 +58,7 @@ pub(crate) enum Confirm {
 
 /// A random id of `n` hex digits (a thread id is 8, a send's client_id 16).
 fn hex_id(n: usize) -> String {
-    use std::io::Read;
-    let mut b = vec![0u8; n.div_ceil(2)];
-    let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
-    b.iter().map(|x| format!("{x:02x}")).collect::<String>()[..n].to_string()
+    crate::random_bytes(n.div_ceil(2)).iter().map(|x| format!("{x:02x}")).collect::<String>()[..n].to_string()
 }
 
 pub fn client_id() -> String {
@@ -932,6 +929,15 @@ pub fn probe_script(name: &str) -> Vec<Step> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ids come from the system RNG on every OS (they were all zeros on Windows, which has no /dev/urandom).
+    #[test]
+    fn ids_are_random() {
+        let (a, b) = (client_id(), client_id());
+        assert_eq!((a.len(), hex_id(8).len()), (16, 8));
+        assert_ne!(a, b);
+        assert_ne!(a, "0".repeat(16));
+    }
 
     #[test]
     fn titles_and_ids() {

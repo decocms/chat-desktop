@@ -382,6 +382,8 @@ mod tests {
         assert_eq!(update_item(&line(r#"{"id":"relaunch","label":"Reabrir para concluir a atualização · deco.chat 0.4.0"}"#)).map(|i| i.id.as_str()), Some("relaunch"));
     }
 
+    // install.sh runs under /bin/sh; install_herdr_look never runs it on Windows.
+    #[cfg(unix)]
     #[test]
     #[cfg(not(windows))] // install.sh is a shell script: the look is not installed on Windows
     fn herdr_look_once_per_version() {

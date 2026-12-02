@@ -9,7 +9,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tungstenite::client::IntoClientRequest;
@@ -29,10 +29,8 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
-fn random(n: usize) -> Result<String> {
-    let mut b = vec![0u8; n];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut b)?;
-    Ok(B64.encode(b))
+fn random(n: usize) -> String {
+    B64.encode(crate::random_bytes(n))
 }
 
 fn http() -> Result<reqwest::blocking::Client> {
@@ -135,9 +133,9 @@ impl Person {
             .error_for_status()?
             .json()?;
         let client_id = reg["client_id"].as_str().ok_or_else(|| anyhow!("registro sem client_id"))?.to_string();
-        let verifier = random(32)?;
+        let verifier = random(32);
         let challenge = B64.encode(Sha256::digest(verifier.as_bytes()));
-        let state = random(16)?;
+        let state = random(16);
         let url = reqwest::Url::parse_with_params(
             &format!("{origin}/authorize"),
             &[("response_type", "code"), ("client_id", &client_id), ("redirect_uri", &redirect),

@@ -9,6 +9,8 @@ anyhow = "1.0.105"
 base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
+# Ids and the login's PKCE verifier/state (main.rs random_bytes); already in the tree (reqwest/tungstenite).
+getrandom = "0.4.3"
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts", "persistence", "accesskit"] }
 egui = "0.36.2"
 png = "0.18.1"
