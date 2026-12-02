@@ -373,14 +373,20 @@ impl App {
             let mut open = None;
             egui::ScrollArea::vertical().id_salt("home_dms_scroll").auto_shrink(false).show(&mut lui, |ui| {
                 for (dm, email) in &self.dms {
-                    let (row, resp) = ui.allocate_exact_size(vec2(area.width(), 36.0), Sense::click());
+                    let (row, resp) = ui.allocate_exact_size(vec2(area.width(), 44.0), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if resp.hovered() {
                         ui.painter().rect_filled(row, 10.0, p.sidebar_accent);
                     }
                     crate::avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), Vec2::splat(24.0)), email);
-                    let font = if dm.unread.is_some() { semibold(14.0) } else { FontId::proportional(14.0) };
-                    ui.painter().text(pos2(row.left() + 32.0, row.center().y), Align2::LEFT_CENTER, &dm.title, font, p.foreground);
+                    // under a name its email (web RoomLink): names and photos can be anyone's (Gui #7256). No unread
+                    // bold: the red number is the row's one signal, as the web's.
+                    let named = dm.title != *email;
+                    let y = if named { row.center().y - 8.0 } else { row.center().y };
+                    ui.painter().text(pos2(row.left() + 32.0, y), Align2::LEFT_CENTER, &dm.title, FontId::proportional(14.0), p.foreground);
+                    if named {
+                        ui.painter().text(pos2(row.left() + 32.0, row.center().y + 9.0), Align2::LEFT_CENTER, email, FontId::proportional(12.0), p.muted_fg);
+                    }
                     if dm.waits > 0 {
                         crate::live_ui::count_badge(ui.painter(), pos2(row.right() - 8.0, row.center().y + 8.0), dm.waits, p);
                     }
