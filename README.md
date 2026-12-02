@@ -5,7 +5,7 @@ deco.chat app of decocms/chat's `tray-v` releases: your rooms in a window, and t
 agents running. Prototype: tell us what breaks in the deco.chat room https://chat.decocms.com/b/e557920a4fe6.
 
 ## Install
-**macOS and Linux:**
+**macOS and Linux (x86_64):**
 ```bash
 curl -fsSL https://chat.decocms.com/setup.sh | sh
 ```
@@ -19,6 +19,8 @@ Then sign in with your deco account. Every system's files (and their SHA256SUMS)
 
 ## Build from source
 ```bash
-cargo run              # macOS: scripts/bundle.sh → target/deco.chat Desktop.app; Windows/Linux: scripts/package.sh (.msi, AppImage, .deb)
+cargo run              # macOS: scripts/bundle.sh → target/deco.chat Desktop.app
 ```
+Windows/Linux packages (.msi, AppImage, .deb): `scripts/package.sh`, which takes the version, target, CLI and hc as
+`APP_*` variables (see AGENTS.md, "Windows and Linux").
 How it works, the parity bench and the known limits: [AGENTS.md](AGENTS.md).
