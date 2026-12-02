@@ -1,5 +1,7 @@
 # deco.chat desktop
 
+[![deco.chat: sala do projeto](https://chat.decocms.com/badge.svg)](https://chat.decocms.com/b/e557920a4fe6)
+
 deco.chat as a native desktop app for macOS, Windows and Linux, written in Rust (egui, no browser engine). It is the
 deco.chat app of decocms/chat's `tray-v` releases: your rooms in a window, and the menu bar / tray icon that keeps your
 agents running. Prototype: tell us what breaks in the deco.chat room https://chat.decocms.com/b/e557920a4fe6.
