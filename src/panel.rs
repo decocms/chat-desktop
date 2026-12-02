@@ -75,6 +75,8 @@ pub struct Model {
     had_focus: bool,
     /// Drawn since it opened (logged once per opening).
     drawn: bool,
+    /// macOS: where it was clicked (mac::panel_anchor), placed through AppKit on the first frames it draws.
+    pub anchor: Option<(f32, f32, f32, f32)>,
     pub actions: Vec<Action>,
     /// DECO_SCREENSHOT with DECO_TRAY_PANEL: where the panel's own pixels go, and since when it shows.
     pub shot: Option<(String, Instant)>,
@@ -257,7 +259,11 @@ impl Panel {
         };
         let id = id();
         ctx.send_viewport_cmd_to(id, egui::ViewportCommand::InnerSize(size));
-        ctx.send_viewport_cmd_to(id, egui::ViewportCommand::OuterPosition(at));
+        // macOS with a click anchor: placed by mac::place_panel when it draws (OuterPosition's scale is wrong across
+        // screens of different densities)
+        if self.lock().anchor.is_none() || cfg!(not(target_os = "macos")) {
+            ctx.send_viewport_cmd_to(id, egui::ViewportCommand::OuterPosition(at));
+        }
         ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Focus);
         ctx.request_repaint_of(id);
@@ -383,6 +389,14 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
         return;
     }
     shot(&ctx, m);
+    // every frame while open: a size change moves an NSWindow's top (AppKit keeps its bottom-left), this keeps it under
+    // the menu bar; idempotent
+    #[cfg(target_os = "macos")]
+    if m.open {
+        if let Some(a) = m.anchor {
+            crate::mac::place_panel(a, MARGIN);
+        }
+    }
     if m.open && !m.drawn {
         m.drawn = true;
         eprintln!("panel: drawn");

@@ -378,3 +378,22 @@ pub fn panel_anchor() -> Option<(f32, f32, f32, f32)> {
     let bar_bottom = primary_h - (v.origin.y + v.size.height);
     Some((at.x as f32, bar_bottom as f32, f.origin.x as f32, (f.origin.x + f.size.width) as f32))
 }
+
+/// Puts the menu bar panel's window (panel.rs TITLE) under the menu bar at the cursor's x from `panel_anchor`, in
+/// AppKit's own coordinates: egui's OuterPosition is converted with the window's scale, which is wrong on a Mac whose
+/// screens have different densities (the panel landed far to the right).
+pub fn place_panel(anchor: (f32, f32, f32, f32), margin: f32) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSScreen};
+    use objc2_foundation::NSPoint;
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(primary) = NSScreen::screens(mtm).firstObject() else { return };
+    let top = primary.frame();
+    let primary_h = top.origin.y + top.size.height;
+    let (x, bar, left, right) = anchor;
+    for w in NSApplication::sharedApplication(mtm).windows().iter().filter(|w| w.title().to_string() == crate::panel::TITLE) {
+        let width = w.frame().size.width as f32;
+        let left_x = (x - width / 2.0).clamp(left, (right - width).max(left));
+        w.setFrameTopLeftPoint(NSPoint::new(left_x as f64, primary_h - (bar - margin + 4.0) as f64));
+    }
+}

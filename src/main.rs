@@ -1612,7 +1612,9 @@ impl App {
         let at = match icon {
             #[cfg(target_os = "macos")]
             Some(_) if mac::panel_anchor().is_some() => {
-                let (x, bar, left, right) = mac::panel_anchor().unwrap_or_default();
+                let a = mac::panel_anchor().unwrap_or_default();
+                self.panel.lock().anchor = Some(a); // the first frame places it through AppKit (mac::place_panel)
+                let (x, bar, left, right) = a;
                 pos2((x - size.x / 2.0).clamp(left, (right - size.x).max(left)), bar - panel::MARGIN + 4.0)
             }
             Some(icon) => panel::place(icon, screen, size),
