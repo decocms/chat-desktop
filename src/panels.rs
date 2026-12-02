@@ -1310,20 +1310,21 @@ impl App {
                             if !r.has_focus() && query.is_empty() {
                                 r.request_focus();
                             }
-                            let q = crate::composer::fold(query);
-                            let mut people: Vec<(String, String)> = vec![];
-                            if let Some(room) = &self.room {
-                                let names = names(room);
-                                for m in &room.members {
-                                    let email = m.split(' ').next().unwrap_or("");
-                                    if email != self.me && !people.iter().any(|(e, _)| e == email) {
-                                        people.push((email.into(), names.get(email).cloned().unwrap_or_else(|| email.into())));
-                                    }
-                                }
-                            }
-                            people.retain(|(e, n)| q.is_empty() || crate::composer::fold(e).contains(&q) || crate::composer::fold(n).contains(&q));
+                            // everyone from all your rooms, then your connections (web contacts.ts matchContacts):
+                            // every word typed in the name or email, accents ignored, at most 8
+                            let words: Vec<String> = query.split_whitespace().map(crate::composer::fold).filter(|w| !w.is_empty()).collect();
+                            let mut people: Vec<(String, String)> = self
+                                .contacts
+                                .iter()
+                                .filter(|(e, n)| {
+                                    let hay = crate::composer::fold(&format!("{n} {e}"));
+                                    words.iter().all(|w| hay.contains(w.as_str()))
+                                })
+                                .take(8)
+                                .cloned()
+                                .collect();
                             let typed = query.trim().to_lowercase();
-                            let stranger = typed.contains('@') && typed.contains('.') && typed != self.me && !people.iter().any(|(e, _)| *e == typed);
+                            let stranger = typed.contains('@') && typed.contains('.') && typed != self.me && !self.contacts.iter().any(|(e, _)| *e == typed);
                             if stranger {
                                 people.push((typed.clone(), trf("Escrever para {email}", &[("email", &typed)])));
                             }

@@ -487,6 +487,20 @@ impl Wire {
 
 /// The web's `unread` (home/model.ts): people wrote after what you read → "human" (with about how many), else agents.
 /// Also each room's red number (waits/model.ts waitCount: the `m…` waits there), its busy_until and its call.
+/// Who you can DM at once (web app-navigation/contacts.ts): people from all your rooms, then connections you
+/// share no room with; yourself left out, each once, as (email, name or email).
+pub fn contacts(me: &Value) -> Vec<(String, String)> {
+    let mine = me["email"].as_str().unwrap_or("");
+    let mut out: Vec<(String, String)> = vec![];
+    for p in ["people", "friends"].iter().flat_map(|k| me[*k].as_array().into_iter().flatten()) {
+        let Some(email) = p["email"].as_str().filter(|e| !e.is_empty() && *e != mine) else { continue };
+        if !out.iter().any(|(e, _)| e == email) {
+            out.push((email.into(), p["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(email).into()));
+        }
+    }
+    out
+}
+
 fn rooms(books: &[Value], seen: &HashMap<String, i64>, waits: &[Value]) -> Vec<RoomRef> {
     let n = |b: &Value, k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
     let mut list: Vec<&Value> = books.iter().filter(|b| n(b, "dm") == 0).collect();
@@ -569,6 +583,8 @@ pub enum Out {
     Alert { book: String, title: String },
     /// The person's channel connected (true) or can't (false: no network, the app runs on its cache).
     Online(bool),
+    /// Who you can DM at once (/api/me `people`, then `friends`): the new-message search, as (email, name).
+    Contacts(Vec<(String, String)>),
     /// `/api/inbox` (the home is open), with the /api/me it was read after; or why it could not be read.
     HomeInbox(Result<crate::inbox::InboxResult, String>),
 }
@@ -1019,6 +1035,7 @@ impl<F: Fn(Out)> Worker<F> {
                     (self.on)(Out::Waiting(self.waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()));
                     (self.on)(Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()));
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
+                    (self.on)(Out::Contacts(contacts(&me)));
                     let (own, talked) = dms(&me, &self.seen, &self.waits);
                     (self.on)(Out::Dms { own, talked });
                     self.me_raw = me;
@@ -1123,6 +1140,19 @@ mod tests {
         assert_eq!((r[1].unread.as_deref(), r[1].fresh), (Some("human"), 5));
         assert_eq!(r[2].unread, None);
         assert_eq!((r[1].waits, r[0].waits), (2, 0), "a room's number counts its asks (m…), not its tasks in review");
+    }
+
+    #[test]
+    fn contacts_are_people_then_friends_as_the_web() {
+        let me = json!({
+            "email": "ana@x.test",
+            "people": [{"email": "bia@x.test", "name": "Bia"}, {"email": "ana@x.test", "name": "Ana"}, {"email": "caio@x.test", "name": null}],
+            "friends": [{"email": "bia@x.test", "name": "B"}, {"email": "dani@y.test", "name": "Dani"}]
+        });
+        let c = contacts(&me);
+        let got: Vec<(&str, &str)> = c.iter().map(|(e, n)| (e.as_str(), n.as_str())).collect();
+        assert_eq!(got, vec![("bia@x.test", "Bia"), ("caio@x.test", "caio@x.test"), ("dani@y.test", "Dani")]);
+        assert!(contacts(&json!({})).is_empty(), "an older /api/me without them");
     }
 
     #[test]
