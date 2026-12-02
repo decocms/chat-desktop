@@ -22,6 +22,8 @@ pub enum Icon {
     Circle,
     ChevronDown,
     ChevronUp,
+    ChevronLeft,
+    ChevronRight,
     Check,
     ReplyBack,
     Copy,
@@ -168,6 +170,12 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         }
         Icon::ChevronUp => {
             line(&[(6.0, 15.0), (12.0, 9.0), (18.0, 15.0)]);
+        }
+        Icon::ChevronLeft => {
+            line(&[(15.0, 18.0), (9.0, 12.0), (15.0, 6.0)]);
+        }
+        Icon::ChevronRight => {
+            line(&[(9.0, 18.0), (15.0, 12.0), (9.0, 6.0)]);
         }
         Icon::Check => {
             line(&[(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)]);

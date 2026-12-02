@@ -94,8 +94,17 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 - `src/agents.rs`: the sidebar foot's agent picker, as the web's AgentFoot/AgentPersonas: ⌃⌄ on "Seu agent" opens a
   popover above the row (288 wide, rounded 16, shadow). "Seus agents nesta sala": each agent (persona) and hand-opened
   session with its logo + status dot, @name, "Claude Code · <computer>", and a switch → `POST /api/books/<id>/delivery
-  {on, persona|agent|machine}` as the person (optimistic, then `/agents` read again). "Adicionar agent": inline form
-  (computer, kind, name → `POST /api/personas {machine, kind, name?, book}`). "Outras formas de conectar": Computador
+  {on, persona|agent|machine}` as the person (optimistic, then `/agents` read again). "Adicionar agent" (and "Conectar
+  outro", and the foot's "Conectar" with no agent and no computer) opens the web's AgentAddWizard as an egui Modal
+  (`add_wizard`; 464 wide, "Passo n de 2" segments, ×): step 1 one card per computer (`cards`, the web's wizardCards:
+  no sandboxes, usable first; laptop + online dot, name, online / visto há N, `machines[].kinds` versions per agent with
+  a chevron; offline = disabled with an "offline" badge and "Abra o app deco.chat nele…", no agent = "Nenhum agent
+  encontrado", an older app without kinds = Claude only + update note), then the dashed "Outras formas de conectar"
+  (the three ways as the web's stacked cards, same actions as the tiles: `connect_way`) and Cancelar; a click on an
+  agent → step 2: the chip (agent vN · computer), the name field with @ prefilled with the next free name (selected),
+  Voltar / Adicionar → `POST /api/books/<id>/room-agents {machine, kind, name}` as the person; success closes it and
+  reopens the popover, 409/400 show the web's words. `DECO_ADD_AGENT=1|2|other` holds it open at that step (2 picks
+  the first usable agent). "Outras formas de conectar" (in the popover): Computador
   (copies `curl -fsSL <origin>/setup.sh | sh`, or `POST /api/books/<id>/claude {on:true}` when off), Nuvem (opens
   `/settings?room=<id>#cloud` in the browser), Sessão (copies the connect prompt). No agents: the room's computers with
   their switches. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
@@ -240,7 +249,9 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
   "Aguardando confirmação…" / unconfirmed state (the web's 20 s/10 s session timers): an error shows, success is the
   room's next members event. The home's list is the inbox's rooms with news, not the web's "waits".
 - Agent picker: no rename/remove of an agent on hover (the web's ✎ and 🗑), no "deco-chat herdr" fix line for an offline
-  computer, and a machine with two agents is one row (the web adds a line per agent).
+  computer, and a machine with two agents is one row (the web adds a line per agent). Adicionar agent: no step
+  animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
+  is not there, and the web's foot is an accordion now (the desktop keeps its popover).
 - Dates ("Hoje", weekdays) stay Portuguese.
 - Emoji in text: a sequence the font draws as several glyphs (👨‍👩‍👧, 🇧🇷) is drawn one emoji wide and the rest of its
   line slides left, but wrapping, the caret and selection keep the font's wider spacing after it; emoji in code
@@ -285,6 +296,7 @@ DECO_LOCAL_FILES=<dir> DECO_ROOM=<id> DECO_EPIC=<epic> cargo run  # apps/*.json 
 DECO_DOC_APP=<name> DECO_ROOM=<id> DECO_EPIC=<epic> DECO_SCREENSHOT=/tmp/x.png cargo run  # the doc scrolled to that inline app
 DECO_SIDE=people DECO_ROOM=<id> cargo run              # opens on the People pane
 DECO_AGENTS_OPEN=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the foot's agent picker held open
+DECO_ADD_AGENT=2 <bench env> DECO_SCREENSHOT=/tmp/x.png cargo run  # "Adicionar agent" held open at step 1, 2 or other
 DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab panel held open (DECO_PROBE=room_switcher checks keys)
 DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_NOTIFY_DEMO=1 "target/deco.chat Desktop.app/Contents/MacOS/deco-chat-desktop"  # sample waits: Dock badge 3, two banners; prints both at 5 s (no account touched)
@@ -357,8 +369,12 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
   progress so the sidebar stops at "Ver mais", docs) and mints a local agent
   token (OAuth/PKCE) into `bench/out/.home/session.json` and a person token into `bench/out/.home/person.json` (0600);
   the desktop runs live with them (`VIBEBOOK_HOME`, `DECO_PERSON_FILE`). No real token, no Keychain.
-  `DECO_BENCH_PORT` (default 8798) when another run holds the port; `DECO_BENCH_REF` exports another ref than HEAD. Chromium runs with fake media devices (no OS prompts).
-- Visual: 10 states (main/epic × light/dark, doc closed, narrow, People pane light/dark, agent picker open light/dark) captured from both at the same
+  `DECO_BENCH_PORT` (default 8798) when another run holds the port; `DECO_BENCH_REF` exports another ref than HEAD
+  (e.g. `origin/main` while the checkout sits on an older branch: when its dependencies differ, the UI build fails;
+  replace the export's `node_modules` link with `bun install` in `bench/out/web-ref-<ref>`). Chromium runs with fake media devices (no OS prompts).
+- Visual: 15 states (main/epic × light/dark, doc closed, narrow, People pane light/dark, agent picker open light/dark,
+  Adicionar agent step 1/2 light/dark and its other ways: `addagent*`, ana's "avatar" with Claude Code and Codex versions and a second
+  computer seen 29 min ago, its `machines.seen_at` moved back in the local D1) captured from both at the same
   size (`DECO_SIZE`, `DECO_DOC=0`, `DECO_SIDE=people` ↔ the web's `vb.restingPane`). Per region (boxes from the web's DOM) and per state: of the 4×4 px blocks with ink,
   the share with a desktop block within 8 px of the same ink and colour (YIQ 0.1, parity's threshold).
 - Interactions: each check is run live on the web (inconclusive if the web fails it) and on the desktop with

@@ -36,6 +36,41 @@ const TABLE: &[(&str, &str)] = &[
     ("Conectar outro", "Connect another"),
     ("Ouvindo nesta sala", "Listening in this room"),
     ("um sandbox desta sala já usa esse nome: renomeie", "a sandbox in this room has this name: rename it"),
+    // "Adicionar agent" (web agents/AgentAddWizard.svelte, roomCopy.ts wiz*)
+    ("Passo {n} de 2", "Step {n} of 2"),
+    (
+        "Escolha o agent e o computador onde ele roda. Cada computador mostra os agents instalados nele.",
+        "Pick the agent and the computer it runs on. Each computer shows the agents installed on it.",
+    ),
+    ("Dê um nome", "Give it a name"),
+    ("É o @ dele em todas as salas. Ele já começa ligado nesta sala.", "It is its @ in every room. It starts on in this room."),
+    ("visto {ago}", "seen {ago}"),
+    ("Abra o app deco.chat nele para usar.", "Open the deco.chat app on it to use it."),
+    ("Nenhum agent encontrado", "No agent found"),
+    ("Instale o Claude Code ou o Codex neste computador e ele aparece aqui.", "Install Claude Code or Codex on this computer and it shows up here."),
+    ("Atualize o app deco.chat neste computador para ver os agents instalados.", "Update the deco.chat app on this computer to see its agents."),
+    ("Outro computador, uma sessão aberta ou a nuvem", "Another computer, an open session or the cloud"),
+    ("Ele ouve esta sala e responde quando alguém chama.", "It listens to this room and answers when someone calls it."),
+    ("Com o computador ligado", "While your computer is on"),
+    ("Cole num agent já aberto", "Paste into an agent already open"),
+    ("24h · cerca de US$0,13/h", "24/7 · about US$0.13/h"),
+    (
+        "Instale o app deco.chat em outra máquina. Ela aparece no passo 1 com os agents dela.",
+        "Install the deco.chat app on another machine. It shows up in step 1 with its agents.",
+    ),
+    (
+        "Cole em qualquer Claude Code, dentro da pasta do projeto. Ele entra nesta sala e fica ouvindo até você fechar o terminal.",
+        "Paste into any Claude Code, inside the project folder. It joins this room and listens until you close the terminal.",
+    ),
+    (
+        "Seu Claude rodando na nuvem, com uma máquina por sala. Roda no seu freestyle.sh; pausado, só o disco.",
+        "Your Claude running in the cloud, one machine per room. It runs on your freestyle.sh; paused, only the disk.",
+    ),
+    ("Copiar setup", "Copy setup"),
+    ("Ligar aqui", "Turn on here"),
+    ("Copiar prompt", "Copy prompt"),
+    ("Configurar", "Set up"),
+    ("Adicionando…", "Adding…"),
     // the menu bar (tray.rs) and the foot's update row (web user-center/UpdateRow.svelte)
     // the menu bar panel (panel.rs)
     ("Você enviou", "You sent"),
