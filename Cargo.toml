@@ -31,7 +31,7 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication", "NSView", "NSApplication", "NSDockTile", "NSSound"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication", "NSView", "NSApplication", "NSDockTile", "NSSound", "NSScreen"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSURL", "NSString", "NSGeometry", "NSBundle", "NSError"] }
 # Banners (src/notify.rs, mac.rs): UNUserNotificationCenter, the one non-deprecated macOS API with a click callback.
 # The same objc2 0.6 family as above (bindings only, no new transitive crate); mac-notification-sys / notify-rust
