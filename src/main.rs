@@ -316,6 +316,8 @@ fn live_person(origin: &str) -> Option<Person> {
 // ---- app state ----
 
 const CACHE_KEY: &str = "cache";
+/// eframe storage: the thread last open per room (`App::room_views`).
+const ROOM_VIEWS_KEY: &str = "room_views";
 
 /// What the next launch draws before the network answers: the rail and which room was open, for the account they
 /// belong to (the rooms themselves are in rooms.rs's disk cache).
@@ -407,6 +409,10 @@ struct App {
     forward: Vec<(String, View)>,
     /// A message to bring into view (a clicked banner's), and since when.
     scroll_to: Option<(i64, Instant)>,
+    /// The thread last open in each room ("main" or an epic id), as the web's: a room opens where you left it.
+    room_views: HashMap<String, String>,
+    /// A room just opened: its message list goes to the bottom once drawn.
+    to_bottom: bool,
     /// Horizontal travel of the current trackpad scroll gesture (NaN once it turned vertical).
     swipe: f32,
     /// The doc pane's width, dragged by its left edge; kept while the app runs (the web keeps it per browser).
@@ -619,6 +625,8 @@ impl App {
             history: vec![],
             forward: vec![],
             scroll_to: None,
+            room_views: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
+            to_bottom: true,
             swipe: f32::NAN,
             doc_w: DOC_DEFAULT,
             resize_from: None,
@@ -732,6 +740,7 @@ impl App {
         self.nav.home = false;
         if self.room_id.as_deref() != Some(id) {
             if let Some(old) = self.room_id.take() {
+                self.room_views.insert(old.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
                 self.history.push((old.clone(), self.view.clone()));
                 self.forward.clear();
                 let docs = std::mem::take(&mut self.doc_apps).into_iter().map(|(k, d)| (k, d.park())).collect();
@@ -740,7 +749,11 @@ impl App {
             }
             self.room_id = Some(id.to_string());
             self.swap_room(id);
-            self.view = View::Main;
+            self.view = match self.room_views.get(id).map(String::as_str) {
+                Some(e) if e != "main" => View::Epic(e.to_string()),
+                _ => View::Main,
+            };
+            self.to_bottom = true;
             self.app = None;
             (self.doc_apps, self.cards) = self.stash.remove(id).unwrap_or_default();
         }
@@ -796,6 +809,7 @@ impl App {
                 self.forward.clear();
             }
             self.view = view;
+            self.to_bottom = true;
         }
     }
 
@@ -834,6 +848,7 @@ impl App {
             self.tx.send(Cmd::Room(room)).ok();
         }
         self.view = view;
+        self.to_bottom = true;
     }
 
     /// Back: ⌘[ , the mouse back button, or a two-finger swipe right (natural scrolling) of 120 pt or more. Forward:
@@ -1347,6 +1362,11 @@ impl eframe::App for App {
         self.comp.save(storage, &self.draft);
         if cache_on() {
             eframe::set_value(storage, switcher::MRU_KEY, &self.switcher.mru);
+            let mut views = self.room_views.clone();
+            if let Some(r) = &self.room_id {
+                views.insert(r.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
+            }
+            eframe::set_value(storage, ROOM_VIEWS_KEY, &views);
         }
         self.notify.save(storage);
     }
@@ -1604,9 +1624,7 @@ impl App {
             tray::show(ctx, true);
         }
         self.open_room(room);
-        if thread != "main" {
-            self.go(View::Epic(thread));
-        }
+        self.go(if thread == "main" { View::Main } else { View::Epic(thread) });
     }
 
     /// The menu bar panel (panel.rs): a left click on the icon opens or closes it; while open it gets a snapshot of
@@ -2977,6 +2995,7 @@ impl App {
                             let top = ui.cursor().top();
                             self.message_row(ui, &room, m, cont, row_w, false, p);
                             if self.scroll_to.is_some_and(|(id, _)| id == m.id) {
+                                self.to_bottom = false;
                                 let r = egui::Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
                                 ui.scroll_to_rect(r, Some(egui::Align::Center));
                                 self.scroll_to = None;
@@ -3013,6 +3032,11 @@ impl App {
                             }
                         }
                         ui.add_space(12.0);
+                        // a room just opened (or a thread from the rail): the newest messages, as the web's
+                        if self.to_bottom && !msgs.is_empty() {
+                            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                            self.to_bottom = false;
+                        }
                     });
                 if room.live.as_ref().is_some_and(|l| l.thread != view_epic) {
                     self.tx.send(Cmd::Thread(view_epic.clone())).ok();
