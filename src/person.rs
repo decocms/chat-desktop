@@ -38,14 +38,14 @@ fn random(n: usize) -> String {
 /// so an address that never answers costs a couple of seconds, not the OS's SYN timeout (~21 s on Windows): seen on a
 /// Brazilian ISP, where one of chat.decocms.com's three Cloudflare addresses drops every SYN.
 pub(crate) fn http() -> Result<reqwest::blocking::Client> {
-    static CLIENT: std::sync::LazyLock<reqwest::blocking::Client> = std::sync::LazyLock::new(|| {
+    static CLIENT: std::sync::LazyLock<Result<reqwest::blocking::Client, String>> = std::sync::LazyLock::new(|| {
         reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(6))
             .build()
-            .expect("http client")
+            .map_err(|e| e.to_string())
     });
-    Ok(CLIENT.clone())
+    CLIENT.clone().map_err(|e| anyhow!("http: {e}"))
 }
 
 /// A TCP connection to `host:port` for a socket: every address the host resolves to is tried at once and the first to
@@ -319,9 +319,12 @@ impl Person {
         let mut req = format!("{ws}{path}").into_client_request()?;
         req.headers_mut().insert("authorization", format!("Bearer {token}").parse()?);
         let uri = req.uri();
-        let host = uri.host().ok_or_else(|| anyhow!("{ws}: sem host"))?.to_string();
+        // an IPv6 literal comes bracketed (`[::1]`), which the resolver doesn't take
+        let host = uri.host().ok_or_else(|| anyhow!("{ws}: sem host"))?.trim_start_matches('[').trim_end_matches(']').to_string();
         let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });
         let tcp = connect_tcp(&host, port)?;
+        // small frames go out at once (as tungstenite::connect set it): `thread.open` then `doc.get` back to back
+        tcp.set_nodelay(true)?;
         // the handshake's own bound (live.rs sets the poll wait once it is up)
         tcp.set_read_timeout(Some(Duration::from_secs(15)))?;
         let (sock, _) = tungstenite::client_tls(req, tcp).map_err(|e| match e {
