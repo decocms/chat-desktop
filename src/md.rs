@@ -13,6 +13,50 @@ pub fn semibold(size: f32) -> FontId {
 thread_local! {
     /// The open room's @handles a mention highlights (lowercase), and yours: set by main.rs before it draws messages.
     static KNOWN: std::cell::RefCell<(std::collections::HashSet<String>, String)> = Default::default();
+    /// The open room's threads (id → title): `#e<id>` in a message links to them (rich-text/project.ts references).
+    static EPICS: std::cell::RefCell<std::collections::HashMap<String, String>> = Default::default();
+    /// Links laid out in the job being built: (byte range in its text, href), taken by `label`.
+    static LINKS: std::cell::RefCell<Vec<(std::ops::Range<usize>, String)>> = Default::default();
+    /// A link clicked this frame (`#e<id>`, a URL): main.rs takes it (`take_click`) and goes there.
+    static CLICKED: std::cell::RefCell<Option<String>> = Default::default();
+}
+
+/// The open room's threads, for `#e<id>` links.
+pub fn set_epics(epics: impl Iterator<Item = (String, String)>) {
+    EPICS.with(|e| *e.borrow_mut() = epics.collect());
+}
+
+/// The link clicked in a message since the last call.
+pub fn take_click() -> Option<String> {
+    CLICKED.with(|c| c.borrow_mut().take())
+}
+
+/// `job` as a wrapped, selectable label whose links (`#e<id>`) take a click: the pointer's character is found by laying
+/// the job out again at the label's width (the label keeps its own galley).
+pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
+    let links = LINKS.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    if links.is_empty() {
+        return ui.add(egui::Label::new(job).wrap());
+    }
+    let text = job.text.clone();
+    let mut again = job.clone();
+    let r = ui.add(egui::Label::new(job).wrap().sense(egui::Sense::click()));
+    let Some(at) = r.hover_pos() else { return r };
+    again.wrap.max_width = r.rect.width() + 0.5;
+    let galley = ui.fonts_mut(|f| f.layout_job(again));
+    let ci = galley.cursor_from_pos(at - r.rect.min).index.0;
+    let byte = text.char_indices().nth(ci).map_or(text.len(), |(b, _)| b);
+    let Some((_, href)) = links.iter().find(|(range, _)| range.contains(&byte)) else { return r };
+    let title = EPICS.with(|e| href.strip_prefix("#e").and_then(|id| e.borrow().get(id).cloned()));
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let r = match title.filter(|t| !t.is_empty()) {
+        Some(t) => r.on_hover_text(t),
+        None => r,
+    };
+    if r.clicked() {
+        CLICKED.with(|c| *c.borrow_mut() = Some(href.clone()));
+    }
+    r
 }
 
 /// The room's members (`"email @handle"`, read_room's) and your email: whose @handles light up in messages.
@@ -46,6 +90,23 @@ fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette) {
     let b = text.as_bytes();
     let mut i = 0;
     while i < b.len() {
+        // `#e<8 hex>` of a thread of this room: a link (the web's epicReference: not after a word char, # & or /)
+        if b[i] == b'#' && i + 10 <= b.len() && b[i + 1] == b'e' && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'_' | b'#' | b'&' | b'/')))
+            && b[i + 2..i + 10].iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+            && !(i + 10 < b.len() && (b[i + 10].is_ascii_alphanumeric() || matches!(b[i + 10], b'_' | b'-')))
+            && EPICS.with(|e| e.borrow().contains_key(&text[i + 2..i + 10]))
+        {
+            job.append(&text[at..i], 0.0, fmt.clone());
+            let mut f = fmt.clone();
+            f.color = p.link;
+            f.underline = egui::Stroke::new(1.0, p.link);
+            let start = job.text.len();
+            job.append(&text[i..i + 10], 0.0, f);
+            LINKS.with(|l| l.borrow_mut().push((start..job.text.len(), text[i..i + 10].to_string())));
+            at = i + 10;
+            i = at;
+            continue;
+        }
         if b[i] == b'@' && (i == 0 || matches!(b[i - 1], b' ' | b'\n' | b'\t' | b'(')) {
             let end = text[i + 1..].find(|c: char| !(c.is_alphanumeric() || matches!(c, '.' | '_' | '-'))).map_or(text.len(), |e| i + 1 + e);
             // a trailing dot ends the sentence, not the handle
@@ -246,7 +307,7 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
         inline(&mut job, body, size, bold && !head, lh, p);
         ui.horizontal(|ui| {
             ui.add_space(indent);
-            ui.add(egui::Label::new(job).wrap());
+            label(ui, job);
         });
     }
 }
@@ -262,5 +323,19 @@ mod mention_tests {
         let job = person_text("oi @gimenes, e o @claude-2 (@gui). mail a@b e @ninguem", &p);
         let lit: Vec<&str> = job.sections.iter().filter(|s| s.format.color == p.purple_text).map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0]).collect();
         assert_eq!(lit, vec!["@gimenes", "@claude-2", "@gui"]);
+    }
+}
+
+#[cfg(test)]
+mod epic_ref_tests {
+    use super::*;
+
+    #[test]
+    fn thread_refs_link_when_the_room_has_them() {
+        set_epics([("86f0a8a7".to_string(), "Domínios".to_string())].into_iter());
+        let p = crate::theme::LIGHT;
+        let job = person_text("é esta: #e86f0a8a7 (ok), não #eabcdef12 nem a#e86f0a8a7", &p);
+        let links = LINKS.with(|l| std::mem::take(&mut *l.borrow_mut()));
+        assert_eq!(links.iter().map(|(r, h)| (&job.text[r.clone()], h.as_str())).collect::<Vec<_>>(), vec![("#e86f0a8a7", "#e86f0a8a7")]);
     }
 }

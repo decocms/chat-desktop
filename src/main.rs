@@ -1559,6 +1559,9 @@ impl App {
             chat.set_clip_rect(rest);
             self.composer(&mut chat, &p);
             self.messages(&mut chat, &p);
+            if let Some(href) = md::take_click() {
+                self.card_link(&href); // a `#e<id>` in a message: that thread
+            }
             self.switch_bench(&ctx);
         }
         if let Some((doc, max)) = handle {
@@ -2941,6 +2944,7 @@ impl App {
             return;
         };
         md::set_mentions(&room.members, &self.me); // whose @handles light up in the messages below
+        md::set_epics(room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
         if self.scroll_to.is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(10)) {
             self.scroll_to = None;
         }
@@ -3122,7 +3126,7 @@ impl App {
                         } else if agent || is_vibe {
                             md::chat(ui, &text, p);
                         } else if !text.is_empty() {
-                            ui.add(egui::Label::new(md::person_text(&text, p)).wrap());
+                            md::label(ui, md::person_text(&text, p));
                         }
                         if m.edited && !m.deleted {
                             ui.label(RichText::new("(editada)").size(12.0).color(p.muted_fg));
