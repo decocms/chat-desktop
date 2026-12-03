@@ -2,7 +2,8 @@
 
 mode refuse : every refresh is 400 invalid_grant (the refresh token is dead); everything else 401.
 mode down   : the token endpoint is 503 (a server error, not an expired session); everything else 401.
-mode relogin: like refuse, plus a working login (register, authorization_code) whose token opens /api/me and the sockets.
+mode relogin: like refuse, plus a working login (register, authorization_code) whose token opens /api/me, /realtime and
+              the content API (POST /api/rpc: room.get, room.here, room.command).
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
@@ -55,6 +56,34 @@ class H(BaseHTTPRequestHandler):
             if mode == "down":
                 return self.send(503, {"error": "temporarily_unavailable"})
             return self.send(400, {"error": "invalid_grant", "error_description": "Invalid refresh token"})
+        if self.path == "/api/rpc":
+            # the content API (docs/content-rpc.md): only the calls the app makes, with a room of its own
+            try:
+                call = json.loads(body)
+            except ValueError:
+                call = {}
+            method = call.get("method", "") if isinstance(call, dict) else ""
+            log(f"POST /api/rpc {method} {self.who()}")
+            if self.who() != "new":
+                return self.send(401, {"error": "unauthenticated"})
+            if method == "room.get":
+                # the room the script cached, as the server would send it
+                now = int(time.time() * 1000)
+                said = [("bia", "Bom dia! Subi a versão nova do app."), ("ana", "Valeu, vou testar agora."),
+                        ("bia", "Me conta se o login segura depois de uma hora.")]
+                result = {"t": "state", "me": "ana@example.test", "book": {"title": "Sala de teste", "owner": "ana@example.test"},
+                          "messages": [{"id": i + 1, "thread": "main", "author": f"{who}@example.test", "ts": now, "text": text}
+                                       for i, (who, text) in enumerate(said)],
+                          "epics": [], "members": ["ana@example.test", "bia@example.test"],
+                          "names": {"ana@example.test": "Ana Teste", "bia@example.test": "Bia Teste"},
+                          "online": ["ana@example.test"], "doc": "# Sala de teste\n\nDe volta, ao vivo."}
+            elif method == "room.here":
+                result = {"online": ["ana@example.test"]}
+            elif method == "room.command":
+                result = {"events": []}
+            else:
+                return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32601, "message": "method not found"}})
+            return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "result": result})
         log(f"POST {self.path} {self.who()}")
         self.send(401, {"error": "unauthenticated"})
 

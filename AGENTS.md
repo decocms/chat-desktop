@@ -65,8 +65,9 @@ In this repo:
 - `src/api.rs`: calls the same `/mcp` tool endpoint as the `deco-chat` CLI (`inbox`, `read_room`, `post`),
   with the CLI's session in `~/.vibebook/session.json`. Reads the token, never prints or writes it;
   when it is near expiry, runs `deco-chat call inbox` so the CLI refreshes it under its lock.
-- `src/main.rs`: the UI. Regions and sizes follow the web (`~/Projects/chat/web`): rail 68 px,
-  sidebar 272, top bar 52, doc 380, composer card. One network thread; one poller (inbox every 15 s,
+- `src/main.rs`: the UI. Regions and sizes follow the web (`~/Projects/chat/web`): rail 68 px (72 on macOS: the
+  traffic lights sit over it, moved to x 8 / 29 / 50 by mac.rs, 8 pt clear of the card), sidebar 272, top bar 52, one 1 px `border` line per
+  edge (the card's outline is drawn once; panels draw no strokes of their own), doc 380, composer card. One network thread; one poller (inbox every 15 s,
   reloads the open room only when its `last_activity` moved).
 - `src/person.rs`: posts go as the person, not as an agent. First post opens the login in the browser
   (loopback OAuth with PKCE, scope `person`; server side is decocms/chat#656). The session lives in the
@@ -74,8 +75,8 @@ In this repo:
   changes every build and the Keychain asked for the password on each update), refreshed an hour at a time; `DECO_PERSON_FILE=<path>`
   picks another file (tests, the bench). Scripted runs (DECO_SCREENSHOT, DECO_PROBE, DECO_ORIGIN,
   VIBEBOOK_HOME) never read the session file at start: they go live only with `DECO_PERSON_FILE`. The post
-  goes over the room WebSocket (`/ws/<room>`, JSON-RPC `msg`), like the web app's.
-  One session per process (`Store`): the live sockets, /api/me, writes, uploads and avatars all take their token from
+  and every room command go as `room.command` over `POST /api/rpc` (the content API), like the web app's.
+  One session per process (`Store`): `/realtime`, `/api/rpc`, /api/me, writes, uploads and avatars all take their token from
   it (`Person` is a handle), because the server (workers-oauth-provider) rotates the refresh token on each refresh and
   keeps only the one just used as a spare: two copies refreshing on their own killed each other's token (the bug where
   the login "expired" after a while and only a relaunch helped). Renewed 5 min before the access token ends (the live
@@ -88,14 +89,22 @@ In this repo:
   receber mensagens" with "Entrar de novo" (the same browser login, on a thread of its own), Enter keeps the draft,
   a message on its way comes back to the composer, the foot says "Sessão expirada" (grey dot), the room stays on its
   cache; no raw error banner (a failed login says "Não deu pra entrar. Tente de novo.", the why on hover).
-- `src/live.rs`: with a person session the app is live, like the web: the open room's socket (`/ws/<room>`, JSON-RPC
-  state + pushed events), the person's channel (`/ws-me` → refetch `/api/me` for the rail's unread, and `/api/inbox`
-  while the home is open: on open, then after each such /api/me, 3 s apart at most), older pages on
-  scroll-up; reconnect with capped backoff (each connect takes the token from person.rs's `Store`, so a renewed one).
-  An expired session (`Out::Expired`) stops every connect and read (not counted as failures: the foot doesn't turn
-  "Offline"); a new login (`Person::logins` moves) closes every socket and opens it again at once with the new token, and reads /api/me. It hands main.rs the same `api::Room` read_room fills, plus `Room::live`
-  (receipts, acks, presence, paging). Without a person session (or `DECO_LIVE=0`) reads poll `/mcp` as before.
-  Protocol: `docs/socket.md`. `src/live_ui.rs` draws what only live gives (ack lines and readers' faces under messages,
+- `src/live.rs`: with a person session the app is live, like the web's data flow (web/features/ws-me-dataflow): one
+  socket, `/realtime` (content-free `room` notices with message ids, the shown rooms' `live` events, and `me` → refetch
+  `/api/me` for the rail's unread, and `/api/inbox` while the home is open: on open, then after each such /api/me, 3 s
+  apart at most), and the content API (`POST /api/rpc`): the open room read with `room.get` on the thread on screen,
+  `room.here` every 30 s (online, it reads for you, its live events come; the first marks the room read), changed
+  messages read by id (`messages.getMany`, applied whole), a `state` notice with no live event before it reads the room
+  again (500 ms, once a burst), every command by `room.command` and every beat by `room.here` (each on a sender thread of its own, in order; `older`
+  pages on scroll-up are a command too; a replay's notices are one `getMany` per room). `/realtime?since=<seq>` after a drop, `resync` reads again; every (re)connect reads
+  the shown rooms again (live events are not logged). Reconnect with capped backoff (each call takes the token from
+  person.rs's `Store`, so a renewed one; a 401 renews and retries once). An expired session (`Out::Expired`) stops every
+  connect, read and beat (not counted as failures: the foot doesn't turn "Offline"); a new login (`Person::logins`
+  moves) opens `/realtime` again at once with the new token, reads every shown room and /api/me. It hands main.rs the
+  same `api::Room` read_room fills, plus `Room::live` (receipts, acks, presence, paging). Without a person session (or
+  `DECO_LIVE=0`) reads poll `/mcp` as before. No code opens the deprecated `/ws/<room>` (`?peek=1`, `?call=1`) or
+  `/ws-me` (decocms/chat#794): a test scans src/ and examples/ for them, and person.rs `socket` refuses any path but
+  `/realtime`. Protocol: `docs/realtime.md`. `src/live_ui.rs` draws what only live gives (ack lines and readers' faces under messages,
   who is working, your online dot) and the rail's badges as the web's RailRoom (from /api/me: the news pill on the rail's
   edge, the turning ✻ while an agent works, the green call speaker, the red number of what waits on you there; the
   cube carries every wait).
@@ -167,7 +176,7 @@ In this repo:
   `GET`/`POST /api/books/<id>/org {open}` as the person over HTTP, as the web does: not a socket command; the row shows
   when the GET gives a `domain`, never in a DM), then Online — N / Offline — N (dimmed) / Convidados — N (state
   `pending`/`invited`/`declined`), faces with presence dots (`online`), and under each person their agents
-  (`GET /api/books/<id>/agents`, refetched on `/ws-me` `agents {book}`; yours from its `callable` list): mark + listening
+  (`GET /api/books/<id>/agents`, refetched on `/realtime` `agents {book}`; yours from its `callable` list): mark + listening
   dot, model · repo, @name, "ouvindo" or when seen · N%, context bar (green, yellow ≥ 60, red ≥ 80). Live only.
   Row actions as the web's (people/PeoplePanel.svelte + api.ts), as the person over HTTP: a name opens your DM with them
   (`POST /api/friends`, not for yourself or an invite); on hover an invite shows "copiar" (the web's inviteMessage to
@@ -179,10 +188,10 @@ In this repo:
 - `src/actions.rs`: every write the web makes from a room, as the person, with the web's UI: the hover toolbar (quick
   reactions, emoji picker, reply, edit, thread, ⋯ copy/delete), reaction chips, reply bar over the composer, edit in
   place, delete confirm, answers to choices / card buttons / permission asks, polls, task toggle/add/rename/owner and
-  thread status. Live: `Cmd::RoomCmd` → `Live::send` on the room socket; else a socket of its own (`person::with`), or
+  thread status. Live: `Cmd::RoomCmd` → `Live::send` (`room.command`); else `room.command` on its own (`person::with`), or
   the old /mcp tool (`Cmd::Write`) for the task writes that have one.
 - `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Atual (ao vivo) ⌄" versions, ✎ edit, ⤢ expand, ⋯ room/thread
-  doc). Editing is plain Markdown text; it saves as the person over the room socket (`doc {text, epic}` 400 ms after the
+  doc). Editing is plain Markdown text; it saves as the person by `room.command` (`doc {text, epic}` 400 ms after the
   last key, then `doc.get`), the web's plain-text path. A change from elsewhere over unsent edits is a conflict banner
   (Usar o atual / Manter o meu). Versions: `doc.versions` / `doc.version`; an old one opens read-only with Restaurar.
   Mermaid blocks are their source under a "Diagrama" label.
@@ -214,16 +223,18 @@ In this repo:
   the framebuffer behind it, dual-Kawase blurs it (1/2 → 1/8 → 1/2) and draws it in the rounded rect with a shadow
   (~1.2 ms GPU per frame at 1360×860, `DECO_BLUR_TIME=1` prints it; only while the panel is open).
 - `src/rooms.rs`: offline-first rooms. Every visited room stays in memory (LRU of 30, with its live extras) and a switch
-  draws it on the click's frame (a cached room is marked not `connected` until its socket answers, so nothing is sent
-  on a snapshot); the socket's state replaces it. On disk: `~/Library/Caches/deco-chat-desktop/rooms/<email>/<room>.json`
+  draws it on the click's frame (a cached room is marked not `connected` until the server's state is read, so nothing is
+  sent on a snapshot); that state (`room.get`) replaces it. On disk: `~/Library/Caches/deco-chat-desktop/rooms/<email>/<room>.json`
   (messages, threads, docs; newest 400 messages; newest 30 files per account, older ones deleted), written on eframe's
   save (every 30 s, quit). The rail and which room was open stay in eframe storage (`cache`, with your full name).
   Another account's email = another directory; scripted runs (`cache_on()` false) never read or write it unless
   `DECO_CACHE_DIR=<dir>` (the offline test). `live.rs` keeps the rooms you left (and at launch the switcher's most
-  recent) warm on peek sockets (`/ws/<id>?peek=1`, the web Home Inbox's: live, not reading, not online), 3 at most,
-  read with a 1 ms wait. Without network `/ws-me` failing makes the foot say "Offline" (no error banner, no /api/me
-  polling) and the app runs on the cache; the sockets keep their capped backoff. Click to messages drawn (release,
-  local reference): visited room 3–19 ms (one frame), first visit ~105–125 ms (socket), was 64–115 ms for both.
+  recent) warm, 3 at most: read with `room.get`, kept current by their `room` notices and `room.here {peek: true}` (the
+  web Home Inbox's look: live events, not reading, not online); a room you leave keeps its state as a warm room, and
+  opening a warm room draws it at once (and reads it again). Without network `/realtime` failing makes the foot say "Offline" (no error
+  banner, no /api/me polling) and the app runs on the cache; the socket and the reads keep their capped backoff. Click
+  to messages drawn (release, local reference, measured on the old room sockets): visited room 3–19 ms (one frame),
+  first visit ~105–125 ms, was 64–115 ms for both.
 - `src/rail.rs` + `src/folders.rs`: the rail's folders, as the web's (app-navigation/railFolders.ts, RailFolder, FolderMenu,
   FolderSettings, RoomMenu's Mover). rail.rs is the web's model ported line by line (pure, unit-tested): /api/me
   `folders` + each book's `position`/`rail_folder` → a shape (rooms and folders by position; a room whose folder is gone
@@ -234,22 +245,50 @@ In this repo:
   sidebar-accent) with the folder icon in its tint over its rooms, 200 ms open/close. Click toggles (open ids per device:
   eframe storage `rail_open`, the web's localStorage); right click: Marcar pasta como lida (`POST /api/books/<id>/read`
   each), Configurações da pasta… (name + 7 swatches → `POST /api/rail/folders/<id>`), Mover ▸ up/down, Fechar todas as
-  pastas. A room's right click gains Mover ▸ up/down / each folder / Nova pasta / Tirar da pasta. Drag any tile: it
+  pastas. A room's right click (room_menu.rs) has Mover ▸ up/down / each folder / Nova pasta / Tirar da pasta. Drag any tile: it
   follows the pointer, its list previews the place, a folder or room it would go into gets the 2 pt outline; Esc
   cancels. Writes as the person (`person_write`), drawn at once (`RailUi::local`, cleared when /api/me agrees or after
-  10 s), a failure rolls back with the error. Sync: every non-GET `/api/*` of the server pokes your `/ws-me`
+  10 s), a failure rolls back with the error. Sync: every non-GET `/api/*` of the server pokes your `/realtime`
   (src/index.ts), so a change on the web or another device re-reads /api/me here, and vice versa. `App::rooms` is kept
   in the rail's flat order (folder rooms included: the switcher, the menu bar panel), the folders go in the `cache`
   (`folders`, serde default: an older cache or server without folders = the rail as before). `DECO_RAIL_OPEN=all` opens
   every folder (screenshots); `bun bench/folders.ts` seeds a folder on the reference, captures web | desktop and runs
   `DECO_PROBE=write_rail_folder` (drag the first lone room onto the first folder, checked on the server's /api/me).
+- `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
+  TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the
+  dot goes at once), Editar sala…, Mover ▸ (folders.rs), Copiar link da sala (`<origin>/b/<id>`, then the web's
+  "Copiado" pill at the window's foot, 2.5 s), the desktop's Silenciar notificações, Arquivar and, when someone else
+  made the room (/api/me `owner`), Sair da sala (both red, solid on hover, each behind the web's confirm:
+  `POST /archive {archived:true}`, `POST /leave`; leaving the open room goes home). A DM row: Marcar como lido, Copiar
+  link da conversa, Arquivar conversa (not "Você"). Editar sala (on another room it opens that room first, as the
+  web): the icon (click → file picker, fitted into a 128×128 transparent PNG like roomIconPng, `POST /icon` raw;
+  Tirar ícone = `{}`), Cor (Sem cor + six, applied on click: `POST /tint`), Nome da sala (≤ 120) and Salvar over the
+  room socket (`title`). `DECO_NAV=menu|edit|archive|leave|copied:<room>` holds a state for screenshots;
+  `bun bench/nav.ts [--only …] [--theme light,dark]` captures web | desktop pairs into `shots/` (`DECO_BIN`: a copy of
+  this branch's binary, since a shared CARGO_TARGET_DIR's may be another branch's).
 - `src/skeleton.rs`: a room never seen draws the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) while its socket
   connects: thread rows, the room's mark and name over "Carregando…", three message rows, doc lines; bars pulse (2 s).
-- Sidebar threads (main.rs `sidebar`, web navigation/EpicTree.svelte): pinned, then the newest made first
-  (`Epic::sidebar_order`); 40 pt rows 4 apart, 24 pt face, title bold only when unread, at the end a 14 pt status icon
-  (todo circle, doing amber clock, review purple eye, done green check; pin-02 before it when pinned) and, with tasks,
-  a 3 pt green bar under the title. The list stops at the web's page (`Epic::sidebar_page`: as many as fit above the
-  foot, 3 to 10, the open thread always) with "⌄ Ver mais (n)" / "Ver menos".
+- Sidebar inbox (main.rs `sidebar`, `inbox_lines`, `inbox_row`; web room-sidebar/InboxList + InboxRow + inbox.ts): a
+  bar of 26 pt chips "Pra você" / "Todas" / "Done" (Pra você and Done only with threads; the selected one inverted),
+  then 🔍 (or "/") that opens "Buscar threads e mensagens" over the bar (it filters the rows by title and the chat's
+  messages; Esc or × closes) and 📌 that slides Fixados open under it (header + "Fixar um link", the pins, a rule).
+  Rows: 66 pt, a 32 pt face, the title 13/500 (600 when unread) with its time, the last line ("Você:" with ✓✓, or
+  "Name:"), at its end an amber dot when something waits on you, a red @ badge for an unread mention, a red dot when
+  unread, ✓ when done; a 2 pt bar in the status color (full without tasks). Pra você = not done and you wrote, were
+  @ed, your agent wrote, or something waits on you there; order: waiting on you first, then the latest. The row's
+  tooltip (its title) waits 400 ms (`Tip::delay`). The room's search is here, not in the top bar.
+- DM sidebar (main.rs `dm_nav`, web app-navigation/DmNav): a DM's sidebar and the home's are the same: "Mensagens
+  diretas" (+ Nova mensagem) over a rule, Caixa de entrada (selected at home, its count), "Você" (your own DM), then
+  "Conversas": one InboxRow per DM you talked in, newest first (/api/me books): 32 pt face with a presence dot (brand
+  online, subtle offline, from `/ws-me` `presence`), name, shortAgo time, last line ("✓✓ Você:", "<agent>:", or the
+  other person's text alone), one signal (@ badge, amber dot when it waits on you, red unread count), bold with a
+  signal. In a DM the top bar shows the person (face + name) and only ⋮; no Doc pane. A right click on a row is the
+  room menu's DM form (room_menu.rs). Not yet: the "Arquivadas" row (/api/me `archived_dms`).
+- Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): the main thread shows a quiet "Sala principal"; a thread
+  ← (Voltar pra sala principal), its owner's face, the title 14/500, the status pill and "Marcar feito". At the end
+  Doc (d/n) and Pessoas as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
+  shadow while open) and ⋮ "Mais opções". Tooltips follow the web: a button that shows its text has none; an icon
+  button's is its label; no delay except the inbox rows (400 ms).
 - Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
   não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from
   `/api/books/<id>/agents` `callable`), then you (photo, full name from /api/me, Online / Reconectando… / Offline).
@@ -261,9 +300,9 @@ In this repo:
   (notifications/policy.ts) and the server's pushes (src/book.ts `notify`): never your own lines, quiet lines or an agent's
   line not for you. The open room's lines → a banner while the window is not focused; focused, the chime (NSSound "Glass")
   when the line is in another thread or names you. A new /api/me wait (m ask, a/b your agent, r answer to your Home ask,
-  t task to review; e… open threads are not news) and `/ws-me` `alert {book}` (a mention or DM in a room you don't have
+  t task to review; e… open threads are not news) and `/realtime` `alert {book}` (a mention or DM in a room you don't have
   open) → a banner unless you look at that very thread (then the chime); an alert takes its words from a new wait or the
-  room's warm socket, else "Nova mensagem pra você" after 2.5 s. Each message once (room + id); what was there at launch,
+  room's warm state, else "Nova mensagem pra você" after 2.5 s. Each message once (room + id); what was there at launch,
   the state a room opens with and lines older than 2 min are baselines, not news. Banners: UNUserNotificationCenter
   (`src/mac.rs`; crate objc2-user-notifications, needs the .app's bundle id: `cargo run` chimes instead), permission asked
   on the first banner, a newer banner of the same room+thread replaces the older; a click brings the app forward on that
@@ -313,7 +352,7 @@ In this repo:
   3 newest /api/me waits, the count of all); Salas recentes (the 3 most active rooms, their last line, red count / accent
   dot for news); "N mensagens em 14 dias" with a 14-bar sparkline (your messages counted off the main thread in the rooms
   this computer keeps: rooms.rs memory + disk; no server endpoint gives it); one grey line of numbers (rooms you're in,
-  online in the rooms with a live socket, agents at work, `+N @<domain>` from `GET /api/org/rooms`, ≤50); Limites when
+  online in the rooms shown live (open or warm), agents at work, `+N @<domain>` from `GET /api/org/rooms`, ≤50); Limites when
   your agent reported them; then the core's menu item by item (`menu_rows`: the core's order, our "Abrir no navegador"
   after its open, separators kept, a disabled item grey, `checked` as ✓, anything the core adds later drawn the same).
   A row's click is `Action::Menu(id)` → `Tray::menu_click`, the text menu's own path (open shows this window, the
@@ -341,14 +380,24 @@ In this repo:
   environment (never a normal launch) and logs its pid. Why not Velopack: its `vpk` packer is a .NET tool, it builds its
   own bundle and .pkg, and asks for a signed, notarized app; this is ~300 lines on crates already in the tree. Only
   arm64 releases are published: an x86_64 build has no default feed (off unless `DECO_UPDATE_FEED`).
-- `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
+- `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt → pt-BR, anything else or
+  unset → English). Every `tr("…")`/`trf("…")` literal in src/ needs its English row in `TABLE` (a test checks).
 - `src/ds/`: the design system's foundations. `tokens.rs` is generated (`bun scripts/gen-tokens.ts`) from vendored
   copies of decocms/chat `scripts/data/studio-tokens.json` and `web/styles/tailwind.css` (`assets/ds/`, README there):
   67 colour tokens light/dark, the web's own scales (radius `xl` 14, `control` 10, `surface` 16, `button` pill; text
   2xs 11/16 … base 15/23; `font-semibold` = 500, `font-bold` = 600) and the 4 px spacing unit. `cargo test` fails when
   it drifts from its sources. `ds::font(size, weight)` picks Inter 400/500/600 (`md::semibold` = 500, `md::bold` = 600
-  only where the web says `font-bold`), `ds::italic` the real italic; radii come from `ds::radius`. `src/theme.rs`: the
-  palette the UI uses, read from those tokens. `src/md.rs`: small Markdown.
+  only where the web says `font-bold`), `ds::italic` the real italic; radii come from `ds::radius`.
+  Text laid out at a `line_height` is placed with `ds::text_pos` (or `ds::half_leading`): egui puts the baseline at the
+  font's ascent and all of the leading below it, a browser splits it in half; without it a 14/20 label sat 1.5 px high.
+  `src/theme.rs`: the palette the UI uses, read from those tokens. `src/md.rs`: small Markdown.
+  **Type size (Rafael's rule, the whole app): text is 14 px.** Names, row titles, previews, list and section labels,
+  menu items, button labels, empty states, notices, dialog descriptions (`ds::dialog`), message text: `ds::body(weight)` (`ds::BODY` = `text::SM`, 14/20),
+  even where the web has 13 or 12. Never a bare number for these. Other sizes only with a reason, from this list:
+  timestamps and metadata (a time, "Online"/status lines, an email or count beside a name, a shortcut hint):
+  `ds::meta()` (`ds::META` = `text::XS`, 12); quotes; Markdown headings; jumbo emoji; count badges and status chips
+  (`ds::badge`, 11); glyphs drawn inside an icon or tile (the agent's mark, ✻); the DS tooltip (`text::XS`, as the
+  web's). A new exception goes into this list with its reason.
   `ds::tooltip` is the web's Tooltip (chat-ux `areas/ds/tooltip.md`): `resp.ds_tooltip(text)` (top, offset 0, the
   web's IconButton), `.ds_tooltip_side(text, Side::Right, 8.0)` (the rail), `.ds_tip(Tip::stack(..)/Tip::new(..).lead(e))`
   for the rail tile's and the reaction's richer content. Inverted box, arrow, no delay, opens on hover or keyboard focus,
@@ -373,15 +422,15 @@ In this repo:
   (props, formats, `$file` state from a room's `data/<name>.json`) is `docs/card-charts.md`, the same file as in decocms/chat.
 - Apps (`src/apps.rs`, `src/bridge.rs`): room apps (`apps/<name>.html`, from `[[app:room/<name>]]` doc lines, app_open
   cards and pins) and a room connection's MCP apps (pins `<cid>/<tool>`) open in a WKWebView over the doc pane (crate
-  `wry`, child of eframe's window). Their files load as the person over HTTP like the web (`files.get` on the room
-  socket, then `GET /api/books/<id>/files/<fid>`; a connection app's `GET …/connections/<cid>/ui?tool=`), the CLI's /mcp
+  `wry`, child of eframe's window). Their files load as the person over HTTP like the web (`files.get` by
+  `room.command`, then `GET /api/books/<id>/files/<fid>`; a connection app's `GET …/connections/<cid>/ui?tool=`), the CLI's /mcp
   only as fallback; native `apps/*.json` and `data/*.json` the same way. Untrusted: null origin, no token, no
   navigation or new windows. The only way out is the MCP Apps host (SEP-1865, as web/features/apps): an init script
   sends the page's `parent.postMessage` JSON-RPC over wry IPC and answers come back as `message` events from `parent`.
   ui/initialize (host context: theme, locale, time zone, user, room, toolInfo, compose; changes as
   host-context-changed), tool-input/tool-result after `initialized`, tools/list + tools/call (`deco_chat_*` and old
   `vibebook_*`: read answers from the room at once; post / add_task / task_status / call_connection ask "Este app quer
-  …, como você:" in egui above the webview, then go as the person over a room socket or /api; metrics as GETs),
+  …, como você:" in egui above the webview, then go as the person by `room.command` or /api; metrics as GETs),
   ui/message (a draft into the composer, or a post, asked), ui/open-link (http(s), asked, browser),
   ui/update-model-context (connection apps), ui/request-display-mode, ping, the old `{vbEmbed}` send. A connection app's
   tools/call goes to its own connection (as the web). 16 pending calls, 16 questions. Screenshots paste WebKit's own
@@ -401,7 +450,16 @@ In this repo:
 
 ## Known limits (v0.1)
 - Without a person session reads go through `/mcp` with the CLI session (40 newest messages, no receipts/acks/presence).
-- Live: your agent's @name (read_room `you_are`) is not in the socket state, so the foot says "agent". The rail has no
+- Live transport (`/realtime` + `/api/rpc`, docs/realtime.md): no fallback to the old room sockets when the core turns
+  the data flow off (`DATAFLOW_WSME=off`: `/api/rpc` answers 404): the open room is not read, says so after 3 tries and
+  keeps retrying; `/realtime` still brings `me`, so the rail stays live. No `events.since` when the app comes back to
+  the screen (the socket's `?since=` covers a drop), the seq is not kept across launches (each launch reads its rooms
+  whole), `room.get` never resumes (always the whole state; older pages and docs this app had are kept), a room that is
+  not open or warm is not updated in the disk cache (the web's background prefetch), a doc over 64 KB can't be saved
+  (the content API's body limit; the web's plain-text path has the same), quitting sends no `here: false` (the room
+  counts you online up to 75 s more, as a closed web tab), and after a `resync` older pages already loaded keep what
+  they had (no `resume` from the room's change log).
+- Live: your agent's @name (read_room `you_are`) is not in the room state, so the foot says "agent". The rail has no
   DMs-with-news under the cube.
 - Rail folders: no keyboard (the web's Shift+F10 menus and focus ring: the rail takes no focus), no auto-scroll while
   dragging near the rail's ends, menus are egui's (not the web's DropdownMenu look), and rooms' own tints (the web's
@@ -436,7 +494,7 @@ In this repo:
   line slides left, but wrapping, the caret and selection keep the font's wider spacing after it; emoji in code
   spans are sized from Inter's metrics (a few % off).
 - Menu bar panel: no server endpoint for message stats (the chart counts the rooms cached on this computer, newest 400
-  messages a room, 30 rooms); "online" is only the rooms with a live socket; waits aren't cached, so offline it shows none;
+  messages a room, 30 rooms); "online" is only the rooms shown live (open or warm); waits aren't cached, so offline it shows none;
   focus-loss close and the icon's real click rect are unverified by scripts (they can't click the menu bar).
 - Menu bar: the real menu bar rendering (icon, menu, clicks from the menu itself) is unverified by scripts (no OS
   automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. `deco.chat Desktop.app`

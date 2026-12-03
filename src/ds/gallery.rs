@@ -4,6 +4,7 @@
 //! With DECO_SCREENSHOT it saves the PNG and exits (DECO_THEME picks the page's theme; the swatches show both).
 //! `DECO_DS_GALLERY=components`: the primitives (button, icon button, menu, context menu, popover, input, textarea,
 //! dialog) in each state, live (hover and keys work) with the states a pointer can't hold pinned.
+//! `DECO_DS_GALLERY=richtext`: a message's rich text (src/md.rs): an agent's Markdown, a person's text, jumbo emoji.
 
 use super::button::{Button, Pin, Size, Variant};
 use super::dialog::{self, Dialog};
@@ -12,7 +13,7 @@ use super::menu::{Item, Kind, Menu};
 use super::popover::{self, Popover};
 use super::tokens::{self, COLOR_NAMES};
 use super::tooltip::{self, Side, Tip};
-use super::{font, italic, radius, sp, text, weight};
+use super::{font, italic, radius, sp, text, text_pos, weight};
 use crate::icons::Icon;
 use crate::theme::Palette;
 use egui::text::{LayoutJob, TextFormat};
@@ -30,9 +31,18 @@ pub fn components_page() -> bool {
     std::env::var("DECO_DS_GALLERY").is_ok_and(|v| v == "components")
 }
 
+/// The rich text page (`DECO_DS_GALLERY=richtext`).
+pub fn richtext_page() -> bool {
+    std::env::var("DECO_DS_GALLERY").is_ok_and(|v| v == "richtext")
+}
+
 pub fn show(ui: &mut Ui, p: &Palette, dark: bool) {
     if components_page() {
         components(ui, p, dark);
+        return;
+    }
+    if richtext_page() {
+        richtext(ui, p, dark);
         return;
     }
     let full = ui.max_rect();
@@ -124,7 +134,7 @@ pub fn show(ui: &mut Ui, p: &Palette, dark: bool) {
         job.wrap.max_width = right - left - label_w;
         job.wrap.max_rows = 1;
         let g = painter.layout_job(job);
-        painter.galley(pos2(left + label_w, row.center().y - g.size().y / 2.0), g, p.foreground);
+        painter.galley(text_pos(left + label_w, row.center().y, &g), g, p.foreground);
         y += t.line_height + 3.0;
     }
     y += sp(4.0);
@@ -383,4 +393,51 @@ fn heading(painter: &egui::Painter, p: &Palette, left: f32, y: f32, title: &str,
 fn hex(c: Color32) -> String {
     let [r, g, b, a] = c.to_srgba_unmultiplied();
     if a == 255 { format!("#{r:02x}{g:02x}{b:02x}") } else { format!("#{r:02x}{g:02x}{b:02x}{a:02x}") }
+}
+
+/// An agent's Markdown with every block the web's RichNodes styles.
+const RICH_SAMPLE: &str = r#"Feito, @gimenes. O build passou com `cargo test` e **171 testes**; o _diff_ ficou ~~grande~~ pequeno.
+
+> Uma citação: o web usa `border-l-2` e o texto apagado.
+> Segunda linha da citação.
+
+1. Primeiro passo
+2. Segundo passo com [um link](https://deco.chat)
+
+```rust
+fn main() {
+    println!("uma linha bem comprida que passa da largura do bloco e rola de lado em vez de quebrar a linha");
+}
+```
+
+| Área | Web | Desktop |
+|:--|:-:|--:|
+| Código | p-3 · 12/20 | igual |
+| Citação | my-3 · pl-3 | igual |
+
+---
+
+Fim, com @vibe e @valls."#;
+
+fn richtext(ui: &mut Ui, p: &Palette, dark: bool) {
+    let full = ui.max_rect();
+    ui.painter().rect_filled(full, 0.0, p.background);
+    crate::md::set_mentions(&["g@x @gimenes".into(), "v@x @valls".into()], &Default::default(), "v@x");
+    let left = full.left() + sp(8.0);
+    let top = full.top() + sp(6.0);
+    let col = 560.0;
+    ui.painter().text(pos2(left, top), Align2::LEFT_TOP, "Rich text", font(text::XL2.size, weight::SEMIBOLD), p.foreground);
+    ui.painter().text(pos2(full.right() - sp(8.0), top + 8.0), Align2::RIGHT_TOP, format!("{} · src/md.rs · rich-text/RichNodes.svelte", if dark { "dark" } else { "light" }), font(text::XS.size, weight::REGULAR), p.muted_fg);
+    let y = top + text::XL2.line_height + sp(5.0);
+    let agent = Rect::from_min_size(pos2(left, y), vec2(col, full.bottom() - y - sp(6.0)));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(agent), |ui| crate::md::chat(ui, RICH_SAMPLE, p));
+    let x = left + col + sp(12.0);
+    let person = Rect::from_min_size(pos2(x, y), vec2(col, 300.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(person), |ui| {
+        ui.spacing_mut().item_spacing.y = sp(4.0);
+        crate::md::label(ui, crate::md::person_text("Uma pessoa: oi @gimenes e @valls, veja `npm i` e https://deco.chat/x", p));
+        crate::md::chat(ui, "👍", p);
+        crate::md::chat(ui, "🎉 🚀", p);
+        crate::md::label(ui, crate::md::person_text("ok 👍 (texto com emoji: tamanho normal)", p));
+    });
 }
