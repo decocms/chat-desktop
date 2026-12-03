@@ -222,6 +222,9 @@ pub struct Epic {
     /// When it was made (ms); the sidebar lists the newest first, like the web's byCreated.
     #[serde(default)]
     pub created: Option<f64>,
+    /// When its thread last spoke (ms; web `epic.last`): the inbox row's time when none of it is loaded.
+    #[serde(default)]
+    pub last: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -322,7 +325,7 @@ pub struct Room {
     /// "email @handle" per member (mentions, People).
     #[serde(default)]
     pub members: Vec<String>,
-    /// What only the room socket gives (receipts, acks, presence, paging); None when read over /mcp.
+    /// What only live gives (receipts, acks, presence, paging); None when read over /mcp.
     #[serde(skip)]
     pub live: Option<crate::live::Extra>,
 }

@@ -1,6 +1,6 @@
 //! The right pane's Decisões and Lembretes, as the web's (web/features/decisions/DecisionsPanel.svelte,
-//! reminders/RemindersPanel.svelte), from the room socket's `decisions` and `reminders`. Writes go as the person:
-//! `decision.del`, `reminder.enable`, `reminder.delete` over the room socket; a new or edited reminder is the room
+//! reminders/RemindersPanel.svelte), from the room state's `decisions` and `reminders`. Writes go as the person:
+//! `decision.del`, `reminder.enable`, `reminder.delete` by `room.command`; a new or edited reminder is the room
 //! file `reminders/<name>.md` (uploaded as the web does), which the server reads its schedule from.
 //! (The web has no separate board any more: a thread's tasks and status are the board, written elsewhere.)
 
