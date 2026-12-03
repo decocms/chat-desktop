@@ -395,7 +395,7 @@ impl App {
                 crate::avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), Vec2::splat(32.0)), &room.title, 9.0, room.icon.map(|v| (room.room_id.as_str(), v)));
                 ui.painter().text(pos2(row.left() + 50.0, row.center().y), Align2::LEFT_CENTER, &room.title, semibold(14.0), p.foreground);
                 let label = trf("{n} novas", &[("n", &room.new_messages.to_string())]);
-                ui.painter().text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, label, FontId::proportional(13.0), p.muted_fg);
+                ui.painter().text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, label, FontId::proportional(12.0), p.muted_fg);
                 self.hits.entry("home_room".into()).or_insert(row);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.open_room(&room.room_id);
@@ -410,7 +410,7 @@ impl App {
             painter.galley(pos2(right.center().x, right.center().y - 24.0), g, p.muted_fg);
             // the Inbox (asks, mentions, tasks) is read as the person: sign in to see it
             let label = if self.login.waiting { tr("Continue no navegador para entrar…") } else { tr("Entrar para ver sua Inbox") };
-            let g = painter.layout_no_wrap(label.into(), semibold(13.0), p.primary_fg);
+            let g = painter.layout_no_wrap(label.into(), semibold(14.0), p.primary_fg);
             let b = egui::Rect::from_center_size(right.center() + vec2(0.0, 40.0), vec2(g.size().x + 32.0, 36.0));
             let br = ui.interact(b, egui::Id::new("home_login"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             painter.rect_filled(b, radius::MD, if br.hovered() { crate::theme::mix(p.primary, p.background, 0.15) } else { p.primary });
@@ -590,7 +590,7 @@ impl App {
             let full = ui.max_rect();
             let text = if n == 1 { tr("1 pedido resolvido").to_string() } else { trf("{n} pedidos resolvidos", &[("n", &n.to_string())]) };
             let g = painter.layout_no_wrap(text, FontId::proportional(14.0), p.background);
-            let u = painter.layout_no_wrap(tr("Desfazer").into(), semibold(13.0), p.background);
+            let u = painter.layout_no_wrap(tr("Desfazer").into(), semibold(14.0), p.background);
             let w = 16.0 + 14.0 + 8.0 + g.size().x + 12.0 + u.size().x + 20.0 + 8.0;
             let toast = egui::Rect::from_center_size(pos2(full.center().x, full.bottom() - 40.0 - 22.0), vec2(w, 44.0));
             painter.rect_filled(toast.translate(vec2(0.0, 4.0)), radius::CONTROL, Color32::from_black_alpha(40));
@@ -780,7 +780,7 @@ impl App {
         if xr.clicked() {
             self.inbox.closed = true;
         }
-        let og = painter.layout_no_wrap(tr("Abrir na sala").into(), semibold(13.0), p.primary_fg);
+        let og = painter.layout_no_wrap(tr("Abrir na sala").into(), semibold(14.0), p.primary_fg);
         let ob = egui::Rect::from_min_max(pos2(close.left() - 8.0 - og.size().x - 24.0, head_c - 16.0), pos2(close.left() - 8.0, head_c + 16.0));
         let orr = ui.interact(ob, egui::Id::new("home_open"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         painter.rect_filled(ob, radius::MD, if orr.hovered() { crate::theme::mix(p.primary, p.background, 0.15) } else { p.primary });
@@ -799,7 +799,7 @@ impl App {
         };
         let tg = one(&c.room, semibold(16.0), p.foreground);
         painter.galley(pos2(x + 44.0, head_c - 2.0 - tg.size().y), tg, p.foreground);
-        let sg = one(&thread, FontId::proportional(13.0), p.muted_fg);
+        let sg = one(&thread, FontId::proportional(14.0), p.muted_fg);
         painter.galley(pos2(x + 44.0, head_c + 2.0), sg, p.muted_fg);
         painter.hline(right.x_range(), right.top() + 136.0, Stroke::new(1.0, p.border));
         // the item
@@ -839,7 +839,7 @@ impl App {
                 Kind::Task | Kind::Thread => c.text.clone(),
                 _ => c.who(who),
             };
-            let ng = painter.layout_no_wrap(name, semibold(15.0), p.foreground);
+            let ng = painter.layout_no_wrap(name, semibold(14.0), p.foreground);
             let nw = ng.size().x;
             painter.galley(pos2(face.right() + 12.0, head.top() + 2.0), ng, p.foreground);
             let when = match (&c.open, &c.task) {
@@ -867,7 +867,7 @@ impl App {
             if c.kind == Kind::Reply && !c.about.is_empty() {
                 Frame::new().fill(p.muted).corner_radius(radius::MD).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.set_width(w - 24.0);
-                    ui.label(RichText::new(format!("{}: {}", tr("Você pediu"), inbox::preview(&c.about))).size(13.0).color(p.muted_fg));
+                    ui.label(RichText::new(format!("{}: {}", tr("Você pediu"), inbox::preview(&c.about))).size(14.0).color(p.muted_fg));
                 });
                 ui.add_space(8.0);
             }
@@ -1438,7 +1438,7 @@ enum CardHit {
 /// A quiet line at the top of the home's list (web ErrorState compact).
 fn notice_line(ui: &mut egui::Ui, text: &str, p: &Palette) {
     ui.add_space(4.0);
-    ui.label(RichText::new(text).size(13.0).color(p.muted_fg));
+    ui.label(RichText::new(text).size(14.0).color(p.muted_fg));
     ui.add_space(8.0);
 }
 
