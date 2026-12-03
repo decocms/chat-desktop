@@ -832,6 +832,11 @@ impl App {
             }
             if !matches!(c.kind, Kind::Task | Kind::Thread) {
                 crate::md::chat(ui, c.said(), p);
+                // a link in it: a bare hash (`#e…`, `#doc`, `#app:room/…`) is this row's room and thread
+                if let Some(href) = crate::md::take_click() {
+                    let (room, thread) = c.target();
+                    self.card_link_in(&href, Some((room, Some(thread))));
+                }
                 ui.add_space(16.0);
             }
             ui.horizontal(|ui| {

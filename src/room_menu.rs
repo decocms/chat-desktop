@@ -243,10 +243,10 @@ impl App {
                     // archived or left: off the rail now; the open room archived or left goes home
                     self.rooms.retain(|r| r.room_id != id);
                     self.dms.retain(|(r, _)| r.room_id != id);
-                    if self.room_id.as_deref() == Some(id.as_str()) && matches!(kind, "room_leave" | "room_archive") {
-                        self.nav.home = true;
-                        self.tx.send(Cmd::Home(true)).ok();
+                    if self.room_id.as_deref() == Some(id.as_str()) {
+                        self.go_home(None);
                     }
+                    self.forget_room(&id);
                 }
             }
             self.tx.send(Cmd::Me).ok();

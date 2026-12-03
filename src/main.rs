@@ -853,7 +853,7 @@ impl App {
     fn open_room(&mut self, id: &str) {
         let from = self.place();
         if self.nav.home || self.room_id.as_deref() != Some(id) {
-            self.history.visit(from);
+            self.visit(from);
         }
         self.nav.home = false;
         if self.room_id.as_deref() != Some(id) {
@@ -916,21 +916,34 @@ impl App {
         a.card_ui(ui, p, cx)
     }
 
-    /// A card's LinkButton to a room place: `#app:room/<name>` opens that app, `#e<id>` that thread, `#doc` the doc;
-    /// an http(s) URL opens in the browser (the web's safeOpenLink).
-    /// ponytail: `#m<id>` (a message) and `#doc:<epic>` go to the thread view only; scroll-to-message when asked.
-    /// A link clicked in a message, a card, the inbox or a doc: this server's (links.rs) opens in the app, another web
-    /// link in the browser.
+    /// A link clicked in a message, a card or a doc of the open room: this server's (links.rs) opens in the app,
+    /// another web link in the browser (the web's safeOpenLink).
     fn card_link(&mut self, url: &str) {
-        let room = if self.nav.home { None } else { self.room_id.clone() };
-        match links::route(url, &jobs::origin(), room.as_deref()) {
-            Some(links::Route::Room(t)) => self.follow(t),
-            Some(links::Route::Home { .. }) => self.go_home(),
+        let here = if self.nav.home { None } else { self.room_id.clone().map(|r| (r, None)) };
+        self.card_link_in(url, here);
+    }
+
+    /// `card_link` with the room a bare hash (`#e…`, `#doc`, `#app:room/…`) belongs to: the open room's, or on the
+    /// home the inbox row's, with its thread (None: the one the room shows).
+    pub(crate) fn card_link_in(&mut self, url: &str, here: Option<(String, Option<String>)>) {
+        let origin = jobs::origin();
+        match links::route(url, &origin, here.as_ref().map(|h| h.0.as_str())) {
+            Some(links::Route::Room(mut t)) => {
+                if let (None, Some((room, Some(thread)))) = (&t.thread, &here) {
+                    if *room == t.room {
+                        t.thread = Some(thread.clone());
+                    }
+                }
+                self.follow(t);
+            }
+            Some(links::Route::Home { inbox }) => self.go_home(inbox.then_some(inbox::Tab::ForYou)),
             Some(links::Route::Web(web)) => {
                 let _ = open_url(&web);
             }
             None => {
-                if let Some(web) = bridge::safe_link(url) {
+                // a path of this server links.rs doesn't open in the app (/login, …): the browser, on that server
+                let abs = if url.starts_with('/') && !url.starts_with("//") { format!("{}{url}", origin.trim_end_matches('/')) } else { url.to_string() };
+                if let Some(web) = bridge::safe_link(&abs) {
                     let _ = open_url(&web);
                 }
             }
@@ -980,26 +993,71 @@ impl App {
         self.scroll_to = Some((m, Instant::now()));
     }
 
+    /// A room on your rail, a DM or your own.
+    fn knows_room(&self, id: &str) -> bool {
+        self.rooms.iter().any(|r| r.room_id == id) || self.dms.iter().any(|(r, _)| r.room_id == id) || self.own_dm == id
+    }
+
     /// Where the window is now (None: the home, or no room yet).
     fn place(&self) -> Place {
         if self.nav.home { None } else { self.room_id.clone().map(|r| (r, self.view.clone())) }
     }
 
-    /// The home (the logo, a link to `/`): back returns to the room it covered.
-    pub(crate) fn go_home(&mut self) {
-        if !self.nav.home {
-            self.history.visit(self.place());
+    /// A navigation away from `from`: back returns there. Nothing before the first room or the home (a launch link
+    /// before /api/me) is a place to go back to.
+    fn visit(&mut self, from: Place) {
+        if from.is_some() || self.nav.home {
+            self.history.visit(from);
         }
-        self.inbox.pick(inbox::Tab::ForYou);
+    }
+
+    /// The home (the rail's cube and grid, a link to `/`; `tab`: that one, e.g. `/?inbox`'s): back returns to the room
+    /// it covered.
+    pub(crate) fn go_home(&mut self, tab: Option<inbox::Tab>) {
+        if !self.nav.home {
+            self.visit(self.place());
+        }
+        if let Some(t) = tab {
+            self.inbox.pick(t);
+        }
         self.nav.home = true;
         self.tx.send(Cmd::Home(true)).ok();
+    }
+
+    /// Off the home, back to the room under it: a step back can undo.
+    pub(crate) fn leave_home(&mut self) {
+        if self.nav.home {
+            self.visit(None);
+            self.nav.home = false;
+        }
+    }
+
+    /// The rail's cube and grid: the home, or back to the room under it.
+    fn toggle_home(&mut self) {
+        if self.nav.home { self.leave_home() } else { self.go_home(None) }
+    }
+
+    /// A room archived or left: back and forward don't return to it.
+    pub(crate) fn forget_room(&mut self, id: &str) {
+        self.history.retain(|p| p.as_ref().is_none_or(|(r, _)| r != id));
+    }
+
+    /// Before a step back or forward: the rooms no longer on your rail (archived or left elsewhere) leave the stacks.
+    fn forget_gone(&mut self) {
+        if self.rooms.is_empty() {
+            return; // /api/me not here yet: nothing to tell them by
+        }
+        let gone: Vec<String> = self.history.places().filter_map(|p| p.as_ref().map(|(r, _)| r.clone())).filter(|r| !self.knows_room(r)).collect();
+        for r in gone {
+            self.forget_room(&r);
+        }
     }
 
     /// A view change inside the room that back can undo.
     fn go(&mut self, view: View) {
         if self.view != view {
             if self.room_id.is_some() {
-                self.history.visit(self.place());
+                self.visit(self.place());
             }
             self.view = view;
             self.to_bottom = true;
@@ -1008,6 +1066,7 @@ impl App {
 
     /// Back: the previous place; with no history, a thread goes up to the main room.
     fn back(&mut self) {
+        self.forget_gone();
         match self.history.back(self.place()) {
             Some(to) => self.jump(to),
             None if !self.nav.home && self.view != View::Main => {
@@ -1020,6 +1079,7 @@ impl App {
 
     /// Forward: undoes a back.
     fn forward(&mut self) {
+        self.forget_gone();
         if let Some(to) = self.history.forward(self.place()) {
             self.jump(to);
         }
@@ -2585,7 +2645,7 @@ impl App {
                     _ => i18n::tr("Caixa de entrada").to_string(),
                 };
                 if ui.interact(home, egui::Id::new("rail_home"), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0).clicked() {
-                    self.nav.home = !self.nav.home;
+                    self.toggle_home();
                 }
                 ui.painter().rect_filled(egui::Rect::from_center_size(pos2(full.center().x, full.top() + 62.5), vec2(24.0, 1.0)), 0.0, p.border);
                 // bottom: home (grid), search (⌘K), new room
@@ -2603,7 +2663,7 @@ impl App {
                         match icon {
                             Icon::Plus => self.nav.dialog = Some(panels::Dialog::NewRoom { text: String::new() }),
                             Icon::Search => self.nav.search.open(),
-                            _ => self.nav.home = !self.nav.home,
+                            _ => self.toggle_home(),
                         }
                     }
                     y -= 36.0;
@@ -3052,7 +3112,7 @@ impl App {
             }
         });
         if inbox {
-            self.go_home();
+            self.go_home(Some(inbox::Tab::ForYou));
         }
         if let Some(id) = open {
             self.open_room(&id);

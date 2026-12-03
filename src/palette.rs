@@ -9,7 +9,7 @@ use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::jobs::Job;
 use crate::theme::Palette;
-use crate::{App, View};
+use crate::App;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Align2, FontId, Frame, Key, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
@@ -77,8 +77,8 @@ impl Search {
     /// The search answered `query`.
     pub fn answered(&mut self, query: &str, r: Result<Value, String>) {
         if query == self.query.trim() {
+            // the row you're on stays (Enter opens what you see); `palette_rows` clamps it to what's there
             self.loading = false;
-            self.selected = 0;
             match r {
                 Ok(v) => (self.result, self.error) = (Some(v), None),
                 Err(e) => (self.result, self.error) = (None, Some(e)),
@@ -110,23 +110,33 @@ pub(crate) fn parts(text: &str, query: &str) -> Vec<(String, bool)> {
     if q.chars().count() < 2 {
         return vec![(text.to_string(), false)];
     }
-    let (lt, lq) = (text.to_lowercase(), q.to_lowercase());
-    // lowercasing can change byte lengths (rare letters): then no highlight rather than a wrong one
-    if lt.len() != text.len() {
-        return vec![(text.to_string(), false)];
+    // lowercased char by char, each char's start in both strings: a letter whose lowercase is longer or shorter
+    // ("İ", "ẞ") moves the offsets, so a hit maps back to whole chars of the original
+    let lq = q.to_lowercase();
+    let (mut lt, mut starts) = (String::new(), vec![]);
+    for (i, c) in text.char_indices() {
+        starts.push((lt.len(), i));
+        lt.extend(c.to_lowercase());
     }
+    starts.push((lt.len(), text.len()));
+    let start_of = |at: usize| starts.iter().rev().find(|s| s.0 <= at).map_or(0, |s| s.1);
+    let end_of = |at: usize| starts.iter().find(|s| s.0 >= at).map_or(text.len(), |s| s.1);
     let mut out = vec![];
-    let mut at = 0;
+    let (mut at, mut done) = (0, 0); // in lt, in text
     while let Some(i) = lt[at..].find(&lq) {
-        let (a, b) = (at + i, at + i + lq.len());
-        if a > at {
-            out.push((text[at..a].to_string(), false));
+        let (a, b) = (start_of(at + i).max(done), end_of(at + i + lq.len()));
+        at += i + lq.len();
+        if b <= a {
+            continue;
+        }
+        if a > done {
+            out.push((text[done..a].to_string(), false));
         }
         out.push((text[a..b].to_string(), true));
-        at = b;
+        done = b;
     }
-    if at < text.len() {
-        out.push((text[at..].to_string(), false));
+    if done < text.len() {
+        out.push((text[done..].to_string(), false));
     }
     out
 }
@@ -183,17 +193,10 @@ impl App {
         self.nav.search.open = false;
         match t {
             Target::Room(r) => self.open_room(&r),
-            Target::Epic(r, e) => {
-                self.open_room(&r);
-                if e != "main" {
-                    self.view = View::Epic(e);
-                }
-            }
+            // that thread, the room's chat included (not the thread the room was last left on), as one step back undoes
+            Target::Epic(r, e) => self.open_at(&r, &e),
             Target::Message(r, e, m) => {
-                self.open_room(&r);
-                if e != "main" {
-                    self.view = View::Epic(e);
-                }
+                self.open_at(&r, &e);
                 if let Some(m) = m {
                     self.jump_to_message(m);
                 }
@@ -232,6 +235,7 @@ impl App {
         }
         let rows = self.palette_rows();
         let n = rows.len();
+        self.nav.search.selected = self.nav.search.selected.min(n.saturating_sub(1)); // the answer may have fewer rows
         let mut go = None;
         let mut close = false;
         ctx.input_mut(|i| {
@@ -454,6 +458,19 @@ mod tests {
     fn the_query_is_marked_in_the_text() {
         assert_eq!(parts("Sala de bench, sala", "sala"), vec![("Sala".into(), true), (" de bench, ".into(), false), ("sala".into(), true)]);
         assert_eq!(parts("Sala", "s"), vec![("Sala".into(), false)], "one letter marks nothing");
+        // letters whose lowercase has another length: the hit is still whole chars of the original, no panic
+        assert_eq!(parts("İẞab", "ab"), vec![("İẞ".into(), false), ("ab".into(), true)]);
+        assert_eq!(parts("ßa", "ßa"), vec![("ßa".into(), true)]);
+        assert_eq!(parts("xİy", "i̇y"), vec![("x".into(), false), ("İy".into(), true)]);
+    }
+
+    #[test]
+    fn the_server_answering_keeps_the_row_youre_on() {
+        let mut s = Search { query: "pla".into(), selected: 3, ..Default::default() };
+        s.answered("pla", Ok(json!({})));
+        assert_eq!(s.selected, 3);
+        s.edited();
+        assert_eq!(s.selected, 0, "a new query starts at the top");
     }
 
     #[test]
