@@ -354,7 +354,7 @@ In this repo:
   only where the web says `font-bold`), `ds::italic` the real italic; radii come from `ds::radius`. `src/theme.rs`: the
   palette the UI uses, read from those tokens. `src/md.rs`: small Markdown.
   **Type size (Rafael's rule, the whole app): text is 14 px.** Names, row titles, previews, list and section labels,
-  menu items, button labels, empty states, notices, message text: `ds::body(weight)` (`ds::BODY` = `text::SM`, 14/20),
+  menu items, button labels, empty states, notices, dialog descriptions (`ds::dialog`), message text: `ds::body(weight)` (`ds::BODY` = `text::SM`, 14/20),
   even where the web has 13 or 12. Never a bare number for these. Other sizes only with a reason, from this list:
   timestamps and metadata (a time, "Online"/status lines, an email or count beside a name, a shortcut hint):
   `ds::meta()` (`ds::META` = `text::XS`, 12); quotes; Markdown headings; jumbo emoji; count badges and status chips
