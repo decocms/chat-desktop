@@ -1128,29 +1128,87 @@ impl App {
         }
     }
 
-    /// A file under a message: an image inline (up to 320×240, click opens the viewer), else the web's chip.
+    /// A file under a message (web chat/Attachments.svelte): an image inline (min 220, max 320 wide, max 260 high,
+    /// cover from the top, rounded-control, 1 px border; a click opens the viewer), anything else the AttachmentCard.
     pub(crate) fn message_file(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) {
         let id = f["id"].as_str().unwrap_or("").to_string();
-        let resp = if is_image(f) {
+        if is_image(f) {
             self.want_file(&id);
-            match self.nav.files.get(&id) {
-                Some(FileData::Image(t)) => {
-                    let s = t.size_vec2();
-                    let k = (320.0 / s.x).min(240.0 / s.y).min(1.0);
-                    let (r, resp) = ui.allocate_exact_size(s * k, Sense::click());
-                    ui.painter().image(t.id(), r, egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                    ui.painter().rect_stroke(r, radius::MD, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                    self.hits.entry("message_image".into()).or_insert(r);
-                    resp
+            if let Some(FileData::Image(t)) = self.nav.files.get(&id) {
+                let s = t.size_vec2();
+                let w = s.x.clamp(220.0, 320.0).min(ui.available_width());
+                let full = s.y * w / s.x;
+                let h = full.min(260.0);
+                let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+                let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, h / full));
+                egui::Image::from_texture((t.id(), s)).uv(uv).corner_radius(radius::CONTROL).paint_at(ui, r);
+                ui.painter().rect_stroke(r, radius::CONTROL, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                self.hits.entry("message_image".into()).or_insert(r);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.open_file(f);
                 }
-                _ => crate::file_chip(ui, f, p),
+                return;
             }
-        } else {
-            crate::file_chip(ui, f, p)
+        }
+        self.file_card(ui, f, p);
+    }
+
+    fn open_file(&mut self, f: &Value) {
+        self.nav.side = Some(Side::File(f.clone()));
+        self.show_doc = true;
+    }
+
+    /// The web's AttachmentCard: w-full max-w-md, rounded-2xl bg-secondary-hover p-1.5 pr-2.5 gap-1; the body (one
+    /// button, p-2 gap-3) holds a 40 px tile (rounded-lg bg-input, the icon 18 muted), the name (text-base, truncated)
+    /// and "EXT · 12 KB" (text-sm muted); at the right the quiet icons Baixar and Abrir em tela cheia (32 px, hover
+    /// bg-input). The body and expand open the viewer; download opens the file's link.
+    fn file_card(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) {
+        let c = crate::ds::colors(ui.ctx());
+        let name = f["name"].as_str().unwrap_or("arquivo").to_string();
+        let ext = name.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_uppercase());
+        let meta = [ext, size_label(f)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        let key = f["id"].to_string();
+        let w = ui.available_width().min(448.0);
+        let (r, _) = ui.allocate_exact_size(vec2(w, 68.0), Sense::hover());
+        ui.painter().rect_filled(r, radius::XL2, c.secondary_hover);
+        let icons_w = 2.0 * 32.0;
+        let body = egui::Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 6.0), pos2(r.right() - 10.0 - icons_w - 4.0, r.bottom() - 6.0));
+        let resp = ui.interact(body, egui::Id::new(("file_card", &key)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let tile = egui::Rect::from_min_size(pos2(body.left() + 8.0, body.center().y - 20.0), Vec2::splat(40.0));
+        ui.painter().rect_filled(tile, radius::LG, c.input);
+        icons::paint(ui.painter(), tile, Icon::Doc, 18.0, p.muted_fg);
+        let tx = tile.right() + 12.0;
+        let tw = (body.right() - 8.0 - tx).max(20.0);
+        let line = |text: String, size: f32, color: Color32| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text, FontId::proportional(size), color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(tw);
+            ui.fonts_mut(|fo| fo.layout_job(job))
         };
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            self.nav.side = Some(Side::File(f.clone()));
-            self.show_doc = true;
+        // the app's text is 14 (the name), meta 12 (size and kind)
+        let (gn, gm) = (line(name.clone(), 14.0, p.foreground), line(meta, 12.0, p.muted_fg));
+        let th = 20.0 + 16.0; // their line heights
+        ui.painter().galley(pos2(tx, body.center().y - th / 2.0 + (20.0 - gn.size().y) / 2.0), gn, p.foreground);
+        ui.painter().galley(pos2(tx, body.center().y - th / 2.0 + 20.0 + (16.0 - gm.size().y) / 2.0), gm, p.muted_fg);
+        self.hits.entry("file_card".into()).or_insert(r);
+        let mut x = r.right() - 10.0 - icons_w;
+        let mut acts = [false; 2];
+        for (i, (icon, tip)) in [(Icon::Download, tr("Baixar")), (Icon::Expand, tr("Abrir em tela cheia"))].into_iter().enumerate() {
+            let b = egui::Rect::from_min_size(pos2(x, r.center().y - 16.0), Vec2::splat(32.0));
+            let br = ui.interact(b, egui::Id::new(("file_card_act", &key, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tip);
+            if br.hovered() {
+                ui.painter().circle_filled(b.center(), 16.0, c.input);
+            }
+            icons::paint(ui.painter(), b, icon, 18.0, if br.hovered() { p.foreground } else { p.muted_fg });
+            acts[i] = br.clicked();
+            x += 32.0;
+        }
+        if acts[0] {
+            if let Some(room) = &self.room_id {
+                let _ = crate::open_url(&format!("{}/api/books/{room}/files/{}", jobs::origin(), crate::person::url_encode(f["id"].as_str().unwrap_or(""))));
+            }
+        }
+        if resp.clicked() || acts[1] {
+            self.open_file(f);
         }
     }
 

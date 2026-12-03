@@ -3,6 +3,7 @@
 mod actions;
 mod agents;
 mod api;
+mod applinks;
 mod apps;
 mod avatar;
 mod board;
@@ -504,6 +505,8 @@ struct App {
     room_views: HashMap<String, String>,
     /// A room just opened: its message list goes to the bottom once drawn.
     to_bottom: bool,
+    /// The message list ended last frame at its newest line: a line that comes in keeps it there.
+    msg_at_bottom: bool,
     /// Horizontal travel of the current trackpad scroll gesture (NaN once it turned vertical).
     swipe: f32,
     /// The doc pane's width, dragged by its left edge; kept while the app runs (the web keeps it per browser).
@@ -731,6 +734,7 @@ impl App {
             scroll_to: None,
             room_views: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             to_bottom: true,
+            msg_at_bottom: true,
             swipe: f32::NAN,
             doc_w: DOC_DEFAULT,
             resize_from: None,
@@ -912,6 +916,13 @@ impl App {
     /// an http(s) URL opens in the browser (the web's safeOpenLink).
     /// ponytail: `#m<id>` (a message) and `#doc:<epic>` go to the thread view only; scroll-to-message when asked.
     fn card_link(&mut self, url: &str) {
+        // an app link's chip: its room, thread or message here, not the browser
+        if let Some(place) = url.strip_prefix(applinks::HREF).and_then(applinks::parse) {
+            self.open_room(&place.room);
+            self.go(place.thread.map_or(View::Main, View::Epic));
+            self.scroll_to = place.message.map(|m| (m, Instant::now()));
+            return;
+        }
         if let Some(web) = bridge::safe_link(url) {
             let _ = open_url(&web);
         } else if let Some(name) = apps::card_link(url) {
@@ -1906,6 +1917,8 @@ impl eframe::App for App {
             raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, dy), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE });
         }
         if let Some(p) = self.probe.as_mut().filter(|p| p.started()) {
+            // a scripted run in the background has no OS focus, and egui drops typed text and the focus without it
+            raw.focused = true;
             if let Some(path) = p.drop.take() {
                 raw.dropped_files.push(Arc::new(probe::PathDrop(path)));
             }
@@ -3693,8 +3706,18 @@ impl App {
             });
             return;
         };
-        md::set_mentions(&room.members, &self.me); // whose @handles light up in the messages below
+        let names = panels::names(&room);
+        md::set_mentions(&room.members, &names, &self.me); // who an @tag in the messages below names
         md::set_epics(room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
+        // links to your rooms and this room's threads draw their chip at once (applinks.rs)
+        applinks::set_local(
+            ui.ctx(),
+            self.rooms.iter().map(|r| (r.room_id.clone(), r.title.clone(), r.icon)),
+            room.epics.iter().map(|e| {
+                let owner = e.owner.as_ref().map(|o| names.get(o).cloned().unwrap_or_else(|| o.split('@').next().unwrap_or(o).to_string()));
+                (room.room_id.clone(), e.id.clone(), e.title.clone(), owner)
+            }),
+        );
         if self.scroll_to.is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(10)) {
             self.scroll_to = None;
         }
@@ -3756,8 +3779,11 @@ impl App {
                             prev_faces = self.message_row(ui, &room, m, lead, foot, row_w, false, p);
                             if self.scroll_to.is_some_and(|(id, _)| id == m.id) {
                                 self.to_bottom = false;
+                                self.msg_at_bottom = false; // a jump to a message: the list stays there
                                 let r = egui::Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
-                                ui.scroll_to_rect(r, Some(egui::Align::Center));
+                                // the edit box (↑ from the composer): the whole row with its "esc / enter" line, the
+                                // nearest scroll (the web's block "nearest"); anything else centred
+                                ui.scroll_to_rect(r, if self.editing(m.id) { None } else { Some(egui::Align::Center) });
                                 self.scroll_to = None;
                             }
                             prev = Some(m);
@@ -3792,7 +3818,8 @@ impl App {
                             ui.ctx().request_repaint();
                         }
                         // a room just opened (or a thread from the rail): the newest messages, as the web's
-                        if self.to_bottom && !msgs.is_empty() {
+                        // (not in a pass about to be discarded: its scroll request goes with it)
+                        if self.to_bottom && !msgs.is_empty() && !ui.ctx().will_discard() {
                             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                             self.to_bottom = false;
                         }
@@ -3804,6 +3831,17 @@ impl App {
                     self.tx.send(Cmd::Older { thread, before }).ok();
                 }
                 self.msg_scroll = out.state.offset.y;
+                // stick_to_bottom follows content that grows, not a viewport that shrinks (the doc pane and the composer
+                // taking their place after the first frame) nor a discarded pass (egui keeps its scroll state): a list
+                // that was at its newest line and isn't now, with no scroll or jump of the person's, goes back there
+                let at_end = out.state.offset.y >= out.content_size.y - out.inner_rect.height() - 4.0;
+                let theirs = ui.input(|i| i.smooth_scroll_delta.y != 0.0 || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })) || (i.pointer.primary_down() && i.pointer.interact_pos().is_some_and(|q| out.inner_rect.contains(q))));
+                if self.msg_at_bottom && !at_end && !theirs {
+                    self.to_bottom = true;
+                    ui.ctx().request_repaint();
+                } else {
+                    self.msg_at_bottom = at_end;
+                }
             });
     }
 
@@ -3901,6 +3939,7 @@ impl App {
                             ui.add_space(-2.0);
                         }
                         let text = display_text(&m.text);
+                        md::set_author(&email, &self.name_of(&email)); // an @claude in it is this person's agent
                         if self.editing(m.id) {
                             self.edit_box(ui, m, body_w, p);
                         } else if m.deleted {
@@ -3977,6 +4016,10 @@ impl App {
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let in_bar = self.toolbar.is_some_and(|(id, bar)| id == m.id && pointer.is_some_and(|p| bar.contains(p)));
         self.probe_target(m, r.rect);
+        // while its text is a box, the row looks hovered (the web's bg-accent/55), the mouse anywhere
+        if self.editing(m.id) && !origin {
+            ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
+        }
         if (ui.rect_contains_pointer(r.rect) || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
             if cont {
@@ -4162,7 +4205,12 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(200));
         } else if ds::gallery::enabled() && t0.elapsed() > Duration::from_secs(1) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-        } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some() || (self.nav.home && self.inbox.data.is_some())) && t0.elapsed() > Duration::from_secs(6) && !self.room_menu.pending(&self.rooms) {
+        } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some() || (self.nav.home && self.inbox.data.is_some()))
+            && t0.elapsed() > Duration::from_secs(6)
+            && !self.room_menu.pending(&self.rooms)
+            // DECO_PROBE: the picture once its script has run (up to 30 s)
+            && (self.probe.as_ref().is_none_or(|p| !p.running()) || t0.elapsed() > Duration::from_secs(30))
+        {
             if std::env::var_os("DECO_SCREENCAPTURE").is_some() {
                 let r = ctx.input(|i| i.viewport().outer_rect).unwrap_or(egui::Rect::ZERO);
                 let region = format!("-R{},{},{},{}", r.min.x, r.min.y, r.width(), r.height());
@@ -4386,23 +4434,6 @@ fn quote_line(ui: &mut egui::Ui, q: &serde_json::Value, row_w: f32, p: &Palette)
     job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - x - 12.0).max(10.0));
     let g = ui.fonts_mut(|f| f.layout_job(job));
     ui.painter().galley(pos2(x, y0 - g.size().y / 2.0), g, p.muted_fg);
-}
-
-/// A file under a message (web chat/AttachmentCard.svelte): a bordered chip with a doc icon, the name and the size.
-fn file_chip(ui: &mut egui::Ui, f: &serde_json::Value, p: &Palette) -> egui::Response {
-    let name = f["name"].as_str().unwrap_or("arquivo");
-    let size = f["size"].as_f64().map(|b| if b >= 1e6 { format!("{:.1} MB", b / 1e6) } else { format!("{:.0} KB", (b / 1e3).max(1.0)) });
-    let chip = Frame::new().fill(p.card).corner_radius(radius::CONTROL).stroke(Stroke::new(1.0, p.border)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            icons::icon(ui, Icon::Doc, 16.0, p.muted_fg);
-            ui.label(RichText::new(name).size(14.0));
-            if let Some(s) = size {
-                ui.label(RichText::new(s).size(12.0).color(p.muted_fg));
-            }
-        });
-    });
-    ui.interact(chip.response.rect, egui::Id::new(("file_chip", f["id"].to_string())), Sense::click())
 }
 
 /// Your agent's receipt (web chat/MessageFooter.svelte), right-aligned on the 24 px line `rect`: its face (20 px,

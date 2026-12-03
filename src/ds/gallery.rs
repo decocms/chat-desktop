@@ -422,7 +422,7 @@ Fim, com @vibe e @valls."#;
 fn richtext(ui: &mut Ui, p: &Palette, dark: bool) {
     let full = ui.max_rect();
     ui.painter().rect_filled(full, 0.0, p.background);
-    crate::md::set_mentions(&["g@x @gimenes".into(), "v@x @valls".into()], "v@x");
+    crate::md::set_mentions(&["g@x @gimenes".into(), "v@x @valls".into()], &Default::default(), "v@x");
     let left = full.left() + sp(8.0);
     let top = full.top() + sp(6.0);
     let col = 560.0;
