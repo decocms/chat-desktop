@@ -66,10 +66,10 @@ impl RoomMenuUi {
     }
 }
 
-/// DECO_NAV kinds: a rail menu held open (no wait once its room is listed), a dialog or notice it opens (waits until
-/// room_overlays opens it and drops the hold).
+/// DECO_NAV kinds: a rail menu held open (no wait once its room is listed), a dialog, notice or ⌘K it opens (waits
+/// until room_overlays opens it and drops the hold).
 const HELD_MENUS: [&str; 2] = ["menu", "menu-move"];
-const HELD_DIALOGS: [&str; 4] = ["edit", "archive", "leave", "copied"];
+const HELD_DIALOGS: [&str; 5] = ["edit", "archive", "leave", "copied", "search"];
 
 pub enum RoomDialog {
     /// `tint_was`: the rail's tint before the last pick, put back if the server refuses it. `focus`: the name field
@@ -509,8 +509,8 @@ mod tests {
         assert!(!ui("menu-move", "r1").pending(&listed));
         assert!(ui("menu-move", "r1").held_menu("r1"));
         assert!(ui("archive", "r1").pending(&listed), "until room_overlays opens the dialog");
-        assert!(!ui("search", "bia").pending(&listed), "a kind this file doesn't hold");
-        assert!(!ui("search", "").pending(&[]));
+        assert!(ui("search", "bia").pending(&listed), "until ⌘K opens on it");
+        assert!(!ui("zzz", "r1").pending(&listed), "a kind this file doesn't hold");
     }
 
     fn room(owner: &str, unread: Option<&str>, waits: u32) -> RoomRef {
