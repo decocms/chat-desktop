@@ -1,7 +1,7 @@
 //! The doc pane's bar and editing, as the web's (web/features/documents: DocumentPanel, DocumentVersions): the
 //! doc's title, "Atual (ao vivo) ⌄" (its versions; an old one opens read-only with Restaurar), ✎ edit / Pronto,
 //! ⤢ expand (the doc takes the room; Esc leaves) and, in a thread, ⋯ Doc da sala / Doc da thread.
-//! Edits go as the person over the room socket like the web's plain-text path (session.ts writeInput): `doc
+//! Edits go as the person by `room.command` like the web's plain-text path (session.ts writeInput): `doc
 //! {text, epic}` 400 ms after the last key, then `doc.get` to read back what the server kept. A change from
 //! elsewhere over edits not sent yet is a conflict the person settles (the web's Yjs merges; this client can't).
 
@@ -43,7 +43,7 @@ pub struct DocEdit {
     more: bool,
     /// The old version asked for (doc.version); drawn once its answer is here.
     pub want: Option<i64>,
-    /// doc.versions was asked for this doc (once the room socket is up).
+    /// doc.versions was asked for this doc (once the room is live).
     asked: bool,
 }
 
