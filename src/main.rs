@@ -3226,6 +3226,8 @@ impl App {
         let row = Frame::new()
             .inner_margin(Margin { left: 12, right: 12, top: if cont { 2 } else { 4 }, bottom: 0 })
             .show(ui, |ui| {
+                // a block row as the web's (px-3, w-full): the hover tint and its hit area reach the toolbar's edge
+                ui.set_min_width(row_w - 24.0);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     if cont {
