@@ -274,8 +274,9 @@ impl App {
                 let edit = fui.add(
                     egui::TextEdit::singleline(&mut self.nav.search.query)
                         .id(egui::Id::new("palette_input"))
-                        .hint_text(egui::RichText::new(tr("Buscar salas, conversas e arquivos…")).size(16.0))
-                        .font(FontId::proportional(16.0))
+                        // 14, the app's text size (the web's field is text-base; Rafael's rule: 14 unless there's a reason)
+                        .hint_text(egui::RichText::new(tr("Buscar salas, conversas e arquivos…")).size(14.0))
+                        .font(FontId::proportional(14.0))
                         .frame(Frame::NONE)
                         .desired_width(field.width()),
                 );
