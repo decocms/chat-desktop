@@ -1,6 +1,6 @@
 //! The web's Tooltip (decocms/chat web/lib/studio/TooltipContent.svelte, spec: chat-ux areas/ds/tooltip.md): an
 //! inverted box (bg `foreground`, text `background`), 12/16 at 500 with -0.005em tracking, padding 8 × 4, radius 10,
-//! no border or shadow, and a 10 px square turned 45° (2 px corners) on the side facing the trigger. No delay: it
+//! no border or shadow, and a 10 px square turned 45° (2 px corners) on the side facing the trigger. No delay (but `Tip::delay`): it
 //! opens as the pointer rests on the trigger or the trigger takes the keyboard focus; a press on the trigger or Esc
 //! closes it until the pointer leaves. Enters in 150 ms `ease` (fade, scale .95 → 1 from the trigger's side, 8 px
 //! slide from the trigger); closes at once (the chat's `data-[state=closed]:hidden`). Reduced motion (the system
@@ -13,7 +13,7 @@
 //! tile's title over its details, a reaction's big emoji before the names).
 
 use super::motion::reduce_motion;
-use super::{font, radius, text, weight};
+use super::{font, half_leading, radius, text, weight};
 use crate::theme::{self, Palette};
 use egui::emath::TSTransform;
 use egui::epaint::PathShape;
@@ -88,6 +88,8 @@ pub struct Tip {
     group: Option<&'static str>,
     disabled: bool,
     keep_on_click: bool,
+    /// Seconds the pointer rests before it opens (Radix `delayDuration`); 0 = the app's provider.
+    delay: f64,
 }
 
 impl Tip {
@@ -104,6 +106,7 @@ impl Tip {
             group: None,
             disabled: false,
             keep_on_click: false,
+            delay: 0.0,
         }
     }
 
@@ -165,6 +168,13 @@ impl Tip {
     /// Shown while the trigger is disabled (egui's `on_disabled_hover_text`), not while enabled.
     pub fn disabled(mut self) -> Self {
         self.disabled = true;
+        self
+    }
+
+    /// Opens after the pointer rests `ms` on the trigger (`<Tooltip delayDuration>`: the inbox rows' 400, the sidebar
+    /// trigger's 300); the keyboard focus still opens it at once.
+    pub fn delay(mut self, ms: u32) -> Self {
+        self.delay = f64::from(ms) / 1000.0;
         self
     }
 
@@ -391,7 +401,7 @@ fn paint_laid(painter: &Painter, pl: &Placement, laid: &Laid, p: &Palette) {
     painter.add(PathShape::convex_polygon(diamond(pl.arrow, ARROW, ARROW_CORNER), p.foreground, Stroke::NONE));
     painter.rect_filled(pl.rect, radius::LG, p.foreground);
     for (at, g) in &laid.pieces {
-        painter.galley(pl.rect.min + *at, g.clone(), p.background);
+        painter.galley(pl.rect.min + *at + vec2(0.0, half_leading(g)), g.clone(), p.background);
     }
 }
 
@@ -419,6 +429,8 @@ struct State {
     dismissed: Option<Id>,
     /// The focus came from the keyboard (Tab since the last pointer press): focus opens it only then.
     keyboard: bool,
+    /// The trigger the pointer rests on, since when and the last pass it did (a tip with a delay).
+    resting: Option<(Id, f64, u64)>,
 }
 
 fn state_id() -> Id {
@@ -452,7 +464,19 @@ fn show(resp: &Response, tip: &Tip) {
     }
     let dragging_other = ctx.dragged_id().is_some_and(|d| d != id);
     let taken = st.pass == pass && st.open != Some(id);
-    let want = (hovered || focused) && st.dismissed != Some(id) && !dragging_other && !taken;
+    let mut want = (hovered || focused) && st.dismissed != Some(id) && !dragging_other && !taken;
+    if want && tip.delay > 0.0 && !focused && st.open != Some(id) {
+        let since = match st.resting {
+            Some((r, t, p)) if r == id && p + 2 >= pass => t,
+            _ => now,
+        };
+        st.resting = Some((id, since, pass));
+        let left = tip.delay - (now - since);
+        if left > 0.0 {
+            want = false;
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+    }
     if want {
         let continuing = st.open == Some(id) && st.pass + 2 >= pass;
         if !continuing {

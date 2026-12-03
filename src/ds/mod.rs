@@ -2,6 +2,7 @@
 //! color tokens (light/dark), the radius, type and weight scales as the web redefines them, and the spacing unit.
 //! `theme::Palette` reads its colors from here; new code takes radii, sizes and weights from here too.
 
+pub mod badge;
 pub mod button;
 pub mod dialog;
 pub mod elevation;
@@ -14,7 +15,7 @@ pub mod popover;
 pub mod tokens;
 pub mod tooltip;
 
-use egui::{FontFamily, FontId};
+use egui::{FontFamily, FontId, Galley, Pos2, pos2};
 
 pub use tokens::{SPACING, radius, text, weight};
 
@@ -30,6 +31,22 @@ pub fn family(w: u16) -> FontFamily {
     }
 }
 
+/// The app's text size (Rafael's rule, AGENTS.md "Type size"): names, row titles, previews, list labels, menu
+/// items, buttons, messages: `text-sm`, 14 px. Other sizes only for the listed exceptions.
+pub const BODY: f32 = text::SM.size;
+/// Timestamps and metadata (a time, "Online", a count beside a label, an email under a name): `text-xs`, 12 px.
+pub const META: f32 = text::XS.size;
+
+/// Body text at weight `w`.
+pub fn body(w: u16) -> FontId {
+    font(BODY, w)
+}
+
+/// Metadata text (regular).
+pub fn meta() -> FontId {
+    font(META, weight::REGULAR)
+}
+
 /// `size` px at weight `w`.
 pub fn font(size: f32, w: u16) -> FontId {
     FontId::new(size, family(w))
@@ -38,6 +55,21 @@ pub fn font(size: f32, w: u16) -> FontId {
 /// Inter Italic at 400 (the web's `italic`; egui's `.italics()` only slants the regular).
 pub fn italic(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(ITALIC_FAMILY.into()))
+}
+
+/// How far below where egui puts it a galley laid out with a `line_height` must go so its text sits where a browser
+/// puts it. egui sets a row's baseline at the font's ascent and leaves all of the leading (`line_height` − the font's
+/// own height) below the glyphs; CSS splits it, half above and half below. So a label centred by its galley sat high:
+/// 1.5 px in a 32 px button (14/20). Negative when the line is shorter than the font (CSS's negative half-leading),
+/// 0 for a galley without a line height. Every DS text drawn at a line height goes through `text_pos` or this.
+pub fn half_leading(g: &Galley) -> f32 {
+    g.rows.iter().flat_map(|r| r.glyphs.first()).next().map_or(0.0, |gl| (gl.line_height - gl.font_height) / 2.0)
+}
+
+/// Where to paint `g` with its line box centred on `center_y` at `x`: the box's middle on the centre, the glyphs in it
+/// as CSS places them (`half_leading`). For Inter that centres the capitals' ink.
+pub fn text_pos(x: f32, center_y: f32, g: &Galley) -> Pos2 {
+    pos2(x, center_y - g.size().y / 2.0 + half_leading(g))
 }
 
 /// The color tokens of the context's current theme.
@@ -99,6 +131,7 @@ mod tests {
         assert_eq!((text::XS2.size, text::XS2.line_height), (11.0, 16.0));
         assert_eq!((text::XS.size, text::XS.line_height), (12.0, 16.0));
         assert_eq!((text::SM.size, text::SM.line_height), (14.0, 20.0));
+        assert_eq!((BODY, META), (14.0, 12.0));
         assert_eq!((text::BASE.size, text::BASE.line_height), (15.0, 23.0));
         assert_eq!(sp(3.0), 12.0);
         assert_eq!(family(weight::SEMIBOLD), family(weight::MEDIUM));

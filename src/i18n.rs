@@ -127,6 +127,18 @@ const TABLE: &[(&str, &str)] = &[
     ("Link copiado", "Link copied"),
     ("Sala principal", "Main room"),
     ("Fixados", "Pinned"),
+    ("Todas", "All"),
+    ("Done", "Done"),
+    ("Buscar threads e mensagens", "Search threads and messages"),
+    ("Fechar busca", "Close search"),
+    ("Mostrar fixados", "Show pinned"),
+    ("Fixar um link", "Pin a link"),
+    ("Ao vivo", "Live"),
+    ("Arquivo", "File"),
+    ("Nenhuma conversa ainda", "No conversations yet"),
+    ("Nada pra você agora.", "Nothing for you right now."),
+    ("Nenhuma thread aqui.", "No threads here."),
+    ("Voltar pra sala principal", "Back to the main room"),
     ("Ver mais ({n})", "Show more ({n})"),
     ("Ver menos", "Show less"),
     ("Fixar site, repo ou app", "Pin a site, repo or app"),
@@ -447,6 +459,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Parada há 3 dias", "Stalled for 3 days"),
     ("Em andamento", "In progress"),
     ("agora", "now"),
+    ("ontem", "yesterday"),
     ("revisar", "review"),
     ("fazendo", "doing"),
     ("a fazer", "to do"),
@@ -476,6 +489,34 @@ const TABLE: &[(&str, &str)] = &[
     ("usar {tool} em {conn}", "use {tool} in {conn}"),
     ("abrir um link", "open a link"),
     ("sala principal", "main room"),
+    // the room menu (web RoomMenu.svelte, RoomEditDialog, the archive and leave confirms)
+    ("Marcar como lido", "Mark as read"),
+    ("Editar sala…", "Edit room…"),
+    ("Editar sala", "Edit room"),
+    ("Copiar link da conversa", "Copy conversation link"),
+    ("Arquivar", "Archive"),
+    ("Arquivar conversa", "Archive conversation"),
+    ("Sair da sala", "Leave room"),
+    ("Sair da sala?", "Leave the room?"),
+    ("Trocar ícone", "Change icon"),
+    ("Tirar ícone", "Remove icon"),
+    ("Nome da sala", "Room name"),
+    ("Abra a sala pra mudar o nome.", "Open the room to rename it."),
+    ("Você não tem permissão pra isso.", "You don't have permission to do that."),
+    ("Arquivar a conversa com {title}?", "Archive the conversation with {title}?"),
+    (
+        "Sai da sua lista de conversas e vai pro Arquivo. Nada é apagado e a outra pessoa não é avisada. Uma mensagem nova traz a conversa de volta.",
+        "It leaves your conversations and goes to the Archive. Nothing is deleted and the other person isn't told. A new message brings it back.",
+    ),
+    ("Arquivar “{title}”?", "Archive “{title}”?"),
+    (
+        "Sai da sua lista e do inbox do seu agent e vai pro Arquivo. Nada é apagado: quem mais está na sala continua vendo, e você restaura quando quiser.",
+        "It leaves your list and your agent's inbox and goes to the Archive. Nothing is deleted: everyone else in the room still sees it, and you can restore it any time.",
+    ),
+    (
+        "Você deixa de ver a sala e de receber avisos dela. Pra voltar, alguém precisa te convidar de novo.",
+        "You stop seeing the room and getting its notifications. To come back, someone has to invite you again.",
+    ),
 ];
 
 pub fn english() -> bool {
@@ -524,5 +565,64 @@ mod tests {
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), TABLE.len());
+    }
+
+    /// The pt-BR literals passed to `tr("…")` / `trf("…")` in `src`.
+    fn literals(code: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for (i, _) in code.match_indices("tr") {
+            let before = code[..i].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == ':') {
+                continue;
+            }
+            let rest = &code[i + 2..];
+            let Some(rest) = rest.strip_prefix('(').or_else(|| rest.strip_prefix("f(")) else { continue };
+            let Some(lit) = rest.trim_start().strip_prefix('"') else { continue };
+            let (mut s, mut esc) = (String::new(), false);
+            for c in lit.chars() {
+                if esc {
+                    s.push(if c == 'n' { '\n' } else { c });
+                    esc = false;
+                } else if c == '\\' {
+                    esc = true;
+                } else if c == '"' {
+                    break;
+                } else {
+                    s.push(c);
+                }
+            }
+            out.push(s);
+        }
+        out
+    }
+
+    fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                rs_files(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("i18n.rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    /// Every `tr("…")` in the app has its English row: a missing one stays Portuguese in an English UI, next to
+    /// translated text (the room menu's confirm read "Cancel" beside "Arquivar").
+    #[test]
+    fn every_tr_literal_has_english() {
+        assert_eq!(literals(r#"x(tr("Cancelar"), trf("Arquivar “{title}”?", &[]), attr("no"), a.tr("no"))"#), ["Cancelar", "Arquivar “{title}”?"]);
+        let mut files = Vec::new();
+        rs_files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let mut missing: Vec<String> = Vec::new();
+        for f in files {
+            let code = std::fs::read_to_string(&f).unwrap();
+            for k in literals(&code) {
+                if !TABLE.iter().any(|(pt, _)| *pt == k) {
+                    missing.push(format!("{}: {k}", f.display()));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "no English row in i18n.rs TABLE for:\n{}", missing.join("\n"));
     }
 }

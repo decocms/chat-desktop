@@ -779,7 +779,7 @@ fn table(ui: &mut Ui, rows: &[Vec<String>], aligns: &[egui::Align], p: &Palette)
     let (pad_x, pad_y, lh) = (12.0, 8.0, 20.0);
     let width = ui.available_width();
     // each cell's job, with the links and chips it laid out (handed back to `label` when it is drawn)
-    type Cell = (LayoutJob, Vec<(std::ops::Range<usize>, String)>, Vec<(std::ops::Range<usize>, Color32)>, Vec<AppChip>);
+    type Cell = (LayoutJob, Vec<(std::ops::Range<usize>, String)>, Vec<(std::ops::Range<usize>, Color32, bool)>, Vec<AppChip>);
     let cells: Vec<Vec<Cell>> = rows
         .iter()
         .enumerate()
@@ -1351,7 +1351,7 @@ mod rich_tests {
         assert!(pills("@rafa @ninguem").is_empty());
         // an @claude is the author's agent: "@claude" to its owner, "claude de Ana" to everyone else
         set_author("ana.souza@x", "Ana");
-        assert_eq!(pills("vê isso @claude")[0].0, "claude de Ana");
+        assert_eq!(pills("vê isso @claude")[0].0, crate::i18n::trf("{via} de {who}", &[("via", "claude"), ("who", "Ana")]));
         set_author("me@x", "você");
         assert_eq!(pills("vê isso @claude-2")[0].0, "@claude-2");
     }

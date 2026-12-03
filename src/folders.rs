@@ -13,13 +13,13 @@ use crate::api::RoomRef;
 use crate::ds::dialog::{self, Dialog};
 use crate::ds::input;
 use crate::ds::menu::{ContextMenu, Item as MenuItem, Kind, MenuUi};
-use crate::ds::radius;
+use crate::ds::{self, radius};
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::live_ui;
 use crate::rail::{self, Hit, Intent, Item, Shape, Source};
 use crate::theme::Palette;
-use crate::{App, View, avatar};
+use crate::{App, RAIL_W, View, avatar};
 use crate::ds::tooltip::{DsTooltip, Side, Tip};
 use egui::{Color32, Id, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::json;
@@ -128,7 +128,7 @@ impl App {
             match item {
                 Item::Room(id) => {
                     let Some(r) = by_id.get(id.as_str()) else { continue };
-                    let (row, _) = ui.allocate_exact_size(vec2(68.0, 36.0), Sense::hover());
+                    let (row, _) = ui.allocate_exact_size(vec2(RAIL_W, 36.0), Sense::hover());
                     if dragging.as_deref() == Some(id) {
                         continue; // its place, left empty while it follows the pointer
                     }
@@ -151,7 +151,7 @@ impl App {
                     let open = self.rail_ui.open.contains(id);
                     let t = if still { open as u8 as f32 } else { ui.ctx().animate_bool_with_time(Id::new(("rail_folder_open", id)), open, 0.2) };
                     let h = 36.0 + t * (12.0 + 46.0 * members.len() as f32);
-                    let (row, _) = ui.allocate_exact_size(vec2(68.0, h), Sense::hover());
+                    let (row, _) = ui.allocate_exact_size(vec2(RAIL_W, h), Sense::hover());
                     if dragging.as_deref() == Some(id) {
                         continue;
                     }
@@ -230,26 +230,21 @@ impl App {
                 self.go(View::Main);
             }
         }
-        // right click: this room's banners and sound (notify.rs), and where it sits (RoomMenu's Mover)
-        ContextMenu::new(&resp).kind(Kind::Dropdown).show(|m| {
-            let label = if muted { "Ativar notificações" } else { "Silenciar notificações" };
-            if m.item(MenuItem::new(tr(label))).clicked() {
-                self.notify.set_muted(&r.room_id, !muted);
-            }
-            m.submenu(MenuItem::new(tr("Mover")), |m| self.move_menu(m, &r.room_id, p));
-        });
+        // right click: the room's menu (room_menu.rs, the web's RoomMenu)
+        let held = self.room_menu.held_menu(&r.room_id).then(|| tile.center());
+        ContextMenu::new(&resp).kind(Kind::Dropdown).width(crate::room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, false, false, p));
         turning
     }
 
     /// RoomMenu's Mover: up, down, into one of your folders, a new folder, out of its folder.
-    fn move_menu(&mut self, m: &mut MenuUi, room: &str, p: &Palette) {
+    pub(crate) fn move_menu(&mut self, m: &mut MenuUi, room: &str, p: &Palette) {
         let shape = self.rail_shape();
         let inside = rail::folder_of(&shape, room);
         let mut next = None;
         if m.item(MenuItem::new(tr("Para cima")).icon(Icon::ArrowUp).enabled(rail::can_step(&shape, room, -1))).clicked() {
             next = Some(rail::step(&shape, room, -1));
         }
-        if m.item(MenuItem::new(tr("Para baixo")).icon(Icon::ChevronDown).enabled(rail::can_step(&shape, room, 1))).clicked() {
+        if m.item(MenuItem::new(tr("Para baixo")).icon(Icon::ArrowDown).enabled(rail::can_step(&shape, room, 1))).clicked() {
             next = Some(rail::step(&shape, room, 1));
         }
         m.separator();
@@ -259,12 +254,12 @@ impl App {
                 next = Some(rail::move_to_folder(&shape, room, &f.id));
             }
         }
-        if m.item(MenuItem::new(tr("Nova pasta")).icon(Icon::Plus)).clicked() {
+        if m.item(MenuItem::new(tr("Nova pasta")).icon(Icon::Folder)).clicked() {
             let id = rail::new_folder_id(&crate::random_bytes(11));
             self.set_open(&id, true);
             next = Some(rail::new_folder(&shape, room, &id));
         }
-        if inside.is_some() && m.item(MenuItem::new(tr("Tirar da pasta")).icon(Icon::X)).clicked() {
+        if inside.is_some() && m.item(MenuItem::new(tr("Tirar da pasta")).icon(Icon::LogOut)).clicked() {
             next = Some(rail::take_out(&shape, room));
         }
         if let Some(n) = next {
@@ -504,7 +499,7 @@ impl App {
             });
             if let Some(e) = &s.error {
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new(e).size(13.0).color(p.destructive));
+                ui.label(egui::RichText::new(e).font(ds::body(ds::weight::REGULAR)).color(p.destructive));
             }
             if save && !s.busy {
                 (s.busy, s.error) = (true, None);

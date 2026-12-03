@@ -135,7 +135,7 @@ impl<'t> Input<'t> {
             } else {
                 TextEdit::singleline(self.text).min_size(vec2(0.0, self.size.height()))
             };
-            te = te.hint_text(hint).font(font(sm.size, weight::REGULAR)).frame(frame).desired_width(width); // the outer width: egui counts the frame's margin inside it
+            te = te.hint_text(hint).font(font(sm.size, weight::REGULAR)).frame(frame).desired_width(width); // the outer width (egui counts the margin in it): `w-full`
             if let Some(id) = self.id {
                 te = te.id(id);
             }

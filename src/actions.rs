@@ -149,7 +149,7 @@ impl App {
         self.room.as_ref().and_then(|r| r.live.as_ref()).map(|l| l.me.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| self.me.clone())
     }
 
-    fn name_of(&self, email: &str) -> String {
+    pub(crate) fn name_of(&self, email: &str) -> String {
         if email == self.me_email() {
             return tr("você").into();
         }
@@ -513,18 +513,16 @@ impl App {
     /// lastEditable (yours, not an agent's, not deleted, with text). False when there is none.
     pub fn edit_last(&mut self) -> bool {
         let me = self.me_email();
-        // the message list's rule (main.rs messages): its thread, and the search filter when one is typed
+        // the message list's rule (main.rs messages): its thread (the chat is never filtered)
         let thread = match &self.view {
             crate::View::Main => "main",
             crate::View::Epic(e) => e.as_str(),
         };
-        let q = self.search.to_lowercase();
         let last = self.room.as_ref().and_then(|r| {
             r.messages
                 .iter()
                 .rev()
                 .filter(|m| m.epic_id.as_deref().unwrap_or("main") == thread)
-                .filter(|m| q.is_empty() || m.text.to_lowercase().contains(&q) || m.from.to_lowercase().contains(&q))
                 .find(|m| author(m) == me && !m.by_agent && !m.deleted && !m.text.is_empty())
                 .map(|m| (m.id, m.text.clone()))
         });
