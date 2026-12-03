@@ -6,7 +6,7 @@ pub mod tokens;
 
 use egui::{FontFamily, FontId};
 
-pub use tokens::weight;
+pub use tokens::{radius, weight};
 
 /// The egui family for a weight. Inter is embedded at 400, 500 and 600 (the only weights the web uses: its
 /// `font-medium` and `font-semibold` are both 500, `font-bold` is 600); anything else snaps to the nearest one.
@@ -37,7 +37,7 @@ pub const ITALIC_FAMILY: &str = "italic";
 
 #[cfg(test)]
 mod tests {
-    use super::tokens::{self, radius, text};
+    use super::tokens::{self, text};
     use super::*;
     use sha2::{Digest, Sha256};
 

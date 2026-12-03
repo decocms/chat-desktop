@@ -11,6 +11,7 @@
 //! An agent row's hover card says model · person, repo · status, and its context and plan limits as meters.
 
 use crate::App;
+use crate::ds::radius;
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::jobs::{self, Job};
@@ -90,7 +91,7 @@ fn xs_button(painter: &egui::Painter, right: f32, cy: f32, label: &str, fill: Op
     let g = painter.layout_no_wrap(label.into(), crate::md::semibold(12.0), p.foreground);
     let r = Rect::from_min_max(pos2(right - g.size().x - 12.0, cy - 12.0), pos2(right, cy + 12.0));
     if let Some(f) = fill {
-        painter.rect_filled(r, 6.0, f);
+        painter.rect_filled(r, radius::SM, f);
     }
     painter.galley(r.center() - g.size() / 2.0, g, p.foreground);
     r
@@ -253,7 +254,7 @@ impl App {
                 let email = a["email"].as_str().unwrap_or("").to_string();
                 let (row, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
                 if ui.rect_contains_pointer(row) {
-                    ui.painter().rect_filled(row, 8.0, p.accent);
+                    ui.painter().rect_filled(row, radius::MD, p.accent);
                 }
                 let face = Rect::from_center_size(pos2(row.left() + 18.0, row.center().y), Vec2::splat(20.0));
                 crate::avatar::paint(ui.ctx(), ui.painter(), face, &email);
@@ -261,7 +262,7 @@ impl App {
                 let deny = Rect::from_center_size(pos2(x - 12.0, row.center().y), Vec2::splat(24.0));
                 let deny_resp = ui.interact(deny, egui::Id::new(("req_deny", &email)), Sense::click());
                 if deny_resp.hovered() {
-                    ui.painter().rect_filled(deny, 6.0, p.muted);
+                    ui.painter().rect_filled(deny, radius::SM, p.muted);
                 }
                 icons::paint(ui.painter(), deny.shrink(5.0), Icon::X, 14.0, p.muted_fg);
                 let ok = xs_button(ui.painter(), deny.left() - 4.0, row.center().y, tr("liberar"), Some(p.muted), p);
@@ -375,7 +376,7 @@ impl App {
                 let (row, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
                 let hot = ui.rect_contains_pointer(row);
                 if hot {
-                    ui.painter().rect_filled(row, 8.0, p.accent);
+                    ui.painter().rect_filled(row, radius::MD, p.accent);
                 }
                 let face = Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), Vec2::splat(32.0));
                 crate::avatar::paint(ui.ctx(), ui.painter(), face, email);
@@ -394,7 +395,7 @@ impl App {
                     let xr = Rect::from_center_size(pos2(x - 12.0, row.center().y), Vec2::splat(24.0));
                     let xresp = ui.interact(xr, egui::Id::new(("member_rm", email)), Sense::click());
                     if xresp.hovered() {
-                        ui.painter().rect_filled(xr, 6.0, theme::mix(p.accent, p.bad, 0.15));
+                        ui.painter().rect_filled(xr, radius::SM, theme::mix(p.accent, p.bad, 0.15));
                     }
                     icons::paint(ui.painter(), xr.shrink(5.0), Icon::X, 14.0, p.bad);
                     if mine {
@@ -471,7 +472,7 @@ impl App {
         let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
         let r = Rect::from_min_size(pos2(outer.left() + 36.0, outer.top()), vec2(w, h));
         if resp.hovered() {
-            ui.painter().rect_filled(r, 8.0, p.accent);
+            ui.painter().rect_filled(r, radius::MD, p.accent);
         }
         let painter = ui.painter();
         let fade = |c: Color32| if a.on { c } else { theme::mix(p.background, c, 0.6) };
@@ -558,7 +559,7 @@ impl App {
         let w = 256.0;
         let pos = pos2((row.left() - 8.0 - w).max(8.0), row.top());
         let area = egui::Area::new(egui::Id::new("agent_card")).order(egui::Order::Tooltip).fixed_pos(pos).interactable(false).show(ctx, |ui| {
-            egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(10.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+            egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::CONTROL).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
                 ui.set_width(w - 24.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(egui::RichText::new(format!("{model} · {person}")).font(crate::md::semibold(12.0)).color(p.foreground));

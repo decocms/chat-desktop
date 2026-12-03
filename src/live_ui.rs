@@ -4,6 +4,7 @@
 //! older-page request when the list is scrolled to the top, and the bench checks of all that.
 
 use crate::api::{Message, Room, RoomRef};
+use crate::ds::radius;
 use crate::live::{Ack, Extra, Receipt, agent_of};
 use crate::md::bold;
 use crate::probe::Hits;
@@ -375,8 +376,8 @@ pub fn count_badge(painter: &egui::Painter, corner: egui::Pos2, n: u32, p: &Pale
     let g = painter.layout_no_wrap(n.to_string(), FontId::proportional(11.0), p.destructive_fg);
     let w = (g.size().x + 8.0).max(16.0);
     let rect = Rect::from_min_max(corner - vec2(w, 16.0), corner);
-    painter.rect_filled(rect.expand(2.0), 10.0, p.sidebar);
-    painter.rect_filled(rect, 8.0, p.destructive);
+    painter.rect_filled(rect.expand(2.0), radius::CONTROL, p.sidebar);
+    painter.rect_filled(rect, radius::MD, p.destructive);
     painter.galley(rect.center() - g.size() / 2.0, g, p.destructive_fg);
     rect
 }

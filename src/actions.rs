@@ -6,6 +6,7 @@
 //! write has one. The bench's `write_*` checks drive these through probe steps (`probe_script`).
 
 use crate::api::{Message, Room, display_text};
+use crate::ds::radius;
 use crate::icons::{self, Icon};
 use crate::md::semibold;
 use crate::probe::{Step, key, steps, text, wait};
@@ -247,7 +248,7 @@ impl App {
             ui.set_min_size(rect.size()); // the layer takes the pointer only over what it holds
             let painter = ui.painter();
             painter.add(egui::epaint::RectShape::filled(rect.translate(vec2(0.0, 2.0)), 99.0, Color32::from_black_alpha(14)).with_blur_width(8.0));
-            painter.rect(rect, 99.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+            painter.rect(rect, radius::BUTTON, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
             let mut x = rect.left() + 4.0;
             for (i, (item, tip)) in items.iter().enumerate() {
                 if i == split && split > 0 {
@@ -321,7 +322,7 @@ impl App {
                     let r = Rect::from_min_size(at + vec2(4.0 + (i % cols) as f32 * 32.0, 4.0 + (i / cols) as f32 * 32.0), Vec2::splat(32.0));
                     let resp = ui.interact(r, egui::Id::new(("pick", id, i)), Sense::click()).on_hover_text(trf("Reagir com {emoji}", &[("emoji", e)]));
                     if resp.hovered() {
-                        ui.painter().rect_filled(r.shrink(2.0), 8.0, p.accent);
+                        ui.painter().rect_filled(r.shrink(2.0), radius::MD, p.accent);
                     }
                     crate::emoji::paint(ui, Rect::from_center_size(r.center(), Vec2::splat(22.0)), e);
                     self.hits.insert(format!("pick_{e}"), r);
@@ -346,7 +347,7 @@ impl App {
             egui::Area::new(egui::Id::new(("more", id))).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
             ui.set_min_size(mr.size()); // the layer takes the pointer only over what it holds
                 ui.painter().add(egui::epaint::RectShape::filled(mr.translate(vec2(0.0, 2.0)), 10.0, Color32::from_black_alpha(14)).with_blur_width(8.0));
-                ui.painter().rect(mr, 10.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                ui.painter().rect(mr, radius::CONTROL, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                 let mut y = at.y + 4.0;
                 for (k, label) in &menu {
                     if *k == "delete" && menu.len() > 1 {
@@ -357,7 +358,7 @@ impl App {
                     y += 32.0;
                     let resp = ui.interact(r, egui::Id::new(("menu", id, *k)), Sense::click());
                     if resp.hovered() {
-                        ui.painter().rect_filled(r, 6.0, p.accent);
+                        ui.painter().rect_filled(r, radius::SM, p.accent);
                     }
                     let fg = if *k == "delete" { Color32::from_rgb(0xdf, 0x22, 0x25) } else { p.foreground };
                     let icon = match *k {
@@ -510,7 +511,7 @@ impl App {
         }
         let r = Frame::new()
             .fill(p.muted)
-            .corner_radius(10.0)
+            .corner_radius(radius::CONTROL)
             .stroke(Stroke::new(1.0, if focused { p.subtle_fg } else { p.input }))
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
@@ -576,7 +577,7 @@ impl App {
         let x = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(22.0));
         let resp = ui.interact(x, egui::Id::new("reply_cancel"), Sense::click()).on_hover_text(tr("Cancelar resposta"));
         if resp.hovered() {
-            ui.painter().rect_filled(x, 6.0, p.accent);
+            ui.painter().rect_filled(x, radius::SM, p.accent);
         }
         icons::paint(ui.painter(), x, Icon::X, 14.0, if resp.hovered() { p.foreground } else { p.muted_fg });
         ui.painter().rect_filled(Rect::from_min_size(pos2(rect.left(), rect.bottom() - 1.0), vec2(w, 1.0)), 0.0, p.border);
@@ -625,7 +626,7 @@ impl App {
                 let r = Frame::new()
                     .stroke(Stroke::new(1.0, if on { p.primary } else { p.input }))
                     .fill(fill)
-                    .corner_radius(10.0)
+                    .corner_radius(radius::CONTROL)
                     .inner_margin(Margin::symmetric(12, 6))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -644,7 +645,7 @@ impl App {
                     self.hits.insert(format!("choice_{i}"), r.rect);
                 }
                 if r.hovered() && actionable && !on {
-                    ui.painter().rect_filled(r.rect, 10.0, p.accent.gamma_multiply(0.5));
+                    ui.painter().rect_filled(r.rect, radius::CONTROL, p.accent.gamma_multiply(0.5));
                 }
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && actionable {
                     click = Some((i, !on));
@@ -685,7 +686,7 @@ impl App {
             let ok = display_text(&a.text).trim().to_lowercase().starts_with("aprov");
             let t = crate::local_time(&a.at).map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
             let line = format!("{} · {t}", trf(if ok { "✓ Aprovado por {who}" } else { "✕ Negado por {who}" }, &[("who", &self.name_of(&author(a)))]));
-            Frame::new().fill(p.muted).stroke(Stroke::new(1.0, p.border)).corner_radius(10.0).inner_margin(Margin::same(12)).show(ui, |ui| {
+            Frame::new().fill(p.muted).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::CONTROL).inner_margin(Margin::same(12)).show(ui, |ui| {
                 ui.label(RichText::new(line).size(14.0));
             });
             return;
@@ -701,7 +702,7 @@ impl App {
                 let r = Frame::new()
                     .stroke(Stroke::new(1.0, if primary && actionable { p.primary } else { p.input }))
                     .fill(fill)
-                    .corner_radius(10.0)
+                    .corner_radius(radius::CONTROL)
                     .inner_margin(Margin::symmetric(14, 7))
                     .show(ui, |ui| ui.label(RichText::new(tr(v)).size(14.0).color(fg)))
                     .response
@@ -760,10 +761,10 @@ impl App {
                 let pct = if sum > 0 { (100 * counts[i] + sum / 2) / sum } else { 0 };
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 36.0), if can_vote { Sense::click() } else { Sense::hover() });
                 let (bg, bar, edge) = if mine { (PURPLE.gamma_multiply(0.15), PURPLE.gamma_multiply(0.25), PURPLE.gamma_multiply(0.6)) } else { (p.muted, p.input, Color32::TRANSPARENT) };
-                ui.painter().rect(r, 8.0, if resp.hovered() && can_vote { bg.gamma_multiply(1.6) } else { bg }, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+                ui.painter().rect(r, radius::MD, if resp.hovered() && can_vote { bg.gamma_multiply(1.6) } else { bg }, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
                 let mut fill = r;
                 fill.set_width(r.width() * pct as f32 / 100.0);
-                ui.painter().rect_filled(fill, 8.0, bar);
+                ui.painter().rect_filled(fill, radius::MD, bar);
                 let mut x = r.left() + 12.0;
                 if (closed && counts[i] > 0 && counts[i] == max) || mine {
                     icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 8.0, r.center().y), Vec2::splat(16.0)), Icon::Check, 14.0, p.foreground);
@@ -845,7 +846,7 @@ impl App {
         };
         let (mut yes, mut no) = (false, false);
         // the web's AlertDialog: 24 pt padding, rounded 16, title 18 semibold, pill buttons (outlined Cancelar, red action)
-        let frame = egui::Frame::new().fill(p.popover).stroke(Stroke::new(1.0, p.border)).corner_radius(16.0).inner_margin(24.0)
+        let frame = egui::Frame::new().fill(p.popover).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::SURFACE).inner_margin(24.0)
             .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 32, spread: 0, color: Color32::from_black_alpha(60) });
         let modal = egui::Modal::new(egui::Id::new("confirm")).frame(frame).show(ctx, |ui| {
             ui.set_width(460.0);
@@ -858,7 +859,7 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui.spacing_mut().button_padding = vec2(16.0, 6.0);
-                let pill = |text: RichText| egui::Button::new(text).corner_radius(999.0).min_size(vec2(0.0, 32.0));
+                let pill = |text: RichText| egui::Button::new(text).corner_radius(radius::BUTTON).min_size(vec2(0.0, 32.0));
                 let r = ui.add(pill(RichText::new(ok).size(14.0).color(p.destructive_fg)).fill(p.destructive).stroke(Stroke::NONE));
                 self.hits.insert("confirm_ok".into(), r.rect);
                 yes = r.clicked() || ui.input(|i| i.key_pressed(Key::Enter));

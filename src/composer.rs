@@ -5,6 +5,7 @@
 //! `@par` suggests people of the room and @room, `:sho` emoji (same list, keys and close rules as the web).
 //! Drafts are kept per room and thread, across launches (the web keeps them in IndexedDB).
 
+use crate::ds::radius;
 use crate::emoji;
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
@@ -443,7 +444,7 @@ impl App {
                                     let sel = i == self.comp.pick_at % items.len();
                                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(260.0), 32.0), Sense::click());
                                     if sel || resp.hovered() {
-                                        ui.painter().rect_filled(r, 8.0, p.accent);
+                                        ui.painter().rect_filled(r, radius::MD, p.accent);
                                     }
                                     let x = r.left() + 8.0;
                                     match pick.emoji {
@@ -488,7 +489,7 @@ impl App {
             for f in &self.comp.files {
                 let h = if f.thumb.is_some() { 132.0 } else { 72.0 };
                 let (r, _) = ui.allocate_exact_size(vec2(128.0, h), Sense::hover());
-                ui.painter().rect(r, 10.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                ui.painter().rect(r, radius::CONTROL, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                 let mut y = r.top() + 8.0;
                 match &f.thumb {
                     Some(t) => {
@@ -564,7 +565,7 @@ impl App {
                     for (i, (e, name)) in picks.iter().enumerate() {
                         let (r, resp) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
                         if resp.hovered() {
-                            ui.painter().rect_filled(r, 8.0, p.accent);
+                            ui.painter().rect_filled(r, radius::MD, p.accent);
                         }
                         emoji::paint(ui, egui::Rect::from_center_size(r.center(), Vec2::splat(22.0)), e);
                         if i == 0 {
@@ -597,7 +598,7 @@ impl App {
 fn menu_row(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(220.0), 32.0), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(r, 8.0, p.accent);
+        ui.painter().rect_filled(r, radius::MD, p.accent);
     }
     ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.0), p.foreground);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)

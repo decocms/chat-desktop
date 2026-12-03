@@ -3,6 +3,7 @@
 //! Look: dataviz rules — 2 px lines, 10% area wash, ≤24 px bars with a 4 px round end and 2 px gaps,
 //! hairline grid, round ticks, a crosshair tooltip with every series at x, direct end labels when they fit.
 
+use crate::ds::radius;
 use crate::md::semibold;
 use crate::theme::Palette;
 use egui::epaint::{Mesh, PathShape, PathStroke};
@@ -324,7 +325,7 @@ fn tooltip(ui: &Ui, at: Pos2, head: &str, rows: &[(Color32, String, String)], p:
     o.y = o.y.clamp(screen.min.y + 4.0, (screen.max.y - h - 4.0).max(screen.min.y + 4.0));
     let r = Rect::from_min_size(o, vec2(w, h));
     painter.add(egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(28) }.as_shape(r, 8.0));
-    painter.rect(r, 8.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    painter.rect(r, radius::MD, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     let mut y = r.min.y + 8.0;
     painter.galley(pos2(r.min.x + 10.0, y), head, p.foreground);
     y += 22.0;

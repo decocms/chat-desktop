@@ -2,7 +2,7 @@
 //! **bold**, `code`, [links](url). Raw HTML is shown as text, never interpreted.
 // ponytail: line-based, no tables or nesting; swap for pulldown-cmark when docs need tables.
 
-use crate::ds::{self, weight};
+use crate::ds::{self, radius, weight};
 use crate::theme::Palette;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, RichText, Ui};
@@ -440,7 +440,7 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
                 }
                 egui::Frame::new()
                     .fill(p.muted)
-                    .corner_radius(8.0)
+                    .corner_radius(radius::MD)
                     .inner_margin(if chat { 12.0 } else { 8.0 })
                     .show(ui, |ui| {
                         if chat {
