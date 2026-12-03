@@ -1014,10 +1014,12 @@ pub struct Command {
 
 /// The room command for `act` on `card` (None: it does not apply to this item, as the web's guards).
 pub fn command(card: &Card, act: &Act, client_id: &str) -> Option<Command> {
+    // a wait read without its thread is the room's main thread (the server writes "main"; the lenient read may not)
+    let thread_of = |w: &Wait| if w.thread.is_empty() { "main".to_string() } else { w.thread.clone() };
     let out = |w: &Wait, cmd: Value, notice: &'static str| Command {
         card: card.key.clone(),
         book: w.book_id.clone(),
-        thread: if w.thread.is_empty() { "main".into() } else { w.thread.clone() },
+        thread: thread_of(w),
         cmd,
         hide: format!("{}/{}", w.book_id, w.r#ref),
         notice,
@@ -1032,7 +1034,7 @@ pub fn command(card: &Card, act: &Act, client_id: &str) -> Option<Command> {
             let w = card.wait.as_ref().filter(|_| card.kind == Kind::Claude)?;
             let id: i64 = w.r#ref.strip_prefix('a').filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()?;
             card.choices.as_ref().filter(|c| !c.multi && !c.closed && c.options.contains(value))?;
-            let cmd = serde_json::json!({"t": "msg", "thread": w.thread, "text": value, "files": [], "reply_to": id, "client_id": client_id});
+            let cmd = serde_json::json!({"t": "msg", "thread": thread_of(w), "text": value, "files": [], "reply_to": id, "client_id": client_id});
             Some(out(w, cmd, "Resposta enviada"))
         }
         Act::CompleteTask => {
@@ -1115,7 +1117,11 @@ impl Inbox {
     /// A new answer: what was sent and is gone from it shows again if it ever comes back.
     pub fn answered(&mut self, data: InboxResult, now: Instant) {
         let present: HashSet<String> =
-            data.waits.iter().chain(&data.threads).map(|w| format!("{}/{}", w.book_id, w.r#ref)).chain(data.mentions.iter().map(|m| format!("{}/d{}", m.book_id, m.msg_id))).collect();
+            data.waits.iter().chain(&data.threads).map(|w| format!("{}/{}", w.book_id, w.r#ref))
+                .chain(data.mentions.iter().map(|m| format!("{}/d{}", m.book_id, m.msg_id)))
+                // a task Concluir hid (`book/t<task>`): hidden while the answer still lists it as open
+                .chain(data.tasks.iter().map(|t| format!("{}/t{}", t.book_id, t.task_id)))
+                .collect();
         let hidden = &mut self.hidden;
         self.sent.retain(|(k, at)| {
             let keep = present.contains(k) && now.duration_since(*at) < SENT_HOLD;
@@ -1227,6 +1233,9 @@ impl Inbox {
 
     /// j/k: the cursor one row down / up (from none: the first row).
     pub fn step(&mut self, order: &[Card], down: bool) {
+        if order.is_empty() {
+            return;
+        }
         let at = self.cursor.as_ref().and_then(|k| order.iter().position(|c| &c.key == k)).map_or(-1, |i| i as i64);
         let to = (at + if down { 1 } else { -1 }).clamp(0, order.len() as i64 - 1);
         if let Some(c) = order.get(to.max(0) as usize) {
@@ -1257,6 +1266,9 @@ impl Inbox {
         let mut clears = vec![];
         let mut fold = vec![];
         for c in cards {
+            if self.leaving.contains_key(&c.key) {
+                continue; // already on its way out
+            }
             self.selected.remove(&c.key);
             let act = match c.kind {
                 Kind::Task => Some(Act::CompleteTask),
@@ -1678,6 +1690,38 @@ mod tests {
         assert!(!inbox.lists().tasks.iter().any(|c| c.key == task.key), "taken: gone");
         assert_eq!(inbox.notice(t0 + NOTICE / 2), Some(tr("Tarefa concluída")));
         assert_eq!(inbox.notice(t0 + NOTICE), None, "2.4 s");
+    }
+
+    #[test]
+    fn review_fixes_empty_tab_concluded_task_and_threadless_wait() {
+        // j / ↓ on an empty tab: nothing to move to (no panic)
+        let mut inbox = Inbox { data: Some(demo(1e12)), ..Default::default() };
+        inbox.step(&[], true);
+        inbox.step(&[], false);
+        assert_eq!(inbox.cursor, None);
+        // a task Concluir hid stays hidden while the next answers still list it (the room is slower than /api/inbox)
+        let t0 = Instant::now();
+        let order = inbox.lists().tasks;
+        let task = order.iter().find(|c| c.kind == Kind::Task).unwrap().clone();
+        let cmd = inbox.done(std::slice::from_ref(&task), &order, t0).remove(0);
+        inbox.acted(&cmd, true, t0);
+        inbox.answered(demo(1e12), t0 + Duration::from_secs(1));
+        assert!(!inbox.lists().tasks.iter().any(|c| c.key == task.key), "still hidden after a new answer");
+        let mut done = demo(1e12);
+        done.tasks.retain(|t| format!("{}/t{}", t.book_id, t.task_id) != cmd.hide);
+        inbox.answered(done, t0 + Duration::from_secs(2));
+        assert!(!inbox.hidden.contains(&cmd.hide), "let go once the answer drops it");
+        // a choice on a wait read without its thread answers in main
+        let mut claude = demo_cards().into_iter().find(|c| c.kind == Kind::Claude).unwrap();
+        claude.wait.as_mut().unwrap().thread = String::new();
+        let c = command(&claude, &Act::Choose("Permitir".into()), "cid").unwrap();
+        assert_eq!((c.thread.as_str(), c.cmd["thread"].as_str()), ("main", Some("main")));
+        // ✓ twice on a row still folding: once
+        let mut inbox = Inbox { data: Some(demo(1e12)), ..Default::default() };
+        let order = inbox.lists().foryou;
+        inbox.done(std::slice::from_ref(&order[0]), &order, t0);
+        inbox.done(std::slice::from_ref(&order[0]), &order, t0);
+        assert_eq!(inbox.trace.iter().filter(|t| t.starts_with("fold")).count(), 1);
     }
 
     #[test]

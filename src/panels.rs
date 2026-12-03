@@ -779,7 +779,7 @@ impl App {
         let tg = line(when, FontId::proportional(12.0), p.muted_fg, 120.0);
         let fresh = fresh && c.kind != Kind::Task && c.ts > 0.0;
         let tw = if tg.size().x > 0.0 { tg.size().x + 8.0 } else { 0.0 } + if fresh { 12.0 } else { 0.0 };
-        if !(hovered || focused) {
+        if !((hovered || focused) && can_check) {
             painter.galley(pos2(right - tg.size().x, l1 - tg.size().y / 2.0 + 1.0), tg.clone(), p.muted_fg);
             if fresh {
                 let gap = if tg.size().x > 0.0 { 6.0 } else { 0.0 };
@@ -1018,9 +1018,12 @@ impl App {
                         act = Some(inbox::Act::Choose(o.clone()));
                     }
                 }
-                let b = ui.add(small(Button::new(c.done_label()).variant(Variant::Outline).leading(Icon::Check)));
-                self.hits.insert("home_ack".into(), b.rect);
-                ack = b.clicked();
+                // only where ✓ does something (a task / thread is Concluir; else what it clears), off while it leaves
+                if matches!(c.kind, Kind::Task | Kind::Thread) || !c.clears().is_empty() {
+                    let b = ui.add(small(Button::new(c.done_label()).variant(Variant::Outline).leading(Icon::Check)).enabled(!self.inbox.leaving.contains_key(&c.key)));
+                    self.hits.insert("home_ack".into(), b.rect);
+                    ack = b.clicked();
+                }
             });
         });
         if ack {
