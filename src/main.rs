@@ -3156,7 +3156,7 @@ impl App {
         }
         let body_w = row_w - 24.0 - 56.0;
         // a person's photo and name open your DM with them (as People's names do); not an agent's, nor yours
-        let dm_with = !cont && !agent && !is_vibe && self.live && email.contains('@') && email != self.me_email();
+        let dm_with = !cont && !agent && !is_vibe && self.live && !self.nav.busy && email.contains('@') && email != self.me_email();
         let dm_tip = i18n::trf("Abrir conversa com {name}", &[("name", &name)]);
         let mut open_dm = false;
         let mut author = None;
@@ -3287,7 +3287,7 @@ impl App {
         if let Some(rect) = author.filter(|_| self.probe.is_some() && std::env::var("DECO_PROBE_MSG").ok() == Some(email.clone())) {
             self.hits.insert("target_author".into(), rect);
         }
-        if open_dm && !self.nav.busy {
+        if open_dm {
             self.open_dm(&email);
         }
         // the bar is its own layer on top: test the pointer itself (rect_contains_pointer is false under another layer)
