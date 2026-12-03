@@ -236,6 +236,71 @@ pub fn read(link: &AppLink) -> Option<Resolution> {
     None
 }
 
+/// A thread of any of your rooms that `GET /api/search` found (shared/schemas.ts SearchResult `epics`).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FoundThread {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub done: bool,
+    pub room_id: String,
+    /// The room's title.
+    pub room: String,
+}
+
+#[derive(Deserialize)]
+struct SearchAnswer {
+    #[serde(default)]
+    epics: Vec<FoundThread>,
+}
+
+enum Searched {
+    Asking,
+    Known(Vec<FoundThread>),
+    /// Failed (offline, rate limited): asked again after a while.
+    Failed(Instant),
+}
+
+static SEARCHES: LazyLock<Mutex<HashMap<String, Searched>>> = LazyLock::new(Default::default);
+
+/// The threads of all your rooms whose title has `query` (folded, 2 characters or more: the server's minimum), asked
+/// once per query. While a query is on its way, the answer to its longest known prefix stands in (the caller filters
+/// it by the full query), so the list doesn't empty out as you type.
+pub fn search_threads(query: &str) -> Vec<FoundThread> {
+    if query.chars().count() < 2 {
+        return vec![];
+    }
+    let mut asked = SEARCHES.lock().unwrap_or_else(|e| e.into_inner());
+    let ask = match asked.get(query) {
+        None => true,
+        Some(Searched::Failed(at)) => at.elapsed() > Duration::from_secs(30),
+        Some(_) => false,
+    };
+    if ask {
+        asked.insert(query.to_string(), Searched::Asking);
+        let q = query.to_string();
+        std::thread::spawn(move || {
+            let path = format!("/api/search?q={}", crate::person::url_encode(&q));
+            let got = crate::person::saved(own_origin(), |p| p.get(&path)).ok().and_then(|v| serde_json::from_value::<SearchAnswer>(v).ok());
+            let answer = got.map_or_else(|| Searched::Failed(Instant::now()), |a| Searched::Known(a.epics));
+            SEARCHES.lock().unwrap_or_else(|e| e.into_inner()).insert(q, answer);
+            if let Some(ctx) = CTX.get() {
+                ctx.request_repaint();
+            }
+        });
+    }
+    let mut cut = query.len();
+    loop {
+        if let Some(Searched::Known(found)) = asked.get(&query[..cut]) {
+            return found.clone();
+        }
+        match query[..cut].char_indices().last() {
+            Some((i, _)) if query[..i].chars().count() >= 2 => cut = i,
+            _ => return vec![],
+        }
+    }
+}
+
 /// The links to this app in `text`, as (start, end) char indices and the place (model.ts appLinksIn).
 pub fn links_in(text: &str) -> Vec<(usize, usize, AppLink)> {
     let mut out = vec![];

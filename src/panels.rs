@@ -1253,10 +1253,11 @@ impl App {
             job.wrap = egui::text::TextWrapping::truncate_at_width(tw);
             ui.fonts_mut(|fo| fo.layout_job(job))
         };
-        let (gn, gm) = (line(name.clone(), 15.0, p.foreground), line(meta, 14.0, p.muted_fg));
-        let th = 23.0 + 20.0; // text-base / text-sm line heights
-        ui.painter().galley(pos2(tx, body.center().y - th / 2.0 + (23.0 - gn.size().y) / 2.0), gn, p.foreground);
-        ui.painter().galley(pos2(tx, body.center().y - th / 2.0 + 23.0 + (20.0 - gm.size().y) / 2.0), gm, p.muted_fg);
+        // the app's text is 14 (the name), meta 12 (size and kind)
+        let (gn, gm) = (line(name.clone(), 14.0, p.foreground), line(meta, 12.0, p.muted_fg));
+        let th = 20.0 + 16.0; // their line heights
+        ui.painter().galley(pos2(tx, body.center().y - th / 2.0 + (20.0 - gn.size().y) / 2.0), gn, p.foreground);
+        ui.painter().galley(pos2(tx, body.center().y - th / 2.0 + 20.0 + (16.0 - gm.size().y) / 2.0), gm, p.muted_fg);
         self.hits.entry("file_card".into()).or_insert(r);
         let mut x = r.right() - 10.0 - icons_w;
         let mut acts = [false; 2];

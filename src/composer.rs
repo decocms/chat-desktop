@@ -56,11 +56,20 @@ pub struct Pick {
     pub parent: Option<String>,
 }
 
-/// What `#sal` can name: your rooms, and the open room's threads that aren't done (the web's roomPicks).
+/// A thread `#sal` can name: its room (id, title) and its own (id, title).
+pub struct PlaceThread {
+    pub room: String,
+    pub room_title: String,
+    pub id: String,
+    pub title: String,
+}
+
+/// What `#sal` can name: your rooms, then threads that aren't done from all of them: the open room's and the other
+/// rooms the app has read (at once), then what the server's search finds in the rest (`search`, 2 letters or more).
 pub struct Places<'a> {
     pub rooms: &'a [(String, String)],
-    pub here: (&'a str, &'a str),
-    pub threads: &'a [(String, String)],
+    pub threads: &'a [PlaceThread],
+    pub search: &'a dyn Fn(&str) -> Vec<crate::applinks::FoundThread>,
     pub origin: &'a str,
 }
 
@@ -178,7 +187,8 @@ pub fn mention_picks(text: &str, caret: usize, members: &[String], names: &HashM
 }
 
 /// `#sal` before the caret (the web's roomPicks): after a space, `(` or the start. Your rooms whose title has it (up
-/// to 8), then this room's open threads (up to 12 in all); each inserts its link. Returns where the `#` sits.
+/// to 8), then open threads of all your rooms (up to 20 in all): the ones the app has, then the server's search; each
+/// inserts its link. Returns where the `#` sits.
 pub fn room_picks(text: &str, caret: usize, places: &Places) -> Option<(usize, Vec<Pick>)> {
     let before: Vec<char> = text.chars().take(caret).collect();
     let mut i = before.len();
@@ -197,15 +207,21 @@ pub fn room_picks(text: &str, caret: usize, places: &Places) -> Option<(usize, V
         .take(8)
         .map(|(id, t)| Pick { insert: format!("{}/b/{id} ", places.origin), label: t.clone(), room: Some(id.clone()), ..Default::default() })
         .collect();
-    for (id, t) in places.threads {
-        if items.len() >= 12 {
+    let found: Vec<PlaceThread> = (places.search)(&query)
+        .into_iter()
+        .filter(|f| !f.done)
+        .map(|f| PlaceThread { room: f.room_id, room_title: f.room, id: f.id, title: f.title })
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    for t in places.threads.iter().chain(found.iter()) {
+        if items.len() >= 20 {
             break;
         }
-        if t.trim().is_empty() || !matches(t) {
+        if t.title.trim().is_empty() || !matches(&t.title) || !seen.insert((t.room.as_str(), t.id.as_str())) {
             continue;
         }
-        let link = format!("{}/b/{}?t={} ", places.origin, places.here.0, crate::person::url_encode(id));
-        items.push(Pick { insert: link, label: t.clone(), room: Some(places.here.0.to_string()), parent: Some(places.here.1.to_string()), ..Default::default() });
+        let link = format!("{}/b/{}?t={} ", places.origin, t.room, crate::person::url_encode(&t.id));
+        items.push(Pick { insert: link, label: t.title.clone(), room: Some(t.room.clone()), parent: Some(t.room_title.clone()), ..Default::default() });
     }
     (!items.is_empty()).then(|| (i - 1, items))
 }
@@ -220,7 +236,7 @@ pub fn known_handles(members: &[String]) -> Vec<String> {
             _ => fold(m.split('@').next().unwrap_or("")),
         })
         .collect();
-    known.push("room".into());
+    known.extend(["room", "sala", "todos"].map(String::from));
     known
 }
 
@@ -567,16 +583,24 @@ impl App {
         self.composer_input(&ctx, focused);
         let (members, names) = self.room.as_ref().map(|r| (r.members.clone(), crate::panels::names(r))).unwrap_or_default();
         let rooms: Vec<(String, String)> = self.rooms.iter().map(|r| (r.room_id.clone(), r.title.clone())).collect();
-        let (here_id, here_title, threads) = self
+        // the open room's threads first, then the other rooms the app has read (warm, cached): not DMs
+        let threads: Vec<PlaceThread> = self
             .room
-            .as_ref()
-            .map(|r| {
-                let open = r.epics.iter().filter(|e| e.status != "done" && e.status != "dismissed").map(|e| (e.id.clone(), e.title.clone())).collect::<Vec<_>>();
-                (r.room_id.clone(), r.title.clone(), open)
+            .iter()
+            .chain(self.cache.list().iter().filter(|r| self.room.as_ref().is_none_or(|o| o.room_id != r.room_id)))
+            .filter(|r| self.rooms.iter().any(|x| x.room_id == r.room_id))
+            .flat_map(|r| {
+                let title = self.rooms.iter().find(|x| x.room_id == r.room_id).map_or_else(|| r.title.clone(), |x| x.title.clone());
+                r.epics.iter().filter(|e| e.status != "done" && e.status != "dismissed").map(move |e| PlaceThread {
+                    room: r.room_id.clone(),
+                    room_title: title.clone(),
+                    id: e.id.clone(),
+                    title: e.title.clone(),
+                })
             })
-            .unwrap_or_default();
+            .collect();
         let origin = jobs::origin();
-        let places = Places { rooms: &rooms, here: (&here_id, &here_title), threads: &threads, origin: &origin };
+        let places = Places { rooms: &rooms, threads: &threads, search: &crate::applinks::search_threads, origin: &origin };
         let picks = if focused { self.comp.picks(&self.draft, &members, &names, &self.me, &places) } else { None };
         let known = known_handles(&members);
         let mut chosen: Option<usize> = None;
@@ -673,7 +697,7 @@ impl App {
                                 }
                                 let w = ui.available_width() - 3.0 * 32.0 - 3.0 * 2.0;
                                 // FIELD_TYPE px-1.5, and the line centred in the 32 px control (min-h-8)
-                                let field_font = FontId::proportional(15.0);
+                                let field_font = FontId::proportional(14.0);
                                 let row_h = ui.fonts_mut(|f| f.row_height(&field_font));
                                 let pad_y = ((32.0 - row_h) / 2.0).round().max(0.0) as i8;
                                 // a known @mention is the chat's purple text on a purple/15 pill (ChatField's mirror)
@@ -724,7 +748,7 @@ impl App {
                                 let mut buf = ViewBuf { draft: &mut self.draft, view, tokens: tokens.clone(), fix: None };
                                 let out = egui::TextEdit::multiline(&mut buf)
                                     .id(id)
-                                    .hint_text(RichText::new(tr("Mensagem…")).size(15.0))
+                                    .hint_text(RichText::new(tr("Mensagem…")).size(14.0))
                                     .font(field_font.clone())
                                     // egui 0.36 takes the padding from the frame when one is given (margin() is then ignored)
                                     .frame(Frame::NONE.inner_margin(Margin::symmetric(6, pad_y)))
@@ -753,7 +777,7 @@ impl App {
                                     }
                                     caret = Some(at);
                                 }
-                                // rounded-sm bg-brand-purple/15 with ring-2 of the same: one rect 2 px out; a chip: rounded-md ring-3
+                                // bg-brand-purple/15: a link chip and an @mention alike, one rect 3 px out, rounded-md
                                 let fill = c.brand_purple.gamma_multiply(0.15);
                                 let mut shapes = vec![];
                                 let galley_rect = |a: usize, b: usize| {
@@ -761,9 +785,10 @@ impl App {
                                     let rb = out.galley.pos_from_cursor(egui::text::CCursor::new(b));
                                     ((ra.center().y - rb.center().y).abs() < 1.0).then(|| egui::Rect::from_min_max(ra.left_top(), rb.right_bottom()).translate(out.galley_pos.to_vec2()))
                                 };
+                                // a mention is drawn as the # chip: the same 3 px out and rounding
                                 for (a, b) in mention_spans(&view, &known) {
                                     if let Some(r) = galley_rect(a, b) {
-                                        shapes.push(egui::Shape::rect_filled(r.expand(2.0), radius::SM + 2.0, fill));
+                                        shapes.push(egui::Shape::rect_filled(r.expand(3.0), radius::SM + 3.0, fill));
                                     }
                                 }
                                 let mut marks = vec![];
@@ -867,8 +892,8 @@ impl App {
                                 _ if pick.parent.is_some() => ((pick.parent.clone().unwrap_or_default(), font(500, 14.0), p.muted_fg), Some((pick.label.clone(), font(500, 14.0), p.foreground))),
                                 _ if pick.room.is_some() => ((pick.label.clone(), font(500, 14.0), p.foreground), None),
                                 (Some(_), _) => ((pick.label.clone(), font(400, 14.0), p.muted_fg), None),
-                                (None, false) => ((pick.label.clone(), font(500, 14.0), p.foreground), Some((pick.detail.clone(), font(400, 12.0), p.muted_fg))),
-                                (None, true) => ((pick.detail.clone(), font(700, 14.0), p.foreground), Some((pick.label.clone(), font(400, 12.0), p.muted_fg))),
+                                (None, false) => ((pick.label.clone(), font(500, 14.0), p.foreground), Some((pick.detail.clone(), font(400, 14.0), p.muted_fg))),
+                                (None, true) => ((pick.detail.clone(), font(700, 14.0), p.foreground), Some((pick.label.clone(), font(400, 14.0), p.muted_fg))),
                             };
                             // truncated so a long name stays inside the popover in a narrow window
                             let room = (max_w - 8.0 - 24.0 - 8.0 - 8.0).max(40.0);
@@ -1103,7 +1128,7 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 for f in &self.comp.files {
                     let text_w = 112.0;
-                    let name = ui.painter().layout(f.name.clone(), FontId::proportional(12.0), p.foreground, text_w);
+                    let name = ui.painter().layout(f.name.clone(), FontId::proportional(14.0), p.foreground, text_w);
                     let (status, sc) = match &f.state {
                         Up::Uploading => (tr("Enviando…").to_string(), p.muted_fg),
                         Up::Ready(_) => (tr("Pronto").to_string(), p.muted_fg),
@@ -1245,6 +1270,27 @@ fn clipboard_png() -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::applinks::FoundThread;
+
+    #[test]
+    fn hash_lists_rooms_then_threads_of_all_rooms() {
+        let rooms = vec![("r1".to_string(), "Produto".to_string()), ("r2".to_string(), "Design".to_string())];
+        let t = |room: &str, rt: &str, id: &str, title: &str| PlaceThread { room: room.into(), room_title: rt.into(), id: id.into(), title: title.into() };
+        let threads = vec![t("r1", "Produto", "a1", "Deploy do app"), t("r2", "Design", "b1", "Deploy das telas")];
+        let search = |q: &str| {
+            assert_eq!(q, "de");
+            let f = |id: &str, title: &str, done: bool| FoundThread { id: id.into(), title: title.into(), done, room_id: "r3".into(), room: "Vendas".into() };
+            // one the app already has, one done, one new
+            vec![FoundThread { room_id: "r2".into(), room: "Design".into(), ..f("b1", "Deploy das telas", false) }, f("c1", "Deck antigo", true), f("c2", "Demo pro cliente", false)]
+        };
+        let places = Places { rooms: &rooms, threads: &threads, search: &search, origin: "https://x.test" };
+        let (at, items) = room_picks("veja #de", 8, &places).unwrap();
+        assert_eq!(at, 5);
+        let shown: Vec<(Option<&str>, &str)> = items.iter().map(|p| (p.parent.as_deref(), p.label.as_str())).collect();
+        assert_eq!(shown, vec![(None, "Design"), (Some("Produto"), "Deploy do app"), (Some("Design"), "Deploy das telas"), (Some("Vendas"), "Demo pro cliente")]);
+        assert_eq!(items[3].insert, "https://x.test/b/r3?t=c2 ");
+    }
+
     #[test]
     fn mentions_like_the_web() {
         let members = vec!["ana@x.test @ana".to_string(), "joao.silva@x.test @joao".to_string()];

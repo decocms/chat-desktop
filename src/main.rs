@@ -3113,10 +3113,10 @@ impl App {
             });
             return;
         };
-        md::set_mentions(&room.members, &self.me); // whose @handles light up in the messages below
+        let names = panels::names(&room);
+        md::set_mentions(&room.members, &names, &self.me); // who an @tag in the messages below names
         md::set_epics(room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
         // links to your rooms and this room's threads draw their chip at once (applinks.rs)
-        let names = panels::names(&room);
         applinks::set_local(
             ui.ctx(),
             self.rooms.iter().map(|r| (r.room_id.clone(), r.title.clone(), r.icon)),
@@ -3339,6 +3339,7 @@ impl App {
                             ui.add_space(-2.0);
                         }
                         let text = display_text(&m.text);
+                        md::set_author(&email, &self.name_of(&email)); // an @claude in it is this person's agent
                         if self.editing(m.id) {
                             self.edit_box(ui, m, body_w, p);
                         } else if m.deleted {
