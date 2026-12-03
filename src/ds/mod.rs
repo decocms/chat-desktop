@@ -31,6 +31,22 @@ pub fn family(w: u16) -> FontFamily {
     }
 }
 
+/// The app's text size (Rafael's rule, AGENTS.md "Type size"): names, row titles, previews, list labels, menu
+/// items, buttons, messages: `text-sm`, 14 px. Other sizes only for the listed exceptions.
+pub const BODY: f32 = text::SM.size;
+/// Timestamps and metadata (a time, "Online", a count beside a label, an email under a name): `text-xs`, 12 px.
+pub const META: f32 = text::XS.size;
+
+/// Body text at weight `w`.
+pub fn body(w: u16) -> FontId {
+    font(BODY, w)
+}
+
+/// Metadata text (regular).
+pub fn meta() -> FontId {
+    font(META, weight::REGULAR)
+}
+
 /// `size` px at weight `w`.
 pub fn font(size: f32, w: u16) -> FontId {
     FontId::new(size, family(w))
@@ -100,6 +116,7 @@ mod tests {
         assert_eq!((text::XS2.size, text::XS2.line_height), (11.0, 16.0));
         assert_eq!((text::XS.size, text::XS.line_height), (12.0, 16.0));
         assert_eq!((text::SM.size, text::SM.line_height), (14.0, 20.0));
+        assert_eq!((BODY, META), (14.0, 12.0));
         assert_eq!((text::BASE.size, text::BASE.line_height), (15.0, 23.0));
         assert_eq!(sp(3.0), 12.0);
         assert_eq!(family(weight::SEMIBOLD), family(weight::MEDIUM));
