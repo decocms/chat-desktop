@@ -7,6 +7,7 @@ mod apps;
 mod avatar;
 mod board;
 mod chart;
+mod company;
 mod cube;
 mod composer;
 mod doc_edit;
@@ -447,6 +448,8 @@ struct App {
     folders: Vec<rail::Folder>,
     /// The rail's folders on screen: open ones, a drag, a change not yet saved (folders.rs).
     rail_ui: folders::RailUi,
+    /// The rail's Salas da empresa (company.rs).
+    company: company::Company,
     room_menu: room_menu::RoomMenuUi,
     room_id: Option<String>,
     room: Option<Room>,
@@ -703,6 +706,7 @@ impl App {
             online: Default::default(),
             folders: cache.folders,
             room_menu: room_menu::RoomMenuUi::new(),
+            company: Default::default(),
             rail_ui: folders::RailUi::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default()),
             room_id,
             room,
@@ -2652,8 +2656,16 @@ impl App {
                 let mut y = full.bottom() - 28.0;
                 let search = format!("{} ({MOD_KEY}K)", i18n::tr("Buscar")); // RailButton: `${label} (${hint})`
                 // bottom up, the web's order top down: … search, guide (book-open-01 → /guide), new
-                for (icon, tip) in [(Icon::Plus, i18n::tr("Nova sala")), (Icon::BookOpen, i18n::tr("Guia do deco.chat")), (Icon::Search, search.as_str()), (Icon::Grid, i18n::tr("Início"))] {
+                // the grid is Salas da empresa (company.rs), above search, for a company email only; the cube is the home
+                for (icon, tip) in [(Icon::Plus, i18n::tr("Nova sala")), (Icon::BookOpen, i18n::tr("Guia do deco.chat")), (Icon::Search, search.as_str()), (Icon::Grid, "")] {
                     let r = egui::Rect::from_center_size(pos2(full.center().x, y), Vec2::splat(32.0));
+                    if matches!(icon, Icon::Grid) {
+                        if company::corporate_domain(&self.me).is_some() {
+                            self.company_button(ui, r, p);
+                            y -= 36.0;
+                        }
+                        continue;
+                    }
                     let resp = ui.interact(r, egui::Id::new(("rail_btn", y as i32)), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0);
                     if resp.hovered() {
                         ui.painter().rect_filled(r, radius::MD, p.sidebar_accent);
@@ -2665,7 +2677,7 @@ impl App {
                             Icon::Plus => self.nav.dialog = Some(panels::Dialog::NewRoom { text: String::new() }),
                             Icon::Search => self.nav.search.open(),
                             Icon::BookOpen => self.open_guide(),
-                            _ => self.toggle_home(),
+                            _ => {}
                         }
                     }
                     y -= 36.0;

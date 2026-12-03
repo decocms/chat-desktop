@@ -36,7 +36,7 @@ pub struct RoomMenuUi {
     notice: Option<(String, Instant)>,
     /// "Editar sala…" on a room that wasn't open: its dialog opens once the room is.
     edit_after_open: Option<String>,
-    /// DECO_NAV (screenshots): a state held open, `search:<query>`, `menu:<id>`, `edit:<id>`, `archive:<id>`, `leave:<id>`, `copied:<id>`, `guide:`.
+    /// DECO_NAV (screenshots): a state held open, `search:<query>`, `menu:<id>`, `edit:<id>`, `archive:<id>`, `leave:<id>`, `copied:<id>`, `guide:`, `company:`.
     pub hold: Option<(String, String)>,
     /// The rail's 📖 asked `/guide`, not answered yet.
     guide_wait: bool,
@@ -71,7 +71,7 @@ impl RoomMenuUi {
 /// DECO_NAV kinds: a rail menu held open (no wait once its room is listed), a dialog, notice or ⌘K it opens (waits
 /// until room_overlays opens it and drops the hold).
 const HELD_MENUS: [&str; 2] = ["menu", "menu-move"];
-const HELD_DIALOGS: [&str; 6] = ["edit", "archive", "leave", "copied", "search", "guide"];
+const HELD_DIALOGS: [&str; 7] = ["edit", "archive", "leave", "copied", "search", "guide", "company"];
 
 pub enum RoomDialog {
     /// `tint_was`: the rail's tint before the last pick, put back if the server refuses it. `focus`: the name field
@@ -278,6 +278,10 @@ impl App {
     /// Once a frame: DECO_NAV's held state, "Editar sala…" after its room opened, the dialogs and the foot's pill.
     pub(crate) fn room_overlays(&mut self, ctx: &egui::Context, p: &Palette) {
         // DECO_NAV=search:<query>: ⌘K open on that query, once /api/me's rooms are here
+        // DECO_NAV=company: Salas da empresa open, once /api/me is here
+        if self.room_menu.hold.as_ref().is_some_and(|(k, _)| k == "company") && self.company_hold() {
+            self.room_menu.hold = None;
+        }
         // DECO_NAV=guide: the rail's 📖, once /api/me is here
         if self.room_menu.hold.as_ref().is_some_and(|(k, _)| k == "guide") && !self.rooms.is_empty() {
             self.room_menu.hold = None;
