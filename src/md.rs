@@ -25,6 +25,9 @@ thread_local! {
     static EPICS: std::cell::RefCell<std::collections::HashMap<String, String>> = Default::default();
     /// Links laid out in the job being built: (byte range in its text, href), taken by `label`.
     static LINKS: std::cell::RefCell<Vec<(std::ops::Range<usize>, String)>> = Default::default();
+    /// Inline chips laid out in the job being built (`code`, @mentions): (byte range, fill), painted by `label` as the
+    /// web's `rounded-sm` box behind the text (egui's own text background is square and as tall as the line).
+    static CHIPS: std::cell::RefCell<Vec<(std::ops::Range<usize>, Color32)>> = Default::default();
     /// A link clicked this frame (`#e<id>`, a URL): main.rs takes it (`take_click`) and goes there.
     static CLICKED: std::cell::RefCell<Option<String>> = Default::default();
 }
@@ -46,14 +49,25 @@ pub fn take_click() -> Option<String> {
 /// every row it wraps over; egui has no dashed underline, so it is a dashed line 4 px under the baseline.
 pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
     let links = LINKS.with(|l| std::mem::take(&mut *l.borrow_mut()));
-    if links.is_empty() {
+    let chips = CHIPS.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    if links.is_empty() && chips.is_empty() {
         return ui.add(egui::Label::new(job).wrap());
     }
+    // the chips go under the text: a slot taken before the label draws, filled once its galley is known
+    let slot = (!chips.is_empty()).then(|| ui.painter().add(egui::Shape::Noop));
     let mut again = job.clone();
-    let r = ui.add(egui::Label::new(job).wrap().sense(egui::Sense::click()));
-    let Some(at) = r.hover_pos() else { return r };
+    let sense = if links.is_empty() { egui::Sense::hover() } else { egui::Sense::click() };
+    let r = ui.add(egui::Label::new(job).wrap().sense(sense));
     again.wrap.max_width = r.rect.width() + 0.5;
     let galley = ui.fonts_mut(|f| f.layout_job(again));
+    if let Some(slot) = slot {
+        let shapes = chips
+            .iter()
+            .flat_map(|(range, fill)| chip_rects(&galley, range.clone(), r.rect.min).into_iter().map(move |rect| egui::Shape::rect_filled(rect, radius::SM, *fill)))
+            .collect::<Vec<_>>();
+        ui.painter().set(slot, egui::Shape::Vec(shapes));
+    }
+    let Some(at) = r.hover_pos() else { return r };
     let hit = links.iter().find_map(|(range, href)| {
         let runs = link_runs(&galley, range.clone(), r.rect.min);
         runs.iter().any(|(rect, _)| rect.contains(at)).then_some((range, href, runs))
@@ -103,6 +117,41 @@ fn link_runs(galley: &egui::Galley, range: std::ops::Range<usize>, origin: egui:
         runs.extend(run);
     }
     runs
+}
+
+/// The boxes of an inline chip (`range`, its padding included), one per row it wraps over: as wide as its glyphs and as
+/// tall as its font's face (an inline box's content area), not the 24 px line.
+fn chip_rects(galley: &egui::Galley, range: std::ops::Range<usize>, origin: egui::Pos2) -> Vec<egui::Rect> {
+    let mut out = Vec::new();
+    let mut chars = galley.job.text.char_indices().map(|(b, _)| b);
+    for row in &galley.rows {
+        let mut run: Option<egui::Rect> = None;
+        for g in &row.row.glyphs {
+            let Some(byte) = chars.next() else { break };
+            if !range.contains(&byte) {
+                continue;
+            }
+            let base = origin.y + row.pos.y + g.pos.y;
+            let top = base - g.font_face_ascent;
+            let x = origin.x + row.pos.x + g.pos.x;
+            let rect = egui::Rect::from_min_max(egui::pos2(x, top), egui::pos2(x + g.advance_width, top + g.font_face_height));
+            run = Some(run.map_or(rect, |r| r.union(rect)));
+        }
+        if row.ends_with_newline {
+            chars.next();
+        }
+        out.extend(run);
+    }
+    out
+}
+
+/// `text` as an inline chip: a no-break space each side (the web's `px-1`, ~4 px at 14 px) and a rounded `fill` behind.
+fn chip(job: &mut LayoutJob, text: &str, fmt: &TextFormat, pad: &TextFormat, fill: Color32) {
+    let start = job.text.len();
+    job.append("\u{a0}", 0.0, pad.clone());
+    job.append(text, 0.0, fmt.clone());
+    job.append("\u{a0}", 0.0, pad.clone());
+    CHIPS.with(|c| c.borrow_mut().push((start..job.text.len(), fill)));
 }
 
 /// The room's members (`"email @handle"`, read_room's) and your email: whose @handles light up in messages.
@@ -250,13 +299,11 @@ fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette, www: bo
             let (known, mine) = KNOWN.with(|k| { let k = k.borrow(); (k.0.contains(&h), !k.1.is_empty() && k.1 == h) });
             if !h.is_empty() && (known || agent_name(&h)) {
                 job.append(&text[at..i], 0.0, fmt.clone());
+                // the web's `rounded-sm bg-brand-purple/12 px-1 font-medium` (yours: /25, font-semibold; both Inter 500)
                 let mut f = fmt.clone();
                 f.color = p.purple_text;
-                f.background = p.purple_text.gamma_multiply(if mine { 0.25 } else { 0.12 });
-                if mine {
-                    f.font_id = semibold(fmt.font_id.size);
-                }
-                job.append(&text[i..end], 0.0, f);
+                f.font_id = semibold(fmt.font_id.size);
+                chip(job, &text[i..end], &f, fmt, p.purple_text.gamma_multiply(if mine { 0.25 } else { 0.12 }));
                 at = end;
                 i = end;
                 continue;
@@ -271,6 +318,9 @@ fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette, www: bo
 /// chips, http(s) URLs and `[label](https://…)` as links. A ``` block and a `code` span are never linked (their text as
 /// typed).
 pub fn person_text(text: &str, p: &Palette) -> LayoutJob {
+    if let Some(job) = jumbo(text, p) {
+        return job;
+    }
     let mut job = LayoutJob::default();
     let fmt = TextFormat { font_id: FontId::proportional(14.0), color: p.foreground, line_height: Some(24.0), ..Default::default() };
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
@@ -339,65 +389,94 @@ fn person_line(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
     plain(job, rest, fmt, p, false);
 }
 
+/// An inline mark of an agent's Markdown (marked's, as the web renders it).
+#[derive(Debug, PartialEq)]
+enum Span {
+    Bold,
+    Italic,
+    Strike,
+    Code,
+    /// `[label](href)`; `href` a `#…` that is no place in the room drops the link and keeps the label.
+    Link,
+}
+
+/// The first complete mark in `s`: (where it starts, its inner text's range, where it ends, which). An unclosed `**`,
+/// `` ` `` or `[` is text, so the words around it stay one run (an @mention or a URL is not cut there).
+fn next_span(s: &str) -> Option<(usize, std::ops::Range<usize>, usize, Span)> {
+    let b = s.as_bytes();
+    for (i, c) in s.char_indices() {
+        let rest = &s[i..];
+        let pair = |m: &str, kind: Span| {
+            rest.strip_prefix(m)
+                .and_then(|after| after.find(m).filter(|&j| j > 0 && !after.starts_with(' ')))
+                .map(|j| (i, i + m.len()..i + m.len() + j, i + 2 * m.len() + j, kind))
+        };
+        let found = match c {
+            '*' if rest.starts_with("**") => pair("**", Span::Bold),
+            '*' => pair("*", Span::Italic).filter(|(_, r, _, _)| !s[r.clone()].ends_with(' ')),
+            '~' if rest.starts_with("~~") => pair("~~", Span::Strike),
+            // `_x_` only at a word's edges: snake_case stays as typed
+            '_' if i == 0 || !b[i - 1].is_ascii_alphanumeric() => pair("_", Span::Italic)
+                .filter(|(_, _, end, _)| !s[*end..].starts_with(|c: char| c.is_alphanumeric() || c == '_')),
+            '`' => rest[1..].find('`').filter(|&j| j > 0).map(|j| (i, i + 1..i + 1 + j, i + 2 + j, Span::Code)),
+            // the text ends at its first `]`: `[A] costs (x), see [docs](url)` links only `docs`
+            '[' => {
+                let after = &rest[1..];
+                after.find(']').filter(|&a| after[a..].starts_with("](")).and_then(|a| close_paren(&after[a + 2..]).map(|j| (i, i + 1..i + 1 + a, i + 1 + a + 2 + j + 1, Span::Link)))
+            }
+            _ => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
 fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32>, p: &Palette) {
     let base = |font: FontId, color: Color32| TextFormat { font_id: font, color, line_height: lh, ..Default::default() };
     let normal = if bold { semibold(size) } else { FontId::proportional(size) };
     let mut rest = line;
     while !rest.is_empty() {
-        let next = ["**", "`", "["].iter().filter_map(|m| rest.find(m).map(|i| (i, *m))).min();
-        // a bare URL before the next marker is one link, whatever `[`, `` ` `` or `**` it holds (`?q[0]=1`)
+        let next = next_span(rest);
+        // a bare URL before the next mark is one link, whatever `[`, `` ` `` or `**` it holds (`?q[0]=1`)
         let url = link_start(rest, true);
-        if let Some(u) = url.filter(|&u| next.is_none_or(|(i, _)| u < i)) {
+        if let Some(u) = url.filter(|&u| next.as_ref().is_none_or(|(i, ..)| u < *i)) {
             let end = u + url_len(&rest[u..]);
             plain(job, &rest[..end], &base(normal.clone(), p.foreground), p, true);
             rest = &rest[end..];
             continue;
         }
-        let Some((i, m)) = next else {
+        let Some((i, inner, end, kind)) = next else {
             plain(job, rest, &base(normal.clone(), p.foreground), p, true);
             break;
         };
         plain(job, &rest[..i], &base(normal.clone(), p.foreground), p, true);
-        let after = &rest[i + m.len()..];
-        match m {
-            "**" => match after.find("**") {
-                Some(j) => {
-                    job.append(&after[..j], 0.0, base(self::bold(size), p.foreground));
-                    rest = &after[j + 2..];
+        let body = &rest[inner.clone()];
+        match kind {
+            Span::Bold => plain(job, body, &base(self::bold(size), p.foreground), p, true),
+            Span::Italic => {
+                let mut f = base(if bold { semibold(size) } else { FontId::proportional(size) }, p.foreground);
+                f.italics = true;
+                plain(job, body, &f, p, true);
+            }
+            Span::Strike => {
+                let mut f = base(normal.clone(), p.foreground);
+                f.strikethrough = egui::Stroke::new(1.0, p.foreground);
+                plain(job, body, &f, p, true);
+            }
+            // the web's `rounded-sm bg-muted px-1 py-0.5 font-mono text-xs`: 12 px mono in a muted chip
+            Span::Code => chip(job, body, &base(FontId::monospace(12.0), p.foreground), &base(normal.clone(), p.foreground), p.muted),
+            Span::Link => {
+                let href = &rest[inner.end + 2..end - 1];
+                if href.starts_with('#') && !room_ref(href) {
+                    job.append(body, 0.0, base(normal.clone(), p.foreground));
+                } else {
+                    link(job, body, href, &base(normal.clone(), p.foreground), p);
                 }
-                None => {
-                    job.append("**", 0.0, base(normal.clone(), p.foreground));
-                    rest = after;
-                }
-            },
-            "`" => match after.find('`') {
-                Some(j) => {
-                    let mut f = base(FontId::monospace(size - 1.5), p.foreground);
-                    f.background = p.muted;
-                    job.append(&after[..j], 0.0, f);
-                    rest = &after[j + 1..];
-                }
-                None => {
-                    job.append("`", 0.0, base(normal.clone(), p.foreground));
-                    rest = after;
-                }
-            },
-            // the text ends at its first `]`: `[A] costs (x), see [docs](url)` links only `docs`
-            _ => match after.find(']').filter(|&a| after[a..].starts_with("](")).and_then(|a| close_paren(&after[a + 2..]).map(|j| (a, a + 2 + j))) {
-                Some((a, b)) if after[a + 2..b].starts_with('#') && !room_ref(&after[a + 2..b]) => {
-                    job.append(&after[..a], 0.0, base(normal.clone(), p.foreground));
-                    rest = &after[b + 1..];
-                }
-                Some((a, b)) => {
-                    link(job, &after[..a], &after[a + 2..b], &base(normal.clone(), p.foreground), p);
-                    rest = &after[b + 1..];
-                }
-                _ => {
-                    job.append("[", 0.0, base(normal.clone(), p.foreground));
-                    rest = after;
-                }
-            },
+            }
         }
+        rest = &rest[end..];
     }
 }
 
@@ -412,9 +491,188 @@ pub fn doc(ui: &mut Ui, text: &str, p: &Palette) {
 }
 
 /// A chat message's Markdown with the web's metrics (rich-text/RichNodes.svelte): 24 px lines, paragraphs 8 px
-/// apart, list items 4 px apart, code blocks 12 px on 20 px lines in a muted box with 12 px padding.
+/// apart, list items 4 px apart, code blocks 12 px on 20 px lines in a muted box with 12 px padding. Only 1–3 emoji is
+/// drawn big (chat/Message.svelte `jumbo`).
 pub fn chat(ui: &mut Ui, text: &str, p: &Palette) {
+    if let Some(job) = jumbo(text, p) {
+        ui.add(egui::Label::new(job).wrap());
+        return;
+    }
     render_with(ui, text, p, true, false);
+}
+
+/// A message that is only 1 to 3 emoji (web chat/jumboEmoji.ts): one at `text-2xl`, two or three at `text-xl`.
+pub fn jumbo(text: &str, p: &Palette) -> Option<LayoutJob> {
+    let n = crate::emoji::jumbo_count(text);
+    let t = match n {
+        0 => return None,
+        1 => ds::text::XL2,
+        _ => ds::text::XL,
+    };
+    Some(LayoutJob::single_section(text.trim().to_string(), TextFormat { font_id: FontId::proportional(t.size), color: p.foreground, line_height: Some(t.line_height), ..Default::default() }))
+}
+
+/// A table row's cells (`| a | b |`, the outer pipes optional; `\|` is a pipe in a cell).
+fn table_cells(line: &str) -> Vec<String> {
+    let t = line.trim();
+    let t = t.strip_prefix('|').unwrap_or(t);
+    let t = t.strip_suffix('|').filter(|r| !r.ends_with('\\')).unwrap_or(t);
+    let mut cells = vec![String::new()];
+    let mut chars = t.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'|') => cells.last_mut().unwrap().push(chars.next().unwrap()),
+            '|' => cells.push(String::new()),
+            _ => cells.last_mut().unwrap().push(c),
+        }
+    }
+    cells.into_iter().map(|c| c.trim().to_string()).collect()
+}
+
+/// GFM's delimiter row (`|:--|--:|`): each column's alignment, or None when `line` is not one.
+fn table_aligns(line: &str) -> Option<Vec<egui::Align>> {
+    if !line.contains('-') || !line.contains(['|', '-']) {
+        return None;
+    }
+    table_cells(line)
+        .iter()
+        .map(|c| {
+            let dashes = c.trim_start_matches(':').trim_end_matches(':');
+            (!dashes.is_empty() && dashes.bytes().all(|b| b == b'-')).then(|| match (c.starts_with(':'), c.ends_with(':')) {
+                (true, true) => egui::Align::Center,
+                (false, true) => egui::Align::RIGHT,
+                _ => egui::Align::LEFT,
+            })
+        })
+        .collect()
+}
+
+/// A thematic break: three or more of the same `-`, `*` or `_`, spaces between allowed.
+fn is_rule(t: &str) -> bool {
+    let s: String = t.chars().filter(|c| !c.is_whitespace()).collect();
+    s.len() >= 3 && ["-", "*", "_"].iter().any(|m| s.chars().all(|c| c.to_string() == *m))
+}
+
+/// `12. x` / `3) x`: the number as written and the item's text.
+fn ordered(t: &str) -> Option<(&str, &str)> {
+    let n = t.find(|c: char| !c.is_ascii_digit())?;
+    (n > 0 && n <= 9).then_some(())?;
+    let rest = &t[n..];
+    let body = rest.strip_prefix(". ").or(rest.strip_prefix(") "))?;
+    Some((&t[..n + 1], body))
+}
+
+/// The web's table (RichNodes: `my-3 w-full border-collapse text-sm`, cells `border px-3 py-2 align-top`, `th`
+/// font-semibold): full width, columns as wide as their text asks (shrunk in proportion when it does not fit), text
+/// wrapped in its cell.
+fn table(ui: &mut Ui, rows: &[Vec<String>], aligns: &[egui::Align], p: &Palette) {
+    let cols = aligns.len();
+    let (pad_x, pad_y, lh) = (12.0, 8.0, 20.0);
+    let width = ui.available_width();
+    // each cell's job, with the links and chips it laid out (handed back to `label` when it is drawn)
+    type Cell = (LayoutJob, Vec<(std::ops::Range<usize>, String)>, Vec<(std::ops::Range<usize>, Color32)>);
+    let cells: Vec<Vec<Cell>> = rows
+        .iter()
+        .enumerate()
+        .map(|(r, row)| {
+            (0..cols)
+                .map(|c| {
+                    let mut job = LayoutJob::default();
+                    inline(&mut job, row.get(c).map_or("", String::as_str), 14.0, r == 0, Some(lh), p);
+                    job.halign = aligns[c];
+                    (job, LINKS.with(|l| std::mem::take(&mut *l.borrow_mut())), CHIPS.with(|l| std::mem::take(&mut *l.borrow_mut())))
+                })
+                .collect()
+        })
+        .collect();
+    let natural: Vec<f32> = (0..cols)
+        .map(|c| cells.iter().map(|row| ui.fonts_mut(|f| f.layout_job(row[c].0.clone())).size().x).fold(0.0, f32::max) + 2.0 * pad_x)
+        .collect();
+    let sum: f32 = natural.iter().sum::<f32>().max(1.0);
+    let widths: Vec<f32> = natural.iter().map(|w| w * width / sum).collect();
+    let heights: Vec<f32> = cells
+        .iter()
+        .map(|row| {
+            row.iter()
+                .zip(&widths)
+                .map(|((job, ..), w)| {
+                    let mut j = job.clone();
+                    j.wrap.max_width = w - 2.0 * pad_x;
+                    ui.fonts_mut(|f| f.layout_job(j)).size().y
+                })
+                .fold(lh, f32::max)
+                + 2.0 * pad_y
+        })
+        .collect();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, heights.iter().sum()), egui::Sense::hover());
+    let stroke = egui::Stroke::new(1.0, p.border);
+    let mut y = rect.top();
+    for (row, h) in cells.into_iter().zip(&heights) {
+        let mut x = rect.left();
+        for ((mut job, links, chips), w) in row.into_iter().zip(&widths) {
+            let cell = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(*w, *h));
+            ui.painter().rect_stroke(cell, 0.0, stroke, egui::StrokeKind::Middle);
+            job.wrap.max_width = w - 2.0 * pad_x;
+            LINKS.with(|l| *l.borrow_mut() = links);
+            CHIPS.with(|l| *l.borrow_mut() = chips);
+            let inner = cell.shrink2(egui::vec2(pad_x, pad_y));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(job.halign)), |ui| label(ui, job));
+            x += w;
+        }
+        y += h;
+    }
+}
+
+/// A fenced block (RichNodes `pre` + CodeBlock.svelte): `rounded-control bg-muted p-3 pr-11`, 12 px mono on 20 px
+/// lines, long lines scroll sideways (`whitespace-pre overflow-x-auto`), and a copy button at the top right that fades
+/// in while the block is hovered and shows a check for 2 s after a copy.
+fn code_block(ui: &mut Ui, code: &str, lang: &str, p: &Palette) {
+    let id = ui.next_auto_id().with("md_code");
+    let frame = egui::Frame::new()
+        .fill(p.muted)
+        .corner_radius(radius::CONTROL)
+        .inner_margin(egui::Margin { left: 12, right: 44, top: 12, bottom: 12 })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            // ponytail: Mermaid is drawn as its source under a label; render it when docs lean on diagrams
+            if lang == "mermaid" {
+                ui.label(RichText::new(crate::i18n::tr("Diagrama")).size(12.0).color(p.muted_fg));
+            }
+            egui::ScrollArea::horizontal().id_salt(id).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(code.trim_end()).monospace().size(12.0).line_height(Some(20.0)).color(p.foreground)).extend());
+            });
+        });
+    let rect = frame.response.rect;
+    let ctx = ui.ctx().clone();
+    let now = ctx.input(|i| i.time);
+    let until = ctx.data(|d| d.get_temp::<f64>(id.with("copied"))).unwrap_or(0.0);
+    let copied = now < until;
+    if copied {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(until - now));
+    }
+    let shown = copied || ui.rect_contains_pointer(rect);
+    let reduce = ds::motion::reduce_motion();
+    let t = ctx.animate_bool_with_time_and_easing(id.with("shown"), shown, if reduce { 0.0 } else { ds::motion::COLOR_SECS }, ds::motion::ease_out_cubic);
+    if t <= 0.0 {
+        return;
+    }
+    let at = egui::Rect::from_min_size(egui::pos2(rect.right() - 6.0 - 28.0, rect.top() + 6.0), egui::Vec2::splat(28.0));
+    let label = crate::i18n::tr(if copied { "Copiado" } else { "Copiar código" });
+    let r = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
+            ui.multiply_opacity(t);
+            ds::button::Button::icon(if copied { crate::icons::Icon::Check } else { crate::icons::Icon::Copy }, label)
+                .variant(ds::button::Variant::Ghost)
+                .size(ds::button::Size::IconSm)
+                .color(p.muted_fg)
+                .hover(p.input, p.foreground)
+                .show(ui)
+        })
+        .inner;
+    if r.clicked() {
+        ctx.copy_text(code.trim_end().to_string());
+        ctx.data_mut(|d| d.insert_temp(id.with("copied"), now + 2.0));
+    }
 }
 
 fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
@@ -424,48 +682,85 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
     // chat: margins collapse as CSS block margins do (the larger one wins); nothing before the first block
     let mut gap: f32 = 0.0;
     let mut started = false;
-    let mut in_code = false;
-    let mut code = String::new();
-    let mut lang = String::new();
-    for line in text.lines() {
-        if let Some(fence) = line.trim_start().strip_prefix("```") {
-            if !in_code {
-                lang = fence.trim().to_lowercase();
+    // a block with `my-*` margins (code, quote, table, rule) starts: the larger margin above it, and its own after
+    let block = |ui: &mut Ui, gap: &mut f32, started: &mut bool, margin: f32| {
+        if chat {
+            if *started {
+                ui.add_space(gap.max(margin));
             }
-            if in_code {
-                if chat {
-                    if started {
-                        ui.add_space(gap.max(12.0));
-                    }
-                    started = true;
-                }
-                egui::Frame::new()
-                    .fill(p.muted)
-                    .corner_radius(radius::MD)
-                    .inner_margin(if chat { 12.0 } else { 8.0 })
-                    .show(ui, |ui| {
-                        if chat {
-                            ui.set_width(ui.available_width());
-                        }
-                        // ponytail: Mermaid is drawn as its source under a label; render it when docs lean on diagrams
-                        if lang == "mermaid" {
-                            ui.label(RichText::new(crate::i18n::tr("Diagrama")).size(12.0).color(p.muted_fg));
-                        }
-                        ui.label(RichText::new(code.trim_end()).monospace().size(12.0).line_height(chat.then_some(20.0)).color(p.foreground));
-                    });
-                gap = 12.0;
-                code.clear();
-            }
-            in_code = !in_code;
-            continue;
+            *started = true;
+            *gap = margin;
         }
-        if in_code {
-            code.push_str(line);
-            code.push('\n');
-            continue;
-        }
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    let mut n = 0;
+    while n < lines.len() {
+        let line = lines[n];
+        n += 1;
         let t = line.trim_start();
+        if let Some(fence) = t.strip_prefix("```") {
+            let lang = fence.trim().to_lowercase();
+            let close = (n..lines.len()).find(|&k| lines[k].trim_start().starts_with("```")).unwrap_or(lines.len());
+            let code = lines[n..close].iter().map(|l| format!("{l}\n")).collect::<String>();
+            n = close + 1;
+            block(ui, &mut gap, &mut started, 12.0);
+            code_block(ui, &code, &lang, p);
+            prev_item = false;
+            continue;
+        }
+        // > quote (RichNodes: `my-3 border-l-2 border-border pl-3 text-muted-foreground`), its lines up to the
+        // first that is not one, drawn as Markdown of its own
+        if t.starts_with('>') {
+            let mut quote = String::new();
+            let mut k = n - 1;
+            while k < lines.len() {
+                let Some(q) = lines[k].trim_start().strip_prefix('>') else { break };
+                quote.push_str(q.strip_prefix(' ').unwrap_or(q));
+                quote.push('\n');
+                k += 1;
+            }
+            n = k;
+            block(ui, &mut gap, &mut started, 12.0);
+            let muted = Palette { foreground: p.muted_fg, ..*p };
+            let r = ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(14.0);
+                ui.vertical(|ui| render_with(ui, &quote, &muted, chat, doc));
+            });
+            let x = r.response.rect.left() + 1.0;
+            ui.painter().vline(x, r.response.rect.y_range(), egui::Stroke::new(2.0, p.border));
+            prev_item = false;
+            continue;
+        }
+        // a GFM table: a row of cells, then the delimiter row
+        if t.contains('|') && n < lines.len() {
+            if let Some(aligns) = table_aligns(lines[n]).filter(|a| a.len() == table_cells(line).len()) {
+                let mut rows = vec![table_cells(line)];
+                let mut k = n + 1;
+                while k < lines.len() && lines[k].contains('|') && !lines[k].trim().is_empty() {
+                    rows.push(table_cells(lines[k]));
+                    k += 1;
+                }
+                n = k;
+                block(ui, &mut gap, &mut started, 12.0);
+                table(ui, &rows, &aligns, p);
+                prev_item = false;
+                continue;
+            }
+        }
+        // --- (RichNodes `hr`: my-4 border-border)
+        if is_rule(t) {
+            block(ui, &mut gap, &mut started, 16.0);
+            if !chat {
+                ui.add_space(4.0);
+            }
+            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+            ui.painter().hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, p.border));
+            prev_item = false;
+            continue;
+        }
         let heading = if doc { [16.0, 18.0, 20.0] } else { [15.0, 17.0, 20.0] };
+        let number = ordered(t);
         let (size, bold, body, prefix) = if let Some(h) = t.strip_prefix("### ") {
             (heading[0], true, h, "")
         } else if let Some(h) = t.strip_prefix("## ") {
@@ -478,6 +773,8 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
             (14.0, false, b, "☑  ")
         } else if let Some(b) = t.strip_prefix("- ").or(t.strip_prefix("* ")) {
             (14.0, false, b, "•  ")
+        } else if let Some((num, b)) = number {
+            (14.0, false, b, num)
         } else {
             (14.0, false, line, "")
         };
@@ -508,10 +805,16 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
         // a doc's list items sit on 20 px lines (the web's prose there), headings on 28/24
         let lh = if head { Some(if size >= 20.0 { 28.0 } else { 24.0 }) } else if doc && item { Some(20.0) } else { lh };
         prev_item = item;
-        let indent = (line.len() - t.len()) as f32 * 4.0 + if prefix.is_empty() { 0.0 } else if chat { 3.0 } else { 4.0 };
+        let indent = (line.len() - t.len()) as f32 * 4.0 + if prefix.is_empty() || number.is_some() { 0.0 } else if chat { 3.0 } else { 4.0 };
         let mut job = LayoutJob::default();
         job.wrap.max_width = ui.available_width() - indent;
-        if chat && item {
+        if chat && number.is_some() {
+            // list-decimal: the number and its space end where the text starts, 20 px in (pl-5)
+            let f = TextFormat { font_id: FontId::proportional(size), color: p.foreground, line_height: lh, ..Default::default() };
+            let marker = format!("{prefix} ");
+            let w = ui.fonts_mut(|fo| fo.layout_no_wrap(marker.clone(), f.font_id.clone(), p.foreground).size().x);
+            job.append(&marker, (20.0 - w).max(0.0), f);
+        } else if chat && item {
             // the web's list-disc: the marker 3 px in, the text at 20 px (pl-5); a task item's box after it, in mono
             // and the text's color (`mr-1 font-mono`: the space after it)
             let f = TextFormat { font_id: FontId::proportional(size), color: p.foreground, line_height: lh, ..Default::default() };
@@ -522,6 +825,8 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
                 job.append(&task.to_string(), 0.0, mono);
                 job.append(" ", 0.0, TextFormat { font_id: FontId::proportional(size), color: p.foreground, line_height: lh, ..Default::default() });
             }
+        } else if number.is_some() {
+            job.append(&format!("{prefix}  "), 0.0, TextFormat { font_id: FontId::proportional(size), color: p.muted_fg, line_height: lh, ..Default::default() });
         } else if !prefix.is_empty() {
             job.append(prefix, 0.0, TextFormat { font_id: FontId::proportional(size), color: p.muted_fg, line_height: lh, ..Default::default() });
         }
@@ -746,5 +1051,107 @@ mod link_style_tests {
         for c in ['☐', '☑'] {
             assert!(ctx.fonts_mut(|f| f.has_glyph(&id, c)), "{c} has no monospace glyph");
         }
+    }
+}
+
+#[cfg(test)]
+mod rich_tests {
+    use super::*;
+
+    fn take_chips() -> Vec<(std::ops::Range<usize>, Color32)> {
+        CHIPS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+    }
+
+    fn styled<'a>(job: &'a LayoutJob, text: &str) -> Option<&'a TextFormat> {
+        job.sections.iter().find(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == text).map(|s| &s.format)
+    }
+
+    #[test]
+    fn inline_code_is_a_padded_12px_mono_chip() {
+        let p = crate::theme::LIGHT;
+        let _ = take_chips();
+        let mut job = LayoutJob::default();
+        inline(&mut job, "rode `cargo test` agora", 14.0, false, Some(24.0), &p);
+        let chips = take_chips();
+        assert_eq!(chips.len(), 1);
+        assert_eq!(&job.text[chips[0].0.clone()], "\u{a0}cargo test\u{a0}", "px-1 each side");
+        assert_eq!(chips[0].1, p.muted);
+        let f = styled(&job, "cargo test").unwrap();
+        assert_eq!((f.font_id.size, f.background), (12.0, Color32::TRANSPARENT), "text-xs, the box is painted rounded by `label`");
+    }
+
+    #[test]
+    fn mentions_are_chips() {
+        set_mentions(&["g@x @gimenes".into()], "me@x");
+        let p = crate::theme::LIGHT;
+        let _ = take_chips();
+        let job = person_text("oi @gimenes", &p);
+        let chips = take_chips();
+        assert_eq!(chips.iter().map(|(r, _)| &job.text[r.clone()]).collect::<Vec<_>>(), vec!["\u{a0}@gimenes\u{a0}"]);
+        assert_eq!(chips[0].1, p.purple_text.gamma_multiply(0.12));
+    }
+
+    #[test]
+    fn emphasis_strike_and_unclosed_marks() {
+        let p = crate::theme::LIGHT;
+        let mut job = LayoutJob::default();
+        inline(&mut job, "a *it* e _it2_ e ~~del~~ e **b** e snake_case_name e 2 * 3 e **aberto", 14.0, false, None, &p);
+        assert!(styled(&job, "it").unwrap().italics && styled(&job, "it2").unwrap().italics);
+        assert_ne!(styled(&job, "del").unwrap().strikethrough, egui::Stroke::NONE);
+        assert_eq!(styled(&job, "b").unwrap().font_id, bold(14.0));
+        assert!(job.text.contains("snake_case_name") && job.text.contains("2 * 3") && job.text.contains("**aberto"));
+    }
+
+    #[test]
+    fn tables_rules_and_ordered_items_parse() {
+        assert_eq!(table_cells("| a | b \\| c |"), vec!["a", "b | c"]);
+        assert_eq!(table_aligns("|:--|:-:|--:|"), Some(vec![egui::Align::LEFT, egui::Align::Center, egui::Align::RIGHT]));
+        assert_eq!(table_aligns("| a | b |"), None);
+        assert!(is_rule("---") && is_rule("* * *") && !is_rule("--") && !is_rule("- a"));
+        assert_eq!(ordered("12. doze"), Some(("12.", "doze")));
+        assert_eq!(ordered("3) três"), Some(("3)", "três")));
+        assert_eq!(ordered("2026 foi"), None);
+    }
+
+    #[test]
+    fn jumbo_only_for_one_to_three_emoji() {
+        use crate::emoji::jumbo_count;
+        assert_eq!(jumbo_count("👍"), 1);
+        assert_eq!(jumbo_count(" 🎉 🎉 "), 2);
+        assert_eq!(jumbo_count("🇧🇷👍🏽❤️"), 3);
+        assert_eq!(jumbo_count("👍👍👍👍"), 0);
+        assert_eq!(jumbo_count("ok 👍"), 0);
+        assert_eq!(jumbo_count("©"), 0);
+        let p = crate::theme::LIGHT;
+        assert_eq!(person_text("👍", &p).sections[0].format.font_id.size, ds::text::XL2.size);
+        assert_eq!(person_text("👍👍", &p).sections[0].format.font_id.size, ds::text::XL.size);
+    }
+
+    fn height(text: &str) -> f32 {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut h = 0.0;
+        let mut frame = ctx.run_ui(Default::default(), |ui| {
+            h = ui.vertical(|ui| chat(ui, text, &crate::theme::LIGHT)).response.rect.height();
+        });
+        frame.textures_delta.clear();
+        h
+    }
+
+    #[test]
+    fn blocks_keep_the_webs_margins() {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        // blockquote my-3 between paragraphs
+        let q = height("a\n> citação\nb");
+        assert!(near(q, 24.0 + 12.0 + 24.0 + 12.0 + 24.0), "{q}");
+        // hr my-4, 1 px
+        let r = height("a\n\n---\n\nb");
+        assert!(near(r, 24.0 + 16.0 + 1.0 + 16.0 + 24.0), "{r}");
+        // a code block: p-3 around 20 px lines
+        let c = height("```\nx\ny\n```");
+        assert!(near(c, 12.0 + 40.0 + 12.0), "{c}");
+        // a table: two 20 px rows with py-2
+        let t = height("| a | b |\n|---|---|\n| 1 | 2 |");
+        assert!(near(t, 2.0 * (20.0 + 16.0)), "{t}");
     }
 }

@@ -1285,6 +1285,9 @@ fn apply_visuals(ctx: &egui::Context, p: &Palette) {
         s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
         s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
         s.spacing.scroll = egui::style::ScrollStyle::floating(); // thin overlay bars, like the web's and macOS'
+        // egui's own fades and folds (collapsing parts, scroll-to) take the web's 150 ms (tw-animate-css's default
+        // duration), and none with reduced motion (ds/motion.md)
+        s.animation_time = if ds::motion::reduce_motion() { 0.0 } else { ds::motion::FLOAT_SECS as f32 };
     });
     ds::tooltip::install(ctx); // no tooltip delay, the web's TooltipProvider
 }

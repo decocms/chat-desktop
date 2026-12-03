@@ -58,6 +58,7 @@ const TABLE: &[(&str, &str)] = &[
     ("ligar aqui", "turn on"),
     ("configurar", "set up"),
     ("Copiado", "Copied"),
+    ("Copiar código", "Copy code"),
     ("Conectar outro", "Connect another"),
     ("Ouvindo nesta sala", "Listening in this room"),
     ("um sandbox desta sala já usa esse nome: renomeie", "a sandbox in this room has this name: rename it"),
