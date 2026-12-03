@@ -369,7 +369,12 @@ impl App {
                     icons::paint(ui.painter(), badge, Icon::Camera, 11.0, p.foreground);
                     self.hits.insert("room_edit_icon".into(), cell);
                     if resp.clicked() && !*icon_busy {
-                        if let Some(path) = crate::os::pick_files().into_iter().next() {
+                        // no native file picker on Linux (like the composer's Anexar arquivo)
+                        #[cfg(any(target_os = "macos", windows))]
+                        let picked = crate::os::pick_files().into_iter().next();
+                        #[cfg(not(any(target_os = "macos", windows)))]
+                        let picked: Option<std::path::PathBuf> = None;
+                        if let Some(path) = picked {
                             match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| icon_png(&b)) {
                                 Ok(png) => {
                                     (*icon_busy, *error) = (true, None);
