@@ -87,6 +87,7 @@ pub struct Item {
     trailing_check: bool,
     pin_hl: bool,
     icon_color: Option<egui::Color32>,
+    solid: bool,
 }
 
 impl Item {
@@ -114,6 +115,13 @@ impl Item {
     /// `variant="destructive"`.
     pub fn destructive(mut self) -> Self {
         self.destructive = true;
+        self
+    }
+
+    /// A destructive row highlighted solid (`bg-destructive text-destructive-foreground`: the room menu's Arquivar
+    /// and Sair).
+    pub fn solid(mut self) -> Self {
+        self.solid = true;
         self
     }
 
@@ -248,7 +256,11 @@ impl MenuUi<'_> {
             painter.multiply_opacity(0.5);
         }
         let open_sub = item.sub && self.st.sub == Some(i);
-        let (fill, fg, icon_c) = item_colors(item.destructive, hl || open_sub, self.c, self.dark);
+        let (fill, fg, icon_c) = if item.solid && item.destructive && (hl || open_sub) {
+            (self.c.destructive, self.c.destructive_foreground, self.c.destructive_foreground)
+        } else {
+            item_colors(item.destructive, hl || open_sub, self.c, self.dark)
+        };
         painter.rect_filled(rect, self.kind.item_radius(), fill);
         let cy = rect.center().y;
         if let Some(on) = item.checked {
@@ -309,6 +321,11 @@ impl MenuUi<'_> {
 
     /// `DropdownMenuSub`: a row with › that opens `add` beside it (hover, →, Enter). Returns what `add` returned
     /// while open.
+    /// Opens the next submenu as if hovered (DECO_NAV holds one open for a screenshot).
+    pub fn open_submenu(&mut self) {
+        self.st.sub = Some(self.n);
+    }
+
     pub fn submenu<R>(&mut self, item: Item, add: impl FnOnce(&mut MenuUi) -> R) -> Option<R> {
         let i = self.n;
         let item = Item { sub: true, ..item };
@@ -541,11 +558,25 @@ impl Dropdown {
 pub struct ContextMenu {
     target: Response,
     kind: Kind,
+    width: Option<f32>,
+    held: Option<egui::Pos2>,
 }
 
 impl ContextMenu {
     pub fn new(target: &Response) -> Self {
-        ContextMenu { target: target.clone(), kind: Kind::Context }
+        ContextMenu { target: target.clone(), kind: Kind::Context, width: None, held: None }
+    }
+
+    /// `w-*` (outer).
+    pub fn width(mut self, w: f32) -> Self {
+        self.width = Some(w);
+        self
+    }
+
+    /// Held open at `at` (screenshots).
+    pub fn held(mut self, at: Option<egui::Pos2>) -> Self {
+        self.held = at;
+        self
     }
 
     /// A DropdownMenu's look opened at the pointer (the rail's room and folder menus: roomMenuTrigger.ts).
@@ -562,8 +593,12 @@ impl ContextMenu {
             at = ctx.input(|i| i.pointer.interact_pos());
             ctx.data_mut(|d| d.remove::<State>(self.target.id.with("ds_context").with("ds_menu")));
         }
-        let pos = at?;
-        let shown = Menu::new(self.target.id.with("ds_context"), Rect::from_min_size(pos, Vec2::ZERO)).kind(self.kind).side(Side::Bottom, 2.0).show(&ctx, add);
+        let pos = at.or(self.held)?;
+        let mut menu = Menu::new(self.target.id.with("ds_context"), Rect::from_min_size(pos, Vec2::ZERO)).kind(self.kind).side(Side::Bottom, 2.0);
+        if let Some(w) = self.width {
+            menu = menu.width(w);
+        }
+        let shown = menu.show(&ctx, add);
         let still = !shown.close || self.target.secondary_clicked();
         ctx.data_mut(|d| d.insert_temp(key, still.then_some(pos)));
         Some(shown.inner)

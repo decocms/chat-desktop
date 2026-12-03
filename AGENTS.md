@@ -232,7 +232,7 @@ In this repo:
   sidebar-accent) with the folder icon in its tint over its rooms, 200 ms open/close. Click toggles (open ids per device:
   eframe storage `rail_open`, the web's localStorage); right click: Marcar pasta como lida (`POST /api/books/<id>/read`
   each), Configurações da pasta… (name + 7 swatches → `POST /api/rail/folders/<id>`), Mover ▸ up/down, Fechar todas as
-  pastas. A room's right click gains Mover ▸ up/down / each folder / Nova pasta / Tirar da pasta. Drag any tile: it
+  pastas. A room's right click (room_menu.rs) has Mover ▸ up/down / each folder / Nova pasta / Tirar da pasta. Drag any tile: it
   follows the pointer, its list previews the place, a folder or room it would go into gets the 2 pt outline; Esc
   cancels. Writes as the person (`person_write`), drawn at once (`RailUi::local`, cleared when /api/me agrees or after
   10 s), a failure rolls back with the error. Sync: every non-GET `/api/*` of the server pokes your `/realtime`
@@ -241,6 +241,18 @@ In this repo:
   (`folders`, serde default: an older cache or server without folders = the rail as before). `DECO_RAIL_OPEN=all` opens
   every folder (screenshots); `bun bench/folders.ts` seeds a folder on the reference, captures web | desktop and runs
   `DECO_PROBE=write_rail_folder` (drag the first lone room onto the first folder, checked on the server's /api/me).
+- `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
+  TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the
+  dot goes at once), Editar sala…, Mover ▸ (folders.rs), Copiar link da sala (`<origin>/b/<id>`, then the web's
+  "Copiado" pill at the window's foot, 2.5 s), the desktop's Silenciar notificações, Arquivar and, when someone else
+  made the room (/api/me `owner`), Sair da sala (both red, solid on hover, each behind the web's confirm:
+  `POST /archive {archived:true}`, `POST /leave`; leaving the open room goes home). A DM row: Marcar como lido, Copiar
+  link da conversa, Arquivar conversa (not "Você"). Editar sala (on another room it opens that room first, as the
+  web): the icon (click → file picker, fitted into a 128×128 transparent PNG like roomIconPng, `POST /icon` raw;
+  Tirar ícone = `{}`), Cor (Sem cor + six, applied on click: `POST /tint`), Nome da sala (≤ 120) and Salvar over the
+  room socket (`title`). `DECO_NAV=menu|edit|archive|leave|copied:<room>` holds a state for screenshots;
+  `bun bench/nav.ts [--only …] [--theme light,dark]` captures web | desktop pairs into `shots/` (`DECO_BIN`: a copy of
+  this branch's binary, since a shared CARGO_TARGET_DIR's may be another branch's).
 - `src/skeleton.rs`: a room never seen draws the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) while its socket
   connects: thread rows, the room's mark and name over "Carregando…", three message rows, doc lines; bars pulse (2 s).
 - Sidebar inbox (main.rs `sidebar`, `inbox_lines`, `inbox_row`; web room-sidebar/InboxList + InboxRow + inbox.ts): a
@@ -257,8 +269,8 @@ In this repo:
   "Conversas": one InboxRow per DM you talked in, newest first (/api/me books): 32 pt face with a presence dot (brand
   online, subtle offline, from `/ws-me` `presence`), name, shortAgo time, last line ("✓✓ Você:", "<agent>:", or the
   other person's text alone), one signal (@ badge, amber dot when it waits on you, red unread count), bold with a
-  signal. In a DM the top bar shows the person (face + name) and only ⋮; no Doc pane. Not yet: the "Arquivadas" row
-  (/api/me `archived_dms`) and the row menu (right-click).
+  signal. In a DM the top bar shows the person (face + name) and only ⋮; no Doc pane. A right click on a row is the
+  room menu's DM form (room_menu.rs). Not yet: the "Arquivadas" row (/api/me `archived_dms`).
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): the main thread shows a quiet "Sala principal"; a thread
   ← (Voltar pra sala principal), its owner's face, the title 14/500, the status pill and "Marcar feito". At the end
   Doc (d/n) and Pessoas as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge

@@ -45,6 +45,7 @@ mod people;
 mod person;
 mod probe;
 mod rail;
+mod room_menu;
 mod rooms;
 mod skeleton;
 mod theme;
@@ -444,6 +445,7 @@ struct App {
     folders: Vec<rail::Folder>,
     /// The rail's folders on screen: open ones, a drag, a change not yet saved (folders.rs).
     rail_ui: folders::RailUi,
+    room_menu: room_menu::RoomMenuUi,
     room_id: Option<String>,
     room: Option<Room>,
     /// Every visited room (memory LRU + disk), drawn on the click's frame while the socket refreshes it (rooms.rs).
@@ -696,6 +698,7 @@ impl App {
             inbox_search: false,
             online: Default::default(),
             folders: cache.folders,
+            room_menu: room_menu::RoomMenuUi::new(),
             rail_ui: folders::RailUi::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default()),
             room_id,
             room,
@@ -3054,12 +3057,15 @@ impl App {
                     painter.circle_filled(c, 4.0, if on { p.brand } else { p.subtle_fg });
                 }, p);
                 // names and photos can be anyone's (Gui #7256): the row tells whose email it is
-                let resp = if !is_self && title != email { resp.ds_tip(Tip::new(title).meta(email).side(Side::Right, 6.0).max_width(256.0).delay(400)) } else { resp };
-                resp.clicked()
+                if !is_self && title != email { resp.ds_tip(Tip::new(title).meta(email).side(Side::Right, 6.0).max_width(256.0).delay(400)) } else { resp }
             };
             if !own.is_empty() {
-                if dm_row(ui, &own, i18n::tr("Você"), &me, own_ref.as_ref(), true) {
+                let resp = dm_row(ui, &own, i18n::tr("Você"), &me, own_ref.as_ref(), true);
+                if resp.clicked() {
                     open = Some(own.clone());
+                }
+                if let Some(r) = own_ref.as_ref() {
+                    ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).show(|m| self.room_menu_items(m, r, true, true, p));
                 }
             }
             if !dms.is_empty() {
@@ -3068,9 +3074,12 @@ impl App {
                 ui.painter().text(pos2(h.left() + 16.0, h.bottom() - 14.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas"), ds::body(ds::weight::MEDIUM), p.muted_fg);
             }
             for (r, email) in &dms {
-                if dm_row(ui, &r.room_id, &r.title, email, Some(r), false) {
+                let resp = dm_row(ui, &r.room_id, &r.title, email, Some(r), false);
+                if resp.clicked() {
                     open = Some(r.room_id.clone());
                 }
+                let held = self.room_menu.held_menu(&r.room_id).then(|| resp.rect.center());
+                ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, true, false, p));
             }
         });
         if inbox {
@@ -4153,7 +4162,7 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(200));
         } else if ds::gallery::enabled() && t0.elapsed() > Duration::from_secs(1) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-        } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some() || (self.nav.home && self.inbox.data.is_some())) && t0.elapsed() > Duration::from_secs(6) {
+        } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some() || (self.nav.home && self.inbox.data.is_some())) && t0.elapsed() > Duration::from_secs(6) && !self.room_menu.pending(&self.rooms) {
             if std::env::var_os("DECO_SCREENCAPTURE").is_some() {
                 let r = ctx.input(|i| i.viewport().outer_rect).unwrap_or(egui::Rect::ZERO);
                 let region = format!("-R{},{},{},{}", r.min.x, r.min.y, r.width(), r.height());
