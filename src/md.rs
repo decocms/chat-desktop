@@ -403,26 +403,58 @@ enum Span {
 /// The first complete mark in `s`: (where it starts, its inner text's range, where it ends, which). An unclosed `**`,
 /// `` ` `` or `[` is text, so the words around it stay one run (an @mention or a URL is not cut there).
 fn next_span(s: &str) -> Option<(usize, std::ops::Range<usize>, usize, Span)> {
-    let b = s.as_bytes();
+    // a mark whose closer is nowhere in the rest of the line never closes later either: stop looking for it, so a line
+    // of thousands of `[` or `*` stays linear
+    let (mut dead_pair, mut dead_tick, mut dead_paren) = (Vec::<&str>::new(), false, false);
+    // a `[` before this byte finds the same `]`, already known not to be followed by `(`
+    let mut bracket_skip = 0;
     for (i, c) in s.char_indices() {
         let rest = &s[i..];
-        let pair = |m: &str, kind: Span| {
-            rest.strip_prefix(m)
-                .and_then(|after| after.find(m).filter(|&j| j > 0 && !after.starts_with(' ')))
-                .map(|j| (i, i + m.len()..i + m.len() + j, i + 2 * m.len() + j, kind))
+        let mut pair = |m: &'static str, kind: Span| {
+            if dead_pair.contains(&m) {
+                return None;
+            }
+            let after = rest.strip_prefix(m)?;
+            let Some(j) = after.find(m) else {
+                dead_pair.push(m);
+                return None;
+            };
+            (j > 0 && !after.starts_with(' ')).then(|| (i, i + m.len()..i + m.len() + j, i + 2 * m.len() + j, kind))
         };
         let found = match c {
             '*' if rest.starts_with("**") => pair("**", Span::Bold),
             '*' => pair("*", Span::Italic).filter(|(_, r, _, _)| !s[r.clone()].ends_with(' ')),
             '~' if rest.starts_with("~~") => pair("~~", Span::Strike),
             // `_x_` only at a word's edges: snake_case stays as typed
-            '_' if i == 0 || !b[i - 1].is_ascii_alphanumeric() => pair("_", Span::Italic)
+            '_' if !s[..i].chars().next_back().is_some_and(char::is_alphanumeric) => pair("_", Span::Italic)
                 .filter(|(_, _, end, _)| !s[*end..].starts_with(|c: char| c.is_alphanumeric() || c == '_')),
-            '`' => rest[1..].find('`').filter(|&j| j > 0).map(|j| (i, i + 1..i + 1 + j, i + 2 + j, Span::Code)),
+            '`' if !dead_tick => match rest[1..].find('`') {
+                None => {
+                    dead_tick = true;
+                    None
+                }
+                Some(j) => (j > 0).then(|| (i, i + 1..i + 1 + j, i + 2 + j, Span::Code)),
+            },
             // the text ends at its first `]`: `[A] costs (x), see [docs](url)` links only `docs`
-            '[' => {
+            '[' if !dead_paren && i >= bracket_skip => {
                 let after = &rest[1..];
-                after.find(']').filter(|&a| after[a..].starts_with("](")).and_then(|a| close_paren(&after[a + 2..]).map(|j| (i, i + 1..i + 1 + a, i + 1 + a + 2 + j + 1, Span::Link)))
+                match after.find(']') {
+                    None => {
+                        dead_paren = true;
+                        None
+                    }
+                    Some(a) if !after[a..].starts_with("](") => {
+                        bracket_skip = i + 1 + a;
+                        None
+                    }
+                    Some(a) => match close_paren(&after[a + 2..]) {
+                        None => {
+                            dead_paren = true;
+                            None
+                        }
+                        Some(j) => Some((i, i + 1..i + 1 + a, i + 1 + a + 2 + j + 1, Span::Link)),
+                    },
+                }
             }
             _ => None,
         };
@@ -531,7 +563,7 @@ fn table_cells(line: &str) -> Vec<String> {
 
 /// GFM's delimiter row (`|:--|--:|`): each column's alignment, or None when `line` is not one.
 fn table_aligns(line: &str) -> Option<Vec<egui::Align>> {
-    if !line.contains('-') || !line.contains(['|', '-']) {
+    if !line.contains('-') || !line.contains('|') {
         return None;
     }
     table_cells(line)
@@ -579,7 +611,6 @@ fn table(ui: &mut Ui, rows: &[Vec<String>], aligns: &[egui::Align], p: &Palette)
                 .map(|c| {
                     let mut job = LayoutJob::default();
                     inline(&mut job, row.get(c).map_or("", String::as_str), 14.0, r == 0, Some(lh), p);
-                    job.halign = aligns[c];
                     (job, LINKS.with(|l| std::mem::take(&mut *l.borrow_mut())), CHIPS.with(|l| std::mem::take(&mut *l.borrow_mut())))
                 })
                 .collect()
@@ -609,14 +640,24 @@ fn table(ui: &mut Ui, rows: &[Vec<String>], aligns: &[egui::Align], p: &Palette)
     let mut y = rect.top();
     for (row, h) in cells.into_iter().zip(&heights) {
         let mut x = rect.left();
-        for ((mut job, links, chips), w) in row.into_iter().zip(&widths) {
+        for (((mut job, links, chips), w), align) in row.into_iter().zip(&widths).zip(aligns) {
             let cell = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(*w, *h));
             ui.painter().rect_stroke(cell, 0.0, stroke, egui::StrokeKind::Middle);
             job.wrap.max_width = w - 2.0 * pad_x;
             LINKS.with(|l| *l.borrow_mut() = links);
             CHIPS.with(|l| *l.borrow_mut() = chips);
             let inner = cell.shrink2(egui::vec2(pad_x, pad_y));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(job.halign)), |ui| label(ui, job));
+            // laid out from the left (where `label` puts its chips and link hits), the box moved for center/right
+            let gw = ui.fonts_mut(|f| f.layout_job(job.clone())).size().x;
+            let dx = match *align {
+                egui::Align::Center => (inner.width() - gw) / 2.0,
+                egui::Align::Max => inner.width() - gw,
+                egui::Align::Min => 0.0,
+            }
+            .max(0.0);
+            let at = egui::Rect::from_min_max(inner.min + egui::vec2(dx, 0.0), inner.max);
+            // a child: drawing a cell never moves the parent's cursor (it stays below the table)
+            label(&mut ui.new_child(egui::UiBuilder::new().max_rect(at).layout(egui::Layout::top_down(egui::Align::LEFT))), job);
             x += w;
         }
         y += h;
@@ -626,8 +667,22 @@ fn table(ui: &mut Ui, rows: &[Vec<String>], aligns: &[egui::Align], p: &Palette)
 /// A fenced block (RichNodes `pre` + CodeBlock.svelte): `rounded-control bg-muted p-3 pr-11`, 12 px mono on 20 px
 /// lines, long lines scroll sideways (`whitespace-pre overflow-x-auto`), and a copy button at the top right that fades
 /// in while the block is hovered and shows a check for 2 s after a copy.
-fn code_block(ui: &mut Ui, code: &str, lang: &str, p: &Palette) {
-    let id = ui.next_auto_id().with("md_code");
+/// `id` is the block's own (its place in the message), so its scroll and "Copiado" survive what is drawn before it.
+/// A doc's (and a non-chat text's) block keeps its own look: radius 8, wrapped, no copy button.
+/// `plain` is that look: Some(true) for a doc (full width, 12 px padding, 20 px lines), Some(false) elsewhere (8 px).
+fn code_block(ui: &mut Ui, id: egui::Id, code: &str, lang: &str, p: &Palette, plain: Option<bool>) {
+    if let Some(doc) = plain {
+        egui::Frame::new().fill(p.muted).corner_radius(radius::MD).inner_margin(if doc { 12.0 } else { 8.0 }).show(ui, |ui| {
+            if doc {
+                ui.set_width(ui.available_width());
+            }
+            if lang == "mermaid" {
+                ui.label(RichText::new(crate::i18n::tr("Diagrama")).size(12.0).color(p.muted_fg));
+            }
+            ui.label(RichText::new(code.trim_end()).monospace().size(12.0).line_height(doc.then_some(20.0)).color(p.foreground));
+        });
+        return;
+    }
     let frame = egui::Frame::new()
         .fill(p.muted)
         .corner_radius(radius::CONTROL)
@@ -658,17 +713,15 @@ fn code_block(ui: &mut Ui, code: &str, lang: &str, p: &Palette) {
     }
     let at = egui::Rect::from_min_size(egui::pos2(rect.right() - 6.0 - 28.0, rect.top() + 6.0), egui::Vec2::splat(28.0));
     let label = crate::i18n::tr(if copied { "Copiado" } else { "Copiar código" });
-    let r = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(at), |ui| {
-            ui.multiply_opacity(t);
-            ds::button::Button::icon(if copied { crate::icons::Icon::Check } else { crate::icons::Icon::Copy }, label)
-                .variant(ds::button::Variant::Ghost)
-                .size(ds::button::Size::IconSm)
-                .color(p.muted_fg)
-                .hover(p.input, p.foreground)
-                .show(ui)
-        })
-        .inner;
+    // a child over the block: the parent's cursor stays below it
+    let mut over = ui.new_child(egui::UiBuilder::new().id_salt(id.with("copy")).max_rect(at));
+    over.multiply_opacity(t);
+    let r = ds::button::Button::icon(if copied { crate::icons::Icon::Check } else { crate::icons::Icon::Copy }, label)
+        .variant(ds::button::Variant::Ghost)
+        .size(ds::button::Size::IconSm)
+        .color(p.muted_fg)
+        .hover(p.input, p.foreground)
+        .show(&mut over);
     if r.clicked() {
         ctx.copy_text(code.trim_end().to_string());
         ctx.data_mut(|d| d.insert_temp(id.with("copied"), now + 2.0));
@@ -694,6 +747,7 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
     };
     let lines: Vec<&str> = text.lines().collect();
     let mut n = 0;
+    let mut codes = 0usize;
     while n < lines.len() {
         let line = lines[n];
         n += 1;
@@ -704,7 +758,9 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
             let code = lines[n..close].iter().map(|l| format!("{l}\n")).collect::<String>();
             n = close + 1;
             block(ui, &mut gap, &mut started, 12.0);
-            code_block(ui, &code, &lang, p);
+            codes += 1;
+            let plain = (doc || !chat).then_some(doc);
+            code_block(ui, ui.id().with(("md_code", codes)), &code, &lang, p, plain);
             prev_item = false;
             continue;
         }
@@ -1057,6 +1113,7 @@ mod link_style_tests {
 #[cfg(test)]
 mod rich_tests {
     use super::*;
+    use crate::emoji::jumbo_count;
 
     fn take_chips() -> Vec<(std::ops::Range<usize>, Color32)> {
         CHIPS.with(|c| std::mem::take(&mut *c.borrow_mut()))
@@ -1115,7 +1172,6 @@ mod rich_tests {
 
     #[test]
     fn jumbo_only_for_one_to_three_emoji() {
-        use crate::emoji::jumbo_count;
         assert_eq!(jumbo_count("👍"), 1);
         assert_eq!(jumbo_count(" 🎉 🎉 "), 2);
         assert_eq!(jumbo_count("🇧🇷👍🏽❤️"), 3);
@@ -1153,5 +1209,58 @@ mod rich_tests {
         // a table: two 20 px rows with py-2
         let t = height("| a | b |\n|---|---|\n| 1 | 2 |");
         assert!(near(t, 2.0 * (20.0 + 16.0)), "{t}");
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    /// The bottom of everything `text` draws, and where the parent's cursor ends (they must agree: nothing after a
+    /// block draws inside it).
+    fn bottoms(text: &str, hover: Option<egui::Pos2>) -> (f32, f32) {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut out = (0.0, 0.0);
+        for _ in 0..3 {
+            let mut input = egui::RawInput::default();
+            if let Some(at) = hover {
+                input.events.push(egui::Event::PointerMoved(at));
+            }
+            let mut frame = ctx.run_ui(input, |ui| {
+                let r = ui.vertical(|ui| {
+                    chat(ui, text, &crate::theme::LIGHT);
+                    ui.min_rect().bottom()
+                });
+                out = (r.inner, r.response.rect.bottom());
+            });
+            frame.textures_delta.clear();
+        }
+        out
+    }
+
+    #[test]
+    fn a_hovered_code_block_and_a_table_keep_the_cursor_below() {
+        let text = "```\nx\ny\n```\n| a | b |\n|:-:|--:|\n| 1 | 2 |\nfim";
+        let (_, still) = bottoms(text, None);
+        let (_, hovered) = bottoms(text, Some(egui::pos2(20.0, 20.0)));
+        assert!((still - hovered).abs() < 0.5, "hovering the code block moved what follows: {still} vs {hovered}");
+        // code 64 + my-3 12 + table 2×36 + 12 + a 24 px line
+        assert!((still - (64.0 + 12.0 + 72.0 + 12.0 + 24.0)).abs() < 0.5, "{still}");
+    }
+
+    #[test]
+    fn a_pipeless_rule_is_no_delimiter_row() {
+        assert_eq!(table_aligns("---"), None);
+        assert!(table_aligns("--- | ---").is_some());
+    }
+
+    #[test]
+    fn unclosed_marks_stay_linear() {
+        let line = "[".repeat(40_000) + &"*".repeat(40_000) + &"_ ".repeat(20_000) + &"`".repeat(1) + &"~~".repeat(20_000);
+        let t = std::time::Instant::now();
+        let mut job = LayoutJob::default();
+        inline(&mut job, &line, 14.0, false, None, &crate::theme::LIGHT);
+        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
     }
 }

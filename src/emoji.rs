@@ -243,10 +243,11 @@ pub fn runs(chars: &[char]) -> Vec<(usize, usize, u32)> {
 /// How many emoji `text` is (1–3), or 0 when it holds anything else or more than three (web chat/jumboEmoji.ts:
 /// whitespace between them is fine; a flag, a skin tone or a ZWJ family is one).
 pub fn jumbo_count(text: &str) -> usize {
-    if text.trim().is_empty() || text.len() > 64 {
+    let chars: Vec<char> = text.chars().collect();
+    // three ZWJ families with skin tones are ~30 chars; anything far longer is not 1–3 emoji
+    if text.trim().is_empty() || chars.len() > 64 {
         return 0;
     }
-    let chars: Vec<char> = text.chars().collect();
     let mut covered = vec![false; chars.len()];
     let mut count = 0;
     for (i, n, _) in runs(&chars) {
