@@ -353,7 +353,8 @@ async function captureWeb(s: State) {
   return { png, boxes: boxes as Record<string, Box> };
 }
 
-const BIN = join(ROOT, "target/debug/deco-chat-desktop");
+// the build under CARGO_TARGET_DIR when set (a shared target dir), else the checkout's own target/
+const BIN = join(process.env.CARGO_TARGET_DIR ?? join(ROOT, "target"), "debug/deco-chat-desktop");
 function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "people" | "room" | "agents" | "app" | "wizard" | "home">, extra: Record<string, string> = {}) {
   return {
     // pt-BR like the web reference (the desktop picks its words by the locale)

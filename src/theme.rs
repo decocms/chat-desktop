@@ -34,6 +34,8 @@ pub struct Palette {
     /// The web's `text-warning` (a thread's Fazendo clock) and `text-brand-purple-text` (Requer ação eye).
     pub warning: Color32,
     pub purple_text: Color32,
+    /// The web's `bg-secondary` (a private app link's chip).
+    pub secondary: Color32,
     /// The red notification number (Count: bg-destructive, text-destructive-foreground).
     pub destructive: Color32,
     pub destructive_fg: Color32,
@@ -73,6 +75,7 @@ const fn from_tokens(t: &Colors, good: Color32, bad: Color32, edge: Color32) -> 
         success: t.success,
         warning: t.warning,
         purple_text: t.brand_purple_text,
+        secondary: t.secondary,
         destructive: t.destructive,
         destructive_fg: t.destructive_foreground,
         agent_claude: t.agent_claude,
