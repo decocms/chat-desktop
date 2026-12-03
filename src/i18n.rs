@@ -434,6 +434,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Parada há 3 dias", "Stalled for 3 days"),
     ("Em andamento", "In progress"),
     ("agora", "now"),
+    ("ontem", "yesterday"),
     ("revisar", "review"),
     ("fazendo", "doing"),
     ("a fazer", "to do"),

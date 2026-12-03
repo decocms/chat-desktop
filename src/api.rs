@@ -167,6 +167,9 @@ pub struct RoomRef {
     pub last_text: String,
     #[serde(default)]
     pub last_agent: bool,
+    /// Live (/api/me `last_agent_name`): the agent that wrote it ("claude"), for a DM row's "claude:".
+    #[serde(default)]
+    pub last_agent_name: String,
     /// Live (/api/me `position`): the room's place on your rail (rail.rs orders rooms and folders by it).
     #[serde(default)]
     pub position: Option<f64>,

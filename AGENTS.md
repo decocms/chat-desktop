@@ -241,6 +241,13 @@ In this repo:
   unread, ✓ when done; a 2 pt bar in the status color (full without tasks). Pra você = not done and you wrote, were
   @ed, your agent wrote, or something waits on you there; order: waiting on you first, then the latest. The row's
   tooltip (its title) waits 400 ms (`Tip::delay`). The room's search is here, not in the top bar.
+- DM sidebar (main.rs `dm_nav`, web app-navigation/DmNav): a DM's sidebar and the home's are the same: "Mensagens
+  diretas" (+ Nova mensagem) over a rule, Caixa de entrada (selected at home, its count), "Você" (your own DM), then
+  "Conversas": one InboxRow per DM you talked in, newest first (/api/me books): 32 pt face with a presence dot (brand
+  online, subtle offline, from `/ws-me` `presence`), name, shortAgo time, last line ("✓✓ Você:", "<agent>:", or the
+  other person's text alone), one signal (@ badge, amber dot when it waits on you, red unread count), bold with a
+  signal. In a DM the top bar shows the person (face + name) and only ⋮; no Doc pane. Not yet: the "Arquivadas" row
+  (/api/me `archived_dms`) and the row menu (right-click).
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): the main thread shows a quiet "Sala principal"; a thread
   ← (Voltar pra sala principal), its owner's face, the title 14/500, the status pill and "Marcar feito". At the end
   Doc (d/n) and Pessoas as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge

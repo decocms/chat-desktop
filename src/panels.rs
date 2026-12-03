@@ -328,81 +328,9 @@ impl App {
         painter.rect_filled(side, egui::CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 }, p.sidebar);
         painter.vline(side.right(), side.y_range(), Stroke::new(1.0, p.border));
         let (l, r) = (side.left() + 9.0, side.right() - 8.0);
-        painter.text(pos2(l + 8.0, full.top() + 26.0), Align2::LEFT_CENTER, tr("Mensagens diretas"), semibold(14.0), p.foreground);
-        let plus = egui::Rect::from_center_size(pos2(r - 12.0, full.top() + 26.0), Vec2::splat(24.0));
-        let pr = ui.interact(plus, egui::Id::new("home_new_dm"), Sense::click()).ds_tooltip_side(tr("Nova mensagem"), tooltip::Side::Bottom, 0.0);
-        if pr.hovered() {
-            painter.rect_filled(plus, radius::SM, p.sidebar_accent);
-        }
-        icons::paint(&painter, plus, Icon::Plus, 16.0, p.foreground);
-        self.hits.insert("new_dm".into(), plus);
-        if pr.clicked() {
-            self.nav.dialog = Some(Dialog::NewDm { query: String::new(), to: None, text: String::new() });
-        }
-        let row = |i: f32| egui::Rect::from_min_max(pos2(l, full.top() + 64.0 + i * 38.0), pos2(r, full.top() + 100.0 + i * 38.0));
-        // Caixa de entrada (web InboxRow): the home's one view, selected; a click goes back to Pra você and reads it again
-        let ir = ui.interact(row(0.0), egui::Id::new("home_inbox_row"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        painter.rect_filled(row(0.0), radius::CONTROL, p.sidebar_accent);
-        icons::paint(&painter, egui::Rect::from_center_size(pos2(l + 16.0, row(0.0).center().y), Vec2::splat(16.0)), Icon::Doc, 16.0, p.foreground);
-        painter.text(pos2(l + 32.0, row(0.0).center().y), Align2::LEFT_CENTER, tr("Caixa de entrada"), FontId::proportional(14.0), p.foreground);
-        if self.waiting > 0 {
-            crate::live_ui::count_badge(&painter, pos2(row(0.0).right() - 8.0, row(0.0).center().y + 8.0), self.waiting, p);
-        }
-        self.hits.insert("home_inbox_row".into(), row(0.0));
-        if ir.clicked() {
-            self.inbox.pick(inbox::Tab::ForYou);
-            self.tx.send(Cmd::Home(true)).ok();
-        }
-        // Você: your own DM (you and your Claude)
-        let yr = ui.interact(row(1.0), egui::Id::new("home_own_dm"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        if yr.hovered() {
-            painter.rect_filled(row(1.0), radius::CONTROL, p.sidebar_accent);
-        }
-        crate::avatar::paint(ui.ctx(), &painter, egui::Rect::from_center_size(pos2(l + 16.0, row(1.0).center().y), Vec2::splat(24.0)), &self.me);
-        painter.text(pos2(l + 32.0, row(1.0).center().y), Align2::LEFT_CENTER, tr("Você"), FontId::proportional(14.0), p.foreground);
-        self.hits.insert("home_own_dm".into(), row(1.0));
-        if yr.clicked() && !self.own_dm.is_empty() {
-            let id = self.own_dm.clone();
-            self.open_room(&id);
-        }
         let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 60.0), pos2(r, full.bottom() - 8.0));
-        // Conversas: the DMs you have talked in, newest first (web DmNav), scrolling above the foot
-        if !self.dms.is_empty() {
-            let top = row(2.0).top() + 12.0;
-            painter.text(pos2(l + 8.0, top + 8.0), Align2::LEFT_CENTER, tr("Conversas"), FontId::proportional(12.0), p.muted_fg);
-            let area = egui::Rect::from_min_max(pos2(l, top + 20.0), pos2(r, foot.top() - 8.0));
-            let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("home_dms").max_rect(area));
-            lui.set_clip_rect(area);
-            let mut open = None;
-            egui::ScrollArea::vertical().id_salt("home_dms_scroll").auto_shrink(false).show(&mut lui, |ui| {
-                for (dm, email) in &self.dms {
-                    let (row, resp) = ui.allocate_exact_size(vec2(area.width(), 44.0), Sense::click());
-                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if resp.hovered() {
-                        ui.painter().rect_filled(row, radius::CONTROL, p.sidebar_accent);
-                    }
-                    crate::avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), Vec2::splat(24.0)), email);
-                    // under a name its email (web RoomLink): names and photos can be anyone's (Gui #7256). No unread
-                    // bold: the red number is the row's one signal, as the web's.
-                    let named = dm.title != *email;
-                    let y = if named { row.center().y - 8.0 } else { row.center().y };
-                    ui.painter().text(pos2(row.left() + 32.0, y), Align2::LEFT_CENTER, &dm.title, FontId::proportional(14.0), p.foreground);
-                    if named {
-                        ui.painter().text(pos2(row.left() + 32.0, row.center().y + 9.0), Align2::LEFT_CENTER, email, FontId::proportional(12.0), p.muted_fg);
-                    }
-                    if dm.waits > 0 {
-                        crate::live_ui::count_badge(ui.painter(), pos2(row.right() - 8.0, row.center().y + 8.0), dm.waits, p);
-                    }
-                    if resp.clicked() {
-                        open = Some(dm.room_id.clone());
-                    }
-                    ui.add_space(2.0);
-                }
-            });
-            if let Some(id) = open {
-                self.open_room(&id);
-            }
-        }
+        // DmNav: the same sidebar a DM shows (main.rs `dm_nav`), the Caixa de entrada selected
+        self.dm_nav(ui, egui::Rect::from_min_max(side.min, pos2(side.right(), foot.top() - 8.0)), None, p);
         painter.rect_filled(foot, radius::SURFACE, p.muted);
         crate::avatar::paint(ui.ctx(), &painter, egui::Rect::from_center_size(pos2(foot.left() + 28.0, foot.center().y), Vec2::splat(28.0)), &self.me);
         painter.text(pos2(foot.left() + 52.0, foot.center().y - 8.0), Align2::LEFT_CENTER, &self.me, FontId::proportional(14.0), p.foreground);

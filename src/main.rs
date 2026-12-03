@@ -113,6 +113,8 @@ enum Ev {
     Inbox(Vec<RoomRef>),
     /// The home sidebar's DMs (live.rs `Out::Dms`): your own DM's id, the ones you have talked in.
     Dms(String, Vec<(RoomRef, String)>),
+    /// Who of your contacts is online (live.rs `Out::Presence`).
+    Presence(Vec<(String, bool)>, bool),
     Room(Room),
     Posted(String),
     App { name: String, html: String, tool: serde_json::Value },
@@ -207,6 +209,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Room(r) => Ev::Room(r),
                     live::Out::Rooms(r) => Ev::Inbox(r),
                     live::Out::Dms { own, talked } => Ev::Dms(own, talked),
+                    live::Out::Presence { people, all } => Ev::Presence(people, all),
                     live::Out::Folders(f) => Ev::Folders(f),
                     live::Out::Error(e) => Ev::Error(e),
                     live::Out::Done(m) => Ev::Done(m),
@@ -423,6 +426,8 @@ struct App {
     /// titled with the other person's name, with their email.
     own_dm: String,
     dms: Vec<(RoomRef, String)>,
+    /// Your contacts online now (`/ws-me` presence): the DM rows' dots.
+    online: std::collections::HashSet<String>,
     /// Your folders on the rail (/api/me `folders`).
     folders: Vec<rail::Folder>,
     /// The rail's folders on screen: open ones, a drag, a change not yet saved (folders.rs).
@@ -675,6 +680,7 @@ impl App {
             rooms: cache.rooms,
             own_dm: String::new(),
             dms: vec![],
+            online: Default::default(),
             folders: cache.folders,
             rail_ui: folders::RailUi::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default()),
             room_id,
@@ -1045,6 +1051,18 @@ impl App {
                 Ev::Name(n) => self.my_name = n,
                 Ev::Contacts(c) => self.contacts = c,
                 Ev::Dms(own, talked) => (self.own_dm, self.dms) = (own, talked),
+                Ev::Presence(people, all) => {
+                    if all {
+                        self.online.clear();
+                    }
+                    for (email, on) in people {
+                        if on {
+                            self.online.insert(email);
+                        } else {
+                            self.online.remove(&email);
+                        }
+                    }
+                }
                 Ev::Folders(f) => self.folders_arrived(f),
                 Ev::Inbox(mut rooms) => {
                     // the rail's order: rooms and folders by position, a folder's rooms where it is
@@ -1422,83 +1440,165 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
         .collect()
 }
 
-/// InboxRow: `px-3 py-2.5 gap-2.5`, a 32 px face, the title (13/20, 500; 600 when unread) and its time (11), the last
-/// line (12, muted, "Name:" at 500 in foreground), the signal at its end (needs you: an amber dot; @: the red badge;
-/// unread: a red dot; done: ✓) and a 2 px bar in the status color. The highlight sits inset 4 × 2, rounded-lg
-/// (selected `sidebar-accent`, hover at 70%). Its tooltip (the title) waits 400 ms. Returns the thread to open.
-fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> Option<String> {
+/// The one signal at the end of an inbox row's second line (inbox.ts `InboxSignal`).
+#[derive(Clone, Copy, PartialEq)]
+enum Signal {
+    None,
+    /// Something waits on you: an amber dot.
+    Need,
+    /// An unread @ of you: the red "@" badge.
+    Mention,
+    /// Unread: the red count badge.
+    Unread(u64),
+    /// Unread, no count (only an agent wrote): a red dot.
+    Dot,
+}
+
+/// What an inbox row (web room-sidebar/InboxRow.svelte) shows.
+struct Item<'a> {
+    title: &'a str,
+    time: Option<String>,
+    strong: bool,
+    muted: bool,
+    done: bool,
+    /// The last line: who (None: the other person of a DM, the text alone) and its text.
+    preview: Option<(Option<&'a LastWho>, &'a str)>,
+    signal: Signal,
+    /// The 2 px bar under it: how full and its color.
+    progress: Option<(f32, Color32)>,
+    selected: bool,
+}
+
+/// InboxRow: `px-3 py-2.5 gap-2.5`, a 32 px face (`face` paints it), the title (13/20, 500; 600 when strong) and its
+/// time (11), the last line (12, muted, "Name:" at 500 in foreground, "✓✓ Você:" for yours), the signal at its end
+/// and an optional 2 px bar. The highlight sits inset 4 × 2, rounded-lg (selected `sidebar-accent`, hover at 70%).
+fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, egui::Rect), p: &Palette) -> egui::Response {
     let w = ui.available_width();
-    let (row, resp) = ui.allocate_exact_size(vec2(w, 66.0), Sense::click());
-    if selected {
+    let h = if it.progress.is_some() { 66.0 } else { 60.0 };
+    let (row, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    if it.selected {
         ui.painter().rect_filled(row.shrink2(vec2(4.0, 2.0)), radius::LG, p.sidebar_accent);
     } else if resp.hovered() {
         ui.painter().rect_filled(row.shrink2(vec2(4.0, 2.0)), radius::LG, p.sidebar_accent.gamma_multiply(0.7));
     }
     let (x0, x1, top) = (row.left() + 12.0, row.right() - 12.0, row.top() + 10.0);
-    avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_min_size(pos2(x0, top), Vec2::splat(32.0)), &e.face);
+    face(ui.painter(), egui::Rect::from_min_size(pos2(x0, top), Vec2::splat(32.0)));
     let tx = x0 + 42.0;
-    let strong = e.unread && !selected;
     // the title line: h-5, the time at its end
     let mut tend = x1;
-    if e.at > 0 {
-        let t = ui.painter().layout_no_wrap(live_ui::ago(e.at), FontId::proportional(11.0), if strong { p.foreground } else { p.muted_fg });
+    if let Some(time) = &it.time {
+        let t = ui.painter().layout_no_wrap(time.clone(), FontId::proportional(11.0), if it.strong { p.foreground } else { p.muted_fg });
         tend = x1 - t.size().x - 6.0;
         ui.painter().galley(pos2(x1 - t.size().x, top + 10.0 - t.size().y / 2.0), t, p.foreground);
     }
-    let ink = if e.done { p.muted_fg } else { p.foreground };
-    let font = ds::font(13.0, if strong { ds::weight::BOLD } else { ds::weight::MEDIUM });
-    let mut job = egui::text::LayoutJob::simple_singleline(e.title.clone(), font, ink);
+    let ink = if it.muted { p.muted_fg } else { p.foreground };
+    let font = ds::font(13.0, if it.strong { ds::weight::BOLD } else { ds::weight::MEDIUM });
+    let mut job = egui::text::LayoutJob::simple_singleline(it.title.to_string(), font, ink);
     job.wrap = egui::text::TextWrapping::truncate_at_width(tend - tx);
     let g = ui.painter().layout_job(job);
     ui.painter().galley(pos2(tx, top + 10.0 - g.size().y / 2.0), g, ink);
     // the preview line: h-[18px], the signal at its end
     let cy = top + 22.0 + 9.0;
     let mut pend = x1;
-    if e.done {
+    let badge = |painter: &egui::Painter, right: f32, text: String| {
+        let g = painter.layout_no_wrap(text, ds::font(11.0, ds::weight::BOLD), p.destructive_fg);
+        let bw = (g.size().x + 12.0).max(18.0);
+        let b = egui::Rect::from_min_size(pos2(right - bw, cy - 9.0), vec2(bw, 18.0));
+        painter.rect_filled(b, 9.0, p.destructive);
+        painter.galley(b.center() - g.size() / 2.0, g, p.destructive_fg);
+        b.left() - 6.0
+    };
+    match it.signal {
+        Signal::None => {}
+        Signal::Need | Signal::Dot => {
+            ui.painter().circle_filled(pos2(pend - 4.0, cy), 4.0, if it.signal == Signal::Need { p.warning } else { p.destructive });
+            pend -= 14.0;
+        }
+        Signal::Mention => pend = badge(ui.painter(), pend, "@".into()),
+        Signal::Unread(n) => pend = badge(ui.painter(), pend, if n > 99 { "99+".into() } else { n.to_string() }),
+    }
+    if it.done {
         let g = ui.painter().layout_no_wrap("✓".into(), FontId::proportional(12.0), p.muted_fg);
         pend -= g.size().x;
         ui.painter().galley(pos2(pend, cy - g.size().y / 2.0), g, p.muted_fg);
         pend -= 6.0;
-    } else if e.need || (e.unread && !e.mention) {
-        pend -= 8.0;
-        ui.painter().circle_filled(pos2(pend + 4.0, cy), 4.0, if e.need { p.warning } else { p.destructive });
-        pend -= 6.0;
-    } else if e.mention {
-        let b = egui::Rect::from_min_size(pos2(pend - 18.0, cy - 9.0), Vec2::splat(18.0));
-        ui.painter().rect_filled(b, 9.0, p.destructive);
-        ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, "@", ds::font(11.0, ds::weight::BOLD), p.destructive_fg);
-        pend = b.left() - 6.0;
     }
-    if let Some((who, text)) = &e.last {
+    if let Some((who, text)) = &it.preview {
         let mut job = egui::text::LayoutJob::default();
         let small = FontId::proportional(12.0);
         let fmt = |f: FontId, c: Color32| egui::TextFormat::simple(f, c);
         match who {
-            LastWho::You => {
+            Some(LastWho::You) => {
                 job.append("✓✓ ", 0.0, fmt(small.clone(), p.muted_fg));
                 job.append(&format!("{}: ", i18n::tr("Você")), 0.0, fmt(small.clone(), p.muted_fg));
             }
-            LastWho::Name(n) => job.append(&format!("{n}: "), 0.0, fmt(ds::font(12.0, ds::weight::MEDIUM), p.foreground)),
+            Some(LastWho::Name(n)) => job.append(&format!("{n}: "), 0.0, fmt(ds::font(12.0, ds::weight::MEDIUM), p.foreground)),
+            None => {}
         }
-        job.append(text, 0.0, fmt(small, p.muted_fg));
+        job.append(&text.split_whitespace().collect::<Vec<_>>().join(" "), 0.0, fmt(small, p.muted_fg));
         job.wrap = egui::text::TextWrapping::truncate_at_width(pend - tx);
         let g = ui.painter().layout_job(job);
         ui.painter().galley(pos2(tx, cy - g.size().y / 2.0), g, p.muted_fg);
     }
-    // the progress: mt-1, 2 px, rounded-full, in the status color (epicStatusLooks text)
+    if let Some((v, c)) = it.progress {
+        let bar = egui::Rect::from_min_size(pos2(tx, top + 44.0), vec2((x1 - tx) * v.clamp(0.0, 1.0), 2.0));
+        if bar.width() > 0.0 {
+            ui.painter().rect_filled(bar, 1.0, c);
+        }
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A thread's row in the room's inbox. Its tooltip (the title) waits 400 ms. Returns the thread to open.
+fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> Option<String> {
+    let strong = e.unread && !selected;
     let c = match e.status.as_str() {
         _ if e.done => p.success,
         "doing" => p.warning,
         "review" => p.purple_text,
         _ => p.muted_fg,
     };
-    let bar = egui::Rect::from_min_size(pos2(tx, top + 44.0), vec2((x1 - tx) * e.progress.clamp(0.0, 1.0), 2.0));
-    if bar.width() > 0.0 {
-        ui.painter().rect_filled(bar, 1.0, c);
-    }
-    hits.entry("epic_row".into()).or_insert(row);
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tip(Tip::new(&e.title).side(Side::Right, 6.0).max_width(256.0).delay(400));
+    let signal = if e.done {
+        Signal::None
+    } else if e.need {
+        Signal::Need
+    } else if e.mention {
+        Signal::Mention
+    } else if e.unread {
+        Signal::Dot
+    } else {
+        Signal::None
+    };
+    let it = Item {
+        title: &e.title,
+        time: (e.at > 0).then(|| live_ui::ago(e.at)),
+        strong,
+        muted: e.done,
+        done: e.done,
+        preview: e.last.as_ref().map(|(w, t)| (Some(w), t.as_str())),
+        signal,
+        progress: Some((e.progress, c)),
+        selected,
+    };
+    let resp = inbox_item(ui, &it, |painter, r| {
+        avatar::paint(painter.ctx(), painter, r, &e.face);
+    }, p);
+    hits.entry("epic_row".into()).or_insert(resp.rect);
+    let resp = resp.ds_tip(Tip::new(&e.title).side(Side::Right, 6.0).max_width(256.0).delay(400));
     resp.clicked().then(|| e.id.clone())
+}
+
+/// The web's shortAgo (room-sidebar/inbox.ts): agora, 5 min, 2 h, ontem, 3 d; seconds or ms.
+fn short_ago(ts: i64, now: i64) -> String {
+    let ms = if ts < 1_000_000_000_000 { ts * 1000 } else { ts };
+    let min = ((now - ms) as f64 / 60000.0).round().max(0.0) as i64;
+    match min {
+        ..1 => i18n::tr("agora").into(),
+        1..60 => format!("{min} min"),
+        60..1440 => format!("{} h", (min as f64 / 60.0).round()),
+        1440..2880 => i18n::tr("ontem").into(),
+        _ => format!("{} d", (min as f64 / 1440.0).round()),
+    }
 }
 
 fn person(from: &str) -> (String, String) {
@@ -1876,7 +1976,9 @@ impl App {
         self.top_bar(ui, &p);
         let mut rest = ui.available_rect_before_wrap();
         let mut handle = None;
-        if self.show_doc {
+        // a DM has no doc (web RoomHeader: no Doc or Pessoas there): its pane shows only what ⋮ opens
+        let dm_doc = self.dm_peer().is_some() && self.nav.side.is_none() && self.app.is_none() && self.native.is_none();
+        if self.show_doc && !dm_doc {
             // Web sizes (web/features/room-layout/model.ts): 260 ≤ doc ≤ room − sidebar − 320 of chat, 380 by default.
             // A doc with dashboards in it starts at half the room (up to 720 pt) until the edge is dragged.
             let wide = self.native.is_some() || self.doc_apps.values().any(|a| matches!(a, DocApp::App(_) | DocApp::Web(..)));
@@ -2431,6 +2533,15 @@ impl App {
                 }) else {
                     return;
                 };
+                // A DM: the sidebar is the home's (web Sidebar with a DM and appNavigation → DmNav), you at its foot.
+                let dm = self.room_id.clone().filter(|id| !id.is_empty() && (*id == self.own_dm || self.dms.iter().any(|(r, _)| r.room_id == *id)));
+                if let Some(id) = dm {
+                    let update_h = if self.update_row_shown() { 50.0 } else { 0.0 };
+                    let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
+                    self.sidebar_foot(ui, foot, &room, p);
+                    self.dm_nav(ui, egui::Rect::from_min_max(full.min, pos2(full.right(), foot.top() - 8.0)), Some(&id), p);
+                    return;
+                }
                 // the room's bar: marble, name; opens the main thread
                 let head = egui::Rect::from_min_max(pos2(l, full.top() + 6.0), pos2(r, full.top() + 42.0));
                 let h = ui.interact(head, egui::Id::new("room_home"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -2700,6 +2811,136 @@ impl App {
             });
     }
 
+    /// DmNav (web app-navigation/DmNav.svelte): the sidebar of the home and of a DM. A 52 pt header "Mensagens
+    /// diretas" (14, at 16) with + (Nova mensagem) and its rule; then the Caixa de entrada row (selected at home, with
+    /// what waits on you), "Você" (your own DM), "Conversas" and one InboxRow per DM you talked in, newest first: the
+    /// face with its presence dot (online: brand, else subtle), the name, the time (shortAgo), the last line ("✓✓
+    /// Você:", "claude:", or the other person's text alone) and one signal (@, waits on you, unread count). Bold while
+    /// it has a signal. A click opens that DM.
+    pub(crate) fn dm_nav(&mut self, ui: &mut egui::Ui, area: egui::Rect, current: Option<&str>, p: &Palette) {
+        let painter = ui.painter().clone();
+        let ptr = egui::CursorIcon::PointingHand;
+        let head = egui::Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
+        painter.text(pos2(area.left() + 16.0, head.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Mensagens diretas"), semibold(14.0), p.foreground);
+        let plus = egui::Rect::from_center_size(pos2(area.right() - 20.0, head.center().y), Vec2::splat(24.0));
+        let pr = ui.interact(plus, egui::Id::new("home_new_dm"), Sense::click()).on_hover_cursor(ptr).ds_tooltip_side(i18n::tr("Nova mensagem"), Side::Bottom, 0.0);
+        if pr.hovered() {
+            painter.rect_filled(plus, 12.0, p.accent);
+        }
+        icons::paint(&painter, plus, Icon::Plus, 16.0, p.foreground);
+        self.hits.insert("new_dm".into(), plus);
+        if pr.clicked() {
+            self.nav.dialog = Some(panels::Dialog::NewDm { query: String::new(), to: None, text: String::new() });
+        }
+        painter.hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
+        let list = egui::Rect::from_min_max(pos2(area.left(), head.bottom() + 12.0), area.max);
+        let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("dm_nav").max_rect(list));
+        lui.set_clip_rect(list);
+        let me = self.me.clone();
+        let now = live_ui::now_ms();
+        let mut open: Option<String> = None;
+        let mut inbox = false;
+        let own = self.own_dm.clone();
+        let own_ref = self.rooms.iter().find(|r| r.room_id == own).cloned();
+        let dms = self.dms.clone();
+        let waits = self.waits.clone();
+        let online = self.online.clone();
+        let waiting = self.waiting;
+        egui::ScrollArea::vertical().id_salt("dm_nav_scroll").auto_shrink(false).show(&mut lui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let w = ui.available_width();
+            // Caixa de entrada (navRow sidebar: min-h-9 px-2 gap-2 rounded-lg, inset 8 by the list's px-2)
+            let (cell, ir) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+            let row = cell.shrink2(vec2(8.0, 0.0));
+            let selected = current.is_none();
+            if selected || ir.hovered() {
+                ui.painter().rect_filled(row, radius::LG, p.sidebar_accent);
+            }
+            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), Vec2::splat(16.0)), Icon::Doc, 16.0, p.muted_fg);
+            let f = if selected { ds::font(14.0, ds::weight::MEDIUM) } else { FontId::proportional(14.0) };
+            ui.painter().text(pos2(row.left() + 32.0, row.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Caixa de entrada"), f, p.foreground);
+            if waiting > 0 {
+                live_ui::count_badge(ui.painter(), pos2(row.right() - 8.0, row.center().y + 8.0), waiting, p);
+            }
+            self.hits.insert("home_inbox_row".into(), row);
+            inbox |= ir.on_hover_cursor(ptr).clicked();
+            // a DM's row: its InboxRow, the face with its presence dot
+            let dm_row = |ui: &mut egui::Ui, id: &str, title: &str, email: &str, r: Option<&RoomRef>, is_self: bool| {
+                let waits_here: Vec<&api::Wait> = waits.iter().filter(|w| w.book_id == id).collect();
+                let here = current == Some(id);
+                let signal = if waits_here.iter().any(|w| w.r#ref.starts_with('m')) {
+                    Signal::Mention
+                } else if !waits_here.is_empty() {
+                    Signal::Need
+                } else if here {
+                    Signal::None
+                } else {
+                    match r.and_then(|r| r.unread.as_deref()) {
+                        Some("human") => Signal::Unread(r.map_or(1, |r| r.new_messages.max(1))),
+                        Some(_) => Signal::Dot,
+                        None => Signal::None,
+                    }
+                };
+                let who = r.filter(|r| !r.last_text.is_empty()).map(|r| {
+                    if r.last_agent {
+                        Some(LastWho::Name(if r.last_agent_name.is_empty() { "agent".into() } else { r.last_agent_name.clone() }))
+                    } else if r.last_by == "ai" {
+                        Some(LastWho::Name("vibe".into()))
+                    } else if r.last_by == me {
+                        Some(LastWho::You)
+                    } else {
+                        None
+                    }
+                });
+                let time = r.and_then(|r| r.last_activity.parse::<i64>().ok()).filter(|t| *t > 0).map(|t| short_ago(t, now));
+                let it = Item {
+                    title,
+                    time,
+                    strong: signal != Signal::None,
+                    muted: false,
+                    done: false,
+                    preview: r.filter(|r| !r.last_text.is_empty()).map(|r| (who.as_ref().and_then(|w| w.as_ref()), r.last_text.as_str())),
+                    signal,
+                    progress: None,
+                    selected: here,
+                };
+                let on = is_self || online.contains(email);
+                let resp = inbox_item(ui, &it, |painter, rect| {
+                    avatar::paint(painter.ctx(), painter, rect, email);
+                    // PresenceDot: size-2 at -0.5 from the corner, a 2 px ring of the sidebar
+                    let c = rect.right_bottom() - vec2(2.0, 2.0);
+                    painter.circle_filled(c, 6.0, p.sidebar);
+                    painter.circle_filled(c, 4.0, if on { p.brand } else { p.subtle_fg });
+                }, p);
+                resp.clicked()
+            };
+            if !own.is_empty() {
+                if dm_row(ui, &own, i18n::tr("Você"), &me, own_ref.as_ref(), true) {
+                    open = Some(own.clone());
+                }
+            }
+            if !dms.is_empty() {
+                // SectionHeader (mt-3, h-7, pl-2 inside the list's inset): "Conversas"
+                let (h, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+                ui.painter().text(pos2(h.left() + 16.0, h.bottom() - 14.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas"), ds::font(12.0, ds::weight::MEDIUM), p.muted_fg);
+            }
+            for (r, email) in &dms {
+                if dm_row(ui, &r.room_id, &r.title, email, Some(r), false) {
+                    open = Some(r.room_id.clone());
+                }
+            }
+        });
+        if inbox {
+            self.inbox.pick(inbox::Tab::ForYou);
+            self.nav.home = true;
+            self.tx.send(Cmd::Home(true)).ok();
+        }
+        if let Some(id) = open {
+            self.nav.home = false;
+            self.open_room(&id);
+        }
+    }
+
     /// The sidebar's foot (web UserCenter: room-sidebar/Sidebar.svelte): a card with your agent (agents/AgentFoot.svelte:
     /// its mark and status dot, "Seu agent" over how it is, ⌃⌄ lists your agents) and you (app-navigation/AccountRow:
     /// photo, full name, Online; the web's row opens Settings, here the Tema control).
@@ -2857,6 +3098,15 @@ impl App {
         });
     }
 
+    /// The open room is a DM: the other person's email (yours in your own DM).
+    fn dm_peer(&self) -> Option<String> {
+        let id = self.room_id.as_deref().filter(|id| !id.is_empty())?;
+        if id == self.own_dm {
+            return Some(self.me.clone());
+        }
+        self.dms.iter().find(|(r, _)| r.room_id == id).map(|(_, e)| e.clone())
+    }
+
     fn current_epic(&self) -> Option<&Epic> {
         let View::Epic(id) = &self.view else { return None };
         self.room.as_ref()?.epics.iter().find(|e| &e.id == id)
@@ -2868,6 +3118,8 @@ impl App {
     /// search is in the sidebar's inbox (InboxList), not here.
     fn top_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let epic = self.current_epic().cloned();
+        let peer = self.dm_peer();
+        let room_title = self.room.as_ref().map(|r| r.title.clone()).or_else(|| self.dms.iter().find(|(r, _)| Some(&r.room_id) == self.room_id.as_ref()).map(|(r, _)| r.title.clone())).unwrap_or_default();
         let mut act = None;
         egui::Panel::top("top")
             .exact_size(52.0)
@@ -2904,6 +3156,15 @@ impl App {
                                 }
                             }
                         }
+                        None if peer.is_some() => {
+                            // RoomBarTitle in a DM: the person, their face beside the name (14/500)
+                            ui.add_space(4.0);
+                            face(ui, peer.as_deref().unwrap_or(""), 24.0);
+                            ui.add_space(4.0);
+                            let own = peer.as_deref() == Some(self.me.as_str());
+                            let name = if own { i18n::tr("Você").to_string() } else { room_title.clone() };
+                            ui.label(RichText::new(name).font(ds::font(14.0, ds::weight::MEDIUM)).color(p.foreground));
+                        }
                         None => {
                             // RoomBarTitle's quiet label: pl-1, text-sm 500, muted
                             ui.add_space(4.0);
@@ -2918,6 +3179,9 @@ impl App {
                             self.nav.more = !self.nav.more;
                         }
                         self.more_menu(ui, more.rect, p);
+                        if peer.is_some() {
+                            return;
+                        }
                         let people_on = self.show_doc && self.nav.side == Some(panels::Side::People);
                         let people = tab_button(ui, Icon::Users, i18n::tr("Pessoas"), None, people_on, p);
                         self.hits.insert("people_button".into(), people.rect);
@@ -4348,6 +4612,16 @@ fn app_icon() -> egui::IconData {
 #[cfg(test)]
 mod tests {
     use super::{Lead, TASKS_SLOT, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, tasks_slot};
+
+    #[test]
+    fn short_ago_reads_like_the_webs_dm_rows() {
+        let now = 1_800_000_000_000i64;
+        assert_eq!(super::short_ago(now - 20_000, now), crate::i18n::tr("agora"));
+        assert_eq!(super::short_ago((now - 5 * 60_000) / 1000, now), "5 min", "seconds are read as seconds");
+        assert_eq!(super::short_ago(now - 2 * 3_600_000, now), "2 h");
+        assert_eq!(super::short_ago(now - 30 * 3_600_000, now), crate::i18n::tr("ontem"));
+        assert_eq!(super::short_ago(now - 3 * 86_400_000, now), "3 d");
+    }
 
     #[test]
     fn inbox_rows_follow_the_webs_for_you_rule() {

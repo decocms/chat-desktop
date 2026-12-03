@@ -569,6 +569,7 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> RoomRef 
         last_by_name: b["last_by_name"].as_str().unwrap_or("").to_string(),
         last_text: b["last_text"].as_str().unwrap_or("").to_string(),
         last_agent: n("last_agent") == 1,
+        last_agent_name: b["last_agent_name"].as_str().unwrap_or("").to_string(),
         position: b["position"].as_f64(),
         rail_folder: b["rail_folder"].as_str().filter(|f| !f.is_empty()).map(Into::into),
         room_id: id,
@@ -582,6 +583,8 @@ pub enum Out {
     Rooms(Vec<RoomRef>),
     /// /api/me's DMs, for the home sidebar (`dms`): your own DM's id, and the ones you have talked in.
     Dms { own: String, talked: Vec<(RoomRef, String)> },
+    /// `/ws-me` `presence` (src/person.ts): who of your contacts is online; `all` replaces what was known.
+    Presence { people: Vec<(String, bool)>, all: bool },
     /// /api/me's `folders` (yours on the rail; none from a server before folders), sent just before its `Rooms`.
     Folders(Vec<crate::rail::Folder>),
     /// The person's email (/api/me), for when there is no CLI session to tell it.
@@ -1085,6 +1088,10 @@ impl<F: Fn(Out)> Worker<F> {
         }
         idle &= self.me.sock.is_none();
         for v in self.me.read() {
+            if v["method"] == "presence" {
+                let people = v["params"]["people"].as_array().map(|l| l.iter().filter_map(|p| Some((p["email"].as_str()?.to_string(), p["online"].as_bool().unwrap_or(false)))).collect()).unwrap_or_default();
+                (self.on)(Out::Presence { people, all: v["params"]["all"].as_i64().is_some_and(|a| a != 0) || v["params"]["all"] == true });
+            }
             if v["method"] == "agents" {
                 (self.on)(Out::Agents(v["params"]["book"].as_str().unwrap_or("*").to_string()));
             }
