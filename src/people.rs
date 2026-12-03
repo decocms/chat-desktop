@@ -420,7 +420,7 @@ impl App {
                     if writes && rresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         self.people_write("resend", email);
                     }
-                    if cresp.ds_tooltip(tr("Copiar a mensagem de convite (link da sala + setup do agent) para mandar no WhatsApp")).clicked() {
+                    if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         let text = invite_message(&room.title, &id, email, &jobs::origin());
                         ui.ctx().copy_text(text.clone());
                         self.nav.copied = Some(text);

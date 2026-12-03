@@ -215,34 +215,6 @@ pub struct Epic {
     pub created: Option<f64>,
 }
 
-impl Epic {
-    /// The web sidebar's order (navigation/model.ts sidebarEpics): pinned in their order, then the newest made first;
-    /// without `created` (an older server), the reverse of the server's order.
-    pub fn sidebar_order<'a>(epics: impl Iterator<Item = &'a Epic>) -> Vec<&'a Epic> {
-        let (mut pinned, mut rest): (Vec<_>, Vec<_>) = epics.enumerate().partition(|(_, e)| e.pinned);
-        rest.sort_by(|(i, a), (j, b)| b.created.unwrap_or(0.0).total_cmp(&a.created.unwrap_or(0.0)).then(j.cmp(i)));
-        pinned.append(&mut rest);
-        pinned.into_iter().map(|(_, e)| e).collect()
-    }
-
-    /// The web's page of the sidebar (navigation/EpicTree.svelte `rows`): pinned rows always, then `fit` minus them
-    /// (3 at least) of the rest, and the open thread wherever it is. Gives the rows and how many "Ver mais" hides.
-    pub fn sidebar_page<'a>(rows: Vec<&'a Epic>, fit: usize, open: Option<&str>, all: bool) -> (Vec<&'a Epic>, usize) {
-        let pinned = rows.iter().filter(|e| e.pinned).count();
-        let page = fit.saturating_sub(pinned).max(3);
-        let hidden = (rows.len() - pinned).saturating_sub(page);
-        if all || hidden == 0 {
-            return (rows, hidden);
-        }
-        let mut shown = 0;
-        let rows = rows
-            .into_iter()
-            .filter(|e| e.pinned || { shown += 1; shown <= page } || open == Some(e.id.as_str()))
-            .collect();
-        (rows, hidden)
-    }
-}
-
 #[derive(Deserialize, Serialize, Clone, Debug)]
 pub struct Message {
     pub id: i64,
@@ -401,33 +373,5 @@ mod tests {
         assert_eq!(display_text(nested), "resposta");
         assert_eq!(split_from("Gui R <g@x.com>"), ("Gui R", "g@x.com"));
         assert_eq!(split_from("@vibe"), ("@vibe", ""));
-    }
-
-    #[test]
-    fn sidebar_order_is_pinned_then_newest() {
-        let e = |id: &str, pinned: bool, created: Option<f64>| Epic {
-            id: id.into(), title: id.into(), archived: false, status: String::new(), from_message_id: None, owner: None,
-            doc: None, tasks: vec![], pinned, created,
-        };
-        let v = [e("a", false, Some(1.0)), e("p", true, Some(0.5)), e("b", false, Some(3.0)), e("c", false, Some(2.0))];
-        let ids: Vec<&str> = Epic::sidebar_order(v.iter()).iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["p", "b", "c", "a"]);
-        let old = [e("x", false, None), e("y", false, None)];
-        assert_eq!(Epic::sidebar_order(old.iter())[0].id, "y");
-    }
-
-    #[test]
-    fn sidebar_page_keeps_pinned_and_the_open_one() {
-        let e = |id: String, pinned: bool| Epic {
-            id, title: String::new(), archived: false, status: String::new(), from_message_id: None, owner: None,
-            doc: None, tasks: vec![], pinned, created: None,
-        };
-        let v: Vec<Epic> = (0..13).map(|i| e(i.to_string(), i == 0)).collect();
-        let (rows, hidden) = Epic::sidebar_page(v.iter().collect(), 10, Some("12"), false);
-        assert_eq!(hidden, 3);
-        let ids: Vec<&str> = rows.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "12"]);
-        assert_eq!(Epic::sidebar_page(v.iter().collect(), 10, None, true).0.len(), 13);
-        assert_eq!(Epic::sidebar_page(v.iter().collect(), 1, None, false).1, 9);
     }
 }

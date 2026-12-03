@@ -7,7 +7,6 @@ use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, vec2};
 #[derive(Clone, Copy)]
 pub enum Icon {
     Search,
-    User,
     UserPlus,
     Users,
     Doc,
@@ -21,7 +20,6 @@ pub enum Icon {
     CircleCheck,
     Circle,
     ChevronDown,
-    ChevronUp,
     ChevronLeft,
     ChevronRight,
     Check,
@@ -48,8 +46,6 @@ pub enum Icon {
     Sun,
     Moon,
     /// Untitled UI clock and eye: a thread's Fazendo and Requer ação (web room-sidebar/model.ts epicStatusLooks).
-    Clock,
-    Eye,
     /// untitled-ui volume-max (the call badge's speaker).
     Volume,
     /// untitled-ui laptop-01 and cloud-01 (the agent picker's Computador / Nuvem).
@@ -87,15 +83,6 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             circle(11.0, 11.0, 8.0);
             line(&[(21.0, 21.0), (16.65, 16.65)]);
         }
-        Icon::User => {
-            circle(12.0, 7.0, 4.0);
-            line(&[(5.0, 21.0), (5.0, 19.0)]);
-            arc(9.0, 19.0, 4.0, 180.0, 270.0);
-            line(&[(9.0, 15.0), (15.0, 15.0)]);
-            arc(15.0, 19.0, 4.0, 270.0, 360.0);
-            line(&[(19.0, 19.0), (19.0, 21.0)]);
-        }
-        // untitled-ui user-plus-01: the person a little left, a + at the bottom right
         Icon::UserPlus => {
             circle(10.0, 7.0, 4.0);
             line(&[(3.0, 21.0), (3.0, 19.0)]);
@@ -174,9 +161,6 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         }
         Icon::ChevronDown => {
             line(&[(6.0, 9.0), (12.0, 15.0), (18.0, 9.0)]);
-        }
-        Icon::ChevronUp => {
-            line(&[(6.0, 15.0), (12.0, 9.0), (18.0, 15.0)]);
         }
         Icon::ChevronLeft => {
             line(&[(15.0, 18.0), (9.0, 12.0), (15.0, 6.0)]);
@@ -310,20 +294,6 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::Moon => {
             arc(12.0, 12.0, 9.0, 270.0, 0.0);
             arc(16.5, 7.5, 6.36, 225.0, 45.0);
-        }
-        Icon::Clock => {
-            circle(12.0, 12.0, 10.0);
-            line(&[(12.0, 6.0), (12.0, 12.0), (16.0, 14.0)]);
-        }
-        Icon::Eye => {
-            // the almond from (2, 12) to (22, 12), 7 units up and down
-            let lid = |sign: f32| (0..=16).map(|i| {
-                let t = i as f32 / 8.0 - 1.0;
-                (12.0 + 10.0 * t, 12.0 + sign * 7.0 * (1.0 - t * t).powf(0.75))
-            }).collect::<Vec<_>>();
-            line(&lid(-1.0));
-            line(&lid(1.0));
-            circle(12.0, 12.0, 3.0);
         }
         Icon::Folder => {
             line(&[(2.0, 7.0), (2.0, 5.0), (3.2, 3.2), (9.5, 3.0), (10.7, 3.6), (13.0, 7.0)]);

@@ -365,7 +365,6 @@ impl App {
             title_right = r.left();
             let resp = ui
                 .interact(r, egui::Id::new("doc_versions"), Sense::click())
-                .ds_tooltip_side(tr("Versões do doc"), Side::Bottom, 0.0)
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             self.hits.insert("doc_versions".into(), r);
             ui.painter().rect(

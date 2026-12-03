@@ -232,11 +232,20 @@ In this repo:
   `DECO_PROBE=write_rail_folder` (drag the first lone room onto the first folder, checked on the server's /api/me).
 - `src/skeleton.rs`: a room never seen draws the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) while its socket
   connects: thread rows, the room's mark and name over "Carregando…", three message rows, doc lines; bars pulse (2 s).
-- Sidebar threads (main.rs `sidebar`, web navigation/EpicTree.svelte): pinned, then the newest made first
-  (`Epic::sidebar_order`); 40 pt rows 4 apart, 24 pt face, title bold only when unread, at the end a 14 pt status icon
-  (todo circle, doing amber clock, review purple eye, done green check; pin-02 before it when pinned) and, with tasks,
-  a 3 pt green bar under the title. The list stops at the web's page (`Epic::sidebar_page`: as many as fit above the
-  foot, 3 to 10, the open thread always) with "⌄ Ver mais (n)" / "Ver menos".
+- Sidebar inbox (main.rs `sidebar`, `inbox_lines`, `inbox_row`; web room-sidebar/InboxList + InboxRow + inbox.ts): a
+  bar of 26 pt chips "Pra você" / "Todas" / "Done" (Pra você and Done only with threads; the selected one inverted),
+  then 🔍 (or "/") that opens "Buscar threads e mensagens" over the bar (it filters the rows by title and the chat's
+  messages; Esc or × closes) and 📌 that slides Fixados open under it (header + "Fixar um link", the pins, a rule).
+  Rows: 66 pt, a 32 pt face, the title 13/500 (600 when unread) with its time, the last line ("Você:" with ✓✓, or
+  "Name:"), at its end an amber dot when something waits on you, a red @ badge for an unread mention, a red dot when
+  unread, ✓ when done; a 2 pt bar in the status color (full without tasks). Pra você = not done and you wrote, were
+  @ed, your agent wrote, or something waits on you there; order: waiting on you first, then the latest. The row's
+  tooltip (its title) waits 400 ms (`Tip::delay`). The room's search is here, not in the top bar.
+- Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): the main thread shows a quiet "Sala principal"; a thread
+  ← (Voltar pra sala principal), its owner's face, the title 14/500, the status pill and "Marcar feito". At the end
+  Doc (d/n) and Pessoas as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
+  shadow while open) and ⋮ "Mais opções". Tooltips follow the web: a button that shows its text has none; an icon
+  button's is its label; no delay except the inbox rows (400 ms).
 - Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
   não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from
   `/api/books/<id>/agents` `callable`), then you (photo, full name from /api/me, Online / Reconectando… / Offline).
