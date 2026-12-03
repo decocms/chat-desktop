@@ -3017,7 +3017,7 @@ impl App {
                     progress: None,
                     selected: here,
                 };
-                let on = is_self || online.contains(email);
+                let on = is_self || online.contains(&email.to_lowercase()); // live::presence lowercases
                 let resp = inbox_item(ui, &it, |painter, rect| {
                     avatar::paint(painter.ctx(), painter, rect, email);
                     // PresenceDot: size-2 at -0.5 from the corner, a 2 px ring of the sidebar

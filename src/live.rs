@@ -1091,8 +1091,8 @@ impl<F: Fn(Out)> Worker<F> {
         idle &= self.me.sock.is_none();
         for v in self.me.read() {
             if v["method"] == "presence" {
-                let people = v["params"]["people"].as_array().map(|l| l.iter().filter_map(|p| Some((p["email"].as_str()?.to_string(), p["online"].as_bool().unwrap_or(false)))).collect()).unwrap_or_default();
-                (self.on)(Out::Presence { people, all: v["params"]["all"].as_i64().is_some_and(|a| a != 0) || v["params"]["all"] == true });
+                let (people, all) = presence(&v["params"]);
+                (self.on)(Out::Presence { people, all });
             }
             if v["method"] == "agents" {
                 (self.on)(Out::Agents(v["params"]["book"].as_str().unwrap_or("*").to_string()));
@@ -1167,9 +1167,30 @@ impl<F: Fn(Out)> Worker<F> {
     }
 }
 
+/// `/ws-me` `presence` params as the server sends them (decocms/chat shared/person.ts PersonEventSchemas.presence:
+/// `people: [{email: string, online: boolean}]`, `all?: 1`; src/person.ts encodeCall puts them in `params`). Emails
+/// lowercased (the DM rows compare them so); an entry off the schema is skipped, not read as offline.
+pub fn presence(params: &Value) -> (Vec<(String, bool)>, bool) {
+    let people = params["people"]
+        .as_array()
+        .map(|l| l.iter().filter_map(|p| Some((p["email"].as_str()?.to_lowercase(), p["online"].as_bool()?))).collect())
+        .unwrap_or_default();
+    (people, params["all"] == 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_reads_the_servers_frames() {
+        // the first frame of a socket (src/person.ts appOpened) and a change (applyPresence)
+        let first: Value = serde_json::from_str(r#"{"jsonrpc":"2.0","method":"presence","params":{"people":[{"email":"Bia@Example.test","online":true},{"email":"caio@x.test","online":false}],"all":1}}"#).unwrap();
+        assert_eq!(presence(&first["params"]), (vec![("bia@example.test".into(), true), ("caio@x.test".into(), false)], true));
+        let change: Value = serde_json::from_str(r#"{"jsonrpc":"2.0","method":"presence","params":{"people":[{"email":"bia@example.test","online":false}]}}"#).unwrap();
+        assert_eq!(presence(&change["params"]), (vec![("bia@example.test".into(), false)], false));
+        assert_eq!(presence(&json!({"people": [{"email": "x@y.z"}, {"online": true}]})), (vec![], false));
+    }
 
     fn wire() -> Wire {
         serde_json::from_value(json!({
