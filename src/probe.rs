@@ -191,6 +191,12 @@ impl Probe {
             "rail_search_tooltip" => Some([vec![Step::Hover("rail_search")], wait(4)].concat()),
             "agent_hover_card" => Some([tap("people_button"), wait(3), vec![Step::Hover("agent_presence")], wait(6)].concat()),
             "card_set_state" => Some([tap("card_set"), wait(4)].concat()),
+            // jump.rs: a reply's quote goes to the message it answers; a `#m<id>` link (DECO_PROBE_MSG, set at the
+            // start) to its message, paging back for it; both end with it highlighted
+            "quote_jump" => Some([tap("quote_line"), wait(10)].concat()),
+            "message_link_jump" => Some(wait(10)),
+            // up to the "Carregando…" line: the page above comes in and what you read stays where it was
+            "older_keeps_place" => messages.map(|m| [steps(wheel(m, vec2(0.0, 30000.0))), wait(30)].concat()),
             "pins_panel" => Some([tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
             // Ctrl held: Tab, Tab, Shift+Tab, release → the room after the current one (switcher.rs)
             "room_switcher" => {

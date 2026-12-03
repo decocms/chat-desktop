@@ -405,24 +405,33 @@ pub fn presence_dot(painter: &egui::Painter, c: egui::Pos2, room: &Room, me: &st
     if offline { "Offline" } else if online { "Online" } else { "Reconectando…" }
 }
 
-/// The page to ask for: when the list was scrolled up to its top (or the open thread has only its newest few), the
-/// 100 messages of this thread before the oldest here. Once per (thread, oldest).
-pub fn wants_older(ctx: &egui::Context, room: &Room, thread: &str, offset: f32, prev: f32) -> Option<(String, Option<i64>)> {
+/// Whether the thread has older messages to page in: live, and no page said it was the last (the web's `more`).
+pub fn has_older(room: &Room, thread: &str) -> bool {
+    room.live.as_ref().is_some_and(|l| !l.complete.contains(thread))
+}
+
+/// The page of `thread` before `before` was already asked for (each is asked once; a new oldest asks the next).
+pub fn older_asked(ctx: &egui::Context, room: &str, thread: &str, before: Option<i64>) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::new(("older", room, thread, before))).is_some())
+}
+
+/// Marks that page as asked for.
+pub fn ask_older(ctx: &egui::Context, room: &str, thread: &str, before: Option<i64>) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(("older", room, thread, before)), true));
+}
+
+/// The page before the oldest message of `thread` when the "Carregando…" line is near the view (`near`: within
+/// 150 px, the web's IntersectionObserver rootMargin, or clicked) and the socket is up; once per page.
+pub fn wants_older(ctx: &egui::Context, room: &Room, thread: &str, near: bool) -> Option<(String, Option<i64>)> {
     let live = room.live.as_ref()?;
-    if !live.connected || live.complete.contains(thread) {
+    if !near || !live.connected || live.complete.contains(thread) {
         return None;
     }
-    let mine: Vec<i64> = room.messages.iter().filter(|m| thread_of(m) == thread).map(|m| m.id).collect();
-    let at_top = offset <= 1.0 && prev > offset;
-    if !(at_top || mine.len() < 20) {
+    let before = room.messages.iter().filter(|m| thread_of(m) == thread).map(|m| m.id).min();
+    if older_asked(ctx, &room.room_id, thread, before) {
         return None;
     }
-    let before = mine.iter().min().copied();
-    let key = egui::Id::new(("older", thread, before));
-    if ctx.data(|d| d.get_temp::<bool>(key)).is_some() {
-        return None;
-    }
-    ctx.data_mut(|d| d.insert_temp(key, true));
+    ask_older(ctx, &room.room_id, thread, before);
     Some((thread.to_string(), before))
 }
 
