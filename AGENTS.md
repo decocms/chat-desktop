@@ -155,7 +155,7 @@ In this repo:
   away (`LEAVE` 200 ms, `fold`) and then leave with Undo (`tick`); a task's ✓ (its face) and an open thread's are
   Concluir, a room command (`command`/`Act`: `task.status done`, `epic.done`), as are the open item's Aprovar
   (`task.status done`), Reprovar (`doing`) and your Claude's choice buttons (`msg` reply_to the question): panels.rs
-  `send_command` runs it on the room socket as the person (Job::Command), `acted` hides the item and says "Tarefa
+  `send_command` sends it as the person (`room.command` over /api/rpc) (Job::Command), `acted` hides the item and says "Tarefa
   aprovada"… (`NOTICE` 2.4 s, not over the Undo toast). The keys (panels.rs `inbox_home`): j/k ↓/↑ move a cursor apart
   from the open item (its focus ring), Enter/o/r open it, e resolves the x-picked asks (else the cursor's), x picks an
   ask (the bar at its left; "{n} selecionados · Resolver selecionados"), ? the hints bar, Esc hides it, then closes

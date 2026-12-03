@@ -1064,8 +1064,9 @@ impl App {
             }
         }
         let origin = jobs::origin();
-        let (book, thread, body) = (cmd.book.clone(), cmd.thread.clone(), cmd.cmd.clone());
-        self.nav.jobs.run(Job::Command(cmd), move || crate::person::saved(&origin, |pe| pe.command(&book, &thread, body)).map(|_| Value::Null));
+        // room.command over /api/rpc (/realtime): the thread rides in the command (`msg`'s), not the call
+        let (book, body) = (cmd.book.clone(), cmd.cmd.clone());
+        self.nav.jobs.run(Job::Command(cmd), move || crate::person::saved(&origin, |pe| pe.command(&book, body)).map(|_| Value::Null));
     }
 
     /// "Abrir na sala": the item's room, at its thread (the home closes as you leave, web homeInboxLeave).
