@@ -242,7 +242,8 @@ fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32
                     rest = after;
                 }
             },
-            _ => match after.find("](").and_then(|a| close_paren(&after[a + 2..]).map(|j| (a, a + 2 + j))) {
+            // the text ends at its first `]`: `[A] costs (x), see [docs](url)` links only `docs`
+            _ => match after.find(']').filter(|&a| after[a..].starts_with("](")).and_then(|a| close_paren(&after[a + 2..]).map(|j| (a, a + 2 + j))) {
                 Some((a, b)) => {
                     link(job, &after[..a], &after[a + 2..b], &base(normal.clone(), p.foreground), p);
                     rest = &after[b + 1..];
@@ -414,8 +415,8 @@ mod url_tests {
     fn markdown_links_carry_their_url() {
         let p = crate::theme::LIGHT;
         let mut job = LayoutJob::default();
-        inline(&mut job, "o [doc](https://d.test/1) e [A](https://w.test/A_(b)) aqui", 14.0, false, None, &p);
-        assert_eq!(links(&job), vec![("doc".into(), "https://d.test/1".into()), ("A".into(), "https://w.test/A_(b)".into())]);
+        inline(&mut job, "o [doc](https://d.test/1) e [A](https://w.test/A_(b)), [B] (x) [c](https://c.test)", 14.0, false, None, &p);
+        assert_eq!(links(&job), vec![("doc".into(), "https://d.test/1".into()), ("A".into(), "https://w.test/A_(b)".into()), ("c".into(), "https://c.test".into())]);
     }
 
     #[test]
