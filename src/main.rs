@@ -63,12 +63,6 @@ use md::{bold, semibold};
 use native_app::NativeApp;
 use person::Person;
 
-/// The rail's width: the web's 68 px, plus 4 on macOS for the traffic lights over it (mac::place_traffic_lights puts
-/// them at x 8, 21 apart: the green one ends at 64, 8 pt before the room card).
-pub(crate) const RAIL_W: f32 = if cfg!(target_os = "macos") { 72.0 } else { 68.0 };
-
-/// The sidebars' "more below" fade: a little taller and stronger than egui's (20 pt at 50 %), Rafael's ask.
-const SIDEBAR_FADE: egui::style::ScrollFadeStyle = egui::style::ScrollFadeStyle { strength: 0.8, size: 32.0 };
 use probe::{Hits, Probe};
 use serde_json::json;
 use std::collections::HashMap;
@@ -76,6 +70,13 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use theme::{DARK, LIGHT, Palette};
+
+/// The rail's width: the web's 68 px, plus 4 on macOS for the traffic lights over it (mac::place_traffic_lights puts
+/// them at x 8, 21 apart: the green one ends at 64, 8 pt before the room card).
+pub(crate) const RAIL_W: f32 = if cfg!(target_os = "macos") { 72.0 } else { 68.0 };
+
+/// The sidebars' "more below" fade: a little taller and stronger than egui's (20 pt at 50 %), Rafael's ask.
+const SIDEBAR_FADE: egui::style::ScrollFadeStyle = egui::style::ScrollFadeStyle { strength: 0.8, size: 32.0 };
 
 // ---- network: one worker thread, one bounded poller ----
 
