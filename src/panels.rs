@@ -728,8 +728,10 @@ impl App {
         // the keyboard's row: the focus ring (web has-[[data-inbox-open]:focus-visible]:ring-2 ring-ring)
         // the time gives way to ✓ on hover and on the keyboard's row (web group-hover / group-focus-within)
         let focused = !leaving && self.inbox.ring && self.inbox.cursor.as_deref() == Some(c.key.as_str());
+        // (as the web draws it: the article's ring-2 sits outside it, inside a wrapper of its own size with
+        // overflow-hidden, so only its four rounded corners show; no fill)
         if focused {
-            painter.rect_stroke(row.shrink(1.0), radius::MD, Stroke::new(2.0, crate::ds::colors(ui.ctx()).ring), egui::StrokeKind::Inside);
+            painter.with_clip_rect(row.intersect(painter.clip_rect())).rect_stroke(row, radius::MD, Stroke::new(2.0, crate::ds::colors(ui.ctx()).ring), egui::StrokeKind::Outside);
         }
         // x: the picked ask's bar at the left (web data-inbox-selected: left-0 top-2.5 bottom-2.5 w-0.5)
         if c.kind == Kind::Ask && self.inbox.selected.contains(&c.key) {
