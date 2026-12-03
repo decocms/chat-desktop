@@ -14,21 +14,29 @@ use crate::inbox::choices_of;
 use crate::theme::Palette;
 use crate::{App, TaskAct};
 use egui::{Align2, Color32, Frame, Key, Margin, Sense, Stroke, pos2, vec2};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+/// How long a "Marcar feito" waits for the room to show the thread done before the request may come back (the
+/// write failed or was refused).
+const MARK_WAIT: Duration = Duration::from_secs(15);
 
 /// The request's state across frames, by `key` (you, the room and the thread).
 #[derive(Default)]
 pub struct MarkDone {
     /// "Ainda não" (web sessionStorage `deco-chat:mark-done-dismissed`): this run of the app.
     dismissed: HashSet<String>,
-    /// "Marcar feito" sent: the request goes at once, the room's update confirms.
-    marked: HashSet<String>,
+    /// "Marcar feito" sent, when: the request goes at once, the room's update confirms (or, still open after
+    /// MARK_WAIT, it comes back).
+    marked: HashMap<String, Instant>,
     /// The collapsed request opened by its pill, for this composer scope.
     opened: Option<String>,
     /// "Outra coisa…" / Esc: the composer takes the turn, the pill brings the request back.
     typing: Option<String>,
     /// The focused option (↑/↓), for Enter.
     focus: usize,
+    /// The thread whose request is open now: another one (or the same one again) starts on the first option.
+    shown: Option<String>,
 }
 
 /// The key of a thread for "Ainda não" (asks.ts markDoneKey): your account, the room and the thread.
@@ -36,8 +44,9 @@ pub fn key(me: &str, room: &str, thread: &str) -> String {
     format!("{me}:{room}:{thread}")
 }
 
+/// Closed: done, dismissed or archived.
 fn epic_done(e: &Epic) -> bool {
-    e.archived || e.status == "done"
+    e.archived || e.status == "done" || e.status == "dismissed"
 }
 
 /// A task's status, or its `done` from an older server that sends no status.
@@ -49,6 +58,8 @@ fn in_thread<'a>(room: &'a Room, thread: &'a str) -> impl Iterator<Item = &'a Me
     room.messages.iter().filter(move |m| m.epic_id.as_deref() == Some(thread) && !m.deleted)
 }
 
+/// The thread, still open, when you are a member of the room (asks.ts: "Only a member can mark it",
+/// `room.members.includes(room.me)`; not only its owner).
 fn open_epic<'a>(room: &'a Room, thread: &str, me: &str) -> Option<&'a Epic> {
     if thread == "main" || !crate::is_member(&room.members, me) {
         return None;
@@ -93,11 +104,27 @@ pub enum Ask {
 
 impl MarkDone {
     /// Composer.svelte `markDone`, `folded` and `chatting`, for the thread `thread` of `room` (the composer `scope`).
-    pub fn ask(&mut self, room: Option<&Room>, thread: &str, me: &str, scope: &str) -> Ask {
+    /// `busy`: the composer has your text or the keyboard, so a launch's request starts as the pill.
+    pub fn ask(&mut self, room: Option<&Room>, thread: &str, me: &str, scope: &str, busy: bool) -> Ask {
+        let a = self.ask_now(room, thread, me, scope, busy, Instant::now());
+        let k = room.map(|r| key(me, &r.room_id, thread));
+        if a != Ask::Open {
+            self.shown = None;
+        } else if self.shown != k {
+            (self.shown, self.focus) = (k, 0);
+        }
+        a
+    }
+
+    fn ask_now(&mut self, room: Option<&Room>, thread: &str, me: &str, scope: &str, busy: bool, now: Instant) -> Ask {
         let Some(room) = room else { return Ask::None };
         let k = key(me, &room.room_id, thread);
         let fast = launched(room, thread, me);
-        let on = !self.marked.contains(&k) && !self.dismissed.contains(&k) && !pending_question(room, thread) && (fast || offers(room, thread, me));
+        // a mark the room never showed (still open after the wait): the request may come back
+        if self.marked.get(&k).is_some_and(|at| now.duration_since(*at) >= MARK_WAIT) {
+            self.marked.remove(&k);
+        }
+        let on = !self.marked.contains_key(&k) && !self.dismissed.contains(&k) && !pending_question(room, thread) && (fast || offers(room, thread, me));
         if !on {
             // the web's effect: no request, no open pill or typing turn left behind for it
             if self.opened.as_deref() == Some(scope) {
@@ -108,6 +135,10 @@ impl MarkDone {
             }
             return Ask::None;
         }
+        // a launch opens it expanded, unless you are writing: then the pill, as after "Outra coisa…"
+        if fast && busy && self.shown.as_deref() != Some(k.as_str()) && self.opened.as_deref() != Some(scope) {
+            self.typing = Some(scope.to_string());
+        }
         let folded = !fast && self.opened.as_deref() != Some(scope);
         if folded || self.typing.as_deref() == Some(scope) { Ask::Pill } else { Ask::Open }
     }
@@ -117,13 +148,13 @@ const OPTIONS: [&str; 3] = ["Marcar feito", "Ainda não", "Outra coisa…"];
 
 impl App {
     /// The thread of the open view and the composer scope, for `MarkDone::ask`.
-    pub(crate) fn mark_done_ask(&mut self, scope: &str) -> Ask {
+    pub(crate) fn mark_done_ask(&mut self, scope: &str, busy: bool) -> Ask {
         let thread = match &self.view {
             crate::View::Main => return Ask::None,
             crate::View::Epic(e) => e.clone(),
         };
         let me = self.me_email();
-        self.comp.mark.ask(self.room.as_ref(), &thread, &me, scope)
+        self.comp.mark.ask(self.room.as_ref(), &thread, &me, scope, busy)
     }
 
     fn mark_choose(&mut self, ctx: &egui::Context, i: usize, scope: &str) {
@@ -132,7 +163,7 @@ impl App {
         self.comp.mark.focus = i;
         match i {
             0 => {
-                self.comp.mark.marked.insert(k);
+                self.comp.mark.marked.insert(k, Instant::now());
                 self.task_write(&thread, TaskAct::Status("done"));
             }
             1 => {
@@ -151,8 +182,9 @@ impl App {
     pub(crate) fn mark_done_request(&mut self, ui: &mut egui::Ui, scope: &str, p: &Palette) {
         let ctx = ui.ctx().clone();
         let mut chosen = None;
-        // the window's keys, as the web's svelte:window keydown: not while a field has the keyboard
-        if ctx.memory(|m| m.focused().is_none()) {
+        // the window's keys, as the web's svelte:window keydown: not while a field has the keyboard, nor under a
+        // dialog, a confirm, a menu, ⌘K or the home (their Enter/Esc are theirs)
+        if !self.keys_elsewhere(&ctx) && ctx.memory(|m| m.focused().is_none()) {
             let focus = self.comp.mark.focus;
             ctx.input_mut(|i| {
                 for (k, n) in [(Key::Num1, 0), (Key::Num2, 1), (Key::Num3, 2)] {
@@ -160,6 +192,14 @@ impl App {
                         chosen = Some(n);
                     }
                 }
+                // the digit as typed (⇧ on an AZERTY keyboard, the keypad): its text event
+                i.events.retain(|e| match e {
+                    egui::Event::Text(t) if matches!(t.as_str(), "1" | "2" | "3") => {
+                        chosen = chosen.or(Some(t.parse::<usize>().unwrap_or(3) - 1));
+                        false
+                    }
+                    _ => true,
+                });
                 if i.consume_key(egui::Modifiers::NONE, Key::Enter) {
                     chosen = Some(focus);
                 }
@@ -286,6 +326,37 @@ mod tests {
         let mut r = room(&["done"], vec![]);
         r.epics[0].status = "done".into();
         assert!(!offers(&r, "t1", me), "already done");
+        r.epics[0].status = "dismissed".into();
+        assert!(!offers(&r, "t1", me), "dismissed is closed too");
+    }
+
+    #[test]
+    fn each_request_starts_on_its_first_option_and_a_writer_gets_the_pill() {
+        let me = "me@x.test";
+        let shipped = room(&["done"], vec![msg(5, true, true)]);
+        let mut m = MarkDone::default();
+        assert_eq!(m.ask(Some(&shipped), "t1", me, "r1:t1", false), Ask::Open);
+        m.focus = 2;
+        assert_eq!(m.ask(Some(&shipped), "t1", me, "r1:t1", false), Ask::Open);
+        assert_eq!(m.focus, 2, "kept while it stays open");
+        m.ask(None, "t1", me, "r1:t1", false);
+        assert_eq!(m.ask(Some(&shipped), "t1", me, "r1:t1", false), Ask::Open);
+        assert_eq!(m.focus, 0, "opened again: the first option");
+        // writing in the composer when the launch lands: the pill, not the composer taken away
+        let mut w = MarkDone::default();
+        assert_eq!(w.ask(Some(&shipped), "t1", me, "r1:t1", true), Ask::Pill);
+        assert_eq!(w.ask(Some(&shipped), "t1", me, "r1:t1", false), Ask::Pill, "until the pill opens it");
+    }
+
+    #[test]
+    fn a_mark_the_room_never_shows_lets_it_come_back() {
+        let me = "me@x.test";
+        let r = room(&["done"], vec![]);
+        let mut m = MarkDone::default();
+        let t0 = Instant::now();
+        m.marked.insert(key(me, "r1", "t1"), t0);
+        assert_eq!(m.ask_now(Some(&r), "t1", me, "r1:t1", false, t0 + Duration::from_secs(1)), Ask::None, "waits for the room");
+        assert_eq!(m.ask_now(Some(&r), "t1", me, "r1:t1", false, t0 + MARK_WAIT), Ask::Pill, "still open: back");
     }
 
     #[test]
@@ -305,9 +376,9 @@ mod tests {
         let r = room(&["done"], vec![q.clone()]);
         assert!(pending_question(&r, "t1"));
         let mut m = MarkDone::default();
-        assert_eq!(m.ask(Some(&r), "t1", me, "r1:t1"), Ask::None);
+        assert_eq!(m.ask(Some(&r), "t1", me, "r1:t1", false), Ask::None);
         q.choices = Some(json!({"options": ["Sim", "Não"], "closed": true}));
-        assert_eq!(m.ask(Some(&room(&["done"], vec![q])), "t1", me, "r1:t1"), Ask::Pill, "a closed question does not wait");
+        assert_eq!(m.ask(Some(&room(&["done"], vec![q])), "t1", me, "r1:t1", false), Ask::Pill, "a closed question does not wait");
     }
 
     #[test]
@@ -316,16 +387,16 @@ mod tests {
         let scope = "r1:t1";
         let mut m = MarkDone::default();
         let done = room(&["done"], vec![]);
-        assert_eq!(m.ask(Some(&done), "t1", me, scope), Ask::Pill, "no launch: the pill");
+        assert_eq!(m.ask(Some(&done), "t1", me, scope, false), Ask::Pill, "no launch: the pill");
         m.opened = Some(scope.into());
-        assert_eq!(m.ask(Some(&done), "t1", me, scope), Ask::Open);
+        assert_eq!(m.ask(Some(&done), "t1", me, scope, false), Ask::Open);
         let shipped = room(&["done"], vec![msg(5, true, true)]);
         let mut fresh = MarkDone::default();
-        assert_eq!(fresh.ask(Some(&shipped), "t1", me, scope), Ask::Open, "a launch opens it");
+        assert_eq!(fresh.ask(Some(&shipped), "t1", me, scope, false), Ask::Open, "a launch opens it");
         fresh.typing = Some(scope.into());
-        assert_eq!(fresh.ask(Some(&shipped), "t1", me, scope), Ask::Pill, "Esc: the composer, with the pill");
+        assert_eq!(fresh.ask(Some(&shipped), "t1", me, scope, false), Ask::Pill, "Esc: the composer, with the pill");
         fresh.dismissed.insert(key(me, "r1", "t1"));
-        assert_eq!(fresh.ask(Some(&shipped), "t1", me, scope), Ask::None, "Ainda não");
+        assert_eq!(fresh.ask(Some(&shipped), "t1", me, scope, false), Ask::None, "Ainda não");
         assert_eq!(fresh.typing, None);
     }
 }

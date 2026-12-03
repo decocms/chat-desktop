@@ -720,7 +720,15 @@ impl App {
         let ctx = ui.ctx().clone();
         let c = crate::ds::colors(&ctx);
         let focused = ctx.memory(|m| m.has_focus(id));
-        self.composer_input(&ctx, focused);
+        // a delivered thread asks to be marked done in the composer's place (markdone.rs); one you are writing in
+        // starts as the pill
+        let busy = focused || !self.draft.trim().is_empty() || !self.comp.files.is_empty();
+        let ask = self.mark_done_ask(&key, busy);
+        let asking = ask == crate::markdone::Ask::Open;
+        // the composer is not there while the request is: no drop, paste or file goes into it
+        if !asking {
+            self.composer_input(&ctx, focused);
+        }
         let (members, names) = self.room.as_ref().map(|r| (r.members.clone(), crate::panels::names(r))).unwrap_or_default();
         let rooms: Vec<(String, String)> = self.rooms.iter().map(|r| (r.room_id.clone(), r.title.clone())).collect();
         // the open room's threads first, then the other rooms the app has read (warm, cached): not DMs
@@ -745,7 +753,6 @@ impl App {
         let known = known_handles(&members);
         let mut chosen: Option<usize> = None;
         let mut emoji_rect = egui::Rect::NOTHING;
-        let ask = self.mark_done_ask(&key);
         // COMPOSER_FRAME md: px-2 pt-1 pb-2, inside COMPOSER_SLOT (mr-2 px-2)
         egui::Panel::bottom("composer")
             .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 24, top: 4, bottom: 8 }))
@@ -760,7 +767,7 @@ impl App {
                     }
                     ui.add_space(6.0);
                 }
-                if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+                if !asking && ctx.input(|i| !i.raw.hovered_files.is_empty()) {
                     // the web's drop hint: rounded-control border-2 border-dashed border-primary bg-primary/10 p-4, gap-2
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
                     ui.painter().rect_filled(r, radius::CONTROL, p.primary.gamma_multiply(0.1));
@@ -768,7 +775,6 @@ impl App {
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Anexar arquivo"), FontId::proportional(14.0), p.foreground);
                     ui.add_space(8.0);
                 }
-                // a delivered thread asks to be marked done in the composer's place (markdone.rs)
                 match ask {
                     crate::markdone::Ask::Open => return self.mark_done_request(ui, &key, p),
                     crate::markdone::Ask::Pill => self.mark_done_pill(ui, &key, p),
