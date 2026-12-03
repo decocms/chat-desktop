@@ -19,6 +19,7 @@ use crate::chart::{self, Chart, Kind};
 use crate::ds::radius;
 use crate::md::semibold;
 use crate::theme::Palette;
+use crate::ds::tooltip::{DsTooltip, Tip};
 use egui::{Align, Color32, Frame, Layout, Margin, RichText, Stroke, Ui, vec2};
 use serde_json::{Value, json};
 
@@ -625,7 +626,7 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             if web || room_place {
                 let label = format!("{}  {}", s("label"), if web { "↗" } else { "→" });
                 let (fill, fg) = button_colors(&props, p);
-                if ui.add(outline(&label, fill, fg, p)).on_hover_text(&url).clicked() {
+                if ui.add(outline(&label, fill, fg, p)).ds_tooltip(&url).clicked() {
                     if web {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
                     } else {
@@ -754,7 +755,7 @@ fn card_button(ui: &mut Ui, id: &str, props: &Value, cx: CardCx, p: &Palette, ou
         let tool = action.get("callTool").is_some();
         let r = ui.add_enabled(!tool, outline(&label, fill, fg, p));
         if tool {
-            r.on_disabled_hover_text(crate::i18n::tr("Ferramentas ainda não rodam no app"));
+            r.ds_tip(Tip::new(crate::i18n::tr("Ferramentas ainda não rodam no app")).disabled());
         } else {
             out.card.set_rect = Some(r.rect);
             if r.clicked() {

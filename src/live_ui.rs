@@ -9,6 +9,7 @@ use crate::live::{Ack, Extra, Receipt, agent_of};
 use crate::md::bold;
 use crate::probe::Hits;
 use crate::theme::{self, Palette};
+use crate::ds::tooltip::DsTooltip;
 use egui::{Color32, FontId, Rect, Sense, Vec2, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 
@@ -218,7 +219,7 @@ pub fn footer(ui: &mut egui::Ui, f: &Footer, live: &Extra, row_w: f32, p: &Palet
         x = first - 12.0;
         let faces_rect = Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom()));
         hits.insert("receipt".into(), faces_rect);
-        if ui.rect_contains_pointer(faces_rect) {
+        {
             let mut lines: Vec<String> = f
                 .readers
                 .iter()
@@ -228,7 +229,9 @@ pub fn footer(ui: &mut egui::Ui, f: &Footer, live: &Extra, row_w: f32, p: &Palet
                 })
                 .collect();
             lines.extend(f.passed.iter().map(|a| format!("{} · parou · {}", who(&a.name, &a.who, &a.email), ago(a.ts))));
-            resp.on_hover_text(lines.join("\n"));
+            // on the faces, not the whole footer row, so it opens over what the pointer is on; registered every frame so
+            // its Escape dismissal resets when the pointer leaves and its accessible description is always there
+            ui.interact(faces_rect, resp.id.with("receipt_faces"), Sense::hover()).ds_tooltip(lines.join("\n"));
         }
         x -= 8.0;
     }

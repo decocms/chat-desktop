@@ -11,6 +11,7 @@ use crate::icons::{self, Icon};
 use crate::md::{self, semibold};
 use crate::theme::Palette;
 use crate::{App, Cmd};
+use crate::ds::tooltip::{DsTooltip, Side};
 use egui::{Align2, FontId, Frame, Margin, RichText, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -114,7 +115,7 @@ fn bar_button(
             p.muted_fg
         },
     );
-    r.on_hover_text(tip)
+    r.ds_tooltip_side(tip, Side::Bottom, 0.0)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -388,7 +389,7 @@ impl App {
             title_right = r.left();
             let resp = ui
                 .interact(r, egui::Id::new("doc_versions"), Sense::click())
-                .on_hover_text(tr("Versões do doc"))
+                .ds_tooltip_side(tr("Versões do doc"), Side::Bottom, 0.0)
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             self.hits.insert("doc_versions".into(), r);
             ui.painter().rect(

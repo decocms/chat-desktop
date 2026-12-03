@@ -17,6 +17,7 @@ use crate::live_ui;
 use crate::rail::{self, Hit, Intent, Item, Shape, Source};
 use crate::theme::Palette;
 use crate::{App, View, avatar};
+use crate::ds::tooltip::{DsTooltip, Side, Tip};
 use egui::{Color32, Id, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -214,7 +215,7 @@ impl App {
         }
         let muted = self.notify.muted(&r.room_id);
         let tip = if muted { format!("{}\n{}", live_ui::rail_tip(r), tr("Notificações silenciadas")) } else { live_ui::rail_tip(r) };
-        let resp = if self.rail_ui.drag.is_none() { resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+        let resp = if self.rail_ui.drag.is_none() { resp.ds_tip(Tip::stack(&tip).side(Side::Right, 8.0)).on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
         if resp.drag_started_by(egui::PointerButton::Primary) {
             self.rail_grab(ui.ctx(), &r.room_id, false, tile);
         }
@@ -316,7 +317,7 @@ impl App {
         } else if let Some(u) = sig.unread.as_deref() {
             details.push(tr(if u == "human" { "mensagens novas de pessoas" } else { "só agents escreveram" }).into());
         }
-        let resp = if self.rail_ui.drag.is_none() { resp.on_hover_text(format!("{name}\n{}", details.join(" · "))).on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+        let resp = if self.rail_ui.drag.is_none() { resp.ds_tip(Tip::new(name.as_str()).meta(details.join(" · ")).side(Side::Right, 8.0).max_width(256.0)).on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
         if resp.drag_started_by(egui::PointerButton::Primary) {
             self.rail_grab(ui.ctx(), id, true, head);
         }
@@ -485,7 +486,7 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 for t in std::iter::once(None).chain(rail::TINTS.iter().map(|t| Some(*t))) {
                     let (cell, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
-                    let resp = resp.on_hover_text(tr(rail::tint_name(t))).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let resp = resp.ds_tooltip(tr(rail::tint_name(t))).on_hover_cursor(egui::CursorIcon::PointingHand);
                     let dot = Rect::from_center_size(cell.center(), Vec2::splat(24.0));
                     match rail::tint_color(t) {
                         Some(c) => {

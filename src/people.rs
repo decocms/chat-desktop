@@ -17,6 +17,7 @@ use crate::icons::{self, Icon};
 use crate::jobs::{self, Job};
 use crate::live_ui::{ago, pretty_model};
 use crate::theme::{self, Palette};
+use crate::ds::tooltip::{DsTooltip, Side, Tip};
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -283,7 +284,7 @@ impl App {
                 if writes && ok_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.people_write("approve", &email);
                 }
-                if writes && deny_resp.on_hover_text(trf("Recusar {email}", &[("email", &email)])).clicked() {
+                if writes && deny_resp.ds_tooltip(trf("Recusar {email}", &[("email", &email)])).clicked() {
                     self.acts.confirm = Some(crate::actions::Confirm::People { email: email.clone(), deny: true, invited: false });
                 }
             }
@@ -402,7 +403,7 @@ impl App {
                         self.hits.insert("target_remove".into(), xr);
                     }
                     let tip = if key == "invited" { tr("Cancelar convite").to_string() } else { trf("Remover {email}", &[("email", email)]) };
-                    if writes && xresp.on_hover_text(tip).clicked() {
+                    if writes && xresp.ds_tooltip(tip).clicked() {
                         self.acts.confirm = Some(crate::actions::Confirm::People { email: email.clone(), deny: false, invited: key == "invited" });
                     }
                     x = xr.left() - 2.0;
@@ -419,7 +420,7 @@ impl App {
                     if writes && rresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         self.people_write("resend", email);
                     }
-                    if cresp.on_hover_text(tr("Copiar a mensagem de convite (link da sala + setup do agent) para mandar no WhatsApp")).clicked() {
+                    if cresp.ds_tooltip(tr("Copiar a mensagem de convite (link da sala + setup do agent) para mandar no WhatsApp")).clicked() {
                         let text = invite_message(&room.title, &id, email, &jobs::origin());
                         ui.ctx().copy_text(text.clone());
                         self.nav.copied = Some(text);
@@ -446,14 +447,14 @@ impl App {
                     if mine {
                         self.hits.insert("target_name".into(), nr);
                     }
-                    if writes && nresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(trf("Abrir conversa com {name}", &[("name", &name_of(email))])).clicked() {
+                    if writes && nresp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(trf("Abrir conversa com {name}", &[("name", &name_of(email))])).clicked() {
                         self.open_dm(email);
                     }
                 }
                 if key != "online" && !hot {
                     ui.painter().rect_filled(row, 0.0, p.background.gamma_multiply(0.5)); // the web's opacity-50 (offline and invited)
                 }
-                resp.on_hover_text(email);
+                resp.ds_tip(Tip::new(email.as_str()).side(Side::Top, 4.0).max_width(320.0)); // TapTooltip
                 self.hits.entry("member".into()).or_insert(row);
                 if let Some(a) = &agents {
                     for agent in agent_rows(a, email, &me) {

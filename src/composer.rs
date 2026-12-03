@@ -12,6 +12,7 @@ use crate::icons::{self, Icon};
 use crate::jobs::{self, Job};
 use crate::theme::{self, Palette};
 use crate::{App, View, icon_button};
+use crate::ds::tooltip::DsTooltip;
 use egui::{Align2, Color32, FontId, Frame, Key, Margin, RichText, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -395,7 +396,7 @@ impl App {
                             let fill = if ready { p.primary } else { theme::mix(p.muted, p.primary, 0.4) };
                             ui.painter().circle_filled(rect.center(), 16.0, fill);
                             icons::paint(ui.painter(), rect, Icon::ArrowUp, 16.0, p.primary_fg);
-                            if send.on_hover_text(tr("Enviar")).clicked() {
+                            if send.ds_tooltip(tr("Enviar")).clicked() {
                                 self.send_draft();
                             }
                         });
@@ -520,7 +521,7 @@ impl App {
                 let g = ui.fonts_mut(|fo| fo.layout_job(job));
                 ui.painter().galley(pos2(r.left() + 8.0, y + 17.0), g, c);
                 let x = egui::Rect::from_center_size(pos2(r.right() - 12.0, r.top() + 12.0), Vec2::splat(20.0));
-                let xr = ui.interact(x, egui::Id::new(("unattach", f.id)), Sense::click()).on_hover_text(tr("Remover anexo"));
+                let xr = ui.interact(x, egui::Id::new(("unattach", f.id)), Sense::click()).ds_tooltip(tr("Remover anexo"));
                 ui.painter().circle(x.center(), 10.0, p.card, Stroke::new(1.0, p.border));
                 icons::paint(ui.painter(), x, Icon::X, 12.0, if xr.hovered() { p.foreground } else { p.muted_fg });
                 if xr.clicked() {
@@ -571,7 +572,7 @@ impl App {
                         if i == 0 {
                             self.hits.insert("emoji_first".into(), r);
                         }
-                        if resp.on_hover_text(format!(":{name}:")).clicked() {
+                        if resp.ds_tooltip(format!(":{name}:")).clicked() {
                             pick = Some(*e);
                         }
                     }

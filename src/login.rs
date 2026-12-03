@@ -4,6 +4,7 @@
 
 use crate::ds::radius;
 use crate::{i18n::tr, md::semibold, theme::Palette};
+use crate::ds::tooltip::DsTooltip;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 
 #[derive(Default)]
@@ -99,7 +100,7 @@ pub fn session_bar(ui: &mut egui::Ui, p: &Palette, s: &State) -> (bool, Rect) {
     let g = ui.fonts_mut(|f| f.layout_job(job));
     ui.painter().galley(pos2(dot.x + 12.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
     if let Some(e) = &s.error {
-        ui.interact(rect, egui::Id::new("session_bar_why"), Sense::hover()).on_hover_text(e);
+        ui.interact(rect, egui::Id::new("session_bar_why"), Sense::hover()).ds_tooltip(e);
     }
     if ready {
         r.clone().on_hover_cursor(egui::CursorIcon::PointingHand);

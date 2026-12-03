@@ -1,8 +1,10 @@
 //! `DECO_DS_GALLERY=1`: the design system's foundations on one screen (the seed of the desktop's storybook). Every
-//! color token as a light | dark swatch pair, the radius scale, the type scale at each weight and the spacing unit.
+//! color token as a light | dark swatch pair, the radius scale, the type scale at each weight, the spacing unit and the
+//! tooltip (pinned open on each side; the page's theme shows it inverted).
 //! With DECO_SCREENSHOT it saves the PNG and exits (DECO_THEME picks the page's theme; the swatches show both).
 
 use super::tokens::{self, COLOR_NAMES};
+use super::tooltip::{self, Side, Tip};
 use super::{font, italic, radius, sp, text, weight};
 use crate::theme::Palette;
 use egui::text::{LayoutJob, TextFormat};
@@ -119,6 +121,35 @@ pub fn show(ui: &mut Ui, p: &Palette, dark: bool) {
         painter.rect_filled(bar, 2.0, p.brand);
         painter.text(pos2(x, bar.bottom() + 5.0), Align2::LEFT_TOP, format!("{n}·{w}"), font(text::XS2.size, weight::REGULAR), p.muted_fg);
         x += w.max(30.0) + sp(4.0);
+    }
+
+    y += 20.0 + 5.0 + text::XS2.line_height + sp(3.0);
+
+    // tooltip (right column, under Spacing; the color grid ends above the foot on the left): each one pinned open next
+    // to a 32 px ghost trigger
+    let hy = y;
+    painter.text(pos2(left, hy), Align2::LEFT_TOP, "Tooltip", font(text::LG.size, weight::SEMIBOLD), p.foreground);
+    let trigger = |c: egui::Pos2| {
+        let r = Rect::from_center_size(c, vec2(32.0, 32.0));
+        painter.rect_filled(r, radius::MD, p.muted);
+        r
+    };
+    let examples = [
+        (25.0, 75.0, Tip::new("Versões do doc").side(Side::Bottom, 0.0)),
+        (90.0, 75.0, Tip::new("Responder")),
+        (240.0, 75.0, Tip::new("Ana, Bruno e você reagiram").lead("👍").side(Side::Top, 6.0)),
+        (500.0, 75.0, Tip::new("Copiar a mensagem de convite (link da sala + setup do agent) para mandar no WhatsApp").max_width(320.0)),
+        (200.0, 140.0, Tip::new("Ciente").side(Side::Left, 0.0)),
+        (230.0, 140.0, Tip::new("Buscar (⌘K)").side(Side::Right, 8.0)),
+        (
+            400.0,
+            135.0,
+            Tip::new("Sala principal").note("Planejamento do lançamento").meta("2 esperando você · mensagens novas de pessoas").side(Side::Right, 8.0).max_width(256.0),
+        ),
+    ];
+    let bounds = Rect::from_min_max(pos2(left, full.top()), pos2(right, full.bottom()));
+    for (dx, dy, tip) in examples {
+        tooltip::paint_static(&painter, trigger(pos2(left + dx, hy + dy)), &tip, p, bounds);
     }
 }
 
