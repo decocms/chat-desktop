@@ -336,8 +336,11 @@ impl App {
     /// the next /api/me.
     pub(crate) fn mark_read(&mut self, room: &str) {
         let id = room.to_string();
-        if let Some(r) = self.rooms.iter_mut().find(|r| r.room_id == id) {
-            (r.unread, r.new_messages, r.waits) = (None, 0, 0);
+        // the rail's rooms, the DMs and your own: whichever row shows it loses its dot and number now (#47's room menu
+        // clears the same rows)
+        let rows = self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.own_dm_ref.iter_mut());
+        for r in rows.filter(|r| r.room_id == id) {
+            (r.unread, r.fresh, r.new_messages, r.waits) = (None, 0, 0, 0);
         }
         self.waits.retain(|w| w.book_id != id);
         self.waiting = crate::inbox::inbox_count(&self.waits) as u32;
