@@ -479,17 +479,17 @@ impl App {
         let picked = self.inbox.picked(&tab_order);
         let mut more_x = tabs.right() - 48.0;
         if !picked.is_empty() {
-            let b = Button::new(tr("Resolver selecionados")).variant(Variant::Ghost).size(ButtonSize::Sm).text(crate::ds::text::XS);
+            let b = Button::new(tr("Resolver selecionados")).variant(Variant::Ghost).size(ButtonSize::Sm);
             let bs = b.measure(ui);
             let text = trf("{n} selecionados", &[("n", &picked.len().to_string())]);
-            let one = painter.layout_no_wrap(text.clone(), FontId::proportional(12.0), p.muted_fg).size().x;
+            let one = painter.layout_no_wrap(text.clone(), FontId::proportional(14.0), p.muted_fg).size().x;
             let fits = x + one + 4.0 + bs.x <= more_x;
             let wrap = if fits {
                 one + 1.0
             } else {
-                text.split(' ').map(|w| painter.layout_no_wrap(w.to_string(), FontId::proportional(12.0), p.muted_fg).size().x).fold(0.0, f32::max) + 1.0
+                text.split(' ').map(|w| painter.layout_no_wrap(w.to_string(), FontId::proportional(14.0), p.muted_fg).size().x).fold(0.0, f32::max) + 1.0
             };
-            let g = ui.fonts_mut(|f| f.layout_job(egui::text::LayoutJob::simple(text, FontId::proportional(12.0), p.muted_fg, wrap)));
+            let g = ui.fonts_mut(|f| f.layout_job(egui::text::LayoutJob::simple(text, FontId::proportional(14.0), p.muted_fg, wrap)));
             let tx = if fits { more_x - bs.x - 4.0 - g.size().x } else { x };
             painter.galley(pos2(tx, tabs.center().y - g.size().y / 2.0), g.clone(), p.muted_fg);
             let br = egui::Rect::from_min_size(pos2(tx + g.size().x + 4.0, tabs.center().y - bs.y / 2.0), bs);
@@ -692,10 +692,10 @@ impl App {
         if self.inbox.hints {
             // the HomeDesk section: the list and the item beside it (not the sidebar)
             let full = egui::Rect::from_min_max(pos2(list.left() - 8.0, ui.max_rect().top()), pos2(right.right(), ui.max_rect().bottom()));
-            let bar = egui::Rect::from_min_max(pos2(full.left(), full.bottom() - 33.0), full.max);
+            let bar = egui::Rect::from_min_max(pos2(full.left(), full.bottom() - 37.0), full.max);
             painter.rect_filled(bar, 0.0, p.background);
             painter.hline(bar.x_range(), bar.top(), Stroke::new(1.0, p.border));
-            painter.text(bar.center(), Align2::CENTER_CENTER, tr("j/k mover · Enter abrir a tarefa · Esc fechar · r responder · e resolver · x selecionar"), FontId::proportional(12.0), p.muted_fg);
+            painter.text(bar.center(), Align2::CENTER_CENTER, tr("j/k mover · Enter abrir a tarefa · Esc fechar · r responder · e resolver · x selecionar"), FontId::proportional(14.0), p.muted_fg);
             self.hits.insert("home_hints".into(), bar);
         }
     }
@@ -997,7 +997,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 let busy = self.inbox.acting.contains(&c.key);
-                let small = |b: Button| b.size(ButtonSize::Sm).text(crate::ds::text::XS);
+                let small = |b: Button| b.size(ButtonSize::Sm);
                 if c.kind == Kind::Review && c.wait.is_some() {
                     let b = ui.add(small(Button::new(tr("Aprovar")).leading(Icon::Check)).enabled(!busy));
                     self.hits.insert("home_approve".into(), b.rect);

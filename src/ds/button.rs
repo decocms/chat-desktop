@@ -174,7 +174,6 @@ pub struct Button {
     min_width: f32,
     full_width: bool,
     pin: Option<Pin>,
-    text: Option<Text>,
 }
 
 impl Button {
@@ -196,7 +195,6 @@ impl Button {
             min_width: 0.0,
             full_width: false,
             pin: None,
-            text: None,
         }
     }
 
@@ -289,14 +287,8 @@ impl Button {
         self
     }
 
-    /// A `class="text-xs"` on the size: its type instead of the size's.
-    pub fn text(mut self, t: Text) -> Self {
-        self.text = Some(t);
-        self
-    }
-
     fn galley(&self, ui: &Ui, color: Color32) -> Arc<Galley> {
-        let t = self.text.unwrap_or(self.size.text());
+        let t = self.size.text();
         let w = if self.variant == Variant::Menu { weight::REGULAR } else { weight::MEDIUM };
         let job = LayoutJob::single_section(
             self.label.clone(),
