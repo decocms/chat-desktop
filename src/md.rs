@@ -83,13 +83,48 @@ fn agent_name(h: &str) -> bool {
     ["claude", "codex", "agy", "opencode", "gemini", "vibe", "ai"].contains(&base)
 }
 
+/// `shown` in the link colour, underlined, and clickable to `href` (`label` takes it).
+fn link(job: &mut LayoutJob, shown: &str, href: &str, fmt: &TextFormat, p: &Palette) {
+    let mut f = fmt.clone();
+    f.color = p.link;
+    f.underline = egui::Stroke::new(1.0, p.link);
+    let start = job.text.len();
+    job.append(shown, 0.0, f);
+    LINKS.with(|l| l.borrow_mut().push((start..job.text.len(), href.to_string())));
+}
+
+/// The length of the bare URL `s` starts with: up to a space, without the sentence's closing punctuation or a `)` it
+/// did not open (`(ver https://x.test/a).` links `https://x.test/a`).
+fn url_len(s: &str) -> usize {
+    let mut u = &s[..s.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`')).unwrap_or(s.len())];
+    loop {
+        let t = u.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*']);
+        let t = if t.ends_with(')') && t.matches('(').count() < t.matches(')').count() { &t[..t.len() - 1] } else { t };
+        if t.len() == u.len() {
+            return u.len();
+        }
+        u = t;
+    }
+}
+
 /// `text` with its @mentions as the web's chips (rich-text/RichNodes.svelte: purple on a light purple, yours bolder):
-/// `@handle` after the start, a space or `(`, when the handle is a member of the room or an agent's name.
+/// `@handle` after the start, a space or `(`, when the handle is a member of the room or an agent's name. Bare
+/// http(s) URLs and `#e<id>` thread refs are links.
 fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette) {
     let mut at = 0;
     let b = text.as_bytes();
     let mut i = 0;
     while i < b.len() {
+        if b[i] == b'h' && (i == 0 || !b[i - 1].is_ascii_alphanumeric()) && (text[i..].starts_with("https://") || text[i..].starts_with("http://")) {
+            let end = i + url_len(&text[i..]);
+            if !text[i..end].trim_end_matches('/').ends_with(':') {
+                job.append(&text[at..i], 0.0, fmt.clone());
+                link(job, &text[i..end], &text[i..end], fmt, p);
+                at = end;
+                i = end;
+                continue;
+            }
+        }
         // `#e<8 hex>` of a thread of this room: a link (the web's epicReference: not after a word char, # & or /)
         if b[i] == b'#' && i + 10 <= b.len() && b[i + 1] == b'e' && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'_' | b'#' | b'&' | b'/')))
             && b[i + 2..i + 10].iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
@@ -97,12 +132,7 @@ fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette) {
             && EPICS.with(|e| e.borrow().contains_key(&text[i + 2..i + 10]))
         {
             job.append(&text[at..i], 0.0, fmt.clone());
-            let mut f = fmt.clone();
-            f.color = p.link;
-            f.underline = egui::Stroke::new(1.0, p.link);
-            let start = job.text.len();
-            job.append(&text[i..i + 10], 0.0, f);
-            LINKS.with(|l| l.borrow_mut().push((start..job.text.len(), text[i..i + 10].to_string())));
+            link(job, &text[i..i + 10], &text[i..i + 10], fmt, p);
             at = i + 10;
             i = at;
             continue;
@@ -177,7 +207,7 @@ fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32
             },
             _ => match (after.find("]("), after.find(')')) {
                 (Some(a), Some(b)) if a < b => {
-                    job.append(&after[..a], 0.0, base(normal.clone(), p.link));
+                    link(job, &after[..a], &after[a + 2..b], &base(normal.clone(), p.foreground), p);
                     rest = &after[b + 1..];
                 }
                 _ => {
@@ -323,6 +353,32 @@ mod mention_tests {
         let job = person_text("oi @gimenes, e o @claude-2 (@gui). mail a@b e @ninguem", &p);
         let lit: Vec<&str> = job.sections.iter().filter(|s| s.format.color == p.purple_text).map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0]).collect();
         assert_eq!(lit, vec!["@gimenes", "@claude-2", "@gui"]);
+    }
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::*;
+
+    fn links(job: &LayoutJob) -> Vec<(String, String)> {
+        LINKS.with(|l| std::mem::take(&mut *l.borrow_mut())).into_iter().map(|(r, h)| (job.text[r].to_string(), h)).collect()
+    }
+
+    #[test]
+    fn bare_urls_link() {
+        set_mentions(&["h@x @hugo".into()], "h@x");
+        let p = crate::theme::LIGHT;
+        let job = person_text("https://a.test/plp.html @hugo a ux, (ver http://b.test/x_(y)). nohttps://c.test e https://", &p);
+        assert_eq!(links(&job), vec![("https://a.test/plp.html".into(), "https://a.test/plp.html".into()), ("http://b.test/x_(y)".into(), "http://b.test/x_(y)".into())]);
+        assert!(job.sections.iter().any(|s| s.format.color == p.purple_text && &job.text[s.byte_range.start.0..s.byte_range.end.0] == "@hugo"));
+    }
+
+    #[test]
+    fn markdown_links_carry_their_url() {
+        let p = crate::theme::LIGHT;
+        let mut job = LayoutJob::default();
+        inline(&mut job, "o [doc](https://d.test/1) aqui", 14.0, false, None, &p);
+        assert_eq!(links(&job), vec![("doc".into(), "https://d.test/1".into())]);
     }
 }
 

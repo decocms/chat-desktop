@@ -840,10 +840,13 @@ impl App {
         a.card_ui(ui, p, cx)
     }
 
-    /// A card's LinkButton to a room place: `#app:room/<name>` opens that app, `#e<id>` that thread, `#doc` the doc.
+    /// A card's LinkButton to a room place: `#app:room/<name>` opens that app, `#e<id>` that thread, `#doc` the doc;
+    /// an http(s) URL opens in the browser (the web's safeOpenLink).
     /// ponytail: `#m<id>` (a message) and `#doc:<epic>` go to the thread view only; scroll-to-message when asked.
     fn card_link(&mut self, url: &str) {
-        if let Some(name) = apps::card_link(url) {
+        if let Some(web) = bridge::safe_link(url) {
+            let _ = open_url(&web);
+        } else if let Some(name) = apps::card_link(url) {
             self.open_app(name);
         } else if let Some(e) = url.strip_prefix("#e") {
             self.go(View::Epic(e.to_string()));
@@ -1651,9 +1654,6 @@ impl App {
             chat.set_clip_rect(rest);
             self.composer(&mut chat, &p);
             self.messages(&mut chat, &p);
-            if let Some(href) = md::take_click() {
-                self.card_link(&href); // a `#e<id>` in a message: that thread
-            }
             self.switch_bench(&ctx);
         }
         if let Some((doc, max)) = handle {
@@ -1665,6 +1665,10 @@ impl App {
         self.confirms(&ctx, &p);
         self.home_over(&ctx, surface, &p);
         self.overlays(&ctx, &p);
+        // a link in a message, the inbox or a doc: `#e<id>` goes to that thread, a URL to the browser
+        if let Some(href) = md::take_click() {
+            self.card_link(&href);
+        }
         self.switcher_ui(&ctx, &p);
         self.run_probe(&ctx);
         self.maybe_screenshot(&ctx);
