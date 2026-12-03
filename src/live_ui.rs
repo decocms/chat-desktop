@@ -4,12 +4,11 @@
 //! older-page request when the list is scrolled to the top, and the bench checks of all that.
 
 use crate::api::{Message, Room, RoomRef};
-use crate::ds;
+use crate::ds::{self, radius};
 use crate::live::{Ack, Extra, Receipt, agent_of};
-use crate::md::bold;
+use crate::md::{bold, semibold};
 use crate::probe::Hits;
 use crate::theme::{self, Palette};
-use crate::ds::tooltip::DsTooltip;
 use egui::{Color32, FontId, Rect, Sense, Vec2, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 
@@ -53,10 +52,27 @@ pub fn ago(ts: i64) -> String {
     }
 }
 
+/// What an ack line says under its message (web MessageFooter `data-ack-state`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AckLine {
+    /// "⏸ claude de ana espera você no terminal: <note> · agora", in the warning colour.
+    Blocked,
+    /// "✻ claude de ana está fazendo isso · agora", the mark turning.
+    Doing,
+    /// "⏳ aguardando Bia": the request became a thread whose open tasks wait on their owners.
+    Waiting,
+}
+
+/// How an agent that is a face (not a line) left the message: it looked and passed, or it finished (its reply says so).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Passed {
+    Idle,
+    Done,
+}
+
 pub struct Status {
     ack: Ack,
-    /// blocked, doing, done or waiting (an idle ack is a face: `passed`).
-    kind: &'static str,
+    kind: AckLine,
     owners: Vec<String>,
 }
 
@@ -65,8 +81,8 @@ pub struct Footer {
     statuses: Vec<Status>,
     /// (receipt, read): read = it read this message, else it got it.
     readers: Vec<(Receipt, bool)>,
-    /// Agents that looked and did nothing (idle acks): a face beside the readers.
-    passed: Vec<Ack>,
+    /// Agents that looked and did nothing, or finished: a face beside the readers ("parou" / "terminou" in Visto por).
+    passed: Vec<(Ack, Passed)>,
 }
 
 /// The web's messageFooters for one thread: each agent's latest ack under its message, each reader's face (people and
@@ -92,19 +108,16 @@ pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
             .flat_map(|e| e.tasks.iter().filter(|t| !t.done).filter_map(|t| t.owner.as_deref().map(|o| crate::person(o).0)))
             .filter(|o| uniq.insert(o.clone()))
             .collect();
-        let kind = match ack.status.as_str() {
-            "blocked" => "blocked",
-            "doing" if now - ack.ts < 20 * 60_000 => "doing",
-            "done" => "done",
-            _ if !owners.is_empty() => "waiting",
-            _ => "idle",
-        };
         seen.insert(key);
         let f = out.entry(ack.msg_id).or_default();
-        if kind == "idle" {
-            f.passed.push(ack);
-        } else {
-            f.statuses.push(Status { ack, kind, owners });
+        // An agent that passed, or finished (its reply says so), is a face beside the receipts, not a line (web: no
+        // "✓ claude-2 fez isso" line).
+        match ack.status.as_str() {
+            "blocked" => f.statuses.push(Status { ack, kind: AckLine::Blocked, owners }),
+            "doing" if now - ack.ts < 20 * 60_000 => f.statuses.push(Status { ack, kind: AckLine::Doing, owners }),
+            "done" => f.passed.push((ack, Passed::Done)),
+            _ if !owners.is_empty() => f.statuses.push(Status { ack, kind: AckLine::Waiting, owners }),
+            _ => f.passed.push((ack, Passed::Idle)),
         }
     }
     let list: Vec<&Message> = room.messages.iter().filter(|m| thread_of(m) == thread && m.tag.as_deref() != Some("fire")).collect();
@@ -142,7 +155,7 @@ pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
         }
         let to = out.entry(b.id).or_default();
         let has = |to: &Footer, who: &str, email: &str| {
-            to.readers.iter().any(|(r, _)| agent_of(&r.name, &r.who) == who && r.email == email) || to.passed.iter().any(|p| agent_of(&p.name, &p.who) == who && p.email == email)
+            to.readers.iter().any(|(r, _)| agent_of(&r.name, &r.who) == who && r.email == email) || to.passed.iter().any(|(p, _)| agent_of(&p.name, &p.who) == who && p.email == email)
         };
         for (r, _) in readers {
             if !has(to, &agent_of(&r.name, &r.who), &r.email) {
@@ -151,7 +164,7 @@ pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
             }
         }
         for p in passed {
-            if !has(to, &agent_of(&p.name, &p.who), &p.email) {
+            if !has(to, &agent_of(&p.0.name, &p.0.who), &p.0.email) {
                 to.passed.push(p);
             }
         }
@@ -162,113 +175,356 @@ pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
     out
 }
 
-/// The footer row under a message (web MessageFooter): ack lines, then up to 3 faces (readers, then agents that
-/// passed), "+N", and the ✓ / ✓✓ pill tucked at the last face's bottom right, at the row's right.
 impl Footer {
     /// Only faces (no ack line): with no reaction either, the row hangs in the gap under the message and takes no
     /// height (web Message.svelte `facesOnly`).
     pub fn faces_only(&self) -> bool {
         self.statuses.is_empty() && !(self.readers.is_empty() && self.passed.is_empty())
     }
+
+    /// One face per reader, then per agent that passed and isn't a reader: (email, the agent's kind or None for a person).
+    fn faces(&self) -> Vec<(String, Option<String>)> {
+        let mut faces: Vec<(String, Option<String>)> = self.readers.iter().map(|(r, _)| (r.email.clone(), (!r.person).then(|| r.kind.clone().unwrap_or_else(|| r.who.clone())))).collect();
+        for (a, _) in &self.passed {
+            if !self.readers.iter().any(|(r, _)| agent_of(&r.name, &r.who) == agent_of(&a.name, &a.who) && r.email == a.email) {
+                faces.push((a.email.clone(), Some(a.kind.clone().unwrap_or_else(|| a.who.clone()))));
+            }
+        }
+        faces
+    }
 }
 
-/// The footer painted right-aligned on the 24 px line `rect` (the message body's width): ack lines, then the faces.
-/// Returns the left edge of what it painted, so the reaction chips on the same line stop before it.
-pub fn footer(ui: &egui::Ui, rect: Rect, f: &Footer, live: &Extra, p: &Palette, hits: &mut Hits) -> f32 {
-    let who = |name: &Option<String>, model: &str, email: &str| format!("{} de {}", name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(model)), live.name(email));
+/// An agent's mark turning (the web's `animate-spin`), centred on `c`: the ✻ as 8 spokes (a rotated glyph turns around
+/// its text box, off its own centre); other marks as they are. True when it turns (the caller keeps repainting).
+pub fn spin_mark(painter: &egui::Painter, c: egui::Pos2, size: f32, glyph: &str, color: Color32, t: f64) -> bool {
+    if glyph != "✻" {
+        painter.text(c, egui::Align2::CENTER_CENTER, glyph, FontId::proportional(size), color);
+        return false;
+    }
+    let a0 = (t.fract() as f32) * std::f32::consts::TAU;
+    for k in 0..4 {
+        let d = Vec2::angled(a0 + k as f32 * std::f32::consts::FRAC_PI_4) * (size * 0.36);
+        painter.line_segment([c - d, c + d], egui::Stroke::new(size / 8.0, color));
+    }
+    true
+}
+
+/// An agent's 16 or 20 pt face as the web's (AgentMark `tint`): its provider's tile with the mark, and its person's
+/// photo in a corner, ringed in `ring` (the page or the popover).
+fn agent_face(ui: &egui::Ui, painter: &egui::Painter, tile: Rect, kind: &str, email: &str, ring: Color32, corner: egui::Pos2, photo: f32, ring_w: f32) {
+    let (glyph, bg, fg) = theme::agent_glyph(kind);
+    painter.rect_filled(tile, 4.0, bg);
+    painter.text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(tile.width() / 2.0), fg);
+    painter.circle_filled(corner, photo / 2.0 + ring_w, ring);
+    crate::avatar::paint(ui.ctx(), painter, Rect::from_center_size(corner, Vec2::splat(photo)), email);
+}
+
+/// The open "Visto por" popover (one in the room at a time, web MessageFooter's `open.id`): which footer, opened by a
+/// click (it stays) or by the pointer (it closes 180 ms after the pointer leaves the faces and the popover), or
+/// dismissed (Esc, a press outside, a second click).
+#[derive(Clone, Copy, Default)]
+struct SeenPop {
+    id: Option<egui::Id>,
+    opened: bool,
+    dismissed: bool,
+    inside: bool,
+    left_at: Option<f64>,
+    rect: Option<Rect>,
+}
+
+/// MessageFooter's hover intent (CLOSE_DELAY).
+const CLOSE_DELAY: f64 = 0.18;
+
+/// The footer painted right-aligned on the 24 px line `rect` (the message body's width): ack lines, then the faces
+/// (a ghost button that opens "Visto por"). `key`: the message's id. Returns the left edge of what it painted, so the
+/// reaction chips on the same line stop before it.
+pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: &Palette, hits: &mut Hits) -> f32 {
+    let who = |name: &Option<String>, model: &str, email: &str| {
+        let via = name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(model));
+        crate::i18n::trf("{via} de {who}", &[("via", &via), ("who", &live.name(email))])
+    };
     let painter = ui.painter();
     let y = rect.center().y;
-    let mut x = rect.right() - 4.0;
-    // (email, agent kind or None for a person)
-    let mut faces: Vec<(String, Option<String>)> = f.readers.iter().map(|(r, _)| (r.email.clone(), (!r.person).then(|| r.kind.clone().unwrap_or_else(|| r.who.clone())))).collect();
-    for a in &f.passed {
-        if !f.readers.iter().any(|(r, _)| agent_of(&r.name, &r.who) == agent_of(&a.name, &a.who) && r.email == a.email) {
-            faces.push((a.email.clone(), Some(a.kind.clone().unwrap_or_else(|| a.who.clone()))));
-        }
-    }
+    let mut x = rect.right();
+    let faces = f.faces();
     if !faces.is_empty() {
-        let right = x;
+        let fid = ui.id().with(("seen_faces", key));
+        // the button's px-1: faces, "+N" and the check inside 4 pt from its edges, 16 pt faces 4 pt over each other
+        let right = x - 4.0;
         let check = (!f.readers.is_empty()).then(|| {
             let read = f.readers.iter().any(|r| r.1);
-            let g = painter.layout_no_wrap(if read { "✓✓" } else { "✓" }.into(), bold(8.0), p.muted_fg);
-            let w = (g.size().x + 7.0).max(14.0);
-            x -= w;
-            (Rect::from_min_size(pos2(x, y), vec2(w, 14.0)), g)
+            let g = painter.layout_no_wrap(if read { "✓✓" } else { "✓" }.into(), bold(7.0), p.muted_fg);
+            // tracking -0.25em: the two checks overlap
+            let w = (g.size().x - if read { 2.0 } else { 0.0 } + 7.0).max(12.0);
+            (Rect::from_min_max(pos2(right - w, y + 8.0 - 12.0), pos2(right, y + 8.0)), g, read)
         });
         let more = faces.len().saturating_sub(3);
         let shown = faces.len().min(3) + (more > 0) as usize;
-        // the last face's center sits 4 pt left of the check's edge (-ml-1); each earlier one 14 pt further (-ml-1.5)
-        let last = if check.is_some() { x - 4.0 + 4.0 } else { x - 10.0 };
-        let first = last - 14.0 * (shown - 1) as f32;
+        let last_right = check.as_ref().map_or(right, |c| c.0.left() + 4.0);
+        let first_left = last_right - 16.0 - 12.0 * (shown - 1) as f32;
+        let button = Rect::from_min_max(pos2(first_left - 4.0, y - 12.0), pos2(rect.right(), y + 12.0));
+        let resp = ui.interact(button, fid, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if resp.hovered() {
+            painter.rect_filled(button, radius::CONTROL, p.accent);
+        }
+        let ring = if resp.hovered() { p.accent } else { p.background };
         for (i, (email, kind)) in faces.iter().take(3).enumerate() {
-            let c = pos2(first + 14.0 * i as f32, y);
-            painter.circle_filled(c, 12.0, p.background);
-            crate::avatar::paint(ui.ctx(), painter, Rect::from_center_size(c, Vec2::splat(20.0)), email);
-            if let Some(k) = kind {
-                let (glyph, bg, fg) = theme::agent_glyph(k);
-                let mc = c + vec2(-8.0, 8.0);
-                painter.circle_filled(mc, 6.5, p.background);
-                painter.circle_filled(mc, 5.0, bg);
-                painter.text(mc, egui::Align2::CENTER_CENTER, glyph, FontId::proportional(6.0), fg);
+            let face = Rect::from_min_size(pos2(first_left + 12.0 * i as f32, y - 8.0), Vec2::splat(16.0));
+            match kind {
+                None => {
+                    painter.circle_filled(face.center(), 9.5, ring);
+                    crate::avatar::paint(ui.ctx(), painter, face, email);
+                }
+                Some(k) => {
+                    painter.rect_filled(face.expand(1.5), 5.5, ring);
+                    agent_face(ui, painter, face, k, email, ring, face.left_bottom() + vec2(2.0, -2.0), 8.0, 1.0);
+                }
             }
         }
         if more > 0 {
-            let c = pos2(last, y);
-            painter.circle_filled(c, 12.0, p.background);
-            painter.circle_filled(c, 10.0, p.muted);
-            painter.text(c, egui::Align2::CENTER_CENTER, format!("+{more}"), FontId::proportional(9.0), p.muted_fg);
+            let c = pos2(last_right - 8.0, y);
+            painter.circle_filled(c, 10.0, ring);
+            painter.circle_filled(c, 8.0, p.muted);
+            painter.text(c, egui::Align2::CENTER_CENTER, format!("+{more}"), semibold(8.0), p.muted_fg);
         }
-        if let Some((r, g)) = check {
-            painter.rect_filled(r.expand(2.0), 9.0, p.background);
-            painter.rect_filled(r, 7.0, p.muted);
-            painter.galley(r.center() - g.size() / 2.0, g, p.muted_fg);
+        if let Some((r, g, read)) = check {
+            painter.rect_filled(r.expand(2.0), 8.0, ring);
+            painter.rect_filled(r, 6.0, p.muted);
+            let at = pos2(r.left() + 4.0, r.center().y - g.size().y / 2.0);
+            if read {
+                // the second ✓ 0.25em into the first, as the web's negative tracking draws them
+                let one = painter.layout_no_wrap("✓".into(), bold(7.0), p.muted_fg);
+                let step = one.size().x - 1.75;
+                painter.galley(at, one.clone(), p.muted_fg);
+                painter.galley(at + vec2(step, 0.0), one, p.muted_fg);
+            } else {
+                painter.galley(at, g, p.muted_fg);
+            }
         }
-        x = first - 12.0;
-        let faces_rect = Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom()));
-        hits.insert("receipt".into(), faces_rect);
-        {
-            let mut lines: Vec<String> = f
-                .readers
-                .iter()
-                .map(|(r, read)| {
-                    let name = if r.person { live.name(&r.email) } else { who(&r.name, &r.who, &r.email) };
-                    format!("{name} · {}", if *read { "leu" } else if r.person { "leu em parte" } else { "recebeu" })
-                })
-                .collect();
-            lines.extend(f.passed.iter().map(|a| format!("{} · parou · {}", who(&a.name, &a.who, &a.email), ago(a.ts))));
-            // on the faces, not the whole footer row, so it opens over what the pointer is on; registered every frame so
-            // its Escape dismissal resets when the pointer leaves and its accessible description is always there
-            ui.interact(faces_rect, ui.id().with(("receipt", rect.top() as i64)), Sense::hover()).ds_tooltip(lines.join("\n"));
-        }
-        x -= 8.0;
+        hits.insert("receipt".into(), button);
+        seen_popover(ui, fid, &resp, f, live, p, hits);
+        x = button.left() - 8.0;
     }
+    let t = ui.input(|i| i.time);
     for s in f.statuses.iter().rev() {
         let a = &s.ack;
         let name = who(&a.name, &a.who, &a.email);
         let (text, color) = match s.kind {
-            "blocked" => (format!("⏸ {name} espera você no terminal{} · {}", a.note.as_deref().map(|n| format!(": {n}")).unwrap_or_default(), ago(a.ts)), p.series[3]),
-            "doing" => (format!("{} {name} está fazendo isso · {}", theme::agent_glyph(a.kind.as_deref().unwrap_or(&a.who)).0, ago(a.ts)), p.muted_fg),
-            "done" => (format!("✓ {name} fez isso"), p.muted_fg),
-            _ => (format!("⏳ aguardando {}", s.owners.join(", ")), p.muted_fg),
+            AckLine::Blocked => (format!("⏸ {}{} · {}", crate::i18n::trf("{who} espera você no terminal", &[("who", &name)]), a.note.as_deref().map(|n| format!(": {n}")).unwrap_or_default(), ago(a.ts)), p.warning),
+            AckLine::Doing => (format!("{} · {}", crate::i18n::trf("{who} está fazendo isso", &[("who", &name)]), ago(a.ts)), p.muted_fg),
+            AckLine::Waiting => (format!("⏳ {}", crate::i18n::trf("aguardando {who}", &[("who", &s.owners.join(", "))])), p.muted_fg),
         };
-        let g = ui.painter().layout_no_wrap(text, FontId::proportional(12.0), color);
+        let g = painter.layout_no_wrap(text, FontId::proportional(14.0), color);
         x -= g.size().x;
-        let r = Rect::from_min_size(pos2(x, y - g.size().y / 2.0), g.size());
+        let mut r = Rect::from_min_size(pos2(x, y - g.size().y / 2.0), g.size());
+        painter.galley(r.min, g, color);
+        if s.kind == AckLine::Doing {
+            // the turning mark, then a space
+            x -= 16.0;
+            let glyph = theme::agent_glyph(a.kind.as_deref().unwrap_or(&a.who)).0;
+            if spin_mark(painter, pos2(x + 6.0, y), 12.0, glyph, color, t) {
+                ui.ctx().request_repaint();
+            }
+            r.min.x = x;
+        }
         hits.insert("ack_line".into(), r);
-        ui.painter().galley(r.min, g, color);
         x -= 8.0;
     }
     x + 8.0
 }
 
+/// "Visto por" (web MessageFooter's readers popover): above the faces, its right edge on theirs, 8 pt off (below when
+/// there is no room above); People then Agents, each row a face, the name and what they did.
+fn seen_popover(ui: &egui::Ui, fid: egui::Id, resp: &egui::Response, f: &Footer, live: &Extra, p: &Palette, hits: &mut Hits) {
+    let ctx = ui.ctx();
+    let sid = egui::Id::new("seen_popover");
+    let mut s = ctx.data(|d| d.get_temp::<SeenPop>(sid)).unwrap_or_default();
+    let now = ctx.input(|i| i.time);
+    let mine = s.id == Some(fid);
+    // the wrapper's 8 pt toward the faces is the hover bridge
+    let over = resp.hovered() || (mine && ctx.pointer_hover_pos().is_some_and(|q| s.rect.is_some_and(|r| r.expand(8.0).contains(q))));
+    if over {
+        if !(mine && s.inside) {
+            // entering: this footer claims the popover, and a dismissal is forgotten
+            s = SeenPop { id: Some(fid), opened: mine && s.opened, rect: if mine { s.rect } else { None }, ..Default::default() };
+        }
+        s.inside = true;
+        s.left_at = None;
+    } else if mine && s.inside {
+        s.inside = false;
+        s.left_at = Some(now);
+    }
+    if resp.clicked() {
+        s.id = Some(fid);
+        s.opened = !s.opened;
+        s.dismissed = !s.opened;
+    }
+    let mine = s.id == Some(fid);
+    let lingering = s.left_at.is_some_and(|at| now - at < CLOSE_DELAY);
+    if mine && lingering {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(CLOSE_DELAY));
+    }
+    let shown = mine && !s.dismissed && (s.opened || s.inside || lingering);
+    if shown {
+        let rows = seen_rows(f, live);
+        let inner = seen_width(ui, &rows);
+        let out = crate::ds::popover::Popover::new(fid.with("pop"), resp.rect)
+            .side(crate::ds::float::Side::Top, 8.0)
+            .align(crate::ds::float::Align::End)
+            .width(Some(inner + 24.0))
+            .pad(vec2(12.0, 12.0))
+            .show(ctx, |ui| seen_list(ui, &rows, p));
+        s.rect = Some(out.rect);
+        hits.insert("seen_popover".into(), out.rect);
+        if out.dismissed {
+            s.dismissed = true;
+            s.opened = false;
+        }
+    }
+    if mine {
+        ctx.data_mut(|d| d.insert_temp(sid, s));
+    }
+}
+
+/// A row of "Visto por": the face (an agent's kind, or None for a person), the name in its parts (an agent's
+/// "claude" bright, " de ana" muted), and what it did ("leu", "leu em parte", "recebeu", "parou · 5 min").
+struct SeenRow {
+    email: String,
+    kind: Option<String>,
+    /// The person's part before and after the agent's name, in the language's order (web agentName).
+    before: String,
+    agent: String,
+    after: String,
+    did: String,
+}
+
+/// "claude" and its person's part around it: " de ana" (pt), "ana's " (en).
+fn agent_name(via: String, person: &str) -> (String, String, String) {
+    let whole = crate::i18n::trf("{via} de {who}", &[("via", "\u{0}"), ("who", person)]);
+    let (before, after) = whole.split_once('\u{0}').unwrap_or(("", ""));
+    (before.to_string(), via, after.to_string())
+}
+
+/// The rows by group: people, then agents (readers, then the ones that passed or finished).
+fn seen_rows(f: &Footer, live: &Extra) -> (Vec<SeenRow>, Vec<SeenRow>) {
+    let reader = |r: &Receipt, read: bool| {
+        let (before, agent, after) = if r.person {
+            (String::new(), live.name(&r.email), String::new())
+        } else {
+            agent_name(r.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(&r.who)), &live.name(&r.email))
+        };
+        SeenRow {
+            email: r.email.clone(),
+            kind: (!r.person).then(|| r.kind.clone().unwrap_or_else(|| r.who.clone())),
+            before,
+            agent,
+            after,
+            did: crate::i18n::tr(if read { "leu" } else if r.person { "leu em parte" } else { "recebeu" }).to_string(),
+        }
+    };
+    let people = f.readers.iter().filter(|(r, _)| r.person).map(|(r, read)| reader(r, *read)).collect();
+    let mut agents: Vec<SeenRow> = f.readers.iter().filter(|(r, _)| !r.person).map(|(r, read)| reader(r, *read)).collect();
+    agents.extend(f.passed.iter().map(|(a, how)| {
+        let (before, agent, after) = agent_name(a.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(&a.who)), &live.name(&a.email));
+        let did = match how {
+            Passed::Done => "terminou",
+            Passed::Idle => "parou",
+        };
+        SeenRow { email: a.email.clone(), kind: Some(a.kind.clone().unwrap_or_else(|| a.who.clone())), before, agent, after, did: format!("{} · {}", crate::i18n::tr(did), ago(a.ts)) }
+    }));
+    (people, agents)
+}
+
+/// The popover's inner width: as wide as its rows need, 240–320 outside (`min-w-60`, `max-w-[20rem]`).
+fn seen_width(ui: &egui::Ui, (people, agents): &(Vec<SeenRow>, Vec<SeenRow>)) -> f32 {
+    let w = |t: &str| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(14.0), Color32::WHITE).size().x;
+    let need = people.iter().chain(agents).map(|r| 20.0 + 8.0 + w(&r.before) + w(&r.agent) + w(&r.after) + 8.0 + w(&r.did)).fold(0.0, f32::max);
+    need.clamp(240.0 - 24.0, 320.0 - 24.0)
+}
+
+fn seen_list(ui: &mut egui::Ui, (people, agents): &(Vec<SeenRow>, Vec<SeenRow>), p: &Palette) {
+    let w = ui.available_width();
+    ui.set_width(w);
+    ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+    ui.label(egui::RichText::new(crate::i18n::tr("Visto por")).font(semibold(14.0)).color(p.foreground));
+    ui.add_space(8.0);
+    let both = !people.is_empty() && !agents.is_empty();
+    // about five and a half rows, then the list scrolls inside (max-h-44)
+    egui::ScrollArea::vertical().id_salt("seen_list").max_height(176.0 - 12.0).auto_shrink([false, true]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+        for (i, (label, rows)) in [("Pessoas", people), ("Agents", agents)].into_iter().filter(|(_, r)| !r.is_empty()).enumerate() {
+            if i > 0 {
+                ui.add_space(12.0);
+            }
+            if both {
+                ui.label(egui::RichText::new(crate::i18n::tr(label)).size(12.0).color(p.muted_fg));
+                ui.add_space(8.0);
+            }
+            for (k, r) in rows.iter().enumerate() {
+                if k > 0 {
+                    ui.add_space(8.0);
+                }
+                seen_row(ui, r, p);
+            }
+        }
+    });
+}
+
+fn seen_row(ui: &mut egui::Ui, r: &SeenRow, p: &Palette) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    let painter = ui.painter();
+    let face = Rect::from_min_size(rect.min, Vec2::splat(20.0));
+    match &r.kind {
+        None => {
+            crate::avatar::paint(ui.ctx(), painter, face, &r.email);
+        }
+        Some(k) => agent_face(ui, painter, face, k, &r.email, p.popover, face.right_bottom() + vec2(-2.0, -2.0), 12.0, 1.5),
+    }
+    let font = FontId::proportional(14.0);
+    let did = painter.layout_no_wrap(r.did.clone(), font.clone(), p.foreground);
+    let did_x = rect.right() - did.size().x;
+    let name_w = did_x - 8.0 - (face.right() + 8.0);
+    let mut job = egui::text::LayoutJob::default();
+    job.append(&r.before, 0.0, egui::TextFormat::simple(font.clone(), p.muted_fg));
+    job.append(&r.agent, 0.0, egui::TextFormat::simple(font.clone(), p.foreground));
+    job.append(&r.after, 0.0, egui::TextFormat::simple(font.clone(), p.muted_fg));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(name_w.max(10.0));
+    let name = ui.fonts_mut(|f| f.layout_job(job));
+    painter.galley(pos2(face.right() + 8.0, rect.center().y - name.size().y / 2.0), name, p.foreground);
+    painter.galley(pos2(did_x, rect.center().y - did.size().y / 2.0), did, p.foreground);
+}
+
+/// Someone's agent working in a thread (web model.ts Worker).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Worker {
+    /// Its model or client (picks the mark and the tile's colour).
+    pub kind: String,
+    /// "claude-2 de ana".
+    pub label: String,
+    pub email: String,
+    /// The thread it took this work to (id, title), when it acked here and posts there (web ackEpic).
+    pub epic: Option<(String, String)>,
+}
+
+/// The thread an agent took a message to (web ackEpic): the first open thread, not the message's own nor main, where
+/// the same person's agent posted after the ack.
+fn ack_epic(room: &Room, ack: &Ack) -> Option<(String, String)> {
+    let own = room.messages.iter().find(|m| m.id == ack.msg_id).map(thread_of);
+    room.messages
+        .iter()
+        .filter(|m| m.by_agent && email_of(m) == ack.email && ts(m) >= ack.ts && Some(thread_of(m)) != own && thread_of(m) != "main")
+        .find_map(|m| room.epics.iter().find(|e| e.id == thread_of(m) && !e.done && !e.archived))
+        .map(|e| (e.id.clone(), e.title.clone()))
+}
+
 /// Who works in this thread (web threadWorkers): agents with a fresh "doing" ack on its messages; in an epic with no
-/// ack, its last agent message under 3 minutes old (unless the latest ack closed it). (kind, "claude-2 de ana", email).
-// ponytail: leaves out work moved from the main thread into an epic (ackEpic); add when agents start doing that here.
-pub fn workers(room: &Room, thread: &str) -> Vec<(String, String, String)> {
+/// ack, its last agent message under 3 minutes old (unless the latest ack closed it).
+// ponytail: an epic doesn't list work taken to it from main (movedWorkers); the main view names that epic instead.
+pub fn workers(room: &Room, thread: &str) -> Vec<Worker> {
     let Some(live) = &room.live else { return vec![] };
     let now = now_ms();
     let epic = room.epics.iter().find(|e| e.id == thread);
-    if epic.is_some_and(|e| e.archived) {
+    if epic.is_some_and(|e| e.archived || e.done) {
         return vec![];
     }
     let branched: HashSet<i64> = room.epics.iter().filter(|e| Some(&e.id) != epic.map(|e| &e.id)).filter_map(|e| e.from_message_id).collect();
@@ -278,12 +534,16 @@ pub fn workers(room: &Room, thread: &str) -> Vec<(String, String, String)> {
     acks.sort_by_key(|a| -a.ts);
     let mut keys = HashSet::new();
     acks.retain(|a| keys.insert((a.msg_id, agent_of(&a.name, &a.who), a.email.clone())));
-    let label = |name: &Option<String>, who: &str, email: &str| format!("{} de {}", name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(who)), live.name(email));
-    let mut out: Vec<(String, String, String)> = vec![];
+    let label = |name: &Option<String>, who: &str, email: &str| {
+        let via = name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(who));
+        crate::i18n::trf("{via} de {who}", &[("via", &via), ("who", &live.name(email))])
+    };
+    let mut out: Vec<Worker> = vec![];
     let mut seen = HashSet::new();
     for a in acks.iter().filter(|a| a.status == "doing" && now - a.ts < 20 * 60_000) {
         if seen.insert((agent_of(&a.name, &a.who), a.email.clone())) {
-            out.push((a.kind.clone().unwrap_or_else(|| a.who.clone()), label(&a.name, &a.who, &a.email), a.email.clone()));
+            let moved = if epic.is_none() { ack_epic(room, a) } else { None };
+            out.push(Worker { kind: a.kind.clone().unwrap_or_else(|| a.who.clone()), label: label(&a.name, &a.who, &a.email), email: a.email.clone(), epic: moved });
         }
     }
     if !out.is_empty() || epic.is_none() || acks.iter().find(|a| a.status != "dismissed").is_some_and(|a| a.status == "done") || acks.first().is_some_and(|a| a.status == "dismissed") {
@@ -292,10 +552,48 @@ pub fn workers(room: &Room, thread: &str) -> Vec<(String, String, String)> {
     match room.messages.iter().rev().find(|m| thread_of(m) == thread && m.by_agent) {
         Some(m) if m.tag.as_deref() != Some("done") && now - ts(m) < 3 * 60_000 => {
             let email = email_of(m);
-            vec![(m.from_agent.clone().unwrap_or_default(), format!("{} de {}", m.via.clone().unwrap_or_else(|| "Agent".into()), live.name(&email)), email)]
+            let via = m.via.clone().unwrap_or_else(|| "Agent".into());
+            vec![Worker { kind: m.from_agent.clone().unwrap_or_default(), label: crate::i18n::trf("{via} de {who}", &[("via", &via), ("who", &live.name(&email))]), email, epic: None }]
         }
         _ => vec![],
     }
+}
+
+/// The deploy line at a thread's end (web chat/production.ts).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProdStatus {
+    /// You wrote in the thread after the deploy (and it isn't done): "🚀↻ Uma versão está no ar · correções em andamento".
+    Changes,
+    /// "✓✓ Verificado em prod", and what the agent checked.
+    Verified,
+    /// "🚀 No ar · Falta o agent verificar em prod."
+    Live,
+}
+
+/// The thread's deploy stage, as the web's productionStatuses reads it: your newest message in the thread (loaded or
+/// an origin) after the deploy's time means changes are on their way.
+pub fn production<'a>(room: &'a Room, thread: &str) -> Option<(ProdStatus, &'a crate::api::Prod)> {
+    let live = room.live.as_ref()?;
+    let epic = room.epics.iter().find(|e| e.id == thread)?;
+    let prod = epic.prod.as_ref()?;
+    let mut ids = HashSet::new();
+    let newest = room
+        .messages
+        .iter()
+        .chain(live.origins.iter())
+        .filter(|m| ids.insert(m.id))
+        .filter(|m| thread_of(m) == thread && !m.by_agent && m.from != "@vibe" && email_of(m) == live.me)
+        .map(ts)
+        .max();
+    let changed = !epic.done && prod.at.is_some_and(|at| newest.is_some_and(|n| n as f64 > at));
+    let status = if changed {
+        ProdStatus::Changes
+    } else if prod.stage == "verified" {
+        ProdStatus::Verified
+    } else {
+        ProdStatus::Live
+    };
+    Some((status, prod))
 }
 
 /// The web's small Badge (studio/badge.ts, size sm): a card-white pill with an edge, its tone a 6 px dot before the text.
@@ -452,6 +750,8 @@ pub fn probe_verdict(name: &str, room: Option<&Room>, thread: &str, before: f32,
             (n as f32 > before, format!("messages in the thread: {before} → {n}"))
         }
         "receipts_drawn" => (hits.contains_key("receipt"), format!("live: {live}, reader faces drawn: {}", hits.contains_key("receipt"))),
+        "seen_popover" => (hits.contains_key("seen_popover"), format!("live: {live}, Visto por open: {}", hits.contains_key("seen_popover"))),
+        "chat_end" | "chat_production" | "chat_working" => (hits.contains_key(name), format!("live: {live}, {name} drawn: {}", hits.contains_key(name))),
         "acks_drawn" => (hits.contains_key("ack_line"), format!("live: {live}, ack line drawn: {}", hits.contains_key("ack_line"))),
         "presence_drawn" => (hits.contains_key("presence"), format!("live: {live}, online dot drawn: {}", hits.contains_key("presence"))),
         "unread_pill" => (hits.contains_key("unread_pill"), format!("live: {live}, unread badge drawn: {}", hits.contains_key("unread_pill"))),

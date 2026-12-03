@@ -219,6 +219,23 @@ pub struct Epic {
     /// When its thread last spoke (ms; web `epic.last`): the inbox row's time when none of it is loaded.
     #[serde(default)]
     pub last: Option<f64>,
+    /// Live only: the thread is done (the chat ends with "✓ Agent fez"); `archived` also covers it.
+    #[serde(default)]
+    pub done: bool,
+    /// Live only: its deploy stage (web `epic.prod`): the chat ends with "🚀 No ar" or "✓✓ Verificado em prod".
+    #[serde(default)]
+    pub prod: Option<Prod>,
+}
+
+/// An epic's deploy stage (web shared/room.ts `prod`): "deployed" or "verified", what the agent checked, and when (ms).
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Prod {
+    #[serde(default)]
+    pub stage: String,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub at: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
