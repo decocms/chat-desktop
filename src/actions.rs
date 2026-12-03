@@ -13,6 +13,7 @@ use crate::probe::{Step, key, steps, text, wait};
 use crate::theme::Palette;
 use crate::i18n::{tr, trf};
 use crate::{App, Cmd, View, person};
+use crate::ds::tooltip::{DsTooltip, Side, Tip};
 use egui::{Color32, FontId, Frame, Key, Margin, Modifiers, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -257,7 +258,7 @@ impl App {
                 }
                 let r = Rect::from_min_size(pos2(x, rect.top() + 4.0), Vec2::splat(28.0));
                 x += 30.0;
-                let resp = ui.interact(r, egui::Id::new(("tb", m.id, i)), Sense::click()).on_hover_text(tip.as_str());
+                let resp = ui.interact(r, egui::Id::new(("tb", m.id, i)), Sense::click()).ds_tip(Tip::new(tip.as_str()).group("message_actions"));
                 let open = matches!(item, Bar::Picker) && self.acts.picker.is_some_and(|x| x.0 == m.id)
                     || matches!(item, Bar::More) && self.acts.more.is_some_and(|x| x.0 == m.id);
                 let yours = match item {
@@ -320,7 +321,7 @@ impl App {
                 ui.painter().rect(pr, 12.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                 for (i, e) in all.iter().enumerate() {
                     let r = Rect::from_min_size(at + vec2(4.0 + (i % cols) as f32 * 32.0, 4.0 + (i / cols) as f32 * 32.0), Vec2::splat(32.0));
-                    let resp = ui.interact(r, egui::Id::new(("pick", id, i)), Sense::click()).on_hover_text(trf("Reagir com {emoji}", &[("emoji", e)]));
+                    let resp = ui.interact(r, egui::Id::new(("pick", id, i)), Sense::click()).ds_tooltip(trf("Reagir com {emoji}", &[("emoji", e)]));
                     if resp.hovered() {
                         ui.painter().rect_filled(r.shrink(2.0), radius::MD, p.accent);
                     }
@@ -474,8 +475,8 @@ impl App {
                     n if n > 6 => trf("{names} e mais {n}", &[("names", &names[..6].join(", ")), ("n", &(n - 6).to_string())]),
                     n => trf("{names} e {last}", &[("names", &names[..n - 1].join(", ")), ("last", &names[n - 1])]),
                 };
-                let line = format!("{} {people} {}", glyph(e), tr(if names.len() > 1 { "reagiram" } else { "reagiu" }));
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(line).clicked() {
+                let line = format!("{people} {}", tr(if names.len() > 1 { "reagiram" } else { "reagiu" }));
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tip(Tip::new(line).lead(glyph(e)).side(Side::Top, 6.0)).clicked() {
                     self.act("react", json!({"id": m.id, "emoji": e}), None);
                 }
             }
@@ -575,7 +576,7 @@ impl App {
         let g = ui.fonts_mut(|f| f.layout_job(job));
         ui.painter().galley(pos2(rect.left() + 34.0, rect.center().y - g.size().y / 2.0), g, p.muted_fg);
         let x = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(22.0));
-        let resp = ui.interact(x, egui::Id::new("reply_cancel"), Sense::click()).on_hover_text(tr("Cancelar resposta"));
+        let resp = ui.interact(x, egui::Id::new("reply_cancel"), Sense::click()).ds_tooltip(tr("Cancelar resposta"));
         if resp.hovered() {
             ui.painter().rect_filled(x, radius::SM, p.accent);
         }
@@ -774,6 +775,7 @@ impl App {
                 ui.painter().text(pos2(r.right() - 12.0, r.center().y), egui::Align2::RIGHT_CENTER, format!("{pct}%"), FontId::proportional(12.0), p.muted_fg);
                 self.hits.insert(format!("vote_{i}"), r);
                 let names: Vec<String> = votes[i].iter().map(|v| self.name_of(v)).collect();
+                // the voters: a HoverCard on the web (PollView), not a tooltip, so egui's hover stays here
                 let resp = if names.is_empty() { resp } else { resp.on_hover_text(format!("{label} · {}\n{}", n(counts[i]), names.join("\n"))) };
                 if resp.clicked() && can_vote {
                     self.act("vote", json!({"id": id, "opt": i}), None);

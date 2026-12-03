@@ -12,6 +12,7 @@ use crate::jobs::{self, Job};
 use crate::md::semibold;
 use crate::panels::{button, field, pane_header};
 use crate::theme::Palette;
+use crate::ds::tooltip::DsTooltip;
 use egui::{Frame, Margin, RichText, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -194,7 +195,7 @@ impl App {
                     },
                 );
             }
-            if xr.on_hover_text(tr("Apagar registro")).clicked() {
+            if xr.ds_tooltip(tr("Apagar registro")).clicked() {
                 self.board.confirm = Some(id);
             }
             if self.board.confirm == Some(id) {

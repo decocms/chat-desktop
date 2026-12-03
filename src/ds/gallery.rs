@@ -1,8 +1,10 @@
 //! `DECO_DS_GALLERY=1`: the design system's foundations on one screen (the seed of the desktop's storybook). Every
-//! color token as a light | dark swatch pair, the radius scale, the type scale at each weight and the spacing unit.
+//! color token as a light | dark swatch pair, the radius scale, the type scale at each weight, the spacing unit and the
+//! tooltip (pinned open on each side; the page's theme shows it inverted).
 //! With DECO_SCREENSHOT it saves the PNG and exits (DECO_THEME picks the page's theme; the swatches show both).
 
 use super::tokens::{self, COLOR_NAMES};
+use super::tooltip::{self, Side, Tip};
 use super::{font, italic, radius, sp, text, weight};
 use crate::theme::Palette;
 use egui::text::{LayoutJob, TextFormat};
@@ -119,6 +121,36 @@ pub fn show(ui: &mut Ui, p: &Palette, dark: bool) {
         painter.rect_filled(bar, 2.0, p.brand);
         painter.text(pos2(x, bar.bottom() + 5.0), Align2::LEFT_TOP, format!("{n}·{w}"), font(text::XS2.size, weight::REGULAR), p.muted_fg);
         x += w.max(30.0) + sp(4.0);
+    }
+
+    // tooltip (a row across the foot): each pinned open next to a 32 px ghost trigger
+    let left = full.left() + sp(8.0);
+    let y = full.bottom() - 112.0;
+    painter.text(pos2(left, y), Align2::LEFT_TOP, "Tooltip", font(text::LG.size, weight::SEMIBOLD), p.foreground);
+    for (i, note) in ["inverted · 12/16 500 · 8×4", "radius 10 · arrow 10 · no delay", "top · right 8 (rail) · bottom (doc)"].iter().enumerate() {
+        painter.text(pos2(left, y + text::LG.line_height + 4.0 + 18.0 * i as f32), Align2::LEFT_TOP, *note, font(text::SM.size, weight::REGULAR), p.muted_fg);
+    }
+    let trigger = |c: egui::Pos2| {
+        let r = Rect::from_center_size(c, vec2(32.0, 32.0));
+        painter.rect_filled(r, radius::MD, p.muted);
+        r
+    };
+    let cy = y + 52.0;
+    let examples = [
+        (300.0, Tip::new("Responder")),
+        (450.0, Tip::new("Ana, Bruno e você reagiram").lead("👍").side(Side::Top, 6.0)),
+        (620.0, Tip::new("Versões do doc").side(Side::Bottom, 0.0)),
+        (730.0, Tip::new("Ciente").side(Side::Left, 0.0)),
+        (760.0, Tip::new("Buscar (⌘K)").side(Side::Right, 8.0)),
+        (
+            900.0,
+            Tip::new("Sala principal").note("Planejamento do lançamento").meta("2 esperando você · mensagens novas de pessoas").side(Side::Right, 8.0).max_width(256.0),
+        ),
+        (1330.0, Tip::new("Copiar a mensagem de convite (link da sala + setup do agent) para mandar no WhatsApp").max_width(320.0)),
+    ];
+    let bounds = full.shrink2(vec2(sp(8.0), 0.0));
+    for (dx, tip) in examples {
+        tooltip::paint_static(&painter, trigger(pos2(left + dx, cy)), &tip, p, bounds);
     }
 }
 

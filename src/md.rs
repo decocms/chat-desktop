@@ -4,6 +4,7 @@
 
 use crate::ds::{self, radius, weight};
 use crate::theme::Palette;
+use crate::ds::tooltip::DsTooltip;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, RichText, Ui};
 
@@ -70,7 +71,7 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
     let title = title.or_else(|| (!href.starts_with('#')).then(|| href.clone()));
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     let r = match title {
-        Some(t) => r.on_hover_text(t),
+        Some(t) => r.ds_tooltip(t),
         None => r,
     };
     if r.clicked() {

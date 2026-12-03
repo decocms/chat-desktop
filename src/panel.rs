@@ -21,6 +21,7 @@ use crate::i18n::{tr, trf};
 // The panel draws the macOS menu look (13 pt body), not the web: its emphasis stays at 600.
 use crate::md::bold;
 use crate::tray::Item;
+use crate::ds::tooltip::DsTooltip;
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -689,7 +690,7 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
                     text(&painter, pos2(x0, cy), &format!("{total} {unit}"), FontId::proportional(BODY), k.fg, spark.left() - 10.0 - x0);
                     sparkline(&painter, spark, days, &k);
                     let tip = format!("{} · {}", trf("hoje {n}", &[("n", &days.last().copied().unwrap_or(0).to_string())]), tr("nas salas guardadas neste computador"));
-                    ui.interact(r, egui::Id::new("panel_sent"), Sense::hover()).on_hover_text(tip);
+                    ui.interact(r, egui::Id::new("panel_sent"), Sense::hover()).ds_tooltip(tip);
                 }
                 None => {
                     painter.text(pos2(x0, cy), egui::Align2::LEFT_CENTER, tr("Contando…"), FontId::proportional(BODY), k.secondary);

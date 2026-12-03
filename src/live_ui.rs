@@ -9,6 +9,7 @@ use crate::live::{Ack, Extra, Receipt, agent_of};
 use crate::md::bold;
 use crate::probe::Hits;
 use crate::theme::{self, Palette};
+use crate::ds::tooltip::DsTooltip;
 use egui::{Color32, FontId, Rect, Sense, Vec2, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 
@@ -228,7 +229,7 @@ pub fn footer(ui: &mut egui::Ui, f: &Footer, live: &Extra, row_w: f32, p: &Palet
                 })
                 .collect();
             lines.extend(f.passed.iter().map(|a| format!("{} · parou · {}", who(&a.name, &a.who, &a.email), ago(a.ts))));
-            resp.on_hover_text(lines.join("\n"));
+            resp.ds_tooltip(lines.join("\n"));
         }
         x -= 8.0;
     }

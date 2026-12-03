@@ -15,6 +15,7 @@ use crate::theme::Palette;
 use crate::inbox;
 use crate::{App, Cmd, View, icon_button};
 use base64::Engine;
+use crate::ds::tooltip::{self, DsTooltip};
 use egui::{Align2, Color32, FontId, Frame, Margin, RichText, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -329,7 +330,7 @@ impl App {
         let (l, r) = (side.left() + 9.0, side.right() - 8.0);
         painter.text(pos2(l + 8.0, full.top() + 26.0), Align2::LEFT_CENTER, tr("Mensagens diretas"), semibold(14.0), p.foreground);
         let plus = egui::Rect::from_center_size(pos2(r - 12.0, full.top() + 26.0), Vec2::splat(24.0));
-        let pr = ui.interact(plus, egui::Id::new("home_new_dm"), Sense::click()).on_hover_text(tr("Nova mensagem"));
+        let pr = ui.interact(plus, egui::Id::new("home_new_dm"), Sense::click()).ds_tooltip_side(tr("Nova mensagem"), tooltip::Side::Bottom, 0.0);
         if pr.hovered() {
             painter.rect_filled(plus, radius::SM, p.sidebar_accent);
         }
@@ -768,7 +769,7 @@ impl App {
         // ✓ (web data-inbox-resolve), on the row's hover
         let mut out = CardHit::None;
         if hovered && can_check {
-            let cr = ui.interact(check, egui::Id::new(("home_check", &c.key)), Sense::click()).on_hover_text(c.done_label()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let cr = ui.interact(check, egui::Id::new(("home_check", &c.key)), Sense::click()).ds_tooltip_side(c.done_label(), if matches!(c.kind, inbox::Kind::Task) { tooltip::Side::Right } else { tooltip::Side::Left }, 0.0).on_hover_cursor(egui::CursorIcon::PointingHand);
             if cr.hovered() {
                 ui.painter().rect_filled(check, radius::SM, p.background);
             }
@@ -1076,7 +1077,7 @@ impl App {
             icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 14.0, row.center().y), Vec2::splat(16.0)), Icon::Pin, 16.0, p.muted_fg);
             ui.painter().text(pos2(row.left() + 32.0, row.center().y), Align2::LEFT_CENTER, &title, FontId::proportional(14.0), p.foreground);
             let x = egui::Rect::from_center_size(pos2(row.right() - 14.0, row.center().y), Vec2::splat(24.0));
-            let xr = ui.interact(x, egui::Id::new(("unpin", pin["id"].to_string())), Sense::click()).on_hover_text(tr("Desafixar"));
+            let xr = ui.interact(x, egui::Id::new(("unpin", pin["id"].to_string())), Sense::click()).ds_tooltip(tr("Desafixar"));
             icons::paint(ui.painter(), x, Icon::X, 14.0, if xr.hovered() { p.foreground } else { p.muted_fg });
             if xr.clicked() {
                 unpin = pin["id"].as_str().map(String::from);

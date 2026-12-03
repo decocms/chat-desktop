@@ -13,6 +13,7 @@ use crate::ds::radius;
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Palette};
+use crate::ds::tooltip::DsTooltip;
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -314,7 +315,7 @@ impl App {
                     let t = ui.interact(trash, egui::Id::new(("agent_remove", &row.id)), Sense::click());
                     let c = if t.hovered() { p.destructive } else { p.muted_fg };
                     icons::paint(ui.painter(), trash, Icon::Trash, 16.0, c);
-                    if t.on_hover_text(tr("Remover")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    if t.ds_tooltip(tr("Remover")).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         removed = Some(row.id.clone());
                     }
                 }
@@ -324,7 +325,7 @@ impl App {
                 if i == 0 {
                     self.hits.insert("agent_switch".into(), sw);
                 }
-                if b.on_hover_text(crate::i18n::trf("{name} nesta sala", &[("name", &format!("@{}", row.name))])).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if b.ds_tooltip(crate::i18n::trf("{name} nesta sala", &[("name", &format!("@{}", row.name))])).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     switched = Some((row.key, row.id.clone(), !row.on));
                 }
             }
@@ -526,7 +527,7 @@ impl App {
             self.hits.insert("add_agent".into(), ui.max_rect().expand(24.0));
             // × (absolute, top-5 right-5 of the dialog)
             let x = Rect::from_center_size(pos2(top.x + width - 10.0, top.y + 10.0), Vec2::splat(28.0));
-            let xr = ui.interact(x, egui::Id::new("add_agent_close"), Sense::click()).on_hover_text(tr("Fechar")).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let xr = ui.interact(x, egui::Id::new("add_agent_close"), Sense::click()).ds_tooltip(tr("Fechar")).on_hover_cursor(egui::CursorIcon::PointingHand);
             if xr.hovered() {
                 ui.painter().circle_filled(x.center(), 14.0, p.accent);
             }
@@ -537,7 +538,7 @@ impl App {
             let mut x0 = row.left();
             if w.step != Step::Pick {
                 let b = Rect::from_center_size(pos2(row.left() + 8.0, row.center().y), Vec2::splat(28.0));
-                let r = ui.interact(b, egui::Id::new("add_agent_back"), Sense::click()).on_hover_text(tr("Voltar")).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let r = ui.interact(b, egui::Id::new("add_agent_back"), Sense::click()).ds_tooltip(tr("Voltar")).on_hover_cursor(egui::CursorIcon::PointingHand);
                 if r.hovered() {
                     ui.painter().circle_filled(b.center(), 14.0, p.accent);
                 }

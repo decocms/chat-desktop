@@ -57,6 +57,7 @@ use egui::{
     Layout, Margin, RichText, Sense, Stroke, Vec2, pos2, vec2,
 };
 use ds::radius;
+use ds::tooltip::{DsTooltip, Side, Tip};
 use icons::Icon;
 use md::{bold, semibold};
 use native_app::NativeApp;
@@ -1282,6 +1283,7 @@ fn apply_visuals(ctx: &egui::Context, p: &Palette) {
         s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
         s.spacing.scroll = egui::style::ScrollStyle::floating(); // thin overlay bars, like the web's and macOS'
     });
+    ds::tooltip::install(ctx); // no tooltip delay, the web's TooltipProvider
 }
 
 // ---- small painters ----
@@ -1365,7 +1367,7 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::R
         ui.painter().rect_filled(rect, radius::MD, p.sidebar_accent);
     }
     icons::paint(ui.painter(), rect, icon, 16.0, if hover { p.foreground } else { p.muted_fg });
-    resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
+    resp.ds_tooltip(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A 24 px rounded-full chip (the web's ghost xs button): icon, semibold 12 px label, optional trailing chevron.
@@ -1408,7 +1410,7 @@ fn status_pill(ui: &mut egui::Ui, e: &Epic, hits: &mut Hits, p: &Palette) -> Opt
         "done" => (Icon::CircleCheck, p.success, theme::mix(p.background, p.success, 0.15)),
         _ => (Icon::Circle, p.muted_fg, p.muted),
     };
-    let r = pill(ui, Some(icon), label, Some(Icon::ChevronDown), fg, bg, p).on_hover_text("Status");
+    let r = pill(ui, Some(icon), label, Some(Icon::ChevronDown), fg, bg, p).ds_tooltip("Status");
     hits.insert("status_pill".into(), r.rect);
     let mut act = None;
     egui::Popup::menu(&r).show(|ui| {
@@ -2183,16 +2185,16 @@ impl App {
                     (true, _) => format!("{} · {}", i18n::tr("Caixa de entrada"), i18n::tr("um agente está trabalhando")),
                     _ => i18n::tr("Caixa de entrada").to_string(),
                 };
-                if ui.interact(home, egui::Id::new("rail_home"), Sense::click()).on_hover_text(tip).clicked() {
+                if ui.interact(home, egui::Id::new("rail_home"), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0).clicked() {
                     self.nav.home = !self.nav.home;
                 }
                 ui.painter().rect_filled(egui::Rect::from_center_size(pos2(full.center().x, full.top() + 62.5), vec2(24.0, 1.0)), 0.0, p.border);
                 // bottom: home (grid), search (⌘K), new room
                 let mut y = full.bottom() - 28.0;
-                let search = format!("{} {MOD_KEY}K", i18n::tr("Buscar"));
+                let search = format!("{} ({MOD_KEY}K)", i18n::tr("Buscar")); // RailButton: `${label} (${hint})`
                 for (icon, tip) in [(Icon::Plus, i18n::tr("Nova sala")), (Icon::Search, search.as_str()), (Icon::Grid, i18n::tr("Início"))] {
                     let r = egui::Rect::from_center_size(pos2(full.center().x, y), Vec2::splat(32.0));
-                    let resp = ui.interact(r, egui::Id::new(("rail_btn", y as i32)), Sense::click()).on_hover_text(tip);
+                    let resp = ui.interact(r, egui::Id::new(("rail_btn", y as i32)), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0);
                     if resp.hovered() {
                         ui.painter().rect_filled(r, radius::MD, p.sidebar_accent);
                     }
@@ -2265,7 +2267,7 @@ impl App {
                 let s = ui.interact(share, egui::Id::new("room_share"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let copied_id = egui::Id::new("room_share_copied");
                 let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|t| ui.input(|i| i.time) - t < 1.5);
-                let s = s.on_hover_text(i18n::tr(if copied { "Link copiado" } else { "Copiar link da sala" }));
+                let s = s.ds_tip(Tip::new(i18n::tr(if copied { "Link copiado" } else { "Copiar link da sala" })).keep_on_click());
                 if s.hovered() {
                     ui.painter().rect_filled(share, radius::SM, p.muted);
                 }
@@ -2369,7 +2371,7 @@ impl App {
                                 ui.painter().rect_filled(egui::Rect::from_min_size(bar.min, vec2(bar.width() * n, 3.0)), 1.5, p.success);
                             }
                         }
-                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&e.title);
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tip(Tip::new(&e.title).side(Side::Right, 6.0).max_width(256.0));
                         self.hits.entry("epic_row".into()).or_insert(row);
                         if resp.clicked() {
                             self.go(View::Epic(e.id.clone()));
@@ -2476,7 +2478,7 @@ impl App {
                 resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
             if !text.hover.is_empty() {
-                resp = resp.on_hover_text(&text.hover);
+                resp = resp.ds_tooltip(&text.hover);
             }
             self.hits.insert("update_row".into(), row);
             let fg = Color32::from_rgb(0x07, 0x40, 0x1a); // --vb-brand-foreground
@@ -2589,7 +2591,7 @@ impl App {
                             }
                             icons::paint(ui.painter(), r, icon, 16.0, if on || b.hovered() { p.foreground } else { p.muted_fg });
                             self.hits.insert(format!("theme_{value}"), r);
-                            if b.on_hover_text(i18n::tr(tip)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
+                            if b.ds_tooltip(i18n::tr(tip)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
                                 self.theme = value.to_string();
                                 set_theme(ui.ctx(), value);
                             }
@@ -2646,7 +2648,7 @@ impl App {
                             act = status_pill(ui, e, &mut self.hits, p);
                             if e.status != "done" && e.status != "dismissed" {
                                 let (fg, bg) = (p.success, Color32::TRANSPARENT);
-                                if pill(ui, Some(Icon::CircleCheck), i18n::tr("Marcar feito"), None, fg, bg, p).on_hover_text(i18n::tr("Marcar o épico como feito")).clicked() {
+                                if pill(ui, Some(Icon::CircleCheck), i18n::tr("Marcar feito"), None, fg, bg, p).ds_tooltip(i18n::tr("Marcar o épico como feito")).clicked() {
                                     act = Some(TaskAct::Status("done"));
                                 }
                             }
@@ -2713,7 +2715,7 @@ impl App {
                         }
                         let doc = doc.on_hover_cursor(egui::CursorIcon::PointingHand);
                         self.hits.insert("doc_toggle".into(), doc.rect);
-                        if doc.on_hover_text("Doc").clicked() {
+                        if doc.ds_tooltip("Doc").clicked() {
                             // with People or Arquivos open, Doc brings the doc back; otherwise it opens or closes the pane
                             if self.nav.side.take().is_none() || !self.show_doc {
                                 self.show_doc = !self.show_doc;
@@ -2760,7 +2762,7 @@ impl App {
                         .desired_width(ui.available_width() - 22.0),
                 );
                 self.hits.insert("room_search".into(), field.rect);
-                icons::icon(ui, Icon::User, 16.0, p.muted_fg).on_hover_text(i18n::tr("Filtrar por pessoa (em breve)"));
+                icons::icon(ui, Icon::User, 16.0, p.muted_fg).ds_tooltip(i18n::tr("Filtrar por pessoa (em breve)"));
             });
         });
     }
@@ -2931,7 +2933,7 @@ impl App {
             painter.rect_filled(open, radius::MD, p.accent);
         }
         icons::paint(&painter, open, Icon::LinkExternal, 16.0, p.foreground);
-        let panel = r.on_hover_text(i18n::tr("Abrir no painel Apps")).clicked();
+        let panel = r.ds_tooltip(i18n::tr("Abrir no painel Apps")).clicked();
         let sizes = [('p', "Pequeno"), ('m', "Médio"), ('g', "Grande")];
         let (cur, mut pick) = (apps::doc_size(line), apps::doc_size(line));
         let label = sizes.iter().find(|s| s.0 == cur).map_or("", |s| i18n::tr(s.1));
@@ -3258,7 +3260,7 @@ impl App {
                         };
                         if dm_with {
                             let r = ui.interact(rect, ui.id().with(("author_dm", m.id)), Sense::click());
-                            open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(dm_tip.as_str()).clicked();
+                            open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(dm_tip.as_str()).clicked();
                             author = Some(rect);
                         }
                     }
@@ -3282,7 +3284,7 @@ impl App {
                                 let label = egui::Label::new(RichText::new(label).font(semibold(14.0)).color(color));
                                 if dm_with {
                                     let r = ui.add(label.sense(Sense::click()));
-                                    open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(dm_tip.as_str()).clicked();
+                                    open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(dm_tip.as_str()).clicked();
                                 } else {
                                     ui.add(label);
                                 }
@@ -3293,7 +3295,7 @@ impl App {
                                 if let Some(t) = time {
                                     ui.add_space(-4.0);
                                     ui.label(RichText::new(zone(&t)).size(10.0).color(p.muted_fg));
-                                    r.on_hover_text(t.format("%d/%m/%Y %H:%M").to_string());
+                                    r.ds_tooltip(t.format("%d/%m/%Y %H:%M").to_string());
                                 }
                             });
                             ui.add_space(-2.0);
@@ -3609,7 +3611,7 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
             } else {
                 ui.painter().rect_stroke(check, 4.0, Stroke::new(1.0, if r.hovered() { p.subtle_fg } else { p.input }), egui::StrokeKind::Inside);
             }
-            if r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(i18n::tr("Feita")).clicked() {
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(i18n::tr("Feita")).clicked() {
                 act = Some(TaskAct::Toggle(t.id.clone(), !t.done));
             }
             let text_x = 26.0;
@@ -3641,7 +3643,7 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
                 None => {
                     ui.painter().galley(top + vec2(text_x, (20.0 - galley.size().y).max(0.0) / 2.0), galley, p.foreground);
                     hits.entry("task_title".into()).or_insert(title_rect);
-                    let r = ui.interact(title_rect, egui::Id::new(("task_title", &t.id)), Sense::click()).on_hover_text(i18n::tr("Clique para editar"));
+                    let r = ui.interact(title_rect, egui::Id::new(("task_title", &t.id)), Sense::click()).ds_tooltip(i18n::tr("Clique para editar"));
                     if r.clicked() {
                         acts.renaming = Some((t.id.clone(), t.title.clone()));
                     }
@@ -3656,7 +3658,7 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
             icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(ox + ow + 12.0, oy), Vec2::splat(12.0)), Icon::ChevronDown, 12.0, p.muted_fg);
             let owner_rect = egui::Rect::from_min_max(pos2(ox - 6.0, oy - 12.0), pos2(ox + ow + 20.0, oy + 12.0));
             hits.entry("task_owner".into()).or_insert(owner_rect);
-            let or = ui.interact(owner_rect, egui::Id::new(("owner", &t.id)), Sense::click()).on_hover_text(i18n::tr("Responsável"));
+            let or = ui.interact(owner_rect, egui::Id::new(("owner", &t.id)), Sense::click()).ds_tooltip(i18n::tr("Responsável"));
             let current = t.owner.as_deref().map(|o| match split_from(o) { (_, "") => o.to_string(), (_, e) => e.to_string() }).unwrap_or_default();
             egui::Popup::menu(&or).show(|ui| {
                 for (value, label) in owners {
@@ -3693,7 +3695,7 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
             let (rect, plus) = ui.allocate_exact_size(Vec2::splat(33.0), Sense::click());
             ui.painter().circle_stroke(rect.center(), 16.0, Stroke::new(1.0, p.input));
             icons::paint(ui.painter(), rect, Icon::Plus, 16.0, p.foreground);
-            submit |= plus.on_hover_text(i18n::tr("Adicionar tarefa")).clicked();
+            submit |= plus.ds_tooltip(i18n::tr("Adicionar tarefa")).clicked();
             if submit && !new_task.trim().is_empty() {
                 act = Some(TaskAct::Add(std::mem::take(new_task).trim().to_string()));
             }

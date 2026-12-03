@@ -2,6 +2,7 @@
 //! because egui-winit drops ⌘V when the clipboard holds an image and no text (no event reaches egui at all), and the
 //! notification outputs notify.rs decides on: the Dock badge, the chime (NSSound) and banners (UNUserNotificationCenter).
 
+use objc2_app_kit::NSWorkspace;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -457,4 +458,9 @@ pub fn status_highlight(on: bool) -> usize {
         }
     }
     n
+}
+
+/// The system's "Reduce motion" (Accessibility → Display): the web's `prefers-reduced-motion`.
+pub fn reduce_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }

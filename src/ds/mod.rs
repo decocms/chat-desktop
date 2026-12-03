@@ -4,6 +4,7 @@
 
 pub mod gallery;
 pub mod tokens;
+pub mod tooltip;
 
 use egui::{FontFamily, FontId};
 
