@@ -79,6 +79,20 @@ test("cli-patch: a version raised by hand and not released yet wins", () => {
   const p = decide(f({ ...released, cargo: "1.12.0", npmCli: "1.10.46" }));
   expect(p).toMatchObject({ build: false, publish: false });
   expect(p.why).toContain("1.12.0");
+  expect(p.error).toBeUndefined();
+});
+
+test("cli-patch by hand releases an unreleased Cargo.toml version as it is (the bot's commit whose release failed)", () => {
+  const stuck = { ...released, cargo: "1.11.1", npmCli: "1.10.46" };
+  expect(decide(f(stuck)).build).toBe(false);
+  expect(decide(f({ ...stuck, event: "workflow_dispatch", dryRun: false }))).toMatchObject({
+    version: "1.11.1",
+    cli: "1.10.46",
+    build: true,
+    publish: true,
+    bump: false,
+  });
+  expect(decide(f({ ...stuck, event: "workflow_dispatch", dryRun: true }))).toMatchObject({ version: "1.11.1", publish: false });
 });
 
 test("cli-patch: nothing before the first release with a release.json", () => {

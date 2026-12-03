@@ -37,9 +37,12 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   `main` as github-actions (GITHUB_TOKEN: that push starts no workflow) and publishes `v<version>` at that commit.
   Guards (tested in `scripts/plan.test.ts`): nothing when the CLIs match (so no loop) or before the first release with
   a `release.json`; a `Cargo.toml` version raised by hand and not released yet wins (its release takes npm's CLI
-  anyway); a patch number already tagged is skipped; a blip (npm, the site) skips without failing; after an automatic
-  run failed in the last 6 h it waits for a person (fix it, then run `cli-patch` by hand); when `main` moved during the
-  build, the commit is refused and nothing is released (the next run builds again). Automatic runs queue apart from
+  anyway; when that version is the bot's own commit whose release failed, a `cli-patch` run by hand releases it as it
+  is); a patch number already tagged is skipped; a blip (npm, the site) skips without failing; an automatic run that
+  failed holds the schedule for 6 h (then it tries again; a `cli-patch` by hand runs at once); when `main` moved during
+  the build, the commit is refused and nothing is released (the next run builds again). A merge to `main` in the
+  minute between the bot's commit and its `gh release create` starts a push run that builds that version again and
+  fails at `gh release create` (the release exists): a red run, never a second release. Automatic runs queue apart from
   releases by version (two concurrency groups), so a schedule never cancels a pending release by version. The other
   half (A) is decocms/chat's: the CLI inside the app sends `x-deco-chat-app`, and the server's update hint compares it
   with `/api/tray/latest`'s `cli` (this `release.json`), so app users are never told to update before such an app

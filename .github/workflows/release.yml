@@ -12,8 +12,8 @@
 #   `deco-chat-cli` (decocms/chat's publish can send it, with a token that may dispatch here) or workflow_dispatch with
 #   mode cli-patch compares npm's latest @decocms/chat with the CLI of this repo's newest release (its release.json).
 #   Newer: it releases the next patch (1.11.0 -> 1.11.1) with that CLI and commits the version to main (GITHUB_TOKEN:
-#   that push starts no workflow). The rules (no release twice, a version raised by hand wins, after a failed automatic
-#   run it waits for a person) are scripts/plan.ts, tested in scripts/plan.test.ts.
+#   that push starts no workflow). The rules (no release twice, a version raised by hand wins, a failed automatic run
+#   holds the schedule for 6 hours) are scripts/plan.ts, tested in scripts/plan.test.ts.
 # Each build has the deco-chat CLI (decocms/chat's npm package @decocms/chat, compiled for the target: scripts/bins.ts)
 # and herdr-core (hc, pinned with its SHA-256) beside the app's executable; the CLI version is read once (input
 # cli_version, else npm's latest) so the four builds carry the same one. The release notes name it.

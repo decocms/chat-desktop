@@ -103,11 +103,22 @@ function cliPatch(f: Facts): Plan {
   if (!newer(cli, f.latest.cli)) return nothing(`v${f.latest.version} has CLI ${f.latest.cli}, npm has ${cli}: up to date.`);
   // A version raised by hand and not released yet (its push run is building it, or failed): that release takes npm's
   // latest CLI too. Two releases at once would race for the next number.
-  if (!f.tags.has(`v${f.cargo}`) && newer(f.cargo, f.latest.version))
-    return nothing(`Cargo.toml's ${f.cargo} is not released yet: that release takes CLI ${cli}.`);
+  if (!f.tags.has(`v${f.cargo}`) && newer(f.cargo, f.latest.version)) {
+    // By hand, it is how a person recovers one: e.g. this workflow's own commit reached main and its release then
+    // failed (that commit started no run). It is released as it is, with the newest CLI, and nothing is committed.
+    if (f.event === "workflow_dispatch") {
+      const publish = !f.dryRun;
+      if (publish && !f.onMain) return nothing("", { error: "Publish only from main." });
+      return served(f, { version: f.cargo, cli, build: true, publish, bump: false, why: `Cargo.toml's ${f.cargo} is not released yet: releasing it with CLI ${cli}.` });
+    }
+    return nothing(`Cargo.toml's ${f.cargo} is not released yet: its release takes CLI ${cli} (run cli-patch by hand if its run failed).`, {
+      warning: `Cargo.toml's ${f.cargo} has no release yet.`,
+    });
+  }
   const version = nextPatch(f.latest.version);
   if (f.tags.has(`v${version}`)) return nothing(`v${version} exists (another run made it): nothing to do.`);
-  // A failure (npm's CLI does not build, a runner broke) would otherwise build four targets every 15 minutes.
+  // A failure (npm's CLI does not build, a runner broke) would otherwise build four targets every 15 minutes: after
+  // one, the schedule tries again only once the failed run is 6 hours old (or a person runs cli-patch by hand).
   if (automatic(f.event) && f.recentFailure)
     return nothing(`CLI ${cli} is out, but an automatic release failed in the last hours: fix it, then run "cli-patch" by hand.`, {
       warning: "An automatic release failed recently: not trying again on its own.",
@@ -158,6 +169,11 @@ async function main() {
     latest = { version: tag.slice(1), cli };
   }
   const npmCli = await sh(["npm", "view", "@decocms/chat@latest", "version"]);
+  const cliInput = env.CLI_INPUT ?? "";
+  if (/^\d+\.\d+\.\d+$/.test(cliInput) && (await sh(["npm", "view", `@decocms/chat@${cliInput}`, "version"])) !== cliInput) {
+    console.log(`::error::@decocms/chat@${cliInput} is not on npm`);
+    process.exit(1);
+  }
   const served = await fetch("https://chat.decocms.com/api/tray/latest", { signal: AbortSignal.timeout(20_000) })
     .then((r) => (r.ok ? r.json() : null))
     .then((j) => String((j as { version?: unknown } | null)?.version ?? ""))
@@ -179,7 +195,7 @@ async function main() {
     tags,
     latest,
     npmCli,
-    cliInput: env.CLI_INPUT ?? "",
+    cliInput,
     served,
     recentFailure,
   };
@@ -194,7 +210,7 @@ async function main() {
   }
   // A pull request also shows what the schedule would do now (nothing is built or published for it).
   if (env.EVENT === "pull_request" && mode === "version") {
-    const auto = decide({ ...facts, event: "schedule", mode: "cli-patch", dryRun: true, cliInput: "" });
+    const auto = decide({ ...facts, event: "schedule", mode: "cli-patch", dryRun: true, onMain: true, cliInput: "" });
     console.log(`cli-patch (what the schedule would do now): ${auto.why || auto.error}`);
   }
   if (plan.error) {
