@@ -17,7 +17,7 @@ use crate::jobs::{self, Job, Jobs};
 use crate::md::semibold;
 use crate::palette::Search;
 use crate::theme::Palette;
-use crate::inbox;
+use crate::inbox::{self, Kind};
 use crate::{App, Cmd, View, icon_button};
 use base64::Engine;
 use crate::ds::tooltip::{self, DsTooltip};
@@ -222,8 +222,9 @@ impl App {
                         eprintln!("error: {}: {e}", cmd.cmd["t"].as_str().unwrap_or("command"));
                     }
                     self.inbox.acted(&cmd, r.is_ok(), std::time::Instant::now());
-                    // the workspace's message that did not go: its text comes back to the composer
-                    if r.is_err() && cmd.hide.is_empty() && self.work.draft.is_empty() {
+                    // the workspace's message that did not go: its text comes back to the composer, when that composer is
+                    // still the one it left (the same item, at the same room and thread)
+                    if r.is_err() && cmd.hide.is_empty() && self.work.draft.is_empty() && self.work.holds(&cmd) {
                         self.work.draft = cmd.cmd["text"].as_str().unwrap_or("").to_string();
                     }
                     if r.is_ok() && self.nav.home {
@@ -719,7 +720,6 @@ impl App {
     /// second; ✓ on hover. A click opens it on the right; a double click goes to its room.
     #[allow(clippy::too_many_arguments)]
     fn inbox_card(&mut self, ui: &mut egui::Ui, i: usize, c: &inbox::Card, selected: bool, height: f32, who: &inbox::Who, now: f64, p: &Palette) -> CardHit {
-        use inbox::Kind;
         let fresh = self.inbox.last_visit.is_some_and(|v| c.ts > v);
         // a row folding away (height < 62) takes no pointer (web pointer-events-none)
         let leaving = height < 62.0;
@@ -897,7 +897,6 @@ impl App {
     /// and ✕ on top; who said what, in full; ✓ Ciente under it.
     #[allow(clippy::too_many_arguments)]
     fn inbox_detail(&mut self, ui: &mut egui::Ui, right: egui::Rect, c: &inbox::Card, who: &inbox::Who, now: f64, p: &Palette) {
-        use inbox::Kind;
         let painter = ui.painter().clone();
         let (x, end) = (right.left() + 24.0, right.right() - 20.0);
         // header (92 pt, as high as the ask box): the room's mark and name over the thread; Abrir na sala, ✕
@@ -1017,7 +1016,6 @@ impl App {
     /// back, your Claude's question answered with its buttons (`choices`: off where the question has the composer's
     /// place); ✓ (Ciente / Concluir) where it does something, off while its row leaves. Nothing to do: no row.
     pub(crate) fn item_actions(&mut self, ui: &mut egui::Ui, c: &inbox::Card, choices: bool) {
-        use inbox::Kind;
         let review = c.kind == Kind::Review && c.wait.is_some();
         let options = c.choices.as_ref().filter(|ch| choices && !ch.multi && !ch.closed).map(|ch| ch.options.clone()).unwrap_or_default();
         let check = matches!(c.kind, Kind::Task | Kind::Thread) || !c.clears().is_empty();

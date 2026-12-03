@@ -950,6 +950,24 @@ impl App {
         }
     }
 
+    /// A link in a room drawn elsewhere (the home's workspace): a URL to the browser, a place in `room` opens that
+    /// room there (`#e<id>` its thread, `#doc` / `#doc:<epic>` its doc, `#app:room/…` the room). Never the open room's.
+    pub(crate) fn link_in(&mut self, room: &str, url: &str) {
+        if let Some(web) = bridge::safe_link(url) {
+            let _ = open_url(&web);
+        } else if let Some(e) = url.strip_prefix("#e") {
+            self.open_room_at(room, e);
+        } else if let Some(e) = url.strip_prefix("#doc:") {
+            self.open_room_at(room, e);
+            self.show_doc = true;
+        } else if url == "#doc" {
+            self.open_room_at(room, "main");
+            self.show_doc = true;
+        } else if apps::card_link(url).is_some() {
+            self.open_room_at(room, "main");
+        }
+    }
+
     /// A view change inside the room that back can undo.
     fn go(&mut self, view: View) {
         if self.view != view {
@@ -3987,7 +4005,11 @@ impl App {
                                 self.card_answer(m, &v);
                             }
                             if let Some(l) = out.link {
-                                self.card_link(&l);
+                                if self.elsewhere.is_some() {
+                                    md::click(l); // the home's workspace takes it, for its own room
+                                } else {
+                                    self.card_link(&l);
+                                }
                             }
                         }
                         if let Some(c) = &m.choices {

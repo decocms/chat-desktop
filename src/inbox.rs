@@ -1353,9 +1353,12 @@ impl Inbox {
 
     /// The room answered a command: taken, its item is hidden (until an answer drops it); either way a notice says so.
     pub fn acted(&mut self, cmd: &Command, ok: bool, now: Instant) {
-        self.acting.remove(&cmd.card);
-        self.leaving.remove(&cmd.card);
-        // a message from the workspace's composer hides nothing and says nothing (it shows in the thread)
+        // a message from the workspace's composer is no act on its item: an Aprovar on its way stays on its way, and
+        // it hides nothing and says nothing (it shows in the thread)
+        if !cmd.hide.is_empty() {
+            self.acting.remove(&cmd.card);
+            self.leaving.remove(&cmd.card);
+        }
         if ok && !cmd.hide.is_empty() {
             self.hidden.insert(cmd.hide.clone());
             self.sent.push((cmd.hide.clone(), now));

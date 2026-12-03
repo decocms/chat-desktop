@@ -50,6 +50,11 @@ pub struct Work {
 }
 
 impl Work {
+    /// `cmd` (a message) left from this composer: the item drawn now, at the room and thread it went to.
+    pub fn holds(&self, cmd: &inbox::Command) -> bool {
+        self.key == cmd.card && self.at.as_ref().is_some_and(|(b, t)| b == &cmd.book && t == &cmd.thread)
+    }
+
     /// "Outra coisa…" / Esc: the composer takes the question's place and the keyboard.
     pub fn type_answer(&mut self) {
         self.typing = true;
@@ -189,6 +194,7 @@ impl App {
         let mut bui = ui.new_child(egui::UiBuilder::new().id_salt(("work_body", &at)).max_rect(body.shrink2(vec2(8.0, 0.0))));
         bui.set_clip_rect(body);
         let mut more = false;
+        let mut link: Option<String> = None;
         egui::ScrollArea::vertical().id_salt(("work_scroll", &at)).auto_shrink(false).show(&mut bui, |ui| {
             let row_w = ui.available_width() - 12.0;
             ui.set_max_width(row_w);
@@ -201,10 +207,18 @@ impl App {
             // the room drawn here is not the open one: its rows link out instead of acting (`elsewhere`)
             let was = self.elsewhere.replace(at.1.clone());
             let asked = self.acts.confirm.is_some();
+            let earlier = md::take_click(); // a link clicked before this pane (the list's) is the frame's, not ours
             let rects = self.conversation(ui, &room, &at.1, &list[from..to], row_w, c.message_id, p);
             self.elsewhere = was;
             if !asked {
                 self.acts.confirm = None; // a confirm its buttons asked for would act in the open room, later
+            }
+            // a link here (a message's, a card's) points into this room, not the open one: it goes there
+            if let Some(href) = md::take_click() {
+                link = Some(href);
+            }
+            if let Some(href) = earlier {
+                md::click(href);
             }
             if to < list.len() {
                 let text = format!("{} · {}", trf("{n} mensagens depois", &[("n", &(list.len() - to).to_string())]), tr("Ver a conversa inteira na sala"));
@@ -219,7 +233,9 @@ impl App {
                 ui.add_space(12.0);
             }
             ui.add_space(12.0);
-            if let Some(target) = self.work.scroll.take() {
+            // once, on a frame that is shown (a discarded one, as the answer area settles, would lose it)
+            if let Some(target) = self.work.scroll.filter(|_| !ui.ctx().will_discard()) {
+                self.work.scroll = None;
                 match target.and_then(|t| rects.iter().find(|(id, _)| *id == t)) {
                     Some((_, r)) => ui.scroll_to_rect(*r, Some(Align::Center)),
                     None => ui.scroll_to_cursor(Some(Align::BOTTOM)),
@@ -228,6 +244,8 @@ impl App {
         });
         if more {
             self.open_card(c);
+        } else if let Some(href) = link {
+            self.link_in(&room.room_id, &href);
         }
     }
 
@@ -237,7 +255,7 @@ impl App {
         self.work.asking = ask.is_some();
         Frame::new().inner_margin(Margin { left: 16, right: 16, top: 0, bottom: 4 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            self.item_actions(ui, c, true); // the web keeps the choices here too, beside the question
+            self.item_actions(ui, c, ask.is_none()); // the question's own options stand for its buttons
         });
         Frame::new().inner_margin(Margin { left: 8, right: 8, top: 4, bottom: 8 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -370,6 +388,27 @@ mod tests {
         assert_eq!(excerpt(&ids, Some(999)), (30, 50)); // not on this page: the end
         assert_eq!(excerpt(&ids[..5], None), (0, 5));
         assert_eq!(excerpt(&[], Some(1)), (0, 0));
+    }
+
+    #[test]
+    fn a_message_is_no_act_on_its_item_and_comes_back_only_to_its_composer() {
+        let cards = crate::inbox::tests::demo_cards();
+        let c = &cards[0];
+        let mut inbox = crate::inbox::Inbox::default();
+        assert!(inbox.act(&c.key)); // an Aprovar on its way
+        let m = message(c, "r1", "e7", "oi", None, "cid");
+        inbox.acted(&m, true, Instant::now());
+        assert!(inbox.acting.contains(&c.key), "still on its way: not clickable again");
+        inbox.acted(&m, false, Instant::now());
+        assert!(inbox.acting.contains(&c.key) && inbox.hidden.is_empty());
+        // a refused text comes back only to the composer it left
+        let mut w = Work { key: c.key.clone(), at: Some(("r1".into(), "e7".into())), ..Default::default() };
+        assert!(w.holds(&m));
+        w.at = Some(("r1".into(), "main".into()));
+        assert!(!w.holds(&m), "another thread");
+        w.at = Some(("r1".into(), "e7".into()));
+        w.key = "other".into();
+        assert!(!w.holds(&m), "another item");
     }
 
     #[test]
