@@ -176,6 +176,12 @@ pub struct RoomRef {
     /// Live (/api/me `rail_folder`): the folder of yours on the rail this room is in (rail.rs).
     #[serde(default)]
     pub rail_folder: Option<String>,
+    /// Live (/api/me `owner`): who made the room (they can't leave it: no "Sair da sala" in its menu).
+    #[serde(default)]
+    pub owner: String,
+    /// Live (/api/me `tint`): the room's colour on your list (yours only; "Editar sala…").
+    #[serde(default)]
+    pub tint: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]

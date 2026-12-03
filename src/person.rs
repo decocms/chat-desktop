@@ -495,6 +495,12 @@ impl Person {
         self.store.call(&self.origin, |token| api_answer(http()?.post(format!("{}{path}", self.origin)).bearer_auth(token).json(&body).send()?))
     }
 
+    /// A raw-body POST as the person (`/api/books/<id>/icon` with a PNG).
+    pub fn api_post_bytes(&mut self, path: &str, mime: &str, bytes: Vec<u8>) -> Result<Value> {
+        let body = bytes::Bytes::from(bytes);
+        self.store.call(&self.origin, |token| api_answer(http()?.post(format!("{}{path}", self.origin)).bearer_auth(token).header("content-type", mime).body(body.clone()).send()?))
+    }
+
     pub fn api_delete(&mut self, path: &str) -> Result<Value> {
         self.store.call(&self.origin, |token| api_answer(http()?.delete(format!("{}{path}", self.origin)).bearer_auth(token).send()?))
     }

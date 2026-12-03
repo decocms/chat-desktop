@@ -206,6 +206,7 @@ impl App {
                 }
                 Job::Write("reminder") => self.reminder_saved(r),
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
+                Job::Write(kind @ ("room_read" | "room_tint" | "room_icon" | "room_title" | "room_archive" | "room_leave")) => self.room_wrote(kind, r),
                 Job::App(generation) => self.app_answered(generation, r),
                 Job::Resolve(items) => {
                     if let Err(e) = &r {
@@ -296,6 +297,7 @@ impl App {
     pub(crate) fn overlays(&mut self, ctx: &egui::Context, p: &Palette) {
         self.palette(ctx, p);
         self.dialogs(ctx, p);
+        self.room_overlays(ctx, p);
     }
 
     // ---- home ----
