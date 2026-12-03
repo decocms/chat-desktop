@@ -466,7 +466,8 @@ struct App {
     theme: String,
     view: View,
     draft: String,
-    search: String,
+    /// The room sidebar's search (InboxList): filters the inbox's threads only, never the chat's messages.
+    inbox_query: String,
     show_doc: bool,
     error: Option<String>,
     sending: bool,
@@ -708,7 +709,7 @@ impl App {
             theme,
             view,
             draft: String::new(),
-            search: String::new(),
+            inbox_query: String::new(),
             show_doc: std::env::var("DECO_DOC").as_deref() != Ok("0"),
             error: None,
             sending: false,
@@ -863,7 +864,7 @@ impl App {
     /// The open room goes to the cache and `id` comes out of it as it was last seen (None: never seen, the skeleton).
     fn swap_room(&mut self, id: &str) {
         // the inbox's search is this room's: another room or a DM starts without it
-        self.search.clear();
+        self.inbox_query.clear();
         self.inbox_search = false;
         if let Some(old) = self.room.take() {
             self.cache.put(old, true);
@@ -2706,7 +2707,7 @@ impl App {
                     let mut field_ui = ui.new_child(egui::UiBuilder::new().id_salt("inbox_search").max_rect(text_r).layout(Layout::left_to_right(Align::Center)));
                     field_ui.visuals_mut().weak_text_color = Some(p.subtle_fg);
                     let edit = field_ui.add(
-                        egui::TextEdit::singleline(&mut self.search)
+                        egui::TextEdit::singleline(&mut self.inbox_query)
                             .id(egui::Id::from("search"))
                             .hint_text(RichText::new(i18n::tr("Buscar threads e mensagens")).font(ds::font(14.0, ds::weight::REGULAR)).color(p.subtle_fg))
                             .font(ds::font(14.0, ds::weight::REGULAR))
@@ -2726,7 +2727,7 @@ impl App {
                     let esc = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
                     if x.clicked() || esc {
                         searching = false;
-                        self.search.clear();
+                        self.inbox_query.clear();
                     }
                 } else {
                     let font = ds::font(14.0, ds::weight::REGULAR);
@@ -2880,7 +2881,7 @@ impl App {
                 mid_ui.set_clip_rect(mid);
                 mid_ui.spacing_mut().scroll.fade = SIDEBAR_FADE;
                 let filter = self.filter;
-                let query = inbox::fold(self.search.trim());
+                let query = inbox::fold(self.inbox_query.trim());
                 let open = match &self.view {
                     View::Epic(id) => Some(id.clone()),
                     _ => None,
@@ -3664,13 +3665,7 @@ impl App {
             View::Main => "main".to_string(),
             View::Epic(id) => id.clone(),
         };
-        let q = self.search.to_lowercase();
-        let msgs: Vec<&Message> = room
-            .messages
-            .iter()
-            .filter(|m| m.epic_id.as_deref().unwrap_or("main") == view_epic)
-            .filter(|m| q.is_empty() || m.text.to_lowercase().contains(&q) || m.from.to_lowercase().contains(&q))
-            .collect();
+        let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == view_epic).collect();
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.background).inner_margin(Margin::symmetric(24, 0)))
             .show(ui, |ui| {

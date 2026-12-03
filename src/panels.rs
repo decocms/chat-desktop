@@ -1322,7 +1322,8 @@ impl App {
             "composer_mention" => out(self.draft == "@room ", format!("draft: {:?}", self.draft)),
             "composer_draft_per_thread" => out(self.draft == "rascunho do bench" && self.view == View::Main, format!("draft back in main: {:?}", self.draft)),
             "search_palette" => out(self.view != View::Main, format!("view: {:?}, results: {}", self.view, self.palette_rows().len())),
-            "room_search" => out(!self.search.is_empty() && self.hits.contains_key("message"), format!("query {:?}", self.search)),
+            // the sidebar's search filters the inbox and leaves the chat whole (its own state, not the messages')
+            "room_search" => out(self.inbox_search && !self.inbox_query.is_empty() && self.hits.contains_key("message"), format!("query {:?}", self.inbox_query)),
             "session_relogin" => {
                 // live again with the new token: /api/me answered (your name, which the expired session never read)
                 let ok = !self.expired && !crate::person::expired() && self.login.error.is_none() && !self.my_name.is_empty();
