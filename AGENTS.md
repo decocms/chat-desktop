@@ -140,7 +140,7 @@ In this repo:
   2 "Ainda não" (not again in this thread until restart), 3/Esc the composer.
 - `src/outbox.rs`: the web's optimistic send (composer/outbox.ts + drafts.ts deliver). Enter empties the box and the
   message shows at once at the end of its thread ("enviando…" under it) until the room's copy with the same
-  `client_id` takes its place. The room answers by that id (live.rs sends `msg` as `m-<client_id>`, `Out::Sent`); no
+  `client_id` takes its place. The room answers by that id (live.rs: the `msg` command's room.command answer, `Out::Sent`); no
   copy 10 s after an ok = "unconfirmed". A failure that may not have landed (offline, lost answer, conflict) stays as
   "Não enviada · Tentar de novo · Apagar" (retry = same client_id: never a duplicate; a new one after an idempotency
   conflict), retried once by itself when the room is live again; a refusal for good (blocked, invalid) goes back to an
