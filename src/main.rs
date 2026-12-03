@@ -505,6 +505,8 @@ struct App {
     room_views: HashMap<String, String>,
     /// A room just opened: its message list goes to the bottom once drawn.
     to_bottom: bool,
+    /// The message list ended last frame at its newest line: a line that comes in keeps it there.
+    msg_at_bottom: bool,
     /// Horizontal travel of the current trackpad scroll gesture (NaN once it turned vertical).
     swipe: f32,
     /// The doc pane's width, dragged by its left edge; kept while the app runs (the web keeps it per browser).
@@ -732,6 +734,7 @@ impl App {
             scroll_to: None,
             room_views: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             to_bottom: true,
+            msg_at_bottom: true,
             swipe: f32::NAN,
             doc_w: DOC_DEFAULT,
             resize_from: None,
@@ -3776,6 +3779,7 @@ impl App {
                             prev_faces = self.message_row(ui, &room, m, lead, foot, row_w, false, p);
                             if self.scroll_to.is_some_and(|(id, _)| id == m.id) {
                                 self.to_bottom = false;
+                                self.msg_at_bottom = false; // a jump to a message: the list stays there
                                 let r = egui::Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
                                 // the edit box (↑ from the composer): the whole row with its "esc / enter" line, the
                                 // nearest scroll (the web's block "nearest"); anything else centred
@@ -3814,7 +3818,8 @@ impl App {
                             ui.ctx().request_repaint();
                         }
                         // a room just opened (or a thread from the rail): the newest messages, as the web's
-                        if self.to_bottom && !msgs.is_empty() {
+                        // (not in a pass about to be discarded: its scroll request goes with it)
+                        if self.to_bottom && !msgs.is_empty() && !ui.ctx().will_discard() {
                             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                             self.to_bottom = false;
                         }
@@ -3826,6 +3831,17 @@ impl App {
                     self.tx.send(Cmd::Older { thread, before }).ok();
                 }
                 self.msg_scroll = out.state.offset.y;
+                // stick_to_bottom follows content that grows, not a viewport that shrinks (the doc pane and the composer
+                // taking their place after the first frame) nor a discarded pass (egui keeps its scroll state): a list
+                // that was at its newest line and isn't now, with no scroll or jump of the person's, goes back there
+                let at_end = out.state.offset.y >= out.content_size.y - out.inner_rect.height() - 4.0;
+                let theirs = ui.input(|i| i.smooth_scroll_delta.y != 0.0 || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })) || (i.pointer.primary_down() && i.pointer.interact_pos().is_some_and(|q| out.inner_rect.contains(q))));
+                if self.msg_at_bottom && !at_end && !theirs {
+                    self.to_bottom = true;
+                    ui.ctx().request_repaint();
+                } else {
+                    self.msg_at_bottom = at_end;
+                }
             });
     }
 
