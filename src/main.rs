@@ -3804,23 +3804,6 @@ fn quote_line(ui: &mut egui::Ui, q: &serde_json::Value, row_w: f32, p: &Palette)
     ui.painter().galley(pos2(x, y0 - g.size().y / 2.0), g, p.muted_fg);
 }
 
-/// A file under a message (web chat/AttachmentCard.svelte): a bordered chip with a doc icon, the name and the size.
-fn file_chip(ui: &mut egui::Ui, f: &serde_json::Value, p: &Palette) -> egui::Response {
-    let name = f["name"].as_str().unwrap_or("arquivo");
-    let size = f["size"].as_f64().map(|b| if b >= 1e6 { format!("{:.1} MB", b / 1e6) } else { format!("{:.0} KB", (b / 1e3).max(1.0)) });
-    let chip = Frame::new().fill(p.card).corner_radius(radius::CONTROL).stroke(Stroke::new(1.0, p.border)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            icons::icon(ui, Icon::Doc, 16.0, p.muted_fg);
-            ui.label(RichText::new(name).size(14.0));
-            if let Some(s) = size {
-                ui.label(RichText::new(s).size(12.0).color(p.muted_fg));
-            }
-        });
-    });
-    ui.interact(chip.response.rect, egui::Id::new(("file_chip", f["id"].to_string())), Sense::click())
-}
-
 /// Your agent's receipt (web chat/MessageFooter.svelte), right-aligned on the 24 px line `rect`: its face (20 px,
 /// ringed) with the agent's mark at the bottom left and a "✓" pill tucked at the bottom right. Returns its left edge.
 fn receipt_at(ui: &egui::Ui, rect: egui::Rect, email: &str, p: &Palette) -> f32 {

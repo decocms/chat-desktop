@@ -486,6 +486,26 @@ impl App {
         self.acts.editing.as_ref().is_some_and(|e| e.0 == id)
     }
 
+    /// ↑ in an empty composer: your last message in the thread you write in goes into its edit box, like the web's
+    /// lastEditable (yours, not an agent's, not deleted, with text). False when there is none.
+    pub fn edit_last(&mut self) -> bool {
+        let me = self.me_email();
+        let thread = match &self.view {
+            crate::View::Main => None,
+            crate::View::Epic(e) => Some(e.as_str()),
+        };
+        let last = self.room.as_ref().and_then(|r| {
+            r.messages
+                .iter()
+                .rev()
+                .find(|m| m.epic_id.as_deref().filter(|e| !e.is_empty() && *e != "main") == thread && author(m) == me && !m.by_agent && !m.deleted && !m.text.is_empty())
+                .map(|m| (m.id, m.text.clone()))
+        });
+        let Some((id, text)) = last else { return false };
+        self.acts.editing = Some((id, text, true));
+        true
+    }
+
     pub fn edit_box(&mut self, ui: &mut egui::Ui, m: &Message, w: f32, p: &Palette) {
         let Some((id, mut text, first)) = self.acts.editing.take() else { return };
         let box_id = egui::Id::new(("edit", id));
@@ -551,7 +571,8 @@ impl App {
         }
         let m = self.room.as_ref().and_then(|r| r.messages.iter().chain(r.live.iter().flat_map(|l| l.origins.iter())).find(|m| m.id == id)).cloned();
         let w = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+        // data-composer-reply: py-1 pr-1.5 pl-3.5 around a 24 px IconButton, text-xs, border-b
+        let (rect, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
         self.hits.insert("reply_bar".into(), rect);
         let painter = ui.painter();
         icons::paint(painter, Rect::from_center_size(pos2(rect.left() + 21.0, rect.center().y), Vec2::splat(14.0)), Icon::ReplyBack, 14.0, p.muted_fg);
@@ -571,10 +592,10 @@ impl App {
         job.wrap = egui::text::TextWrapping::truncate_at_width(w - 70.0);
         let g = ui.fonts_mut(|f| f.layout_job(job));
         ui.painter().galley(pos2(rect.left() + 34.0, rect.center().y - g.size().y / 2.0), g, p.muted_fg);
-        let x = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(22.0));
-        let resp = ui.interact(x, egui::Id::new("reply_cancel"), Sense::click()).ds_tooltip(tr("Cancelar resposta"));
+        let x = Rect::from_center_size(pos2(rect.right() - 6.0 - 12.0, rect.center().y), Vec2::splat(24.0));
+        let resp = ui.interact(x, egui::Id::new("reply_cancel"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Cancelar resposta"));
         if resp.hovered() {
-            ui.painter().rect_filled(x, radius::SM, p.accent);
+            ui.painter().circle_filled(x.center(), 12.0, crate::ds::colors(ui.ctx()).secondary_hover);
         }
         icons::paint(ui.painter(), x, Icon::X, 14.0, if resp.hovered() { p.foreground } else { p.muted_fg });
         ui.painter().rect_filled(Rect::from_min_size(pos2(rect.left(), rect.bottom() - 1.0), vec2(w, 1.0)), 0.0, p.border);
