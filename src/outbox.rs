@@ -179,6 +179,18 @@ impl Outbox {
         list.len() != n
     }
 
+    /// The room a send of the composer's went to.
+    pub fn room_of(&self, client_id: &str) -> Option<String> {
+        self.0.iter().find(|(_, l)| l.iter().any(|i| i.client_id == client_id)).map(|(r, _)| r.clone())
+    }
+
+    /// The room took it and its copy comes without a client_id (a /mcp re-read, no live channel): it goes.
+    pub fn discard_sent(&mut self, client_id: &str) {
+        if let Some((_, list, at)) = self.find(client_id) {
+            list.remove(at);
+        }
+    }
+
     /// Whether this send is one of the composer's (a card's answer or a permission's goes with a client_id too).
     pub fn has(&self, client_id: &str) -> bool {
         self.0.values().flatten().any(|i| i.client_id == client_id)
@@ -280,11 +292,13 @@ impl Outbox {
         out
     }
 
-    /// Loaded from disk: what was sending and already used its automatic retry is a failure to retry by hand.
+    /// Loaded from disk (no timers survive): what was sending and already used its automatic retry is a failure to
+    /// retry by hand; the rest failed "offline" and goes once more when its room is live (live_again).
     pub fn loaded(mut self) -> Self {
         for i in self.0.values_mut().flatten() {
-            if i.status == Status::Sending && i.retried {
-                (i.status, i.error) = (Status::Failed, Some("unconfirmed".into()));
+            if i.status == Status::Sending {
+                let error = if i.retried { "unconfirmed" } else { "offline" };
+                (i.status, i.error, i.acked, i.sent_at) = (Status::Failed, Some(error.into()), None, None);
             }
         }
         self.0.retain(|_, l| !l.is_empty());
@@ -405,6 +419,24 @@ mod tests {
         o.retry(&id);
         let o: Outbox = serde_json::from_str::<Outbox>(&serde_json::to_string(&o).unwrap()).unwrap().loaded();
         assert_eq!(o.items("r")[0].status, Status::Failed);
+    }
+
+    #[test]
+    fn a_relaunch_fails_what_was_sending_so_it_never_hangs() {
+        let mut o = Outbox::default();
+        let i = Item::new("main", "oi", vec![], None);
+        let id = i.client_id.clone();
+        o.push("r", i);
+        let o: Outbox = serde_json::from_str::<Outbox>(&serde_json::to_string(&o).unwrap()).unwrap().loaded();
+        let i = &o.items("r")[0];
+        assert_eq!((i.status, i.error.as_deref()), (Status::Failed, Some("offline")));
+        assert!(!o.waiting(), "no timer to wait on");
+        // its one automatic retry when the room is live
+        let mut o = o;
+        assert_eq!(o.live_again("r").len(), 1);
+        assert_eq!(o.room_of(&id).as_deref(), Some("r"));
+        o.discard_sent(&id);
+        assert!(o.items("r").is_empty());
     }
 
     #[test]
