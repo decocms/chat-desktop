@@ -118,9 +118,20 @@ fn drawn_id() -> Id {
 }
 
 /// Draws the surface `id` at `anchor` with `add` inside; call every frame while it is open.
+/// Where the last pass a float was shown in is kept (any_open).
+const ANY_KEY: &str = "ds_float_any";
+
+/// Whether a menu or popover is up: one was shown this pass or the one before (a screen part drawn before the
+/// overlays asks during the pass that will show it).
+pub fn any_open(ctx: &Context) -> bool {
+    let last = ctx.data(|d| d.get_temp::<u64>(Id::new(ANY_KEY)));
+    last.is_some_and(|l| l + 1 >= ctx.cumulative_pass_nr())
+}
+
 pub fn show<R>(ctx: &Context, id: Id, anchor: Anchor, surface: &Surface, add: impl FnOnce(&mut Ui) -> R) -> Shown<R> {
     let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());
     let mut st = ctx.data(|d| d.get_temp::<State>(id.with("ds_float"))).unwrap_or_default();
+    ctx.data_mut(|d| d.insert_temp(Id::new(ANY_KEY), pass));
     let opening = st.pass + 1 < pass || st.pass == 0;
     if opening {
         st.since = now;

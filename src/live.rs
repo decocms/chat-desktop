@@ -66,6 +66,8 @@ pub struct Extra {
     pub complete: HashSet<String>,
     /// Threads with a message you have not seen (state `unread`, then new lines): the sidebar's bold rows.
     pub unread: HashSet<String>,
+    /// Each thread's message count (state `counts`), loaded or not.
+    pub counts: HashMap<String, u64>,
     /// The thread the socket was told you look at (`thread.open`).
     pub thread: String,
     /// Messages kept apart from the threads' pages (state `origins`): where epics came from, for their origin card.
@@ -205,6 +207,9 @@ struct Wire {
     doc_version: Option<Value>,
     #[serde(default)]
     full: Vec<String>,
+    /// Each thread's message count (state `counts`): an inbox row with none loaded says "N respostas".
+    #[serde(default)]
+    counts: HashMap<String, f64>,
     #[serde(default)]
     unread: Vec<String>,
     #[serde(default)]
@@ -284,6 +289,9 @@ struct WEpic {
     pinned: Option<bool>,
     #[serde(default)]
     created: Option<f64>,
+    /// When its thread last spoke (ms).
+    #[serde(default)]
+    last: Option<f64>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -360,6 +368,7 @@ impl Wire {
                     tasks: e.tasks.iter().map(|t| Task { id: t.id.clone(), title: t.title.clone(), done: t.done, owner: owner(&t.owner), status: t.status.clone().unwrap_or_default() }).collect(),
                     pinned: e.pinned.unwrap_or(false),
                     created: e.created,
+                    last: e.last,
                 })
                 .collect(),
             messages: self.messages.iter().filter(shown).map(|m| self.message(m, &by_id)).collect(),
@@ -385,6 +394,7 @@ impl Wire {
                 complete: complete.clone(),
                 unread: self.unread.iter().filter(|t| *t != thread).cloned().collect(),
                 thread: thread.to_string(),
+                counts: self.counts.iter().map(|(k, v)| (k.clone(), *v as u64)).collect(),
                 origins: self.origins.iter().filter(|o| !self.messages.iter().any(|m| m.id == o.id)).map(|m| self.message(m, &by_id)).collect(),
                 connected,
                 state_no: self.state_no,
@@ -579,7 +589,7 @@ fn rooms(books: &[Value], seen: &HashMap<String, i64>, waits: &[Value]) -> Vec<R
 
 /// The home sidebar's DMs (web home/model.ts dmEntries): your own DM's id, then the ones you have talked in, newest
 /// first, each titled with the other person's name, with their email.
-fn dms(me: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> (String, Vec<(RoomRef, String)>) {
+fn dms(me: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> (String, Option<RoomRef>, Vec<(RoomRef, String)>) {
     let who = crate::inbox::Who::from_me(me);
     let books = me["books"].as_array().map(Vec::as_slice).unwrap_or_default();
     let mut talked: Vec<(RoomRef, String)> = books
@@ -592,7 +602,9 @@ fn dms(me: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> (String, Vec
         })
         .collect();
     talked.sort_by_key(|(r, _)| std::cmp::Reverse(r.last_activity.parse::<i64>().unwrap_or(0)));
-    (who.dm, talked)
+    // your own DM's row ("Você"): rooms() leaves every DM out, so it is built here
+    let own = books.iter().find(|b| b["id"].as_str() == Some(who.dm.as_str())).map(|b| room_ref(b, seen, waits));
+    (who.dm, own, talked)
 }
 
 /// One /api/me book as a list row: its unread state, waits, busy_until and call.
@@ -620,6 +632,7 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> RoomRef 
         last_by_name: b["last_by_name"].as_str().unwrap_or("").to_string(),
         last_text: b["last_text"].as_str().unwrap_or("").to_string(),
         last_agent: n("last_agent") == 1,
+        last_agent_name: b["last_agent_name"].as_str().unwrap_or("").to_string(),
         position: b["position"].as_f64(),
         rail_folder: b["rail_folder"].as_str().filter(|f| !f.is_empty()).map(Into::into),
         room_id: id,
@@ -632,7 +645,9 @@ pub enum Out {
     Room(Room),
     Rooms(Vec<RoomRef>),
     /// /api/me's DMs, for the home sidebar (`dms`): your own DM's id, and the ones you have talked in.
-    Dms { own: String, talked: Vec<(RoomRef, String)> },
+    Dms { own: String, own_ref: Option<RoomRef>, talked: Vec<(RoomRef, String)> },
+    /// `/realtime` `presence` (src/person.ts): who of your contacts is online; `all` replaces what was known.
+    Presence { people: Vec<(String, bool)>, all: bool },
     /// /api/me's `folders` (yours on the rail; none from a server before folders), sent just before its `Rooms`.
     Folders(Vec<crate::rail::Folder>),
     /// The person's email (/api/me), for when there is no CLI session to tell it.
@@ -1315,6 +1330,11 @@ impl<F: Fn(Out)> Worker<F> {
                     }
                 }
                 "agents" => (self.on)(Out::Agents(p["book"].as_str().unwrap_or("*").to_string())),
+                // who of your DM contacts has the app open: the full list first (`all`), then each change
+                "presence" => {
+                    let (people, all) = presence(p);
+                    (self.on)(Out::Presence { people, all });
+                }
                 // something in /api/me changed (rooms, unread): refetch at most every 300 ms
                 "me" if self.me_due.is_none() => self.me_due = Some(Instant::now() + Duration::from_millis(300)),
                 "alert" => {
@@ -1428,8 +1448,8 @@ impl<F: Fn(Out)> Worker<F> {
                     (self.on)(Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()));
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
                     (self.on)(Out::Contacts(contacts(&me)));
-                    let (own, talked) = dms(&me, &self.seen, &self.waits);
-                    (self.on)(Out::Dms { own, talked });
+                    let (own, own_ref, talked) = dms(&me, &self.seen, &self.waits);
+                    (self.on)(Out::Dms { own, own_ref, talked });
                     self.me_raw = me;
                     // what you see changed: the open home's Inbox too (the same trigger), not more often than INBOX_GAP
                     if self.home && self.inbox_due.is_none() {
@@ -1457,6 +1477,17 @@ impl<F: Fn(Out)> Worker<F> {
             std::thread::sleep(Duration::from_millis(50)); // the socket's read timeout paces the loop; without it, don't spin
         }
     }
+}
+
+/// `/realtime` `presence` params as the server sends them (decocms/chat shared/person.ts PersonEventSchemas.presence:
+/// `people: [{email: string, online: boolean}]`, `all?: 1`; src/person.ts encodeCall puts them in `params`). Emails
+/// lowercased (the DM rows compare them so); an entry off the schema is skipped, not read as offline.
+pub fn presence(params: &Value) -> (Vec<(String, bool)>, bool) {
+    let people = params["people"]
+        .as_array()
+        .map(|l| l.iter().filter_map(|p| Some((p["email"].as_str()?.to_lowercase(), p["online"].as_bool()?))).collect())
+        .unwrap_or_default();
+    (people, params["all"] == 1)
 }
 
 /// Notices' ids waiting for their read, per room in the order first named, each once; `add` when a notice said it is
@@ -1491,6 +1522,16 @@ fn read_ids(person: &mut Person, room: &str, ids: &[i64]) -> anyhow::Result<(Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn presence_reads_the_servers_frames() {
+        // the first frame of a /realtime socket (src/person.ts appOpened) and a change (applyPresence)
+        let first: Value = serde_json::from_str(r#"{"jsonrpc":"2.0","method":"presence","params":{"people":[{"email":"Bia@Example.test","online":true},{"email":"caio@x.test","online":false}],"all":1}}"#).unwrap();
+        assert_eq!(presence(&first["params"]), (vec![("bia@example.test".into(), true), ("caio@x.test".into(), false)], true));
+        let change: Value = serde_json::from_str(r#"{"jsonrpc":"2.0","method":"presence","params":{"people":[{"email":"bia@example.test","online":false}]}}"#).unwrap();
+        assert_eq!(presence(&change["params"]), (vec![("bia@example.test".into(), false)], false));
+        assert_eq!(presence(&json!({"people": [{"email": "x@y.z"}, {"online": true}]})), (vec![], false));
+    }
 
     fn wire() -> Wire {
         serde_json::from_value(json!({
@@ -1666,8 +1707,9 @@ mod tests {
                 {"id": "room", "title": "Vendas", "members": "ana@x.test,bia@x.test", "updated_at": 99},
             ],
         });
-        let (own, talked) = dms(&me, &HashMap::new(), &[]);
+        let (own, own_ref, talked) = dms(&me, &HashMap::new(), &[]);
         assert_eq!(own, "dself");
+        assert_eq!(own_ref.map(|r| r.last_activity), Some("50".into()), "your own DM's row has its time");
         let rows: Vec<_> = talked.iter().map(|(r, e)| (r.room_id.as_str(), r.title.as_str(), e.as_str())).collect();
         assert_eq!(rows, [("dcau", "cau@x.test", "cau@x.test"), ("dbia", "Bia Lima", "bia@x.test")], "newest first, named, no rooms, not yours");
         assert_eq!(talked[1].0.unread.as_deref(), Some("human"));

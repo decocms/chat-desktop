@@ -29,7 +29,8 @@ JSON-RPC 2.0 notifications only (`method` = the event's `t`, `params` = its fiel
 | `me` | `book?, msg?` | refetch `/api/me` (at most every 300 ms) |
 | `agents` | `book` | People refetches `GET /api/books/<id>/agents` ("*" = all) |
 | `alert` | `book, thread?, msg?` | notify.rs (banner or chime) |
-| `presence`, `ring`, `focus`, `wake`, `desired` | | ignored |
+| `presence` | `people [{email, online}], all?: 1` | the DM rows' dots (`live::presence`, emails lowercased); `all` replaces what was known |
+| `ring`, `focus`, `wake`, `desired` | | ignored |
 
 A notice whose `seq` is not newer than ours is a repeat and dropped. The socket reconnects with `?since=<seq>` (the
 Person replays its log, newest 200, before anything else). Live events are not logged, so every (re)connect also reads

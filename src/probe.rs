@@ -197,7 +197,14 @@ impl Probe {
             "message_link_jump" => Some(wait(10)),
             // up to the "Carregando…" line: the page above comes in and what you read stays where it was
             "older_keeps_place" => messages.map(|m| [steps(wheel(m, vec2(0.0, 30000.0))), wait(30)].concat()),
-            "pins_panel" => Some([tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
+            // the room inbox's states, for screenshots (DECO_PROBE + DECO_SCREENSHOT): Fixados open, the search open,
+            // a thread's status menu (with DECO_EPIC)
+            "pins_open" => Some([tap("pins_toggle"), wait(2)].concat()),
+            "inbox_search_open" => Some([tap("room_search"), wait(2)].concat()),
+            "status_menu" => Some([tap("status_pill"), wait(2)].concat()),
+            // the DS dialog with its description (ds/dialog.rs), left open for the picture
+            "new_room_open" => Some([tap("rail_new"), wait(3)].concat()),
+            "pins_panel" => Some([tap("pins_toggle"), wait(1), tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
             // Ctrl held: Tab, Tab, Shift+Tab, release → the room after the current one (switcher.rs)
             "room_switcher" => {
                 let ctrl = Modifiers::CTRL;
