@@ -13,6 +13,8 @@ APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 
 run() {
   local MODE=$1 THEME=$2 PROBE=${3:-} SHOT=${4:-}
+  # names that go into a path that is deleted: only the documented ones
+  [[ $MODE =~ ^(refuse|down|dead|relogin)$ && $THEME =~ ^(light|dark)$ && $PROBE =~ ^(session_relogin)?$ ]] || { echo "unknown mode/theme/probe: $*" >&2; return 2; }
   local OUT=$ROOT/bench/out/session/$MODE-$THEME${PROBE:+-probe}
   rm -rf "$OUT"; mkdir -p "$OUT/home" "$OUT/vb" "$OUT/cache/rooms/ana@example.test"
   local MOCK_PID= ORIGIN=http://127.0.0.1:9
@@ -66,6 +68,7 @@ EOF
     refuse) [ "$expired" = 1 ] && [ "$file" = forgotten ] ;;
     down | dead) [ "$expired" = 0 ] && [ "$file" = kept ] ;;
     relogin) grep -q '"pass":true' "$OUT/app.out" && grep -q 'GET /ws-me new' "$OUT/mock.log" ;;
+    *) false ;;
   esac && echo "    ok" || { echo "    FAILED (see $OUT)"; return 1; }
 }
 

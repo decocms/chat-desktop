@@ -981,7 +981,9 @@ impl<F: Fn(Out)> Worker<F> {
         let logins = self.person.logins();
         if logins != self.logins {
             self.logins = logins;
+            // sockets still open were upgraded with the old session (maybe another account): open them all again now
             for l in self.room.iter_mut().map(|r| &mut r.1).chain([&mut self.me]).chain(self.peeks.iter_mut().map(|p| &mut p.link)) {
+                l.close();
                 l.retry_now();
             }
             self.me_due = Some(Instant::now());

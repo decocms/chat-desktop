@@ -355,6 +355,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Sua sessão expirou. Entre de novo pra continuar.", "Your session expired. Sign in again to continue."),
     ("Entre de novo pra enviar e receber mensagens.", "Sign in again to send and receive messages."),
     ("Entrar de novo", "Sign in again"),
+    ("Não deu pra entrar. Tente de novo.", "Could not sign in. Try again."),
     ("Sessão expirada", "Session expired"),
     ("Pronto. Pode voltar pro app.", "Done. You can go back to the app."),
     ("Pode fechar esta aba.", "You can close this tab."),
