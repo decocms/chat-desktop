@@ -1259,6 +1259,11 @@ fn person(from: &str) -> (String, String) {
     if e.is_empty() { (n.split('@').next().unwrap_or(n).to_string(), n.to_string()) } else { (n.to_string(), e.to_string()) }
 }
 
+/// Whether `email` is in the room now (`members` rows are "email @handle").
+fn is_member(members: &[String], email: &str) -> bool {
+    members.iter().any(|m| m.split(' ').next() == Some(email))
+}
+
 /// An agent's @name family from its model or client (read_room has no agent_name): "claude", "codex", …
 fn agent_base(via: &str) -> &'static str {
     match theme::agent_glyph(via).0 {
@@ -1283,7 +1288,7 @@ fn zone(t: &DateTime<Local>) -> String {
 }
 
 /// The agent's 40 px tile with the person it speaks for at its corner (20 px, ringed in the background colour).
-fn agent_tile(ui: &mut egui::Ui, via: &str, email: &str, p: &Palette) {
+fn agent_tile(ui: &mut egui::Ui, via: &str, email: &str, p: &Palette) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
     let (glyph, bg, fg) = theme::agent_glyph(via);
     ui.painter().rect_filled(rect, 12.0, bg);
@@ -1291,6 +1296,7 @@ fn agent_tile(ui: &mut egui::Ui, via: &str, email: &str, p: &Palette) {
     let c = rect.right_bottom() + vec2(-4.0, -4.0);
     ui.painter().circle_filled(c, 12.0, p.background);
     avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(c, Vec2::splat(20.0)), email);
+    rect
 }
 
 fn local_time(at: &str) -> Option<DateTime<Local>> {
@@ -3160,7 +3166,9 @@ impl App {
         }
         let body_w = row_w - 24.0 - 56.0;
         // a person's photo and name open your DM with them (as People's names do); not an agent's, nor yours
-        let dm_with = !cont && !agent && !is_vibe && self.live && !self.nav.busy && email.contains('@') && email != self.me_email();
+        // An agent's message opens its person's DM. Only a member's: with someone who left, /api/friends would send a
+        // request instead (decocms/chat#878).
+        let dm_with = !cont && !is_vibe && self.live && !self.nav.busy && is_member(&room.members, &email) && email != self.me_email();
         let dm_tip = i18n::trf("Abrir conversa com {name}", &[("name", &name)]);
         let mut open_dm = false;
         let mut author = None;
@@ -3178,11 +3186,14 @@ impl App {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
                         ui.painter().rect_filled(rect, 12.0, theme::agent_glyph("gemini").1);
                         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "✦", FontId::proportional(18.0), Color32::WHITE);
-                    } else if agent {
-                        agent_tile(ui, &via, &email, p);
                     } else {
-                        let (rect, drawn) = face(ui, &email, 40.0);
-                        photo = drawn.then_some(rect);
+                        let rect = if agent {
+                            agent_tile(ui, &via, &email, p)
+                        } else {
+                            let (rect, drawn) = face(ui, &email, 40.0);
+                            photo = drawn.then_some(rect);
+                            rect
+                        };
                         if dm_with {
                             let r = ui.interact(rect, ui.id().with(("author_dm", m.id)), Sense::click());
                             open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(dm_tip.as_str()).clicked();
@@ -3978,7 +3989,15 @@ fn app_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
-    use super::{TASKS_SLOT, day_label, tasks_slot};
+    use super::{TASKS_SLOT, day_label, is_member, tasks_slot};
+
+    #[test]
+    fn only_a_member_opens_a_dm() {
+        let members = vec!["ana@x.test @ana".to_string(), "bia@x.test".to_string()];
+        assert!(is_member(&members, "ana@x.test") && is_member(&members, "bia@x.test"));
+        assert!(!is_member(&members, "cau@x.test"), "someone who left is not a link");
+        assert!(!is_member(&members, "ana"), "a handle alone is not an email");
+    }
 
     #[test]
     fn newer_emoji_have_a_glyph() {
