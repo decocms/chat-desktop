@@ -49,7 +49,7 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
     let Some((_, href)) = links.iter().find(|(range, _)| range.contains(&byte)) else { return r };
     // a thread's title, or where a URL really goes (`[deco.cx](https://elsewhere)` shows elsewhere)
     let title = EPICS.with(|e| href.strip_prefix("#e").and_then(|id| e.borrow().get(id).cloned())).filter(|t| !t.is_empty());
-    let title = title.or_else(|| href.starts_with("http").then(|| href.clone()));
+    let title = title.or_else(|| (!href.starts_with('#')).then(|| href.clone()));
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     let r = match title {
         Some(t) => r.on_hover_text(t),
