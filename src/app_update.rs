@@ -387,6 +387,8 @@ mod tests {
         assert!(trusted("http://127.0.0.1:8798", false) && trusted("http://localhost:8787", true));
     }
 
+    // setup.sh's PATH (unix paths; Windows never runs setup.sh)
+    #[cfg(unix)]
     #[test]
     fn path_for_setup() {
         let p = agent_path("/usr/bin:/bin", Path::new("/Users/ana"));
