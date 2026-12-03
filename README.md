@@ -9,7 +9,8 @@ agents running. Prototype: tell us what breaks in the deco.chat room https://cha
 ## Release / deploy
 This repo releases the deco.chat app itself (`.github/workflows/release.yml`): a merge to `main` that raises the
 version in `Cargo.toml` builds macOS, Windows and Linux and publishes the GitHub release `v<version>` here. Installed
-apps offer it from their update line within minutes. decocms/chat deploys the web, the CLI and `setup.sh`. Details:
+apps offer it from their update line within minutes. A new `deco-chat` CLI on npm releases the next patch on its own
+(checked every 15 minutes). decocms/chat deploys the web, the CLI and `setup.sh`. Details:
 [AGENTS.md](AGENTS.md), "Release / deploy". The old standalone "deco.chat Desktop" app (the `v0.x` releases) is
 retired: install deco.chat instead.
 
@@ -24,7 +25,7 @@ The installer isn't signed yet, so SmartScreen will warn: choose "More info" →
 WebView2 runtime, which Windows 11 already includes.
 
 Then sign in with your deco account. Every system's files (and their SHA256SUMS) are on the
-[releases page](https://github.com/decocms/chat-desktop/releases) (up to 1.10.41: [decocms/chat's](https://github.com/decocms/chat/releases)). What works where: AGENTS.md, "Known limits".
+[releases page](https://github.com/decocms/chat-desktop/releases) (up to 1.10.44: [decocms/chat's](https://github.com/decocms/chat/releases)). What works where: AGENTS.md, "Known limits".
 
 ## Build from source
 ```bash

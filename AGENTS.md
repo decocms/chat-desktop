@@ -18,21 +18,38 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
 - A merge to `main` whose `Cargo.toml` version has no tag `v<version>` yet **is the release**: four builds (macOS arm64
   and x86_64 `deco.chat-macos-<arch>.app.tar.gz` + `.dmg`, Windows `deco.chat-windows-x86_64.msi`, Linux
   `deco.chat-linux-x86_64.AppImage` + `.deb`, the names setup.sh and the download page use), then the GitHub release
-  `v<version>` here (marked latest) with `SHA256SUMS.txt`, in one `gh release create`. Other pushes build nothing.
+  `v<version>` here (marked latest) with `SHA256SUMS.txt` and `release.json` (`{version, cli, commit}`: the CLI inside),
+  in one `gh release create`. Other pushes build nothing.
 - The version is `Cargo.toml`'s, and it is the deco.chat version people see (Info.plist's CFBundleShortVersionString,
   `DECO_CHAT_APP_VERSION` on Windows/Linux; the core compares it). It must be above the newest deco.chat
   (`https://chat.decocms.com/api/tray/latest`), or the run fails: installed apps would never update to it. The line
-  goes on from deco.chat 1.10.41 (the last one built by decocms/chat as `tray-v1.10.41`).
+  goes on from deco.chat 1.10.44 (the last one built by decocms/chat as `tray-v1.10.44`).
 - Beside the executable: the `deco-chat` CLI (decocms/chat's npm package `@decocms/chat`, its `cli.mjs` checked
   against the registry's sha512 and compiled with `bun build --compile` for the target) and herdr-core `hc` (pinned
   version + SHA-256), both from `scripts/bins.ts` (`bun scripts/bins.ts [<triple>] [<CLI version>]` → `target/bins/`).
   The CLI is npm's `latest` when the run starts (input `cli_version` picks another), the same for the four builds; the
-  release notes name it and the commit. A new CLI reaches Mac users only with the next app release (on macOS the app's
-  `deco-chat` is the person's CLI).
+  release notes name it and the commit. A new CLI reaches the app's users only with an app release (on macOS the app's
+  `deco-chat` is the person's CLI), so:
+- **A new CLI on npm is a patch release by itself** (Dex, Dec 2026, "B + A"). Every 15 minutes (schedule; also a
+  `repository_dispatch` `deco-chat-cli`, and by hand with `mode` cli-patch) `scripts/plan.ts` compares npm's latest
+  `@decocms/chat` with the newest release's `release.json` `cli`. Newer: it builds the next patch (1.11.0 → 1.11.1)
+  with that CLI, commits `chore(release): <version> with deco-chat CLI <cli> (automatic)` (Cargo.toml + Cargo.lock) to
+  `main` as github-actions (GITHUB_TOKEN: that push starts no workflow) and publishes `v<version>` at that commit.
+  Guards (tested in `scripts/plan.test.ts`): nothing when the CLIs match (so no loop) or before the first release with
+  a `release.json`; a `Cargo.toml` version raised by hand and not released yet wins (its release takes npm's CLI
+  anyway); a patch number already tagged is skipped; a blip (npm, the site) skips without failing; after an automatic
+  run failed in the last 6 h it waits for a person (fix it, then run `cli-patch` by hand); when `main` moved during the
+  build, the commit is refused and nothing is released (the next run builds again). Automatic runs queue apart from
+  releases by version (two concurrency groups), so a schedule never cancels a pending release by version. The other
+  half (A) is decocms/chat's: the CLI inside the app sends `x-deco-chat-app`, and the server's update hint compares it
+  with `/api/tray/latest`'s `cli` (this `release.json`), so app users are never told to update before such an app
+  exists. decocms/chat's `publish-cli.yml` can send the `repository_dispatch` to cut the wait from 15 minutes to
+  one; it needs a token there that may dispatch on this repo (not set up: the schedule alone is enough).
+  `main` has no branch protection; if it gets one, the bot's commit needs a bypass (or the run fails at the push).
 - By hand: Actions → Release → Run workflow. `dry_run` (default on) only builds: the files are in the run's artifacts
   (`app-<system>`). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
-  files (release.yml, `scripts/bins.ts`, `scripts/bins.test.ts`, bundle.sh, package.sh, the .wxs) or `Cargo.toml` (a
-  version bump) runs it as a dry run.
+  files (release.yml, `scripts/bins.ts`, `scripts/plan.ts` and their tests, bundle.sh, package.sh, the .wxs) or
+  `Cargo.toml` (a version bump) runs it as a dry run; its plan also prints what the schedule would do now.
 - How people get it: decocms/chat's `/api/tray/latest` (5-minute edge cache) answers the newest of this repo's
   releases (those with `SHA256SUMS.txt`) and decocms/chat's old `tray-v*` ones, with each file's link. The core's
   update line (the sidebar foot's "Nova versão", the menu's "Instalar atualização") reads it and runs decocms/chat's
@@ -40,7 +57,7 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   or chat.decocms.com/download. Those live in decocms/chat (core): changing them is a PR there.
 
 The first release from here (1.11.0) waits for decocms/chat's side (the PR that makes `/api/tray/latest` read this
-repo and `setup.sh` download from its links, and the CLI 1.10.42 it publishes): merge and deploy that first, then
+repo and `setup.sh` download from its links, and the CLI 1.10.45 it publishes): merge and deploy that first, then
 the version bump here. Published before it, the release reaches nobody (the server still reads only decocms/chat)
 and carries the older CLI.
 
@@ -524,7 +541,7 @@ In this repo:
   automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. A local
   `scripts/bundle.sh` without `APP_CLI` (and `cargo run`) has no CLI inside, so no menu bar icon: only the deco.chat app has one. The
   release (`.github/workflows/release.yml`) is checked by its dry run on pull requests (four builds, nothing published);
-  its first publish and an update from 1.10.41 to it were not run before the merge.
+  its first publish, an update from 1.10.44 to it and an automatic CLI patch (schedule → bot commit → release) were not run before the merge (the patch rules are unit tests: `scripts/plan.test.ts`).
   An app opened by an update (setup.sh's `open`, "Reabrir") shows its window, as a first install does.
 - Browser do agent: view-only (no clicks or typing into the tab), one tab (the newest call's), no agent name (the hub
   knows only the agent id), and a headed Chrome renders no frames for a tab behind another or a minimized window (the

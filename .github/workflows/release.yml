@@ -8,6 +8,12 @@
 #   the version, if it is new (a release that failed half-way: delete it, run again).
 # - A pull request that changes the release (this file, scripts/bins.ts and its test, bundle.sh, package.sh, the .wxs)
 #   or Cargo.toml (a version bump, whose merge publishes) runs the builds as a dry run.
+# - A new deco-chat CLI on npm (Dex, Dec 2026, "B"): the schedule (every 15 minutes), a repository_dispatch
+#   `deco-chat-cli` (decocms/chat's publish can send it, with a token that may dispatch here) or workflow_dispatch with
+#   mode cli-patch compares npm's latest @decocms/chat with the CLI of this repo's newest release (its release.json).
+#   Newer: it releases the next patch (1.11.0 -> 1.11.1) with that CLI and commits the version to main (GITHUB_TOKEN:
+#   that push starts no workflow). The rules (no release twice, a version raised by hand wins, after a failed automatic
+#   run it waits for a person) are scripts/plan.ts, tested in scripts/plan.test.ts.
 # Each build has the deco-chat CLI (decocms/chat's npm package @decocms/chat, compiled for the target: scripts/bins.ts)
 # and herdr-core (hc, pinned with its SHA-256) beside the app's executable; the CLI version is read once (input
 # cli_version, else npm's latest) so the four builds carry the same one. The release notes name it.
@@ -23,11 +29,22 @@ on:
       - Cargo.toml # a version bump: its merge publishes, so build it first
       - scripts/bins.ts
       - scripts/bins.test.ts
+      - scripts/plan.ts
+      - scripts/plan.test.ts
       - scripts/bundle.sh
       - scripts/package.sh
       - scripts/deco.chat.wxs
+  schedule:
+    - cron: "7,22,37,52 * * * *" # a new CLI on npm: scripts/plan.ts (off the hour, when GitHub drops scheduled runs)
+  repository_dispatch:
+    types: [deco-chat-cli]
   workflow_dispatch:
     inputs:
+      mode:
+        description: "version: Cargo.toml's version. cli-patch: the next patch, when npm has a newer CLI than the newest release"
+        type: choice
+        options: [version, cli-patch]
+        default: version
       dry_run:
         description: "Only build (files in the run's artifacts): no tag, no release"
         type: boolean
@@ -38,8 +55,12 @@ on:
         default: ""
 permissions:
   contents: read
+  actions: read # plan.ts: did an automatic run fail lately
+# Automatic runs (and cli-patch by hand) queue among themselves; releases by version among themselves (a schedule must
+# not cancel a pending release by version). The two kinds don't race: plan.ts skips a CLI patch while Cargo.toml has an
+# unreleased version, and the patch's commit to main fails when main moved.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref }}-${{ (github.event_name == 'schedule' || github.event_name == 'repository_dispatch' || inputs.mode == 'cli-patch') && 'cli' || 'version' }}
   cancel-in-progress: false
 jobs:
   plan:
@@ -50,61 +71,25 @@ jobs:
       cli: ${{ steps.plan.outputs.cli }}
       build: ${{ steps.plan.outputs.build }}
       publish: ${{ steps.plan.outputs.publish }}
+      bump: ${{ steps.plan.outputs.bump }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: The version, the CLI, and whether to publish
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - run: bun test scripts/plan.test.ts
+      - name: The version, the CLI, and whether to publish (scripts/plan.ts)
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
+          MODE: ${{ inputs.mode }}
           DRY_RUN: ${{ inputs.dry_run }}
           CLI_INPUT: ${{ inputs.cli_version }}
-        run: |
-          v=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::Cargo.toml version '$v' is not x.y.z"; exit 1; }
-          tagged=false
-          if gh api "repos/$REPO/git/ref/tags/v$v" >/dev/null 2>&1; then tagged=true; fi
-          publish=false; build=true
-          case "$EVENT" in
-            push)
-              # Only main gets here (on.push.branches). A version that is already released: nothing to do.
-              if [ "$tagged" = true ]; then build=false; echo "v$v is released: nothing to build."; else publish=true; fi;;
-            workflow_dispatch)
-              if [ "$DRY_RUN" = false ]; then
-                [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Publish only from main (this run is on $GITHUB_REF)."; exit 1; }
-                [ "$tagged" = false ] || { echo "::error::v$v exists. Raise Cargo.toml's version, or delete the release and its tag first."; exit 1; }
-                publish=true
-              fi;;
-          esac
-          # The installed apps update only to a version above the newest one (decocms/chat's /api/tray/latest, which
-          # reads this repo's releases and decocms/chat's old tray-v ones). A lower one would publish to nobody.
-          if [ "$build" = true ]; then
-            now=$(curl -fsSL --max-time 20 https://chat.decocms.com/api/tray/latest | jq -r '.version // empty' || true)
-            if [ -z "$now" ]; then
-              if [ "$publish" = true ]; then echo "::error::Couldn't read the newest deco.chat version (https://chat.decocms.com/api/tray/latest)."; exit 1; fi
-              echo "::warning::Couldn't read the newest deco.chat version."
-            elif [ "$now" = "$v" ] || [ "$(printf '%s\n%s\n' "$now" "$v" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)" != "$v" ]; then
-              msg="Cargo.toml's $v is not above the newest deco.chat, $now: installed apps would not update to it."
-              if [ "$publish" = true ]; then echo "::error::$msg"; exit 1; fi
-              echo "::warning::$msg"
-            fi
-          fi
-          cli="$CLI_INPUT"
-          if [ "$build" = true ] && [ -z "$cli" ]; then cli=$(npm view @decocms/chat@latest version); fi
-          if [ "$build" = true ]; then
-            echo "$cli" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::CLI version '$cli' is not x.y.z"; exit 1; }
-            npm view "@decocms/chat@$cli" version >/dev/null || { echo "::error::@decocms/chat@$cli is not on npm"; exit 1; }
-          fi
-          {
-            echo "version=$v"
-            echo "cli=$cli"
-            echo "build=$build"
-            echo "publish=$publish"
-          } >> "$GITHUB_OUTPUT"
-          echo "deco.chat $v · CLI $cli · build=$build publish=$publish" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: bun scripts/plan.ts
 
   build:
     needs: plan
@@ -217,23 +202,60 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.plan.outputs.bump == 'true'
+        with:
+          path: src # the bump commit; GITHUB_TOKEN pushes it, and its push starts no workflow
+      - name: A CLI patch commits its version to main (when main moved meanwhile, it stops here; the next run builds again)
+        id: bump
+        if: needs.plan.outputs.bump == 'true'
+        working-directory: src
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          CLI: ${{ needs.plan.outputs.cli }}
+        run: |
+          # The first `version = ` (the package's), and the package's entry in Cargo.lock.
+          perl -0pi -e 's/^version = "[^"]*"$/version = "$ENV{VERSION}"/m' Cargo.toml
+          perl -0pi -e 's/^(name = "deco-chat-desktop"\nversion = )"[^"]*"$/$1"$ENV{VERSION}"/m' Cargo.lock
+          grep -qx "version = \"$VERSION\"" Cargo.toml || { echo "::error::Cargo.toml has no version $VERSION"; exit 1; }
+          grep -A1 -x 'name = "deco-chat-desktop"' Cargo.lock | grep -qx "version = \"$VERSION\"" || { echo "::error::Cargo.lock has no version $VERSION"; exit 1; }
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -am "chore(release): $VERSION with deco-chat CLI $CLI (automatic)"
+          # Plain push, never forced: when someone merged meanwhile it is refused, and nothing is released from a
+          # tree that is not main's (not a failure: a failure would stop the automatic runs for hours, plan.ts).
+          if ! git push origin "HEAD:refs/heads/main"; then
+            git fetch -q origin main
+            if [ "$(git rev-parse FETCH_HEAD)" != "$(git rev-parse HEAD~1)" ]; then
+              echo "::warning::main moved during the build: no release now; the next scheduled run builds it again."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::git push to main was refused"; exit 1
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: app-*
           path: out
           merge-multiple: true
       - name: GitHub Release v<version>
+        if: steps.bump.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           VERSION: ${{ needs.plan.outputs.version }}
           CLI: ${{ needs.plan.outputs.cli }}
+          BUMP: ${{ needs.plan.outputs.bump }}
+          SHA: ${{ steps.bump.outputs.sha || github.sha }}
         run: |
           # The seven files of every release, by the names setup.sh and /api/tray/latest use.
           for f in macos-aarch64.app.tar.gz macos-x86_64.app.tar.gz macos-aarch64.dmg macos-x86_64.dmg \
                    windows-x86_64.msi linux-x86_64.AppImage linux-x86_64.deb; do
             test -s "out/deco.chat-$f" || { echo "::error::missing deco.chat-$f"; exit 1; }
           done
+          # release.json: the CLI inside, for the next automatic check (scripts/plan.ts) and decocms/chat's update hint
+          # (/api/tray/latest's `cli`: the app's CLI is told to update only when a newer app carries a newer CLI).
+          jq -n --arg version "$VERSION" --arg cli "$CLI" --arg commit "$SHA" '{version: $version, cli: $cli, commit: $commit}' > out/release.json
           (cd out && sha256sum -- * > SHA256SUMS.txt)
           printf '%s\n' \
             "O app do deco.chat: suas salas numa janela, e na barra de menu ele mantém seus agents rodando. Instale com: curl -fsSL https://chat.decocms.com/setup.sh | sh" \
@@ -242,9 +264,12 @@ jobs:
             "The deco.chat app: your rooms in a window, and from the menu bar it keeps your agents running. Install it with: curl -fsSL https://chat.decocms.com/setup.sh | sh" \
             "On Windows, download the .msi. The app has no paid signature: on macOS it has an ad-hoc signature." \
             "" \
-            "deco-chat CLI $CLI (npm @decocms/chat) · decocms/chat-desktop@$GITHUB_SHA" \
+            "deco-chat CLI $CLI (npm @decocms/chat) · decocms/chat-desktop@$SHA" \
             > notes.md
+          if [ "$BUMP" = true ]; then
+            printf '%s\n' "" "Automático: o deco-chat CLI $CLI saiu no npm. / Automatic: deco-chat CLI $CLI is out on npm." >> notes.md
+          fi
           # One `gh release create` with every file: /api/tray/latest counts a release only once its SHA256SUMS.txt is
           # there, and gh publishes the release after the uploads.
-          gh release create "v$VERSION" out/* --repo "$REPO" --target "$GITHUB_SHA" --title "deco.chat $VERSION" \
+          gh release create "v$VERSION" out/* --repo "$REPO" --target "$SHA" --title "deco.chat $VERSION" \
             --notes-file notes.md --latest
