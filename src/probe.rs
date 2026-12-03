@@ -181,6 +181,8 @@ impl Probe {
             "shot_mention_pill" => Some([wait(30), tap("composer"), text("@bia "), wait(2), steps(key(Key::Escape, Modifiers::NONE)), wait(3)].concat()),
             "shot_room_list" => Some([wait(30), tap("composer"), text("#"), wait(4)].concat()),
             "shot_edit" => Some([wait(30), tap("composer"), wait(2), steps(key(Key::ArrowUp, Modifiers::NONE)), wait(6)].concat()),
+            // links to this app typed in the composer (DECO_PROBE_TEXT): their chips
+            "shot_links_composer" => Some([wait(30), tap("composer"), text(&std::env::var("DECO_PROBE_TEXT").unwrap_or_default()), wait(90)].concat()),
             "shot_poll" => Some([wait(30), tap("composer_more"), wait(3), tap("composer_poll"), wait(6)].concat()),
             "composer_mention" => Some([tap("composer"), text("@ro"), wait(3), enter(), wait(2)].concat()),
             "composer_draft_per_thread" => Some(

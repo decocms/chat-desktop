@@ -3,6 +3,7 @@
 mod actions;
 mod agents;
 mod api;
+mod applinks;
 mod apps;
 mod avatar;
 mod board;
@@ -874,6 +875,13 @@ impl App {
     /// an http(s) URL opens in the browser (the web's safeOpenLink).
     /// ponytail: `#m<id>` (a message) and `#doc:<epic>` go to the thread view only; scroll-to-message when asked.
     fn card_link(&mut self, url: &str) {
+        // an app link's chip: its room, thread or message here, not the browser
+        if let Some(place) = url.strip_prefix(applinks::HREF).and_then(applinks::parse) {
+            self.open_room(&place.room);
+            self.go(place.thread.map_or(View::Main, View::Epic));
+            self.scroll_to = place.message.map(|m| (m, Instant::now()));
+            return;
+        }
         if let Some(web) = bridge::safe_link(url) {
             let _ = open_url(&web);
         } else if let Some(name) = apps::card_link(url) {
@@ -3107,6 +3115,16 @@ impl App {
         };
         md::set_mentions(&room.members, &self.me); // whose @handles light up in the messages below
         md::set_epics(room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
+        // links to your rooms and this room's threads draw their chip at once (applinks.rs)
+        let names = panels::names(&room);
+        applinks::set_local(
+            ui.ctx(),
+            self.rooms.iter().map(|r| (r.room_id.clone(), r.title.clone(), r.icon)),
+            room.epics.iter().map(|e| {
+                let owner = e.owner.as_ref().map(|o| names.get(o).cloned().unwrap_or_else(|| o.split('@').next().unwrap_or(o).to_string()));
+                (room.room_id.clone(), e.id.clone(), e.title.clone(), owner)
+            }),
+        );
         if self.scroll_to.is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(10)) {
             self.scroll_to = None;
         }

@@ -14,11 +14,15 @@ use crate::icons::{self, Icon};
 use crate::jobs::{self, Job};
 use crate::theme::Palette;
 use crate::{App, View};
+use crate::applinks::{self, Mark};
 use crate::ds::tooltip::DsTooltip;
 use egui::{Align2, Color32, FontId, Frame, Key, Margin, RichText, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 
 const DRAFTS_KEY: &str = "drafts";
 const FILE_LIMIT: usize = 10; // MESSAGE_FILE_LIMIT
@@ -92,6 +96,10 @@ pub struct Composer {
     pub error: Option<String>,
     /// "Criar votação" open.
     pub poll: Option<PollForm>,
+    /// The draft and the field's view of it after the last frame: a change from outside the field (a pick, a link's
+    /// answer turning it into its chip) puts the caret back where it was in the draft.
+    last_draft: String,
+    last_view: String,
 }
 
 /// The web's accepted types (shared/composition.ts FILE_TYPES), from the extension like normalizeFile.
@@ -356,6 +364,162 @@ impl Composer {
 }
 
 /// Puts the caret at char `at` and keeps the focus in the field.
+// ---- links to this app as chips in the field (web composer/fieldTokens.ts, model.ts roomLinks) ----
+
+/// Where a chip's mark goes in the field's text: two figure spaces (the mark's width) and a narrow space (the gap).
+const TOKEN_MARK: &str = "\u{2007}\u{2007}\u{202f}";
+
+/// A link of the draft the field shows as its chip: where it is in the draft and in the view (chars), and the chip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Token {
+    pub start: usize,
+    pub end: usize,
+    pub from: usize,
+    pub to: usize,
+    pub mark: Mark,
+    pub private: bool,
+}
+
+/// The draft's links that draw as chips: one of your rooms at once, a thread of the open room as "Room › Thread",
+/// any other link to this app once its answer comes (its plain link until then).
+fn field_links(draft: &str) -> Vec<(usize, usize, String, Mark, bool)> {
+    let mut out = vec![];
+    for (start, end, link) in applinks::links_in(draft) {
+        if link.message.is_none() {
+            if let Some(label) = applinks::local_thread_label(&link) {
+                out.push((start, end, label, Mark::Thread, false));
+                continue;
+            }
+        }
+        if let Some(res) = applinks::read(&link) {
+            let chip = applinks::chip(&res);
+            out.push((start, end, chip.label(), chip.mark, chip.private));
+        }
+    }
+    out
+}
+
+/// The field's text: each link as its token (the mark's slot, then its words with no-break spaces), and the tokens.
+pub fn view_of(draft: &str, links: &[(usize, usize, String, Mark, bool)]) -> (String, Vec<Token>) {
+    let chars: Vec<char> = draft.chars().collect();
+    let (mut out, mut tokens, mut at, mut n) = (String::new(), vec![], 0usize, 0usize);
+    for (start, end, label, mark, private) in links {
+        if *start < at || *end > chars.len() || end <= start {
+            continue;
+        }
+        out.extend(&chars[at..*start]);
+        n += start - at;
+        let token = format!("{TOKEN_MARK}{}", label.replace(char::is_whitespace, "\u{a0}"));
+        let len = token.chars().count();
+        tokens.push(Token { start: *start, end: *end, from: n, to: n + len, mark: mark.clone(), private: *private });
+        out.push_str(&token);
+        n += len;
+        at = *end;
+    }
+    out.extend(&chars[at..]);
+    (out, tokens)
+}
+
+/// A caret in the draft, in the view (inside a link: after its token).
+pub fn to_view(tokens: &[Token], at: usize) -> usize {
+    let mut shift: isize = 0;
+    for t in tokens {
+        if at < t.start {
+            break;
+        }
+        if at < t.end {
+            return t.to;
+        }
+        shift += (t.to - t.from) as isize - (t.end - t.start) as isize;
+    }
+    (at as isize + shift).max(0) as usize
+}
+
+/// A caret in the view, in the draft (inside a token: after its link).
+pub fn to_stored(tokens: &[Token], at: usize) -> usize {
+    let mut shift: isize = 0;
+    for t in tokens {
+        if at <= t.from {
+            break;
+        }
+        if at < t.to {
+            return t.end;
+        }
+        shift += (t.end - t.start) as isize - (t.to - t.from) as isize;
+    }
+    (at as isize + shift).max(0) as usize
+}
+
+fn char_byte(s: &str, ci: usize) -> usize {
+    s.char_indices().nth(ci).map_or(s.len(), |(b, _)| b)
+}
+
+/// The field's buffer: egui edits the view, each edit goes to the draft (a token is one unit: a delete that touches
+/// it takes the whole link), and the view is drawn again from the draft.
+struct ViewBuf<'a> {
+    draft: &'a mut String,
+    view: String,
+    tokens: Rc<RefCell<Vec<Token>>>,
+    /// A delete that took a whole token from inside it: the caret goes to the token's start.
+    fix: Option<usize>,
+}
+
+struct ViewBufType;
+
+impl ViewBuf<'_> {
+    fn rebuild(&mut self) {
+        let (view, tokens) = view_of(self.draft, &field_links(self.draft));
+        self.view = view;
+        *self.tokens.borrow_mut() = tokens;
+    }
+}
+
+impl egui::TextBuffer for ViewBuf<'_> {
+    fn is_mutable(&self) -> bool {
+        true
+    }
+
+    fn as_str(&self) -> &str {
+        &self.view
+    }
+
+    fn insert_text(&mut self, text: &str, char_index: egui::text::CharIndex) -> usize {
+        let at = to_stored(&self.tokens.borrow(), char_index.0);
+        let before = self.view.chars().count();
+        let b = char_byte(self.draft, at);
+        self.draft.insert_str(b, text);
+        self.rebuild();
+        self.view.chars().count().saturating_sub(before)
+    }
+
+    fn delete_char_range(&mut self, range: Range<egui::text::CharIndex>) {
+        let range = range.start.0..range.end.0;
+        let (a, b) = {
+            let tokens = self.tokens.borrow();
+            let inside = |i: usize| tokens.iter().find(|t| t.from < i && i < t.to);
+            let a = match inside(range.start) {
+                Some(t) => {
+                    self.fix = Some(t.from);
+                    t.start
+                }
+                None => to_stored(&tokens, range.start),
+            };
+            let b = match inside(range.end) {
+                Some(t) => t.end,
+                None => to_stored(&tokens, range.end),
+            };
+            (a, b.max(a))
+        };
+        let (ba, bb) = (char_byte(self.draft, a), char_byte(self.draft, b));
+        self.draft.replace_range(ba..bb, "");
+        self.rebuild();
+    }
+
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<ViewBufType>()
+    }
+}
+
 fn set_caret(ctx: &egui::Context, id: egui::Id, at: usize) {
     if let Some(mut st) = egui::TextEdit::load_state(ctx, id) {
         st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
@@ -513,19 +677,43 @@ impl App {
                                 let row_h = ui.fonts_mut(|f| f.row_height(&field_font));
                                 let pad_y = ((32.0 - row_h) / 2.0).round().max(0.0) as i8;
                                 // a known @mention is the chat's purple text on a purple/15 pill (ChatField's mirror)
-                                let spans = mention_spans(&self.draft, &known);
+                                // links to this app as their chips (the draft keeps the link): the field edits a view of it
+                                let (view, tokens) = view_of(&self.draft, &field_links(&self.draft));
+                                let tokens = Rc::new(RefCell::new(tokens));
+                                if (self.draft != self.comp.last_draft || view != self.comp.last_view) && (!tokens.borrow().is_empty() || self.comp.last_view != self.comp.last_draft) {
+                                    let at = to_view(&tokens.borrow(), self.comp.caret).min(view.chars().count());
+                                    if let Some(mut st) = egui::TextEdit::load_state(&ctx, id) {
+                                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+                                        st.store(&ctx, id);
+                                    }
+                                }
+                                // copy and cut keep the links the chips stand for
+                                let copying = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy | egui::Event::Cut)));
+                                let before = (copying && !tokens.borrow().is_empty())
+                                    .then(|| egui::TextEdit::load_state(&ctx, id).and_then(|st| st.cursor.char_range()))
+                                    .flatten()
+                                    .map(|r| (self.draft.clone(), tokens.borrow().clone(), r));
+                                // a known @mention is the chat's purple text on a purple/15 pill (ChatField's mirror)
                                 let pill_text = c.brand_purple_text;
+                                let layout_tokens = tokens.clone();
                                 let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
                                     let text = buf.as_str();
                                     let mut job = egui::text::LayoutJob::default();
                                     let plain = egui::TextFormat::simple(field_font.clone(), p.foreground);
                                     let marked = egui::TextFormat::simple(field_font.clone(), pill_text);
+                                    let muted = egui::TextFormat::simple(field_font.clone(), p.muted_fg);
                                     let byte = |ci: usize| text.char_indices().nth(ci).map_or(text.len(), |(b, _)| b);
+                                    let mut marks: Vec<(usize, usize, bool)> = mention_spans(text, &known).into_iter().map(|(a, b)| (a, b, false)).collect();
+                                    marks.extend(layout_tokens.borrow().iter().map(|t| (t.from, t.to, t.private)));
+                                    marks.sort_by_key(|m| m.0);
                                     let mut at = 0;
-                                    for &(a, b) in &mention_spans(text, &known) {
-                                        let (a, b) = (byte(a), byte(b));
+                                    for (a, b, private) in marks {
+                                        let (a, b) = (byte(a).max(at), byte(b));
+                                        if b <= a {
+                                            continue;
+                                        }
                                         job.append(&text[at..a], 0.0, plain.clone());
-                                        job.append(&text[a..b], 0.0, marked.clone());
+                                        job.append(&text[a..b], 0.0, if private { muted.clone() } else { marked.clone() });
                                         at = b;
                                     }
                                     job.append(&text[at..], 0.0, plain);
@@ -533,7 +721,8 @@ impl App {
                                     ui.fonts_mut(|f| f.layout_job(job))
                                 };
                                 let pills = ui.painter().add(egui::Shape::Noop);
-                                let out = egui::TextEdit::multiline(&mut self.draft)
+                                let mut buf = ViewBuf { draft: &mut self.draft, view, tokens: tokens.clone(), fix: None };
+                                let out = egui::TextEdit::multiline(&mut buf)
                                     .id(id)
                                     .hint_text(RichText::new(tr("Mensagem…")).size(15.0))
                                     .font(field_font.clone())
@@ -544,21 +733,57 @@ impl App {
                                     .desired_width(w)
                                     .layouter(&mut layouter)
                                     .show(ui);
-                                // rounded-sm bg-brand-purple/15 with ring-2 of the same: one rect 2 px out
+                                let (view, fix) = (std::mem::take(&mut buf.view), buf.fix);
+                                let tokens = tokens.borrow().clone();
+                                if let Some((draft, before, r)) = before {
+                                    let (lo, hi) = (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0));
+                                    let (a, b) = (to_stored(&before, lo), to_stored(&before, hi));
+                                    if b > a {
+                                        let inside = |i: usize| before.iter().find(|t| t.from < i && i < t.to);
+                                        let a = inside(lo).map_or(a, |t| t.start);
+                                        ctx.copy_text(draft.chars().skip(a).take(b - a).collect());
+                                    }
+                                }
+                                // the caret never sits inside a chip
+                                let mut caret = out.cursor_range.map(|c| c.primary.index.0);
+                                if let Some(at) = fix.or_else(|| caret.and_then(|c| tokens.iter().find(|t| t.from < c && c < t.to).map(|t| t.to))) {
+                                    if let Some(mut st) = egui::TextEdit::load_state(&ctx, id) {
+                                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+                                        st.store(&ctx, id);
+                                    }
+                                    caret = Some(at);
+                                }
+                                // rounded-sm bg-brand-purple/15 with ring-2 of the same: one rect 2 px out; a chip: rounded-md ring-3
                                 let fill = c.brand_purple.gamma_multiply(0.15);
                                 let mut shapes = vec![];
-                                for (a, b) in spans {
+                                let galley_rect = |a: usize, b: usize| {
                                     let ra = out.galley.pos_from_cursor(egui::text::CCursor::new(a));
                                     let rb = out.galley.pos_from_cursor(egui::text::CCursor::new(b));
-                                    if (ra.center().y - rb.center().y).abs() < 1.0 {
-                                        let r = egui::Rect::from_min_max(ra.left_top(), rb.right_bottom()).translate(out.galley_pos.to_vec2()).expand(2.0);
-                                        shapes.push(egui::Shape::rect_filled(r, radius::SM + 2.0, fill));
+                                    ((ra.center().y - rb.center().y).abs() < 1.0).then(|| egui::Rect::from_min_max(ra.left_top(), rb.right_bottom()).translate(out.galley_pos.to_vec2()))
+                                };
+                                for (a, b) in mention_spans(&view, &known) {
+                                    if let Some(r) = galley_rect(a, b) {
+                                        shapes.push(egui::Shape::rect_filled(r.expand(2.0), radius::SM + 2.0, fill));
+                                    }
+                                }
+                                let mut marks = vec![];
+                                for t in &tokens {
+                                    if let Some(r) = galley_rect(t.from, t.to) {
+                                        shapes.push(egui::Shape::rect_filled(r.expand(3.0), radius::SM + 3.0, if t.private { p.secondary } else { fill }));
+                                    }
+                                    if let Some(r) = galley_rect(t.from, t.from + 2) {
+                                        marks.push((pos2(r.left() + 2.0 + 8.0, r.center().y), t.mark.clone(), t.private));
                                     }
                                 }
                                 ui.painter().set(pills, egui::Shape::Vec(shapes));
-                                if let Some(c) = out.cursor_range {
-                                    self.comp.caret = c.primary.index.0;
+                                for (at, mark, private) in marks {
+                                    crate::md::paint_mark(ui, at, &mark, if private { p.muted_fg } else { Color32::PLACEHOLDER });
                                 }
+                                if let Some(at) = caret {
+                                    self.comp.caret = to_stored(&tokens, at);
+                                }
+                                self.comp.last_view = view;
+                                self.comp.last_draft = self.draft.clone();
                                 if out.response.changed() {
                                     self.comp.closed_for = None;
                                 }
@@ -1031,5 +1256,23 @@ mod tests {
         assert_eq!(mime_for("Print 1.PNG"), Some("image/png"));
         assert_eq!(mime_for("x.exe"), None);
         assert_eq!(fold("João"), "joao");
+    }
+
+    #[test]
+    fn a_link_is_one_token_in_the_field() {
+        // "oi <link> fim": the link (chars 3..30) shows as its token
+        let draft = "oi https://chat.decocms.com/b/abcdef12 fim";
+        let end = 3 + "https://chat.decocms.com/b/abcdef12".chars().count();
+        let (view, tokens) = view_of(draft, &[(3, end, "Sala A".into(), Mark::Thread, false)]);
+        assert_eq!(view, format!("oi {TOKEN_MARK}Sala\u{a0}A fim"));
+        let t = &tokens[0];
+        assert_eq!((t.from, t.to), (3, 3 + 3 + 6));
+        // carets: before, inside (after the token / after the link) and after it
+        assert_eq!(to_view(&tokens, 1), 1);
+        assert_eq!(to_view(&tokens, 10), t.to);
+        assert_eq!(to_view(&tokens, end + 1), t.to + 1);
+        assert_eq!(to_stored(&tokens, t.from), 3);
+        assert_eq!(to_stored(&tokens, t.from + 2), end);
+        assert_eq!(to_stored(&tokens, t.to + 1), end + 1);
     }
 }

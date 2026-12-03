@@ -69,6 +69,7 @@ pub enum Icon {
     Download,
     /// hash-02 (the composer's "Mencionar sala").
     Hash,
+    Lock,
     /// bar-chart-square-02 (the composer's "Criar votação").
     Poll,
 }
@@ -114,6 +115,13 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             line(&[(4.0, 15.0), (20.0, 15.0)]);
             line(&[(10.0, 3.0), (8.0, 21.0)]);
             line(&[(16.0, 3.0), (14.0, 21.0)]);
+        }
+        Icon::Lock => {
+            // lock-01: the body, and the shackle over it
+            p.rect_stroke(Rect::from_min_max(at(4.0, 11.0), at(20.0, 21.5)), 3.0 * s, st, egui::StrokeKind::Middle);
+            line(&[(7.0, 11.0), (7.0, 8.0)]);
+            arc(12.0, 8.0, 5.0, 180.0, 360.0);
+            line(&[(17.0, 8.0), (17.0, 11.0)]);
         }
         Icon::Poll => {
             p.rect_stroke(Rect::from_min_max(at(3.0, 3.0), at(21.0, 21.0)), 3.0 * s, st, egui::StrokeKind::Middle);
