@@ -13,7 +13,7 @@
 //! tile's title over its details, a reaction's big emoji before the names).
 
 use super::motion::reduce_motion;
-use super::{font, radius, text, weight};
+use super::{font, half_leading, radius, text, weight};
 use crate::theme::{self, Palette};
 use egui::emath::TSTransform;
 use egui::epaint::PathShape;
@@ -401,7 +401,7 @@ fn paint_laid(painter: &Painter, pl: &Placement, laid: &Laid, p: &Palette) {
     painter.add(PathShape::convex_polygon(diamond(pl.arrow, ARROW, ARROW_CORNER), p.foreground, Stroke::NONE));
     painter.rect_filled(pl.rect, radius::LG, p.foreground);
     for (at, g) in &laid.pieces {
-        painter.galley(pl.rect.min + *at, g.clone(), p.background);
+        painter.galley(pl.rect.min + *at + vec2(0.0, half_leading(g)), g.clone(), p.background);
     }
 }
 

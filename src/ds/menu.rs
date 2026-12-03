@@ -17,7 +17,7 @@
 use super::elevation::{SHADOW_LG, SHADOW_MD};
 use super::float::{self, Align, Anchor, Side, Surface};
 use super::tokens::Colors;
-use super::{colors, font, is_dark, text, weight};
+use super::{colors, font, is_dark, text, text_pos, weight};
 use crate::icons::{self, Icon};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Context, CursorIcon, Galley, Id, Key, Rect, Response, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
@@ -270,7 +270,7 @@ impl MenuUi<'_> {
         } else if let Some(ic) = item.icon {
             icons::paint(&painter, Rect::from_center_size(pos2(rect.left() + 16.0, cy), Vec2::splat(16.0)), ic, 16.0, item.icon_color.unwrap_or(icon_c));
         }
-        painter.galley_with_override_text_color(pos2(rect.left() + lead, cy - galley.size().y / 2.0), galley, fg);
+        painter.galley_with_override_text_color(text_pos(rect.left() + lead, cy, &galley), galley, fg);
         let mut right = rect.right() - 8.0;
         if item.sub {
             icons::paint(&painter, Rect::from_center_size(pos2(right - 8.0, cy), Vec2::splat(16.0)), Icon::ChevronRight, 16.0, icon_c);
@@ -281,7 +281,7 @@ impl MenuUi<'_> {
             right -= 24.0;
         }
         if let Some(g) = short {
-            painter.galley(pos2(right - g.size().x, cy - g.size().y / 2.0), g, self.c.muted_foreground);
+            painter.galley(text_pos(right - g.size().x, cy, &g), g, self.c.muted_foreground);
         }
         let resp = if item.disabled { resp } else { resp.on_hover_cursor(if self.kind == Kind::Context { CursorIcon::Default } else { CursorIcon::PointingHand }) };
         (rect, resp, hl)
@@ -316,7 +316,7 @@ impl MenuUi<'_> {
         let g = self.ui.painter().layout_job(job(text, sm.size, sm.line_height, weight::MEDIUM, sm.tracking_em, self.c.popover_foreground));
         let w = (g.size().x + 16.0).max(self.st.width).max(MIN_WIDTH - 2.0 * PAD);
         let (r, _) = self.ui.allocate_exact_size(vec2(w, ITEM_H), Sense::hover());
-        self.ui.painter().galley(pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0), g, self.c.popover_foreground);
+        self.ui.painter().galley(text_pos(r.left() + 8.0, r.center().y, &g), g, self.c.popover_foreground);
     }
 
     /// `DropdownMenuSub`: a row with › that opens `add` beside it (hover, →, Enter). Returns what `add` returned

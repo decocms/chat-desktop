@@ -11,7 +11,7 @@ use super::elevation::{self, focus_ring, keyboard_focus};
 use super::motion::{COLOR_SECS, ease_out_cubic, reduce_motion};
 use super::tokens::{Colors, Text};
 use super::tooltip::{DsTooltip, Side, Tip};
-use super::{colors, font, is_dark, text, weight};
+use super::{colors, font, is_dark, text, text_pos, weight};
 use crate::icons::{self, Icon};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, CursorIcon, Galley, Rect, Response, Sense, Ui, Vec2, Widget, WidgetInfo, WidgetType, pos2, vec2};
@@ -376,7 +376,7 @@ impl Button {
                 x += ICON + self.size.gap();
             }
             let gw = g.size().x;
-            painter.galley(pos2(x, r.center().y - g.size().y / 2.0), g, fg);
+            painter.galley(text_pos(x, r.center().y, &g), g, fg);
             x += gw + self.size.gap();
             if let Some(i) = self.trailing {
                 icons::paint(&painter, Rect::from_min_size(pos2(x, r.center().y - ICON / 2.0), Vec2::splat(ICON)), i, ICON, fg);
@@ -403,6 +403,50 @@ impl Widget for Button {
 mod tests {
     use super::*;
     use crate::ds::tokens::{DARK, LIGHT};
+
+    /// Per size: the label galley's height, its baseline and the cap ink's room above and below inside the line box.
+    fn label_metrics(scale: f32) -> Vec<(Size, f32, f32, f32, f32)> {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(scale);
+        crate::install_fonts(&ctx);
+        let mut out = Vec::new();
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() };
+        let mut frame = ctx.run_ui(input, |ui| {
+            out.clear();
+            for size in [Size::Xs, Size::Sm, Size::Default, Size::Lg, Size::Xl] {
+                let g = Button::new("HE").size(size).galley(ui, Color32::WHITE);
+                let row = &g.rows[0];
+                let glyph = &row.glyphs[0];
+                // painted as `show` does: the line box centred, the glyphs moved by the half-leading
+                // (the tessellator snaps text to device pixels)
+                let shift = (text_pos(0.0, g.size().y / 2.0, &g).y * scale).round() / scale;
+                let baseline = shift + row.pos.y + glyph.pos.y;
+                let top = baseline + glyph.uv_rect.offset.y;
+                let bottom = top + glyph.uv_rect.size.y;
+                out.push((size, g.size().y, baseline, top, g.size().y - bottom));
+            }
+        });
+        frame.textures_delta.clear();
+        out
+    }
+
+    /// The label sits in its line box as in a browser (leading split evenly, `ds::text_pos`), which centres Inter's
+    /// capitals, and `show` centres the box in the pill. egui alone leaves the whole leading below: 14/20 text sat
+    /// 1.5 px high in a 32 px button (the confirm dialog's "Cancel" / "Arquivar").
+    #[test]
+    fn label_ink_is_vertically_centred() {
+        for scale in [1.0, 2.0] {
+            for (size, h, baseline, above, below) in label_metrics(scale) {
+                assert_eq!(h, size.text().line_height, "{size:?} @{scale}x: the galley is the line box");
+                // within half a point on a Retina screen, one device pixel at 1×
+                assert!((above - below).abs() <= f32::max(0.5, 1.0 / scale), "{size:?} @{scale}x: cap ink {above} px from the top, {below} px from the bottom");
+                if size == Size::Default && scale == 2.0 {
+                    // 14 px Inter in a 20 px line: the 13.6 px ascent + half of the 3 px of leading, as a browser lays it out
+                    assert_eq!(baseline, 15.0, "the baseline sits where a browser puts it");
+                }
+            }
+        }
+    }
 
     #[test]
     fn sizes_are_the_webs() {
