@@ -47,9 +47,11 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
     let ci = galley.cursor_from_pos(at - r.rect.min).index.0;
     let byte = text.char_indices().nth(ci).map_or(text.len(), |(b, _)| b);
     let Some((_, href)) = links.iter().find(|(range, _)| range.contains(&byte)) else { return r };
-    let title = EPICS.with(|e| href.strip_prefix("#e").and_then(|id| e.borrow().get(id).cloned()));
+    // a thread's title, or where a URL really goes (`[deco.cx](https://elsewhere)` shows elsewhere)
+    let title = EPICS.with(|e| href.strip_prefix("#e").and_then(|id| e.borrow().get(id).cloned())).filter(|t| !t.is_empty());
+    let title = title.or_else(|| (!href.starts_with('#')).then(|| href.clone()));
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let r = match title.filter(|t| !t.is_empty()) {
+    let r = match title {
         Some(t) => r.on_hover_text(t),
         None => r,
     };
@@ -83,13 +85,75 @@ fn agent_name(h: &str) -> bool {
     ["claude", "codex", "agy", "opencode", "gemini", "vibe", "ai"].contains(&base)
 }
 
+/// `shown` in the link colour, underlined, and clickable to `href` (`label` takes it).
+fn link(job: &mut LayoutJob, shown: &str, href: &str, fmt: &TextFormat, p: &Palette) {
+    let mut f = fmt.clone();
+    f.color = p.link;
+    f.underline = egui::Stroke::new(1.0, p.link);
+    let start = job.text.len();
+    job.append(shown, 0.0, f);
+    LINKS.with(|l| l.borrow_mut().push((start..job.text.len(), href.to_string())));
+}
+
+/// The length of the bare URL `s` starts with: up to a space, without the sentence's closing punctuation or a `)` it
+/// did not open (`(ver https://x.test/a).` links `https://x.test/a`).
+fn url_len(s: &str) -> usize {
+    let mut u = &s[..s.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`')).unwrap_or(s.len())];
+    // `(` minus `)`, counted once: linear even on a URL followed by thousands of `)`
+    let mut open = u.matches('(').count() as isize - u.matches(')').count() as isize;
+    loop {
+        let t = u.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*']);
+        let t = match t.strip_suffix(')') {
+            Some(x) if open < 0 => {
+                open += 1;
+                x
+            }
+            _ => t,
+        };
+        if t.len() == u.len() {
+            return u.len();
+        }
+        u = t;
+    }
+}
+
+/// An http(s) URL starts at byte `i` of `s` (at a word's start: `nohttps://x` is not one).
+fn url_at(s: &str, i: usize) -> bool {
+    (i == 0 || !s.as_bytes()[i - 1].is_ascii_alphanumeric()) && (s[i..].starts_with("https://") || s[i..].starts_with("http://"))
+}
+
+/// The byte index of the `)` that closes `s`'s link target (`(`…`)` inside it nest: Wikipedia's `A_(b)`).
+fn close_paren(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, c) in s.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some(i),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// `text` with its @mentions as the web's chips (rich-text/RichNodes.svelte: purple on a light purple, yours bolder):
-/// `@handle` after the start, a space or `(`, when the handle is a member of the room or an agent's name.
+/// `@handle` after the start, a space or `(`, when the handle is a member of the room or an agent's name. Bare
+/// http(s) URLs and `#e<id>` thread refs are links.
 fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette) {
     let mut at = 0;
     let b = text.as_bytes();
     let mut i = 0;
     while i < b.len() {
+        if b[i] == b'h' && url_at(text, i) {
+            let end = i + url_len(&text[i..]);
+            if !text[i..end].trim_end_matches('/').ends_with(':') {
+                job.append(&text[at..i], 0.0, fmt.clone());
+                link(job, &text[i..end], &text[i..end], fmt, p);
+                at = end;
+                i = end;
+                continue;
+            }
+        }
         // `#e<8 hex>` of a thread of this room: a link (the web's epicReference: not after a word char, # & or /)
         if b[i] == b'#' && i + 10 <= b.len() && b[i + 1] == b'e' && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || matches!(b[i - 1], b'_' | b'#' | b'&' | b'/')))
             && b[i + 2..i + 10].iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
@@ -97,12 +161,7 @@ fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette) {
             && EPICS.with(|e| e.borrow().contains_key(&text[i + 2..i + 10]))
         {
             job.append(&text[at..i], 0.0, fmt.clone());
-            let mut f = fmt.clone();
-            f.color = p.link;
-            f.underline = egui::Stroke::new(1.0, p.link);
-            let start = job.text.len();
-            job.append(&text[i..i + 10], 0.0, f);
-            LINKS.with(|l| l.borrow_mut().push((start..job.text.len(), text[i..i + 10].to_string())));
+            link(job, &text[i..i + 10], &text[i..i + 10], fmt, p);
             at = i + 10;
             i = at;
             continue;
@@ -146,6 +205,14 @@ fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32
     let mut rest = line;
     while !rest.is_empty() {
         let next = ["**", "`", "["].iter().filter_map(|m| rest.find(m).map(|i| (i, *m))).min();
+        // a bare URL before the next marker is one link, whatever `[`, `` ` `` or `**` it holds (`?q[0]=1`)
+        let url = rest.match_indices("http").map(|(u, _)| u).find(|&u| url_at(rest, u));
+        if let Some(u) = url.filter(|&u| next.is_none_or(|(i, _)| u < i)) {
+            let end = u + url_len(&rest[u..]);
+            plain(job, &rest[..end], &base(normal.clone(), p.foreground), p);
+            rest = &rest[end..];
+            continue;
+        }
         let Some((i, m)) = next else {
             plain(job, rest, &base(normal.clone(), p.foreground), p);
             break;
@@ -175,9 +242,10 @@ fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32
                     rest = after;
                 }
             },
-            _ => match (after.find("]("), after.find(')')) {
-                (Some(a), Some(b)) if a < b => {
-                    job.append(&after[..a], 0.0, base(normal.clone(), p.link));
+            // the text ends at its first `]`: `[A] costs (x), see [docs](url)` links only `docs`
+            _ => match after.find(']').filter(|&a| after[a..].starts_with("](")).and_then(|a| close_paren(&after[a + 2..]).map(|j| (a, a + 2 + j))) {
+                Some((a, b)) => {
+                    link(job, &after[..a], &after[a + 2..b], &base(normal.clone(), p.foreground), p);
                     rest = &after[b + 1..];
                 }
                 _ => {
@@ -323,6 +391,48 @@ mod mention_tests {
         let job = person_text("oi @gimenes, e o @claude-2 (@gui). mail a@b e @ninguem", &p);
         let lit: Vec<&str> = job.sections.iter().filter(|s| s.format.color == p.purple_text).map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0]).collect();
         assert_eq!(lit, vec!["@gimenes", "@claude-2", "@gui"]);
+    }
+}
+
+#[cfg(test)]
+mod url_tests {
+    use super::*;
+
+    fn links(job: &LayoutJob) -> Vec<(String, String)> {
+        LINKS.with(|l| std::mem::take(&mut *l.borrow_mut())).into_iter().map(|(r, h)| (job.text[r].to_string(), h)).collect()
+    }
+
+    #[test]
+    fn bare_urls_link() {
+        set_mentions(&["h@x @hugo".into()], "h@x");
+        let p = crate::theme::LIGHT;
+        let job = person_text("https://a.test/plp.html @hugo a ux, (ver http://b.test/x_(y)). nohttps://c.test e https://", &p);
+        assert_eq!(links(&job), vec![("https://a.test/plp.html".into(), "https://a.test/plp.html".into()), ("http://b.test/x_(y)".into(), "http://b.test/x_(y)".into())]);
+        assert!(job.sections.iter().any(|s| s.format.color == p.purple_text && &job.text[s.byte_range.start.0..s.byte_range.end.0] == "@hugo"));
+    }
+
+    #[test]
+    fn markdown_links_carry_their_url() {
+        let p = crate::theme::LIGHT;
+        let mut job = LayoutJob::default();
+        inline(&mut job, "o [doc](https://d.test/1) e [A](https://w.test/A_(b)), [B] (x) [c](https://c.test)", 14.0, false, None, &p);
+        assert_eq!(links(&job), vec![("doc".into(), "https://d.test/1".into()), ("A".into(), "https://w.test/A_(b)".into()), ("c".into(), "https://c.test".into())]);
+    }
+
+    #[test]
+    fn bare_urls_keep_markdown_markers() {
+        let p = crate::theme::LIGHT;
+        let mut job = LayoutJob::default();
+        inline(&mut job, "veja https://x.test/?q[0]=1&a=`b` e **ok**", 14.0, false, None, &p);
+        assert_eq!(links(&job), vec![("https://x.test/?q[0]=1&a=".into(), "https://x.test/?q[0]=1&a=".into())]);
+        assert!(job.sections.iter().any(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == "ok"));
+    }
+
+    #[test]
+    fn trailing_parens_trim_in_one_pass() {
+        let s = format!("https://a.b/{}", ")".repeat(50_000));
+        assert_eq!(url_len(&s), "https://a.b/".len());
+        assert_eq!(url_len("https://a.b/(c))."), "https://a.b/(c)".len());
     }
 }
 
