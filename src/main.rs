@@ -2467,8 +2467,9 @@ impl App {
             },
         };
         if self.screenshot.is_some() {
-            if p.name.starts_with("home_inbox") {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default())); // now: the toast lasts 5 s
+            // now: the Undo toast lasts 5 s, a notice 2.4 s; a scripted state is the one its last step left
+            if p.name.starts_with("home_inbox") || p.name == "steps" {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             return; // DECO_PROBE + DECO_SCREENSHOT: a picture of the state after the script instead of the verdict
         }

@@ -143,7 +143,15 @@ In this repo:
   with its thread so the server sweeps the thread's older ones) at once, `UNDO` (5 s) later `POST /api/waits/resolve` (several:
   `resolve-many`) as the person (panels.rs `resolve_send`, Job::Resolve); Desfazer in the window sends nothing; a
   refusal puts it back; an accepted one prunes the answer as the server does (`prune`, web pruneResolved); closing the
-  home or quitting sends what the window held. `inbox_count` is the web's inboxCount (one per thread): the cube, the
+  home or quitting sends what the window held. `Inbox::done` is HomeDesk's `done`: the cursor moves past, the rows fold
+  away (`LEAVE` 200 ms, `fold`) and then leave with Undo (`tick`); a task's ✓ (its face) and an open thread's are
+  Concluir, a room command (`command`/`Act`: `task.status done`, `epic.done`), as are the open item's Aprovar
+  (`task.status done`), Reprovar (`doing`) and your Claude's choice buttons (`msg` reply_to the question): panels.rs
+  `send_command` runs it on the room socket as the person (Job::Command), `acted` hides the item and says "Tarefa
+  aprovada"… (`NOTICE` 2.4 s, not over the Undo toast). The keys (panels.rs `inbox_home`): j/k ↓/↑ move a cursor apart
+  from the open item (its focus ring), Enter/o/r open it, e resolves the x-picked asks (else the cursor's), x picks an
+  ask (the bar at its left; "{n} selecionados · Resolver selecionados"), ? the hints bar, Esc hides it, then closes
+  the item. `inbox_count` is the web's inboxCount (one per thread): the cube, the
   Dock badge and the Caixa de entrada row. Tests port the web's room-inbox
   cases and check every card against `bench/inbox.json` (what the chat checkout's own homeInboxLists gives on
   synthetic cases, with each row's count, folded items and what ✓ clears, the Inbox number and "Resolver todos":
@@ -436,10 +444,9 @@ In this repo:
   a person session has no presence, org switch, agents or row actions (read_room has none). People's writes have no
   "Aguardando confirmação…" / unconfirmed state (the web's 20 s/10 s session timers): an error shows, success is the
   room's next members event.
-- Home Inbox: the right side is the item (who, what, Ciente, Abrir na sala), not the web's TaskWorkspace (its thread's
-  conversation, doc and composer); no reply, Aprovar/Reprovar, your Claude's choice buttons or 👍 from the home (open
-  the room for those), no ✓ Concluir on an open task or thread (done in its room), no x-select, and the ask box
-  still opens Nova sala.
+- Home Inbox: the right side is the item (who, what, its actions, Abrir na sala), not the web's TaskWorkspace (its
+  thread's conversation, doc, composer and your Claude's question picker); no reply or 👍 from the home (r opens the
+  item), an item that left the list is not kept open (the next one opens), and the ask box still opens Nova sala.
 - Agent picker: no rename/remove of an agent on hover (the web's ✎ and 🗑), no "deco-chat herdr" fix line for an offline
   computer, and a machine with two agents is one row (the web adds a line per agent). Adicionar agent: no step
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
@@ -499,7 +506,7 @@ HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO
 #   + DECO_PROBE=home_inbox_resolve (✓, Desfazer, ✓, sent once after 5 s) | home_inbox_toast | home_inbox_open, + DECO_SCREENSHOT=…
 #   DECO_HOME_VISIT=<minutes ago> (the "new" dots), DECO_HOME_MENU=1 (⋯ held open)
 # DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|Escape…>,text:<s>,wait:<n>
-#   + DECO_SCREENSHOT=…: any state to compare with the web's (targets are `hits` names, e.g. home_tab_tasks, home_card_0,
+#   + DECO_SCREENSHOT=…: the state as the last step leaves it (taken then: a 2.4 s notice is still up), to compare with the web's (targets are `hits` names, e.g. home_tab_tasks, home_card_0,
 #   rail_room_<title>)
 DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
 DECO_DS_GALLERY=1 DECO_THEME=dark DECO_SCREENSHOT=/tmp/ds.png cargo run  # the design system: tokens, radius, type, spacing, tooltip (1440×900)

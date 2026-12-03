@@ -4,7 +4,7 @@
 //! (read_room's members, pins and message files; get_file); writes go as the person (`person::with`).
 
 use crate::api::{Room, display_text, split_from};
-use crate::ds::button::{Button, Variant};
+use crate::ds::button::{Button, Size as ButtonSize, Variant};
 use crate::ds::dialog::{self, Dialog as DsDialog};
 use crate::ds::input::Input;
 use crate::ds::menu::{Item, Menu};
@@ -214,6 +214,15 @@ impl App {
                     self.inbox.landed(&items, r.is_ok(), std::time::Instant::now());
                     if r.is_ok() && self.nav.home {
                         self.tx.send(Cmd::Home(true)).ok(); // read the Inbox again (the server also pokes /ws-me)
+                    }
+                }
+                Job::Command(cmd) => {
+                    if let Err(e) = &r {
+                        eprintln!("error: {}: {e}", cmd.cmd["t"].as_str().unwrap_or("command"));
+                    }
+                    self.inbox.acted(&cmd, r.is_ok(), std::time::Instant::now());
+                    if r.is_ok() && self.nav.home {
+                        self.tx.send(Cmd::Home(true)).ok();
                     }
                 }
                 Job::Read(kind) => {
@@ -463,8 +472,36 @@ impl App {
             }
             x = hit.right() - 12.0 + 12.0;
         }
+        // x's picks (web data-inbox-selection, ml-auto before ⋯): "{n} selecionados" and "Resolver selecionados". When
+        // the row has no room, it does as the web's flex row: the text wraps to its longest word right after the tabs
+        // and the button and ⋯ run past the column.
+        let tab_order = lists.get(self.inbox.tab).to_vec();
+        let picked = self.inbox.picked(&tab_order);
+        let mut more_x = tabs.right() - 48.0;
+        if !picked.is_empty() {
+            let b = Button::new(tr("Resolver selecionados")).variant(Variant::Ghost).size(ButtonSize::Sm).text(crate::ds::text::XS);
+            let bs = b.measure(ui);
+            let text = trf("{n} selecionados", &[("n", &picked.len().to_string())]);
+            let one = painter.layout_no_wrap(text.clone(), FontId::proportional(12.0), p.muted_fg).size().x;
+            let fits = x + one + 4.0 + bs.x <= more_x;
+            let wrap = if fits {
+                one + 1.0
+            } else {
+                text.split(' ').map(|w| painter.layout_no_wrap(w.to_string(), FontId::proportional(12.0), p.muted_fg).size().x).fold(0.0, f32::max) + 1.0
+            };
+            let g = ui.fonts_mut(|f| f.layout_job(egui::text::LayoutJob::simple(text, FontId::proportional(12.0), p.muted_fg, wrap)));
+            let tx = if fits { more_x - bs.x - 4.0 - g.size().x } else { x };
+            painter.galley(pos2(tx, tabs.center().y - g.size().y / 2.0), g.clone(), p.muted_fg);
+            let br = egui::Rect::from_min_size(pos2(tx + g.size().x + 4.0, tabs.center().y - bs.y / 2.0), bs);
+            more_x = br.right();
+            let resp = ui.put(br, b);
+            self.hits.insert("home_resolve_picked".into(), br);
+            if resp.clicked() {
+                self.done(picked, &tab_order);
+            }
+        }
         // ⋯ "Mais ações" at the row's end (web data-home-reply-menu): "Resolver todos os pedidos (n)"
-        let more = egui::Rect::from_center_size(pos2(tabs.right() - 16.0 - 16.0, tabs.center().y), Vec2::splat(32.0));
+        let more = egui::Rect::from_min_size(pos2(more_x, tabs.center().y - 16.0), Vec2::splat(32.0));
         let mr = ui.interact(more, egui::Id::new("home_more"), Sense::click()).ds_tooltip(tr("Mais ações")).on_hover_cursor(egui::CursorIcon::PointingHand);
         let held = crate::ds::menu::is_open(ui.ctx(), mr.id) || std::env::var_os("DECO_HOME_MENU").is_some();
         if mr.hovered() || held {
@@ -486,38 +523,52 @@ impl App {
             self.resolve_send(items);
         }
         let order = lists.get(self.inbox.tab).to_vec();
+        // the keys (web HomeDesk `keys`), with nothing focused: j/k (↓/↑) move the cursor, Enter / o open its item,
+        // r too (its reply comes with the workspace), e resolves the picked asks (else the cursor's), x picks an ask,
+        // ? shows the hints, Esc hides them, then closes the open item
+        let keys = !self.nav.search.open && self.nav.dialog.is_none() && ui.ctx().memory(|m| m.focused().is_none());
+        if keys {
+            let k = |i: &mut egui::InputState, key| i.consume_key(egui::Modifiers::NONE, key);
+            let (down, up, enter, e, x, esc, hint) = ui.input_mut(|i| {
+                let hint = i.events.iter().any(|ev| matches!(ev, egui::Event::Text(t) if t == "?"));
+                (
+                    k(i, egui::Key::J) || k(i, egui::Key::ArrowDown),
+                    k(i, egui::Key::K) || k(i, egui::Key::ArrowUp),
+                    k(i, egui::Key::Enter) || k(i, egui::Key::O) || k(i, egui::Key::R),
+                    k(i, egui::Key::E),
+                    k(i, egui::Key::X),
+                    k(i, egui::Key::Escape),
+                    hint,
+                )
+            });
+            if hint {
+                self.inbox.hints = !self.inbox.hints;
+            } else if esc && self.inbox.hints {
+                self.inbox.hints = false;
+            } else if esc {
+                self.inbox.closed = true;
+            }
+            if down || up {
+                self.inbox.step(&order, down);
+            }
+            if let Some(c) = self.inbox.current(&order).cloned() {
+                if enter {
+                    self.inbox.choose(&order, &c.key);
+                    self.inbox.ring = true;
+                }
+                if e {
+                    let picked = self.inbox.picked(&order);
+                    self.done(if picked.is_empty() { vec![c.clone()] } else { picked }, &order);
+                }
+                if x {
+                    self.inbox.toggle(&c);
+                }
+            }
+        }
         let open = self.inbox.open(&order).cloned();
         let who = self.inbox.data.as_ref().map(|d| d.who.clone()).unwrap_or_default();
         let now = crate::live_ui::now_ms() as f64;
-        // j/k (↓/↑) move the open item, Enter opens it in its room, e is ✓ (web HomeDesk keys), with nothing focused
-        let keys = !self.nav.search.open && self.nav.dialog.is_none() && ui.ctx().memory(|m| m.focused().is_none());
-        if keys && !order.is_empty() {
-            let at = open.as_ref().and_then(|c| order.iter().position(|o| o.key == c.key));
-            let (down, up, enter, e) = ui.input_mut(|i| {
-                (
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::J) || i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::K) || i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::E),
-                )
-            });
-            let to = match (down, up, at) {
-                (true, _, Some(i)) => Some((i + 1).min(order.len() - 1)),
-                (true, _, None) => Some(0),
-                (_, true, Some(i)) => Some(i.saturating_sub(1)),
-                _ => None,
-            };
-            if let Some(to) = to {
-                self.inbox.choose(&order, &order[to].key);
-            }
-            if let (true, Some(c)) = (enter, &open) {
-                self.open_card(c);
-                return;
-            }
-            if let (true, Some(c)) = (e, &open) {
-                self.resolve_card(c);
-            }
-        }
+        let tnow = std::time::Instant::now();
         // the list
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("home_list").max_rect(list));
         lui.set_clip_rect(list);
@@ -549,7 +600,23 @@ impl App {
             }
             for (i, c) in order.iter().enumerate() {
                 let selected = open.as_ref().is_some_and(|o| o.key == c.key);
-                match self.inbox_card(ui, i, c, selected, &who, now, p) {
+                // ✓'d: the row folds away (web data-leaving: grid-rows 1fr → 0fr, opacity 1 → 0, 200 ms ease-out)
+                let fold = self.inbox.fold(&c.key, tnow).map(|t| 1.0 - (1.0 - t).powi(3));
+                let hit = match fold {
+                    Some(t) => {
+                        ui.ctx().request_repaint();
+                        ui.scope(|ui| {
+                            ui.multiply_opacity(1.0 - t);
+                            let h = 62.0 * (1.0 - t);
+                            let clip = ui.clip_rect().intersect(egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), h)));
+                            ui.set_clip_rect(clip);
+                            self.inbox_card(ui, i, c, selected, h, &who, now, p)
+                        })
+                        .inner
+                    }
+                    None => self.inbox_card(ui, i, c, selected, 62.0, &who, now, p),
+                };
+                match hit {
                     CardHit::Open => picked = Some(c.clone()),
                     CardHit::Leave => leave = Some(c.clone()),
                     CardHit::Check => check = Some(c.clone()),
@@ -558,7 +625,7 @@ impl App {
             }
         });
         if let Some(c) = check {
-            self.resolve_card(&c);
+            self.done(vec![c], &order);
         } else if let Some(c) = leave {
             self.open_card(&c);
             return;
@@ -587,7 +654,8 @@ impl App {
         // the Undo toast (web data-inbox-undo), at the bottom of the home
         let n = self.inbox.undoing();
         if n > 0 {
-            let full = ui.max_rect();
+            // the HomeDesk section: the list and the item beside it (not the sidebar)
+            let full = egui::Rect::from_min_max(pos2(list.left() - 8.0, ui.max_rect().top()), pos2(right.right(), ui.max_rect().bottom()));
             let text = if n == 1 { tr("1 pedido resolvido").to_string() } else { trf("{n} pedidos resolvidos", &[("n", &n.to_string())]) };
             let g = painter.layout_no_wrap(text, FontId::proportional(14.0), p.background);
             let u = painter.layout_no_wrap(tr("Desfazer").into(), semibold(14.0), p.background);
@@ -607,33 +675,69 @@ impl App {
             if ur.clicked() {
                 self.inbox.undo();
             }
+        } else if let Some(text) = self.inbox.notice(std::time::Instant::now()) {
+            // a notice (web data-inbox-notice): "Tarefa aprovada", "Resposta enviada"…, 2.4 s
+            // the HomeDesk section: the list and the item beside it (not the sidebar)
+            let full = egui::Rect::from_min_max(pos2(list.left() - 8.0, ui.max_rect().top()), pos2(right.right(), ui.max_rect().bottom()));
+            let g = painter.layout_no_wrap(text.to_string(), FontId::proportional(14.0), p.background);
+            let w = 16.0 + 14.0 + 8.0 + g.size().x + 16.0;
+            let toast = egui::Rect::from_center_size(pos2(full.center().x, full.bottom() - 40.0 - 20.0), vec2(w, 40.0));
+            painter.rect_filled(toast.translate(vec2(0.0, 4.0)), radius::CONTROL, Color32::from_black_alpha(40));
+            painter.rect_filled(toast, radius::CONTROL, p.foreground);
+            icons::paint(&painter, egui::Rect::from_center_size(pos2(toast.left() + 23.0, toast.center().y), Vec2::splat(14.0)), Icon::CircleCheck, 14.0, p.background);
+            painter.galley(pos2(toast.left() + 38.0, toast.center().y - g.size().y / 2.0), g, p.background);
+            self.hits.insert("inbox_notice".into(), toast);
+        }
+        // ?: the key hints along the home's bottom (web data-home-hints)
+        if self.inbox.hints {
+            // the HomeDesk section: the list and the item beside it (not the sidebar)
+            let full = egui::Rect::from_min_max(pos2(list.left() - 8.0, ui.max_rect().top()), pos2(right.right(), ui.max_rect().bottom()));
+            let bar = egui::Rect::from_min_max(pos2(full.left(), full.bottom() - 33.0), full.max);
+            painter.rect_filled(bar, 0.0, p.background);
+            painter.hline(bar.x_range(), bar.top(), Stroke::new(1.0, p.border));
+            painter.text(bar.center(), Align2::CENTER_CENTER, tr("j/k mover · Enter abrir a tarefa · Esc fechar · r responder · e resolver · x selecionar"), FontId::proportional(12.0), p.muted_fg);
+            self.hits.insert("home_hints".into(), bar);
         }
     }
 
     /// One card (web HomeDesk `row`): who (or the task/thread's title), where and when on the first line, what on the
     /// second; ✓ on hover. A click opens it on the right; a double click goes to its room.
     #[allow(clippy::too_many_arguments)]
-    fn inbox_card(&mut self, ui: &mut egui::Ui, i: usize, c: &inbox::Card, selected: bool, who: &inbox::Who, now: f64, p: &Palette) -> CardHit {
+    fn inbox_card(&mut self, ui: &mut egui::Ui, i: usize, c: &inbox::Card, selected: bool, height: f32, who: &inbox::Who, now: f64, p: &Palette) -> CardHit {
         use inbox::Kind;
         let fresh = self.inbox.last_visit.is_some_and(|v| c.ts > v);
-        let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
-        if i < 8 {
+        // a row folding away (height < 62) takes no pointer (web pointer-events-none)
+        let leaving = height < 62.0;
+        let (alloc, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), if leaving { Sense::hover() } else { Sense::click() });
+        let row = egui::Rect::from_min_size(alloc.min, vec2(alloc.width(), 62.0));
+        if i < 8 && !leaving {
             self.hits.insert(format!("home_card_{i}"), row);
         }
         let painter = ui.painter();
         let check = egui::Rect::from_min_size(pos2(row.right() - 32.0, row.top() + 8.0), Vec2::splat(24.0));
-        let can_check = !c.clears().is_empty();
-        let hovered = resp.hovered() || ui.rect_contains_pointer(row);
+        // ✓ on every row but a task's (its face is its Concluir); an open thread's is Concluir too
+        let can_check = c.kind != Kind::Task && (c.kind == Kind::Thread || !c.clears().is_empty());
+        let hovered = !leaving && (resp.hovered() || ui.rect_contains_pointer(row));
         if selected {
             painter.rect_filled(row, radius::MD, if ui.visuals().dark_mode { Color32::from_gray(46) } else { p.sidebar_accent });
         } else if hovered {
             painter.rect_filled(row, radius::MD, p.muted);
         }
+        // the keyboard's row: the focus ring (web has-[[data-inbox-open]:focus-visible]:ring-2 ring-ring)
+        // the time gives way to ✓ on hover and on the keyboard's row (web group-hover / group-focus-within)
+        let focused = !leaving && self.inbox.ring && self.inbox.cursor.as_deref() == Some(c.key.as_str());
+        if focused {
+            painter.rect_stroke(row.shrink(1.0), radius::MD, Stroke::new(2.0, crate::ds::colors(ui.ctx()).ring), egui::StrokeKind::Inside);
+        }
+        // x: the picked ask's bar at the left (web data-inbox-selected: left-0 top-2.5 bottom-2.5 w-0.5)
+        if c.kind == Kind::Ask && self.inbox.selected.contains(&c.key) {
+            painter.rect_filled(egui::Rect::from_min_max(pos2(row.left(), row.top() + 10.0), pos2(row.left() + 2.0, row.bottom() - 10.0)), 1.0, p.foreground);
+        }
         let (l1, l2) = (row.top() + 20.0, row.top() + 42.0);
         let face = egui::Rect::from_center_size(pos2(row.left() + 26.0, l1), Vec2::splat(24.0));
         match c.kind {
             Kind::Thread => icons::paint(painter, face, Icon::MessageCircle, 16.0, p.muted_fg),
-            Kind::Task => icons::paint(painter, face, Icon::Circle, 18.0, p.muted_fg),
+            Kind::Task => {}
             Kind::Review => {
                 painter.circle_filled(face.center(), 14.0, p.muted);
                 icons::paint(painter, face, Icon::CircleCheck, 14.0, p.muted_fg);
@@ -675,7 +779,7 @@ impl App {
         let tg = line(when, FontId::proportional(12.0), p.muted_fg, 120.0);
         let fresh = fresh && c.kind != Kind::Task && c.ts > 0.0;
         let tw = if tg.size().x > 0.0 { tg.size().x + 8.0 } else { 0.0 } + if fresh { 12.0 } else { 0.0 };
-        if !(hovered && can_check) {
+        if !(hovered || focused) {
             painter.galley(pos2(right - tg.size().x, l1 - tg.size().y / 2.0 + 1.0), tg.clone(), p.muted_fg);
             if fresh {
                 let gap = if tg.size().x > 0.0 { 6.0 } else { 0.0 };
@@ -738,7 +842,7 @@ impl App {
         painter.galley(pos2(x, l2 - g.size().y / 2.0), g, p.muted_fg);
         // ✓ (web data-inbox-resolve), on the row's hover
         let mut out = CardHit::None;
-        if hovered && can_check {
+        if (hovered || focused) && can_check {
             let cr = ui.interact(check, egui::Id::new(("home_check", &c.key)), Sense::click()).ds_tooltip_side(c.done_label(), if matches!(c.kind, inbox::Kind::Task) { tooltip::Side::Right } else { tooltip::Side::Left }, 0.0).on_hover_cursor(egui::CursorIcon::PointingHand);
             if cr.hovered() {
                 ui.painter().rect_filled(check, radius::SM, p.background);
@@ -749,7 +853,20 @@ impl App {
                 out = CardHit::Check;
             }
         }
-        if matches!(out, CardHit::None) {
+        // a task's face is its Concluir (web IconButton data-inbox-resolve: circle, check-circle on hover)
+        if c.kind == Kind::Task {
+            let b = egui::Rect::from_center_size(face.center(), Vec2::splat(20.0));
+            let tr_ = if leaving { None } else { Some(ui.interact(b, egui::Id::new(("home_task_done", &c.key)), Sense::click()).ds_tooltip_side(tr("Concluir"), tooltip::Side::Right, 0.0).on_hover_cursor(egui::CursorIcon::PointingHand)) };
+            let on = tr_.as_ref().is_some_and(|r| r.hovered());
+            icons::paint(ui.painter(), b, if on { Icon::CircleCheck } else { Icon::Circle }, 18.0, if on { p.foreground } else { p.muted_fg });
+            if i < 8 && !leaving {
+                self.hits.insert(format!("home_task_done_{i}"), b);
+            }
+            if tr_.is_some_and(|r| r.clicked()) {
+                out = CardHit::Check;
+            }
+        }
+        if matches!(out, CardHit::None) && !leaving {
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             if resp.double_clicked() {
                 out = CardHit::Leave;
@@ -807,7 +924,7 @@ impl App {
         let mut bui = ui.new_child(egui::UiBuilder::new().id_salt(("home_detail", &c.key)).max_rect(body));
         bui.set_clip_rect(body);
         let mut ack = false;
-        let mut leave = false;
+        let mut act: Option<inbox::Act> = None;
         egui::ScrollArea::vertical().id_salt(("home_detail_scroll", &c.key)).auto_shrink(false).show(&mut bui, |ui| {
             let w = ui.available_width();
             // who and when, as a chat message's head
@@ -875,30 +992,74 @@ impl App {
                 crate::md::chat(ui, c.said(), p);
                 ui.add_space(16.0);
             }
-            ui.horizontal(|ui| {
-                if !c.clears().is_empty() {
-                    let b = ui.add(Button::new(c.done_label()).variant(Variant::Outline).leading(Icon::Check));
-                    self.hits.insert("home_ack".into(), b.rect);
-                    ack = b.clicked();
+            // what the item asks of you (web itemActions): your task in review is approved or sent back, your
+            // Claude's question answered with its buttons; ✓ (Ciente / Concluir) on anything
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                let busy = self.inbox.acting.contains(&c.key);
+                let small = |b: Button| b.size(ButtonSize::Sm).text(crate::ds::text::XS);
+                if c.kind == Kind::Review && c.wait.is_some() {
+                    let b = ui.add(small(Button::new(tr("Aprovar")).leading(Icon::Check)).enabled(!busy));
+                    self.hits.insert("home_approve".into(), b.rect);
+                    if b.clicked() {
+                        act = Some(inbox::Act::Approve);
+                    }
+                    let b = ui.add(small(Button::new(tr("Reprovar")).variant(Variant::Outline)).enabled(!busy));
+                    self.hits.insert("home_reject".into(), b.rect);
+                    if b.clicked() {
+                        act = Some(inbox::Act::Reject);
+                    }
                 }
-                if matches!(c.kind, Kind::Task | Kind::Thread) {
-                    leave = button(ui, tr("Abrir na sala"), false, p).clicked();
+                let options = c.choices.as_ref().filter(|ch| !ch.multi && !ch.closed).map(|ch| ch.options.clone()).unwrap_or_default();
+                for (n, o) in options.iter().enumerate() {
+                    let b = ui.add(small(Button::new(o.clone()).variant(if n > 0 { Variant::Outline } else { Variant::Default })).enabled(!busy));
+                    self.hits.insert(format!("home_choice_{n}"), b.rect);
+                    if b.clicked() {
+                        act = Some(inbox::Act::Choose(o.clone()));
+                    }
                 }
+                let b = ui.add(small(Button::new(c.done_label()).variant(Variant::Outline).leading(Icon::Check)));
+                self.hits.insert("home_ack".into(), b.rect);
+                ack = b.clicked();
             });
         });
         if ack {
-            self.resolve_card(c);
+            let order = self.inbox.lists().get(self.inbox.tab).to_vec();
+            self.done(vec![c.clone()], &order);
         }
-        if orr.clicked() || leave {
+        if let Some(a) = act
+            && let Some(cmd) = inbox::command(c, &a, &crate::actions::client_id())
+            && self.inbox.act(&c.key)
+        {
+            self.send_command(cmd);
+        }
+        if orr.clicked() {
             self.open_card(c);
         }
     }
 
-    /// ✓ on a card: it leaves the list now; the server hears when the Undo window closes (inbox.rs).
-    pub(crate) fn resolve_card(&mut self, c: &inbox::Card) {
-        if let Some(items) = self.inbox.resolve(c, std::time::Instant::now()) {
-            self.resolve_send(items);
+    /// ✓ on cards (web HomeDesk `done`): a task / an open thread is done in its room; the rest fold away and leave
+    /// with Undo, the server hearing when its window closes (inbox.rs).
+    pub(crate) fn done(&mut self, cards: Vec<inbox::Card>, order: &[inbox::Card]) {
+        for cmd in self.inbox.done(&cards, order, std::time::Instant::now()) {
+            self.send_command(cmd);
         }
+    }
+
+    /// An item's room command as the person, on the room's socket (the web's `room.command`). The demo and the
+    /// bench's probes (but its `write_` ones) take it as done.
+    fn send_command(&mut self, cmd: inbox::Command) {
+        let probe = self.probe.as_ref().map(|p| p.name.clone());
+        if self.inbox.demo || probe.is_some() {
+            self.nav.swallowed = Some(format!("{} {}", cmd.cmd["t"].as_str().unwrap_or(""), cmd.hide));
+            if self.inbox.demo || !probe.as_deref().is_some_and(crate::actions::probe_writes) {
+                self.inbox.acted(&cmd, true, std::time::Instant::now());
+                return;
+            }
+        }
+        let origin = jobs::origin();
+        let (book, thread, body) = (cmd.book.clone(), cmd.thread.clone(), cmd.cmd.clone());
+        self.nav.jobs.run(Job::Command(cmd), move || crate::person::saved(&origin, |pe| pe.command(&book, &thread, body)).map(|_| Value::Null));
     }
 
     /// "Abrir na sala": the item's room, at its thread (the home closes as you leave, web homeInboxLeave).
@@ -938,6 +1099,20 @@ impl App {
             }
         }
         let now = std::time::Instant::now();
+        if let Some(items) = self.inbox.tick(now) {
+            self.resolve_send(items);
+        }
+        if let Some(left) = self.inbox.folding_left(now) {
+            ctx.request_repaint_after(left);
+        }
+        if let Some(n) = &self.inbox.notice {
+            let left = inbox::NOTICE.saturating_sub(now.duration_since(n.1));
+            if left.is_zero() {
+                self.inbox.notice = None;
+            } else {
+                ctx.request_repaint_after(left);
+            }
+        }
         if let Some(items) = self.inbox.due(now) {
             self.resolve_send(items);
         }
