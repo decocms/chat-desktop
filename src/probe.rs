@@ -66,6 +66,11 @@ fn click(at: Pos2) -> Vec<Vec<Event>> {
     vec![vec![Event::PointerMoved(at)], vec![b(true)], vec![b(false)]]
 }
 
+/// ⌘ on a Mac, Ctrl elsewhere, as egui-winit reports it (`command` and the platform's own bit).
+fn command_mods() -> Modifiers {
+    (if cfg!(target_os = "macos") { Modifiers::MAC_CMD } else { Modifiers::CTRL }) | Modifiers::COMMAND
+}
+
 pub fn key(k: Key, m: Modifiers) -> Vec<Vec<Event>> {
     let e = |pressed| Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: m };
     vec![vec![e(true)], vec![e(false)]]
@@ -181,6 +186,10 @@ impl Probe {
             "shot_mention_pill" => Some([wait(30), tap("composer"), text("@bia "), wait(2), steps(key(Key::Escape, Modifiers::NONE)), wait(3)].concat()),
             "shot_room_list" => Some([wait(30), tap("composer"), text("#"), wait(4)].concat()),
             "shot_edit" => Some([wait(30), tap("composer"), wait(2), steps(key(Key::ArrowUp, Modifiers::NONE)), wait(6)].concat()),
+            // group 2: the format hints over a selection, ⌘B on it, a # pick as a chip in the field
+            "shot_format_hints" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(4)].concat()),
+            "shot_format_bold" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(2), steps(key(Key::B, command_mods())), wait(4)].concat()),
+            "shot_room_chip" => Some([wait(30), tap("composer"), text("veja #"), wait(4), steps(key(Key::Enter, Modifiers::NONE)), wait(2), text("e me diga"), wait(4)].concat()),
             "shot_poll" => Some([wait(30), tap("composer_more"), wait(3), tap("composer_poll"), wait(6)].concat()),
             "composer_mention" => Some([tap("composer"), text("@ro"), wait(3), enter(), wait(2)].concat()),
             "composer_draft_per_thread" => Some(

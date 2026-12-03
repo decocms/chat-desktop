@@ -123,7 +123,16 @@ In this repo:
   64 at most, the oldest go: the web's draftStore) in eframe storage `composer_drafts`; a draft whose thread is gone
   shows under the composer as "Rascunhos de conversas removidas: N" → "Revisar rascunho" (Copiar / Descartar rascunho).
   Checks before a send as the web's submit: uploads done, the reply still there, ≤ 4000 characters; errors in the web's
-  words (`outbox::error_text` = composer/model.ts composerError).
+  words (`outbox::error_text` = composer/model.ts composerError). A failed upload's card has "Tentar novamente" (the
+  bytes are kept until the room has the file); ⌘V of files copied in Finder attaches them (arboard `file_list`).
+  A `#` pick (a room, a thread here) is a chip in the field: the field edits a view of the draft where the link is a
+  token (`src/fieldview.rs`, the web's fieldTokens.ts: caret/edit mapping, Backspace takes the whole chip, a copy keeps
+  the link); `md::field_links` says which links are chips.
+- `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧E/⌘⇧9/⌘⇧K in the composer, a URL pasted over a
+  selection makes a link, hints over the field while text is selected. A person's message renders the marks
+  (`md::person`: inlineMarks.ts + project.ts `human`, quotes and ``` blocks), and a link to one of your rooms or a
+  thread here is the AppLinkChip (`md::set_places`; a click opens it in the app). Links the web resolves on the server
+  (a message, a DM, "Sala privada", another room's thread) stay plain links.
 - `src/outbox.rs`: the web's optimistic send (composer/outbox.ts + drafts.ts deliver). Enter empties the box and the
   message shows at once at the end of its thread ("enviando…" under it) until the room's copy with the same
   `client_id` takes its place. The room answers by that id (live.rs sends `msg` as `m-<client_id>`, `Out::Sent`); no
@@ -131,7 +140,7 @@ In this repo:
   "Não enviada · Tentar de novo · Apagar" (retry = same client_id: never a duplicate; a new one after an idempotency
   conflict), retried once by itself when the room is live again; a refusal for good (blocked, invalid) goes back to an
   empty composer with its reason. Kept across launches (eframe storage `outbox`). `DECO_COMPOSER_DEMO=sending|failed|
-  limit|orphan|orphan-review` seeds those states for screenshots; `DECO_PROBE=write_composer_send` /
+  limit|orphan|orphan-review|attach-failed` seeds those states for screenshots; `DECO_PROBE=write_composer_send` /
   `write_composer_retry` (with `DECO_COMPOSER_DEMO=failed`) send for real to a loopback bench and check one copy.
 - `src/emoji.rs`: every emoji in colour, as Twemoji 72×72 PNGs (CC-BY 4.0, `assets/emoji/LICENSE.txt`): all 4009 of
   Twemoji 17.0.3 unmodified in `assets/emoji/twemoji.bin` (4.3 MB; `scripts/twemoji.sh [tag]` repacks it), decoded on

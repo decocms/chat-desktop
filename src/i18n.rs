@@ -7,9 +7,18 @@ use std::sync::OnceLock;
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
     // composer: unsent messages, errors, drafts (web composer/model.ts composerError, Message.svelte, OrphanDrafts)
+    // composer: the formatting shortcuts' hints (markdownShortcuts.ts shortcutHints)
+    ("Tentar novamente", "Try again"),
+    ("Negrito", "Bold"),
+    ("Itálico", "Italic"),
+    ("Sublinhado", "Underline"),
+    ("Riscado", "Strikethrough"),
+    ("Código", "Code"),
+    ("Link", "Link"),
     ("enviando…", "sending…"),
     ("Não enviada", "Not sent"),
     ("A sala não confirmou o envio.", "The room didn't confirm the message."),
+    ("O upload não foi confirmado. Confira os arquivos antes de tentar novamente.", "The upload was not confirmed. Check the files before trying again."),
     ("Você não tem acesso a esta sala.", "You don't have access to this room."),
     ("Sem conexão. Seu rascunho foi mantido.", "No connection. Your draft was kept."),
     ("A mensagem pode ter no máximo 4000 caracteres.", "A message can have at most 4000 characters."),

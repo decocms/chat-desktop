@@ -12,6 +12,7 @@ mod composer;
 mod doc_edit;
 mod ds;
 mod emoji;
+mod fieldview;
 mod folders;
 mod i18n;
 mod icons;
@@ -33,6 +34,7 @@ mod live;
 mod login;
 mod live_ui;
 mod md;
+mod mdkeys;
 mod native_app;
 mod notify;
 mod outbox;
@@ -884,6 +886,18 @@ impl App {
     /// an http(s) URL opens in the browser (the web's safeOpenLink).
     /// ponytail: `#m<id>` (a message) and `#doc:<epic>` go to the thread view only; scroll-to-message when asked.
     fn card_link(&mut self, url: &str) {
+        // a link to one of your rooms or a thread here opens it in the app, as the web's app links do
+        if let Some((room, thread)) = md::app_target(url).filter(|(r, _)| self.rooms.iter().any(|x| &x.room_id == r)) {
+            if self.room_id.as_deref() != Some(room.as_str()) {
+                self.open_room(&room);
+            }
+            match thread {
+                Some(t) if self.room_id.as_deref() == Some(room.as_str()) => self.go(View::Epic(t)),
+                None => self.go(View::Main),
+                Some(_) => {}
+            }
+            return;
+        }
         if let Some(web) = bridge::safe_link(url) {
             let _ = open_url(&web);
         } else if let Some(name) = apps::card_link(url) {
@@ -1404,6 +1418,9 @@ impl App {
             if demo == "orphan-review" {
                 self.comp.review = Some(("5e0000ff".into(), String::new()));
             }
+        }
+        if demo == "attach-failed" {
+            self.comp.seed_failed(&room, "notas.txt", "failed");
         }
         if demo == "sending" || demo == "failed" {
             let item = outbox::Item::new(&thread, DEMO_TEXT, vec![], None);
@@ -3358,6 +3375,7 @@ impl App {
         };
         md::set_mentions(&room.members, &self.me); // whose @handles light up in the messages below
         md::set_epics(room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
+        md::set_places(&jobs::origin(), &room.room_id, self.rooms.iter().map(|r| (r.room_id.clone(), r.title.clone(), r.icon))); // app link chips
         if self.scroll_to.is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(10)) {
             self.scroll_to = None;
         }
@@ -3588,7 +3606,7 @@ impl App {
                         } else if agent || is_vibe {
                             md::chat(ui, &text, p);
                         } else if !text.is_empty() {
-                            md::label(ui, md::person_text(&text, p));
+                            md::person(ui, &text, p);
                         }
                         if m.edited && !m.deleted {
                             ui.label(RichText::new("(editada)").size(12.0).color(p.muted_fg));
