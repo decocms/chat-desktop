@@ -180,15 +180,17 @@ pub(crate) fn field(ui: &mut egui::Ui, text: &mut String, hint: &str, id: &str, 
 
 impl App {
     /// A write as the person; the bench's probe records it instead (it never writes).
-    pub(crate) fn person_write(&mut self, kind: &'static str, what: String, f: impl FnOnce(&mut crate::person::Person) -> anyhow::Result<Value> + Send + 'static) {
+    /// False: a probe that doesn't write swallowed it (nothing will answer).
+    pub(crate) fn person_write(&mut self, kind: &'static str, what: String, f: impl FnOnce(&mut crate::person::Person) -> anyhow::Result<Value> + Send + 'static) -> bool {
         if let Some(p) = &self.probe {
             self.nav.swallowed = Some(format!("{kind} {what}"));
             if !crate::actions::probe_writes(&p.name) {
-                return;
+                return false;
             }
         }
         self.nav.busy = true;
         self.nav.jobs.write(Job::Write(kind), jobs::origin(), f);
+        true
     }
 
     /// Once a frame, before drawing: job answers, ⌘K, Esc.

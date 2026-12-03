@@ -22,11 +22,40 @@ fn base(disk: bool) -> Option<PathBuf> {
     std::env::var_os("DECO_CACHE_DIR").map(PathBuf::from).or_else(|| disk.then(dirs::cache_dir).flatten().map(|d| d.join("deco-chat-desktop")))
 }
 
-/// Sign-out: every account's rooms leave this device (the replica's `clear`).
-pub fn clear_all() {
-    if let Some(b) = base(true) {
-        let _ = std::fs::remove_dir_all(b.join("rooms"));
+/// An account's directory under `base`.
+fn account_dir(base: &std::path::Path, me: &str) -> PathBuf {
+    base.join("rooms").join(me.replace(['/', '\\'], "_"))
+}
+
+/// The marker `logout` leaves for the app (running now or started later): the account that signed out ("" when the
+/// command couldn't tell).
+fn marker() -> Option<PathBuf> {
+    base(true).map(|b| b.join("signed_out"))
+}
+
+/// Sign-out (`deco-chat-desktop logout`): `me`'s rooms leave this device (the replica's `clear`, that account only) and
+/// the app is told (`signed_out`), so a running one doesn't write them back and the next one doesn't read its rail.
+pub fn sign_out(me: Option<&str>) {
+    let Some(b) = base(true) else { return };
+    if let Some(me) = me.filter(|m| !m.is_empty()) {
+        let _ = std::fs::remove_dir_all(account_dir(&b, me));
     }
+    let _ = std::fs::create_dir_all(&b);
+    let _ = std::fs::write(b.join("signed_out"), me.unwrap_or(""));
+}
+
+/// `logout` ran since: the account it named (maybe "").
+pub fn signed_out() -> Option<String> {
+    std::fs::read_to_string(marker()?).ok()
+}
+
+/// The app acted on the sign-out: `me`'s rooms (the one it showed) are gone, and the marker with them.
+pub fn signed_out_done(me: &[&str]) {
+    let Some(b) = base(true) else { return };
+    for m in me.iter().filter(|m| !m.is_empty()) {
+        let _ = std::fs::remove_dir_all(account_dir(&b, m));
+    }
+    let _ = std::fs::remove_file(b.join("signed_out"));
 }
 
 fn expired(f: &std::path::Path) -> bool {
@@ -45,7 +74,7 @@ impl Rooms {
     /// The cache of `me`'s rooms; on disk only when `disk` (not the bench or scripted runs) and the account is known.
     /// `DECO_CACHE_DIR=<dir>` puts it in `<dir>/rooms/` instead, in any run (the offline test).
     pub fn new(me: &str, disk: bool) -> Self {
-        Self::at(base(disk).filter(|_| !me.is_empty()).map(|d| d.join("rooms").join(me.replace(['/', '\\'], "_"))))
+        Self::at(base(disk).filter(|_| !me.is_empty()).map(|d| account_dir(&d, me)))
     }
 
     pub fn at(dir: Option<PathBuf>) -> Self {
@@ -97,13 +126,7 @@ impl Rooms {
                 }
             }
         }
-        let Ok(entries) = std::fs::read_dir(&dir) else { return };
-        let mut files: Vec<_> = entries.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
-        files.sort_by(|a, b| b.0.cmp(&a.0));
-        let old = |t: &std::time::SystemTime| t.elapsed().is_ok_and(|age| age > EXPIRY);
-        for (_, f) in files.into_iter().enumerate().filter(|(i, (t, _))| *i >= KEEP_FILES || old(t)).map(|(_, x)| x) {
-            let _ = std::fs::remove_file(f); // a cache file: nothing of the person's is lost
-        }
+        prune(&dir);
     }
 
     /// The rooms in memory, newest first (the menu bar panel's online people and its chart).
@@ -119,6 +142,28 @@ impl Rooms {
     fn file(&self, id: &str) -> Option<PathBuf> {
         let safe = id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') && !id.is_empty();
         Some(self.dir.as_ref()?.join(format!("{id}.json"))).filter(|_| safe)
+    }
+}
+
+/// The newest `KEEP_FILES` rooms of the last `EXPIRY` stay; a `.tmp` a write left behind (a crash between write and
+/// rename) goes after an hour. Only `.json` files count.
+fn prune(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut files = vec![];
+    for e in entries.flatten() {
+        let (path, Some(t)) = (e.path(), e.metadata().ok().and_then(|m| m.modified().ok())) else { continue };
+        match path.extension().and_then(|x| x.to_str()) {
+            Some("json") => files.push((t, path)),
+            Some("tmp") if t.elapsed().is_ok_and(|age| age > std::time::Duration::from_secs(3600)) => {
+                let _ = std::fs::remove_file(path);
+            }
+            _ => {}
+        }
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    let old = |t: &std::time::SystemTime| t.elapsed().is_ok_and(|age| age > EXPIRY);
+    for (_, f) in files.into_iter().enumerate().filter(|(i, (t, _))| *i >= KEEP_FILES || old(t)).map(|(_, x)| x) {
+        let _ = std::fs::remove_file(f); // a cache file: nothing of the person's is lost
     }
 }
 
@@ -168,5 +213,46 @@ mod tests {
         assert!(Rooms::at(Some(dir.join("ana@x.test"))).take("open").is_none());
         assert!(!f.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_cap_counts_rooms_only_and_old_tmp_files_go() {
+        let dir = std::env::temp_dir().join(format!("deco-rooms-prune-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+        for i in 0..KEEP_FILES + 3 {
+            std::fs::write(dir.join(format!("r{i}.tmp")), "").unwrap();
+        }
+        std::fs::File::options().write(true).open(dir.join("r0.tmp")).unwrap().set_modified(hour_ago).unwrap();
+        for i in 0..3 {
+            std::fs::write(dir.join(format!("r{i}.json")), "{}").unwrap();
+        }
+        prune(&dir);
+        assert!(dir.join("r2.json").exists(), "{} .tmp files don't push rooms out", KEEP_FILES + 3);
+        assert!(!dir.join("r0.tmp").exists(), "a .tmp an hour old goes");
+        assert!(dir.join("r1.tmp").exists(), "a fresh one may be a write in flight");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sign_out_takes_that_accounts_rooms_only() {
+        let base = std::env::temp_dir().join(format!("deco-rooms-signout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for me in ["ana@x.test", "bia@x.test"] {
+            std::fs::create_dir_all(account_dir(&base, me)).unwrap();
+            std::fs::write(account_dir(&base, me).join("r.json"), "{}").unwrap();
+        }
+        // SAFETY: tests touching DECO_CACHE_DIR run in this one test only
+        unsafe { std::env::set_var("DECO_CACHE_DIR", &base) };
+        sign_out(Some("ana@x.test"));
+        assert!(!account_dir(&base, "ana@x.test").exists());
+        assert!(account_dir(&base, "bia@x.test").join("r.json").exists(), "another account's rooms stay");
+        assert_eq!(signed_out().as_deref(), Some("ana@x.test"));
+        signed_out_done(&["bia@x.test"]);
+        assert_eq!(signed_out(), None);
+        assert!(!account_dir(&base, "bia@x.test").exists(), "the app clears the account it showed");
+        unsafe { std::env::remove_var("DECO_CACHE_DIR") };
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

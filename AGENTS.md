@@ -150,7 +150,8 @@ In this repo:
   (`POST /api/books/<id>/request`, lets you in, the room opens); opening it marks them seen (`POST /api/org/rooms/seen`).
 - The rail's 📖 (room_menu.rs `open_guide`, web RailButton book-open-01): `GET /guide` as the person, which makes or
   updates your "deco.chat docs" room and redirects to it; the landing `/b/<id>` opens like a link. Room cache
-  (rooms.rs): every visited room on disk for 7 days (the web replica's expiry, 300 at most), `logout` deletes them;
+  (rooms.rs): every visited room on disk for 7 days (the web replica's expiry, 300 at most), `logout` deletes that account's and leaves `signed_out`, so the app (open or next launch) drops its rail, order
+  and rooms and doesn't write them back;
   no resume yet (the replica's `room.get` with since/at/eh/rev needs `/realtime` + `/api/rpc`).
 - `src/inbox.rs`: the web's Inbox (application/homeInboxLists.ts + roomInboxModel.ts, shared/threadWait.ts), no egui:
   `GET /api/inbox` read leniently (`#[serde(default)]`, unknown fields ignored, a row that doesn't read is dropped) with

@@ -448,6 +448,8 @@ struct App {
     folders: Vec<rail::Folder>,
     /// The rail's folders on screen: open ones, a drag, a change not yet saved (folders.rs).
     rail_ui: folders::RailUi,
+    /// `logout` ran (rooms::signed_out): nothing of the rail or rooms is written until an account comes back (/api/me).
+    signed_out: bool,
     /// The rail's Salas da empresa (company.rs).
     company: company::Company,
     room_menu: room_menu::RoomMenuUi,
@@ -675,7 +677,10 @@ impl App {
         let (tx, rx) = spawn_worker(cc.egui_ctx.clone());
         tx.send(Cmd::Inbox).ok();
         // The last rail and room, drawn on the first frame while the network refreshes them (herdr's snapshot).
-        let cache: Cache = cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, CACHE_KEY)).unwrap_or_default();
+        // `logout` ran: the signed-out account's rail, room and order are not read (the first save removes them)
+        let signed_out = rooms::signed_out().is_some();
+        let kept = || cc.storage.filter(|_| cache_on() && !signed_out);
+        let cache: Cache = kept().and_then(|s| eframe::get_value(s, CACHE_KEY)).unwrap_or_default();
         let saved = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(THEME_KEY)).unwrap_or_else(|| "auto".into());
         let theme = std::env::var("DECO_THEME").ok().filter(|t| t == "light" || t == "dark").unwrap_or(saved);
         set_theme(&cc.egui_ctx, &theme);
@@ -685,7 +690,7 @@ impl App {
         }
         let mut rooms_cache = rooms::Rooms::new(&cache.me, cache_on());
         let room = room_id.as_deref().and_then(|id| rooms_cache.take(id));
-        let warm: Vec<String> = cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<Vec<String>>(s, switcher::MRU_KEY)).unwrap_or_default();
+        let warm: Vec<String> = kept().and_then(|s| eframe::get_value::<Vec<String>>(s, switcher::MRU_KEY)).unwrap_or_default();
         let warm: Vec<String> = warm.into_iter().filter(|r| Some(r) != room_id.as_ref()).take(live::PEEKS).collect();
         if !warm.is_empty() {
             tx.send(Cmd::Warm(warm)).ok();
@@ -707,7 +712,8 @@ impl App {
             folders: cache.folders,
             room_menu: room_menu::RoomMenuUi::new(),
             company: Default::default(),
-            rail_ui: folders::RailUi::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default()),
+            signed_out,
+            rail_ui: folders::RailUi::new(kept().and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default()),
             room_id,
             room,
             cache: rooms_cache,
@@ -738,7 +744,7 @@ impl App {
             scroll_to: None,
             flash: None,
             link_file: None,
-            room_views: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
+            room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             to_bottom: true,
             swipe: f32::NAN,
             doc_w: DOC_DEFAULT,
@@ -762,7 +768,7 @@ impl App {
             doc: Default::default(),
             board: Default::default(),
             switcher: switcher::Switcher {
-                mru: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, switcher::MRU_KEY)).unwrap_or_default(),
+                mru: kept().and_then(|s| eframe::get_value(s, switcher::MRU_KEY)).unwrap_or_default(),
                 pinned: std::env::var_os("DECO_SWITCHER").is_some(),
                 ..Default::default()
             },
@@ -1180,6 +1186,10 @@ impl App {
                     }
                 }
                 Ev::Me(e) => {
+                    // signed in again (/api/me answered a session): the cache is this account's again
+                    if std::mem::take(&mut self.signed_out) && self.me == e {
+                        self.cache = rooms::Rooms::new(&e, cache_on());
+                    }
                     if self.me != e {
                         if !self.me.is_empty() {
                             // another account than the cached one: drop its rooms (its disk cache stays under its email)
@@ -1940,6 +1950,26 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // `logout` ran (now, or before this launch): its account's rail, order and rooms go and aren't written back
+        if let Some(who) = rooms::signed_out() {
+            for k in [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY] {
+                storage.remove_string(k);
+            }
+            rooms::signed_out_done(&[who.as_str(), self.me.as_str()]);
+            self.cache = rooms::Rooms::at(None);
+            // this process's own copy of the session goes too: the app is signed out, not only the command
+            Person::forget(&jobs::origin());
+            self.signed_out = true;
+        }
+        if self.signed_out {
+            // what isn't the account's still saves: the theme, drafts, notification state
+            if cache_on() && std::env::var_os("DECO_THEME").is_none() {
+                storage.set_string(THEME_KEY, self.theme.clone());
+            }
+            self.comp.save(storage, &self.draft);
+            self.notify.save(storage);
+            return;
+        }
         if cache_on() && !self.me.is_empty() {
             let room_id = self.room_id.clone();
             eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room_id, name: self.my_name.clone(), folders: self.folders.clone() });
@@ -4721,8 +4751,12 @@ fn main() -> eframe::Result {
     // `deco-chat-desktop logout`: forget the person session of this server (its file).
     if args.len() == 2 && args[1] == "logout" {
         let origin = person_origin(&Client::from_cli_session().map(|c| c.origin).unwrap_or_else(|_| "https://chat.decocms.com".into()));
+        // whose rooms these are, asked before the session goes (offline: the app clears the account it shows)
+        let me = person::with(&origin, |pe| pe.get("/api/me")).ok().and_then(|v| v["email"].as_str().map(String::from));
         Person::forget(&origin);
-        rooms::clear_all(); // the rooms kept on this device go with the session (web replica: one per account, cleared on sign-out)
+        // that account's rooms leave this device (web replica: one per account, cleared on sign-out); the app, open now
+        // or started later, drops its rail and doesn't write them back (rooms::signed_out)
+        rooms::sign_out(me.as_deref());
         println!("ok");
         return Ok(());
     }

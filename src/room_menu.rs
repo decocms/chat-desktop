@@ -212,8 +212,10 @@ impl App {
     /// The rail's 📖 (web RailButton book-open-01 → `/guide`): your "deco.chat docs" room, made or brought up to this
     /// version by the server, which redirects to it.
     pub(crate) fn open_guide(&mut self) {
-        self.room_menu.guide_wait = true;
-        self.person_write("guide", String::new(), |pe| Ok(json!({ "url": pe.landing("/guide")? })));
+        if self.room_menu.guide_wait {
+            return; // asked already: one GET /guide at a time
+        }
+        self.room_menu.guide_wait = self.person_write("guide", String::new(), |pe| Ok(json!({ "url": pe.landing("/guide")? })));
     }
 
     /// `/guide` answered: open the room it went to (and read /api/me, where a new guide room shows up).
