@@ -1659,6 +1659,11 @@ impl App {
         self.nav_frame(&ctx);
         let p = palette(&ctx);
         apply_visuals(&ctx, &p);
+        if ds::gallery::enabled() {
+            ds::gallery::show(ui, &p, ctx.theme() == egui::Theme::Dark);
+            self.maybe_screenshot(&ctx);
+            return;
+        }
         // No half-working app: a normal launch reads and writes as the person or shows the login (scripted runs keep /mcp).
         // `DECO_LOGIN_SCREEN=1`: show it in a scripted run too (screenshots of the screen itself).
         let gate = cache_on() || std::env::var_os("DECO_LOGIN_SCREEN").is_some();
@@ -3500,6 +3505,8 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             ctx.request_repaint_after(Duration::from_millis(200));
+        } else if ds::gallery::enabled() && t0.elapsed() > Duration::from_secs(1) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
         } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some() || (self.nav.home && self.inbox.data.is_some())) && t0.elapsed() > Duration::from_secs(6) {
             if std::env::var_os("DECO_SCREENCAPTURE").is_some() {
                 let r = ctx.input(|i| i.viewport().outer_rect).unwrap_or(egui::Rect::ZERO);
@@ -3961,7 +3968,7 @@ fn main() -> eframe::Result {
     let size = std::env::var("DECO_SIZE")
         .ok()
         .and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])))
-        .unwrap_or([1360.0, 860.0]);
+        .unwrap_or(if ds::gallery::enabled() { ds::gallery::SIZE } else { [1360.0, 860.0] });
     // Scripted runs (the benches, screenshots, probes) never take the keyboard from the person at the Mac: no Dock icon,
     // never frontmost, the window opens without focus.
     // `DECO_NOTIFY_DEMO=1` keeps the Dock icon (its badge is what it shows), still without taking focus.

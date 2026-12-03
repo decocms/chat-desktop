@@ -2,11 +2,12 @@
 //! color tokens (light/dark), the radius, type and weight scales as the web redefines them, and the spacing unit.
 //! `theme::Palette` reads its colors from here; new code takes radii, sizes and weights from here too.
 
+pub mod gallery;
 pub mod tokens;
 
 use egui::{FontFamily, FontId};
 
-pub use tokens::{radius, weight};
+pub use tokens::{SPACING, radius, text, weight};
 
 /// The egui family for a weight. Inter is embedded at 400, 500 and 600 (the only weights the web uses: its
 /// `font-medium` and `font-semibold` are both 500, `font-bold` is 600); anything else snaps to the nearest one.
@@ -30,6 +31,11 @@ pub fn italic(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(ITALIC_FAMILY.into()))
 }
 
+/// Tailwind spacing: `sp(3.0)` = `p-3` = 12 px.
+pub const fn sp(n: f32) -> f32 {
+    n * SPACING
+}
+
 /// Font family names installed by main.rs `install_fonts`.
 pub const MEDIUM_FAMILY: &str = "medium";
 pub const SEMIBOLD_FAMILY: &str = "semibold";
@@ -37,7 +43,7 @@ pub const ITALIC_FAMILY: &str = "italic";
 
 #[cfg(test)]
 mod tests {
-    use super::tokens::{self, text};
+    use super::tokens;
     use super::*;
     use sha2::{Digest, Sha256};
 
@@ -76,6 +82,7 @@ mod tests {
         assert_eq!((text::XS.size, text::XS.line_height), (12.0, 16.0));
         assert_eq!((text::SM.size, text::SM.line_height), (14.0, 20.0));
         assert_eq!((text::BASE.size, text::BASE.line_height), (15.0, 23.0));
+        assert_eq!(sp(3.0), 12.0);
         assert_eq!(family(weight::SEMIBOLD), family(weight::MEDIUM));
         assert_ne!(family(weight::BOLD), family(weight::MEDIUM));
         assert_eq!(family(weight::REGULAR), FontFamily::Proportional);
