@@ -103,6 +103,11 @@ fn wheel(at: Pos2, delta: Vec2) -> Vec<Vec<Event>> {
 }
 
 impl Probe {
+    /// Steps still to feed (or not started): a screenshot waits for the script.
+    pub fn running(&self) -> bool {
+        self.frames.as_ref().is_none_or(|f| !f.is_empty())
+    }
+
     pub fn from_env() -> Option<Self> {
         let name = std::env::var("DECO_PROBE").ok()?;
         Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None })
@@ -167,6 +172,16 @@ impl Probe {
                 Some(wait(3))
             }
             "composer_emoji_picker" => Some([tap("emoji_button"), wait(3), tap("emoji_first"), wait(3)].concat()),
+            // composer states for DECO_SCREENSHOT side by side with the web (no verdict: the picture is the check)
+            "shot_composer_focus" => Some([wait(30), tap("composer"), wait(3)].concat()),
+            "shot_menu" => Some([wait(30), tap("composer_more"), wait(3), vec![Step::Hover("composer_mention_item")], wait(4)].concat()),
+            "shot_emoji" => Some([wait(30), tap("emoji_button"), wait(4)].concat()),
+            "shot_emoji_empty" => Some([wait(30), tap("emoji_button"), wait(3), text("zzqqxx"), wait(4)].concat()),
+            "shot_mention_list" => Some([wait(30), tap("composer"), text("@"), wait(4)].concat()),
+            "shot_mention_pill" => Some([wait(30), tap("composer"), text("@bia "), wait(2), steps(key(Key::Escape, Modifiers::NONE)), wait(3)].concat()),
+            "shot_room_list" => Some([wait(30), tap("composer"), text("#"), wait(4)].concat()),
+            "shot_edit" => Some([wait(30), tap("composer"), wait(2), steps(key(Key::ArrowUp, Modifiers::NONE)), wait(6)].concat()),
+            "shot_poll" => Some([wait(30), tap("composer_more"), wait(3), tap("composer_poll"), wait(6)].concat()),
             "composer_mention" => Some([tap("composer"), text("@ro"), wait(3), enter(), wait(2)].concat()),
             "composer_draft_per_thread" => Some(
                 [tap("composer"), text("rascunho do bench"), wait(2), tap("epic_row"), wait(4), tap("composer"), text("x"), wait(2), cmd(Key::OpenBracket), wait(4)].concat(),

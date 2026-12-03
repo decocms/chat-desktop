@@ -43,9 +43,14 @@ pub struct Acts {
     editing: Option<(i64, String, bool)>,
     /// The edit was opened with ↑ from the composer: closing it gives the composer its focus back (web editing.ts returnTo).
     return_to_composer: bool,
+    /// The edit box's emoji picker, open with its search.
+    edit_emoji: Option<String>,
     /// The emoji picker / the ⋯ menu open on this message's toolbar, and the popup's rect.
     picker: Option<(i64, Rect)>,
     more: Option<(i64, Rect)>,
+    /// What was just copied from a message's toolbar (message, from the bar itself rather than ⋯, when): its button
+    /// says "Copiado" with a check for 1.5 s (web MessageActions `copied`).
+    copied: Option<(i64, bool, f64)>,
     pub(crate) confirm: Option<Confirm>,
     /// Picked options of a multi-choice question, by message.
     picks: HashMap<i64, Vec<i32>>,
@@ -208,9 +213,16 @@ impl App {
         let can_delete = !m.deleted && thread.is_none() && (mine || owner);
         let can_react = !m.deleted && m.from != "@vibe" && m.tag.as_deref() != Some("reminder");
         let mut items: Vec<(Bar, String)> = vec![];
+        let now = ui.input(|i| i.time);
+        let copied = self.acts.copied.filter(|c| c.0 == m.id && now - c.2 < 1.5).map(|c| c.1);
+        if copied.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        let reacted = |e: &str| m.reactions.as_ref().and_then(|r| r.get(e)).and_then(|w| w.as_array()).is_some_and(|w| w.iter().any(|x| x == &me));
         if can_react {
             for e in toolbar_reactions(m, &me) {
-                items.push((Bar::React(e.clone()), e));
+                let tip = if reacted(&e) { trf("Tirar sua reação {emoji}", &[("emoji", &e)]) } else { trf("Reagir com {emoji}", &[("emoji", &e)]) };
+                items.push((Bar::React(e), tip));
             }
             items.push((Bar::Picker, tr("Mais reações").into()));
         }
@@ -225,7 +237,7 @@ impl App {
                 items.push((Bar::Thread, thread_tip.into()));
             }
         } else {
-            items.push((Bar::Copy, tr("Copiar texto").into()));
+            items.push((Bar::Copy, tr(if copied == Some(true) { "Copiado" } else { "Copiar texto" }).into()));
         }
         // the ⋯ menu: what the bar left out (web menuGroups), delete last
         let menu: Vec<(&str, &str)> = [
@@ -240,7 +252,7 @@ impl App {
         .map(|x| (x.1, x.2))
         .collect();
         if !menu.is_empty() {
-            items.push((Bar::More, tr("Mais ações").into()));
+            items.push((Bar::More, tr(if copied == Some(false) { "Copiado" } else { "Mais ações" }).into()));
         }
         let n = items.len();
         let size = vec2(4.0 + n as f32 * 30.0 + if split > 0 { 9.0 } else { 0.0 } + 2.0, 36.0);
@@ -264,11 +276,11 @@ impl App {
                 }
                 let r = Rect::from_min_size(pos2(x, rect.top() + 4.0), Vec2::splat(28.0));
                 x += 30.0;
-                let resp = ui.interact(r, egui::Id::new(("tb", m.id, i)), Sense::click()).ds_tip(Tip::new(tip.as_str()).group("message_actions"));
+                let resp = ui.interact(r, egui::Id::new(("tb", m.id, i)), Sense::click()).ds_tip(Tip::new(tip.as_str()).group("message_actions").keep_on_click());
                 let open = matches!(item, Bar::Picker) && self.acts.picker.is_some_and(|x| x.0 == m.id)
                     || matches!(item, Bar::More) && self.acts.more.is_some_and(|x| x.0 == m.id);
                 let yours = match item {
-                    Bar::React(e) => m.reactions.as_ref().and_then(|r| r.get(e)).and_then(|w| w.as_array()).is_some_and(|w| w.iter().any(|x| x == &me)),
+                    Bar::React(e) => reacted(e),
                     _ => false,
                 };
                 if yours {
@@ -299,11 +311,11 @@ impl App {
                         "tb_thread".into()
                     }
                     Bar::Copy => {
-                        icons::paint(ui.painter(), r, Icon::Copy, 16.0, fg);
+                        icons::paint(ui.painter(), r, if copied == Some(true) { Icon::Check } else { Icon::Copy }, 16.0, fg);
                         "tb_copy".into()
                     }
                     Bar::More => {
-                        icons::paint(ui.painter(), r, Icon::MoreH, 16.0, fg);
+                        icons::paint(ui.painter(), r, if copied == Some(false) { Icon::Check } else { Icon::MoreH }, 16.0, fg);
                         "tb_more".into()
                     }
                 };
@@ -379,10 +391,16 @@ impl App {
             if let Some(k) = chosen {
                 self.acts.more = None;
                 match k {
-                    "copy" => ui.ctx().copy_text(copy.to_string()),
+                    "copy" => {
+                        ui.ctx().copy_text(copy.to_string());
+                        self.acts.copied = Some((m.id, false, now));
+                    }
                     "thread" => self.thread_from(m, thread.clone()),
                     "edit" => (self.acts.editing, self.acts.return_to_composer) = (Some((m.id, m.text.clone(), true)), false),
-                    "link" => ui.ctx().copy_text(message_link(&crate::jobs::origin(), &room.room_id, m.epic_id.as_deref(), m.id)),
+                    "link" => {
+                        ui.ctx().copy_text(message_link(&crate::jobs::origin(), &room.room_id, m.epic_id.as_deref(), m.id));
+                        self.acts.copied = Some((m.id, false, now));
+                    }
                     _ => self.acts.confirm = Some(Confirm::Delete(m.id)),
                 }
             } else if shown.close {
@@ -409,7 +427,10 @@ impl App {
             }
             Some(Bar::Edit) => (self.acts.editing, self.acts.return_to_composer) = (Some((m.id, m.text.clone(), true)), false),
             Some(Bar::Thread) => self.thread_from(m, thread),
-            Some(Bar::Copy) => ui.ctx().copy_text(copy.to_string()),
+            Some(Bar::Copy) => {
+                ui.ctx().copy_text(copy.to_string());
+                self.acts.copied = Some((m.id, true, now));
+            }
             None => {}
         }
         covered
@@ -534,16 +555,64 @@ impl App {
                 })
             });
         }
-        let r = Frame::new()
+        // MessageEditor: pt-0.5 space-y-1; the box rounded-xl bg-muted py-1 pr-1 pl-3, an inset input ring while
+        // focused; the text 14 px on 24 px lines (my-1) and the 🙂 IconButton at the bottom right
+        ui.add_space(2.0);
+        let mut emoji_rect = Rect::NOTHING;
+        let shown = Frame::new()
             .fill(p.muted)
-            .corner_radius(radius::CONTROL)
-            .stroke(Stroke::new(1.0, if focused { p.subtle_fg } else { p.input }))
-            .inner_margin(Margin::symmetric(10, 6))
+            .corner_radius(radius::XL)
+            .stroke(Stroke::new(1.0, if focused || self.acts.edit_emoji.is_some() { p.input } else { Color32::TRANSPARENT }))
+            .inner_margin(Margin { left: 11, right: 3, top: 3, bottom: 3 })
             .show(ui, |ui| {
-                ui.add(egui::TextEdit::multiline(&mut text).id(box_id).frame(Frame::NONE).font(FontId::proportional(14.0)).desired_rows(1).desired_width(w - 20.0))
-            })
-            .inner;
-        self.hits.insert("edit_box".into(), r.rect);
+                ui.set_width(w - 2.0 - 14.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let font = FontId::proportional(14.0);
+                    let row_h = ui.fonts_mut(|f| f.row_height(&font));
+                    let pad_y = ((32.0 - row_h) / 2.0).round().max(0.0) as i8;
+                    let te = egui::TextEdit::multiline(&mut text)
+                        .id(box_id)
+                        .frame(Frame::NONE.inner_margin(Margin::symmetric(0, pad_y)))
+                        .font(font)
+                        .min_size(vec2(0.0, 32.0))
+                        .desired_rows(1)
+                        .desired_width(ui.available_width() - 32.0 - 4.0)
+                        .show(ui);
+                    let em = ui.add(
+                        Button::icon(Icon::Smile, tr("Emoji"))
+                            .variant(Variant::Ghost)
+                            .size(crate::ds::button::Size::Icon)
+                            .color(p.muted_fg)
+                            .hover(crate::ds::colors(ui.ctx()).secondary_hover, p.foreground),
+                    );
+                    emoji_rect = em.rect;
+                    if em.clicked() {
+                        self.acts.edit_emoji = if self.acts.edit_emoji.is_some() { None } else { Some(String::new()) };
+                    }
+                    te
+                })
+                .inner
+            });
+        let out = shown.inner;
+        let r = out.response.clone();
+        self.hits.insert("edit_box".into(), shown.response.rect);
+        if let Some(mut q) = self.acts.edit_emoji.take() {
+            let (pick, dismissed) = crate::composer::emoji_popover(ui.ctx(), "edit_emoji", emoji_rect, &mut q, p, &mut self.hits);
+            match pick {
+                Some(e) => {
+                    let at = out.cursor_range.map_or(text.chars().count(), |c| c.primary.index.0);
+                    let to = crate::composer::splice(&mut text, at, at, e);
+                    if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), box_id) {
+                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(to))));
+                        st.store(ui.ctx(), box_id);
+                    }
+                    r.request_focus();
+                }
+                None if !dismissed => self.acts.edit_emoji = Some(q),
+                None => {}
+            }
+        }
         if first {
             r.request_focus();
             if let Some(mut s) = egui::TextEdit::load_state(ui.ctx(), box_id) {
@@ -552,7 +621,30 @@ impl App {
                 s.store(ui.ctx(), box_id);
             }
         }
-        ui.label(RichText::new(tr("esc para cancelar · enter para salvar")).size(12.0).color(p.muted_fg));
+        // "esc para cancelar • enter para salvar": text-xs muted, cancelar and salvar text-link buttons (underline on hover)
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let plain = |ui: &mut egui::Ui, t: &str| {
+                ui.label(RichText::new(t).size(12.0).color(p.muted_fg));
+            };
+            let link = |ui: &mut egui::Ui, t: &str, hit: &str, hits: &mut HashMap<String, Rect>| {
+                let g = ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(12.0), p.link);
+                let (r, resp) = ui.allocate_exact_size(g.size(), Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.painter().galley(r.min, g, p.link);
+                if resp.hovered() {
+                    let y = r.bottom() - 1.0;
+                    ui.painter().line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.0, p.link));
+                }
+                hits.insert(hit.into(), r);
+                resp.clicked()
+            };
+            plain(ui, &format!("{} ", tr("esc para")));
+            cancel |= link(ui, tr("cancelar"), "edit_cancel", &mut self.hits);
+            plain(ui, &format!(" • {} ", tr("enter para")));
+            save |= link(ui, tr("salvar"), "edit_save", &mut self.hits);
+        });
         // ponytail: act() is fire-and-forget, so a failed save can't keep the box open with its error as the web does
         let closed = cancel || save && !text.trim().is_empty();
         if save {
