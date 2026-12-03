@@ -338,14 +338,17 @@ In this repo:
   environment (never a normal launch) and logs its pid. Why not Velopack: its `vpk` packer is a .NET tool, it builds its
   own bundle and .pkg, and asks for a signed, notarized app; this is ~300 lines on crates already in the tree. Only
   arm64 releases are published: an x86_64 build has no default feed (off unless `DECO_UPDATE_FEED`).
-- `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
+- `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt → pt-BR, anything else or
+  unset → English). Every `tr("…")`/`trf("…")` literal in src/ needs its English row in `TABLE` (a test checks).
 - `src/ds/`: the design system's foundations. `tokens.rs` is generated (`bun scripts/gen-tokens.ts`) from vendored
   copies of decocms/chat `scripts/data/studio-tokens.json` and `web/styles/tailwind.css` (`assets/ds/`, README there):
   67 colour tokens light/dark, the web's own scales (radius `xl` 14, `control` 10, `surface` 16, `button` pill; text
   2xs 11/16 … base 15/23; `font-semibold` = 500, `font-bold` = 600) and the 4 px spacing unit. `cargo test` fails when
   it drifts from its sources. `ds::font(size, weight)` picks Inter 400/500/600 (`md::semibold` = 500, `md::bold` = 600
-  only where the web says `font-bold`), `ds::italic` the real italic; radii come from `ds::radius`. `src/theme.rs`: the
-  palette the UI uses, read from those tokens. `src/md.rs`: small Markdown.
+  only where the web says `font-bold`), `ds::italic` the real italic; radii come from `ds::radius`.
+  Text laid out at a `line_height` is placed with `ds::text_pos` (or `ds::half_leading`): egui puts the baseline at the
+  font's ascent and all of the leading below it, a browser splits it in half; without it a 14/20 label sat 1.5 px high.
+  `src/theme.rs`: the palette the UI uses, read from those tokens. `src/md.rs`: small Markdown.
   `ds::tooltip` is the web's Tooltip (chat-ux `areas/ds/tooltip.md`): `resp.ds_tooltip(text)` (top, offset 0, the
   web's IconButton), `.ds_tooltip_side(text, Side::Right, 8.0)` (the rail), `.ds_tip(Tip::stack(..)/Tip::new(..).lead(e))`
   for the rail tile's and the reaction's richer content. Inverted box, arrow, no delay, opens on hover or keyboard focus,

@@ -13,7 +13,7 @@ use super::menu::{Item, Kind, Menu};
 use super::popover::{self, Popover};
 use super::tokens::{self, COLOR_NAMES};
 use super::tooltip::{self, Side, Tip};
-use super::{font, italic, radius, sp, text, weight};
+use super::{font, italic, radius, sp, text, text_pos, weight};
 use crate::icons::Icon;
 use crate::theme::Palette;
 use egui::text::{LayoutJob, TextFormat};
@@ -134,7 +134,7 @@ pub fn show(ui: &mut Ui, p: &Palette, dark: bool) {
         job.wrap.max_width = right - left - label_w;
         job.wrap.max_rows = 1;
         let g = painter.layout_job(job);
-        painter.galley(pos2(left + label_w, row.center().y - g.size().y / 2.0), g, p.foreground);
+        painter.galley(text_pos(left + label_w, row.center().y, &g), g, p.foreground);
         y += t.line_height + 3.0;
     }
     y += sp(4.0);

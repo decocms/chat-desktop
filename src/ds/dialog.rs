@@ -17,7 +17,7 @@
 use super::button::{Button, Size as BtnSize};
 use super::elevation;
 use super::motion::{self, DIALOG_SECS, EASE, EASE_DIALOG, FLOAT_SECS, Leave, reduce_motion};
-use super::{colors, font, is_dark, text, weight};
+use super::{colors, font, half_leading, is_dark, text, weight};
 use crate::icons::Icon;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Align2, Area, Context, Id, Key, Layout, LayerId, Order, Rect, Sense, Shape, Ui, Vec2, pos2, vec2};
@@ -179,7 +179,7 @@ impl Dialog {
                         job.wrap.max_width = w - 2.0 * PAD - if self.alert { 0.0 } else { CLOSE + 4.0 };
                         let g = ui.painter().layout_job(job);
                         let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                        ui.painter().galley(r.min, g, c.foreground);
+                        ui.painter().galley(r.min + vec2(0.0, half_leading(&g)), g, c.foreground);
                     }
                     if let Some(d) = &self.description {
                         if self.title.is_some() {
@@ -193,7 +193,7 @@ impl Dialog {
                         job.wrap.max_width = w - 2.0 * PAD;
                         let g = ui.painter().layout_job(job);
                         let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                        ui.painter().galley(r.min, g, c.muted_foreground);
+                        ui.painter().galley(r.min + vec2(0.0, half_leading(&g)), g, c.muted_foreground);
                     }
                     if has_header {
                         ui.add_space(GAP);
