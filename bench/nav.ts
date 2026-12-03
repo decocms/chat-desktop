@@ -67,8 +67,32 @@ if (!seed || !(await me()).books?.some((b: any) => b.id === seed!.room)) {
   seed = { room, loose, bias, dm, home, personFile };
   writeFileSync(seedFile, JSON.stringify(seed));
 }
-const S = seed!;
+// deep links: a long room (the linked message is far up the list) with a file
+if (!(seed as any).long) {
+  const ctxL = await browser.newContext(PT);
+  const pageL = await ctxL.newPage();
+  const { newRoom, commands, upload } = seeder(base, pageL);
+  const long = await newRoom("Conversa longa");
+  const file = await upload(long, "notas.txt", "text/plain", "Notas do bench\nlinha dois\n");
+  await commands(long, [say("main", "A decisão: lançar na quinta, com o link novo."), { ...say("main", "As notas da reunião"), files: [file] }]);
+  await commands(long, Array.from({ length: 36 }, (_, i) => say("main", `Mensagem ${i + 1} depois da decisão.`)));
+  await ctxL.close();
+  Object.assign(seed!, { long, file });
+  writeFileSync(seedFile, JSON.stringify(seed));
+}
+const S = seed! as typeof seed & { long: string; file: string };
 console.log("seed:", JSON.stringify(S));
+// the linked message: the long room's first (its id from the web's list)
+let MID = 0;
+const mid = async (p: Page) => {
+  if (!MID) {
+    await p.goto(`${base}/b/${S.long}`, { waitUntil: "networkidle" });
+    const el = p.locator("[data-chat-message]").first();
+    await el.waitFor();
+    MID = Number(await el.getAttribute("data-chat-message"));
+  }
+  return MID;
+};
 
 // ---------- the states ----------
 const W = 1360, H = 860;
@@ -83,7 +107,7 @@ const palette = async (p: Page, q: string) => {
   if (q) await box.fill(q);
   await p.waitForTimeout(1500);
 };
-const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; room?: () => string }> = {
+const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; link?: () => string }> = {
   // the room menu of a room bia owns (with news): every item
   menu: { web: (p) => menu(p, S.bias), desk: `menu:${S.bias}` },
   // your own room's: no "Sair da sala"
@@ -98,6 +122,10 @@ const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; ro
   "search-q": { web: (p) => palette(p, "bia"), desk: "search:bia" },
   "search-msg": { web: (p) => palette(p, "navegação"), desk: "search:navegação" },
   "search-none": { web: (p) => palette(p, "zzzz"), desk: "search:zzzz" },
+  // a link to a message far up a long room: the room opens there, the message lit (web: within its 1.8 s)
+  "link-msg": { web: async (p) => { await p.goto(`${base}/b/${S.long}#m${MID}`); await p.locator(`[data-chat-message="${MID}"]`).waitFor(); await p.waitForTimeout(700); }, desk: "", link: () => `${base}/b/${S.long}#m${MID}` },
+  // a link to a file: the room opens with the file in the viewer
+  "link-file": { web: async (p) => { await p.goto(`${base}/b/${S.long}#f${S.file}`); await p.waitForTimeout(2500); }, desk: "", link: () => `${base}/b/${S.long}#f${S.file}` },
 };
 
 async function web(name: string, theme: string) {
@@ -105,6 +133,7 @@ async function web(name: string, theme: string) {
   await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
   await ctx.addCookies([{ name: "vb_lang", value: "pt", url: base }]);
   const page = await ctx.newPage();
+  if (STATES[name].link) await mid(page);
   await page.goto(`${base}/b/${S.room}`, { waitUntil: "networkidle" });
   await page.locator(`[data-rail-item="${S.room}"]`).waitFor({ timeout: 20000 });
   await page.waitForTimeout(600);
@@ -125,7 +154,7 @@ async function desk(name: string, theme: string) {
   const file = join(OUT, `desk-${name}-${theme}.png`);
   rmSync(file, { force: true });
   const p = Bun.spawn([BIN], {
-    env: { ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: S.home, DECO_PERSON_FILE: S.personFile, DECO_ORIGIN: base, DECO_ROOM: S.room, DECO_SIZE: `${W}x${H}`, DECO_THEME: theme, DECO_SCREENSHOT: file, DECO_NAV: STATES[name].desk },
+    env: { ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: S.home, DECO_PERSON_FILE: S.personFile, DECO_ORIGIN: base, DECO_ROOM: S.room, DECO_SIZE: `${W}x${H}`, DECO_THEME: theme, DECO_SCREENSHOT: file, DECO_NAV: STATES[name].desk, DECO_LINK: STATES[name].link?.() ?? "" },
     stdout: "pipe", stderr: "pipe",
   });
   const t = setTimeout(() => p.kill(), 60000);

@@ -136,6 +136,14 @@ In this repo:
   (the CLI's `search` tool without a person session), 250 ms after typing stops, 2+ characters; the query marked in
   brand/30; a spinner in the field while it searches; the web's empty lines, partial-results and error rows with
   Tentar novamente; ↑↓ (the row kept in view), ↵, Esc. A message opens its thread scrolled to it.
+- `src/links.rs`: deco.chat links read like the web's router (`applicationRoute`): a link to the person's server opens
+  in the app, `/b/<id>` with `?t=`/`#e<id>` (thread), `#m<id>` (the message scrolled to the middle and lit bg-accent for
+  1.8 s, web Message `flash`), `#f<id>` (the file in the viewer once a loaded message shows it), `#doc[:thread]`,
+  `#app:<conn>[/<tool>]`; `/` and `/?inbox` the home; `/settings`, `/archived` and other servers in the browser. A bare
+  hash in a message is the open room's and keeps its thread. `DECO_LINK=<link>` opens at one on launch. No OS URL
+  scheme (the web has none to match; a macOS universal link needs an associated domain on the server).
+  `src/history.rs`: back/forward (⌘[ ⌘], the mouse's buttons, a two-finger swipe) over rooms, threads and the home,
+  like the browser's; a room + thread opened together is one step.
 - `src/inbox.rs`: the web's Inbox (application/homeInboxLists.ts + roomInboxModel.ts, shared/threadWait.ts), no egui:
   `GET /api/inbox` read leniently (`#[serde(default)]`, unknown fields ignored, a row that doesn't read is dropped) with
   the /api/me it came after (`Who`: names, DMs, your handles), made into the home's tabs. Pra você: asks (m), your
@@ -437,7 +445,7 @@ In this repo:
   Doc-embedded apps: only `room/` markers (a connection's `[[app:<cid>/<tool>]]` is plain text), no "Carregando…" /
   "Tentar de novo" states inside the frame (a failure falls back to the button), the webview is rebuilt (page state
   lost) after another room/thread or a closed pane (scrolling out only hides it), and the size select is egui's ComboBox, not the web's Select.
-- Not yet: forward, copy link, message history (owner), task delete and due
+- Not yet: message history (owner), task delete and due
   date, the emoji picker's search (a fixed grid of 32), a pending/unconfirmed state on interactive answers.
 - Uploads, new rooms, DMs, invites and pins need the person session on the server (decocms/chat#656), like posts.
 - Arquivos lists the files of the messages read_room gives (newest 40), not the room's whole file list; People without

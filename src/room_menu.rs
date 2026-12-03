@@ -193,7 +193,6 @@ impl App {
     pub(crate) fn ask_edit(&mut self, id: &str) {
         if self.room_id.as_deref() != Some(id) || self.nav.home {
             self.room_menu.edit_after_open = Some(id.into());
-            self.nav.home = false;
             self.open_room(id);
             return;
         }

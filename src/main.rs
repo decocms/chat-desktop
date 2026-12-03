@@ -31,6 +31,8 @@ use mac as os;
 use win as os;
 mod live;
 mod login;
+mod history;
+mod links;
 mod live_ui;
 mod md;
 mod native_app;
@@ -411,6 +413,9 @@ fn cache_on() -> bool {
     ["VIBEBOOK_HOME", "DECO_PROBE", "DECO_SCREENSHOT", "DECO_ORIGIN", "DECO_INBOX_DEMO"].iter().all(|k| std::env::var_os(k).is_none())
 }
 
+/// Where the window is, for back and forward: a room's view, or the home (None), like the web's history entries.
+type Place = Option<(String, View)>;
+
 #[derive(Clone, PartialEq, Debug)]
 enum View {
     Main,
@@ -489,13 +494,16 @@ struct App {
     stash: HashMap<String, (HashMap<String, DocApp>, HashMap<i64, (serde_json::Value, NativeApp)>)>,
     /// (frames, total) of the doc pane's render time once its apps are loaded.
     doc_bench: (u32, Duration),
-    /// Where back goes: (room, view) before each navigation. Back = ⌘[, the mouse back button, a two-finger swipe right.
-    history: Vec<(String, View)>,
-    /// Where forward goes: what back left (⌘], the mouse forward button, a two-finger swipe left); any new navigation
-    /// clears it, as a browser does.
-    forward: Vec<(String, View)>,
+    /// Where back goes: the place before each navigation (None: the home). Back = ⌘[, the mouse back button, a
+    /// two-finger swipe right.
+    /// Forward: ⌘], the mouse forward button, a two-finger swipe left; a new navigation clears it, as a browser does.
+    history: history::Stack<Place>,
     /// A message to bring into view (a clicked banner's), and since when.
     scroll_to: Option<(i64, Instant)>,
+    /// The message a link or a banner went to, lit `bg-accent` for 1.8 s once it is reached (web Message `flash`).
+    flash: Option<(i64, Instant)>,
+    /// A `#f<id>` link's file, opened in the viewer once the room's messages show it (given up after 10 s).
+    link_file: Option<(String, Instant)>,
     /// The thread last open in each room ("main" or an epic id), as the web's: a room opens where you left it.
     room_views: HashMap<String, String>,
     /// A room just opened: its message list goes to the bottom once drawn.
@@ -722,9 +730,10 @@ impl App {
             cards: HashMap::new(),
             stash: HashMap::new(),
             doc_bench: (0, Duration::ZERO),
-            history: vec![],
-            forward: vec![],
+            history: Default::default(),
             scroll_to: None,
+            flash: None,
+            link_file: None,
             room_views: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             to_bottom: true,
             swipe: f32::NAN,
@@ -792,6 +801,10 @@ impl App {
         if std::env::var("DECO_SIDE").as_deref() == Ok("people") {
             app.nav.side = Some(panels::Side::People); // the web's remembered pane (vb.restingPane), for the bench
         }
+        // DECO_LINK=<a deco.chat link>: open at it (a room's message, thread, doc, file or app), as a click would
+        if let Some(links::Route::Room(t)) = std::env::var("DECO_LINK").ok().and_then(|l| links::route(&l, &jobs::origin(), None)) {
+            app.follow(t);
+        }
         app
     }
 
@@ -838,12 +851,14 @@ impl App {
     }
 
     fn open_room(&mut self, id: &str) {
+        let from = self.place();
+        if self.nav.home || self.room_id.as_deref() != Some(id) {
+            self.history.visit(from);
+        }
         self.nav.home = false;
         if self.room_id.as_deref() != Some(id) {
             if let Some(old) = self.room_id.take() {
                 self.room_views.insert(old.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
-                self.history.push((old.clone(), self.view.clone()));
-                self.forward.clear();
                 let docs = std::mem::take(&mut self.doc_apps).into_iter().map(|(k, d)| (k, d.park())).collect();
                 let parked = (docs, std::mem::take(&mut self.cards));
                 self.stash.insert(old, parked);
@@ -859,6 +874,17 @@ impl App {
             (self.doc_apps, self.cards) = self.stash.remove(id).unwrap_or_default();
         }
         self.tx.send(Cmd::Room(id.to_string())).ok();
+    }
+
+    /// `room` at `thread` ("main": its chat) as one step back can undo.
+    pub(crate) fn open_at(&mut self, room: &str, thread: &str) {
+        let view = if thread == "main" { View::Main } else { View::Epic(thread.to_string()) };
+        if self.nav.home || self.room_id.as_deref() != Some(room) {
+            self.open_room(room);
+            self.view = view;
+        } else {
+            self.go(view);
+        }
     }
 
     /// The open room goes to the cache and `id` comes out of it as it was last seen (None: never seen, the skeleton).
@@ -893,18 +919,58 @@ impl App {
     /// A card's LinkButton to a room place: `#app:room/<name>` opens that app, `#e<id>` that thread, `#doc` the doc;
     /// an http(s) URL opens in the browser (the web's safeOpenLink).
     /// ponytail: `#m<id>` (a message) and `#doc:<epic>` go to the thread view only; scroll-to-message when asked.
+    /// A link clicked in a message, a card, the inbox or a doc: this server's (links.rs) opens in the app, another web
+    /// link in the browser.
     fn card_link(&mut self, url: &str) {
-        if let Some(web) = bridge::safe_link(url) {
-            let _ = open_url(&web);
-        } else if let Some(name) = apps::card_link(url) {
-            self.open_app(name);
-        } else if let Some(e) = url.strip_prefix("#e") {
-            self.go(View::Epic(e.to_string()));
-        } else if let Some(e) = url.strip_prefix("#doc:") {
-            self.go(View::Epic(e.to_string()));
+        let room = if self.nav.home { None } else { self.room_id.clone() };
+        match links::route(url, &jobs::origin(), room.as_deref()) {
+            Some(links::Route::Room(t)) => self.follow(t),
+            Some(links::Route::Home { .. }) => self.go_home(),
+            Some(links::Route::Web(web)) => {
+                let _ = open_url(&web);
+            }
+            None => {
+                if let Some(web) = bridge::safe_link(url) {
+                    let _ = open_url(&web);
+                }
+            }
+        }
+    }
+
+    /// Opens a room target (the web's RoomTarget): its room, thread, then the message (scrolled to the middle and
+    /// lit), the file in the viewer, the doc or the app.
+    pub(crate) fn follow(&mut self, t: links::Target) {
+        match &t.thread {
+            Some(th) => self.open_at(&t.room, th),
+            None => self.open_room(&t.room),
+        }
+        if let Some(m) = t.message {
+            self.jump_to_message(m);
+        }
+        if let Some(f) = t.file {
+            self.link_file = Some((f, Instant::now()));
+        }
+        if t.doc {
             self.show_doc = true;
-        } else if url == "#doc" {
+        }
+        match t.app {
+            Some((c, Some(tool))) if c == "room" => self.open_app(&tool),
+            Some((c, Some(tool))) => self.open_app_in(Some(c), &tool),
+            // ponytail: a connection without a tool (the web opens its pane); the desktop has no such pane yet
+            Some((_, None)) | None => {}
+        }
+    }
+
+    /// A `#f<id>` link's file in the viewer, once the open room's messages show it.
+    fn open_link_file(&mut self) {
+        let Some((id, at)) = self.link_file.clone() else { return };
+        let room = self.room.as_ref().filter(|r| self.room_id.as_deref() == Some(r.room_id.as_str()));
+        if let Some(f) = room.and_then(|r| panels::room_files(r).into_iter().find(|f| f["id"].as_str() == Some(id.as_str()))) {
+            self.nav.side = Some(panels::Side::File(f));
             self.show_doc = true;
+            self.link_file = None;
+        } else if at.elapsed() > Duration::from_secs(10) {
+            self.link_file = None;
         }
     }
 
@@ -914,28 +980,38 @@ impl App {
         self.scroll_to = Some((m, Instant::now()));
     }
 
+    /// Where the window is now (None: the home, or no room yet).
+    fn place(&self) -> Place {
+        if self.nav.home { None } else { self.room_id.clone().map(|r| (r, self.view.clone())) }
+    }
+
+    /// The home (the logo, a link to `/`): back returns to the room it covered.
+    pub(crate) fn go_home(&mut self) {
+        if !self.nav.home {
+            self.history.visit(self.place());
+        }
+        self.inbox.pick(inbox::Tab::ForYou);
+        self.nav.home = true;
+        self.tx.send(Cmd::Home(true)).ok();
+    }
+
     /// A view change inside the room that back can undo.
     fn go(&mut self, view: View) {
         if self.view != view {
-            if let Some(r) = &self.room_id {
-                self.history.push((r.clone(), self.view.clone()));
-                self.forward.clear();
+            if self.room_id.is_some() {
+                self.history.visit(self.place());
             }
             self.view = view;
             self.to_bottom = true;
         }
     }
 
-    /// Back: the previous room/view; with no history, a thread goes up to the main room.
+    /// Back: the previous place; with no history, a thread goes up to the main room.
     fn back(&mut self) {
-        let here = self.room_id.clone().map(|r| (r, self.view.clone()));
-        match self.history.pop() {
-            Some(to) => {
-                self.forward.extend(here);
-                self.jump(to);
-            }
-            None if self.view != View::Main => {
-                self.forward.extend(here);
+        match self.history.back(self.place()) {
+            Some(to) => self.jump(to),
+            None if !self.nav.home && self.view != View::Main => {
+                self.history.left(self.place());
                 self.view = View::Main;
             }
             None => {}
@@ -944,16 +1020,18 @@ impl App {
 
     /// Forward: undoes a back.
     fn forward(&mut self) {
-        if let Some(to) = self.forward.pop() {
-            if let Some(r) = &self.room_id {
-                self.history.push((r.clone(), self.view.clone()));
-            }
+        if let Some(to) = self.history.forward(self.place()) {
             self.jump(to);
         }
     }
 
-    /// Back's and forward's move: that room (swapped in without touching either stack) and view.
-    fn jump(&mut self, (room, view): (String, View)) {
+    /// Back's and forward's move: the home, or that room (swapped in without touching either stack) and view.
+    fn jump(&mut self, to: Place) {
+        let Some((room, view)) = to else {
+            self.nav.home = true;
+            return;
+        };
+        self.nav.home = false;
         if self.room_id.as_deref() != Some(&room) {
             self.room_id = Some(room.clone());
             self.swap_room(&room);
@@ -2057,6 +2135,7 @@ impl App {
         if let Some(href) = md::take_click() {
             self.card_link(&href);
         }
+        self.open_link_file();
         self.switcher_ui(&ctx, &p);
         self.run_probe(&ctx);
         self.maybe_screenshot(&ctx);
@@ -2110,8 +2189,7 @@ impl App {
         if self.tray.is_some() {
             tray::show(ctx, true);
         }
-        self.open_room(room);
-        self.go(if thread == "main" { View::Main } else { View::Epic(thread) });
+        self.open_at(room, &thread);
     }
 
     /// The menu bar panel (panel.rs): a left click on the icon opens or closes it; while open it gets a snapshot of
@@ -2239,7 +2317,7 @@ impl App {
             self.switch_due = Some(Instant::now() + Duration::from_millis(1500));
         }
         let Some(first) = self.rooms.first().map(|r| r.room_id.clone()) else { return };
-        let Some(a) = self.history.first().map(|h| h.0.clone()).or_else(|| self.room_id.clone()) else { return };
+        let Some(a) = self.history.oldest().cloned().flatten().map(|h| h.0).or_else(|| self.room_id.clone()) else { return };
         let Some(b) = self.rooms.iter().map(|r| r.room_id.clone()).find(|r| *r != a).or(Some(first)) else { return };
         if self.switch.is_some() || !drawn || self.switch_due.is_some_and(|d| Instant::now() < d) {
             if self.switch_due.is_none() {
@@ -2974,12 +3052,9 @@ impl App {
             }
         });
         if inbox {
-            self.inbox.pick(inbox::Tab::ForYou);
-            self.nav.home = true;
-            self.tx.send(Cmd::Home(true)).ok();
+            self.go_home();
         }
         if let Some(id) = open {
-            self.nav.home = false;
             self.open_room(&id);
         }
     }
@@ -3663,6 +3738,7 @@ impl App {
                                 let r = egui::Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
                                 ui.scroll_to_rect(r, Some(egui::Align::Center));
                                 self.scroll_to = None;
+                                self.flash = Some((m.id, Instant::now()));
                             }
                             prev = Some(m);
                         }
@@ -3881,6 +3957,16 @@ impl App {
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let in_bar = self.toolbar.is_some_and(|(id, bar)| id == m.id && pointer.is_some_and(|p| bar.contains(p)));
         self.probe_target(m, r.rect);
+        // a link's message, lit for 1.8 s (held for a screenshot, which is shot later)
+        if let Some((_, at)) = self.flash.filter(|f| f.0 == m.id && !origin) {
+            let left = Duration::from_millis(1800).saturating_sub(at.elapsed());
+            if left.is_zero() && self.screenshot.is_none() {
+                self.flash = None;
+            } else {
+                ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, p.accent));
+                ui.ctx().request_repaint_after(left);
+            }
+        }
         if (ui.rect_contains_pointer(r.rect) || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
             if cont {

@@ -181,7 +181,6 @@ impl App {
 
     pub(crate) fn palette_go(&mut self, t: Target) {
         self.nav.search.open = false;
-        self.nav.home = false;
         match t {
             Target::Room(r) => self.open_room(&r),
             Target::Epic(r, e) => {

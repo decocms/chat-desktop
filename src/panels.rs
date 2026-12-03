@@ -261,7 +261,6 @@ impl App {
                                     self.tx.send(Cmd::Inbox).ok();
                                     match v["id"].as_str() {
                                         Some(id) => {
-                                            self.nav.home = false;
                                             self.open_room(id);
                                         }
                                         None => self.nav.notice = Some(tr("Pedido enviado. Se a pessoa aceitar, a conversa aparece aqui.").into()),
@@ -864,9 +863,8 @@ impl App {
     /// "Abrir na sala": the item's room, at its thread (the home closes as you leave, web homeInboxLeave).
     pub(crate) fn open_card(&mut self, c: &inbox::Card) {
         let (room, thread) = c.target();
-        self.open_room(&room);
+        self.open_at(&room, &thread);
         if thread != "main" {
-            self.go(View::Epic(thread.clone()));
             self.tx.send(Cmd::Thread(thread)).ok();
         }
     }
