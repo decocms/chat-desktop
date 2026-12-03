@@ -13,13 +13,13 @@ use crate::api::RoomRef;
 use crate::ds::dialog::{self, Dialog};
 use crate::ds::input;
 use crate::ds::menu::{ContextMenu, Item as MenuItem, Kind, MenuUi};
-use crate::ds::radius;
+use crate::ds::{self, radius};
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::live_ui;
 use crate::rail::{self, Hit, Intent, Item, Shape, Source};
 use crate::theme::Palette;
-use crate::{App, View, avatar};
+use crate::{App, RAIL_W, View, avatar};
 use crate::ds::tooltip::{DsTooltip, Side, Tip};
 use egui::{Color32, Id, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::json;
@@ -128,7 +128,7 @@ impl App {
             match item {
                 Item::Room(id) => {
                     let Some(r) = by_id.get(id.as_str()) else { continue };
-                    let (row, _) = ui.allocate_exact_size(vec2(68.0, 36.0), Sense::hover());
+                    let (row, _) = ui.allocate_exact_size(vec2(RAIL_W, 36.0), Sense::hover());
                     if dragging.as_deref() == Some(id) {
                         continue; // its place, left empty while it follows the pointer
                     }
@@ -151,7 +151,7 @@ impl App {
                     let open = self.rail_ui.open.contains(id);
                     let t = if still { open as u8 as f32 } else { ui.ctx().animate_bool_with_time(Id::new(("rail_folder_open", id)), open, 0.2) };
                     let h = 36.0 + t * (12.0 + 46.0 * members.len() as f32);
-                    let (row, _) = ui.allocate_exact_size(vec2(68.0, h), Sense::hover());
+                    let (row, _) = ui.allocate_exact_size(vec2(RAIL_W, h), Sense::hover());
                     if dragging.as_deref() == Some(id) {
                         continue;
                     }
@@ -504,7 +504,7 @@ impl App {
             });
             if let Some(e) = &s.error {
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new(e).size(13.0).color(p.destructive));
+                ui.label(egui::RichText::new(e).font(ds::body(ds::weight::REGULAR)).color(p.destructive));
             }
             if save && !s.busy {
                 (s.busy, s.error) = (true, None);

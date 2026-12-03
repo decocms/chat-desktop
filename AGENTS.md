@@ -65,8 +65,9 @@ In this repo:
 - `src/api.rs`: calls the same `/mcp` tool endpoint as the `deco-chat` CLI (`inbox`, `read_room`, `post`),
   with the CLI's session in `~/.vibebook/session.json`. Reads the token, never prints or writes it;
   when it is near expiry, runs `deco-chat call inbox` so the CLI refreshes it under its lock.
-- `src/main.rs`: the UI. Regions and sizes follow the web (`~/Projects/chat/web`): rail 68 px,
-  sidebar 272, top bar 52, doc 380, composer card. One network thread; one poller (inbox every 15 s,
+- `src/main.rs`: the UI. Regions and sizes follow the web (`~/Projects/chat/web`): rail 68 px (72 on macOS: the
+  traffic lights sit over it, moved to x 8 / 29 / 50 by mac.rs, 8 pt clear of the card), sidebar 272, top bar 52, one 1 px `border` line per
+  edge (the card's outline is drawn once; panels draw no strokes of their own), doc 380, composer card. One network thread; one poller (inbox every 15 s,
   reloads the open room only when its `last_activity` moved).
 - `src/person.rs`: posts go as the person, not as an agent. First post opens the login in the browser
   (loopback OAuth with PKCE, scope `person`; server side is decocms/chat#656). The session lives in the
@@ -242,11 +243,27 @@ In this repo:
   `DECO_PROBE=write_rail_folder` (drag the first lone room onto the first folder, checked on the server's /api/me).
 - `src/skeleton.rs`: a room never seen draws the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) while its socket
   connects: thread rows, the room's mark and name over "Carregando…", three message rows, doc lines; bars pulse (2 s).
-- Sidebar threads (main.rs `sidebar`, web navigation/EpicTree.svelte): pinned, then the newest made first
-  (`Epic::sidebar_order`); 40 pt rows 4 apart, 24 pt face, title bold only when unread, at the end a 14 pt status icon
-  (todo circle, doing amber clock, review purple eye, done green check; pin-02 before it when pinned) and, with tasks,
-  a 3 pt green bar under the title. The list stops at the web's page (`Epic::sidebar_page`: as many as fit above the
-  foot, 3 to 10, the open thread always) with "⌄ Ver mais (n)" / "Ver menos".
+- Sidebar inbox (main.rs `sidebar`, `inbox_lines`, `inbox_row`; web room-sidebar/InboxList + InboxRow + inbox.ts): a
+  bar of 26 pt chips "Pra você" / "Todas" / "Done" (Pra você and Done only with threads; the selected one inverted),
+  then 🔍 (or "/") that opens "Buscar threads e mensagens" over the bar (it filters the rows by title and the chat's
+  messages; Esc or × closes) and 📌 that slides Fixados open under it (header + "Fixar um link", the pins, a rule).
+  Rows: 66 pt, a 32 pt face, the title 13/500 (600 when unread) with its time, the last line ("Você:" with ✓✓, or
+  "Name:"), at its end an amber dot when something waits on you, a red @ badge for an unread mention, a red dot when
+  unread, ✓ when done; a 2 pt bar in the status color (full without tasks). Pra você = not done and you wrote, were
+  @ed, your agent wrote, or something waits on you there; order: waiting on you first, then the latest. The row's
+  tooltip (its title) waits 400 ms (`Tip::delay`). The room's search is here, not in the top bar.
+- DM sidebar (main.rs `dm_nav`, web app-navigation/DmNav): a DM's sidebar and the home's are the same: "Mensagens
+  diretas" (+ Nova mensagem) over a rule, Caixa de entrada (selected at home, its count), "Você" (your own DM), then
+  "Conversas": one InboxRow per DM you talked in, newest first (/api/me books): 32 pt face with a presence dot (brand
+  online, subtle offline, from `/ws-me` `presence`), name, shortAgo time, last line ("✓✓ Você:", "<agent>:", or the
+  other person's text alone), one signal (@ badge, amber dot when it waits on you, red unread count), bold with a
+  signal. In a DM the top bar shows the person (face + name) and only ⋮; no Doc pane. Not yet: the "Arquivadas" row
+  (/api/me `archived_dms`) and the row menu (right-click).
+- Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): the main thread shows a quiet "Sala principal"; a thread
+  ← (Voltar pra sala principal), its owner's face, the title 14/500, the status pill and "Marcar feito". At the end
+  Doc (d/n) and Pessoas as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
+  shadow while open) and ⋮ "Mais opções". Tooltips follow the web: a button that shows its text has none; an icon
+  button's is its label; no delay except the inbox rows (400 ms).
 - Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
   não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from
   `/api/books/<id>/agents` `callable`), then you (photo, full name from /api/me, Online / Reconectando… / Offline).
@@ -346,6 +363,13 @@ In this repo:
   it drifts from its sources. `ds::font(size, weight)` picks Inter 400/500/600 (`md::semibold` = 500, `md::bold` = 600
   only where the web says `font-bold`), `ds::italic` the real italic; radii come from `ds::radius`. `src/theme.rs`: the
   palette the UI uses, read from those tokens. `src/md.rs`: small Markdown.
+  **Type size (Rafael's rule, the whole app): text is 14 px.** Names, row titles, previews, list and section labels,
+  menu items, button labels, empty states, notices, dialog descriptions (`ds::dialog`), message text: `ds::body(weight)` (`ds::BODY` = `text::SM`, 14/20),
+  even where the web has 13 or 12. Never a bare number for these. Other sizes only with a reason, from this list:
+  timestamps and metadata (a time, "Online"/status lines, an email or count beside a name, a shortcut hint):
+  `ds::meta()` (`ds::META` = `text::XS`, 12); quotes; Markdown headings; jumbo emoji; count badges and status chips
+  (`ds::badge`, 11); glyphs drawn inside an icon or tile (the agent's mark, ✻); the DS tooltip (`text::XS`, as the
+  web's). A new exception goes into this list with its reason.
   `ds::tooltip` is the web's Tooltip (chat-ux `areas/ds/tooltip.md`): `resp.ds_tooltip(text)` (top, offset 0, the
   web's IconButton), `.ds_tooltip_side(text, Side::Right, 8.0)` (the rail), `.ds_tip(Tip::stack(..)/Tip::new(..).lead(e))`
   for the rail tile's and the reaction's richer content. Inverted box, arrow, no delay, opens on hover or keyboard focus,
