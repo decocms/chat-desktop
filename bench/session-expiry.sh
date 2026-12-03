@@ -5,7 +5,8 @@
 # Modes: refuse (the refresh token is dead: the "Sua sessão expirou · Entrar de novo" bar, the session file forgotten),
 # down (the token endpoint answers 503: not expired, the file stays), dead (nothing listens: "Offline", not expired),
 # relogin (refused, then DECO_PROBE=session_relogin clicks "Entrar de novo" and this script answers the loopback
-# callback as the browser would: the sockets reconnect with the new token, no relaunch).
+# callback as the browser would: /realtime reconnects and the room is read again over /api/rpc with the new token, no
+# relaunch).
 # Output: bench/out/session/<mode>-<theme>/{shot.png,app.out,app.err,mock.log}.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -67,7 +68,7 @@ EOF
   case $MODE in
     refuse) [ "$expired" = 1 ] && [ "$file" = forgotten ] ;;
     down | dead) [ "$expired" = 0 ] && [ "$file" = kept ] ;;
-    relogin) grep -q '"pass":true' "$OUT/app.out" && grep -q 'GET /ws-me new' "$OUT/mock.log" ;;
+    relogin) grep -q '"pass":true' "$OUT/app.out" && grep -q 'GET /realtime new' "$OUT/mock.log" && grep -q 'POST /api/rpc room.get new' "$OUT/mock.log" ;;
     *) false ;;
   esac && echo "    ok" || { echo "    FAILED (see $OUT)"; return 1; }
 }

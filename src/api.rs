@@ -316,7 +316,7 @@ pub struct Room {
     /// "email @handle" per member (mentions, People).
     #[serde(default)]
     pub members: Vec<String>,
-    /// What only the room socket gives (receipts, acks, presence, paging); None when read over /mcp.
+    /// What only live gives (receipts, acks, presence, paging); None when read over /mcp.
     #[serde(skip)]
     pub live: Option<crate::live::Extra>,
 }

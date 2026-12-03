@@ -145,7 +145,7 @@ enum Ev {
     LoginFailed(String),
     /// What waits on you in all rooms (/api/me waits): the cube's red number is how many.
     Waiting(Vec<api::Wait>),
-    /// Something in a room you don't have open is for you (`/ws-me` alert): notify.rs.
+    /// Something in a room you don't have open is for you (`/realtime` alert): notify.rs.
     Alert { book: String, title: String },
     /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
     HomeInbox(inbox::InboxResult),
@@ -325,8 +325,8 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live = Some(start_live(p));
                     Ev::Live(true)
                 }),
-                // ponytail: not live, the command opens its own socket on this thread (up to 15 s)
-                Cmd::RoomCmd { room, cmd } => person::with(&origin, |p| p.command(&room, "main", cmd)).map(|_| Ev::Posted(room)),
+                // not live: `room.command` over /api/rpc on this thread
+                Cmd::RoomCmd { room, cmd } => person::with(&origin, |p| p.command(&room, cmd)).map(|_| Ev::Posted(room)),
                 // handled above (the fetches on their own thread)
                 Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
@@ -438,7 +438,7 @@ struct App {
     own_dm_ref: Option<RoomRef>,
     /// The sidebar inbox's search field is open (closed again on a room switch).
     inbox_search: bool,
-    /// Your contacts online now (`/ws-me` presence): the DM rows' dots.
+    /// Your contacts online now (`/realtime` presence): the DM rows' dots.
     online: std::collections::HashSet<String>,
     /// Your folders on the rail (/api/me `folders`).
     folders: Vec<rail::Folder>,
