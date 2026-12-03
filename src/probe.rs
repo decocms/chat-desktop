@@ -179,6 +179,9 @@ impl Probe {
             "home_inbox_resolve" | "write_inbox_resolve" => Some([tap("home_ack"), wait(3), tap("inbox_undo"), wait(3), tap("home_ack"), wait(3)].concat()),
             "home_inbox_toast" => Some([tap("home_ack"), wait(3)].concat()),
             "home_inbox_counts" => Some(wait(5)),
+            // an expired session (person.rs Expired): "Entrar de novo" over the composer runs the login (DECO_NO_BROWSER:
+            // the test answers the loopback callback) and the room goes live again without a relaunch
+            "session_relogin" => Some([tap("session_relogin"), wait(3)].concat()),
             "home_inbox_open" => Some([tap("home_card_2"), wait(3), tap("home_open"), wait(3)].concat()),
             "new_room_dialog" => Some([tap("rail_new"), wait(3), text("Sala criada pelo bench"), wait(1), enter(), wait(3)].concat()),
             "new_dm_dialog" => Some([tap("rail_home"), wait(3), tap("new_dm"), wait(3), text("bia@example.test"), wait(3), tap("dm_person"), wait(3), text("oi"), tap("dm_send"), wait(3)].concat()),

@@ -1406,6 +1406,11 @@ impl App {
             "composer_draft_per_thread" => out(self.draft == "rascunho do bench" && self.view == View::Main, format!("draft back in main: {:?}", self.draft)),
             "search_palette" => out(self.view != View::Main, format!("view: {:?}, results: {}", self.view, self.palette_rows().len())),
             "room_search" => out(!self.search.is_empty() && self.hits.contains_key("message"), format!("query {:?}", self.search)),
+            "session_relogin" => {
+                // live again with the new token: /api/me answered (your name, which the expired session never read)
+                let ok = !self.expired && !crate::person::expired() && self.login.error.is_none() && !self.my_name.is_empty();
+                out(ok, format!("expired: {}, waiting: {}, error: {:?}, offline: {}, name: {:?}", self.expired, self.login.waiting, self.login.error, self.offline, self.my_name))
+            }
             "home_view" => out(self.nav.home && (self.hits.contains_key("home_room") || self.hits.contains_key("home_list")), format!("home: {}", self.nav.home)),
             "new_room_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("room ")), format!("write: {:?}", self.nav.swallowed)),
             "new_dm_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("dm ")), format!("write: {:?}", self.nav.swallowed)),
