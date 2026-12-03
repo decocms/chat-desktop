@@ -6,7 +6,7 @@
 //! 20 between its parts; `glass` fill over a 32 px backdrop blur (src/blur.rs; opaque when the blur can't run), the
 //! `glass-rim` inset ring and `glass-shadow`. Enters and leaves in 300 ms `cubic-bezier(.22, 1, .36, 1)`: opacity
 //! 0 → 1, scale .96 → 1 from the center; reduced motion: neither. Title 22 / 27.5 at 500, tracking −.02em; description
-//! 12/16 `muted-foreground`, 4 under the title. ✕ (Dialog only): a 28 px round ghost button 20 from the top and right,
+//! 14/20 `muted-foreground` (the app's body size; the web's is 12/16), 4 under the title. ✕ (Dialog only): a 28 px round ghost button 20 from the top and right,
 //! icon 16 `muted-foreground` → `foreground`, hover `accent`. Footer: a row at the right, 8 apart, the main action
 //! last. Esc, ✕ and a click on the overlay close a Dialog; an AlertDialog closes only by its buttons and Esc (not
 //! while busy). Focus stays inside (the layers under the overlay take no input).
@@ -17,7 +17,7 @@
 use super::button::{Button, Size as BtnSize};
 use super::elevation;
 use super::motion::{self, DIALOG_SECS, EASE, EASE_DIALOG, FLOAT_SECS, Leave, reduce_motion};
-use super::{colors, font, is_dark, text, weight};
+use super::{body, colors, font, half_leading, is_dark, text, weight};
 use crate::icons::Icon;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Align2, Area, Context, Id, Key, Layout, LayerId, Order, Rect, Sense, Shape, Ui, Vec2, pos2, vec2};
@@ -179,21 +179,22 @@ impl Dialog {
                         job.wrap.max_width = w - 2.0 * PAD - if self.alert { 0.0 } else { CLOSE + 4.0 };
                         let g = ui.painter().layout_job(job);
                         let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                        ui.painter().galley(r.min, g, c.foreground);
+                        ui.painter().galley(r.min + vec2(0.0, half_leading(&g)), g, c.foreground);
                     }
                     if let Some(d) = &self.description {
                         if self.title.is_some() {
                             ui.add_space(4.0);
                         }
-                        let xs = text::XS;
+                        // body text (AGENTS.md "Type size"): 14/20, where the web's is 12/16
+                        let sm = text::SM;
                         let mut job = LayoutJob::single_section(
                             d.clone(),
-                            TextFormat { font_id: font(xs.size, weight::REGULAR), color: c.muted_foreground, line_height: Some(xs.line_height), extra_letter_spacing: xs.tracking_em * xs.size, ..Default::default() },
+                            TextFormat { font_id: body(weight::REGULAR), color: c.muted_foreground, line_height: Some(sm.line_height), extra_letter_spacing: sm.tracking_em * sm.size, ..Default::default() },
                         );
                         job.wrap.max_width = w - 2.0 * PAD;
                         let g = ui.painter().layout_job(job);
                         let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                        ui.painter().galley(r.min, g, c.muted_foreground);
+                        ui.painter().galley(r.min + vec2(0.0, half_leading(&g)), g, c.muted_foreground);
                     }
                     if has_header {
                         ui.add_space(GAP);

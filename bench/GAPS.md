@@ -40,8 +40,8 @@ chips), the hover toolbar, the sidebar (Mine/Open/Done, thread rows, Fixados, fo
 Narrow (1000 px): the thread bar folds its search to an icon instead of overlapping (topbar 95.7 → 86.2 there: the
 web's own bar overlaps at that width). First frame draws the cached inbox/room (1.3 s → 41 ms); UI time per frame
 on the real room ~0.24 ms median, so no per-message cache or viewport culling (read_room returns 40 messages).
-Live (2026-11-30, src/live.rs, docs/socket.md): with a person session the desktop reads the room over its socket and the
-rail over /ws-me + /api/me. New checks, all passing on the desktop: `live_message` (critical; a message posted after
+Live (2026-11-30, src/live.rs, docs/realtime.md since 2026-12-03): with a person session the desktop reads the room over its socket and the
+rail over /realtime (then /ws-me) + /api/me. New checks, all passing on the desktop: `live_message` (critical; a message posted after
 start arrives without reload), `receipts_drawn`, `acks_drawn`, `presence_drawn`, `older_on_scroll` (60 → 66 messages);
 `unread_pill` passes on the desktop but is inconclusive (the web's selector found no badge). The rail lost ~14 points
 vs r2-final: the reference now draws waits pills (red "1") and the busy ✻ on tiles from /api/me, which the desktop

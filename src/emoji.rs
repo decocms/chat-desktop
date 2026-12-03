@@ -240,6 +240,25 @@ pub fn runs(chars: &[char]) -> Vec<(usize, usize, u32)> {
     out
 }
 
+/// How many emoji `text` is (1–3), or 0 when it holds anything else or more than three (web chat/jumboEmoji.ts:
+/// whitespace between them is fine; a flag, a skin tone or a ZWJ family is one).
+pub fn jumbo_count(text: &str) -> usize {
+    let chars: Vec<char> = text.chars().collect();
+    // three ZWJ families with skin tones are ~30 chars; anything far longer is not 1–3 emoji
+    if text.trim().is_empty() || chars.len() > 64 {
+        return 0;
+    }
+    let mut covered = vec![false; chars.len()];
+    let mut count = 0;
+    for (i, n, _) in runs(&chars) {
+        // a text-style symbol (©, a digit) never runs alone in `runs`, but a keycap or a pictograph does
+        covered[i..i + n].iter_mut().for_each(|c| *c = true);
+        count += 1;
+    }
+    let rest_is_space = chars.iter().zip(&covered).all(|(c, &cov)| cov || c.is_whitespace() || *c == '\u{fe0f}');
+    if rest_is_space && count <= 3 { count } else { 0 }
+}
+
 /// The id when all of `s` is one emoji.
 fn whole(s: &str) -> Option<u32> {
     let chars: Vec<char> = s.trim().chars().collect();
@@ -466,8 +485,11 @@ pub fn install(ctx: &Context) {
         Arc::new(|ui| {
             let ctx = ui.ctx();
             let mut layers: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
-            if !layers.contains(&egui::LayerId::background()) {
-                layers.push(egui::LayerId::background());
+            // the background and the DS tooltips' layer (painted, not an Area: memory may not list it)
+            for layer in [egui::LayerId::background(), crate::ds::tooltip::layer()] {
+                if !layers.contains(&layer) {
+                    layers.push(layer);
+                }
             }
             // out under the graphics lock; textures load through the context, so outside it
             let mut taken = vec![];

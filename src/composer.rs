@@ -14,11 +14,15 @@ use crate::icons::{self, Icon};
 use crate::jobs::{self, Job};
 use crate::theme::Palette;
 use crate::{App, View};
+use crate::applinks::{self, Mark};
 use crate::ds::tooltip::DsTooltip;
 use egui::{Align2, Color32, FontId, Frame, Key, Margin, RichText, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use serde_json::Value;
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 
 /// eframe storage: the drafts (text and reply) of every room and thread, as the web's localStorage `vb:draft:*`.
 const DRAFTS_KEY: &str = "composer_drafts";
@@ -63,13 +67,47 @@ pub struct Attachment {
 }
 
 /// A suggestion under `@par` or `:sho`: what replaces the typed text from `start` to the caret.
+#[derive(Default)]
 pub struct Pick {
     pub insert: String,
     pub label: String,
     pub detail: String,
     pub emoji: Option<&'static str>,
     pub email: String,
+    /// `#sal`: the room this pick links to (its mark), and for a thread the room's title shown before it.
+    pub room: Option<String>,
+    pub parent: Option<String>,
 }
+
+/// A thread `#sal` can name: its room (id, title) and its own (id, title).
+pub struct PlaceThread {
+    pub room: String,
+    pub room_title: String,
+    pub id: String,
+    pub title: String,
+}
+
+/// What `#sal` can name: your rooms, then threads that aren't done from all of them: the open room's and the other
+/// rooms the app has read (at once), then what the server's search finds in the rest (`search`, 2 letters or more).
+pub struct Places<'a> {
+    pub rooms: &'a [(String, String)],
+    pub threads: &'a [PlaceThread],
+    pub search: &'a dyn Fn(&str) -> Vec<crate::applinks::FoundThread>,
+    pub origin: &'a str,
+}
+
+/// The new poll's form (the web's PollCreateDialog): a question, 2 to 10 options, several answers or one.
+pub struct PollForm {
+    pub question: String,
+    pub options: Vec<String>,
+    pub multi: bool,
+    pub error: Option<String>,
+}
+
+const POLL_MAX_OPTIONS: usize = 10;
+const POLL_MIN_OPTIONS: usize = 2;
+const POLL_QUESTION_LIMIT: usize = 300;
+const POLL_OPTION_LIMIT: usize = 200;
 
 #[derive(Default)]
 pub struct Composer {
@@ -88,6 +126,12 @@ pub struct Composer {
     /// Esc closed the suggestions; they open again as soon as the text changes.
     closed_for: Option<String>,
     pub error: Option<String>,
+    /// "Criar votação" open.
+    pub poll: Option<PollForm>,
+    /// The draft and the field's view of it after the last frame: a change from outside the field (a pick, a link's
+    /// answer turning it into its chip) puts the caret back where it was in the draft.
+    last_draft: String,
+    last_view: String,
     /// "Revisar rascunho" open on this orphan draft's key, and the line under its text ("Copiado").
     pub review: Option<(String, String)>,
     /// The request to mark a delivered thread done (markdone.rs).
@@ -169,17 +213,104 @@ pub fn mention_picks(text: &str, caret: usize, members: &[String], names: &HashM
                 let handle = if handle.is_empty() { fold(email.split('@').next().unwrap_or("")) } else { handle.to_string() };
                 let name = names.get(email).cloned().unwrap_or_else(|| email.split('@').next().unwrap_or("").to_string());
                 let label = if fold(&name) == handle { email.to_string() } else { name };
-                Pick { insert: format!("@{handle} "), label, detail: format!("@{handle}"), emoji: None, email: email.to_string() }
+                Pick { insert: format!("@{handle} "), label, detail: format!("@{handle}"), email: email.to_string(), ..Default::default() }
             })
         })
         .collect();
-    people.push(Pick { insert: "@room ".into(), label: tr("todos na sala").into(), detail: "@room".into(), emoji: None, email: String::new() });
+    people.push(Pick { insert: "@room ".into(), label: tr("todos na sala").into(), detail: "@room".into(), ..Default::default() });
     let items: Vec<Pick> = people
         .into_iter()
         .filter(|p| query.is_empty() || p.detail[1..].starts_with(&query) || fold(&p.label).contains(&query))
         .take(8)
         .collect();
     Some((i - 1, items))
+}
+
+/// `#sal` before the caret (the web's roomPicks): after a space, `(` or the start. Your rooms whose title has it (up
+/// to 8), then open threads of all your rooms (up to 20 in all): the ones the app has, then the server's search; each
+/// inserts its link. Returns where the `#` sits.
+pub fn room_picks(text: &str, caret: usize, places: &Places) -> Option<(usize, Vec<Pick>)> {
+    let before: Vec<char> = text.chars().take(caret).collect();
+    let mut i = before.len();
+    while i > 0 && (before[i - 1].is_alphanumeric() || "._-".contains(before[i - 1])) {
+        i -= 1;
+    }
+    if i == 0 || before[i - 1] != '#' || (i >= 2 && !(before[i - 2].is_whitespace() || before[i - 2] == '(')) {
+        return None;
+    }
+    let query = fold(&before[i..].iter().collect::<String>());
+    let matches = |title: &str| query.is_empty() || fold(title).contains(&query);
+    let mut items: Vec<Pick> = places
+        .rooms
+        .iter()
+        .filter(|(_, t)| matches(t))
+        .take(8)
+        .map(|(id, t)| Pick { insert: format!("{}/b/{id} ", places.origin), label: t.clone(), room: Some(id.clone()), ..Default::default() })
+        .collect();
+    let found: Vec<PlaceThread> = (places.search)(&query)
+        .into_iter()
+        .filter(|f| !f.done)
+        .map(|f| PlaceThread { room: f.room_id, room_title: f.room, id: f.id, title: f.title })
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    for t in places.threads.iter().chain(found.iter()) {
+        if items.len() >= 20 {
+            break;
+        }
+        if t.title.trim().is_empty() || !matches(&t.title) || !seen.insert((t.room.as_str(), t.id.as_str())) {
+            continue;
+        }
+        let link = format!("{}/b/{}?t={} ", places.origin, t.room, crate::person::url_encode(&t.id));
+        items.push(Pick { insert: link, label: t.title.clone(), room: Some(t.room.clone()), parent: Some(t.room_title.clone()), ..Default::default() });
+    }
+    (!items.is_empty()).then(|| (i - 1, items))
+}
+
+/// The handles the field draws as mentions (the web's knownMention): the room's people, @room, and agents
+/// (`agent`, `claude`, `codex`, with an optional `-N`).
+pub fn known_handles(members: &[String]) -> Vec<String> {
+    let mut known: Vec<String> = members
+        .iter()
+        .map(|m| match m.split_once(' ') {
+            Some((_, h)) if !h.trim().is_empty() => h.trim().trim_start_matches('@').to_lowercase(),
+            _ => fold(m.split('@').next().unwrap_or("")),
+        })
+        .collect();
+    known.extend(["room", "sala", "todos"].map(String::from));
+    known
+}
+
+fn agent_handle(h: &str) -> bool {
+    let (base, n) = h.split_once('-').map_or((h, None), |(b, n)| (b, Some(n)));
+    matches!(base, "agent" | "claude" | "codex") && n.is_none_or(|n| (1..=3).contains(&n.len()) && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The `@handle` spans (char ranges, the `@` included) of `text` that name someone known: after a space or the start.
+pub fn mention_spans(text: &str, known: &[String]) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = vec![];
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '@' && (i == 0 || chars[i - 1].is_whitespace()) {
+            let mut j = i + 1;
+            while j < chars.len() && (chars[j].is_alphanumeric() || "._-".contains(chars[j])) {
+                j += 1;
+            }
+            // a trailing dot ends the sentence, not the handle
+            let mut end = j;
+            while end > i + 1 && chars[end - 1] == '.' {
+                end -= 1;
+            }
+            let h: String = chars[i + 1..end].iter().collect::<String>().to_lowercase();
+            if !h.is_empty() && (known.contains(&h) || agent_handle(&h)) {
+                out.push((i, end));
+            }
+            i = j.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    out
 }
 
 /// Replaces chars [from, to) of `s` with `with`; returns the char index right after it.
@@ -364,13 +495,13 @@ impl Composer {
     }
 
     /// The `@`/`:` suggestions at the caret, unless Esc closed them for this text.
-    fn picks(&self, draft: &str, members: &[String], names: &HashMap<String, String>, me: &str) -> Option<(usize, Vec<Pick>)> {
+    fn picks(&self, draft: &str, members: &[String], names: &HashMap<String, String>, me: &str, places: &Places) -> Option<(usize, Vec<Pick>)> {
         if self.closed_for.as_deref() == Some(draft) {
             return None;
         }
-        mention_picks(draft, self.caret, members, names, me).or_else(|| {
+        mention_picks(draft, self.caret, members, names, me).or_else(|| room_picks(draft, self.caret, places)).or_else(|| {
             emoji::typed(draft, self.caret).map(|(at, items)| {
-                (at, items.into_iter().map(|(e, n)| Pick { insert: format!("{e} "), label: format!(":{n}:"), detail: String::new(), emoji: Some(e), email: String::new() }).collect())
+                (at, items.into_iter().map(|(e, n)| Pick { insert: format!("{e} "), label: format!(":{n}:"), emoji: Some(e), ..Default::default() }).collect())
             })
         })
     }
@@ -389,6 +520,162 @@ fn kept(all: HashMap<String, Draft>) -> HashMap<String, Draft> {
 }
 
 /// Puts the caret at char `at` and keeps the focus in the field.
+// ---- links to this app as chips in the field (web composer/fieldTokens.ts, model.ts roomLinks) ----
+
+/// Where a chip's mark goes in the field's text: two figure spaces (the mark's width) and a narrow space (the gap).
+const TOKEN_MARK: &str = "\u{2007}\u{2007}\u{202f}";
+
+/// A link of the draft the field shows as its chip: where it is in the draft and in the view (chars), and the chip.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Token {
+    pub start: usize,
+    pub end: usize,
+    pub from: usize,
+    pub to: usize,
+    pub mark: Mark,
+    pub private: bool,
+}
+
+/// The draft's links that draw as chips: one of your rooms at once, a thread of the open room as "Room › Thread",
+/// any other link to this app once its answer comes (its plain link until then).
+fn field_links(draft: &str) -> Vec<(usize, usize, String, Mark, bool)> {
+    let mut out = vec![];
+    for (start, end, link) in applinks::links_in(draft) {
+        if link.message.is_none() {
+            if let Some(label) = applinks::local_thread_label(&link) {
+                out.push((start, end, label, Mark::Thread, false));
+                continue;
+            }
+        }
+        if let Some(res) = applinks::read(&link) {
+            let chip = applinks::chip(&res);
+            out.push((start, end, chip.label(), chip.mark, chip.private));
+        }
+    }
+    out
+}
+
+/// The field's text: each link as its token (the mark's slot, then its words with no-break spaces), and the tokens.
+pub fn view_of(draft: &str, links: &[(usize, usize, String, Mark, bool)]) -> (String, Vec<Token>) {
+    let chars: Vec<char> = draft.chars().collect();
+    let (mut out, mut tokens, mut at, mut n) = (String::new(), vec![], 0usize, 0usize);
+    for (start, end, label, mark, private) in links {
+        if *start < at || *end > chars.len() || end <= start {
+            continue;
+        }
+        out.extend(&chars[at..*start]);
+        n += start - at;
+        let token = format!("{TOKEN_MARK}{}", label.replace(char::is_whitespace, "\u{a0}"));
+        let len = token.chars().count();
+        tokens.push(Token { start: *start, end: *end, from: n, to: n + len, mark: mark.clone(), private: *private });
+        out.push_str(&token);
+        n += len;
+        at = *end;
+    }
+    out.extend(&chars[at..]);
+    (out, tokens)
+}
+
+/// A caret in the draft, in the view (inside a link: after its token).
+pub fn to_view(tokens: &[Token], at: usize) -> usize {
+    let mut shift: isize = 0;
+    for t in tokens {
+        if at < t.start {
+            break;
+        }
+        if at < t.end {
+            return t.to;
+        }
+        shift += (t.to - t.from) as isize - (t.end - t.start) as isize;
+    }
+    (at as isize + shift).max(0) as usize
+}
+
+/// A caret in the view, in the draft (inside a token: after its link).
+pub fn to_stored(tokens: &[Token], at: usize) -> usize {
+    let mut shift: isize = 0;
+    for t in tokens {
+        if at <= t.from {
+            break;
+        }
+        if at < t.to {
+            return t.end;
+        }
+        shift += (t.end - t.start) as isize - (t.to - t.from) as isize;
+    }
+    (at as isize + shift).max(0) as usize
+}
+
+fn char_byte(s: &str, ci: usize) -> usize {
+    s.char_indices().nth(ci).map_or(s.len(), |(b, _)| b)
+}
+
+/// The field's buffer: egui edits the view, each edit goes to the draft (a token is one unit: a delete that touches
+/// it takes the whole link), and the view is drawn again from the draft.
+struct ViewBuf<'a> {
+    draft: &'a mut String,
+    view: String,
+    tokens: Rc<RefCell<Vec<Token>>>,
+    /// A delete that took a whole token from inside it: the caret goes to the token's start.
+    fix: Option<usize>,
+}
+
+struct ViewBufType;
+
+impl ViewBuf<'_> {
+    fn rebuild(&mut self) {
+        let (view, tokens) = view_of(self.draft, &field_links(self.draft));
+        self.view = view;
+        *self.tokens.borrow_mut() = tokens;
+    }
+}
+
+impl egui::TextBuffer for ViewBuf<'_> {
+    fn is_mutable(&self) -> bool {
+        true
+    }
+
+    fn as_str(&self) -> &str {
+        &self.view
+    }
+
+    fn insert_text(&mut self, text: &str, char_index: egui::text::CharIndex) -> usize {
+        let at = to_stored(&self.tokens.borrow(), char_index.0);
+        let before = self.view.chars().count();
+        let b = char_byte(self.draft, at);
+        self.draft.insert_str(b, text);
+        self.rebuild();
+        self.view.chars().count().saturating_sub(before)
+    }
+
+    fn delete_char_range(&mut self, range: Range<egui::text::CharIndex>) {
+        let range = range.start.0..range.end.0;
+        let (a, b) = {
+            let tokens = self.tokens.borrow();
+            let inside = |i: usize| tokens.iter().find(|t| t.from < i && i < t.to);
+            let a = match inside(range.start) {
+                Some(t) => {
+                    self.fix = Some(t.from);
+                    t.start
+                }
+                None => to_stored(&tokens, range.start),
+            };
+            let b = match inside(range.end) {
+                Some(t) => t.end,
+                None => to_stored(&tokens, range.end),
+            };
+            (a, b.max(a))
+        };
+        let (ba, bb) = (char_byte(self.draft, a), char_byte(self.draft, b));
+        self.draft.replace_range(ba..bb, "");
+        self.rebuild();
+    }
+
+    fn type_id(&self) -> std::any::TypeId {
+        std::any::TypeId::of::<ViewBufType>()
+    }
+}
+
 fn set_caret(ctx: &egui::Context, id: egui::Id, at: usize) {
     if let Some(mut st) = egui::TextEdit::load_state(ctx, id) {
         st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
@@ -435,7 +722,27 @@ impl App {
         let focused = ctx.memory(|m| m.has_focus(id));
         self.composer_input(&ctx, focused);
         let (members, names) = self.room.as_ref().map(|r| (r.members.clone(), crate::panels::names(r))).unwrap_or_default();
-        let picks = if focused { self.comp.picks(&self.draft, &members, &names, &self.me) } else { None };
+        let rooms: Vec<(String, String)> = self.rooms.iter().map(|r| (r.room_id.clone(), r.title.clone())).collect();
+        // the open room's threads first, then the other rooms the app has read (warm, cached): not DMs
+        let threads: Vec<PlaceThread> = self
+            .room
+            .iter()
+            .chain(self.cache.list().iter().filter(|r| self.room.as_ref().is_none_or(|o| o.room_id != r.room_id)))
+            .filter(|r| self.rooms.iter().any(|x| x.room_id == r.room_id))
+            .flat_map(|r| {
+                let title = self.rooms.iter().find(|x| x.room_id == r.room_id).map_or_else(|| r.title.clone(), |x| x.title.clone());
+                r.epics.iter().filter(|e| e.status != "done" && e.status != "dismissed").map(move |e| PlaceThread {
+                    room: r.room_id.clone(),
+                    room_title: title.clone(),
+                    id: e.id.clone(),
+                    title: e.title.clone(),
+                })
+            })
+            .collect();
+        let origin = jobs::origin();
+        let places = Places { rooms: &rooms, threads: &threads, search: &crate::applinks::search_threads, origin: &origin };
+        let picks = if focused { self.comp.picks(&self.draft, &members, &names, &self.me, &places) } else { None };
+        let known = known_handles(&members);
         let mut chosen: Option<usize> = None;
         let mut emoji_rect = egui::Rect::NOTHING;
         let ask = self.mark_done_ask(&key);
@@ -536,29 +843,134 @@ impl App {
                                     self.comp.menu = !self.comp.menu;
                                 }
                                 let w = ui.available_width() - 3.0 * 32.0 - 3.0 * 2.0;
+                                // FIELD_TYPE px-1.5, and the line centred in the 32 px control (min-h-8)
+                                let field_font = crate::ds::body(crate::ds::weight::REGULAR); // body text, 14 (Rafael's rule; the web's is 15)
+                                let row_h = ui.fonts_mut(|f| f.row_height(&field_font));
+                                let pad_y = ((32.0 - row_h) / 2.0).round().max(0.0) as i8;
+                                // a known @mention is the chat's purple text on a purple/15 pill (ChatField's mirror)
+                                // links to this app as their chips (the draft keeps the link): the field edits a view of it
+                                let (view, tokens) = view_of(&self.draft, &field_links(&self.draft));
+                                let tokens = Rc::new(RefCell::new(tokens));
+                                if (self.draft != self.comp.last_draft || view != self.comp.last_view) && (!tokens.borrow().is_empty() || self.comp.last_view != self.comp.last_draft) {
+                                    let at = to_view(&tokens.borrow(), self.comp.caret).min(view.chars().count());
+                                    if let Some(mut st) = egui::TextEdit::load_state(&ctx, id) {
+                                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+                                        st.store(&ctx, id);
+                                    }
+                                }
+                                // copy and cut keep the links the chips stand for
+                                let copying = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy | egui::Event::Cut)));
+                                let before = (copying && !tokens.borrow().is_empty())
+                                    .then(|| egui::TextEdit::load_state(&ctx, id).and_then(|st| st.cursor.char_range()))
+                                    .flatten()
+                                    .map(|r| (self.draft.clone(), tokens.borrow().clone(), r));
+                                // a known @mention is the chat's purple text on a purple/15 pill (ChatField's mirror)
+                                let pill_text = c.brand_purple_text;
+                                let layout_tokens = tokens.clone();
+                                let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                                    let text = buf.as_str();
+                                    let mut job = egui::text::LayoutJob::default();
+                                    let plain = egui::TextFormat::simple(field_font.clone(), p.foreground);
+                                    let marked = egui::TextFormat::simple(field_font.clone(), pill_text);
+                                    let muted = egui::TextFormat::simple(field_font.clone(), p.muted_fg);
+                                    let byte = |ci: usize| text.char_indices().nth(ci).map_or(text.len(), |(b, _)| b);
+                                    let mut marks: Vec<(usize, usize, bool)> = mention_spans(text, &known).into_iter().map(|(a, b)| (a, b, false)).collect();
+                                    marks.extend(layout_tokens.borrow().iter().map(|t| (t.from, t.to, t.private)));
+                                    marks.sort_by_key(|m| m.0);
+                                    let mut at = 0;
+                                    for (a, b, private) in marks {
+                                        let (a, b) = (byte(a).max(at), byte(b));
+                                        if b <= a {
+                                            continue;
+                                        }
+                                        job.append(&text[at..a], 0.0, plain.clone());
+                                        job.append(&text[a..b], 0.0, if private { muted.clone() } else { marked.clone() });
+                                        at = b;
+                                    }
+                                    job.append(&text[at..], 0.0, plain);
+                                    job.wrap.max_width = wrap;
+                                    ui.fonts_mut(|f| f.layout_job(job))
+                                };
+                                let mut buf = ViewBuf { draft: &mut self.draft, view, tokens: tokens.clone(), fix: None };
                                 // FIELD: max-h-64 (256 px) on a computer, then it scrolls inside
                                 // (the scroll area takes the field's height of the last frame, up to 256: egui's own
                                 // minimum would hold an empty field at 64)
-                                let draft = &mut self.draft;
                                 let last_h = ctx.data(|d| d.get_temp::<f32>(egui::Id::new("composer_field_h"))).unwrap_or(32.0);
-                                let out = egui::ScrollArea::vertical().id_salt("composer_field").max_height(256.0).min_scrolled_height(last_h.min(256.0)).auto_shrink([true, true]).show(ui, |ui| egui::TextEdit::multiline(draft)
+                                let scroll = egui::ScrollArea::vertical().id_salt("composer_field").max_height(256.0).min_scrolled_height(last_h.min(256.0)).auto_shrink([true, true]).show(ui, |ui| {
+                                // the chips' and mentions' pills, under the text and clipped to the field
+                                let pills = ui.painter().add(egui::Shape::Noop);
+                                let out = egui::TextEdit::multiline(&mut buf)
                                     .id(id)
-                                    .hint_text(RichText::new(tr("Mensagem…")).size(15.0))
-                                    .font(FontId::proportional(15.0))
-                                    .frame(Frame::NONE)
-                                    .margin(Margin::same(6)) // FIELD_TYPE px-1.5 py-1.5
-                                    .min_size(vec2(0.0, 32.0)) // min-h-8
+                                    .hint_text(RichText::new(tr("Mensagem…")).font(field_font.clone()))
+                                    .font(field_font.clone())
+                                    // egui 0.36 takes the padding from the frame when one is given (margin() is then ignored)
+                                    .frame(Frame::NONE.inner_margin(Margin::symmetric(6, pad_y)))
+                                    .min_size(vec2(0.0, 32.0))
                                     .desired_rows(1)
                                     .desired_width(w)
-                                    .show(ui)).inner;
+                                    .layouter(&mut layouter)
+                                    .show(ui);
+                                (out, pills)
+                                });
+                                let clip = scroll.inner_rect;
+                                let (out, pills) = scroll.inner;
                                 let field_h = out.response.rect.height();
                                 if (field_h - last_h).abs() > 0.5 {
                                     ctx.data_mut(|d| d.insert_temp(egui::Id::new("composer_field_h"), field_h));
                                     ctx.request_repaint();
                                 }
-                                if let Some(c) = out.cursor_range {
-                                    self.comp.caret = c.primary.index.0;
+                                let (view, fix) = (std::mem::take(&mut buf.view), buf.fix);
+                                let tokens = tokens.borrow().clone();
+                                if let Some((draft, before, r)) = before {
+                                    let (lo, hi) = (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0));
+                                    let (a, b) = (to_stored(&before, lo), to_stored(&before, hi));
+                                    if b > a {
+                                        let inside = |i: usize| before.iter().find(|t| t.from < i && i < t.to);
+                                        let a = inside(lo).map_or(a, |t| t.start);
+                                        ctx.copy_text(draft.chars().skip(a).take(b - a).collect());
+                                    }
                                 }
+                                // the caret never sits inside a chip
+                                let mut caret = out.cursor_range.map(|c| c.primary.index.0);
+                                if let Some(at) = fix.or_else(|| caret.and_then(|c| tokens.iter().find(|t| t.from < c && c < t.to).map(|t| t.to))) {
+                                    if let Some(mut st) = egui::TextEdit::load_state(&ctx, id) {
+                                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+                                        st.store(&ctx, id);
+                                    }
+                                    caret = Some(at);
+                                }
+                                // bg-brand-purple/15: a link chip and an @mention alike, one rect 3 px out, rounded-md
+                                let fill = c.brand_purple.gamma_multiply(0.15);
+                                let mut shapes = vec![];
+                                let galley_rect = |a: usize, b: usize| {
+                                    let ra = out.galley.pos_from_cursor(egui::text::CCursor::new(a));
+                                    let rb = out.galley.pos_from_cursor(egui::text::CCursor::new(b));
+                                    ((ra.center().y - rb.center().y).abs() < 1.0).then(|| egui::Rect::from_min_max(ra.left_top(), rb.right_bottom()).translate(out.galley_pos.to_vec2()))
+                                };
+                                // a mention is drawn as the # chip: the same 3 px out and rounding
+                                for (a, b) in mention_spans(&view, &known) {
+                                    if let Some(r) = galley_rect(a, b) {
+                                        shapes.push(egui::Shape::rect_filled(r.expand(3.0), radius::SM + 3.0, fill));
+                                    }
+                                }
+                                let mut marks = vec![];
+                                for t in &tokens {
+                                    if let Some(r) = galley_rect(t.from, t.to) {
+                                        shapes.push(egui::Shape::rect_filled(r.expand(3.0), radius::SM + 3.0, if t.private { p.secondary } else { fill }));
+                                    }
+                                    if let Some(r) = galley_rect(t.from, t.from + 2) {
+                                        marks.push((pos2(r.left() + 2.0 + 8.0, r.center().y), t.mark.clone(), t.private));
+                                    }
+                                }
+                                ui.painter().with_clip_rect(clip).set(pills, egui::Shape::Vec(shapes));
+                                for (at, mark, private) in marks.into_iter().filter(|m| clip.contains(m.0)) {
+                                    crate::md::paint_mark(ui, at, &mark, if private { p.muted_fg } else { Color32::PLACEHOLDER });
+                                }
+                                if let Some(at) = caret {
+                                    self.comp.caret = to_stored(&tokens, at);
+                                }
+                                self.comp.last_view = view;
+                                self.comp.last_draft = self.draft.clone();
                                 if out.response.changed() {
                                     self.comp.closed_for = None;
                                 }
@@ -592,7 +1004,7 @@ impl App {
                     let anchor = self.hits.get("composer_more").copied().unwrap_or(egui::Rect::from_min_size(top, Vec2::ZERO));
                     let paste = if cfg!(target_os = "macos") { tr("ou Cmd+V") } else { tr("ou Ctrl+V") };
                     let shown = Menu::new(egui::Id::new("composer_menu"), anchor).side(Side::Top, 8.0).align(crate::ds::float::Align::Start).min_width(224.0).show(&ctx, |m| {
-                        if m.item(Item::new(tr("Anexar arquivo")).icon(Icon::Paperclip).shortcut(paste)).clicked() {
+                        if m.item(Item::new(tr("Anexar arquivo")).icon(Icon::Paperclip).detail(paste)).clicked() {
                             #[cfg(any(target_os = "macos", windows))]
                             if let Some(room) = self.room_id.clone() {
                                 for path in crate::os::pick_files() {
@@ -600,13 +1012,29 @@ impl App {
                                 }
                             }
                         }
-                        if m.item(Item::new(tr("Mencionar alguém")).icon(Icon::AtSign)).clicked() {
+                        let mut sigil = None;
+                        let mention = m.item(Item::new(tr("Mencionar alguém")).icon(Icon::AtSign));
+                        self.hits.insert("composer_mention_item".into(), mention.rect);
+                        if mention.clicked() {
+                            sigil = Some('@');
+                        }
+                        if m.item(Item::new(tr("Mencionar sala")).icon(Icon::Hash)).clicked() {
+                            sigil = Some('#');
+                        }
+                        if let Some(c) = sigil {
+                            // the sigil at the caret (a space before it after a word), and its suggestions open
                             let at = self.comp.caret.min(self.draft.chars().count());
                             let before: String = self.draft.chars().take(at).collect();
-                            let ins = if before.is_empty() || before.ends_with(char::is_whitespace) { "@" } else { " @" };
-                            let to = splice(&mut self.draft, at, at, ins);
+                            let ins = if before.is_empty() || before.ends_with(char::is_whitespace) { c.to_string() } else { format!(" {c}") };
+                            let to = splice(&mut self.draft, at, at, &ins);
+                            self.comp.caret = to;
                             set_caret(&ctx, id, to);
                             self.comp.closed_for = None;
+                        }
+                        let poll = m.item(Item::new(tr("Criar votação")).icon(Icon::Poll));
+                        self.hits.insert("composer_poll".into(), poll.rect);
+                        if poll.clicked() {
+                            self.comp.poll = Some(PollForm { question: String::new(), options: vec![String::new(); 2], multi: false, error: None });
                         }
                     });
                     if shown.close {
@@ -623,9 +1051,12 @@ impl App {
                             // a person: their name (medium) then @handle (small, muted); @room: "@room" (bold) then the label;
                             // an emoji: :name: (muted)
                             let (a, b) = match (pick.emoji, pick.email.is_empty()) {
+                                // a thread: its room (medium, muted) then › and its title; a room: its title (medium)
+                                _ if pick.parent.is_some() => ((pick.parent.clone().unwrap_or_default(), font(500, 14.0), p.muted_fg), Some((pick.label.clone(), font(500, 14.0), p.foreground))),
+                                _ if pick.room.is_some() => ((pick.label.clone(), font(500, 14.0), p.foreground), None),
                                 (Some(_), _) => ((pick.label.clone(), font(400, 14.0), p.muted_fg), None),
-                                (None, false) => ((pick.label.clone(), font(500, 14.0), p.foreground), Some((pick.detail.clone(), font(400, 12.0), p.muted_fg))),
-                                (None, true) => ((pick.detail.clone(), font(700, 14.0), p.foreground), Some((pick.label.clone(), font(400, 12.0), p.muted_fg))),
+                                (None, false) => ((pick.label.clone(), font(500, 14.0), p.foreground), Some((pick.detail.clone(), font(400, 14.0), p.muted_fg))),
+                                (None, true) => ((pick.detail.clone(), font(700, 14.0), p.foreground), Some((pick.label.clone(), font(400, 14.0), p.muted_fg))),
                             };
                             // truncated so a long name stays inside the popover in a narrow window
                             let room = (max_w - 8.0 - 24.0 - 8.0 - 8.0).max(40.0);
@@ -652,21 +1083,43 @@ impl App {
                                     .map(|(a, b)| 8.0 + lead + 8.0 + a.size().x + b.as_ref().map_or(0.0, |b| 8.0 + b.size().x) + 8.0)
                                     .fold(0.0_f32, f32::max)
                                     .min(max_w);
+                                // max-h-64 overflow-auto: past 8 rows the list scrolls, the picked row kept in view
+                                let at_id = egui::Id::new("composer_picks_at");
+                                let at = self.comp.pick_at % items.len();
+                                let moved = ui.data_mut(|d| {
+                                    let was = d.get_temp::<usize>(at_id);
+                                    d.insert_temp(at_id, at);
+                                    was.is_some_and(|w| w != at)
+                                });
+                                egui::ScrollArea::vertical().id_salt("composer_picks_scroll").max_height(256.0 - 8.0).show(ui, |ui| {
                                 for (i, (pick, (ga, gb))) in items.iter().zip(laid).enumerate() {
                                     let sel = i == self.comp.pick_at % items.len();
                                     let (r, resp) = ui.allocate_exact_size(vec2(row_w, 32.0), Sense::click());
-                                    if sel || resp.hovered() {
-                                        ui.painter().rect_filled(r, radius::LG, p.accent);
+                                    if sel && moved {
+                                        resp.scroll_to_me(None);
+                                    }
+                                    let t = crate::ds::motion::tween(ui.ctx(), egui::Id::new(("composer_pick_hl", i)), if sel || resp.hovered() { 1.0 } else { 0.0 }, crate::ds::motion::COLOR_SECS, crate::ds::motion::EASE);
+                                    if t > 0.0 {
+                                        ui.painter().rect_filled(r, radius::LG, p.accent.gamma_multiply(t));
                                     }
                                     let x = r.left() + 8.0;
                                     let lead_rect = egui::Rect::from_min_size(pos2(x, r.center().y - lead / 2.0), Vec2::splat(lead));
                                     match pick.emoji {
                                         // w-6 text-lg
                                         Some(e) => emoji::paint(ui, egui::Rect::from_center_size(lead_rect.center(), Vec2::splat(18.0)), e),
-                                        // Avatar xs, fallback "@"
+                                        // a room's mark (2xs, 16 px); a thread: message-circle 16 muted
+                                        None if pick.room.is_some() => {
+                                            let r16 = egui::Rect::from_center_size(lead_rect.center(), Vec2::splat(16.0));
+                                            if pick.parent.is_some() {
+                                                icons::paint(ui.painter(), r16, Icon::MessageCircle, 16.0, p.muted_fg);
+                                            } else {
+                                                crate::avatar::paint_room(ui.ctx(), ui.painter(), r16, &pick.label, 4.0, None);
+                                            }
+                                        }
+                                        // Avatar xs circle, fallback "@": the solid tone of "@" (bg-brand text-brand-green-dark)
                                         None if pick.email.is_empty() => {
-                                            ui.painter().circle_filled(lead_rect.center(), lead / 2.0, p.muted);
-                                            ui.painter().text(lead_rect.center(), Align2::CENTER_CENTER, "@", font(500, 11.0), p.muted_fg);
+                                            ui.painter().circle_filled(lead_rect.center(), lead / 2.0, c.brand);
+                                            ui.painter().text(lead_rect.center(), Align2::CENTER_CENTER, "@", font(500, 10.0), Color32::from_rgb(0x07, 0x40, 0x1a));
                                         }
                                         None => {
                                             crate::avatar::paint(ui.ctx(), ui.painter(), lead_rect, &pick.email);
@@ -676,7 +1129,13 @@ impl App {
                                     let aw = ga.size().x;
                                     ui.painter().galley(pos2(tx, r.center().y - ga.size().y / 2.0), ga, p.foreground);
                                     if let Some(gb) = gb {
-                                        ui.painter().galley(pos2(tx + aw + 8.0, r.center().y - gb.size().y / 2.0), gb, p.muted_fg);
+                                        let mut bx = tx + aw + 8.0;
+                                        if pick.parent.is_some() {
+                                            // chevron-right 14, -mx-0.5 inside the gap-2
+                                            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(tx + aw + 6.0 + 6.0, r.center().y), Vec2::splat(14.0)), Icon::ChevronRight, 14.0, p.muted_fg);
+                                            bx = tx + aw + 6.0 + 12.0 + 6.0;
+                                        }
+                                        ui.painter().galley(pos2(bx, r.center().y - gb.size().y / 2.0), gb, p.muted_fg);
                                     }
                                     if i == 0 {
                                         self.hits.insert("pick_first".into(), r);
@@ -685,6 +1144,7 @@ impl App {
                                         chosen = Some(i);
                                     }
                                 }
+                                });
                             });
                             let rect = inner.response.rect;
                             let dark = crate::ds::is_dark(ui.ctx());
@@ -700,7 +1160,125 @@ impl App {
                 }
             });
         self.emoji_picker(&ctx, id, emoji_rect, p);
+        self.poll_dialog(&ctx, p);
         self.orphan_review(&ctx, p);
+    }
+
+    /// "Criar votação" (the web's PollCreateDialog): "Nova votação", the question, the options (2 to 10, ✕ removes one,
+    /// Enter in the last adds one), "Permitir várias respostas", Cancelar / Criar votação. It sends `poll.create`.
+    fn poll_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(mut form) = self.comp.poll.take() else { return };
+        let (mut create, mut cancel) = (false, false);
+        let shown = crate::ds::dialog::Dialog::new("poll_dialog").title(tr("Nova votação")).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let w = ui.available_width();
+            crate::ds::input::label(ui, tr("Pergunta (ex.: Qual cruzeiro?)"));
+            let q = crate::ds::input::Input::new(&mut form.question).id(egui::Id::new("poll_question")).width(w).show(ui).response;
+            if form.question.chars().count() > POLL_QUESTION_LIMIT {
+                form.question = form.question.chars().take(POLL_QUESTION_LIMIT).collect();
+            }
+            if ui.memory(|m| m.focused().is_none()) {
+                q.request_focus();
+            }
+            self.hits.insert("poll_question".into(), q.rect);
+            let rule = |ui: &mut egui::Ui| {
+                ui.add_space(16.0);
+                let (r, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
+                ui.painter().rect_filled(r, 0.0, p.border);
+                ui.add_space(16.0);
+            };
+            rule(ui);
+            crate::ds::input::label(ui, tr("Opções"));
+            let n = form.options.len();
+            let mut remove = None;
+            let mut add = false;
+            for i in 0..n {
+                if i > 0 {
+                    ui.add_space(8.0);
+                }
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let hint = crate::i18n::trf("Opção {n}", &[("n", &(i + 1).to_string())]);
+                    let o = crate::ds::input::Input::new(&mut form.options[i]).id(egui::Id::new(("poll_option", i))).hint(hint).width(w - 38.0).show(ui).response;
+                    if o.has_focus() && ui.input(|inp| inp.key_pressed(Key::Enter) && inp.modifiers.is_none()) {
+                        if i + 1 == n {
+                            add = true;
+                        } else {
+                            ui.memory_mut(|m| m.request_focus(egui::Id::new(("poll_option", i + 1))));
+                        }
+                    }
+                    let x = ui.add(
+                        crate::ds::button::Button::icon(Icon::X, tr("Remover opção"))
+                            .variant(crate::ds::button::Variant::Ghost)
+                            .size(crate::ds::button::Size::Icon)
+                            .color(p.muted_fg)
+                            .enabled(n > POLL_MIN_OPTIONS),
+                    );
+                    if x.clicked() {
+                        remove = Some(i);
+                    }
+                });
+                if form.options[i].chars().count() > POLL_OPTION_LIMIT {
+                    form.options[i] = form.options[i].chars().take(POLL_OPTION_LIMIT).collect();
+                }
+            }
+            ui.add_space(8.0);
+            let more = ui.add(
+                crate::ds::button::Button::new(tr("Adicionar opção"))
+                    .leading(Icon::Plus)
+                    .variant(crate::ds::button::Variant::Ghost)
+                    .size(crate::ds::button::Size::Sm)
+                    .color(p.muted_fg)
+                    .enabled(n < POLL_MAX_OPTIONS),
+            );
+            if (more.clicked() || add) && n < POLL_MAX_OPTIONS {
+                form.options.push(String::new());
+                ui.memory_mut(|m| m.request_focus(egui::Id::new(("poll_option", n))));
+            }
+            if let Some(i) = remove {
+                form.options.remove(i);
+            }
+            rule(ui);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("Permitir várias respostas")).size(14.0).color(p.foreground));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (r, resp) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());
+                    crate::people::switch(ui.painter(), r, form.multi, true, p);
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        form.multi = !form.multi;
+                    }
+                });
+            });
+            if let Some(e) = &form.error {
+                ui.add_space(16.0);
+                ui.label(RichText::new(e).size(14.0).color(p.destructive));
+            }
+            ui.add_space(16.0);
+            crate::ds::dialog::footer(ui, |ui| {
+                let ok = ui.add(crate::ds::button::Button::new(tr("Criar votação")));
+                self.hits.insert("poll_create".into(), ok.rect);
+                create |= ok.clicked();
+                cancel |= ui.add(crate::ds::button::Button::new(tr("Cancelar")).variant(crate::ds::button::Variant::Outline)).clicked();
+            });
+        });
+        if shown.close || cancel {
+            return;
+        }
+        if create {
+            let question = form.question.trim().to_string();
+            let options: Vec<String> = form.options.iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect();
+            if question.is_empty() || options.len() < POLL_MIN_OPTIONS {
+                form.error = Some(tr("Coloque pelo menos 2 opções.").into());
+            } else {
+                let thread = match &self.view {
+                    View::Main => "main".to_string(),
+                    View::Epic(e) => e.clone(),
+                };
+                self.act("poll.create", serde_json::json!({"thread": thread, "question": question, "options": options, "multi": form.multi}), None);
+                return;
+            }
+        }
+        self.comp.poll = Some(form);
     }
 
     /// OrphanDrafts.svelte: under the composer, when drafts of this room's removed threads are kept —
@@ -784,7 +1362,7 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 for f in &self.comp.files {
                     let text_w = 112.0;
-                    let name = ui.painter().layout(f.name.clone(), FontId::proportional(12.0), p.foreground, text_w);
+                    let name = ui.painter().layout(f.name.clone(), FontId::proportional(14.0), p.foreground, text_w);
                     let (status, sc) = match &f.state {
                         Up::Uploading => (tr("Enviando…").to_string(), p.muted_fg),
                         Up::Ready(_) => (tr("Pronto").to_string(), p.muted_fg),
@@ -830,48 +1408,11 @@ impl App {
         }
     }
 
-    /// The web's EmojiPicker on a computer: a popover over the emoji button (side top, align end, 6 away), w-80 p-3
-    /// gap-2: the search, then the grid (38 px columns that stretch, gap-1, max-h-60) of ghost buttons; Enter picks the
-    /// first. Esc or a click outside closes it.
+    /// The composer's emoji picker (`emoji_popover` over the 🙂); a pick goes in at the caret.
     fn emoji_picker(&mut self, ctx: &egui::Context, field: egui::Id, anchor: egui::Rect, p: &Palette) {
         let Some(mut query) = self.comp.picker.take() else { return };
-        let mut pick = None;
-        let shown = crate::ds::popover::Popover::new(egui::Id::new("emoji_picker"), anchor)
-            .side(Side::Top, 6.0)
-            .align(crate::ds::float::Align::End)
-            .width(Some(320.0))
-            .pad(Vec2::splat(12.0))
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                let search = crate::ds::input::Input::new(&mut query).id(egui::Id::new("emoji_search")).hint(tr("Buscar emoji…")).width(ui.available_width()).show(ui).response;
-                if !search.has_focus() && query.is_empty() {
-                    search.request_focus();
-                }
-                let picks = emoji::picks(&query);
-                if search.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    pick = picks.first().map(|(e, _)| *e);
-                }
-                egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                    let cols = ((ui.available_width() + 4.0) / (38.0 + 4.0)).floor().max(1.0);
-                    let cell = vec2(((ui.available_width() - (cols - 1.0) * 4.0) / cols - 0.5).floor(), 36.0); // under the row's width, so float rounding never wraps at cols - 1
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                        for (i, (e, name)) in picks.iter().enumerate() {
-                            let (r, resp) = ui.allocate_exact_size(cell, Sense::click());
-                            if resp.hovered() {
-                                ui.painter().rect_filled(r, radius::BUTTON, p.accent);
-                            }
-                            emoji::paint(ui, egui::Rect::from_center_size(r.center(), Vec2::splat(20.0)), e);
-                            if i == 0 {
-                                self.hits.insert("emoji_first".into(), r);
-                            }
-                            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(format!(":{name}:")).clicked() {
-                                pick = Some(*e);
-                            }
-                        }
-                    });
-                });
-            });
+        let (pick, dismissed) = emoji_popover(ctx, "emoji_picker", anchor, &mut query, p, &mut self.hits);
+        let shown = Dismissed { dismissed };
         match pick {
             Some(e) => {
                 let at = self.comp.caret.min(self.draft.chars().count());
@@ -883,6 +1424,67 @@ impl App {
             None => {}
         }
     }
+}
+
+struct Dismissed {
+    dismissed: bool,
+}
+
+/// The web's EmojiPicker on a computer: a popover over the button that opened it (side top, align end, 6 away),
+/// w-80 p-3 gap-2: the search (the DS Input, the popover's full width), then the grid (38 px columns that stretch,
+/// gap-1, max-h-60) of ghost buttons; Enter picks the first. Nothing matches: the grid is empty (the web shows no
+/// message). Returns the pick and whether Esc or a click outside closed it.
+pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, query: &mut String, p: &Palette, hits: &mut HashMap<String, egui::Rect>) -> (Option<&'static str>, bool) {
+    let mut pick = None;
+    let inner_w = 320.0 - 24.0;
+    let shown = crate::ds::popover::Popover::new(egui::Id::new(key), anchor)
+        .side(Side::Top, 6.0)
+        .align(crate::ds::float::Align::End)
+        .width(Some(320.0))
+        .pad(Vec2::splat(12.0))
+        .show(ctx, |ui| {
+            ui.set_width(inner_w);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            let search = crate::ds::input::Input::new(query).id(egui::Id::new((key, "search"))).hint(tr("Buscar emoji…")).width(inner_w).show(ui).response;
+            if !search.has_focus() && query.is_empty() {
+                search.request_focus();
+            }
+            hits.insert(format!("{key}_search"), search.rect);
+            let picks = emoji::picks(query);
+            if search.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                pick = picks.first().map(|(e, _)| *e);
+            }
+            // always the grid's height (max-h-60), found or not, so the popover never jumps
+            if picks.is_empty() {
+                let (r, _) = ui.allocate_exact_size(vec2(inner_w, 240.0), Sense::hover());
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Nenhum emoji encontrado"), FontId::proportional(14.0), p.muted_fg);
+                return;
+            }
+            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                ui.set_min_height(240.0);
+                let cols = ((inner_w + 4.0) / (38.0 + 4.0)).floor().max(1.0);
+                // under the row's width, so float rounding never wraps at cols - 1
+                let cell = vec2(((inner_w - (cols - 1.0) * 4.0) / cols - 0.5).floor(), 36.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                    for (i, (e, name)) in picks.iter().enumerate() {
+                        let (r, resp) = ui.allocate_exact_size(cell, Sense::click());
+                        let t = crate::ds::motion::tween(ui.ctx(), egui::Id::new((key, "emoji_hl", i)), if resp.hovered() { 1.0 } else { 0.0 }, crate::ds::motion::COLOR_SECS, crate::ds::motion::EASE);
+                        if t > 0.0 {
+                            ui.painter().rect_filled(r, radius::BUTTON, p.accent.gamma_multiply(t));
+                        }
+                        emoji::paint(ui, egui::Rect::from_center_size(r.center(), Vec2::splat(20.0)), e);
+                        if i == 0 {
+                            hits.insert("emoji_first".into(), r);
+                        }
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(format!(":{name}:")).clicked() {
+                            pick = Some(*e);
+                        }
+                    }
+                });
+            });
+        });
+    (pick, shown.dismissed)
 }
 
 /// The clipboard's image as PNG, when it holds an image and no text (text pastes into the field as usual).
@@ -902,6 +1504,27 @@ fn clipboard_png() -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::applinks::FoundThread;
+
+    #[test]
+    fn hash_lists_rooms_then_threads_of_all_rooms() {
+        let rooms = vec![("r1".to_string(), "Produto".to_string()), ("r2".to_string(), "Design".to_string())];
+        let t = |room: &str, rt: &str, id: &str, title: &str| PlaceThread { room: room.into(), room_title: rt.into(), id: id.into(), title: title.into() };
+        let threads = vec![t("r1", "Produto", "a1", "Deploy do app"), t("r2", "Design", "b1", "Deploy das telas")];
+        let search = |q: &str| {
+            assert_eq!(q, "de");
+            let f = |id: &str, title: &str, done: bool| FoundThread { id: id.into(), title: title.into(), done, room_id: "r3".into(), room: "Vendas".into() };
+            // one the app already has, one done, one new
+            vec![FoundThread { room_id: "r2".into(), room: "Design".into(), ..f("b1", "Deploy das telas", false) }, f("c1", "Deck antigo", true), f("c2", "Demo pro cliente", false)]
+        };
+        let places = Places { rooms: &rooms, threads: &threads, search: &search, origin: "https://x.test" };
+        let (at, items) = room_picks("veja #de", 8, &places).unwrap();
+        assert_eq!(at, 5);
+        let shown: Vec<(Option<&str>, &str)> = items.iter().map(|p| (p.parent.as_deref(), p.label.as_str())).collect();
+        assert_eq!(shown, vec![(None, "Design"), (Some("Produto"), "Deploy do app"), (Some("Design"), "Deploy das telas"), (Some("Vendas"), "Demo pro cliente")]);
+        assert_eq!(items[3].insert, "https://x.test/b/r3?t=c2 ");
+    }
+
     use serde_json::json;
     #[test]
     fn mentions_like_the_web() {
@@ -995,5 +1618,23 @@ mod tests {
         let k = kept(all);
         assert_eq!(k.len(), MAX_DRAFTS);
         assert!(!k.contains_key("r:5") && k.contains_key("r:6") && k.contains_key("r:69"));
+    }
+
+    #[test]
+    fn a_link_is_one_token_in_the_field() {
+        // "oi <link> fim": the link (chars 3..30) shows as its token
+        let draft = "oi https://chat.decocms.com/b/abcdef12 fim";
+        let end = 3 + "https://chat.decocms.com/b/abcdef12".chars().count();
+        let (view, tokens) = view_of(draft, &[(3, end, "Sala A".into(), Mark::Thread, false)]);
+        assert_eq!(view, format!("oi {TOKEN_MARK}Sala\u{a0}A fim"));
+        let t = &tokens[0];
+        assert_eq!((t.from, t.to), (3, 3 + 3 + 6));
+        // carets: before, inside (after the token / after the link) and after it
+        assert_eq!(to_view(&tokens, 1), 1);
+        assert_eq!(to_view(&tokens, 10), t.to);
+        assert_eq!(to_view(&tokens, end + 1), t.to + 1);
+        assert_eq!(to_stored(&tokens, t.from), 3);
+        assert_eq!(to_stored(&tokens, t.from + 2), end);
+        assert_eq!(to_stored(&tokens, t.to + 1), end + 1);
     }
 }
