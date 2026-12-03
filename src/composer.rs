@@ -983,7 +983,8 @@ impl App {
                                 }
                                 field_icon(ui, Icon::Mic, tr("Ditar (em breve)"), false);
                                 // variant default, rounded-full; disabled (40 %) until there is something to send
-                                let ready = (!self.draft.trim().is_empty() || !self.comp.files.is_empty()) && self.comp.ready_files().is_some();
+                                let files = self.comp.files.iter().any(|f| !matches!(f.state, Up::Failed(_)));
+                                let ready = (!self.draft.trim().is_empty() || files) && self.comp.ready_files().is_some();
                                 let send = ui.add(crate::ds::button::Button::icon(Icon::ArrowUp, tr("Enviar")).variant(crate::ds::button::Variant::Default).size(crate::ds::button::Size::Icon).enabled(ready));
                                 self.hits.insert("composer_send".into(), send.rect);
                                 if send.clicked() {
@@ -1315,6 +1316,10 @@ impl App {
     fn orphan_review(&mut self, ctx: &egui::Context, _p: &Palette) {
         let Some((thread, notice)) = self.comp.review.clone() else { return };
         let Some(room) = self.room_id.clone() else { return };
+        // the room's threads not read yet: every draft would look orphaned (it waits)
+        if !self.room.as_ref().and_then(|r| r.live.as_ref()).is_some_and(|l| l.threads_known) {
+            return;
+        }
         // the draft went (discarded elsewhere, or its thread came back): the dialog closes
         let threads: Vec<String> = self.room.as_ref().map(|r| r.epics.iter().map(|e| e.id.clone()).collect()).unwrap_or_default();
         let threads: Vec<&str> = threads.iter().map(String::as_str).collect();
@@ -1505,6 +1510,7 @@ fn clipboard_png() -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::applinks::FoundThread;
+    use serde_json::json;
 
     #[test]
     fn hash_lists_rooms_then_threads_of_all_rooms() {
@@ -1525,7 +1531,6 @@ mod tests {
         assert_eq!(items[3].insert, "https://x.test/b/r3?t=c2 ");
     }
 
-    use serde_json::json;
     #[test]
     fn mentions_like_the_web() {
         let members = vec!["ana@x.test @ana".to_string(), "joao.silva@x.test @joao".to_string()];
