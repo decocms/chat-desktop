@@ -24,7 +24,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
 
 /// eframe storage: the drafts (text and reply) of every room and thread, as the web's localStorage `vb:draft:*`.
 const DRAFTS_KEY: &str = "composer_drafts";
@@ -67,7 +66,7 @@ pub struct Attachment {
     pub state: Up,
     thumb: Option<TextureHandle>,
     /// What "Tentar novamente" uploads again (room, type, bytes), until the room has the file.
-    source: Option<(String, &'static str, Arc<Vec<u8>>)>,
+    source: Option<(String, &'static str, bytes::Bytes)>,
 }
 
 /// A suggestion under `@par` or `:sho`: what replaces the typed text from `start` to the caret.
@@ -471,7 +470,7 @@ impl Composer {
             .then(|| emoji::decode(&bytes))
             .flatten()
             .map(|img| ctx.load_texture(format!("attach-{id}"), img, egui::TextureOptions::LINEAR));
-        let bytes = Arc::new(bytes);
+        let bytes = bytes::Bytes::from(bytes);
         self.files.push(Attachment { id, name: name.clone(), state: Up::Uploading, thumb, source: Some((room.to_string(), mime, bytes.clone())) });
         upload(jobs, id, room, name, mime, bytes);
     }
@@ -479,7 +478,7 @@ impl Composer {
     /// A card whose upload failed (scripted runs: `DECO_COMPOSER_DEMO=attach-failed`).
     pub fn seed_failed(&mut self, room: &str, name: &str, error: &str) {
         self.next += 1;
-        let source = Some((room.to_string(), mime_for(name).unwrap_or("text/plain"), Arc::new(b"oi".to_vec())));
+        let source = Some((room.to_string(), mime_for(name).unwrap_or("text/plain"), bytes::Bytes::from_static(b"oi")));
         self.files.push(Attachment { id: self.next, name: name.into(), state: Up::Failed(error.into()), thumb: None, source });
     }
 
@@ -505,7 +504,8 @@ impl Composer {
         if let Some(f) = found {
             f.state = match r {
                 Ok(meta) if meta["id"].is_string() => Up::Ready(meta),
-                Ok(_) => Up::Failed("failed".into()),
+                // an answer without the file's id: the room did not take it (shown as the web's generic failure)
+                Ok(_) => Up::Failed("network".into()),
                 // an upload that ran out of time may have reached the room: the web's "timeout"
                 Err(e) if e.contains("timed out") || e.contains("timeout") => Up::Failed("timeout".into()),
                 Err(e) => Up::Failed(e),
@@ -1493,11 +1493,17 @@ impl App {
         let mut edit: Option<Option<mdkeys::MarkEdit>> = None;
         let draft = &self.draft;
         ctx.input_mut(|i| {
+            let mods = i.modifiers;
             i.events.retain(|e| {
                 if edit.is_some() {
                     return true;
                 }
                 match e {
+                    // egui-winit turns ⌘X into Cut before any key event, Shift or not: ⌘⇧X is the strikethrough
+                    egui::Event::Cut if mods.command && mods.shift && !mods.alt => {
+                        edit = Some(mdkeys::apply(mdkeys::Shortcut::Mark("~~"), draft, a, b));
+                        false
+                    }
                     egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => match mdkeys::shortcut_for(*key, *physical_key, *modifiers) {
                         Some(s) => {
                             edit = Some(mdkeys::apply(s, draft, a, b));
@@ -1606,11 +1612,11 @@ pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, 
     (pick, shown.dismissed)
 }
 
-/// The clipboard's image as PNG, when it holds an image and no text (text pastes into the field as usual).
-/// Sends a file to the room as the person; the answer comes back as `Ev::Uploaded(id, …)`.
-fn upload(jobs: &jobs::Jobs, id: u64, room: &str, name: String, mime: &'static str, bytes: Arc<Vec<u8>>) {
+/// Sends a file to the room as the person; the answer comes back as `Ev::Uploaded(id, …)`. `bytes` is shared with
+/// the card's copy for "Tentar novamente", not copied.
+fn upload(jobs: &jobs::Jobs, id: u64, room: &str, name: String, mime: &'static str, bytes: bytes::Bytes) {
     let room = room.to_string();
-    jobs.write(Job::Upload(id), jobs::origin(), move |p| p.upload(&room, &name, mime, Arc::unwrap_or_clone(bytes)));
+    jobs.write(Job::Upload(id), jobs::origin(), move |p| p.upload(&room, &name, mime, bytes));
 }
 
 /// The files copied in Finder / Explorer (a paste of them attaches them, as the web's clipboardData.files).
@@ -1641,6 +1647,7 @@ fn format_hints(ctx: &egui::Context, field: egui::Rect, p: &Palette) {
     painter.galley(rect.min + vec2(8.0, 4.0), g, c.foreground);
 }
 
+/// The clipboard's image as PNG, when it holds an image and no text (text pastes into the field as usual).
 #[cfg(any(target_os = "macos", windows))]
 fn clipboard_png() -> Option<Vec<u8>> {
     let mut c = arboard::Clipboard::new().ok()?;
@@ -1768,7 +1775,7 @@ mod tests {
     #[test]
     fn a_failed_upload_keeps_its_file_to_try_again() {
         let mut c = Composer::default();
-        let bytes = Arc::new(vec![1u8, 2, 3]);
+        let bytes = bytes::Bytes::from_static(&[1, 2, 3]);
         c.files.push(Attachment { id: 1, name: "a.png".into(), state: Up::Uploading, thumb: None, source: Some(("r".into(), "image/png", bytes)) });
         c.uploaded(1, Err("error sending request: operation timed out".into()));
         assert!(matches!(&c.files[0].state, Up::Failed(e) if e == "timeout"));
@@ -1776,6 +1783,9 @@ mod tests {
         assert_eq!(crate::outbox::upload_error_text("timeout"), tr("O upload não foi confirmado. Confira os arquivos antes de tentar novamente."));
         c.uploaded(1, Ok(json!({"id": "f1", "name": "a.png"})));
         assert!(matches!(c.files[0].state, Up::Ready(_)) && c.files[0].source.is_none(), "the room has it: no copy kept");
+        c.files[0].state = Up::Uploading;
+        c.uploaded(1, Ok(json!({})));
+        assert!(matches!(&c.files[0].state, Up::Failed(e) if crate::outbox::upload_error_text(e) == tr("O upload falhou. Tente novamente.")), "no raw \"failed\"");
     }
 
     #[test]

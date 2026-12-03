@@ -94,7 +94,10 @@ pub fn toggle_code_block(text: &str, start: usize, end: usize) -> MarkEdit {
         let before = t[..from - 1].iter().rposition(|&c| c == '\n').map_or(0, |i| i + 1);
         let after_end = t[to + 1..].iter().position(|&c| c == '\n').map_or(t.len(), |i| to + 1 + i);
         let (above, below) = (slice(&t, before, from - 1), slice(&t, to + 1, after_end));
-        if above.starts_with("```") && fence(&below) {
+        // and they are one block's: an even number of fence lines before the one above (not the end of one block
+        // and the start of the next)
+        let fences_before = slice(&t, 0, before).split('\n').filter(|l| l.starts_with("```")).count();
+        if above.starts_with("```") && fence(&below) && fences_before % 2 == 0 {
             let n = to - from;
             return MarkEdit { from: before, to: after_end, insert: body, selection: (before, before + n) };
         }
@@ -119,7 +122,7 @@ pub fn toggle_quote(text: &str, start: usize, end: usize) -> MarkEdit {
     let (from, to) = line_range(&t, start, end);
     let body = slice(&t, from, to);
     let lines: Vec<&str> = body.split('\n').collect();
-    let remove = lines.iter().all(|l| l.trim().is_empty() || quoted(l).is_some());
+    let remove = lines.iter().any(|l| !l.trim().is_empty()) && lines.iter().all(|l| l.trim().is_empty() || quoted(l).is_some());
     let insert = lines
         .iter()
         .map(|l| match (remove, l.is_empty()) {
@@ -408,6 +411,10 @@ mod tests {
         assert_eq!(run("a\n\nb", (0, 4), toggle_quote).0, "> a\n>\n> b");
         assert_eq!(run("> a\n>\n> b", (0, 9), toggle_quote).0, "a\n\nb");
         assert_eq!(run("x\ny\n", (0, 2), toggle_quote).0, "> x\ny\n", "a triple click's newline is not the next line");
+        let two = "```\na\n```\nmid\n```\nb\n```";
+        assert_eq!(run(two, (10, 13), toggle_code_block).0, "```\na\n```\n```\nmid\n```\n```\nb\n```", "between two blocks: not merged");
+        assert_eq!(run("", (0, 0), toggle_quote).0, ">", "a blank line gets its quote");
+        assert_eq!(run("a\n\n", (2, 2), toggle_quote).0, "a\n>\n");
     }
 
     #[test]

@@ -654,6 +654,11 @@ fn person_line(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
 /// (`rounded-control bg-muted p-3 font-mono leading-5`, at the app's 14 px), and lines that start with `> ` as a quote
 /// (`my-3 border-l-2 border-border pl-3 text-muted-foreground`). Blank lines around a block are dropped.
 pub fn person(ui: &mut Ui, text: &str, p: &Palette) {
+    // its blocks touch (the gaps are added here); the caller's spacing stays as it was
+    ui.scope(|ui| person_blocks(ui, text, p));
+}
+
+fn person_blocks(ui: &mut Ui, text: &str, p: &Palette) {
     let lines: Vec<&str> = text.split('\n').collect();
     let quote = |l: &str| l.strip_prefix('>').is_some_and(|r| r.is_empty() || r.starts_with(' '));
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -704,11 +709,16 @@ pub fn person(ui: &mut Ui, text: &str, p: &Palette) {
                 at += 1;
             }
             let mut job = person_text(&quoted.join("\n"), p);
+            // text-muted-foreground: the strokes too (line-through, the underline label paints)
             for s in &mut job.sections {
                 if s.format.color == p.foreground {
                     s.format.color = p.muted_fg;
                 }
+                if s.format.strikethrough.color == p.foreground {
+                    s.format.strikethrough.color = p.muted_fg;
+                }
             }
+            UNDERLINES.with(|u| u.borrow_mut().iter_mut().filter(|(_, c)| *c == p.foreground).for_each(|(_, c)| *c = p.muted_fg));
             let r = ui.horizontal(|ui| {
                 ui.add_space(14.0);
                 label(ui, job);

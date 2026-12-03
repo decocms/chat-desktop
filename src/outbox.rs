@@ -121,6 +121,7 @@ pub fn error_text(error: &str) -> String {
 pub fn upload_error_text(error: &str) -> String {
     match error {
         "timeout" => tr("O upload não foi confirmado. Confira os arquivos antes de tentar novamente.").to_string(),
+        "network" | "failed" => tr("O upload falhou. Tente novamente.").to_string(),
         e => error_text(e),
     }
 }

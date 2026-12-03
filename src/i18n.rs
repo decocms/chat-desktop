@@ -16,6 +16,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Código", "Code"),
     ("Link", "Link"),
     ("O upload não foi confirmado. Confira os arquivos antes de tentar novamente.", "The upload was not confirmed. Check the files before trying again."),
+    ("O upload falhou. Tente novamente.", "The upload failed. Try again."),
     ("enviando…", "sending…"),
     ("Não enviada", "Not sent"),
     ("A sala não confirmou o envio.", "The room didn't confirm the message."),

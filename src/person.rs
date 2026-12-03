@@ -508,8 +508,8 @@ impl Person {
 
     /// A file into the room, as the web uploads it: the raw body, its type and name in headers.
     /// Returns its meta ({id, name, type, size, …}); the id goes with the message.
-    pub fn upload(&mut self, room: &str, name: &str, mime: &str, bytes: Vec<u8>) -> Result<Value> {
-        let body = bytes::Bytes::from(bytes); // a retry after a 401 sends it again without a copy
+    pub fn upload(&mut self, room: &str, name: &str, mime: &str, bytes: impl Into<bytes::Bytes>) -> Result<Value> {
+        let body: bytes::Bytes = bytes.into(); // a retry after a 401 sends it again without a copy
         self.store.call(&self.origin, |token| {
             let res = http()?
                 .post(format!("{}/api/books/{room}/files", self.origin))
