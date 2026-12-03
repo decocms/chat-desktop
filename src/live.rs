@@ -598,7 +598,7 @@ pub enum Out {
     Waiting(Vec<crate::api::Wait>),
     /// `/ws-me` `alert {book}`: something in a room you don't have open is for you (a mention, a DM, your agent asks;
     /// sent with the web push, src/book.ts notify). The room's title (DMs too, which the rail leaves out).
-    Alert { book: String, title: String },
+    Alert { book: String, title: String, thread: Option<String>, msg: Option<i64> },
     /// The person's channel connected (true) or can't (false: no network, the app runs on its cache).
     Online(bool),
     /// The person's session can't be renewed (true: nothing connects until "Entrar de novo"), or is back (false).
@@ -1094,7 +1094,9 @@ impl<F: Fn(Out)> Worker<F> {
             if v["method"] == "alert" {
                 let book = v["params"]["book"].as_str().unwrap_or("").to_string();
                 let title = self.books.iter().find(|b| b["id"] == book.as_str()).and_then(|b| b["title"].as_str()).unwrap_or("").to_string();
-                (self.on)(Out::Alert { book, title });
+                let thread = v["params"]["thread"].as_str().map(str::to_string);
+                let msg = v["params"]["msg"].as_i64();
+                (self.on)(Out::Alert { book, title, thread, msg });
                 self.me_due = Some(Instant::now()); // its wait (an ask), if any, is in /api/me now: the banner's words
             }
         }

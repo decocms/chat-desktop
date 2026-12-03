@@ -136,7 +136,7 @@ enum Ev {
     /// What waits on you in all rooms (/api/me waits): the cube's red number is how many.
     Waiting(Vec<api::Wait>),
     /// Something in a room you don't have open is for you (`/ws-me` alert): notify.rs.
-    Alert { book: String, title: String },
+    Alert { book: String, title: String, thread: Option<String>, msg: Option<i64> },
     /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
     HomeInbox(inbox::InboxResult),
     HomeInboxFailed(String),
@@ -214,7 +214,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Online(on) => Ev::Online(on),
                     live::Out::Expired(on) => Ev::Expired(on),
                     live::Out::Waiting(w) => Ev::Waiting(w),
-                    live::Out::Alert { book, title } => Ev::Alert { book, title },
+                    live::Out::Alert { book, title, thread, msg } => Ev::Alert { book, title, thread, msg },
                     live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
                     live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
                     live::Out::Contacts(c) => Ev::Contacts(c),
@@ -1037,7 +1037,7 @@ impl App {
                     self.notify.waits(&w, here);
                     self.waits = w;
                 }
-                Ev::Alert { book, title } => self.notify.alert(book, title, here),
+                Ev::Alert { book, title, thread, msg } => self.notify.alert(book, title, thread, msg, here),
                 Ev::HomeInbox(r) if !self.inbox.demo => self.inbox.answered(r, Instant::now()),
                 Ev::HomeInbox(_) => {}
                 Ev::HomeInboxFailed(e) => {
