@@ -720,18 +720,17 @@ impl App {
         // ✓ on every row but a task's (its face is its Concluir); an open thread's is Concluir too
         let can_check = c.kind != Kind::Task && (c.kind == Kind::Thread || !c.clears().is_empty());
         let hovered = !leaving && (resp.hovered() || ui.rect_contains_pointer(row));
+        // the time gives way to ✓ on hover and on the keyboard's row (web group-hover / group-focus-within)
+        let focused = !leaving && self.inbox.ring && self.inbox.cursor.as_deref() == Some(c.key.as_str());
+        // the keyboard's row takes the hover's fill (no ring: the web's ring-2 is clipped to four corners there, a bug
+        // not copied), fading in and out in 120 ms
+        let lit = ui.ctx().animate_bool_with_time_and_easing(egui::Id::new(("home_focus", &c.key)), focused, 0.12, egui::emath::easing::cubic_out);
         if selected {
             painter.rect_filled(row, radius::MD, if ui.visuals().dark_mode { Color32::from_gray(46) } else { p.sidebar_accent });
         } else if hovered {
             painter.rect_filled(row, radius::MD, p.muted);
-        }
-        // the keyboard's row: the focus ring (web has-[[data-inbox-open]:focus-visible]:ring-2 ring-ring)
-        // the time gives way to ✓ on hover and on the keyboard's row (web group-hover / group-focus-within)
-        let focused = !leaving && self.inbox.ring && self.inbox.cursor.as_deref() == Some(c.key.as_str());
-        // (as the web draws it: the article's ring-2 sits outside it, inside a wrapper of its own size with
-        // overflow-hidden, so only its four rounded corners show; no fill)
-        if focused {
-            painter.with_clip_rect(row.intersect(painter.clip_rect())).rect_stroke(row, radius::MD, Stroke::new(2.0, crate::ds::colors(ui.ctx()).ring), egui::StrokeKind::Outside);
+        } else if lit > 0.0 {
+            painter.rect_filled(row, radius::MD, p.muted.gamma_multiply(lit));
         }
         // x: the picked ask's bar at the left (web data-inbox-selected: left-0 top-2.5 bottom-2.5 w-0.5)
         if c.kind == Kind::Ask && self.inbox.selected.contains(&c.key) {

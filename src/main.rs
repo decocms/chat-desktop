@@ -2366,7 +2366,8 @@ impl App {
             View::Epic(id) => id.clone(),
         };
         // the home's Inbox checks need no room: the demo has none (and opening one there can't read it)
-        let home_probe = self.probe.as_ref().is_some_and(|p| p.name.starts_with("home_inbox") || p.name == "write_inbox_resolve");
+        // (a scripted state on the home, DECO_INBOX_DEMO included, starts once the Inbox is read: no room needed)
+        let home_probe = self.probe.as_ref().is_some_and(|p| p.name.starts_with("home_inbox") || p.name == "write_inbox_resolve" || (p.name == "steps" && self.nav.home));
         let home_ready = home_probe && self.inbox.data.is_some();
         let (inbox_trace, inbox_lists) = if home_probe { (self.inbox.trace.clone(), self.inbox.lists()) } else { Default::default() };
         let Some(p) = self.probe.as_mut() else { return };
