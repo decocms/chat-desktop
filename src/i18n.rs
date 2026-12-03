@@ -213,6 +213,12 @@ const TABLE: &[(&str, &str)] = &[
     ("Editar mensagem", "Edit message"),
     ("Criar thread", "Create thread"),
     ("Mais ações", "More actions"),
+    // the home's Inbox (panels.rs)
+    ("Resolver todos os pedidos", "Resolve all requests"),
+    ("Resolver todos os pedidos ({n})", "Resolve all requests ({n})"),
+    ("{n} mensagens", "{n} messages"),
+    ("{n} itens", "{n} items"),
+    ("Marcar como lido", "Mark as read"),
     ("Apagar mensagem", "Delete message"),
     ("{names} e mais {n}", "{names} and {n} more"),
     ("{names} e {last}", "{names} and {last}"),

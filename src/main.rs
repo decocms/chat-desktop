@@ -395,6 +395,8 @@ struct Cache {
 }
 
 const THEME_KEY: &str = "theme";
+/// The home's last visit, ms (web `vb:home-visit`).
+const HOME_VISIT_KEY: &str = "home_visit";
 
 /// "auto" (the system's), "light" or "dark": the web's Tema (Settings → Dispositivo).
 fn set_theme(ctx: &egui::Context, theme: &str) {
@@ -664,6 +666,10 @@ impl App {
         // The last rail and room, drawn on the first frame while the network refreshes them (herdr's snapshot).
         let cache: Cache = cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, CACHE_KEY)).unwrap_or_default();
         let saved = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(THEME_KEY)).unwrap_or_else(|| "auto".into());
+        // the home's last visit (its "new" dots); `DECO_HOME_VISIT=<minutes ago>` sets it for a scripted run
+        let home_visit = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(HOME_VISIT_KEY)).and_then(|v| v.parse::<f64>().ok()).or_else(|| {
+            std::env::var("DECO_HOME_VISIT").ok().and_then(|m| m.parse::<f64>().ok()).map(|m| live_ui::now_ms() as f64 - m * 60_000.0)
+        });
         let theme = std::env::var("DECO_THEME").ok().filter(|t| t == "light" || t == "dark").unwrap_or(saved);
         set_theme(&cc.egui_ctx, &theme);
         let room_id = std::env::var("DECO_ROOM").ok().or(cache.room_id);
@@ -776,6 +782,7 @@ impl App {
         }
         // `DECO_HOME=1`: open on the home (the bench's home states); `DECO_INBOX_DEMO=1`: with sample Inbox data and no
         // account (screenshots, the ✓/Desfazer probe): nothing is read or sent.
+        app.inbox.this_visit = home_visit;
         if std::env::var_os("DECO_HOME").is_some() || std::env::var_os("DECO_INBOX_DEMO").is_some() {
             app.nav.home = true;
         }
@@ -1050,7 +1057,7 @@ impl App {
                 Ev::Expired(false) => (self.login.waiting, self.login.error) = (false, None),
                 Ev::LoginFailed(e) => (self.login.waiting, self.login.error) = (false, Some(e)),
                 Ev::Waiting(w) => {
-                    self.waiting = w.len() as u32;
+                    self.waiting = inbox::inbox_count(&w) as u32; // the web's inboxCount: one per thread
                     self.notify.waits(&w, here);
                     self.waits = w;
                 }
@@ -1797,6 +1804,11 @@ impl eframe::App for App {
         if cache_on() && std::env::var_os("DECO_THEME").is_none() {
             storage.set_string(THEME_KEY, self.theme.clone());
         }
+        if cache_on()
+            && let Some(v) = self.inbox.this_visit
+        {
+            storage.set_string(HOME_VISIT_KEY, format!("{v}"));
+        }
         self.cache.save(self.room.as_ref());
         self.comp.save(storage, &self.draft);
         if cache_on() {
@@ -2084,7 +2096,7 @@ impl App {
     /// The Dock badge and the alerts waiting for their words; a clicked banner opens its room and thread.
     fn notify_frame(&mut self, ctx: &egui::Context, here: &notify::Here) {
         if let Some(w) = self.notify.demo_waits() {
-            self.waiting = w.len() as u32;
+            self.waiting = inbox::inbox_count(&w) as u32; // the web's inboxCount: one per thread
             self.notify.waits(&w, here);
             self.waits = w;
         }
@@ -2860,6 +2872,7 @@ impl App {
         }
         painter.hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         let list = egui::Rect::from_min_max(pos2(area.left(), head.bottom() + 12.0), area.max);
+        let mut marked: Option<String> = None;
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("dm_nav").max_rect(list));
         lui.set_clip_rect(list);
         let me = self.me.clone();
@@ -2891,7 +2904,7 @@ impl App {
             self.hits.insert("home_inbox_row".into(), row);
             inbox |= ir.on_hover_cursor(ptr).clicked();
             // a DM's row: its InboxRow, the face with its presence dot
-            let dm_row = |ui: &mut egui::Ui, id: &str, title: &str, email: &str, r: Option<&RoomRef>, is_self: bool| {
+            let mut dm_row = |ui: &mut egui::Ui, id: &str, title: &str, email: &str, r: Option<&RoomRef>, is_self: bool| {
                 let waits_here: Vec<&api::Wait> = waits.iter().filter(|w| w.book_id == id).collect();
                 let here = current == Some(id);
                 let signal = if waits_here.iter().any(|w| w.r#ref.starts_with('m')) {
@@ -2919,6 +2932,7 @@ impl App {
                     }
                 });
                 let time = r.and_then(|r| r.last_activity.parse::<i64>().ok()).filter(|t| *t > 0).map(|t| short_ago(t, now));
+                let news = !waits_here.is_empty() || r.is_some_and(|r| r.unread.is_some());
                 let it = Item {
                     title,
                     time,
@@ -2940,6 +2954,14 @@ impl App {
                 }, p);
                 // names and photos can be anyone's (Gui #7256): the row tells whose email it is
                 let resp = if !is_self && title != email { resp.ds_tip(Tip::new(title).meta(email).side(Side::Right, 6.0).max_width(256.0).delay(400)) } else { resp };
+                // right click: RoomMenu's "Marcar como lido" (web app-navigation/RoomMenu.svelte)
+                let read = ds::menu::ContextMenu::new(&resp)
+                    .kind(ds::menu::Kind::Dropdown)
+                    .show(|m| m.item(ds::menu::Item::new(i18n::tr("Marcar como lido")).icon(Icon::CircleCheck).enabled(news)).clicked())
+                    .unwrap_or(false);
+                if read {
+                    marked = Some(id.to_string());
+                }
                 resp.clicked()
             };
             if !own.is_empty() {
@@ -2958,6 +2980,9 @@ impl App {
                 }
             }
         });
+        if let Some(id) = marked {
+            self.mark_read(&id);
+        }
         if inbox {
             self.inbox.pick(inbox::Tab::ForYou);
             self.nav.home = true;

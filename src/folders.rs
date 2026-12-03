@@ -204,6 +204,7 @@ impl App {
         let tile = Rect::from_center_size(row.center(), Vec2::splat(36.0));
         let selected = !self.nav.home && self.room_id.as_deref() == Some(&r.room_id);
         let resp = ui.interact(row, Id::new(("rail_room", &r.room_id)), Sense::click_and_drag());
+        self.hits.insert(format!("rail_room_{}", r.title), tile);
         let painter = ui.painter();
         if avatar::paint_room(ui.ctx(), painter, tile, &r.title, 11.0, r.icon.map(|v| (r.room_id.as_str(), v))) {
             self.hits.insert("rail_icon".into(), tile);
@@ -232,6 +233,11 @@ impl App {
         }
         // right click: this room's banners and sound (notify.rs), and where it sits (RoomMenu's Mover)
         ContextMenu::new(&resp).kind(Kind::Dropdown).show(|m| {
+            // RoomMenu's first item: zero the room's unread and what waits on you there (web controller.markRead)
+            if m.item(MenuItem::new(tr("Marcar como lido")).icon(Icon::CircleCheck).enabled(r.unread.is_some() || r.waits > 0)).clicked() {
+                self.mark_read(&r.room_id);
+            }
+            m.separator();
             let label = if muted { "Ativar notificações" } else { "Silenciar notificações" };
             if m.item(MenuItem::new(tr(label))).clicked() {
                 self.notify.set_muted(&r.room_id, !muted);
@@ -323,6 +329,19 @@ impl App {
         }
         ContextMenu::new(&resp).kind(Kind::Dropdown).show(|m| self.folder_menu(m, id, folder, rooms, &sig));
         false
+    }
+
+    /// "Marcar como lido" (web rooms.read): `POST /api/books/<id>/read` as the person; /api/me follows (rail_wrote).
+    /// The dot and what waits on you there go at once (optimistic, web rooms.read); a refusal brings them back with
+    /// the next /api/me.
+    pub(crate) fn mark_read(&mut self, room: &str) {
+        let id = room.to_string();
+        if let Some(r) = self.rooms.iter_mut().find(|r| r.room_id == id) {
+            (r.unread, r.new_messages, r.waits) = (None, 0, 0);
+        }
+        self.waits.retain(|w| w.book_id != id);
+        self.waiting = crate::inbox::inbox_count(&self.waits) as u32;
+        self.person_write("rail_read", id.clone(), move |pe| pe.api_post(&format!("/api/books/{id}/read"), json!({})));
     }
 
     /// The folder's menu (FolderMenu): mark all its rooms read, its settings, move it, close every folder.
@@ -448,6 +467,10 @@ impl App {
                 if let Some(s) = self.rail_ui.settings.as_mut() {
                     (s.busy, s.error) = (false, Some(trf("Não deu pra salvar a pasta: {e}", &[("e", &e)])));
                 }
+            }
+            ("rail_read", Err(e)) => {
+                eprintln!("error: {kind}: {e}");
+                self.tx.send(crate::Cmd::Me).ok();
             }
             (_, Err(e)) => {
                 eprintln!("error: {kind}: {e}");
