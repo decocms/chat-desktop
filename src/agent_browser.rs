@@ -87,6 +87,8 @@ struct Shared {
 /// The live view's threads and what they read. `watch(true)` each frame the pane is drawn; the stream stops by itself
 /// a moment after the pane goes away.
 pub struct Live {
+    /// `DECO_BROWSER_LIVE=0`: no request to the hub at all, neither the state nor the stream.
+    enabled: bool,
     shared: Arc<Mutex<Shared>>,
     watching: Arc<AtomicBool>,
     ctx: egui::Context,
@@ -96,8 +98,9 @@ pub struct Live {
 impl Live {
     /// `DECO_BROWSER_LIVE=0` turns it off (no thread, no request).
     pub fn new(ctx: &egui::Context) -> Self {
-        let live = Live { shared: Arc::default(), watching: Arc::default(), ctx: ctx.clone(), texture: None };
-        if std::env::var("DECO_BROWSER_LIVE").as_deref() != Ok("0") {
+        let enabled = std::env::var("DECO_BROWSER_LIVE").as_deref() != Ok("0");
+        let live = Live { enabled, shared: Arc::default(), watching: Arc::default(), ctx: ctx.clone(), texture: None };
+        if enabled {
             let (shared, ctx) = (live.shared.clone(), ctx.clone());
             std::thread::Builder::new().name("browser-live-state".into()).spawn(move || poll(shared, ctx)).ok();
         }
@@ -111,23 +114,28 @@ impl Live {
 
     /// The pane is on screen (true) or not: starts the stream, or lets it stop.
     pub fn watch(&mut self, on: bool) {
-        self.watching.store(on, Ordering::Relaxed);
-        if !on {
+        self.watching.store(on && self.enabled, Ordering::Relaxed);
+        if !on || !self.enabled {
             return;
         }
         let Ok(mut s) = self.shared.lock() else { return };
         if s.streaming {
             return;
         }
-        let Some(hub) = hub() else { return };
+        if hub().is_none() {
+            return;
+        }
         s.streaming = true;
         let (shared, watching, ctx) = (self.shared.clone(), self.watching.clone(), self.ctx.clone());
         std::thread::Builder::new()
             .name("browser-live-stream".into())
             .spawn(move || {
-                // Reconnect while the pane is open (a hub that restarted, a dropped socket), a second apart.
+                // Reconnect while the pane is open (a hub that restarted, a dropped socket), a second apart. hub.json is
+                // read again on each try: a new hub has a new port and token.
                 while watching.load(Ordering::Relaxed) {
-                    let _ = stream(&hub, &shared, &watching, &ctx);
+                    if let Some(hub) = hub() {
+                        let _ = stream(&hub, &shared, &watching, &ctx);
+                    }
                     if watching.load(Ordering::Relaxed) {
                         std::thread::sleep(Duration::from_secs(1));
                     }
@@ -136,6 +144,8 @@ impl Live {
                     s.streaming = false;
                     s.frame = None;
                 }
+                // A pane shown again meanwhile starts a new stream on its next frame.
+                ctx.request_repaint();
             })
             .ok();
     }
@@ -145,7 +155,8 @@ impl Live {
         let (seq, img) = {
             let s = self.shared.lock().ok()?;
             match (&self.texture, &s.frame) {
-                (Some((n, t)), _) if *n == s.seq => return Some(t.clone()),
+                // Only while a frame is there: a stream that stopped cleared it, and its old texture is not the tab now.
+                (Some((n, t)), Some(_)) if *n == s.seq => return Some(t.clone()),
                 (_, Some(img)) => (s.seq, img.clone()),
                 (_, None) => return None,
             }
@@ -329,7 +340,10 @@ impl crate::App {
         if !shown {
             self.browser_auto = None;
         }
-        self.browser_was_active = st.active;
+        // No room yet (the rooms still load): keep the transition, so the pane opens once the room is there.
+        if self.room_id.is_some() || !st.active {
+            self.browser_was_active = st.active;
+        }
     }
 
     /// "Browser do agent": who drives it, the tab's title and URL, and the tab itself, live and view-only.
@@ -475,6 +489,32 @@ mod tests {
         assert_eq!(s.room.as_deref(), Some("abc123"));
         let none: State = serde_json::from_str(r#"{"ok":true,"open":false,"tab":null}"#).unwrap();
         assert!(!none.open && none.tab.is_none());
+    }
+
+    fn live(enabled: bool) -> Live {
+        Live { enabled, shared: Arc::default(), watching: Arc::default(), ctx: egui::Context::default(), texture: None }
+    }
+
+    /// A stream that stopped clears its frame: the pane shows "Conectando…", not the old screenshot.
+    #[test]
+    fn no_old_texture_after_the_stream_stopped() {
+        let mut l = live(true);
+        l.shared.lock().unwrap().frame = Some(egui::ColorImage::filled([2, 2], egui::Color32::RED));
+        l.shared.lock().unwrap().seq = 1;
+        l.ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        assert!(l.texture().is_some());
+        l.shared.lock().unwrap().frame = None; // as the stream thread's cleanup does, seq unchanged
+        assert!(l.texture().is_none());
+        l.ctx.run_ui(Default::default(), |_| {}).textures_delta.clear(); // the uploads the test does not apply
+    }
+
+    /// `DECO_BROWSER_LIVE=0` opens no stream either, even with the pane shown.
+    #[test]
+    fn off_opens_no_stream() {
+        let mut l = live(false);
+        l.watch(true);
+        assert!(!l.watching.load(Ordering::Relaxed));
+        assert!(!l.shared.lock().unwrap().streaming);
     }
 
     /// A real loopback stream: the thread reads a chunked MJPEG body and decodes the JPEG into a frame.

@@ -1462,6 +1462,15 @@ impl eframe::App for App {
         self.tray_frame(ctx);
         self.panel_frame(ctx);
         self.inbox_frame(ctx);
+        // The live stream of the agent browser stops while the window is minimized, covered or hidden: `ui`, which keeps
+        // it on while its pane is drawn, is not called then.
+        #[cfg(target_os = "macos")]
+        let hidden = !mac::main_visible();
+        #[cfg(not(target_os = "macos"))]
+        let hidden = false;
+        if hidden || ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.browser.watch(false);
+        }
         // in `logic`, which eframe calls even while the window is minimized or covered (`ui` is skipped then): an
         // update that finishes then still reopens on the new app
         if let Some(u) = &self.selfupdate {
@@ -2629,7 +2638,9 @@ impl App {
                 let bar_w = ui.available_width();
                 let narrow = epic.is_some() && bar_w < 900.0;
                 let fold_search = narrow && !self.search_open;
-                let right_w = if narrow { 250.0 + if fold_search { 0.0 } else { 144.0 } } else { 440.0 };
+                // the Browser pill (only while the agent browser is open): icon and dot narrow, with its label wide
+                let browser_w = if self.browser.state().is_some_and(|s| s.open) { if narrow { 66.0 } else { 120.0 } } else { 0.0 };
+                let right_w = browser_w + if narrow { 250.0 + if fold_search { 0.0 } else { 144.0 } } else { 440.0 };
                 let title_max = (bar_w - 290.0 - right_w).max(40.0);
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
