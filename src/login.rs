@@ -64,3 +64,42 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> bool {
     }
     ready && r.clicked()
 }
+
+/// The session expired while the app was open (person.rs `Expired`): a calm bar over the composer, in the web's look
+/// (a bordered card, rounded 12, the warning dot, a small primary button), never the raw error. The room stays on its
+/// cache; "Entrar de novo" runs the same browser login as the screen above. True when it was clicked.
+pub fn session_bar(ui: &mut egui::Ui, p: &Palette, s: &State) -> (bool, Rect) {
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect(rect, 12.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    let label = semibold(13.0);
+    let g = painter.layout_no_wrap(tr("Entrar de novo").into(), label.clone(), p.primary_fg);
+    let button = Rect::from_min_size(pos2(rect.right() - 10.0 - g.size().x - 24.0, rect.center().y - 15.0), vec2(g.size().x + 24.0, 30.0));
+    let ready = !s.waiting;
+    let r = ui.interact(button, egui::Id::new("session_relogin"), if ready { Sense::click() } else { Sense::hover() });
+    let fill = if !ready { p.primary.gamma_multiply(0.5) } else if r.hovered() { crate::theme::mix(p.primary, p.background, 0.15) } else { p.primary };
+    let painter = ui.painter();
+    painter.rect_filled(button, 8.0, fill);
+    painter.galley(button.center() - g.size() / 2.0, g, p.primary_fg);
+    let dot = pos2(rect.left() + 18.0, rect.center().y);
+    painter.circle_filled(dot, 4.0, if s.error.is_some() { p.bad } else { p.warning });
+    // the title, then why or what to do (the browser is open; the login failed), cut to the room left by the button
+    let (sub, sub_c) = match (&s.error, s.waiting) {
+        (Some(e), _) => (e.as_str(), p.bad),
+        (None, true) => (tr("Continue no navegador para entrar…"), p.muted_fg),
+        (None, false) => (tr("Entre de novo pra enviar e receber mensagens."), p.muted_fg),
+    };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(tr("Sua sessão expirou"), 0.0, egui::TextFormat::simple(label, p.foreground));
+    job.append(&format!(" · {sub}"), 0.0, egui::TextFormat::simple(FontId::proportional(13.0), sub_c));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(button.left() - 12.0 - (dot.x + 12.0));
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    ui.painter().galley(pos2(dot.x + 12.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
+    if ready {
+        r.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+    } else {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    (ready && r.clicked(), button)
+}

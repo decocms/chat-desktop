@@ -126,6 +126,10 @@ enum Ev {
     Live(bool),
     /// The live channel is up (true) or can't connect (false: offline).
     Online(bool),
+    /// The person's session can't be renewed (true) or is back after "Entrar de novo" (false).
+    Expired(bool),
+    /// "Entrar de novo" did not log in (why).
+    LoginFailed(String),
     /// What waits on you in all rooms (/api/me waits): the cube's red number is how many.
     Waiting(Vec<api::Wait>),
     /// Something in a room you don't have open is for you (`/ws-me` alert): notify.rs.
@@ -205,6 +209,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Done(m) => Ev::Done(m),
                     live::Out::Agents(b) => Ev::Agents(b),
                     live::Out::Online(on) => Ev::Online(on),
+                    live::Out::Expired(on) => Ev::Expired(on),
                     live::Out::Waiting(w) => Ev::Waiting(w),
                     live::Out::Alert { book, title } => Ev::Alert { book, title },
                     live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
@@ -289,7 +294,19 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     r
                 }
-                Cmd::Login if live.is_some() => continue,
+                // live with an expired session ("Entrar de novo"): the login on a thread of its own (it waits up to 5 min
+                // on the browser); the live worker sees the new session and connects again (person::Store::install)
+                Cmd::Login if live.is_some() => {
+                    let (origin, tx, ctx) = (origin.clone(), ev_tx.clone(), ctx.clone());
+                    std::thread::spawn(move || {
+                        let _ = tx.send(match Person::login(&origin) {
+                            Ok(_) => Ev::Expired(false),
+                            Err(e) => Ev::LoginFailed(format!("{e:#}")),
+                        });
+                        ctx.request_repaint();
+                    });
+                    continue;
+                }
                 Cmd::Login => Person::login(&origin).map(|p| {
                     live = Some(start_live(p));
                     Ev::Live(true)
@@ -413,6 +430,9 @@ struct App {
     cache: rooms::Rooms,
     /// The live channel can't connect (no network): the foot says "Offline" and the rest is the cache.
     offline: bool,
+    /// The person's session can't be renewed (person::expired): the composer's bar offers "Entrar de novo", the rest
+    /// is the cache. Not the network (`offline`).
+    expired: bool,
     /// What waits on you in all rooms (live): the red number on the rail's cube.
     waiting: u32,
     /// Those waits (/api/me): the menu bar panel's "Esperando você".
@@ -655,6 +675,7 @@ impl App {
             room,
             cache: rooms_cache,
             offline: false,
+            expired: false,
             waiting: 0,
             waits: vec![],
             contacts: vec![],
@@ -957,6 +978,8 @@ impl App {
     }
 
     fn drain(&mut self, here: &notify::Here) {
+        // any call as the person may be the one that found the session over (live, a write, an avatar)
+        self.expired = person::expired();
         while let Ok(ev) = self.rx.try_recv() {
             if let Ev::Error(e) = &ev {
                 eprintln!("error: {e}");
@@ -994,6 +1017,12 @@ impl App {
                     self.me = e;
                 }
                 Ev::Online(on) => self.offline = !on,
+                Ev::Expired(on) => {
+                    if !on {
+                        (self.login.waiting, self.login.error) = (false, None);
+                    }
+                }
+                Ev::LoginFailed(e) => (self.login.waiting, self.login.error) = (false, Some(e)),
                 Ev::Waiting(w) => {
                     self.waiting = w.len() as u32;
                     self.notify.waits(&w, here);
@@ -1110,6 +1139,8 @@ impl App {
                         self.acts.done += 1;
                     }
                 }
+                // the session is over: the composer's bar says so, not the error of each call that met it
+                Ev::Error(e) if person::expired() && e.ends_with(&person::Expired.to_string()) => self.sending = false,
                 Ev::Error(e) if self.login.waiting => {
                     self.login.waiting = false;
                     self.login.error = Some(e);
@@ -1126,6 +1157,9 @@ impl App {
     }
 
     fn send_draft(&mut self) {
+        if self.expired {
+            return; // the draft stays; the bar over the composer asks to log in first
+        }
         let text = self.draft.trim().to_string();
         if let Some(p) = self.probe.as_mut().filter(|p| !actions::probe_writes(&p.name)) {
             p.sent = Some(text); // the bench never posts
@@ -2479,7 +2513,9 @@ impl App {
         }
         let c = pos2(you.left() + 24.0, you.center().y);
         avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(c, Vec2::splat(28.0)), &self.me);
-        let status = live_ui::presence_dot(ui.painter(), c + vec2(10.0, 10.0), room, &self.me, self.offline, p, &mut self.hits);
+        // an expired session is not online either (grey dot), but it says why: not the network
+        let status = live_ui::presence_dot(ui.painter(), c + vec2(10.0, 10.0), room, &self.me, self.offline || self.expired, p, &mut self.hits);
+        let status = if self.expired && !self.offline { "Sessão expirada" } else { status };
         let name = if !self.my_name.is_empty() {
             self.my_name.clone()
         } else {

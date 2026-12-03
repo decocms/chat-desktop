@@ -296,6 +296,15 @@ impl App {
             .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 24, top: 4, bottom: 8 }))
             .show_separator_line(false)
             .show(ui, |ui| {
+                if self.expired {
+                    let (clicked, button) = crate::login::session_bar(ui, p, &self.login);
+                    self.hits.insert("session_relogin".into(), button);
+                    if clicked {
+                        (self.login.waiting, self.login.error) = (true, None);
+                        self.tx.send(crate::Cmd::Login).ok();
+                    }
+                    ui.add_space(6.0);
+                }
                 for err in [self.error.as_ref(), self.comp.error.as_ref()].into_iter().flatten() {
                     ui.label(RichText::new(err).size(12.0).color(Color32::from_rgb(0xdf, 0x22, 0x25)));
                 }
