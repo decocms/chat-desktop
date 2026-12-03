@@ -115,6 +115,17 @@ const TABLE: &[(&str, &str)] = &[
     ("Sair", "Quit"),
     ("Nova versão", "New version"),
     ("Clique pra atualizar", "Click to update"),
+    // the menu built here (tray_menu.rs: the CLI's menuCore words, trayWords)
+    ("Entrar no deco.chat…", "Sign in to deco.chat…"),
+    ("Procurar atualizações", "Check for updates"),
+    ("Procurando atualizações…", "Checking for updates…"),
+    ("Atualizado", "Up to date"),
+    ("Instalar atualização", "Install update"),
+    ("Instalando atualização…", "Installing update…"),
+    ("Não deu para ler a versão nova", "Could not read the newest version"),
+    ("A instalação do app parou", "The app install stopped"),
+    ("Reabrir para concluir a atualização", "Reopen to finish the update"),
+    ("Sair da conta", "Sign out"),
     // shell
     ("Carregando…", "Loading…"),
     ("Copiar link da sala", "Copy link to room"),

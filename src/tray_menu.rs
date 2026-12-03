@@ -1,0 +1,381 @@
+//! The menu bar menu built here, not by the CLI (behind `DECO_TRAY_MENU=1`; off, the CLI's `watch --menu` draws it as
+//! before). The same items and update states as decocms/chat cli/deco-chat.ts `menuCore`, as `tray::Item`s, so the panel
+//! (panel.rs), Linux's text menu and the sidebar's "Nova versão" row take it as they took the core's:
+//! - the account (the person's: the window's login), the version (`deco.chat X`), both information only;
+//! - "Entrar no deco.chat…" while the CLI has no session (the agents' login: tray.rs runs the bundled `deco-chat login`);
+//! - the update line: Procurar atualizações → Procurando atualizações… → Instalar atualização · deco.chat X / Atualizado
+//!   (30 s, then Procurar again) / Não deu para ler a versão nova. Tentar de novo; Instalando atualização…; A instalação
+//!   do app parou. Tentar de novo; Reabrir para concluir a atualização · deco.chat X (macOS: a newer app on disk);
+//! - Abrir o deco.chat, then "Sair da conta" (the person's logout) with a person session, then Sair.
+//! No CLI steps (decisions of Dec 2026): on macOS the app's binary is the CLI; on Linux the person's npm CLI is theirs.
+//! Pure: tray.rs feeds it reads and clicks and does the work (app_update.rs).
+
+use crate::i18n::tr;
+use crate::tray::Item;
+use std::time::{Duration, Instant};
+
+/// "Atualizado" stays this long, then the line is "Procurar atualizações" again (Gimenes #5958).
+pub const REST: Duration = Duration::from_secs(30);
+/// A check without a click: at start and this often (it only lights "Instalar atualização").
+pub const QUIET_EVERY: Duration = Duration::from_secs(4 * 3600);
+/// setup.sh started and no new app replaced this one by then: check again.
+pub const RECHECK_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// The flag: the menu is built here. Off by default for one release; `DECO_TRAY_MENU=1` turns it on (tests, by hand).
+pub fn enabled() -> bool {
+    std::env::var("DECO_TRAY_MENU").is_ok_and(|v| v == "1")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Why {
+    /// No newest version read (offline, or the server could not tell): never "Atualizado".
+    Unknown,
+    /// setup.sh ended before it replaced this app (or did not start).
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Line {
+    Idle,
+    Checking,
+    /// A check answered (or the quiet one found a newer version, or this app was just updated).
+    Checked,
+    Updating,
+    Failed(Why),
+}
+
+/// Who is signed in: the person (the window's session, /api/me) and the CLI (the agents' session.json).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Who {
+    pub person: Option<String>,
+    pub cli: Option<String>,
+}
+
+pub struct Menu {
+    /// The version that runs.
+    pub app: String,
+    /// The newest version read ("" before a read answered).
+    pub latest: String,
+    pub line: Line,
+    /// macOS: a newer version of this app on disk ("Reabrir…"), else "".
+    pub on_disk: String,
+    rest_at: Option<Instant>,
+    /// Checks a click started: a quiet result older than one is dropped.
+    scans: u64,
+}
+
+fn item(id: &str, label: impl Into<String>) -> Item {
+    Item { id: id.into(), label: label.into(), checked: None, enabled: None, sep: false }
+}
+
+fn off(id: &str, label: impl Into<String>) -> Item {
+    Item { enabled: Some(false), ..item(id, label) }
+}
+
+fn sep() -> Item {
+    Item { sep: true, ..item("", "") }
+}
+
+impl Menu {
+    pub fn new(app: &str) -> Menu {
+        Menu { app: app.into(), latest: String::new(), line: Line::Idle, on_disk: String::new(), rest_at: None, scans: 0 }
+    }
+
+    /// A newer release than this app was read.
+    pub fn behind(&self) -> bool {
+        !self.latest.is_empty() && crate::app_update::newer(&self.latest, &self.app)
+    }
+
+    fn idle(&self) -> bool {
+        matches!(self.line, Line::Idle | Line::Checked)
+    }
+
+    /// The icon is lit while this computer's agents are connected (the CLI has a session), as before.
+    pub fn icon_on(who: &Who) -> bool {
+        who.cli.is_some()
+    }
+
+    /// The update line in its state.
+    pub fn update_line(&self) -> Item {
+        if !self.on_disk.is_empty() && self.line != Line::Updating {
+            return item("relaunch", format!("{} · deco.chat {}", tr("Reabrir para concluir a atualização"), self.on_disk));
+        }
+        match self.line {
+            Line::Updating => off("update", tr("Instalando atualização…")),
+            Line::Checking => off("check", tr("Procurando atualizações…")),
+            Line::Failed(Why::Unknown) => item("check", format!("{}. {}", tr("Não deu para ler a versão nova"), tr("Tentar de novo"))),
+            Line::Failed(Why::Stopped) => item("update", format!("{}. {}", tr("A instalação do app parou"), tr("Tentar de novo"))),
+            Line::Checked if self.behind() => item("update", format!("{} · deco.chat {}", tr("Instalar atualização"), self.latest)),
+            Line::Checked => off("check", tr("Atualizado")),
+            Line::Idle => item("check", tr("Procurar atualizações")),
+        }
+    }
+
+    /// The whole menu (without "Abrir no navegador": tray.rs `with_browser` adds it after open, as for the core's).
+    pub fn items(&self, who: &Who) -> Vec<Item> {
+        let mut m = vec![];
+        if let Some(p) = &who.person {
+            m.push(off("who", p.as_str()));
+        }
+        m.push(off("version", format!("deco.chat {}", self.app)));
+        m.push(sep());
+        if who.cli.is_none() {
+            m.push(item("login", tr("Entrar no deco.chat…")));
+        }
+        m.push(self.update_line());
+        m.push(item(crate::tray::OPEN, tr("Abrir o deco.chat")));
+        m.push(sep());
+        if who.person.is_some() {
+            m.push(item("logout", tr("Sair da conta")));
+        }
+        m.push(item("quit", tr("Sair")));
+        m
+    }
+
+    /// A click on "Procurar atualizações" (or "Tentar de novo" after a failed read): true = read the feed now (then
+    /// `checked`).
+    pub fn click_check(&mut self) -> bool {
+        if self.line == Line::Checking {
+            return false;
+        }
+        self.line = Line::Checking;
+        self.rest_at = None;
+        self.scans += 1;
+        true
+    }
+
+    /// A click's read answered: the newest version, or None (offline, or the server could not tell).
+    pub fn checked(&mut self, latest: Option<String>, now: Instant) {
+        let Some(v) = latest.filter(|v| !v.is_empty()) else {
+            self.line = Line::Failed(Why::Unknown);
+            return;
+        };
+        self.latest = v;
+        self.line = Line::Checked;
+        // up to date: back to "Procurar atualizações" soon; an install line stays until clicked
+        self.rest_at = (!self.behind()).then_some(now + REST);
+    }
+
+    /// A check without a click may start: the scans counter to hand back to `quiet`, or None (a click's check, an
+    /// update or a failed line is on: left alone).
+    pub fn quiet_start(&self) -> Option<u64> {
+        self.idle().then_some(self.scans)
+    }
+
+    /// The check without a click answered. It only lights "Instalar atualização"; a read that failed changes nothing.
+    pub fn quiet(&mut self, seen: u64, latest: Option<String>, now: Instant) {
+        if !self.idle() || self.scans != seen {
+            return; // a click's check or an update ran meanwhile: its reads are newer
+        }
+        if let Some(v) = latest.filter(|v| !v.is_empty()) {
+            self.latest = v;
+        }
+        if !self.behind() {
+            if self.line == Line::Checked {
+                self.rest_at = Some(now + REST);
+            }
+            return;
+        }
+        self.line = Line::Checked;
+        self.rest_at = None;
+    }
+
+    /// A click on "Instalar atualização" (or "Tentar de novo" after it stopped): the version to install, or None.
+    pub fn click_update(&mut self) -> Option<String> {
+        if self.line == Line::Updating || !self.behind() {
+            return None;
+        }
+        self.line = Line::Updating;
+        self.rest_at = None;
+        Some(self.latest.clone())
+    }
+
+    /// setup.sh ended (or did not start): it stopped before it replaced this app.
+    pub fn setup_ended(&mut self) {
+        self.line = Line::Failed(Why::Stopped);
+    }
+
+    /// The download page opened (Windows, a .deb): the install line stays, as the CLI's did.
+    pub fn page_opened(&mut self) {
+        self.line = Line::Checked;
+        self.rest_at = None;
+    }
+
+    /// `app-updated.json` from the update that started this app: "Atualizado" for 30 s when it names this version and
+    /// is recent.
+    pub fn updated(&mut self, to: &str, at_ms: u64, now_ms: u64, now: Instant) {
+        if to == self.app && now_ms.saturating_sub(at_ms) < crate::app_update::UPDATED_FRESH_MS {
+            self.latest = to.into();
+            self.line = Line::Checked;
+            self.rest_at = Some(now + REST);
+        }
+    }
+
+    /// Time passes: "Atualizado" goes back to "Procurar atualizações".
+    pub fn tick(&mut self, now: Instant) {
+        if self.line == Line::Checked && self.rest_at.is_some_and(|t| now >= t) {
+            self.line = Line::Idle;
+            self.rest_at = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ids(m: &[Item]) -> Vec<&str> {
+        m.iter().map(|i| if i.sep { "-" } else { i.id.as_str() }).collect()
+    }
+
+    fn both() -> Who {
+        Who { person: Some("ana@example.test".into()), cli: Some("ana@example.test".into()) }
+    }
+
+    #[test]
+    fn signed_in_and_out() {
+        let m = Menu::new("1.11.0");
+        let all = m.items(&both());
+        assert_eq!(ids(&all), ["who", "version", "-", "check", "open", "-", "logout", "quit"]);
+        assert_eq!(all[0].label, "ana@example.test");
+        assert_eq!(all[0].enabled, Some(false));
+        assert_eq!(all[1].label, "deco.chat 1.11.0");
+        assert_eq!(all[1].enabled, Some(false));
+        assert!(Menu::icon_on(&both()));
+        // the CLI (agents) has no session: "Entrar no deco.chat…" and the icon off; open stays (the window works with
+        // the person's login)
+        let no_cli = Who { cli: None, ..both() };
+        assert_eq!(ids(&m.items(&no_cli)), ["who", "version", "-", "login", "check", "open", "-", "logout", "quit"]);
+        assert!(!Menu::icon_on(&no_cli));
+        // no person session: no account line and no "Sair da conta"
+        let no_person = Who { person: None, ..both() };
+        assert_eq!(ids(&m.items(&no_person)), ["version", "-", "check", "open", "-", "quit"]);
+        assert!(Menu::icon_on(&no_person));
+        assert_eq!(ids(&m.items(&Who::default())), ["version", "-", "login", "check", "open", "-", "quit"]);
+        // the panel's header takes the leading information lines, the rows keep the order (with the browser item)
+        let (info, rows) = crate::panel::menu_rows(&all);
+        assert_eq!(info, ["ana@example.test", "deco.chat 1.11.0"]);
+        assert_eq!(ids(&rows), ["check", "open", crate::tray::BROWSER, "-", "logout", "quit"]);
+    }
+
+    #[test]
+    fn check_states() {
+        let t0 = Instant::now();
+        let mut m = Menu::new("1.11.0");
+        assert_eq!(m.update_line().label, "Procurar atualizações");
+        assert!(crate::tray::update_item(&m.items(&both())).is_none(), "no foot row for a check");
+        assert!(m.click_check());
+        assert!(!m.click_check(), "one check at a time");
+        let l = m.update_line();
+        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("check", "Procurando atualizações…", Some(false)));
+        // up to date: "Atualizado" (off), then after 30 s "Procurar atualizações" again
+        m.checked(Some("1.11.0".into()), t0);
+        let l = m.update_line();
+        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("check", "Atualizado", Some(false)));
+        m.tick(t0 + REST - Duration::from_secs(1));
+        assert_eq!(m.update_line().label, "Atualizado");
+        m.tick(t0 + REST);
+        assert_eq!(m.update_line().label, "Procurar atualizações");
+        // a newer version: the install line, which stays until clicked
+        m.click_check();
+        m.checked(Some("1.11.2".into()), t0);
+        let l = m.update_line();
+        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("update", "Instalar atualização · deco.chat 1.11.2", None));
+        m.tick(t0 + REST * 10);
+        assert_eq!(m.update_line().id, "update");
+        assert_eq!(crate::tray::update_item(&m.items(&both())).map(|i| i.id.as_str()), Some("update"), "the foot's Nova versão row");
+        // nothing read: say so with a retry, never "Atualizado"
+        let mut m = Menu::new("1.11.0");
+        m.click_check();
+        m.checked(None, t0);
+        let l = m.update_line();
+        assert_eq!((l.id.as_str(), l.label.as_str()), ("check", "Não deu para ler a versão nova. Tentar de novo"));
+        assert!(crate::tray::update_item(&m.items(&both())).is_none(), "a failed read is no Nova versão");
+        assert!(m.click_check(), "the retry checks again");
+    }
+
+    #[test]
+    fn install_states() {
+        let t0 = Instant::now();
+        let mut m = Menu::new("1.11.0");
+        assert_eq!(m.click_update(), None, "nothing newer read: nothing to install");
+        m.click_check();
+        m.checked(Some("1.11.2".into()), t0);
+        assert_eq!(m.click_update().as_deref(), Some("1.11.2"));
+        let l = m.update_line();
+        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("update", "Instalando atualização…", Some(false)));
+        assert_eq!(m.click_update(), None, "one install at a time");
+        assert!(m.quiet_start().is_none(), "a quiet check leaves an install alone");
+        // setup.sh ended without replacing this app
+        m.setup_ended();
+        let l = m.update_line();
+        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("update", "A instalação do app parou. Tentar de novo", None));
+        assert!(crate::tray::update_item(&m.items(&both())).is_some(), "the retry lights the foot's row");
+        assert_eq!(m.click_update().as_deref(), Some("1.11.2"), "Tentar de novo installs again");
+        // the download page (Windows, a .deb): the install line stays
+        m.page_opened();
+        assert_eq!(m.update_line().label, "Instalar atualização · deco.chat 1.11.2");
+    }
+
+    #[test]
+    fn reopen_after_an_install() {
+        let mut m = Menu::new("1.11.0");
+        m.on_disk = "1.11.2".into();
+        let l = m.update_line();
+        assert_eq!((l.id.as_str(), l.label.as_str()), ("relaunch", "Reabrir para concluir a atualização · deco.chat 1.11.2"));
+        assert_eq!(crate::tray::update_item(&m.items(&both())).map(|i| i.id.as_str()), Some("relaunch"));
+        m.line = Line::Updating;
+        assert_eq!(m.update_line().label, "Instalando atualização…", "while installing, the install's line");
+    }
+
+    #[test]
+    fn quiet_checks() {
+        let t0 = Instant::now();
+        let mut m = Menu::new("1.11.0");
+        // up to date, or nothing read: nothing shows (no "Procurando…", no "Atualizado")
+        let seen = m.quiet_start().unwrap();
+        m.quiet(seen, Some("1.11.0".into()), t0);
+        assert_eq!(m.update_line().label, "Procurar atualizações");
+        let seen = m.quiet_start().unwrap();
+        m.quiet(seen, None, t0);
+        assert_eq!(m.update_line().label, "Procurar atualizações");
+        // a newer version lights the install line
+        let seen = m.quiet_start().unwrap();
+        m.quiet(seen, Some("1.11.1".into()), t0);
+        assert_eq!(m.update_line().label, "Instalar atualização · deco.chat 1.11.1");
+        // a failed read later keeps the version read before
+        let seen = m.quiet_start().unwrap();
+        m.quiet(seen, None, t0);
+        assert_eq!(m.update_line().label, "Instalar atualização · deco.chat 1.11.1");
+        // a click's check started after the quiet one: the quiet answer is older, dropped
+        let mut m = Menu::new("1.11.0");
+        let seen = m.quiet_start().unwrap();
+        m.click_check();
+        m.checked(Some("1.11.0".into()), t0);
+        m.quiet(seen, Some("1.11.5".into()), t0);
+        assert_eq!(m.update_line().label, "Atualizado");
+        // a failed line is left alone
+        let mut m = Menu::new("1.11.0");
+        m.click_check();
+        m.checked(None, t0);
+        assert!(m.quiet_start().is_none());
+    }
+
+    #[test]
+    fn updated_by_the_last_install() {
+        let t0 = Instant::now();
+        let now_ms = 10_000_000;
+        let mut m = Menu::new("1.11.2");
+        m.updated("1.11.2", now_ms - 60_000, now_ms, t0);
+        let l = m.update_line();
+        assert_eq!((l.label.as_str(), l.enabled), ("Atualizado", Some(false)));
+        m.tick(t0 + REST);
+        assert_eq!(m.update_line().label, "Procurar atualizações");
+        // another version (the install did not take), or an old file: nothing
+        let mut m = Menu::new("1.11.2");
+        m.updated("1.11.3", now_ms, now_ms, t0);
+        assert_eq!(m.line, Line::Idle);
+        m.updated("1.11.2", now_ms - crate::app_update::UPDATED_FRESH_MS, now_ms, t0);
+        assert_eq!(m.line, Line::Idle);
+    }
+}
