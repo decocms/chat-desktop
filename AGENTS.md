@@ -75,10 +75,24 @@ In this repo:
   picks another file (tests, the bench). Scripted runs (DECO_SCREENSHOT, DECO_PROBE, DECO_ORIGIN,
   VIBEBOOK_HOME) never read the session file at start: they go live only with `DECO_PERSON_FILE`. The post
   goes over the room WebSocket (`/ws/<room>`, JSON-RPC `msg`), like the web app's.
+  One session per process (`Store`): the live sockets, /api/me, writes, uploads and avatars all take their token from
+  it (`Person` is a handle), because the server (workers-oauth-provider) rotates the refresh token on each refresh and
+  keeps only the one just used as a spare: two copies refreshing on their own killed each other's token (the bug where
+  the login "expired" after a while and only a relaunch helped). Renewed 5 min before the access token ends (the live
+  thread looks every 60 s) and after any 401 (HTTP or a socket's upgrade): one refresh at a time under the lock, the
+  callers that waited take its token, the call is retried once. Before spending the refresh token it re-reads the file:
+  a pair another process saved is taken instead. A refresh refused with 400/401 = `Expired` (the file is forgotten
+  while it still holds that pair); no answer or a 5xx = a plain error, retried 5 s later, never expired. Expired, every
+  call fails at once with `Expired` (no browser pops up from a write); `Person::login` installs the new session and
+  bumps `logins`. The UI (login.rs `session_bar`): over the composer "Sua sessão expirou · Entre de novo pra enviar e
+  receber mensagens" with "Entrar de novo" (the same browser login, on a thread of its own), Enter keeps the draft,
+  the foot says "Sessão expirada" (grey dot), the room stays on its cache; no raw error banner.
 - `src/live.rs`: with a person session the app is live, like the web: the open room's socket (`/ws/<room>`, JSON-RPC
   state + pushed events), the person's channel (`/ws-me` → refetch `/api/me` for the rail's unread, and `/api/inbox`
   while the home is open: on open, then after each such /api/me, 3 s apart at most), older pages on
-  scroll-up; reconnect with capped backoff. It hands main.rs the same `api::Room` read_room fills, plus `Room::live`
+  scroll-up; reconnect with capped backoff (each connect takes the token from person.rs's `Store`, so a renewed one).
+  An expired session (`Out::Expired`) stops every connect and read (not counted as failures: the foot doesn't turn
+  "Offline"); a new login (`Person::logins` moves) reconnects every socket at once and reads /api/me. It hands main.rs the same `api::Room` read_room fills, plus `Room::live`
   (receipts, acks, presence, paging). Without a person session (or `DECO_LIVE=0`) reads poll `/mcp` as before.
   Protocol: `docs/socket.md`. `src/live_ui.rs` draws what only live gives (ack lines and readers' faces under messages,
   who is working, your online dot) and the rail's badges as the web's RailRoom (from /api/me: the news pill on the rail's
@@ -437,6 +451,9 @@ DECO_CACHE_DIR=<dir> <live env> DECO_FRAMES=20 cargo run  # writes the room cach
 cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)
 cargo run -- post-me <room> <thread|main> "text"      # the same as the person (logs in on first use)
 cargo run -- logout                                   # forget the person session (deletes its file)
+bench/session-expiry.sh                               # the session expiring, against a loopback mock (fake tokens, temp files):
+#   refused refresh → the "Entrar de novo" bar (light/dark PNGs), 503 / no network → not expired, and DECO_PROBE=session_relogin
+#   (clicks it; the script answers the loopback callback) → live again without a relaunch. bench/out/session/<mode>-<theme>/
 DECO_PERSON_FILE=bench/out/.home/person.json cargo run  # the person session in that 0600 file (tests)
 cargo run -- --menu-bar                               # starts in the menu bar only (DECO_START_HIDDEN=1 too): what a LaunchAgent runs
 DECO_CHAT_TRAY_CORE="sh bench/fake-core.sh" FAKE_CORE_LOG=/tmp/clicks.log VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 \
