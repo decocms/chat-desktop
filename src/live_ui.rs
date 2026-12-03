@@ -296,6 +296,15 @@ pub fn badge(ui: &mut egui::Ui, text: &str, tone: Color32, p: &Palette) {
     ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
 }
 
+/// A mark on the rail's edge as the web's RailPill draws it (`rounded-r-full`, app-navigation/RailPill.svelte): CSS fits
+/// the right corners' radius to min(width, height / 2), so the 4×8 news dot is a half disc and the 3×24 bar ends in a
+/// radius-3 round. egui caps a corner at half the shorter side (2 on the dot: a square with soft corners), so the mark
+/// is drawn twice as wide, fully round, and clipped to its own rect: only its right half shows.
+pub fn rail_mark(painter: &egui::Painter, mark: Rect, color: Color32) {
+    let full = Rect::from_min_max(pos2(mark.left() - mark.width(), mark.top()), mark.max);
+    painter.with_clip_rect(mark.intersect(painter.clip_rect())).rect_filled(full, u8::MAX, color);
+}
+
 /// A rail tile's marks, as the web's RailRoom / RailPill / RoomAvatar (`rail`) / railBadges.ts draw them on the 36 pt
 /// tile: new messages as the 4×8 pill on the rail's left edge (`edge`; people wrote = foreground, only agents = muted;
 /// the open room has its bar instead), an agent working as the turning ✻ off the bottom left corner, a call as the green
@@ -309,7 +318,7 @@ pub fn rail_badges(painter: &egui::Painter, tile: Rect, edge: f32, r: &RoomRef, 
             _ => None,
         } {
             let pill = Rect::from_min_size(pos2(edge, tile.center().y - 4.0), vec2(4.0, 8.0));
-            painter.rect_filled(pill, egui::CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, color);
+            rail_mark(painter, pill, color);
             hits.insert("unread_pill".into(), pill);
         }
     }
@@ -476,5 +485,37 @@ mod tests {
         assert_eq!(pretty_model("claude-2"), "claude-2");
         assert_eq!(ago(now_ms()), "agora");
         assert_eq!(ago(now_ms() - 5 * 60_000), "5 min");
+    }
+
+    /// Whether `pt` is inside the mark's solid fill (triangles whose corners are all opaque: not the feathered rim).
+    fn filled(mark: Rect, pt: egui::Pos2) -> bool {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| rail_mark(ui.painter(), mark, Color32::BLACK));
+        out.textures_delta.clear();
+        let cross = |a: egui::Pos2, b: egui::Pos2, c: egui::Pos2| (b - a).x * (c - a).y - (b - a).y * (c - a).x;
+        ctx.tessellate(out.shapes, 4.0).into_iter().any(|cp| {
+            let egui::epaint::Primitive::Mesh(m) = cp.primitive else { return false };
+            cp.clip_rect.contains(pt)
+                && m.indices.chunks(3).any(|t| {
+                    let [a, b, c] = [0, 1, 2].map(|k| m.vertices[t[k] as usize]);
+                    let (d1, d2, d3) = (cross(a.pos, b.pos, pt), cross(b.pos, c.pos, pt), cross(c.pos, a.pos, pt));
+                    [a, b, c].iter().all(|v| v.color.a() == 255) && ((d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0) || (d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0))
+                })
+        })
+    }
+
+    #[test]
+    fn rail_marks_are_rounded_r_full() {
+        // the 4×8 news dot: a half disc of radius 4 around the edge's middle (0, 14), as the web's rounded-r-full
+        let dot = Rect::from_min_size(pos2(0.0, 10.0), vec2(4.0, 8.0));
+        assert!(filled(dot, pos2(1.0, 14.0)) && filled(dot, pos2(3.5, 14.0)) && filled(dot, pos2(0.5, 10.6)));
+        // inside a 2 pt corner (the old shape) but 4.5 pt from the disc's centre
+        assert!(!filled(dot, pos2(3.4, 11.0)) && !filled(dot, pos2(3.4, 17.0)));
+        // nothing left of the edge (the doubled shape is clipped to the mark)
+        assert!(!filled(dot, pos2(-1.0, 14.0)));
+        // the 3×24 bar: square on the left, a radius-3 round at the right top and bottom
+        let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(3.0, 24.0));
+        assert!(filled(bar, pos2(2.7, 12.0)) && filled(bar, pos2(0.2, 0.2)));
+        assert!(!filled(bar, pos2(2.6, 0.5)) && !filled(bar, pos2(2.6, 23.5)));
     }
 }
