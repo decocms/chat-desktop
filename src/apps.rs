@@ -107,11 +107,11 @@ pub fn room_text(c: &Client, origin: &str, room: &str, file: &str, cap: usize) -
     fetch_person(origin, room, file, cap).or_else(|e| fetch_text(c, room, file, cap).map_err(|e2| anyhow!("{e:#}; /mcp: {e2:#}")))
 }
 
-/// The web's way: the room's file list (`files.get` on the room socket, newest first), then
+/// The web's way: the room's file list (`files.get` by `room.command`, newest first), then
 /// `GET /api/books/<id>/files/<fid>`. The saved person session only: never opens a login.
 fn fetch_person(origin: &str, room: &str, file: &str, cap: usize) -> Result<String> {
-    let frames = crate::person::saved(origin, |p| p.command(room, "main", json!({"t": "files.get"})))?;
-    let id = newest_named(&frames, file).ok_or_else(|| anyhow!("{file} não está na sala"))?;
+    let events = crate::person::saved(origin, |p| p.command(room, json!({"t": "files.get"})))?;
+    let id = newest_named(&events, file).ok_or_else(|| anyhow!("{file} não está na sala"))?;
     let bytes = crate::person::get_bytes(origin, &format!("/api/books/{room}/files/{}", crate::person::url_encode(&id)))?;
     if bytes.len() > cap {
         bail!("{file} grande demais");
@@ -119,13 +119,13 @@ fn fetch_person(origin: &str, room: &str, file: &str, cap: usize) -> Result<Stri
     Ok(String::from_utf8(bytes)?)
 }
 
-/// The id of the first (newest) file named `file` (or its flattened `a_b` name) in the socket's `files` frame.
-fn newest_named(frames: &[serde_json::Value], file: &str) -> Option<String> {
+/// The id of the first (newest) file named `file` (or its flattened `a_b` name) in the room's `files` event.
+fn newest_named(events: &[serde_json::Value], file: &str) -> Option<String> {
     let flat = file.replace('/', "_");
-    frames
+    events
         .iter()
-        .filter(|f| f["method"] == "files")
-        .flat_map(|f| f["params"]["files"].as_array().into_iter().flatten())
+        .filter(|f| f["t"] == "files")
+        .flat_map(|f| f["files"].as_array().into_iter().flatten())
         .find(|f| f["name"] == file || f["name"] == flat.as_str())
         .and_then(|f| f["id"].as_str().map(String::from))
 }
@@ -390,8 +390,8 @@ mod tests {
         assert_eq!(pin_app("0123456789ab/../x"), None);
         assert_eq!(pin_app(""), None);
         // files.get's list is newest first; the server may have flattened the folder
-        let frames = [serde_json::json!({"method": "state"}), serde_json::json!({"method": "files", "params": {"files": [
-            {"id": "b", "name": "apps_x.html"}, {"id": "a", "name": "apps/x.html"}]}})];
+        let frames = [serde_json::json!({"t": "doc"}), serde_json::json!({"t": "files", "files": [
+            {"id": "b", "name": "apps_x.html"}, {"id": "a", "name": "apps/x.html"}]})];
         assert_eq!(newest_named(&frames, "apps/x.html").as_deref(), Some("b"));
         assert_eq!(newest_named(&frames, "apps/y.html"), None);
     }

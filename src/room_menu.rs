@@ -5,9 +5,9 @@
 //! and Arquivar conversa (not "Você"). The desktop adds its own Silenciar notificações (notify.rs).
 //!
 //! Writes as the person, the web's routes: `POST /api/books/<id>/read`, `/tint {tint}`, `/icon` (a 128×128 PNG, or
-//! `{}` to take it off), `/archive {archived: true}`, `/leave`; the name goes over the room socket (`title`), so
-//! "Editar sala…" on another room opens it first, as the web's. Each answer reads /api/me again (the server also pokes
-//! `/ws-me`). "Copiado" / a refusal shows as the web's pill at the window's foot for 2.5 s.
+//! `{}` to take it off), `/archive {archived: true}`, `/leave`; the name is the room's `title` command (`room.command`
+//! over `/api/rpc`), and "Editar sala…" on another room opens it first, as the web's. Each answer reads /api/me again
+//! (the server also pokes `/realtime`). "Copiado" / a refusal shows as the web's pill at the window's foot for 2.5 s.
 
 use crate::api::RoomRef;
 use crate::ds::button::{Button, Variant};
@@ -189,7 +189,7 @@ impl App {
         self.person_write("room_read", id.clone(), move |pe| pe.api_post(&format!("/api/books/{id}/read"), json!({})));
     }
 
-    /// "Editar sala…": its dialog; a room that isn't open opens first (the name goes over its socket).
+    /// "Editar sala…": its dialog; a room that isn't open opens first, as the web's (then the dialog, once `/realtime` is up).
     pub(crate) fn ask_edit(&mut self, id: &str) {
         if self.room_id.as_deref() != Some(id) || self.nav.home {
             self.room_menu.edit_after_open = Some(id.into());
@@ -399,7 +399,7 @@ impl App {
                     if self.room_id.as_deref() == Some(id.as_str()) {
                         (*busy, *error) = (true, None);
                         let room_id = id.clone();
-                        self.person_write("room_title", format!("{room_id} {title}"), move |pe| pe.command(&room_id, "main", json!({"t": "title", "title": title})).map(|_| json!({})));
+                        self.person_write("room_title", format!("{room_id} {title}"), move |pe| pe.command(&room_id, json!({"t": "title", "title": title})).map(|_| json!({})));
                     } else {
                         *error = Some(tr("Abra a sala pra mudar o nome.").into());
                     }
