@@ -433,6 +433,8 @@ struct App {
     /// The person's session can't be renewed (person::expired): the composer's bar offers "Entrar de novo", the rest
     /// is the cache. Not the network (`offline`).
     expired: bool,
+    /// The text of the message on its way (`sending`): back in the composer if the session expires before it lands.
+    unsent: Option<String>,
     /// What waits on you in all rooms (live): the red number on the rail's cube.
     waiting: u32,
     /// Those waits (/api/me): the menu bar panel's "Esperando você".
@@ -676,6 +678,7 @@ impl App {
             cache: rooms_cache,
             offline: false,
             expired: false,
+            unsent: None,
             waiting: 0,
             waits: vec![],
             contacts: vec![],
@@ -1017,11 +1020,8 @@ impl App {
                     self.me = e;
                 }
                 Ev::Online(on) => self.offline = !on,
-                Ev::Expired(on) => {
-                    if !on {
-                        (self.login.waiting, self.login.error) = (false, None);
-                    }
-                }
+                Ev::Expired(true) => self.unsent_back(),
+                Ev::Expired(false) => (self.login.waiting, self.login.error) = (false, None),
                 Ev::LoginFailed(e) => (self.login.waiting, self.login.error) = (false, Some(e)),
                 Ev::Waiting(w) => {
                     self.waiting = w.len() as u32;
@@ -1079,7 +1079,7 @@ impl App {
                     }
                 }
                 Ev::Posted(room) => {
-                    self.sending = false;
+                    (self.sending, self.unsent) = (false, None);
                     self.tx.send(Cmd::Room(room)).ok();
                 }
                 Ev::App { name, html, tool } => {
@@ -1133,14 +1133,14 @@ impl App {
                     }
                 }
                 Ev::Done(method) => {
-                    self.sending = false;
+                    (self.sending, self.unsent) = (false, None);
                     // the room writes' answers (the doc side's doc/doc.versions… answers are not theirs)
                     if actions::WRITES.contains(&method.as_str()) {
                         self.acts.done += 1;
                     }
                 }
                 // the session is over: the composer's bar says so, not the error of each call that met it
-                Ev::Error(e) if person::expired() && e.ends_with(&person::Expired.to_string()) => self.sending = false,
+                Ev::Error(e) if person::expired() && e.ends_with(&person::Expired.to_string()) => self.unsent_back(),
                 Ev::Error(e) if self.login.waiting => {
                     self.login.waiting = false;
                     self.login.error = Some(e);
@@ -1176,12 +1176,22 @@ impl App {
             View::Epic(id) => id.clone(),
         };
         self.sending = true;
+        self.unsent = Some(text.clone());
         self.draft.clear();
         self.comp.files.clear();
         if self.send_reply(&thread, &text, &files) {
             return;
         }
         self.tx.send(Cmd::Post { room, thread, text, files }).ok();
+    }
+
+    /// The session expired with a message on its way: not sending any more, and its text back in an empty composer, so
+    /// it goes after "Entrar de novo" (its uploaded files are not: they show again as the message's chips only if sent).
+    fn unsent_back(&mut self) {
+        self.sending = false;
+        if let Some(t) = self.unsent.take().filter(|_| self.draft.trim().is_empty()) {
+            self.draft = t;
+        }
     }
 
     /// Applies a tasks-block action: at once on screen, then on the server (src/actions.rs).

@@ -86,7 +86,8 @@ pub fn session_bar(ui: &mut egui::Ui, p: &Palette, s: &State) -> (bool, Rect) {
     painter.circle_filled(dot, 4.0, if s.error.is_some() { p.bad } else { p.warning });
     // the title, then why or what to do (the browser is open; the login failed), cut to the room left by the button
     let (sub, sub_c) = match (&s.error, s.waiting) {
-        (Some(e), _) => (e.as_str(), p.bad),
+        // the why (OAuth, network) only on hover: the bar stays calm
+        (Some(_), _) => (tr("Não deu pra entrar. Tente de novo."), p.bad),
         (None, true) => (tr("Continue no navegador para entrar…"), p.muted_fg),
         (None, false) => (tr("Entre de novo pra enviar e receber mensagens."), p.muted_fg),
     };
@@ -96,6 +97,9 @@ pub fn session_bar(ui: &mut egui::Ui, p: &Palette, s: &State) -> (bool, Rect) {
     job.wrap = egui::text::TextWrapping::truncate_at_width(button.left() - 12.0 - (dot.x + 12.0));
     let g = ui.fonts_mut(|f| f.layout_job(job));
     ui.painter().galley(pos2(dot.x + 12.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
+    if let Some(e) = &s.error {
+        ui.interact(rect, egui::Id::new("session_bar_why"), Sense::hover()).on_hover_text(e);
+    }
     if ready {
         r.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
     } else {

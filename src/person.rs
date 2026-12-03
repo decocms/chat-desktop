@@ -273,12 +273,15 @@ impl Store {
             return Ok(s.access_token.clone());
         }
         s.expires_at = 0; // the server says it is over, whatever the clock says
+        self.refresh_after.store(0, Ordering::SeqCst); // and it answered: no reason to wait out a network failure
         self.renew_locked(s)
     }
 
-    /// Spends the refresh token. The caller holds the lock: this is the only refresh in flight.
+    /// Spends the refresh token. The caller holds the lock: this is the only refresh in flight in this process; the
+    /// file's lock makes it the only one on this computer (a second instance, `post-me`), from re-read to save.
     fn renew_locked(&self, s: &mut Session) -> Result<String> {
-        // another process (a second instance, `post-me`) may have renewed it: the pair in its file is the live one
+        let _held = self.file_lock(&s.origin);
+        // another process may have renewed it: the pair in its file is the live one
         if let Some(f) = self.from_file(&s.origin).filter(|f| f.refresh_token != s.refresh_token) {
             *s = f;
             if s.fresh() {
@@ -315,6 +318,18 @@ impl Store {
                 Err(e)
             }
         }
+    }
+
+    /// `<session file>.lock`, held (exclusive, across processes) while the guard lives; None when it can't be opened
+    /// (the refresh still runs: this process's own lock already rules out the common race).
+    fn file_lock(&self, origin: &str) -> Option<std::fs::File> {
+        let f = (self.file_of)(origin)?.with_extension("json.lock");
+        if let Some(dir) = f.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(f).ok()?;
+        lock.lock().ok()?;
+        Some(lock)
     }
 
     /// The session is over: say so, and forget its file while it still holds this dead pair (another process may have
@@ -677,6 +692,11 @@ mod session_tests {
         std::env::temp_dir().join(format!("deco-person-test-{}-{name}.json", std::process::id()))
     }
 
+    fn cleanup(f: &std::path::Path) {
+        let _ = std::fs::remove_file(f);
+        let _ = std::fs::remove_file(f.with_extension("json.lock"));
+    }
+
     fn session(origin: &str, access: &str, refresh: &str, expires_at: u64) -> Session {
         Session { origin: origin.into(), client_id: "c".into(), access_token: access.into(), refresh_token: refresh.into(), expires_at }
     }
@@ -713,7 +733,7 @@ mod session_tests {
         assert!(tokens.iter().all(|t| t == "a1"), "{tokens:?}");
         assert_eq!(st.from_file(O).unwrap().refresh_token, "r1", "the rotated refresh token is saved");
         assert!(!st.expired.load(Ordering::SeqCst));
-        let _ = std::fs::remove_file(f);
+        cleanup(&f);
     }
 
     #[test]
@@ -726,7 +746,7 @@ mod session_tests {
         st.lock().as_mut().unwrap().expires_at = now() + RENEW_BEFORE - 10; // under 5 minutes left: renewed before it ends
         assert_eq!(st.token(O).unwrap(), "a1");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        let _ = std::fs::remove_file(f);
+        cleanup(&f);
     }
 
     #[test]
@@ -748,7 +768,7 @@ mod session_tests {
         assert!(r.is_err_and(|e| !is_expired(&e)));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert!(!st.expired.load(Ordering::SeqCst));
-        let _ = std::fs::remove_file(f);
+        cleanup(&f);
     }
 
     #[test]
@@ -797,7 +817,7 @@ mod session_tests {
         st.refresh_after.store(0, Ordering::SeqCst); // RETRY_REFRESH_MS later
         let _ = st.token(O);
         assert_eq!(calls.load(Ordering::SeqCst), 2, "then it tries again");
-        let _ = std::fs::remove_file(f);
+        cleanup(&f);
     }
 
     /// The server's rule (workers-oauth-provider 1.2.4 handleRefreshTokenGrant): the current refresh token or the one
@@ -844,7 +864,7 @@ mod session_tests {
             write.token().unwrap();
         }
         assert!(!st.expired.load(Ordering::SeqCst));
-        let _ = std::fs::remove_file(f);
+        cleanup(&f);
     }
 
     #[test]
@@ -863,7 +883,36 @@ mod session_tests {
         one.lock().as_mut().unwrap().expires_at = 0;
         assert_eq!(one.token(O).unwrap(), "a2", "the first takes the second's pair from the file too");
         assert!(!one.expired.load(Ordering::SeqCst) && !two.expired.load(Ordering::SeqCst));
-        let _ = std::fs::remove_file(f);
+        cleanup(&f);
+    }
+
+    #[test]
+    fn two_processes_refreshing_at_once_spend_one_token() {
+        // both read r0 and find it due at the same moment: the file's lock makes the second wait, re-read and take r1
+        let f = temp_file("at-once");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (one, two) = (store(&f, counting(&calls)), store(&f, counting(&calls)));
+        one.save(&session(O, "a0", "r0", 0)).unwrap();
+        two.lock().replace(session(O, "a0", "r0", 0));
+        let threads: Vec<_> = [one, two].into_iter().map(|st| std::thread::spawn(move || st.token(O).unwrap())).collect();
+        for t in threads {
+            assert_eq!(t.join().unwrap(), "a1");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        cleanup(&f);
+    }
+
+    #[test]
+    fn a_401_does_not_wait_out_a_network_failure() {
+        let f = temp_file("401-cooldown");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let st = store(&f, counting(&calls));
+        st.save(&session(O, "a0", "r0", now() + 3600)).unwrap();
+        st.refresh_after.store(now_ms() + 60_000, Ordering::SeqCst); // a refresh just got no answer
+        // but the server answers now (a 401): renewed at once
+        assert_eq!(st.call(O, |t| if t == "a0" { Err(Unauthorized.into()) } else { Ok(t.to_string()) }).unwrap(), "a1");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        cleanup(&f);
     }
 
     #[test]
@@ -883,7 +932,7 @@ mod session_tests {
         st.save(&session(O, "z1", "w1", now() + 3600)).unwrap();
         assert_eq!(st.token(O).unwrap(), "z1");
         assert!(!st.expired.load(Ordering::SeqCst));
-        let _ = std::fs::remove_file(f);
+        cleanup(&f);
     }
 
     /// A loopback HTTP stand-in: one answer per connection from `answer(method, path, authorization)`.
@@ -954,6 +1003,6 @@ mod session_tests {
         // a socket refused with 401 is the same signal (renewed and retried by Store::call)
         let e = connect(&base, "/ws-me", "old").err().expect("a 401 upgrade");
         assert!(is_unauthorized(&e), "{e:#}");
-        let _ = std::fs::remove_file(f);
+        cleanup(&f);
     }
 }
