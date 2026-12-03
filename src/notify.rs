@@ -18,6 +18,7 @@
 //! Off in scripted runs (bench, screenshots, probes); `DECO_NOTIFY_DEMO=1` runs it there on sample waits.
 
 use crate::api::{Message, Room, RoomRef, Wait, display_text};
+use crate::ds::radius;
 use crate::i18n::{tr, trf};
 use crate::probe::Hits;
 use crate::theme::Palette;
@@ -381,7 +382,7 @@ impl Notifier {
         for (key, label, on) in rows {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
             if resp.hovered() {
-                ui.painter().rect_filled(r, 6.0, p.sidebar_accent);
+                ui.painter().rect_filled(r, radius::SM, p.sidebar_accent);
             }
             ui.painter().text(pos2(r.left() + 4.0, r.center().y), egui::Align2::LEFT_CENTER, tr(label), egui::FontId::proportional(14.0), p.foreground);
             let sw = egui::Rect::from_min_size(pos2(r.right() - 36.0, r.center().y - 9.0), vec2(32.0, 18.0));

@@ -9,6 +9,7 @@
 //! agents are read again. Data: the room's `GET /api/books/<id>/agents` (People's read, `nav.agents`).
 
 use crate::App;
+use crate::ds::radius;
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Palette};
@@ -259,7 +260,7 @@ impl App {
                 egui::Frame::new()
                     .fill(p.popover)
                     .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(16.0)
+                    .corner_radius(radius::SURFACE)
                     .inner_margin(6.0)
                     .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(20) })
                     .show(ui, |ui| {
@@ -297,7 +298,7 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
                 let hot = ui.rect_contains_pointer(r);
                 if hot {
-                    ui.painter().rect_filled(r, 8.0, p.accent);
+                    ui.painter().rect_filled(r, radius::MD, p.accent);
                 }
                 let tile = Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), Vec2::splat(32.0));
                 logo(ui.painter(), tile, &row.kind, !row.on, p);
@@ -331,7 +332,7 @@ impl App {
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
                 let hot = resp.hovered();
                 if hot {
-                    ui.painter().rect_filled(r, 8.0, p.accent);
+                    ui.painter().rect_filled(r, radius::MD, p.accent);
                 }
                 let c = if hot { p.foreground } else { p.muted_fg };
                 icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), Vec2::splat(16.0)), Icon::Plus, 16.0, c);
@@ -357,12 +358,12 @@ impl App {
             for m in &machines {
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
                 if resp.hovered() {
-                    ui.painter().rect_filled(r, 8.0, p.accent);
+                    ui.painter().rect_filled(r, radius::MD, p.accent);
                 }
                 let on = m["on"] == true;
                 let tile = Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), Vec2::splat(32.0));
                 let fade = |c: Color32| if on { c } else { theme::mix(p.popover, c, 0.5) };
-                ui.painter().rect_filled(tile, 8.0, fade(p.muted));
+                ui.painter().rect_filled(tile, radius::MD, fade(p.muted));
                 icons::paint(ui.painter(), tile, if m["kind"] == "sandbox" { Icon::Cloud } else { Icon::Laptop }, 16.0, fade(p.foreground));
                 dot(ui.painter(), tile, if m["online"] == true { p.brand } else { p.muted_fg }, p);
                 let sub = if !on {
@@ -384,7 +385,7 @@ impl App {
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
                 let hot = resp.hovered();
                 if hot {
-                    ui.painter().rect_filled(r, 8.0, p.accent);
+                    ui.painter().rect_filled(r, radius::MD, p.accent);
                 }
                 let c = if hot { p.foreground } else { p.muted_fg };
                 icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), Vec2::splat(16.0)), Icon::Plus, 16.0, c);
@@ -514,7 +515,7 @@ impl App {
         // the web's bg-glass (white 86% / #1c1c1c 72% over the dimmed room): a touch of muted in the popover colour
         let frame = egui::Frame::new()
             .fill(theme::mix(p.popover, p.muted, 0.6))
-            .corner_radius(16.0)
+            .corner_radius(radius::SURFACE)
             .stroke(Stroke::new(1.0, p.border))
             .inner_margin(24.0)
             .shadow(egui::epaint::Shadow { offset: [0, 24], blur: 64, spread: 0, color: Color32::from_black_alpha(40) });
@@ -581,7 +582,7 @@ impl App {
                     let (r, resp) = ui.allocate_exact_size(vec2(width, 60.0), Sense::click());
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if resp.hovered() {
-                        ui.painter().rect_filled(r, 16.0, p.accent);
+                        ui.painter().rect_filled(r, radius::SURFACE, p.accent);
                     }
                     dashed_round(ui.painter(), r.shrink(0.75), 16.0, Stroke::new(1.5, theme::mix(p.popover, p.muted_fg, 0.45)));
                     icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 32.0, r.center().y), Vec2::splat(16.0)), Icon::Plus, 16.0, p.muted_fg);
@@ -602,7 +603,7 @@ impl App {
                     let version = picked.and_then(|c| c.agents.iter().find(|a| a.kind == w.kind)).and_then(|a| a.version.clone()).filter(|v| !v.is_empty());
                     // the chip: the agent, its version · the computer
                     let (chip, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
-                    ui.painter().rect_filled(chip, 10.0, p.muted);
+                    ui.painter().rect_filled(chip, radius::CONTROL, p.muted);
                     let cy = chip.center().y;
                     logo(ui.painter(), Rect::from_center_size(pos2(chip.left() + 22.0, cy), Vec2::splat(24.0)), &w.kind, false, p);
                     let mut x = chip.left() + 42.0;
@@ -856,7 +857,7 @@ pub fn cards(v: &Value) -> Vec<Card> {
 
 /// A muted note box (bg-muted, rounded 10): an optional bold line over the text.
 fn note(ui: &mut egui::Ui, w: f32, head: Option<&str>, text: &str, p: &Palette) {
-    egui::Frame::new().fill(p.muted).corner_radius(10.0).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+    egui::Frame::new().fill(p.muted).corner_radius(radius::CONTROL).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
         ui.set_width(w - 20.0);
         if let Some(h) = head {
             ui.label(egui::RichText::new(h).size(13.0).color(p.foreground));
@@ -874,7 +875,7 @@ fn card(ui: &mut egui::Ui, c: &Card, w: f32, p: &Palette) -> Option<&'static str
     egui::Frame::new()
         .fill(if off { Color32::TRANSPARENT } else { p.card })
         .stroke(Stroke::new(1.0, theme::mix(p.popover, p.foreground, if off { 0.08 } else { 0.14 })))
-        .corner_radius(16.0)
+        .corner_radius(radius::SURFACE)
         .inner_margin(6.0)
         .shadow(if off { egui::epaint::Shadow::NONE } else { egui::epaint::Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(14) } })
         .show(ui, |ui| {
@@ -884,7 +885,7 @@ fn card(ui: &mut egui::Ui, c: &Card, w: f32, p: &Palette) -> Option<&'static str
             let fade = |col: Color32| if off { theme::mix(p.popover, col, 0.55) } else { col };
             let (h, _) = ui.allocate_exact_size(vec2(iw, 36.0), Sense::hover());
             let tile = Rect::from_center_size(pos2(h.left() + 8.0 + 14.0, h.center().y), Vec2::splat(28.0));
-            ui.painter().rect_filled(tile, 8.0, fade(p.muted));
+            ui.painter().rect_filled(tile, radius::MD, fade(p.muted));
             icons::paint(ui.painter(), tile, Icon::Laptop, 16.0, fade(p.foreground));
             let at = tile.right_bottom() - vec2(2.0, 2.0);
             ui.painter().circle_filled(at, 7.0, if off { p.popover } else { p.card });
@@ -963,7 +964,7 @@ fn ghost(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Response {
     let g = ui.painter().layout_no_wrap(label.into(), crate::md::semibold(13.0), p.foreground);
     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 32.0), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(r, 8.0, p.accent);
+        ui.painter().rect_filled(r, radius::MD, p.accent);
     }
     ui.painter().galley(r.center() - g.size() / 2.0, g, p.foreground);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -982,7 +983,7 @@ fn way_card(ui: &mut egui::Ui, w: f32, icon: Icon, title: &str, hint: &str, body
     egui::Frame::new()
         .fill(p.card)
         .stroke(Stroke::new(1.0, theme::mix(p.popover, p.foreground, 0.14)))
-        .corner_radius(16.0)
+        .corner_radius(radius::SURFACE)
         .inner_margin(14.0)
         .shadow(egui::epaint::Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(14) })
         .show(ui, |ui| {
@@ -990,7 +991,7 @@ fn way_card(ui: &mut egui::Ui, w: f32, icon: Icon, title: &str, hint: &str, body
             ui.set_width(iw);
             ui.horizontal_top(|ui| {
                 let (t, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                ui.painter().rect_filled(t, 10.0, p.muted);
+                ui.painter().rect_filled(t, radius::CONTROL, p.muted);
                 icons::paint(ui.painter(), t, icon, 18.0, p.foreground);
                 ui.add_space(12.0);
                 let cw = iw - 48.0;
@@ -1007,12 +1008,12 @@ fn way_card(ui: &mut egui::Ui, w: f32, icon: Icon, title: &str, hint: &str, body
                     match &action {
                         Action::Cmd(cmd, label) => {
                             let (r, _) = ui.allocate_exact_size(vec2(cw, 36.0), Sense::hover());
-                            ui.painter().rect_filled(r, 8.0, p.muted);
+                            ui.painter().rect_filled(r, radius::MD, p.muted);
                             let g = ui.painter().layout_no_wrap(label.clone(), crate::md::semibold(12.0), p.foreground);
                             let b = Rect::from_min_max(pos2(r.right() - 6.0 - g.size().x - 34.0, r.top() + 5.0), pos2(r.right() - 6.0, r.bottom() - 5.0));
                             let resp = ui.interact(b, egui::Id::new(("way", title)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                             if resp.hovered() {
-                                ui.painter().rect_filled(b, 6.0, p.accent);
+                                ui.painter().rect_filled(b, radius::SM, p.accent);
                             }
                             icons::paint(ui.painter(), Rect::from_center_size(pos2(b.left() + 16.0, b.center().y), Vec2::splat(14.0)), Icon::Copy, 14.0, p.foreground);
                             ui.painter().galley(pos2(b.left() + 28.0, b.center().y - g.size().y / 2.0), g, p.foreground);

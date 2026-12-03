@@ -5,6 +5,7 @@
 //! (The web has no separate board any more: a thread's tasks and status are the board, written elsewhere.)
 
 use crate::App;
+use crate::ds::radius;
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::jobs::{self, Job};
@@ -156,7 +157,7 @@ impl App {
             let hover = ui.rect_contains_pointer(r);
             if hover {
                 ui.painter()
-                    .rect_filled(r, 8.0, p.muted.gamma_multiply(0.6));
+                    .rect_filled(r, radius::MD, p.muted.gamma_multiply(0.6));
             }
             let dot = pos2(r.left() + 20.0, r.top() + 22.0);
             let (tone, icon) = if approval {
@@ -199,7 +200,7 @@ impl App {
             if self.board.confirm == Some(id) {
                 Frame::new()
                     .fill(p.muted)
-                    .corner_radius(10.0)
+                    .corner_radius(radius::CONTROL)
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -242,7 +243,7 @@ impl App {
             let resp = ui
                 .interact(r, egui::Id::new("rem_new"), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().rect_filled(r, 8.0, p.primary);
+            ui.painter().rect_filled(r, radius::MD, p.primary);
             icons::paint(
                 ui.painter(),
                 egui::Rect::from_center_size(
@@ -349,7 +350,7 @@ impl App {
                     if open {
                         Frame::new()
                             .fill(p.muted)
-                            .corner_radius(8.0)
+                            .corner_radius(radius::MD)
                             .inner_margin(Margin::same(12))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());

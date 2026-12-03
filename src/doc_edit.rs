@@ -5,6 +5,7 @@
 //! {text, epic}` 400 ms after the last key, then `doc.get` to read back what the server kept. A change from
 //! elsewhere over edits not sent yet is a conflict the person settles (the web's Yjs merges; this client can't).
 
+use crate::ds::radius;
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::md::{self, semibold};
@@ -100,7 +101,7 @@ fn bar_button(
 ) -> egui::Response {
     let r = ui.interact(rect, ui.id().with(tip), Sense::click());
     if on || r.hovered() {
-        ui.painter().rect_filled(rect, 8.0, p.accent);
+        ui.painter().rect_filled(rect, radius::MD, p.accent);
     }
     icons::paint(
         ui.painter(),
@@ -121,7 +122,7 @@ fn menu_row(ui: &mut egui::Ui, label: &str, checked: bool, p: &Palette) -> egui:
     let (r, resp) =
         ui.allocate_exact_size(vec2(ui.available_width().max(200.0), 32.0), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(r, 8.0, p.accent);
+        ui.painter().rect_filled(r, radius::MD, p.accent);
     }
     ui.painter().text(
         pos2(r.left() + 10.0, r.center().y),
@@ -293,7 +294,7 @@ impl App {
                 let m = area.show(ui.ctx(), |ui| {
                     Frame::popup(ui.style())
                         .fill(p.card)
-                        .corner_radius(12.0)
+                        .corner_radius(radius::LG)
                         .inner_margin(Margin::same(4))
                         .show(ui, |ui| {
                             ui.set_min_width(224.0);
@@ -428,7 +429,7 @@ impl App {
                 let m = area.show(ui.ctx(), |ui| {
                     Frame::popup(ui.style())
                         .fill(p.card)
-                        .corner_radius(12.0)
+                        .corner_radius(radius::LG)
                         .inner_margin(Margin::same(4))
                         .show(ui, |ui| {
                             ui.set_min_width(260.0);
@@ -595,7 +596,7 @@ impl App {
                         let card = Frame::new()
                             .fill(p.muted)
                             .stroke(Stroke::new(1.0, p.border))
-                            .corner_radius(10.0)
+                            .corner_radius(radius::CONTROL)
                             .inner_margin(Margin::same(12))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());

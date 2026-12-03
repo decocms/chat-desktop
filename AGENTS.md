@@ -329,7 +329,13 @@ In this repo:
   own bundle and .pkg, and asks for a signed, notarized app; this is ~300 lines on crates already in the tree. Only
   arm64 releases are published: an x86_64 build has no default feed (off unless `DECO_UPDATE_FEED`).
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
-- `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
+- `src/ds/`: the design system's foundations. `tokens.rs` is generated (`bun scripts/gen-tokens.ts`) from vendored
+  copies of decocms/chat `scripts/data/studio-tokens.json` and `web/styles/tailwind.css` (`assets/ds/`, README there):
+  67 colour tokens light/dark, the web's own scales (radius `xl` 14, `control` 10, `surface` 16, `button` pill; text
+  2xs 11/16 … base 15/23; `font-semibold` = 500, `font-bold` = 600) and the 4 px spacing unit. `cargo test` fails when
+  it drifts from its sources. `ds::font(size, weight)` picks Inter 400/500/600 (`md::semibold` = 500, `md::bold` = 600
+  only where the web says `font-bold`), `ds::italic` the real italic; radii come from `ds::radius`. `src/theme.rs`: the
+  palette the UI uses, read from those tokens. `src/md.rs`: small Markdown.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
   (props, formats, `$file` state from a room's `data/<name>.json`) is `docs/card-charts.md`, the same file as in decocms/chat.
 - Apps (`src/apps.rs`, `src/bridge.rs`): room apps (`apps/<name>.html`, from `[[app:room/<name>]]` doc lines, app_open
@@ -446,6 +452,7 @@ DECO_HOME=1 <live env> cargo run                                # opens on the h
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 cargo run  # the home with sample Inbox data, no account
 #   + DECO_PROBE=home_inbox_resolve (✓, Desfazer, ✓, sent once after 5 s) | home_inbox_toast | home_inbox_open, + DECO_SCREENSHOT=…
 DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
+DECO_DS_GALLERY=1 DECO_THEME=dark DECO_SCREENSHOT=/tmp/ds.png cargo run  # the design system: tokens, radius, type, spacing (1440×900)
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_NOTIFY_DEMO=1 "target/deco.chat Desktop.app/Contents/MacOS/deco-chat-desktop"  # sample waits: Dock badge 3, two banners; prints both at 5 s (no account touched)
 DECO_SWITCH_BENCH=1 <live env> cargo run --release     # prints ms from click to messages drawn: first visit, visited, visited
 DECO_CACHE_DIR=<dir> <live env> DECO_FRAMES=20 cargo run  # writes the room cache there; then a dead DECO_ORIGIN = the offline launch

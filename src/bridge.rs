@@ -12,6 +12,7 @@
 //!   at most. Nothing else crosses: the page never sees a token.
 
 use crate::api::{Room, split_from};
+use crate::ds::radius;
 use crate::i18n::{tr, trf};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -538,7 +539,7 @@ impl crate::App {
         let (what, detail) = (q.what.clone(), q.detail.clone());
         let (mut allow, mut cancel) = (false, false);
         egui::Frame::new().inner_margin(12).show(ui, |ui| {
-            egui::Frame::new().fill(p.card).stroke(egui::Stroke::new(1.0, p.border)).corner_radius(10.0).inner_margin(12).show(ui, |ui| {
+            egui::Frame::new().fill(p.card).stroke(egui::Stroke::new(1.0, p.border)).corner_radius(radius::CONTROL).inner_margin(12).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(egui::RichText::new(trf("Este app quer {what}, como você:", &[("what", &what)])).size(14.0).color(p.foreground));
                 ui.add_space(6.0);

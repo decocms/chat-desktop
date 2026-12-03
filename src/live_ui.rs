@@ -4,8 +4,9 @@
 //! older-page request when the list is scrolled to the top, and the bench checks of all that.
 
 use crate::api::{Message, Room, RoomRef};
+use crate::ds::radius;
 use crate::live::{Ack, Extra, Receipt, agent_of};
-use crate::md::semibold;
+use crate::md::bold;
 use crate::probe::Hits;
 use crate::theme::{self, Palette};
 use egui::{Color32, FontId, Rect, Sense, Vec2, pos2, vec2};
@@ -181,7 +182,7 @@ pub fn footer(ui: &mut egui::Ui, f: &Footer, live: &Extra, row_w: f32, p: &Palet
         let right = x;
         let check = (!f.readers.is_empty()).then(|| {
             let read = f.readers.iter().any(|r| r.1);
-            let g = painter.layout_no_wrap(if read { "✓✓" } else { "✓" }.into(), semibold(8.0), p.muted_fg);
+            let g = painter.layout_no_wrap(if read { "✓✓" } else { "✓" }.into(), bold(8.0), p.muted_fg);
             let w = (g.size().x + 7.0).max(14.0);
             x -= w;
             (Rect::from_min_size(pos2(x, y), vec2(w, 14.0)), g)
@@ -375,8 +376,8 @@ pub fn count_badge(painter: &egui::Painter, corner: egui::Pos2, n: u32, p: &Pale
     let g = painter.layout_no_wrap(n.to_string(), FontId::proportional(11.0), p.destructive_fg);
     let w = (g.size().x + 8.0).max(16.0);
     let rect = Rect::from_min_max(corner - vec2(w, 16.0), corner);
-    painter.rect_filled(rect.expand(2.0), 10.0, p.sidebar);
-    painter.rect_filled(rect, 8.0, p.destructive);
+    painter.rect_filled(rect.expand(2.0), radius::CONTROL, p.sidebar);
+    painter.rect_filled(rect, radius::MD, p.destructive);
     painter.galley(rect.center() - g.size() / 2.0, g, p.destructive_fg);
     rect
 }

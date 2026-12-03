@@ -18,7 +18,8 @@
 
 use crate::api::{RoomRef, Wait};
 use crate::i18n::{tr, trf};
-use crate::md::semibold;
+// The panel draws the macOS menu look (13 pt body), not the web: its emphasis stays at 600.
+use crate::md::bold;
 use crate::tray::Item;
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use std::sync::{Arc, Mutex};
@@ -632,7 +633,7 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
                 painter.galley(pos2(sx, cy - 8.0 - g.size().y / 2.0), g, k.secondary);
                 painter.circle_filled(pos2(sx - 7.0, cy - 8.0), 3.5, if m.offline { k.tertiary } else { k.green });
                 let tx = face.right() + 10.0;
-                text(&painter, pos2(tx, cy - 8.0), &name, semibold(BODY), k.fg, sx - 16.0 - tx);
+                text(&painter, pos2(tx, cy - 8.0), &name, bold(BODY), k.fg, sx - 16.0 - tx);
                 text(&painter, pos2(tx, cy + 9.0), &sub, FontId::proportional(SMALL), k.secondary, x1 - tx);
             }
             Block::Sep => {
@@ -640,7 +641,7 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
             }
             Block::Title(t, note) => {
                 let ty = r.bottom() - 8.0;
-                painter.text(pos2(x0, ty), egui::Align2::LEFT_CENTER, t, semibold(SMALL), k.secondary);
+                painter.text(pos2(x0, ty), egui::Align2::LEFT_CENTER, t, bold(SMALL), k.secondary);
                 if !note.is_empty() {
                     painter.text(pos2(x1, ty), egui::Align2::RIGHT_CENTER, note, FontId::proportional(SMALL), k.secondary);
                 }
@@ -792,7 +793,7 @@ fn two_line(
     let mut body_right = x1;
     match mark {
         Some(Mark::Count(n)) => {
-            let g = painter.layout_no_wrap(n.min(99).to_string(), semibold(10.0), Color32::WHITE);
+            let g = painter.layout_no_wrap(n.min(99).to_string(), bold(10.0), Color32::WHITE);
             let w = (g.size().x + 9.0).max(16.0);
             let r = Rect::from_min_size(pos2(x1 - w, y2 - 8.0), vec2(w, 16.0));
             painter.rect_filled(r, 8.0, k.red);

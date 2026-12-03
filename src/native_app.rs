@@ -16,6 +16,7 @@
 //!   Table columns with `align`/`sub`/`format` and `children` tree rows (docs/card-charts.md §3).
 
 use crate::chart::{self, Chart, Kind};
+use crate::ds::radius;
 use crate::md::semibold;
 use crate::theme::Palette;
 use egui::{Align, Color32, Frame, Layout, Margin, RichText, Stroke, Ui, vec2};
@@ -427,7 +428,7 @@ fn field_box(ui: &mut Ui, title: &str, p: &Palette, add: impl FnOnce(&mut Ui)) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         label(ui, title, p);
-        Frame::new().fill(p.muted).corner_radius(10.0).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
+        Frame::new().fill(p.muted).corner_radius(radius::CONTROL).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
             ui.set_min_height(24.0);
             add(ui)
         });
@@ -447,7 +448,7 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             let kids: Vec<&str> = el["children"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             let (foot, body): (Vec<&str>, Vec<&str>) = kids.iter().partition(|k| els[**k]["type"] == "Actions");
             let has_head = !s("title").is_empty() || !s("subtitle").is_empty() || props["aside"].is_string();
-            Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(14.0).show(ui, |ui| {
+            Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::XL).show(ui, |ui| {
                 // a message card is at most 36rem wide (web max-w-[36rem])
                 let w = if sc.card.is_some() { ui.available_width().min(574.0) } else { ui.available_width() };
                 ui.set_width(w);
@@ -581,7 +582,7 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
                         } else {
                             p.bad
                         };
-                        Frame::new().fill(col.gamma_multiply(0.12)).corner_radius(6.0).inner_margin(Margin::symmetric(6, 1)).show(ui, |ui| {
+                        Frame::new().fill(col.gamma_multiply(0.12)).corner_radius(radius::SM).inner_margin(Margin::symmetric(6, 1)).show(ui, |ui| {
                             ui.label(RichText::new(&delta).font(semibold(12.0)).color(col));
                         });
                     });
@@ -689,7 +690,7 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
                 for o in opts {
                     let on = o["value"] == cur;
                     let (fill, fg, line) = if on { (p.foreground, p.card, p.foreground) } else { (Color32::TRANSPARENT, p.foreground, p.border) };
-                    let b = egui::Button::new(RichText::new(text(&o["label"])).size(12.5).color(fg)).fill(fill).stroke(Stroke::new(1.0, line)).corner_radius(99.0);
+                    let b = egui::Button::new(RichText::new(text(&o["label"])).size(12.5).color(fg)).fill(fill).stroke(Stroke::new(1.0, line)).corner_radius(radius::BUTTON);
                     if ui.add(b).clicked() && !on {
                         out.writes.push((bind.clone(), o["value"].clone()));
                     }
@@ -738,7 +739,7 @@ fn outline(label: &str, fill: Color32, fg: Color32, p: &Palette) -> egui::Button
         .wrap()
         .fill(fill)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(10.0)
+        .corner_radius(radius::CONTROL)
         .min_size(vec2(0.0, 32.0))
 }
 
@@ -777,7 +778,7 @@ fn card_button(ui: &mut Ui, id: &str, props: &Value, cx: CardCx, p: &Palette, ou
             .wrap()
             .fill(if picked { p.primary.gamma_multiply(0.1) } else { Color32::TRANSPARENT })
             .stroke(Stroke::new(1.0, line))
-            .corner_radius(10.0)
+            .corner_radius(radius::CONTROL)
             .min_size(vec2(0.0, 32.0))
             .sense(egui::Sense::hover());
         ui.add(b);
@@ -924,7 +925,8 @@ fn table(ui: &mut Ui, props: &Value, sc: Scope, p: &Palette) {
                     rt = rt.color(col);
                 }
                 if c.is_some_and(|c| c.italic) {
-                    rt = rt.italics();
+                    // Inter Italic where the cell is regular; egui's slant only over the medium ones
+                    rt = if head || bold { rt.italics() } else { rt.font(crate::ds::italic(13.0)) };
                 }
                 let align = if right[i] { Align::Max } else { Align::Min };
                 ui.allocate_ui_with_layout(vec2(*w, h), Layout::top_down(align), |ui| {

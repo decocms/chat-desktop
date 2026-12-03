@@ -2,6 +2,7 @@
 //! results grouped as Salas (the inbox's rooms whose title matches, at once), Épicos and Nas conversas (the
 //! `search` tool, 250 ms after typing stops, 2+ characters), ↑↓ to move, ↵ to open, Esc to close.
 
+use crate::ds::radius;
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::jobs::Job;
@@ -141,7 +142,7 @@ impl App {
         let area = egui::Modal::default_area(egui::Id::new("palette")).anchor(Align2::CENTER_TOP, vec2(0.0, screen.height() * 0.12));
         let modal = egui::Modal::new(egui::Id::new("palette"))
             .area(area)
-            .frame(Frame::new().fill(p.card).corner_radius(16.0).stroke(Stroke::new(1.0, p.border)))
+            .frame(Frame::new().fill(p.card).corner_radius(radius::SURFACE).stroke(Stroke::new(1.0, p.border)))
             .show(ctx, |ui| {
                 ui.set_width(w);
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -192,7 +193,7 @@ impl App {
                         }
                         let sel = i == self.nav.search.selected;
                         if sel {
-                            ui.painter().rect_filled(inner, 8.0, p.accent);
+                            ui.painter().rect_filled(inner, radius::MD, p.accent);
                         }
                         let icon = egui::Rect::from_center_size(pos2(inner.left() + 26.0, inner.center().y), Vec2::splat(32.0));
                         match &r.target {
@@ -201,7 +202,7 @@ impl App {
                                 crate::avatar::paint_room(ui.ctx(), ui.painter(), icon, &r.title, 9.0, v.map(|v| (id.as_str(), v)));
                             }
                             t => {
-                                ui.painter().rect_filled(icon, 8.0, p.muted);
+                                ui.painter().rect_filled(icon, radius::MD, p.muted);
                                 let ic = if matches!(t, Target::Epic(..)) { Icon::Branch } else { Icon::Doc };
                                 icons::paint(ui.painter(), icon, ic, 16.0, p.muted_fg);
                             }
@@ -271,7 +272,7 @@ impl App {
 
 /// A key cap (the web's kbd): bordered, 11 px.
 pub fn kbd(ui: &egui::Ui, r: egui::Rect, k: &str, p: &Palette) {
-    ui.painter().rect(r, 6.0, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    ui.painter().rect(r, radius::SM, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, k, FontId::proportional(11.0), p.muted_fg);
 }
 

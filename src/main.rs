@@ -10,6 +10,7 @@ mod chart;
 mod cube;
 mod composer;
 mod doc_edit;
+mod ds;
 mod emoji;
 mod folders;
 mod i18n;
@@ -55,8 +56,9 @@ use egui::{
     Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Key,
     Layout, Margin, RichText, Sense, Stroke, Vec2, pos2, vec2,
 };
+use ds::radius;
 use icons::Icon;
-use md::semibold;
+use md::{bold, semibold};
 use native_app::NativeApp;
 use person::Person;
 use probe::{Hits, Probe};
@@ -1222,10 +1224,13 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
         "inter".into(),
         Arc::new(FontData::from_static(include_bytes!("../assets/Inter-Regular.ttf"))),
     );
+    // Inter at the weights the web draws (src/ds: font-medium and font-semibold are 500, font-bold 600) and its italic.
+    fonts.font_data.insert("inter-medium".into(), Arc::new(FontData::from_static(include_bytes!("../assets/Inter-Medium.ttf"))));
     fonts.font_data.insert(
         "inter-semibold".into(),
         Arc::new(FontData::from_static(include_bytes!("../assets/Inter-SemiBold.ttf"))),
     );
+    fonts.font_data.insert("inter-italic".into(), Arc::new(FontData::from_static(include_bytes!("../assets/Inter-Italic.ttf"))));
     // Agent marks (✻ ✦ ◎ ▲ ◉) and arrows: Inter lacks them; the system has them (macOS Menlo, Windows Segoe UI
     // Symbol, Linux DejaVu Sans). ponytail: a Linux without DejaVu draws boxes; bundle a symbols font if that shows up.
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
@@ -1240,9 +1245,11 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("noto-emoji".into());
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "inter".into());
-    let mut semi = vec!["inter-semibold".to_string()];
-    semi.extend(fallback);
-    fonts.families.insert(FontFamily::Name("semibold".into()), semi);
+    for (family, face) in [(ds::MEDIUM_FAMILY, "inter-medium"), (ds::SEMIBOLD_FAMILY, "inter-semibold"), (ds::ITALIC_FAMILY, "inter-italic")] {
+        let mut faces = vec![face.to_string()];
+        faces.extend(fallback.iter().cloned());
+        fonts.families.insert(FontFamily::Name(family.into()), faces);
+    }
     ctx.set_fonts(fonts);
 }
 
@@ -1338,7 +1345,7 @@ fn zone(t: &DateTime<Local>) -> String {
 fn agent_tile(ui: &mut egui::Ui, via: &str, email: &str, p: &Palette) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
     let (glyph, bg, fg) = theme::agent_glyph(via);
-    ui.painter().rect_filled(rect, 12.0, bg);
+    ui.painter().rect_filled(rect, radius::XL, bg);
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(18.0), fg);
     let c = rect.right_bottom() + vec2(-4.0, -4.0);
     ui.painter().circle_filled(c, 12.0, p.background);
@@ -1355,7 +1362,7 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::R
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
     let hover = resp.hovered();
     if hover {
-        ui.painter().rect_filled(rect, 8.0, p.sidebar_accent);
+        ui.painter().rect_filled(rect, radius::MD, p.sidebar_accent);
     }
     icons::paint(ui.painter(), rect, icon, 16.0, if hover { p.foreground } else { p.muted_fg });
     resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1365,7 +1372,7 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::R
 fn pill(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, trail: Option<Icon>, fg: Color32, bg: Color32, p: &Palette) -> egui::Response {
     let r = Frame::new()
         .fill(bg)
-        .corner_radius(99.0)
+        .corner_radius(radius::BUTTON)
         .inner_margin(Margin::symmetric(8, 0))
         .show(ui, |ui| {
             ui.set_height(24.0);
@@ -1384,7 +1391,7 @@ fn pill(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, trail: Option<Icon>,
         .interact(Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if r.hovered() && bg == Color32::TRANSPARENT {
-        ui.painter().rect_filled(r.rect, 99.0, fg.gamma_multiply(0.12));
+        ui.painter().rect_filled(r.rect, radius::BUTTON, fg.gamma_multiply(0.12));
     }
     let _ = p;
     r
@@ -1652,6 +1659,11 @@ impl App {
         self.nav_frame(&ctx);
         let p = palette(&ctx);
         apply_visuals(&ctx, &p);
+        if ds::gallery::enabled() {
+            ds::gallery::show(ui, &p, ctx.theme() == egui::Theme::Dark);
+            self.maybe_screenshot(&ctx);
+            return;
+        }
         // No half-working app: a normal launch reads and writes as the person or shows the login (scripted runs keep /mcp).
         // `DECO_LOGIN_SCREEN=1`: show it in a scripted run too (screenshots of the screen itself).
         let gate = cache_on() || std::env::var_os("DECO_LOGIN_SCREEN").is_some();
@@ -1669,7 +1681,7 @@ impl App {
         let surface = egui::Rect::from_min_max(full.min + vec2(0.0, 7.0), full.max - vec2(6.0, 6.0));
         window_drag(ui, egui::Rect::from_min_max(full.min, pos2(full.max.x, surface.min.y)), "surface_drag");
         ui.painter().rect_filled(full, 0.0, p.sidebar); // nothing else paints the window's corners
-        ui.painter().rect_filled(surface, 16.0, p.background);
+        ui.painter().rect_filled(surface, radius::SURFACE, p.background);
         let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("room").max_rect(surface.shrink(1.0)));
         self.sidebar(ui, &p);
         self.top_bar(ui, &p);
@@ -1713,8 +1725,8 @@ impl App {
             self.doc_handle(ui, doc, max, &p);
         }
         // Square corners of the panels inside, covered by the chrome colour, then the card's outline.
-        ui.painter().rect_stroke(surface, 16.0, Stroke::new(8.0, p.sidebar), egui::StrokeKind::Outside);
-        ui.painter().rect_stroke(surface, 16.0, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(8.0, p.sidebar), egui::StrokeKind::Outside);
+        ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
         self.confirms(&ctx, &p);
         self.home_over(&ctx, surface, &p);
         self.overlays(&ctx, &p);
@@ -2182,7 +2194,7 @@ impl App {
                     let r = egui::Rect::from_center_size(pos2(full.center().x, y), Vec2::splat(32.0));
                     let resp = ui.interact(r, egui::Id::new(("rail_btn", y as i32)), Sense::click()).on_hover_text(tip);
                     if resp.hovered() {
-                        ui.painter().rect_filled(r, 8.0, p.sidebar_accent);
+                        ui.painter().rect_filled(r, radius::MD, p.sidebar_accent);
                     }
                     icons::paint(ui.painter(), r, icon, 18.0, if resp.hovered() { p.foreground } else { p.muted_fg });
                     self.hits.insert(format!("rail_{}", ["new", "search", "grid"][((full.bottom() - 28.0 - y) / 36.0) as usize]), r);
@@ -2234,17 +2246,17 @@ impl App {
                 let head = egui::Rect::from_min_max(pos2(l, full.top() + 6.0), pos2(r, full.top() + 42.0));
                 let h = ui.interact(head, egui::Id::new("room_home"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 if h.hovered() {
-                    ui.painter().rect_filled(head, 8.0, p.sidebar_accent);
+                    ui.painter().rect_filled(head, radius::MD, p.sidebar_accent);
                 }
                 let icon = self.rooms.iter().find(|x| x.room_id == room.room_id).and_then(|x| x.icon).map(|v| (room.room_id.as_str(), v));
                 // share: copies the room's link (the web's URL)
                 let share = egui::Rect::from_center_size(pos2(r - 16.0, head.center().y), Vec2::splat(28.0));
                 if room.title.is_empty() {
                     let c = skeleton::ink(ui.ctx(), p);
-                    ui.painter().rect_filled(egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), 6.0, c);
-                    ui.painter().rect_filled(egui::Rect::from_min_size(pos2(l + 40.0, head.center().y - 6.0), vec2(128.0, 12.0)), 6.0, c);
+                    ui.painter().rect_filled(egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), radius::SM, c);
+                    ui.painter().rect_filled(egui::Rect::from_min_size(pos2(l + 40.0, head.center().y - 6.0), vec2(128.0, 12.0)), radius::SM, c);
                 } else {
-                    avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), &room.title, 7.0, icon);
+                    avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), &room.title, radius::LG, icon);
                     let mut title = egui::text::LayoutJob::single_section(room.title.clone(), egui::TextFormat::simple(semibold(14.0), p.foreground));
                     title.wrap = egui::text::TextWrapping::truncate_at_width(share.left() - 4.0 - (l + 40.0));
                     let galley = ui.painter().layout_job(title);
@@ -2255,7 +2267,7 @@ impl App {
                 let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|t| ui.input(|i| i.time) - t < 1.5);
                 let s = s.on_hover_text(i18n::tr(if copied { "Link copiado" } else { "Copiar link da sala" }));
                 if s.hovered() {
-                    ui.painter().rect_filled(share, 6.0, p.muted);
+                    ui.painter().rect_filled(share, radius::SM, p.muted);
                 }
                 icons::paint(ui.painter(), share, Icon::Share, 16.0, if s.hovered() { p.foreground } else { p.muted_fg });
                 if s.clicked() {
@@ -2268,7 +2280,7 @@ impl App {
                 ui.painter().rect_filled(egui::Rect::from_min_max(pos2(full.left(), full.top() + 51.0), pos2(full.right(), full.top() + 52.0)), 0.0, p.border);
                 // Mine / Open / Done
                 let seg = egui::Rect::from_min_max(pos2(l, full.top() + 63.0), pos2(r, full.top() + 95.0));
-                ui.painter().rect_filled(seg, 16.0, p.muted);
+                ui.painter().rect_filled(seg, radius::SURFACE, p.muted);
                 let w = (seg.width() - 8.0) / 3.0;
                 for (i, (key, label)) in [("mine", "Mine"), ("open", "Open"), ("done", "Done")].into_iter().enumerate() {
                     let cell = egui::Rect::from_min_size(pos2(seg.left() + 4.0 + w * i as f32, seg.top() + 4.0), vec2(w, 24.0));
@@ -2322,7 +2334,7 @@ impl App {
                         let (row, resp) = ui.allocate_exact_size(vec2(mid.width(), 40.0), Sense::click());
                         let row = egui::Rect::from_min_max(pos2(l, row.top()), pos2(r, row.bottom()));
                         if selected || resp.hovered() {
-                            ui.painter().rect_filled(row, 8.0, p.sidebar_accent);
+                            ui.painter().rect_filled(row, radius::MD, p.sidebar_accent);
                         }
                         let cy = row.center().y;
                         // px-2.5, a 24 px face, gap-2.5: the title at 44
@@ -2370,7 +2382,7 @@ impl App {
                         let b = egui::Rect::from_min_max(pos2(l, b.top()), pos2(r, b.bottom()));
                         let hover = bresp.hovered();
                         if hover {
-                            ui.painter().rect_filled(b, 8.0, p.sidebar_accent);
+                            ui.painter().rect_filled(b, radius::MD, p.sidebar_accent);
                         }
                         let ink = if hover { p.foreground } else { p.muted_fg };
                         let chev = egui::Rect::from_center_size(pos2(l + 18.0, b.center().y), Vec2::splat(16.0));
@@ -2440,7 +2452,7 @@ impl App {
     }
 
     fn sidebar_foot(&mut self, ui: &mut egui::Ui, foot: egui::Rect, room: &Room, p: &Palette) {
-        ui.painter().rect_filled(foot, 12.0, theme::mix(p.sidebar, p.sidebar_accent, 0.5));
+        ui.painter().rect_filled(foot, radius::XL, theme::mix(p.sidebar, p.sidebar_accent, 0.5));
         if let Some(id) = self.room_id.clone() {
             self.people_reads(&id); // /api/books/<id>/agents, as People
         }
@@ -2471,9 +2483,9 @@ impl App {
             let b = p.brand;
             let dim = |c: u8| (c as f32 * 0.95) as u8; // hover:brightness-95
             let bg = if resp.hovered() && text.clickable { Color32::from_rgb(dim(b.r()), dim(b.g()), dim(b.b())) } else { b };
-            ui.painter().rect_filled(row, 8.0, bg);
+            ui.painter().rect_filled(row, radius::MD, bg);
             let tile = egui::Rect::from_center_size(pos2(row.left() + 10.0 + 14.0, row.center().y), Vec2::splat(28.0));
-            ui.painter().rect_filled(tile, 8.0, fg);
+            ui.painter().rect_filled(tile, radius::MD, fg);
             icons::paint(ui.painter(), tile, Icon::Refresh, 16.0, p.brand);
             let tx = tile.right() + 10.0;
             ui.painter().text(pos2(tx, row.center().y - 8.0), egui::Align2::LEFT_CENTER, &text.title, semibold(14.0), fg);
@@ -2494,14 +2506,14 @@ impl App {
         let busy = agents::busy(room, &me, live_ui::now_ms());
         let (status, dot) = agents::foot(data.as_ref(), &me, busy, p);
         if resp.hovered() {
-            ui.painter().rect_filled(agent, 8.0, p.sidebar_accent);
+            ui.painter().rect_filled(agent, radius::MD, p.sidebar_accent);
         }
         let tile = egui::Rect::from_center_size(pos2(agent.left() + 24.0, agent.center().y), Vec2::splat(28.0));
         let lead = listening.first().copied().or_else(|| rows.iter().find(|r| r.on));
         match dot {
             Some(dot) => {
                 let (glyph, bg, fg) = theme::agent_glyph(lead.map_or("claude", |a| a.via.as_str()));
-                ui.painter().rect_filled(tile, 8.0, bg);
+                ui.painter().rect_filled(tile, radius::MD, bg);
                 ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(14.0), fg);
                 let c = tile.right_bottom() - vec2(3.0, 3.0);
                 ui.painter().circle_filled(c, 6.0, p.sidebar);
@@ -2533,7 +2545,7 @@ impl App {
         let resp = ui.interact(you, egui::Id::new("account_row"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         self.hits.insert("account_row".into(), you);
         if resp.hovered() {
-            ui.painter().rect_filled(you, 8.0, p.sidebar_accent);
+            ui.painter().rect_filled(you, radius::MD, p.sidebar_accent);
         }
         let c = pos2(you.left() + 24.0, you.center().y);
         avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(c, Vec2::splat(28.0)), &self.me);
@@ -2564,16 +2576,16 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(i18n::tr("Tema")).color(p.foreground));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    Frame::new().fill(p.muted).corner_radius(8.0).inner_margin(Margin::same(2)).show(ui, |ui| {
+                    Frame::new().fill(p.muted).corner_radius(radius::MD).inner_margin(Margin::same(2)).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         // right to left: dark, light, automatic
                         for (value, icon, tip) in [("dark", Icon::Moon, "Tema escuro"), ("light", Icon::Sun, "Tema claro"), ("auto", Icon::Contrast, "Tema automático (do sistema)")] {
                             let (r, b) = ui.allocate_exact_size(vec2(32.0, 26.0), Sense::click());
                             let on = self.theme == value;
                             if on {
-                                ui.painter().rect(r, 6.0, p.background, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
+                                ui.painter().rect(r, radius::SM, p.background, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
                             } else if b.hovered() {
-                                ui.painter().rect_filled(r, 6.0, p.sidebar_accent);
+                                ui.painter().rect_filled(r, radius::SM, p.sidebar_accent);
                             }
                             icons::paint(ui.painter(), r, icon, 16.0, if on || b.hovered() { p.foreground } else { p.muted_fg });
                             self.hits.insert(format!("theme_{value}"), r);
@@ -2662,9 +2674,9 @@ impl App {
                             let label = ui.painter().layout_no_wrap(i18n::tr("Pessoas").into(), FontId::proportional(14.0), pc);
                             let (rect, people) = ui.allocate_exact_size(vec2(13.0 + 16.0 + 8.0 + label.size().x + 15.0, 32.0), Sense::click());
                             if people_on {
-                                ui.painter().rect(rect, 99.0, p.card, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
+                                ui.painter().rect(rect, radius::BUTTON, p.card, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
                             } else if people.hovered() {
-                                ui.painter().rect_filled(rect, 99.0, p.sidebar_accent);
+                                ui.painter().rect_filled(rect, radius::BUTTON, p.sidebar_accent);
                             }
                             icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(rect.left() + 13.0, rect.center().y - 8.0), Vec2::splat(16.0)), Icon::Users, 16.0, pc);
                             ui.painter().galley(pos2(rect.left() + 37.0, rect.center().y - label.size().y / 2.0), label, pc);
@@ -2685,9 +2697,9 @@ impl App {
                         let w = 13.0 + 16.0 + 8.0 + label.size().x + n.as_ref().map_or(0.0, |g| 8.0 + g.size().x) + 15.0;
                         let (rect, doc) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
                         if doc_on {
-                            ui.painter().rect(rect, 99.0, p.card, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
+                            ui.painter().rect(rect, radius::BUTTON, p.card, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
                         } else if doc.hovered() {
-                            ui.painter().rect_filled(rect, 99.0, p.sidebar_accent);
+                            ui.painter().rect_filled(rect, radius::BUTTON, p.sidebar_accent);
                         }
                         let mut x = rect.left() + 13.0;
                         icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(x, rect.center().y - 8.0), Vec2::splat(16.0)), Icon::Doc, 16.0, c);
@@ -2732,7 +2744,7 @@ impl App {
 
     /// "Buscar em <sala>": a muted 32 px field with the search icon, filters the messages as you type.
     fn search_field(&mut self, ui: &mut egui::Ui, room: &str, w: f32, p: &Palette) {
-        Frame::new().fill(p.muted).corner_radius(10.0).inner_margin(Margin { left: 10, right: 8, top: 0, bottom: 0 }).show(ui, |ui| {
+        Frame::new().fill(p.muted).corner_radius(radius::CONTROL).inner_margin(Margin { left: 10, right: 8, top: 0, bottom: 0 }).show(ui, |ui| {
             ui.set_width(w - 18.0);
             ui.set_height(32.0);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -2844,7 +2856,7 @@ impl App {
                                         if loading.is_none() {
                                             want.push(name.to_string());
                                         }
-                                        Frame::new().fill(p.muted).corner_radius(14.0).inner_margin(Margin::same(16)).show(ui, |ui| {
+                                        Frame::new().fill(p.muted).corner_radius(radius::XL).inner_margin(Margin::same(16)).show(ui, |ui| {
                                             ui.set_width(ui.available_width());
                                             ui.set_min_height(120.0);
                                             ui.label(RichText::new(i18n::trf("Carregando {name}…", &[("name", name)])).size(12.0).color(p.muted_fg));
@@ -2916,7 +2928,7 @@ impl App {
         let open = egui::Rect::from_center_size(pos2(head.max.x - 30.0, head.center().y), Vec2::splat(28.0));
         let r = ui.interact(open, egui::Id::new(("doc_app_open", name)), Sense::click());
         if r.hovered() {
-            painter.rect_filled(open, 8.0, p.accent);
+            painter.rect_filled(open, radius::MD, p.accent);
         }
         icons::paint(&painter, open, Icon::LinkExternal, 16.0, p.foreground);
         let panel = r.on_hover_text(i18n::tr("Abrir no painel Apps")).clicked();
@@ -3234,7 +3246,7 @@ impl App {
                         ui.allocate_exact_size(vec2(40.0, 1.0), Sense::hover());
                     } else if is_vibe {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-                        ui.painter().rect_filled(rect, 12.0, theme::agent_glyph("gemini").1);
+                        ui.painter().rect_filled(rect, radius::XL, theme::agent_glyph("gemini").1);
                         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "✦", FontId::proportional(18.0), Color32::WHITE);
                     } else {
                         let rect = if agent {
@@ -3290,7 +3302,7 @@ impl App {
                         if self.editing(m.id) {
                             self.edit_box(ui, m, body_w, p);
                         } else if m.deleted {
-                            ui.label(RichText::new("Mensagem apagada").size(14.0).italics().color(p.muted_fg));
+                            ui.label(RichText::new("Mensagem apagada").font(ds::italic(14.0)).color(p.muted_fg));
                         } else if agent || is_vibe {
                             md::chat(ui, &text, p);
                         } else if !text.is_empty() {
@@ -3381,7 +3393,7 @@ impl App {
         Frame::new()
             .fill(theme::mix(p.background, p.muted, 0.3))
             .stroke(Stroke::new(1.0, p.border))
-            .corner_radius(16.0)
+            .corner_radius(radius::SURFACE)
             .outer_margin(Margin { left: 12, right: 12, top: 0, bottom: 0 })
             .show(ui, |ui| {
                 ui.set_width(row_w - 26.0);
@@ -3493,6 +3505,8 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             ctx.request_repaint_after(Duration::from_millis(200));
+        } else if ds::gallery::enabled() && t0.elapsed() > Duration::from_secs(1) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
         } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some() || (self.nav.home && self.inbox.data.is_some())) && t0.elapsed() > Duration::from_secs(6) {
             if std::env::var_os("DECO_SCREENCAPTURE").is_some() {
                 let r = ctx.input(|i| i.viewport().outer_rect).unwrap_or(egui::Rect::ZERO);
@@ -3570,7 +3584,7 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
             ui.set_min_height(24.0);
             ui.label(RichText::new(i18n::tr("Tarefas")).font(semibold(14.0)));
             if !e.tasks.is_empty() {
-                Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(99.0).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
+                Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(radius::BUTTON).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
                     ui.label(RichText::new(format!("{done}/{}", e.tasks.len())).font(semibold(12.0)));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3663,7 +3677,7 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 7.0;
             let mut submit = false;
-            Frame::new().stroke(Stroke::new(1.0, p.input)).corner_radius(10.0).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+            Frame::new().stroke(Stroke::new(1.0, p.input)).corner_radius(radius::CONTROL).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                 ui.visuals_mut().weak_text_color = Some(p.subtle_fg);
                 let f = ui.add(
                     egui::TextEdit::singleline(new_task)
@@ -3724,7 +3738,7 @@ fn quote_line(ui: &mut egui::Ui, q: &serde_json::Value, row_w: f32, p: &Palette)
 fn file_chip(ui: &mut egui::Ui, f: &serde_json::Value, p: &Palette) -> egui::Response {
     let name = f["name"].as_str().unwrap_or("arquivo");
     let size = f["size"].as_f64().map(|b| if b >= 1e6 { format!("{:.1} MB", b / 1e6) } else { format!("{:.0} KB", (b / 1e3).max(1.0)) });
-    let chip = Frame::new().fill(p.card).corner_radius(10.0).stroke(Stroke::new(1.0, p.border)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+    let chip = Frame::new().fill(p.card).corner_radius(radius::CONTROL).stroke(Stroke::new(1.0, p.border)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             icons::icon(ui, Icon::Doc, 16.0, p.muted_fg);
@@ -3754,7 +3768,7 @@ fn receipt_row(ui: &mut egui::Ui, email: &str, row_w: f32, p: &Palette) {
     painter.text(mc, egui::Align2::CENTER_CENTER, "✻", FontId::proportional(6.0), Color32::WHITE);
     painter.circle_filled(check.center(), 9.0, p.background);
     painter.circle_filled(check.center(), 7.0, p.muted);
-    painter.text(check.center(), egui::Align2::CENTER_CENTER, "✓", semibold(8.0), p.muted_fg);
+    painter.text(check.center(), egui::Align2::CENTER_CENTER, "✓", bold(8.0), p.muted_fg);
 }
 
 /// "<agent> de <pessoa> está trabalhando nisso" (web Chat.svelte `data-chat-working`): a full block in the agent's
@@ -3770,9 +3784,9 @@ fn working_banner(ui: &mut egui::Ui, via: &str, text: String, email: &str, row_w
     let (rect, _) = ui.allocate_exact_size(vec2(row_w, (g.size().y + 24.0).max(56.0)), Sense::hover());
     let rect = rect.shrink2(vec2(12.0, 0.0));
     let painter = ui.painter();
-    painter.rect_filled(rect, 16.0, bg);
+    painter.rect_filled(rect, radius::SURFACE, bg);
     let tile = egui::Rect::from_min_size(pos2(rect.left() + 16.0, rect.center().y - 16.0), Vec2::splat(32.0));
-    painter.rect_filled(tile, 10.0, fg.gamma_multiply(0.15));
+    painter.rect_filled(tile, radius::CONTROL, fg.gamma_multiply(0.15));
     painter.text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(14.0), fg);
     let c = tile.right_bottom() + vec2(-2.0, 0.0);
     painter.circle_filled(c, 10.0, fg);
@@ -3831,7 +3845,7 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
     let resp = Frame::new()
         .fill(p.background)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(14.0)
+        .corner_radius(radius::XL)
         .inner_margin(12)
         .show(ui, |ui| {
             ui.set_width(w - 26.0);
@@ -3870,7 +3884,7 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
         .interact(Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.hovered() {
-        ui.painter().rect_filled(resp.rect, 14.0, p.accent.gamma_multiply(0.5));
+        ui.painter().rect_filled(resp.rect, radius::XL, p.accent.gamma_multiply(0.5));
     }
     resp
 }
@@ -3954,7 +3968,7 @@ fn main() -> eframe::Result {
     let size = std::env::var("DECO_SIZE")
         .ok()
         .and_then(|s| s.split_once('x').and_then(|(w, h)| Some([w.parse().ok()?, h.parse().ok()?])))
-        .unwrap_or([1360.0, 860.0]);
+        .unwrap_or(if ds::gallery::enabled() { ds::gallery::SIZE } else { [1360.0, 860.0] });
     // Scripted runs (the benches, screenshots, probes) never take the keyboard from the person at the Mac: no Dock icon,
     // never frontmost, the window opens without focus.
     // `DECO_NOTIFY_DEMO=1` keeps the Dock icon (its badge is what it shows), still without taking focus.
@@ -3992,8 +4006,8 @@ fn main() -> eframe::Result {
             .with_fullsize_content_view(true)
             .with_titlebar_shown(false)
             .with_title_shown(false),
-        // a set size wins over the size eframe restored from the last run
-        persist_window: std::env::var_os("DECO_SIZE").is_none(),
+        // a set size wins over the size eframe restored from the last run; the gallery is laid out for its own size
+        persist_window: std::env::var_os("DECO_SIZE").is_none() && !ds::gallery::enabled(),
         ..Default::default()
     };
     eframe::run_native("deco.chat", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))

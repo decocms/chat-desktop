@@ -10,6 +10,7 @@
 //! every write, so other devices and the web follow); a failed save rolls back with the error.
 
 use crate::api::RoomRef;
+use crate::ds::radius;
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::live_ui;
@@ -153,7 +154,7 @@ impl App {
                     let block = Rect::from_min_size(pos2(row.center().x - 24.0, row.top()), vec2(48.0, h));
                     let head = Rect::from_center_size(pos2(row.center().x, row.top() + 6.0 * t + 18.0), Vec2::splat(36.0));
                     if t > 0.0 {
-                        ui.painter().rect_filled(block, 16.0, p.sidebar_accent.gamma_multiply(t));
+                        ui.painter().rect_filled(block, radius::SURFACE, p.sidebar_accent.gamma_multiply(t));
                     }
                     let folder = self.folders.iter().find(|f| f.id == *id).cloned();
                     moving |= self.rail_folder_head(ui, id, folder.as_ref(), &members, row.left(), head, open, star, p);
@@ -466,7 +467,7 @@ impl App {
     fn folder_settings(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(mut s) = self.rail_ui.settings.take() else { return };
         let mut close = false;
-        let frame = egui::Frame::new().fill(p.card).corner_radius(16.0).stroke(Stroke::new(1.0, p.border)).inner_margin(egui::Margin::same(20));
+        let frame = egui::Frame::new().fill(p.card).corner_radius(radius::SURFACE).stroke(Stroke::new(1.0, p.border)).inner_margin(egui::Margin::same(20));
         let modal = egui::Modal::new(Id::new("folder_settings")).frame(frame).show(ctx, |ui| {
             ui.set_width(360.0);
             self.hits.insert("folder_settings".into(), ui.max_rect());
