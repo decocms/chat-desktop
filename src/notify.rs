@@ -519,6 +519,7 @@ mod tests {
             quiet: false,
             for_who: None,
             client_id: None,
+            shipped: false,
         }
     }
 

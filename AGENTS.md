@@ -124,6 +124,11 @@ In this repo:
   shows under the composer as "Rascunhos de conversas removidas: N" → "Revisar rascunho" (Copiar / Descartar rascunho).
   Checks before a send as the web's submit: uploads done, the reply still there, ≤ 4000 characters; errors in the web's
   words (`outbox::error_text` = composer/model.ts composerError).
+- `src/markdone.rs`: the web composer's mark-done request (composer/asks.ts offersMarkDone / threadLaunched /
+  pendingAgentQuestion, ComposerAsk done-mode). Your open thread with every task done and no agent question waiting
+  shows the pill "Isso foi entregue · Responder" over the composer; an agent's `shipped: true` as the thread's last
+  message opens it expanded in the composer's place. 1/Enter "Marcar feito" (the status menu's `epic.status` done),
+  2 "Ainda não" (not again in this thread until restart), 3/Esc the composer.
 - `src/outbox.rs`: the web's optimistic send (composer/outbox.ts + drafts.ts deliver). Enter empties the box and the
   message shows at once at the end of its thread ("enviando…" under it) until the room's copy with the same
   `client_id` takes its place. The room answers by that id (live.rs sends `msg` as `m-<client_id>`, `Out::Sent`); no

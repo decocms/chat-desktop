@@ -292,6 +292,9 @@ pub struct Message {
     /// Live only: the send's id (yours: the composer's unsent row it replaces, outbox.rs).
     #[serde(default)]
     pub client_id: Option<String>,
+    /// Live only: an agent said the work was launched (`shipped: true`; markdone.rs asks to mark the thread done).
+    #[serde(default)]
+    pub shipped: bool,
 }
 
 /// Live (/api/me `waits`, shared/schemas.ts MeWait): something that waits on you. `ref`: m<msg> a message that asks

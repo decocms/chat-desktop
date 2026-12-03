@@ -31,6 +31,7 @@ use mac as os;
 use win as os;
 mod live;
 mod login;
+mod markdone;
 mod live_ui;
 mod md;
 mod native_app;

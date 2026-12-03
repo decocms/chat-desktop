@@ -256,6 +256,9 @@ struct WMsg {
     poll: Option<String>,
     #[serde(default)]
     client_id: Option<String>,
+    /// An agent's post that the work was launched (merged and deployed, or the goal delivered): asks.ts threadLaunched.
+    #[serde(default)]
+    shipped: Option<bool>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -330,6 +333,7 @@ impl Wire {
             quiet: m.quiet == Some(true),
             for_who: m.for_who.clone(),
             client_id: m.client_id.clone(),
+            shipped: m.shipped == Some(true),
         }
     }
 

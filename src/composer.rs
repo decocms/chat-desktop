@@ -90,6 +90,8 @@ pub struct Composer {
     pub error: Option<String>,
     /// "Revisar rascunho" open on this orphan draft's key, and the line under its text ("Copiado").
     pub review: Option<(String, String)>,
+    /// The request to mark a delivered thread done (markdone.rs).
+    pub mark: crate::markdone::MarkDone,
 }
 
 /// The web's accepted types (shared/composition.ts FILE_TYPES), from the extension like normalizeFile.
@@ -436,6 +438,7 @@ impl App {
         let picks = if focused { self.comp.picks(&self.draft, &members, &names, &self.me) } else { None };
         let mut chosen: Option<usize> = None;
         let mut emoji_rect = egui::Rect::NOTHING;
+        let ask = self.mark_done_ask(&key);
         // COMPOSER_FRAME md: px-2 pt-1 pb-2, inside COMPOSER_SLOT (mr-2 px-2)
         egui::Panel::bottom("composer")
             .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 24, top: 4, bottom: 8 }))
@@ -457,6 +460,12 @@ impl App {
                     crate::dashed_round_rect(ui.painter(), r, radius::CONTROL, Stroke::new(2.0, p.primary));
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Anexar arquivo"), FontId::proportional(14.0), p.foreground);
                     ui.add_space(8.0);
+                }
+                // a delivered thread asks to be marked done in the composer's place (markdone.rs)
+                match ask {
+                    crate::markdone::Ask::Open => return self.mark_done_request(ui, &key, p),
+                    crate::markdone::Ask::Pill => self.mark_done_pill(ui, &key, p),
+                    crate::markdone::Ask::None => {}
                 }
                 let has_picks = picks.as_ref().is_some_and(|(_, items)| !items.is_empty());
                 // the suggestions' keys come before Enter-sends: Enter/Tab pick, ↑↓ move, Esc closes
