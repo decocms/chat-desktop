@@ -23,6 +23,10 @@ pub struct Probe {
     pub missing: Option<&'static str>,
     /// What the check expects to find (the room the switcher should open).
     pub want: Option<String>,
+    /// The last Hover's target: a Click waiting for what that hover brings up (a message's toolbar) moves the pointer
+    /// onto it again, wherever it is now (the list moves when the room is read once more after it loads, and a
+    /// message posted just before the app opened comes in a beat later: the pointer was left where the row had been).
+    hovered: Option<&'static str>,
 }
 
 /// A file the probe drops on the window, as winit would.
@@ -115,7 +119,7 @@ impl Probe {
 
     pub fn from_env() -> Option<Self> {
         let name = std::env::var("DECO_PROBE").ok()?;
-        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None })
+        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None, hovered: None })
     }
 
     pub fn started(&self) -> bool {
@@ -186,10 +190,14 @@ impl Probe {
             "shot_mention_pill" => Some([wait(30), tap("composer"), text("@bia "), wait(2), steps(key(Key::Escape, Modifiers::NONE)), wait(3)].concat()),
             "shot_room_list" => Some([wait(30), tap("composer"), text("#"), wait(4)].concat()),
             "shot_edit" => Some([wait(30), tap("composer"), wait(2), steps(key(Key::ArrowUp, Modifiers::NONE)), wait(6)].concat()),
-            // group 2: the format hints over a selection, ⌘B on it, a # pick as a chip in the field
+            // links to this app typed in the composer (DECO_PROBE_TEXT): their chips
+            "shot_links_composer" => Some([wait(30), tap("composer"), text(&std::env::var("DECO_PROBE_TEXT").unwrap_or_default()), wait(90)].concat()),
+            // a poll on screen (seeded on the server): its first option hovered; once voted (on the server), the other hovered
+            "shot_poll_hover" => Some([wait(30), vec![Step::Hover("vote_0")], wait(30)].concat()),
+            "shot_poll_vote" => Some([wait(30), vec![Step::Hover("vote_1")], wait(30)].concat()),
+            // the format hints over a selection, ⌘B on it
             "shot_format_hints" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(4)].concat()),
             "shot_format_bold" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(2), steps(key(Key::B, command_mods())), wait(4)].concat()),
-            "shot_room_chip" => Some([wait(30), tap("composer"), text("veja #"), wait(4), steps(key(Key::Enter, Modifiers::NONE)), wait(2), text("e me diga"), wait(4)].concat()),
             "shot_poll" => Some([wait(30), tap("composer_more"), wait(3), tap("composer_poll"), wait(6)].concat()),
             "composer_mention" => Some([tap("composer"), text("@ro"), wait(3), enter(), wait(2)].concat()),
             "composer_draft_per_thread" => Some(
@@ -215,7 +223,14 @@ impl Probe {
             "rail_search_tooltip" => Some([vec![Step::Hover("rail_search")], wait(4)].concat()),
             "agent_hover_card" => Some([tap("people_button"), wait(3), vec![Step::Hover("agent_presence")], wait(6)].concat()),
             "card_set_state" => Some([tap("card_set"), wait(4)].concat()),
-            "pins_panel" => Some([tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
+            // the room inbox's states, for screenshots (DECO_PROBE + DECO_SCREENSHOT): Fixados open, the search open,
+            // a thread's status menu (with DECO_EPIC)
+            "pins_open" => Some([tap("pins_toggle"), wait(2)].concat()),
+            "inbox_search_open" => Some([tap("room_search"), wait(2)].concat()),
+            "status_menu" => Some([tap("status_pill"), wait(2)].concat()),
+            // the DS dialog with its description (ds/dialog.rs), left open for the picture
+            "new_room_open" => Some([tap("rail_new"), wait(3)].concat()),
+            "pins_panel" => Some([tap("pins_toggle"), wait(1), tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
             // Ctrl held: Tab, Tab, Shift+Tab, release → the room after the current one (switcher.rs)
             "room_switcher" => {
                 let ctrl = Modifiers::CTRL;
@@ -263,6 +278,7 @@ impl Probe {
         };
         match hits.get(name).filter(|r| r.is_positive()) {
             Some(r) if matches!(step, Step::Hover(_)) => {
+                self.hovered = Some(name);
                 frames.push_front(Step::Frame(vec![]));
                 frames.push_front(Step::Frame(vec![]));
                 Some(vec![Event::PointerMoved(r.center())])
@@ -278,9 +294,12 @@ impl Probe {
             None if self.waited < 300 => {
                 self.waited += 1;
                 frames.push_front(step);
-                Some(vec![])
+                // hover again, every few frames, what the last Hover pointed at (it may have moved since)
+                let again = self.hovered.filter(|_| self.waited % 10 == 0).and_then(|h| hits.get(h)).filter(|r| r.is_positive());
+                Some(again.map(|r| vec![Event::PointerMoved(r.center())]).unwrap_or_default())
             }
             None => {
+                eprintln!("probe: {name} never appeared");
                 self.missing.get_or_insert(name); // never appeared: the verdict says what is missing
                 Some(vec![])
             }

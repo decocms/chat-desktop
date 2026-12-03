@@ -55,7 +55,7 @@ const other = await newRoom("Outra sala de teste");
 const room = await newRoom("Sala de bench");
 const token = await agentToken();
 // The person's own token (scope person, decocms/chat#656): the desktop reads and posts live as ana with it. A server
-// without that scope grants `rooms` instead; on loopback it still acts as DEV_EMAIL on /api and /ws.
+// without that scope grants `rooms` instead; on loopback it still acts as DEV_EMAIL on /api and /realtime.
 const personTok = (await agentToken("person offline_access").catch(() => null)) ?? { access_token: token, scope: "rooms" };
 // A second agent of ana (another @name): its read is a face under the messages (the first one's ack hides its own).
 const token2 = await agentToken("rooms", "Parity bench 2");
@@ -353,7 +353,8 @@ async function captureWeb(s: State) {
   return { png, boxes: boxes as Record<string, Box> };
 }
 
-const BIN = join(ROOT, "target/debug/deco-chat-desktop");
+// the build under CARGO_TARGET_DIR when set (a shared target dir), else the checkout's own target/
+const BIN = join(process.env.CARGO_TARGET_DIR ?? join(ROOT, "target"), "debug/deco-chat-desktop");
 function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "people" | "room" | "agents" | "app" | "wizard" | "home">, extra: Record<string, string> = {}) {
   return {
     // pt-BR like the web reference (the desktop picks its words by the locale)
@@ -807,36 +808,23 @@ const CHECKS: Check[] = [
   } },
 ];
 // ---------- writes (src/actions.rs): each lands on the server as ana, checked through the room's own state ----------
-const wsBase = base.replace(/^http/, "ws");
-/** A room socket as ana (the person token), and its first frame (the state). */
-function sock(r: string, thread = "main") {
-  return new Promise<{ ws: WebSocket; state: any }>((ok, fail) => {
-    const ws = new WebSocket(`${wsBase}/ws/${r}?t=${thread}`, { headers: { authorization: `Bearer ${personTok.access_token}` } } as any);
-    const t = setTimeout(() => fail(new Error("socket timeout")), 10000);
-    ws.onmessage = (e) => {
-      const f = JSON.parse(String(e.data));
-      if (f.method === "state") (clearTimeout(t), ok({ ws, state: f.params }));
-    };
-    ws.onerror = () => fail(new Error("socket error"));
+/** One call of the content API (POST /api/rpc) as ana (the person token): its result, or its error thrown. */
+async function rpc(method: string, params: Record<string, unknown>) {
+  const r = await fetch(`${base}/api/rpc`, {
+    method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${personTok.access_token}` },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: AbortSignal.timeout(10000),
   });
+  const f: any = await r.json().catch(() => ({ error: { message: `HTTP ${r.status}` } }));
+  if (f.error) throw new Error(`${method}: ${f.error.message}`);
+  return f.result;
 }
+/** The write room's state as ana (room.get: the room socket's first frame, without the deprecated /ws/<room>). */
 async function stateOf(thread = "main") {
-  const { ws, state } = await sock(wroom, thread);
-  ws.close();
-  return state;
+  return rpc("room.get", { room: wroom, thread });
 }
+/** One room command as ana (the same `{t, …}` the room socket took, thread included where the command has one). */
 async function cmd(c: Record<string, unknown>) {
-  const { ws } = await sock(wroom, String(c.thread ?? "main"));
-  const { t, ...params } = c;
-  await new Promise((ok, fail) => {
-    const timer = setTimeout(() => fail(new Error(`${t}: timeout`)), 10000);
-    ws.onmessage = (e) => {
-      const f = JSON.parse(String(e.data));
-      if (f.id === 1) (clearTimeout(timer), f.error ? fail(new Error(`${t}: ${f.error.message}`)) : ok(null));
-    };
-    ws.send(JSON.stringify({ jsonrpc: "2.0", id: 1, method: t, params }));
-  });
-  ws.close();
+  await rpc("room.command", { room: wroom, command: c });
 }
 const ANA = "ana@example.test";
 let seq = 0;

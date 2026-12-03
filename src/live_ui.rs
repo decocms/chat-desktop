@@ -4,7 +4,7 @@
 //! older-page request when the list is scrolled to the top, and the bench checks of all that.
 
 use crate::api::{Message, Room, RoomRef};
-use crate::ds::radius;
+use crate::ds;
 use crate::live::{Ack, Extra, Receipt, agent_of};
 use crate::md::bold;
 use crate::probe::Hits;
@@ -381,19 +381,13 @@ pub fn rail_tip(r: &RoomRef) -> String {
     if lines.is_empty() { r.title.clone() } else { format!("{}\n{}", r.title, lines.join(" · ")) }
 }
 
-/// The web's red Count at a rail tile's corner (railBadges.ts RAIL_COUNT: h-4 min-w-4 px-1 text-2xs, ringed 2 pt in the
-/// sidebar colour), its bottom right at `corner`. Its rect.
+/// The web's red Count at a rail tile's corner (railBadges.ts RAIL_COUNT, ringed 2 pt in the sidebar colour), its
+/// bottom right at `corner` (ds::badge). Its rect.
 pub fn count_badge(painter: &egui::Painter, corner: egui::Pos2, n: u32, p: &Palette) -> Rect {
-    let g = painter.layout_no_wrap(n.to_string(), FontId::proportional(11.0), p.destructive_fg);
-    let w = (g.size().x + 8.0).max(16.0);
-    let rect = Rect::from_min_max(corner - vec2(w, 16.0), corner);
-    painter.rect_filled(rect.expand(2.0), radius::CONTROL, p.sidebar);
-    painter.rect_filled(rect, radius::MD, p.destructive);
-    painter.galley(rect.center() - g.size() / 2.0, g, p.destructive_fg);
-    rect
+    ds::badge::corner(painter, corner, n as u64, p.sidebar, p)
 }
 
-/// Your status dot (the sidebar foot): lime while the room socket has you online, muted while it reconnects.
+/// Your status dot (the sidebar foot): lime while the open room has you online, muted while it reconnects.
 /// `offline`: no network (the app shows its cache): a grey dot and "Offline".
 pub fn presence_dot(painter: &egui::Painter, c: egui::Pos2, room: &Room, me: &str, offline: bool, p: &Palette, hits: &mut Hits) -> &'static str {
     let online = !offline && room.live.as_ref().is_none_or(|l| l.connected && l.online.iter().any(|e| e == me || e == &l.me));

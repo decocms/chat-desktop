@@ -10,7 +10,7 @@ use crate::ds::button::{Button, Variant};
 use crate::ds::dialog::{self, Dialog};
 use crate::ds::float::Align;
 use crate::ds::menu::{Item, Menu};
-use crate::ds::radius;
+use crate::ds::{motion, radius};
 use crate::icons::{self, Icon};
 use crate::md::semibold;
 use crate::probe::{Step, key, steps, text, wait};
@@ -149,7 +149,7 @@ impl App {
         self.room.as_ref().and_then(|r| r.live.as_ref()).map(|l| l.me.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| self.me.clone())
     }
 
-    fn name_of(&self, email: &str) -> String {
+    pub(crate) fn name_of(&self, email: &str) -> String {
         if email == self.me_email() {
             return tr("você").into();
         }
@@ -513,18 +513,16 @@ impl App {
     /// lastEditable (yours, not an agent's, not deleted, with text). False when there is none.
     pub fn edit_last(&mut self) -> bool {
         let me = self.me_email();
-        // the message list's rule (main.rs messages): its thread, and the search filter when one is typed
+        // the message list's rule (main.rs messages): its thread (the chat is never filtered)
         let thread = match &self.view {
             crate::View::Main => "main",
             crate::View::Epic(e) => e.as_str(),
         };
-        let q = self.search.to_lowercase();
         let last = self.room.as_ref().and_then(|r| {
             r.messages
                 .iter()
                 .rev()
                 .filter(|m| m.epic_id.as_deref().unwrap_or("main") == thread)
-                .filter(|m| q.is_empty() || m.text.to_lowercase().contains(&q) || m.from.to_lowercase().contains(&q))
                 .find(|m| author(m) == me && !m.by_agent && !m.deleted && !m.text.is_empty())
                 .map(|m| (m.id, m.text.clone()))
         });
@@ -626,10 +624,10 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let plain = |ui: &mut egui::Ui, t: &str| {
-                ui.label(RichText::new(t).size(12.0).color(p.muted_fg));
+                ui.label(RichText::new(t).font(crate::ds::meta()).color(p.muted_fg));
             };
             let link = |ui: &mut egui::Ui, t: &str, hit: &str, hits: &mut HashMap<String, Rect>| {
-                let g = ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(12.0), p.link);
+                let g = ui.painter().layout_no_wrap(t.to_string(), crate::ds::meta(), p.link);
                 let (r, resp) = ui.allocate_exact_size(g.size(), Sense::click());
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 ui.painter().galley(r.min, g, p.link);
@@ -877,18 +875,35 @@ impl App {
                 let mine = votes[i].iter().any(|x| x == &me);
                 let pct = if sum > 0 { (100 * counts[i] + sum / 2) / sum } else { 0 };
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 36.0), if can_vote { Sense::click() } else { Sense::hover() });
-                let (bg, bar, edge) = if mine { (PURPLE.gamma_multiply(0.15), PURPLE.gamma_multiply(0.25), PURPLE.gamma_multiply(0.6)) } else { (p.muted, p.input, Color32::TRANSPARENT) };
-                ui.painter().rect(r, radius::MD, if resp.hovered() && can_vote { bg.gamma_multiply(1.6) } else { bg }, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
-                let mut fill = r;
-                fill.set_width(r.width() * pct as f32 / 100.0);
-                ui.painter().rect_filled(fill, radius::MD, bar);
-                let mut x = r.left() + 12.0;
-                if (closed && counts[i] > 0 && counts[i] == max) || mine {
-                    icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 8.0, r.center().y), Vec2::splat(16.0)), Icon::Check, 14.0, p.foreground);
-                    x += 22.0;
+                // smooth, never moving the layout: the hover's fill in 150 ms, your pick's colour and check fading in,
+                // the bar growing to its share in 220 ms ease-out (still with reduced motion)
+                let ctx = ui.ctx().clone();
+                let key = egui::Id::new(("poll_opt", id, i));
+                let hover = motion::tween(&ctx, key.with("hover"), if resp.hovered() && can_vote { 1.0 } else { 0.0 }, motion::COLOR_SECS, motion::EASE);
+                let picked = motion::tween(&ctx, key.with("mine"), if mine { 1.0 } else { 0.0 }, 0.2, motion::EASE_OUT_CUBIC);
+                let share = motion::tween(&ctx, key.with("bar"), pct as f32 / 100.0, 0.22, motion::EASE_OUT_CUBIC);
+                let checked = (closed && counts[i] > 0 && counts[i] == max) || mine;
+                let check = motion::tween(&ctx, key.with("check"), if checked { 1.0 } else { 0.0 }, 0.15, motion::EASE);
+                let hover_bg = crate::ds::colors(&ctx).secondary_hover;
+                let rest = p.muted.lerp_to_gamma(hover_bg, hover);
+                let chosen = PURPLE.gamma_multiply(0.15 + 0.05 * hover);
+                let bg = rest.lerp_to_gamma(chosen, picked);
+                let bar = p.input.lerp_to_gamma(PURPLE.gamma_multiply(0.25), picked);
+                ui.painter().rect(r, radius::MD, bg, Stroke::new(1.0, PURPLE.gamma_multiply(0.6 * picked)), egui::StrokeKind::Inside);
+                if share > 0.0 {
+                    let mut fill = r;
+                    fill.set_width(r.width() * share);
+                    ui.painter().rect_filled(fill, radius::MD, bar);
+                }
+                let x = r.left() + 12.0 + 22.0 * check;
+                if check > 0.0 {
+                    icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), Vec2::splat(16.0)), Icon::Check, 14.0, p.foreground.gamma_multiply(check));
                 }
                 ui.painter().text(pos2(x, r.center().y), egui::Align2::LEFT_CENTER, label, if mine { semibold(14.0) } else { FontId::proportional(14.0) }, p.foreground);
                 ui.painter().text(pos2(r.right() - 12.0, r.center().y), egui::Align2::RIGHT_CENTER, format!("{pct}%"), FontId::proportional(12.0), p.muted_fg);
+                if can_vote {
+                    resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
                 self.hits.insert(format!("vote_{i}"), r);
                 let names: Vec<String> = votes[i].iter().map(|v| self.name_of(v)).collect();
                 // the voters: a HoverCard on the web (PollView), not a tooltip, so egui's hover stays here
