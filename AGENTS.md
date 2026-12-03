@@ -8,6 +8,34 @@ code sits behind `cfg(target_os = "macos")` (`src/mac.rs`, objc2/AppKit); what W
 and Linux with stand-in CLI/hc, and draws the Linux window once under Xvfb (`linux.png` in the run's artifacts).
 Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: decocms/chat-desktop (public, MIT).
 
+## Release / deploy (read this before shipping)
+
+This repo has no releases of its own. The app ships only inside **deco.chat**, built by decocms/chat's
+`.github/workflows/release-tray.yml`, which checks out this repo's `main` at build time (`scripts/bundle.sh` on macOS,
+`scripts/package.sh` on Windows and Linux) and puts the `deco-chat` CLI and `hc` beside it. The old standalone
+"deco.chat Desktop.app" (this repo's `v0.x` GitHub releases, `release.sh`, its self-updater) is retired (Dex, Dec 2026):
+don't tag or `gh release create` here.
+
+To ship a desktop change:
+1. Merge it to chat-desktop `main` (green CI + cubic: "How changes land" below).
+2. Release decocms/chat: a PR there that bumps every package to the next version (`bun run bump <x.y.z>`, its
+   `scripts/versions.ts`; `bun run check:release` is the release gate, `scripts/release-gate.ts`). The gate asks for a
+   bump only when chat's own client code changes, so a desktop-only change needs that bump PR on purpose.
+3. The merge to chat's `main` runs `release-on-main.yml`: it tags `v<version>` and starts `release-tray.yml` on the tag
+   → GitHub release `tray-v<version>` on decocms/chat (macOS arm64/x64 `.app.tar.gz` + `.dmg`, Windows `.msi`, Linux
+   AppImage/`.deb`, `SHA256SUMS.txt`). Installed apps get it from the core's update line (the sidebar foot's "Nova
+   versão" row, the menu's "Instalar atualização"); new installs from `curl -fsSL https://chat.decocms.com/setup.sh | sh`.
+
+Versions people see are deco.chat's (`1.10.x`, chat's `cli/package.json`, written into the bundle's Info.plist as
+`APP_VERSION`), not this repo's Cargo version (`0.x`, unused by the release).
+
+Does a release carry a fix? Each build job's summary in the release-tray run names the commit it built
+(`<system> app: decocms/chat-desktop@<sha>`, also in the "Which desktop commit" step's log); check that the fix is in
+that SHA's history. On a downloaded app: `strings deco.chat.app/Contents/MacOS/deco-chat-desktop | grep '<a string the
+fix added>'`. The ref is chat-desktop's `main` *at build time*, not at chat's merge: re-running a release builds a newer
+`main`. To build another ref (a branch, tag or SHA), run release-tray by hand (workflow_dispatch) with the input
+`desktop_ref`; on a branch that only builds (files in the run's artifacts), on a tag it also makes the release.
+
 ## How changes land (merge policy)
 
 Gui, 2026-12-02. The same section is in decocms/chat, chat-ux, chat-desktop, chat-ios and chat-android. Only "In this
@@ -54,7 +82,7 @@ In this repo:
   and checks of the area (`bun bench/bench.ts --only …`) and look at a `DECO_SCREENSHOT` of a visible change; put both
   in the PR.
 - Shipping: decocms/chat's `release-tray.yml` builds this repo's `main` for each chat release. A merge here ships with
-  the next chat version, so `main` must always be releasable.
+  the next chat version, so `main` must always be releasable. How to release: "Release / deploy" above.
 - Flags: none at run time yet. `DECO_*` variables are for scripted runs only. For a per-person flag, read the server's
   `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
@@ -310,10 +338,9 @@ In this repo:
   (⌘H's hide, activation policy Accessory: no Dock icon) instead of quitting; opening it (the menu, or the app opened again:
   Finder, Dock, Spotlight, a second `open`, which sends the reopen event that `mac.rs` adds to winit's delegate) shows
   it with its Dock icon. `--menu-bar` / `DECO_START_HIDDEN=1` (what a login LaunchAgent passes) starts in the menu bar
-  only (first frame at alpha 0, then hidden); any other launch shows the window. ⌘Q and update.rs's reopen still quit
-  (`tray::quit`); update.rs is off in the deco.chat app (a `deco-chat` beside the exe): its updates are the core's
-  (setup.sh stops the app and opens the new one; "Reabrir para concluir" = the core opens the bundle and exits, so the
-  app quits). A click on the icon opens the panel (panel.rs), which holds every item of the core's menu. The sidebar foot's first row is the web's UpdateRow ("Nova versão · Clique pra atualizar", brand lime)
+  only (first frame at alpha 0, then hidden); any other launch shows the window. ⌘Q still quits (`tray::quit`). The
+  app's only updates are the core's (setup.sh stops the app and opens the new one; "Reabrir para concluir" = the core
+  opens the bundle and exits, so the app quits). A click on the icon opens the panel (panel.rs), which holds every item of the core's menu. The sidebar foot's first row is the web's UpdateRow ("Nova versão · Clique pra atualizar", brand lime)
   while the core's menu has an update line a click acts on (`update` enabled: install or try again; `relaunch`); a click
   sends that id to the core. Hide/show go through the app's hide/unhide, not the window's order: for an app that is not
   active, ordering the window alone did not match the window server's list (mac.rs).
@@ -351,22 +378,6 @@ In this repo:
   DECO_SCREENSHOT: the panel's own PNG); `DECO_TRAY_PANEL=demo` also fills it with sample waits, rooms and numbers (no
   server needed). The tray test's steps: `panel` toggles it, `left` / `right` send the icon's click events through
   `panel_click`, `panel:<id>` clicks that row.
-- `src/selfupdate.rs`: this repo's own app (`deco.chat Desktop.app`) updates itself from a click, not install.sh. At start
-  and every 4 h it reads a manifest `{version, url, sha256, notes}` (`DECO_UPDATE_FEED`, http(s) or file://; else
-  `https://github.com/decocms/chat-desktop/releases/latest/download/latest-macos-arm64.json`: the repo is public, no
-  token); a newer version than the bundle's CFBundleShortVersionString lights the foot's UpdateRow ("Nova versão ·
-  Clique pra atualizar"; hover: the version and notes). The click downloads the zip in a folder beside the bundle (same
-  volume), shows "Baixando… N%" / "Instalando…", checks the sha256, unzips with `ditto`, checks the new app (bundle id
-  `com.decocms.chat.desktop`, the manifest's version, `codesign --verify --deep --strict` of its ad hoc seal), drops the
-  quarantine, swaps it with the running bundle in one rename (`renamex_np` RENAME_SWAP) and reopens on it
-  (`update::reopen`, "Reabrindo…"); a failure before the swap leaves the app as it was and the row says "Não deu pra
-  atualizar · Tentar de novo" (hover: why); a retry reads the feed again when it changed. After the swap a reopen that
-  cannot start is logged, and update.rs's watch (which sees the new executable) tries again on the next idle. Off on Windows/Linux, under `cargo run`, in the deco.chat app (a `deco-chat` beside the
-  exe: the core's update line owns that row, as before), in a translocated or other app, with `DECO_UPDATE=0`, and in
-  scripted runs unless `DECO_UPDATE_FEED` is set; a scripted run reopens by exec'ing the new executable with its own
-  environment (never a normal launch) and logs its pid. Why not Velopack: its `vpk` packer is a .NET tool, it builds its
-  own bundle and .pkg, and asks for a signed, notarized app; this is ~300 lines on crates already in the tree. Only
-  arm64 releases are published: an x86_64 build has no default feed (off unless `DECO_UPDATE_FEED`).
 - `src/agent_browser.rs`: "Browser do agent", the live view of the Chrome tab an agent of this computer drives (decocms/chat
   `docs/agent-browser.md`, "Live view"), view-only, in the right pane (`Side::Browser`). Read only from this computer's
   deco-chat hub, never from deco.chat: `$DECO_CHAT_HOME/hub.json` or `~/.deco-chat/hub.json` (`~/.vibebook/hub.json`)
@@ -494,8 +505,8 @@ In this repo:
   messages a room, 30 rooms); "online" is only the rooms shown live (open or warm); waits aren't cached, so offline it shows none;
   focus-loss close and the icon's real click rect are unverified by scripts (they can't click the menu bar).
 - Menu bar: the real menu bar rendering (icon, menu, clicks from the menu itself) is unverified by scripts (no OS
-  automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. `deco.chat Desktop.app`
-  (this repo's own release/dev-install) has no CLI inside, so no menu bar icon: only the deco.chat app has one. The
+  automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. A local
+  `scripts/bundle.sh` without `APP_CLI` (and `cargo run`) has no CLI inside, so no menu bar icon: only the deco.chat app has one. The
   release workflow in decocms/chat that builds the deco.chat app was not run from here (only `bundle.sh` with a fake core).
   An app opened by an update (setup.sh's `open`, "Reabrir") shows its window, as a first install does.
 - Browser do agent: view-only (no clicks or typing into the tab), one tab (the newest call's), no agent name (the hub
@@ -547,7 +558,7 @@ HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO
 DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
 DECO_DS_GALLERY=1 DECO_THEME=dark DECO_SCREENSHOT=/tmp/ds.png cargo run  # the design system: tokens, radius, type, spacing, tooltip (1440×900)
 DECO_DS_GALLERY=components DECO_SCREENSHOT=/tmp/c.png cargo run  # the primitives: button, icon button, menu, context menu, popover, input, textarea, dialog
-HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_NOTIFY_DEMO=1 "target/deco.chat Desktop.app/Contents/MacOS/deco-chat-desktop"  # sample waits: Dock badge 3, two banners; prints both at 5 s (no account touched)
+HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_NOTIFY_DEMO=1 "target/deco.chat.app/Contents/MacOS/deco-chat-desktop"  # sample waits: Dock badge 3, two banners; prints both at 5 s (no account touched)
 DECO_SWITCH_BENCH=1 <live env> cargo run --release     # prints ms from click to messages drawn: first visit, visited, visited
 DECO_CACHE_DIR=<dir> <live env> DECO_FRAMES=20 cargo run  # writes the room cache there; then a dead DECO_ORIGIN = the offline launch
 cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)
@@ -585,27 +596,23 @@ Herdr's settings.json `appearance`. Check changes in a separate preview window w
 "Preview without touching your Herdr"), never in the person's Herdr. See `herdr/README.md`.
 
 ## Package
+Only for local builds and for decocms/chat's release-tray.yml (the release itself: "Release / deploy" at the top).
 macOS:
 ```bash
-scripts/bundle.sh          # cargo build --release → target/deco.chat Desktop.app (Info.plist, assets/AppIcon.icns)
+scripts/bundle.sh          # cargo build --release → target/deco.chat.app (Cargo version, no CLI inside: no menu bar icon)
 APP_NAME=deco.chat APP_VERSION=<tray-v version> APP_TARGET=<triple> APP_CLI=<deco-chat> APP_HC=<hc> \
-  APP_LICENSES=<herdr-core licenses dir> scripts/bundle.sh   # → target/deco.chat.app: the deco.chat app (decocms/chat CI)
-scripts/release.sh         # bundle + zip + manifest + `gh release create v<Cargo version>` on decocms/chat-desktop (bump Cargo.toml first)
-APP_VERSION=0.3.1 NO_PUBLISH=1 UPDATE_URL=deco.chat-0.3.1-arm64.zip scripts/release.sh  # zip + manifest in target/ only (a local feed)
-scripts/dev-install.sh     # bundle → /Applications on this Mac; the running app reopens itself on the new build (src/update.rs)
-scripts/install.sh         # a teammate's install: newest release → /Applications (needs `gh auth login`, Apple Silicon)
+  APP_LICENSES=<herdr-core licenses dir> scripts/bundle.sh   # → target/deco.chat.app: the deco.chat app (release-tray.yml)
+scripts/dev-install.sh     # this checkout's binary into the installed deco.chat.app (~/Applications or /Applications,
+                           # DECO_CHAT_APP=<path>); quits and reopens it. Without an installed app it says to run setup.sh
 ```
 Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's tray app. No bun, no cargo-bundle. Not signed with a
-certificate and not notarized (the linker's ad hoc signature only), so macOS would block a browser download of it; nothing is
-installed by bundle.sh; `install.sh` copies the release to /Applications and drops the download quarantine (first install
-only: later versions come from the app's own update row, src/selfupdate.rs). Each release carries `latest-macos-arm64.json`
-(`{"version","url","sha256","notes"}`, url = the zip of that tag) beside the zip; the app reads it through
-`releases/latest/download/`, so a release must be marked latest (not draft or pre-release) to reach people. Test the whole
-flow against a local feed, never the real /Applications app: bundle version X into a temp folder, `NO_PUBLISH=1` X+1 into a feed folder served on loopback, run the temp app with `DECO_UPDATE_FEED=…`
-`DECO_TRAY_CLICK=wait,row` and a scripted env (temp HOME, `VIBEBOOK_HOME`, dead `DECO_ORIGIN`, `DECO_ROOM=x DECO_SKELETON=1`).
+certificate and not notarized (ad hoc signature only); nothing is installed by bundle.sh. release-tray.yml's contract:
+it runs `chat-desktop/scripts/bundle.sh` with `APP_NAME=deco.chat APP_TARGET APP_CLI APP_HC APP_LICENSES` (and
+`APP_VERSION` from its env) and copies `chat-desktop/target/deco.chat.app`: keep those names. `APP_NAME` defaults to
+`deco.chat` too. `scripts/install.sh` installs nothing now: it prints the setup.sh line (kept for the old one-liner).
 The deco.chat app (`APP_*`): the same exe as CFBundleExecutable, `deco-chat` and `hc` beside it in Contents/MacOS, herdr-core's
 licenses in Resources/licenses/herdr-core, no LSUIElement (tray.rs switches the activation policy), `codesign --deep` ad hoc.
-decocms/chat's `release-tray.yml` checks out this repo (public) and runs it; setup.sh puts it in ~/Applications/deco.chat.app
+setup.sh puts it in ~/Applications/deco.chat.app (or keeps it in /Applications, the .dmg's place)
 with the LaunchAgent `com.decochat.tray` (`open … --args --menu-bar`). Test it with a fake CLI (`APP_CLI` = a script that
 runs bench/fake-core.sh), never the real one.
 Windows and Linux (`scripts/package.sh`, run by decocms/chat's `release-tray.yml` on its windows-latest and ubuntu-22.04

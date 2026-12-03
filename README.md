@@ -6,6 +6,13 @@ deco.chat as a native desktop app for macOS, Windows and Linux, written in Rust 
 deco.chat app of decocms/chat's `tray-v` releases: your rooms in a window, and the menu bar / tray icon that keeps your
 agents running. Prototype: tell us what breaks in the deco.chat room https://chat.decocms.com/b/e557920a4fe6.
 
+## Release / deploy
+This repo has no releases of its own: the app ships only inside deco.chat, built from this repo's `main` by
+decocms/chat's `release-tray.yml` (GitHub releases `tray-v1.10.x` on decocms/chat). To ship a change, merge it here,
+then release decocms/chat (a version bump PR; its merge tags `v<version>` and builds `tray-v<version>`). Details, and how
+to check which chat-desktop commit a release carries: [AGENTS.md](AGENTS.md), "Release / deploy". The old standalone
+"deco.chat Desktop" app (this repo's `v0.x` releases) is retired: install deco.chat instead.
+
 ## Install
 **macOS and Linux (x86_64):**
 ```bash
@@ -21,7 +28,7 @@ Then sign in with your deco account. Every system's files (and their SHA256SUMS)
 
 ## Build from source
 ```bash
-cargo run              # macOS: scripts/bundle.sh → target/deco.chat Desktop.app
+cargo run              # macOS: scripts/bundle.sh → target/deco.chat.app; scripts/dev-install.sh → your installed deco.chat
 ```
 Windows/Linux packages (.msi, AppImage, .deb): `scripts/package.sh`, which takes the version, target, CLI and hc as
 `APP_*` variables (see AGENTS.md, "Windows and Linux").

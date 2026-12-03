@@ -66,7 +66,8 @@ pub fn with_browser(menu: &[Item]) -> Vec<Item> {
 /// spaces); else the `deco-chat` binary next to this app's executable (or its old name; the deco.chat app of the
 /// tray-v release ships it there) as `watch --menu`, with DECO_CHAT_HERDR_DIR=<that dir> (its `hc`) and
 /// DECO_CHAT_TRAY_VERSION (`app_version`). Unlike the Tauri tray, never `deco-chat tray` from PATH: the app has its own
-/// CLI, and a build without one (`cargo run`, deco.chat Desktop.app) beside the installed app would be a second icon.
+/// CLI, and a build without one (`cargo run`, a local `scripts/bundle.sh` without `APP_CLI`) beside the installed app would be a
+/// second icon.
 fn core_command() -> Option<Command> {
     let spec = std::env::var("DECO_CHAT_TRAY_CORE").or_else(|_| std::env::var("VIBEBOOK_TRAY_CORE")).ok();
     if spec.is_none() {
@@ -102,9 +103,12 @@ fn app_version(exe_dir: &std::path::Path) -> String {
         .unwrap_or_else(|| option_env!("DECO_CHAT_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).into())
 }
 
-/// CFBundleShortVersionString of an Info.plist's text (the core reads it the same way).
+/// CFBundleShortVersionString of an Info.plist's text (XML, as scripts/bundle.sh writes it; the core reads it the
+/// same way).
 fn plist_version(plist: &str) -> Option<String> {
-    crate::selfupdate::plist_string(plist, "CFBundleShortVersionString")
+    let after = plist.split("<key>CFBundleShortVersionString</key>").nth(1)?;
+    let v = after.trim_start().strip_prefix("<string>")?.split("</string>").next()?.trim();
+    (!v.is_empty()).then(|| v.to_string())
 }
 
 /// The deco look for the Herdr app (herdr.dev): `herdr/` ships in the bundle's Contents/Resources/herdr (scripts/bundle.sh),
