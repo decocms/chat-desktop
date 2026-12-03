@@ -1445,13 +1445,13 @@ impl App {
                     let sh = status.size().y;
                     ui.painter().galley(pos2(r.left() + 8.0, y + nh + 4.0), status, sc);
                     if can_retry {
+                        // Button sm outline, rounded-full, the card's inner width (112 px): its label is wider and
+                        // spills past it centred, as the web's does (an egui Button would grow to the label)
                         let at = egui::Rect::from_min_size(pos2(r.left() + 8.0, y + nh + 4.0 + sh + 4.0), vec2(112.0, crate::ds::button::Size::Sm.height()));
-                        // its label is wider than the w-32 card, as on the web: the button stays inside the card
-                        let clip = ui.clip_rect();
-                        ui.set_clip_rect(r.intersect(clip));
-                        let b = ui.put(at, crate::ds::button::Button::new(tr("Tentar novamente")).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Sm));
-                        ui.set_clip_rect(clip);
-                        self.hits.entry("attachment_retry".into()).or_insert(b.rect);
+                        let b = ui.interact(at, egui::Id::new(("attach_retry", f.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.painter().rect(at, radius::FULL, if b.hovered() { p.accent } else { p.card }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                        ui.painter().text(at.center(), Align2::CENTER_CENTER, tr("Tentar novamente"), crate::ds::font(14.0, crate::ds::weight::MEDIUM), p.foreground);
+                        self.hits.entry("attachment_retry".into()).or_insert(at);
                         if b.clicked() {
                             retry = Some(f.id);
                         }

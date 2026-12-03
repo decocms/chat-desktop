@@ -1467,7 +1467,7 @@ impl App {
             }
         }
         if demo == "attach-failed" {
-            self.comp.seed_failed(&room, "notas.txt", "failed");
+            self.comp.seed_failed(&room, "notas.txt", "Failed to fetch"); // the web's words for a dropped upload
         }
         if demo == "sending" || demo == "failed" {
             let item = outbox::Item::new(&thread, DEMO_TEXT, vec![], None);
