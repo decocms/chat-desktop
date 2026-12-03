@@ -94,8 +94,8 @@ In this repo:
   apart at most), and the content API (`POST /api/rpc`): the open room read with `room.get` on the thread on screen,
   `room.here` every 30 s (online, it reads for you, its live events come; the first marks the room read), changed
   messages read by id (`messages.getMany`, applied whole), a `state` notice with no live event before it reads the room
-  again (500 ms, once a burst), every command by `room.command` (on a sender thread of its own, in order; `older` pages
-  on scroll-up are a command too). `/realtime?since=<seq>` after a drop, `resync` reads again; every (re)connect reads
+  again (500 ms, once a burst), every command by `room.command` and every beat by `room.here` (each on a sender thread of its own, in order; `older`
+  pages on scroll-up are a command too; a replay's notices are one `getMany` per room). `/realtime?since=<seq>` after a drop, `resync` reads again; every (re)connect reads
   the shown rooms again (live events are not logged). Reconnect with capped backoff (each call takes the token from
   person.rs's `Store`, so a renewed one; a 401 renews and retries once). An expired session (`Out::Expired`) stops every
   connect, read and beat (not counted as failures: the foot doesn't turn "Offline"); a new login (`Person::logins`
@@ -217,7 +217,7 @@ In this repo:
   `DECO_CACHE_DIR=<dir>` (the offline test). `live.rs` keeps the rooms you left (and at launch the switcher's most
   recent) warm, 3 at most: read with `room.get`, kept current by their `room` notices and `room.here {peek: true}` (the
   web Home Inbox's look: live events, not reading, not online); a room you leave keeps its state as a warm room, and
-  opening a warm room draws it at once. Without network `/realtime` failing makes the foot say "Offline" (no error
+  opening a warm room draws it at once (and reads it again). Without network `/realtime` failing makes the foot say "Offline" (no error
   banner, no /api/me polling) and the app runs on the cache; the socket and the reads keep their capped backoff. Click
   to messages drawn (release, local reference, measured on the old room sockets): visited room 3–19 ms (one frame),
   first visit ~105–125 ms, was 64–115 ms for both.
@@ -377,8 +377,10 @@ In this repo:
   keeps retrying; `/realtime` still brings `me`, so the rail stays live. No `events.since` when the app comes back to
   the screen (the socket's `?since=` covers a drop), the seq is not kept across launches (each launch reads its rooms
   whole), `room.get` never resumes (always the whole state; older pages and docs this app had are kept), a room that is
-  not open or warm is not updated in the disk cache (the web's background prefetch), and a doc over 64 KB can't be saved
-  (the content API's body limit; the web's plain-text path has the same).
+  not open or warm is not updated in the disk cache (the web's background prefetch), a doc over 64 KB can't be saved
+  (the content API's body limit; the web's plain-text path has the same), quitting sends no `here: false` (the room
+  counts you online up to 75 s more, as a closed web tab), and after a `resync` older pages already loaded keep what
+  they had (no `resume` from the room's change log).
 - Live: your agent's @name (read_room `you_are`) is not in the room state, so the foot says "agent". The rail has no
   DMs-with-news under the cube.
 - Rail folders: no keyboard (the web's Shift+F10 menus and focus ring: the rail takes no focus), no auto-scroll while

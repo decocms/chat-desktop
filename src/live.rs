@@ -742,38 +742,57 @@ struct Answer {
     out: anyhow::Result<Vec<Value>>,
 }
 
-/// The thread that sends commands and heartbeats, one after the other in the order asked (the web's chain), so a
-/// write never holds up the reads.
-fn sender(mut person: Person) -> (Sender<Job>, Receiver<Answer>) {
-    let (jobs, rx) = channel::<Job>();
+/// Where commands and heartbeats go: two threads, each sending one after the other in the order asked (the web's
+/// chain), so a write never holds up the reads, and a slow `room.here` never holds up a post (nor a slow command the
+/// heartbeats: the room forgets a viewer 75 s after its last beat).
+struct Jobs {
+    commands: Sender<Job>,
+    beats: Sender<Job>,
+}
+
+impl Jobs {
+    fn send(&self, j: Job) -> Result<(), ()> {
+        match j {
+            Job::Here { .. } => self.beats.send(j),
+            Job::Command { .. } => self.commands.send(j),
+        }
+        .map_err(|_| ())
+    }
+}
+
+fn sender(person: Person) -> (Jobs, Receiver<Answer>) {
+    let (commands, rx) = channel::<Job>();
+    let (beats, beat_rx) = channel::<Job>();
     let (tx, answers) = channel();
+    let mut p = person.clone();
     std::thread::spawn(move || {
-        for job in rx {
-            match job {
-                Job::Here { room, thread, here, peek } => {
-                    if person.expired() {
-                        continue;
-                    }
-                    let mut p = json!({"room": room, "thread": thread, "here": here});
-                    if peek {
-                        p["peek"] = json!(true);
-                    }
-                    // best effort, as the web's: the next beat says it again
-                    if let Err(e) = person.rpc("room.here", p) {
-                        trace(None, || format!("room.here {room}: {e:#}"));
-                    }
-                }
-                Job::Command { room, cmd, report } => {
-                    let method = cmd["t"].as_str().unwrap_or("").to_string();
-                    let out = person.command(&room, cmd);
-                    if tx.send(Answer { room, method, report, out }).is_err() {
-                        return;
-                    }
-                }
+        for job in beat_rx {
+            let Job::Here { room, thread, here, peek } = job else { continue };
+            if p.expired() {
+                continue;
+            }
+            let mut params = json!({"room": room, "thread": thread, "here": here});
+            if peek {
+                params["peek"] = json!(true);
+            }
+            // best effort, as the web's: the next beat says it again
+            if let Err(e) = p.rpc("room.here", params) {
+                trace(None, || format!("room.here {room}: {e:#}"));
             }
         }
     });
-    (jobs, answers)
+    let mut p = person;
+    std::thread::spawn(move || {
+        for job in rx {
+            let Job::Command { room, cmd, report } = job else { continue };
+            let method = cmd["t"].as_str().unwrap_or("").to_string();
+            let out = p.command(&room, cmd);
+            if tx.send(Answer { room, method, report, out }).is_err() {
+                return;
+            }
+        }
+    });
+    (Jobs { commands, beats }, answers)
 }
 
 /// `/realtime` and its reconnect schedule: backoff 1 s doubling to 30 s, reset by any frame.
@@ -939,7 +958,7 @@ struct Worker<F> {
     rt: Link,
     /// The newest notice applied (its `seq`): `/realtime?since=` after a drop gets what came meanwhile.
     seq: Option<u64>,
-    jobs: Sender<Job>,
+    jobs: Jobs,
     answers: Receiver<Answer>,
     room: Option<View>,
     /// /api/me's books, and the newest message seen per room while it was open (the web's local `seen`).
@@ -965,7 +984,7 @@ struct Worker<F> {
 }
 
 impl<F: Fn(Out)> Worker<F> {
-    fn new(person: Person, on: F, jobs: Sender<Job>, answers: Receiver<Answer>) -> Self {
+    fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>) -> Self {
         let logins = person.logins();
         Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now() }
     }
@@ -993,10 +1012,10 @@ impl<F: Fn(Out)> Worker<F> {
                         // a look is not an open: it goes first, so this open reads the room for you
                         let mut v = self.peeks.remove(i);
                         self.job(Job::Here { room: id.clone(), thread: "main".into(), here: false, peek: true });
-                        (v.peek, v.here_at) = (false, Instant::now());
-                        if v.wire.is_none() {
-                            v.reread();
-                        }
+                        // read again (what only came live while it was warm: acks, receipts, who is online); its copy
+                        // draws meanwhile
+                        v.peek = false;
+                        v.reread();
                         v
                     }
                     None => View::new(id, false),
@@ -1141,7 +1160,10 @@ impl<F: Fn(Out)> Worker<F> {
                     if a.method == "older" {
                         self.asked.clear();
                     }
-                    if a.report || crate::person::rpc_error(&e).is_some() {
+                    // thread.open, doc.get, older: the UI didn't ask, and an error would undo its "sending"
+                    if !a.report {
+                        trace(None, || format!("{} {}: {e:#}", a.method, a.room));
+                    } else {
                         (self.on)(Out::Error(match crate::person::rpc_error(&e) {
                             Some(r) => format!("sala: {}", r.message),
                             None => "sem conexão com a sala agora: tente de novo".into(),
@@ -1185,39 +1207,47 @@ impl<F: Fn(Out)> Worker<F> {
         }
     }
 
-    /// A `room` notice: messages changed (read them by id, now: in order with everything else for that room), or a
-    /// lasting change that is not a message (read the room again, unless its live event came already).
-    fn notice(&mut self, n: &Value) -> bool {
+    /// A `room` notice: messages changed (their ids wait in `ids` for one read per room after this batch of frames:
+    /// a socket back with `?since=` replays up to 200 notices), or a lasting change that is not a message (read the
+    /// room again, unless its live event came already).
+    fn notice(&mut self, n: &Value, ids: &mut Vec<(String, Vec<(i64, bool)>)>) {
         if let Some(seq) = n["seq"].as_u64() {
             if self.seq.is_some_and(|s| seq <= s) {
-                return false; // a repeat (a catch-up that overlaps what came live)
+                return; // a repeat (a catch-up that overlaps what came live)
             }
             self.seq = Some(seq);
         }
         let book = n["book"].as_str().unwrap_or("").to_string();
         let kind = n["kind"].as_str().unwrap_or("");
-        let Some(v) = self.view(&book) else { return false };
+        let Some(v) = self.view(&book) else { return };
         if kind == "state" {
             let what = n["what"].as_str().unwrap_or("");
             if !v.pending.remove(what) && v.read_at.is_none() {
                 v.read_at = Some(Instant::now() + REREAD_AFTER);
             }
-            return false;
+            return;
         }
         if v.wire.is_none() {
-            return false; // its first read has them
+            return; // its first read has them
         }
-        let ids: Vec<i64> = n["ids"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect();
+        queue_ids(ids, book, n["ids"].as_array().into_iter().flatten().filter_map(Value::as_i64), kind == "new");
+    }
+
+    /// The messages the notices named, one `messages.getMany` per room (≤100 ids a call), applied as they are now; a
+    /// new one is added. True when the open room changed.
+    fn read_messages(&mut self, book: &str, ids: &[(i64, bool)]) -> bool {
         let t = Instant::now();
-        let got = read_ids(&mut self.person, &book, &ids);
-        trace(Some(t), || format!("messages.getMany {book} ({} ids)", ids.len()));
-        let Some(v) = self.view(&book) else { return false };
+        let want: Vec<i64> = ids.iter().map(|x| x.0).collect();
+        let got = read_ids(&mut self.person, book, &want);
+        trace(Some(t), || format!("messages.getMany {book} ({} ids)", want.len()));
+        let Some(v) = self.view(book) else { return false };
         let Some(w) = v.wire.as_mut() else { return false };
         let changed = match got {
             Ok((acks, msgs)) => {
                 let mut changed = !acks.is_empty() && w.apply("ackRows", &json!({"acks": acks}), &mut v.complete);
                 for m in msgs {
-                    changed |= w.upsert(m, kind == "new");
+                    let add = ids.iter().any(|x| x.0 == m.id && x.1);
+                    changed |= w.upsert(m, add);
                 }
                 changed
             }
@@ -1229,7 +1259,7 @@ impl<F: Fn(Out)> Worker<F> {
         };
         let open = self.room.as_ref().is_some_and(|v| v.id == book);
         if changed && !open {
-            self.emit_peek(&book);
+            self.emit_peek(book);
         }
         changed && open
     }
@@ -1252,10 +1282,11 @@ impl<F: Fn(Out)> Worker<F> {
             }
             changed = true; // connected again
         }
+        let mut ids = vec![];
         for f in self.rt.read() {
             let p = &f["params"];
             match f["method"].as_str().unwrap_or("") {
-                "room" => changed |= self.notice(p),
+                "room" => self.notice(p, &mut ids),
                 "live" => changed |= self.event(p["book"].as_str().unwrap_or(""), &p["event"], true),
                 // a socket opened without since: where the log is now (one we had is kept)
                 "seq" => {
@@ -1283,6 +1314,9 @@ impl<F: Fn(Out)> Worker<F> {
                 _ => {}
             }
         }
+        for (book, ids) in ids {
+            changed |= self.read_messages(&book, &ids);
+        }
         changed |= !fresh && self.rt.sock.is_none() && self.room.as_ref().is_some_and(|v| v.wire.is_some()); // went down
         let online = if self.rt.sock.is_some() { Some(true) } else if self.rt.fails > 0 { Some(false) } else { self.online };
         if online != self.online {
@@ -1304,7 +1338,8 @@ impl<F: Fn(Out)> Worker<F> {
         let mut changed = false;
         let mut shown: Vec<&mut View> = self.room.iter_mut().chain(self.peeks.iter_mut()).collect();
         for v in shown.iter_mut() {
-            if now >= v.here_at {
+            // offline, no beats piling up: the socket coming back beats again (reread)
+            if now >= v.here_at && !offline {
                 v.here_at = now + HERE_EVERY;
                 let _ = self.jobs.send(Job::Here { room: v.id.clone(), thread: v.thread.clone(), here: true, peek: v.peek });
             }
@@ -1412,6 +1447,24 @@ impl<F: Fn(Out)> Worker<F> {
     }
 }
 
+/// Notices' ids waiting for their read, per room in the order first named, each once; `add` when a notice said it is
+/// new (an edit of a line not here adds nothing).
+fn queue_ids(queue: &mut Vec<(String, Vec<(i64, bool)>)>, book: String, ids: impl Iterator<Item = i64>, new: bool) {
+    let i = match queue.iter().position(|(b, _)| *b == book) {
+        Some(i) => i,
+        None => {
+            queue.push((book, vec![]));
+            queue.len() - 1
+        }
+    };
+    for id in ids {
+        match queue[i].1.iter_mut().find(|(have, _)| *have == id) {
+            Some(x) => x.1 |= new,
+            None => queue[i].1.push((id, new)),
+        }
+    }
+}
+
 /// Messages by id (`messages.getMany`, 100 a call), as they are now, and their acks.
 fn read_ids(person: &mut Person, room: &str, ids: &[i64]) -> anyhow::Result<(Vec<Value>, Vec<WMsg>)> {
     let (mut acks, mut msgs) = (vec![], vec![]);
@@ -1503,6 +1556,16 @@ mod tests {
         // a delete read later wins, whatever order the notices came in
         assert!(w.upsert(m(json!({"id": 2, "thread": "e1", "author": "bia@x.test", "ts": 2.0, "text": "", "deleted": 9.0})), true));
         assert!(w.room("r1", &HashSet::new(), true, "main").messages.iter().any(|x| x.id == 2 && x.deleted));
+    }
+
+    #[test]
+    fn replayed_notices_are_one_read_per_room() {
+        let mut q = vec![];
+        queue_ids(&mut q, "a".into(), [5, 6].into_iter(), true);
+        queue_ids(&mut q, "b".into(), [1].into_iter(), false);
+        queue_ids(&mut q, "a".into(), [6, 7].into_iter(), false); // 6 edited after it came: still new
+        queue_ids(&mut q, "a".into(), [7].into_iter(), true);
+        assert_eq!(q, [("a".to_string(), vec![(5, true), (6, true), (7, true)]), ("b".to_string(), vec![(1, false)])]);
     }
 
     #[test]

@@ -22,7 +22,7 @@ JSON-RPC 2.0 notifications only (`method` = the event's `t`, `params` = its fiel
 
 | event | params | the desktop |
 |---|---|---|
-| `room` | `book, ids, kind (new/edit/delete/state), what?, seq?` | for the open room or a warm one: `new`/`edit`/`delete` → `messages.getMany {room, ids}` (≤100 a call), each message applied as it is now (`Wire::upsert`: every field replaced; one not here is added only for `new`), its `acks` as `ackRows`; `state` → nothing when a live event of kind `what` came first (`View::pending`), else `room.get` again 500 ms later (once for a burst). Other rooms: ignored (the rail comes from `me`). |
+| `room` | `book, ids, kind (new/edit/delete/state), what?, seq?` | for the open room or a warm one: `new`/`edit`/`delete` → `messages.getMany {room, ids}` once per room for each batch of frames (a replay after `?since=` is one read, not one per notice; ≤100 ids a call), each message applied as it is now (`Wire::upsert`: every field replaced; one not here is added only for `new`), its `acks` as `ackRows`; `state` → nothing when a live event of kind `what` came first (`View::pending`), else `room.get` again 500 ms later (once for a burst). Other rooms: ignored (the rail comes from `me`). |
 | `live` | `book, event` | the room event as the room socket sent it (typing, `delta`, `online`, `receipts`, `acks`, threads, doc, members…), applied to that room. Only while the room is `here` (open or peek). Not logged, no seq. |
 | `seq` | `seq` | first event of a socket opened without `since`: where the log is (kept unless ours is older) |
 | `resync` | `seq` | the log no longer has our gap: every shown room is read again |
@@ -38,15 +38,16 @@ the shown rooms again, and `/api/me`.
 ## `POST /api/rpc` (the content API)
 
 One JSON-RPC call per request (`{"jsonrpc":"2.0","id":1,"method","params"}`), params by name. Errors: `-32000` the room
-refused a command (shown as "sala: <reason>"), `-32001` not a member (said at once), others as the spec's table. HTTP
+refused a command (shown as "sala: <reason>"), `-32001` not a member (said at once), others as the spec's table;
+HTTP 413 (body over 64 KB) and 429 (rate limit) are said as the server's answer, not as "sem conexão". HTTP
 404 = no content API (the core's kill switch `DATAFLOW_WSME=off`, or an older server): the room is not read and is
 retried with backoff (no fallback to the old routes). Body ≤ 64 KB (HTTP 413): a doc longer than that can't be saved
 from the desktop (as on the web's plain-text path). 600 calls a minute per person (429).
 
 | method | when | params |
 |---|---|---|
-| `room.get` | a room opened (not warm yet), a warm room taken, a `state` notice with no live event, a resync, a reconnect, a failed read (backoff 1 s doubling to 30 s) | `room, thread` (the thread on screen; no `resume`: the whole state) |
-| `room.here` | every 30 s per shown room (`here: true`, + `peek: true` for a warm room); `here: false` when the room is left (then it turns into a peek) or a warm room is dropped | `room, thread, here, peek?` |
+| `room.get` | a room opened (a warm one too: its copy draws meanwhile), a `state` notice with no live event, a resync, a reconnect, a failed read (backoff 1 s doubling to 30 s) | `room, thread` (the thread on screen; no `resume`: the whole state) |
+| `room.here` | every 30 s per shown room while online (`here: true`, + `peek: true` for a warm room); `here: false` when the room is left (then it turns into a peek) or a warm room is dropped | `room, thread, here, peek?` |
 | `room.command` | every command (`Live::send`, `thread.open`, `older`, `doc.get`; person.rs `command`: pins, posts and writes without the live thread, the room apps' bridge, `files.get`) | `room, command` |
 | `messages.getMany` | a `room` notice with ids for a shown room | `room, ids` |
 
@@ -137,8 +138,8 @@ whenever the view changes; `room.here`'s beat and `room.get` carry the thread fr
 
 One live thread reads `/realtime` (30 ms read timeout, a ping every 25 s) and does the reads in order (`room.get`,
 `messages.getMany`, `/api/me`, `/api/inbox`): a read that started later lands later, and a room's notices wait for its
-first read. A second thread sends `room.command` and `room.here` one after the other (the web's chain); a command's
-answer events go into its room. `/realtime` reconnects with backoff 1 s doubling to 30 s, reset by any frame; failing,
+first read. Two more threads send, each in order (the web's chain): `room.command` (its answer's events go into its room; only
+a command the UI sent says it failed) and `room.here` (a slow beat never holds up a post, nor a slow post the beats). `/realtime` reconnects with backoff 1 s doubling to 30 s, reset by any frame; failing,
 the foot says "Offline" (no error banner) and the app runs on its cache; the room's `connected` (the foot's dot) =
 read and `/realtime` up. A room read failing 3 times in a row says "ao vivo: … (tentando de novo)" once (not while
 offline). An expired session stops every connect, read and beat until a login (`Person::logins` moves: everything
@@ -148,4 +149,5 @@ connects and reads again at once).
 
 The rooms you left last (and at launch the switcher's most recent), 3 at most: read with `room.get` after the open
 room's first state (at most 3 s later), kept current by `room.here {peek: true}` (their live events) and their `room`
-notices. Leaving a room keeps its state as a warm room (no read); opening a warm room draws it at once, live.
+notices. Leaving a room keeps its state as a warm room (no read); opening a warm room draws it at once and reads it again
+(what only came live while it was warm: acks, receipts, who is online).

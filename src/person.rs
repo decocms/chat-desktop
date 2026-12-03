@@ -493,6 +493,9 @@ impl Person {
                 401 => Err(Unauthorized.into()),
                 // the core's kill switch (DATAFLOW_WSME=off) or a server before the content API
                 404 => bail!("o servidor não tem /api/rpc (404)"),
+                // the server's answer, not the network: said as such, not "sem conexão"
+                413 => Err(RpcError { code: -32600, message: "grande demais pra enviar (limite de 64 KB)".into() }.into()),
+                429 => Err(RpcError { code: -32000, message: "muitas chamadas: espere uns segundos e tente de novo".into() }.into()),
                 s if s >= 300 => bail!("/api/rpc: {s}"),
                 _ => Ok(res.json::<Value>()?),
             }
