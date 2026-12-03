@@ -1,7 +1,7 @@
 #!/bin/sh
 # This script used to install "deco.chat Desktop.app" from this repo's own v0.x releases. That standalone app is
 # retired (Dec 2026): the desktop client ships only inside the deco.chat app (window + menu bar in one), built by
-# decocms/chat's release-tray.yml and installed by its setup.sh. Kept so the old one-liner
+# this repo's .github/workflows/release.yml and installed by decocms/chat's setup.sh. Kept so the old one-liner
 #   gh api repos/decocms/chat-desktop/contents/scripts/install.sh --jq .content | base64 -d | sh
 # tells people where the app went instead of failing. It installs nothing.
 cat >&2 <<'EOF'

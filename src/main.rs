@@ -3154,7 +3154,7 @@ impl App {
     /// its mark and status dot, "Seu agent" over how it is, ⌃⌄ lists your agents) and you (app-navigation/AccountRow:
     /// photo, full name, Online; the web's row opens Settings, here the Tema control).
     /// The foot's update row is up: the core's menu has an update line a click acts on (the app's only updates are the
-    /// core's: decocms/chat's tray-v release).
+    /// core's: this repo's release, .github/workflows/release.yml).
     fn update_row_shown(&self) -> bool {
         self.tray.as_ref().and_then(|t| tray::update_item(&t.menu)).is_some()
     }
