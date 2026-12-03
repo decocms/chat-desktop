@@ -117,6 +117,14 @@ pub fn error_text(error: &str) -> String {
     }
 }
 
+/// An upload's error on its card (AttachmentCards.svelte, composerError): "timeout" is the upload's own words there.
+pub fn upload_error_text(error: &str) -> String {
+    match error {
+        "timeout" => tr("O upload não foi confirmado. Confira os arquivos antes de tentar novamente.").to_string(),
+        e => error_text(e),
+    }
+}
+
 /// The email in a message's `from` ("Name <email>" or a bare email).
 fn author_email(from: &str) -> &str {
     match crate::api::split_from(from) {

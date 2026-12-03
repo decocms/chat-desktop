@@ -284,7 +284,9 @@ impl App {
                 }
             }
         }
-        let k = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
+        // ⌘⇧K in the composer is its link shortcut (mdkeys.rs), not the search
+        let in_composer = ctx.memory(|m| m.has_focus(egui::Id::from("composer")));
+        let k = ctx.input_mut(|i| !(i.modifiers.shift && in_composer) && i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
         if k {
             if self.nav.search.open {
                 self.nav.search.open = false;

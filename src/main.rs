@@ -34,6 +34,7 @@ mod live;
 mod login;
 mod live_ui;
 mod md;
+mod mdkeys;
 mod native_app;
 mod notify;
 mod outbox;
@@ -1464,6 +1465,9 @@ impl App {
             if demo == "orphan-review" {
                 self.comp.review = Some(("5e0000ff".into(), String::new()));
             }
+        }
+        if demo == "attach-failed" {
+            self.comp.seed_failed(&room, "notas.txt", "failed");
         }
         if demo == "sending" || demo == "failed" {
             let item = outbox::Item::new(&thread, DEMO_TEXT, vec![], None);
@@ -4209,7 +4213,7 @@ impl App {
                         } else if agent || is_vibe {
                             md::chat(ui, &text, p);
                         } else if !text.is_empty() {
-                            md::label(ui, md::person_text(&text, p));
+                            md::person(ui, &text, p);
                         }
                         if m.edited && !m.deleted {
                             ui.label(RichText::new("(editada)").size(12.0).color(p.muted_fg));

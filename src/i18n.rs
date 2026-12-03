@@ -7,6 +7,15 @@ use std::sync::OnceLock;
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
     // composer: unsent messages, errors, drafts (web composer/model.ts composerError, Message.svelte, OrphanDrafts)
+    // composer: the formatting shortcuts' hints (markdownShortcuts.ts shortcutHints) and an upload's retry
+    ("Tentar novamente", "Try again"),
+    ("Negrito", "Bold"),
+    ("Itálico", "Italic"),
+    ("Sublinhado", "Underline"),
+    ("Riscado", "Strikethrough"),
+    ("Código", "Code"),
+    ("Link", "Link"),
+    ("O upload não foi confirmado. Confira os arquivos antes de tentar novamente.", "The upload was not confirmed. Check the files before trying again."),
     ("enviando…", "sending…"),
     ("Não enviada", "Not sent"),
     ("A sala não confirmou o envio.", "The room didn't confirm the message."),
