@@ -1442,7 +1442,7 @@ impl App {
         let out = |ok: bool, d: String| if ok || waited { Some((ok, d)) } else { None };
         match name {
             "composer_attach" => {
-                let states: Vec<String> = self.comp.files.iter().map(|f| format!("{} {}", f.name, match &f.state { crate::composer::Up::Uploading => "uploading".to_string(), crate::composer::Up::Ready(id) => format!("ready {id}"), crate::composer::Up::Failed(e) => format!("failed: {e}") })).collect();
+                let states: Vec<String> = self.comp.files.iter().map(|f| format!("{} {}", f.name, match &f.state { crate::composer::Up::Uploading => "uploading".to_string(), crate::composer::Up::Ready(m) => format!("ready {}", m["id"].as_str().unwrap_or("")), crate::composer::Up::Failed(e) => format!("failed: {e}") })).collect();
                 let ok = self.comp.files.iter().any(|f| matches!(f.state, crate::composer::Up::Ready(_))) && self.hits.contains_key("attachment");
                 out(ok, format!("chips: {states:?}"))
             }

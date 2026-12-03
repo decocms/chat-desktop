@@ -248,6 +248,8 @@ struct WMsg {
     for_who: Option<String>,
     #[serde(default)]
     poll: Option<String>,
+    #[serde(default)]
+    client_id: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -321,6 +323,7 @@ impl Wire {
             poll: m.poll.clone(),
             quiet: m.quiet == Some(true),
             for_who: m.for_who.clone(),
+            client_id: m.client_id.clone(),
         }
     }
 
@@ -591,6 +594,8 @@ pub enum Out {
     Error(String),
     /// A command (`Live::send`) the room took, by its method.
     Done(String),
+    /// The room's answer to a composer send (`msg` with a client_id): ok, or the room's error ("offline": never left).
+    Sent(String, Result<(), String>),
     /// `/ws-me` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
     Agents(String),
     /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`) is how many; notify.rs banners
@@ -892,9 +897,14 @@ impl<F: Fn(Out)> Worker<F> {
             In::Send(mut params) => {
                 let method = params.as_object_mut().and_then(|o| o.remove("t")).and_then(|t| t.as_str().map(String::from)).unwrap_or_default();
                 self.next += 1;
+                // a composer send answers by its client_id (outbox.rs): `m-<client_id>`
+                let sent = (method == "msg").then(|| params["client_id"].as_str().map(String::from)).flatten();
+                let id = sent.as_ref().map_or_else(|| format!("c-{}-{method}", self.next), |c| format!("m-{c}"));
                 match self.room.as_mut().filter(|(_, l)| l.sock.is_some()) {
-                    Some((_, l)) => l.send(json!({"jsonrpc": "2.0", "id": format!("c-{}-{method}", self.next), "method": method, "params": params})),
+                    Some((_, l)) => l.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})),
                     None if self.person.expired() => (self.on)(Out::Expired(true)), // the composer's bar asks to log in
+                    // not sent at all: the unsent row says "Não enviada" (the web's "offline"), retried when live again
+                    None if sent.is_some() => (self.on)(Out::Sent(sent.unwrap_or_default(), Err("offline".into()))),
                     // ponytail: no queue while the socket reconnects (the web's also refuses); say so and let the person retry.
                     None => (self.on)(Out::Error("sem conexão com a sala agora: tente de novo".into())),
                 }
@@ -1023,7 +1033,10 @@ impl<F: Fn(Out)> Worker<F> {
             trace(Some(t), || format!("room {id}: read {} frames", frames.len()));
             for v in frames {
                 let (Some(t), None) = (v["method"].as_str(), v.get("id")) else {
-                    if let Some(e) = v["error"]["message"].as_str() {
+                    if let Some(c) = v["id"].as_str().and_then(|i| i.strip_prefix("m-")) {
+                        let r = v["error"]["message"].as_str().map_or(Ok(()), |e| Err(e.to_string()));
+                        (self.on)(Out::Sent(c.into(), r));
+                    } else if let Some(e) = v["error"]["message"].as_str() {
                         (self.on)(Out::Error(format!("sala: {e}")));
                     } else if let Some(method) = v["id"].as_str().and_then(|i| i.strip_prefix("c-")).and_then(|i| i.split_once('-')).map(|x| x.1) {
                         (self.on)(Out::Done(method.into()));

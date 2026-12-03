@@ -35,6 +35,7 @@ mod live_ui;
 mod md;
 mod native_app;
 mod notify;
+mod outbox;
 mod palette;
 mod blur;
 mod bridge;
@@ -75,8 +76,8 @@ use theme::{DARK, LIGHT, Palette};
 enum Cmd {
     Inbox,
     Room(String),
-    /// `files`: ids of files the composer uploaded first.
-    Post { room: String, thread: String, text: String, files: Vec<String> },
+    /// A composer send (outbox.rs): the `msg` command with its client_id; its answer comes back as `Ev::Sent`.
+    Post { room: String, thread: String, cmd: serde_json::Value },
     /// A room app (conn None) or a connection's MCP app: its HTML and tool.
     App { room: String, name: String, conn: Option<String> },
     /// A room app for the doc (`[[app:room/<name>]]` with no `.json`): its HTML and tool, or why not.
@@ -115,6 +116,8 @@ enum Ev {
     Dms(String, Vec<(RoomRef, String)>),
     Room(Room),
     Posted(String),
+    /// The room's answer to a composer send, by its client_id ("offline": it never left).
+    Sent(String, Result<(), String>),
     App { name: String, html: String, tool: serde_json::Value },
     DocWeb { room: String, name: String, r: Result<(String, serde_json::Value), String> },
     Tool(native_app::Call, Option<String>, Result<serde_json::Value, String>),
@@ -210,6 +213,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Folders(f) => Ev::Folders(f),
                     live::Out::Error(e) => Ev::Error(e),
                     live::Out::Done(m) => Ev::Done(m),
+                    live::Out::Sent(c, r) => Ev::Sent(c, r),
                     live::Out::Agents(b) => Ev::Agents(b),
                     live::Out::Online(on) => Ev::Online(on),
                     live::Out::Expired(on) => Ev::Expired(on),
@@ -245,8 +249,8 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     continue;
                 }
                 // live: every write (posts too) goes on the room socket, as the web's
-                (Cmd::Post { thread, text, files, .. }, Some(l)) => {
-                    l.send(json!({"t": "msg", "thread": thread, "text": text, "files": files, "client_id": actions::client_id()}));
+                (Cmd::Post { cmd, .. }, Some(l)) => {
+                    l.send(cmd);
                     continue;
                 }
                 (Cmd::RoomCmd { cmd, .. }, Some(l)) => {
@@ -288,10 +292,16 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     .map(Ev::Room),
                 // Posts go as the person (room decision); the first one opens the login in the browser.
                 // ponytail: login blocks this thread (up to 5 min); move it off when reads must keep flowing.
-                Cmd::Post { room, thread, text, files } => {
-                    let r = post_as_person(&origin, &room, &thread, &text, &files).map(|_| Ev::Posted(room));
+                Cmd::Post { room, thread, cmd } => {
+                    let client = cmd["client_id"].as_str().unwrap_or_default().to_string();
+                    let r = person::with(&origin, |p| p.command(&room, &thread, cmd)).map(|_| ());
+                    let ok = r.is_ok();
+                    // the room's refusal by its words ("msg recusado: <error>"); anything else may have run: lost
+                    let r = r.map_err(|e| e.to_string().strip_prefix("msg recusado: ").map_or_else(|| "failed".to_string(), String::from));
+                    send(Ev::Sent(client, r));
+                    let r = Ok(Ev::Posted(room));
                     // that post may have logged the person in: go live now
-                    if r.is_ok() && live.is_none() {
+                    if ok && live.is_none() {
                         live = live_person(&origin).map(start_live);
                         send(Ev::Live(live.is_some()));
                     }
@@ -352,10 +362,6 @@ fn person_origin(cli: &str) -> String {
 }
 
 /// The person's session is shared with uploads and the other writes (person::with); a refused refresh logs in again.
-fn post_as_person(origin: &str, room: &str, thread: &str, text: &str, files: &[String]) -> anyhow::Result<()> {
-    person::with(origin, |p| p.post(room, thread, text, files))
-}
-
 /// The person session that makes the app live. A normal launch reads its session file; scripted runs (the
 /// bench, screenshots, probes) only use `DECO_PERSON_FILE`, else they stay on /mcp. `DECO_LIVE=0` forces /mcp.
 fn live_person(origin: &str) -> Option<Person> {
@@ -369,6 +375,10 @@ fn live_person(origin: &str) -> Option<Person> {
 // ---- app state ----
 
 const CACHE_KEY: &str = "cache";
+/// eframe storage: the unsent messages (outbox.rs), as the web's localStorage `vb:outbox:*`.
+const OUTBOX_KEY: &str = "outbox";
+/// The unsent message `DECO_COMPOSER_DEMO` puts in the thread.
+const DEMO_TEXT: &str = "Mensagem de teste do envio";
 /// eframe storage: the thread last open per room (`App::room_views`).
 const ROOM_VIEWS_KEY: &str = "room_views";
 
@@ -436,8 +446,8 @@ struct App {
     /// The person's session can't be renewed (person::expired): the composer's bar offers "Entrar de novo", the rest
     /// is the cache. Not the network (`offline`).
     expired: bool,
-    /// The text of the message on its way (`sending`): back in the composer if the session expires before it lands.
-    unsent: Option<String>,
+    /// Your messages the room did not echo yet, every room's (outbox.rs): drawn at the end of their thread.
+    outbox: outbox::Outbox,
     /// What waits on you in all rooms (live): the red number on the rail's cube.
     waiting: u32,
     /// Those waits (/api/me): the menu bar panel's "Esperando você".
@@ -683,7 +693,7 @@ impl App {
             cache: rooms_cache,
             offline: false,
             expired: false,
-            unsent: None,
+            outbox: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<outbox::Outbox>(s, OUTBOX_KEY)).unwrap_or_default().loaded(),
             waiting: 0,
             waits: vec![],
             contacts: vec![],
@@ -1029,7 +1039,7 @@ impl App {
                     self.me = e;
                 }
                 Ev::Online(on) => self.offline = !on,
-                Ev::Expired(true) => self.unsent_back(),
+                Ev::Expired(true) => self.outbox.offline(),
                 Ev::Expired(false) => (self.login.waiting, self.login.error) = (false, None),
                 Ev::LoginFailed(e) => (self.login.waiting, self.login.error) = (false, Some(e)),
                 Ev::Waiting(w) => {
@@ -1081,16 +1091,31 @@ impl App {
                 Ev::Room(_) if std::env::var_os("DECO_SKELETON").is_some() => {}
                 Ev::Room(r) if self.room_id.as_deref() != Some(&r.room_id) => self.cache.put(r, true), // a warm room
                 Ev::Room(r) => {
+                    // the room's copies take the unsent rows' place; live again (a reconnect, a relaunch): what was
+                    // sending or failed on the connection goes once more (outbox.rs)
+                    let me = self.me_email();
+                    self.outbox.settle(&r.room_id, &r.messages, &me);
+                    let connected = |room: Option<&Room>| room.and_then(|r| r.live.as_ref()).is_some_and(|l| l.connected);
+                    if connected(Some(&r)) && !connected(self.room.as_ref().filter(|o| o.room_id == r.room_id)) {
+                        for cmd in self.outbox.live_again(&r.room_id) {
+                            let thread = cmd["thread"].as_str().unwrap_or("main").to_string();
+                            self.post(r.room_id.clone(), thread, cmd);
+                        }
+                    }
                     self.room = Some(r);
                     self.error = None;
+                    self.composer_demo();
                     if let Some(name) = self.auto_app.take() {
                         self.open_app(&name);
                     }
                 }
+                // polling /mcp: read the room again to see the copy (live pushes it)
                 Ev::Posted(room) => {
-                    (self.sending, self.unsent) = (false, None);
-                    self.tx.send(Cmd::Room(room)).ok();
+                    if self.room.as_ref().is_none_or(|r| r.live.is_none()) {
+                        self.tx.send(Cmd::Room(room)).ok();
+                    }
                 }
+                Ev::Sent(client, r) => self.sent(&client, r),
                 Ev::App { name, html, tool } => {
                     if let Some(a) = self.app.as_mut().filter(|a| a.name == name && a.view.is_none()) {
                         a.html = Some(html);
@@ -1142,17 +1167,15 @@ impl App {
                     }
                 }
                 Ev::Done(method) => {
+                    let _ = &method;
                     self.sending = false;
-                    if method == "msg" {
-                        self.unsent = None; // the post landed (other commands' answers say nothing about it)
-                    }
                     // the room writes' answers (the doc side's doc/doc.versions… answers are not theirs)
                     if actions::WRITES.contains(&method.as_str()) {
                         self.acts.done += 1;
                     }
                 }
                 // the session is over: the composer's bar says so, not the error of each call that met it
-                Ev::Error(e) if person::expired() && e.ends_with(&person::Expired.to_string()) => self.unsent_back(),
+                Ev::Error(e) if person::expired() && e.ends_with(&person::Expired.to_string()) => self.outbox.offline(),
                 Ev::Error(e) if self.login.waiting => {
                     self.login.waiting = false;
                     self.login.error = Some(e);
@@ -1179,30 +1202,172 @@ impl App {
             return;
         }
         let Some(room) = self.room_id.clone() else { return };
-        let Some(files) = self.comp.ready_files() else { return }; // an upload is still running
-        if (text.is_empty() && files.is_empty()) || self.sending {
+        // the web's submit checks (drafts.ts): uploads first, then the reply, then the length
+        let Some(files) = self.comp.ready_files() else {
+            self.comp.error = Some(outbox::error_text("attachments-pending"));
+            return;
+        };
+        if text.is_empty() && files.is_empty() {
             return;
         }
         let thread = match &self.view {
             View::Main => "main".to_string(),
             View::Epic(id) => id.clone(),
         };
-        self.sending = true;
-        self.unsent = Some(text.clone());
-        self.draft.clear();
-        self.comp.files.clear();
-        if self.send_reply(&thread, &text, &files) {
+        let reply = self.acts.reply;
+        if reply.is_some_and(|id| !self.room.as_ref().is_some_and(|r| r.messages.iter().any(|m| m.id == id))) {
+            self.comp.error = Some(outbox::error_text("reply-missing"));
             return;
         }
-        self.tx.send(Cmd::Post { room, thread, text, files }).ok();
+        if text.chars().count() > outbox::TEXT_LIMIT {
+            self.comp.error = Some(outbox::error_text("text-limit"));
+            return;
+        }
+        // Optimistic (outbox.rs): the message is in the thread at once and the box is empty for the next one.
+        let item = outbox::Item::new(&thread, &text, files, reply);
+        let cmd = item.command();
+        self.outbox.push(&room, item);
+        self.draft.clear();
+        self.comp.files.retain(|f| matches!(f.state, composer::Up::Failed(_))); // a failed upload stays to retry or remove
+        self.comp.error = None;
+        self.acts.reply = None;
+        self.to_bottom = true;
+        self.post(room, thread, cmd);
     }
 
-    /// The session expired with a message on its way: not sending any more, and its text back in an empty composer, so
-    /// it goes after "Entrar de novo" (its uploaded files are not: they show again as the message's chips only if sent).
-    fn unsent_back(&mut self) {
-        self.sending = false;
-        if let Some(t) = self.unsent.take().filter(|_| self.draft.trim().is_empty()) {
-            self.draft = t;
+    fn post(&mut self, room: String, thread: String, cmd: serde_json::Value) {
+        if let Some(p) = self.probe.as_mut() {
+            p.sent = Some(format!("msg {cmd}"));
+        }
+        self.tx.send(Cmd::Post { room, thread, cmd }).ok();
+    }
+
+    /// The room answered a send (outbox.rs `answer`): a refusal for good goes back to an empty box with its reason.
+    fn sent(&mut self, client: &str, r: Result<(), String>) {
+        // the bench's write checks count the room's answers (actions.rs write_verdict)
+        match &r {
+            Ok(()) => self.acts.done += 1,
+            Err(e) if self.probe.is_some() => self.error = Some(e.clone()),
+            Err(_) => {}
+        }
+        let empty = self.draft.trim().is_empty() && self.comp.files.is_empty() && self.acts.reply.is_none();
+        if let outbox::Answered::PutBack(item, e) = self.outbox.answer(client, r, empty, Instant::now()) {
+            self.draft = item.text;
+            self.acts.reply = item.reply_to;
+            self.comp.restore(&item.files);
+            self.comp.error = Some(outbox::error_text(&e));
+        }
+    }
+
+    /// The thread's unsent messages as chat rows (outbox.ts outboxMessage): yours, with a negative id.
+    fn unsent_rows(&self, room: &Room, thread: &str) -> Vec<(Message, outbox::Item)> {
+        let me = self.me_email();
+        let name = crate::panels::names(room).get(&me).cloned().unwrap_or_else(|| self.my_name.clone());
+        let from = if name.is_empty() { me.clone() } else { format!("{name} <{me}>") };
+        self.outbox
+            .thread(&room.room_id, thread)
+            .enumerate()
+            .map(|(i, item)| {
+                let quote = item.reply_to.and_then(|r| room.messages.iter().find(|m| m.id == r));
+                let m = Message {
+                    id: -(i as i64 + 1),
+                    at: item.at.clone(),
+                    epic_id: (thread != "main").then(|| thread.to_string()),
+                    from: from.clone(),
+                    text: item.text.clone(),
+                    reply_to: item.reply_to,
+                    reply_quote: quote.map(|q| json!({"id": q.id, "from": q.from, "text": q.text})),
+                    files: item.files.clone(),
+                    client_id: Some(item.client_id.clone()),
+                    ..Default::default()
+                };
+                (m, item.clone())
+            })
+            .collect()
+    }
+
+    /// Under an unsent row (web Message.svelte `data-outgoing-status`): "enviando…" hangs in the gap under it,
+    /// right-aligned (text-xs muted, no height), so the room's copy moves nothing when it takes its place; a failed one
+    /// gets the line "⚠ Não enviada  Tentar de novo  Apagar" (min-h-6, text-xs, under the text column).
+    fn unsent_status(&mut self, ui: &mut egui::Ui, item: &outbox::Item, row_w: f32, p: &Palette) {
+        let left = ui.max_rect().left();
+        let y = ui.cursor().top();
+        if item.status == outbox::Status::Sending {
+            ui.painter().text(pos2(left + row_w - 12.0, y + 12.0), egui::Align2::RIGHT_CENTER, i18n::tr("enviando…"), FontId::proportional(12.0), p.muted_fg);
+            return;
+        }
+        let (line, _) = ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
+        let font = FontId::proportional(12.0);
+        // the text column: the row's px-3 + the 40 px face + gap-4
+        let mut x = line.left() + 12.0 + 40.0 + 16.0;
+        let cy = line.center().y;
+        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(x + 6.0, cy), Vec2::splat(12.0)), icons::Icon::CircleAlert, 12.0, p.destructive);
+        x += 12.0 + 4.0;
+        let g = ui.painter().layout_no_wrap(i18n::tr("Não enviada").into(), font.clone(), p.destructive);
+        x += g.size().x;
+        ui.painter().galley(pos2(x - g.size().x, cy - g.size().y / 2.0), g, p.destructive);
+        x += 4.0;
+        // Button variant link, size sm, h-auto px-1 text-xs: foreground/80, hover foreground; Apagar muted
+        let mut link = |ui: &mut egui::Ui, x: &mut f32, text: &str, color: Color32, key: &str| {
+            let g = ui.painter().layout_no_wrap(text.into(), font.clone(), color);
+            let r = egui::Rect::from_min_size(pos2(*x, line.top()), vec2(g.size().x + 8.0, 24.0));
+            let resp = ui.interact(r, egui::Id::new((key, &item.client_id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let c = if resp.hovered() { p.foreground } else { color };
+            ui.painter().galley(pos2(r.left() + 4.0, cy - g.size().y / 2.0), g, c);
+            self.hits.insert(key.into(), r);
+            *x = r.right() + 4.0;
+            resp.clicked()
+        };
+        let retry = link(ui, &mut x, i18n::tr("Tentar de novo"), p.foreground.gamma_multiply(0.8), "outbox_retry");
+        let discard = link(ui, &mut x, i18n::tr("Apagar"), p.muted_fg, "outbox_discard");
+        if retry {
+            self.outbox_retry(&item.client_id);
+        }
+        if discard {
+            self.outbox.discard(&item.client_id);
+        }
+    }
+
+    /// `DECO_COMPOSER_DEMO` (scripted runs, screenshots): `sending` / `failed` put an unsent message in the open thread,
+    /// `limit` sends a 4001-character draft (the length error). Once, after the room loaded.
+    fn composer_demo(&mut self) {
+        static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let Some(demo) = std::env::var("DECO_COMPOSER_DEMO").ok().filter(|_| !cache_on()) else { return };
+        let Some(room) = self.room_id.clone() else { return };
+        if DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        if self.draft.is_empty() && demo == "limit" {
+            self.draft = "a".repeat(outbox::TEXT_LIMIT + 1);
+            self.send_draft();
+        }
+        let thread = match &self.view {
+            View::Main => "main".to_string(),
+            View::Epic(id) => id.clone(),
+        };
+        // a draft of a thread that no longer exists: the orphan strip (and, `orphan-review`, its dialog)
+        if demo.starts_with("orphan") {
+            self.comp.seed(&format!("{room}:5e0000ff"), "rascunho da thread que sumiu");
+            if demo == "orphan-review" {
+                self.comp.review = Some(("5e0000ff".into(), String::new()));
+            }
+        }
+        if demo == "sending" || demo == "failed" {
+            let item = outbox::Item::new(&thread, DEMO_TEXT, vec![], None);
+            let id = item.client_id.clone();
+            self.outbox.push(&room, item);
+            if demo == "failed" {
+                self.outbox.answer(&id, Err("offline".into()), false, Instant::now());
+            }
+            self.to_bottom = true; // as a real send: the new row in view
+        }
+    }
+
+    /// "Tentar de novo" on an unsent message.
+    pub(crate) fn outbox_retry(&mut self, client: &str) {
+        if let Some((room, cmd)) = self.outbox.retry(client) {
+            let thread = cmd["thread"].as_str().unwrap_or("main").to_string();
+            self.post(room, thread, cmd);
         }
     }
 
@@ -1451,6 +1616,11 @@ impl eframe::App for App {
             self.tx.send(Cmd::Me).ok();
         }
         self.drain(&here);
+        // an answered send whose copy never came: "Não enviada" (unconfirmed) after CONFIRM
+        self.outbox.expire(Instant::now());
+        if self.outbox.waiting() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
         self.notify_frame(ctx, &here);
         self.tray_frame(ctx);
         self.panel_frame(ctx);
@@ -1490,7 +1660,10 @@ impl eframe::App for App {
             storage.set_string(THEME_KEY, self.theme.clone());
         }
         self.cache.save(self.room.as_ref());
-        self.comp.save(storage, &self.draft);
+        self.comp.save(storage, &self.draft, self.acts.reply);
+        if cache_on() {
+            eframe::set_value(storage, OUTBOX_KEY, &self.outbox);
+        }
         if cache_on() {
             eframe::set_value(storage, switcher::MRU_KEY, &self.switcher.mru);
             let mut views = self.room_views.clone();
@@ -2121,6 +2294,21 @@ impl App {
                     _ if self.frames_loaded > 1500 => (false, detail),
                     _ => return,
                 }
+            }
+            // Enter in the composer: the row shows at once, the room's copy takes its place, exactly once
+            // `write_composer_retry` (with DECO_COMPOSER_DEMO=failed): "Tentar de novo" on a failed row sends it once
+            "write_composer_send" | "write_composer_retry" => {
+                let room = self.room.as_ref();
+                let text = if p.name == "write_composer_send" { actions::PROBE_SEND } else { DEMO_TEXT };
+                let copies = room.map_or(0, |r| r.messages.iter().filter(|m| m.text == text).count());
+                let unsent = room.map_or(0, |r| self.outbox.items(&r.room_id).len());
+                if (copies == 0 || unsent > 0 || p.sent.is_none()) && self.error.is_none() && self.frames_loaded <= 1500 {
+                    return;
+                }
+                let rows: Vec<_> = room.map(|r| self.outbox.items(&r.room_id).iter().map(|i| (i.status, i.error.clone())).collect()).unwrap_or_default();
+                // the retry's room may hold copies of the demo text from earlier runs: its own send left none unsent
+                let once = if p.name == "write_composer_send" { copies == 1 } else { copies >= 1 };
+                (once && unsent == 0 && p.sent.is_some(), format!("{copies} copies in the room, unsent {rows:?}, missing {:?}, error {:?}, sent {:?}", p.missing, self.error, p.sent))
             }
             w if w.starts_with("write_people_") => match people::people_verdict(&self.nav, &w["write_people_".len()..], self.frames_loaded > 1500) {
                 None => return,
@@ -3176,6 +3364,15 @@ impl App {
                             }
                             prev = Some(m);
                         }
+                        // your unsent messages at the end of the thread (outbox.rs, web withOutbox), until the room's copy
+                        let unsent = self.unsent_rows(&room, &view_epic);
+                        for (m, item) in &unsent {
+                            let lead = lead_of(false, prev.is_some_and(|pm| continues(pm, m)), prev_faces);
+                            self.message_row(ui, &room, m, lead, Foot::None, row_w, false, p);
+                            self.unsent_status(ui, item, row_w, p);
+                            prev = Some(m);
+                            prev_faces = false;
+                        }
                         if room.live.is_some() {
                             let w = live_ui::workers(&room, &view_epic);
                             if let Some((kind, _, email)) = w.first() {
@@ -3391,7 +3588,8 @@ impl App {
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let in_bar = self.toolbar.is_some_and(|(id, bar)| id == m.id && pointer.is_some_and(|p| bar.contains(p)));
         self.probe_target(m, r.rect);
-        if (ui.rect_contains_pointer(r.rect) || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) {
+        // no toolbar before the room has the message (an unsent row's id is negative), as the web's
+        if (ui.rect_contains_pointer(r.rect) || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) && m.id > 0 {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
             if cont {
                 let col = egui::Rect::from_min_size(r.rect.left_top() + vec2(0.0, pad), vec2(64.0, 24.0));
@@ -4047,7 +4245,7 @@ fn main() -> eframe::Result {
     // `deco-chat-desktop post-me <room> <thread> <text>`: the same, as the person (logs in on first use).
     if args.len() == 5 && args[1] == "post-me" {
         let origin = person_origin(&Client::from_cli_session().map(|c| c.origin).unwrap_or_else(|_| "https://chat.decocms.com".into()));
-        let r = post_as_person(&origin, &args[2], &args[3], &args[4], &[]);
+        let r = person::with(&origin, |p| p.post(&args[2], &args[3], &args[4], &[]));
         println!("{}", r.map(|_| "ok".to_string()).unwrap_or_else(|e| format!("erro: {e:#}")));
         return Ok(());
     }

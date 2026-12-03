@@ -20,15 +20,38 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
 
-const DRAFTS_KEY: &str = "drafts";
+/// eframe storage: the drafts (text and reply) of every room and thread, as the web's localStorage `vb:draft:*`.
+const DRAFTS_KEY: &str = "composer_drafts";
+/// The text-only drafts of an earlier version.
+const OLD_DRAFTS_KEY: &str = "drafts";
+/// draftStore.ts MAX_STORED: at most this many drafts are kept, the oldest go first.
+pub const MAX_DRAFTS: usize = 64;
+
+/// One room's or thread's draft (draftStore.ts StoredDraft): its text and the message it replies to. Files stay in
+/// memory (`parked`), as the web's.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Draft {
+    pub text: String,
+    #[serde(default)]
+    pub reply: Option<i64>,
+    /// When it was last written (ms): the oldest go first past MAX_DRAFTS.
+    #[serde(default)]
+    pub at: i64,
+}
+
+impl Draft {
+    fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.reply.is_none()
+    }
+}
 const FILE_LIMIT: usize = 10; // MESSAGE_FILE_LIMIT
 const MAX_BYTES: usize = 10 * 1024 * 1024;
 const MAX_AUDIO_BYTES: usize = 50 * 1024 * 1024;
 
 pub enum Up {
     Uploading,
-    /// The server's file id.
-    Ready(String),
+    /// The server's file metadata (`id`, `name`, `type`, `size`…).
+    Ready(Value),
     Failed(String),
 }
 
@@ -51,8 +74,8 @@ pub struct Pick {
 #[derive(Default)]
 pub struct Composer {
     pub files: Vec<Attachment>,
-    /// Drafts of the other rooms/threads (the open one is App::draft), and their files.
-    drafts: HashMap<String, String>,
+    /// Drafts of the other rooms/threads (the open one is App::draft + the reply), and their files.
+    drafts: HashMap<String, Draft>,
     parked: HashMap<String, Vec<Attachment>>,
     key: String,
     next: u64,
@@ -65,6 +88,8 @@ pub struct Composer {
     /// Esc closed the suggestions; they open again as soon as the text changes.
     closed_for: Option<String>,
     pub error: Option<String>,
+    /// "Revisar rascunho" open on this orphan draft's key, and the line under its text ("Copiado").
+    pub review: Option<(String, String)>,
 }
 
 /// The web's accepted types (shared/composition.ts FILE_TYPES), from the extension like normalizeFile.
@@ -89,6 +114,19 @@ pub fn mime_for(name: &str) -> Option<&'static str> {
         "flac" => "audio/flac",
         _ => return None,
     })
+}
+
+/// model.ts fileIssue: "type" (not an accepted type), "size" (over 10 MB, 50 MB for audio) or "empty".
+pub fn file_issue(name: &str, len: usize) -> Option<&'static str> {
+    let Some(mime) = mime_for(name) else { return Some("type") };
+    let max = if mime.starts_with("audio/") { MAX_AUDIO_BYTES } else { MAX_BYTES };
+    if len > max {
+        Some("size")
+    } else if len == 0 {
+        Some("empty")
+    } else {
+        None
+    }
 }
 
 /// Lower case, accents off, only [a-z0-9._-] (the web's `fold`).
@@ -152,41 +190,108 @@ pub fn splice(s: &mut String, from: usize, to: usize, with: &str) -> usize {
 
 impl Composer {
     pub fn load(storage: Option<&dyn eframe::Storage>) -> Self {
-        let drafts = storage.filter(|_| crate::cache_on()).and_then(|s| eframe::get_value(s, DRAFTS_KEY)).unwrap_or_default();
+        let Some(s) = storage.filter(|_| crate::cache_on()) else { return Self::default() };
+        let drafts = eframe::get_value::<HashMap<String, Draft>>(s, DRAFTS_KEY).unwrap_or_else(|| {
+            let old: HashMap<String, String> = eframe::get_value(s, OLD_DRAFTS_KEY).unwrap_or_default();
+            old.into_iter().map(|(k, text)| (k, Draft { text, ..Default::default() })).collect()
+        });
         Self { drafts, ..Default::default() }
     }
 
-    pub fn save(&self, storage: &mut dyn eframe::Storage, open: &str) {
+    pub fn save(&mut self, storage: &mut dyn eframe::Storage, open: &str, reply: Option<i64>) {
         if crate::cache_on() {
             let mut all = self.drafts.clone();
-            all.insert(self.key.clone(), open.to_string());
-            all.retain(|_, v| !v.trim().is_empty());
-            eframe::set_value(storage, DRAFTS_KEY, &all);
+            all.insert(self.key.clone(), Draft { text: open.to_string(), reply, at: now_ms() });
+            eframe::set_value(storage, DRAFTS_KEY, &kept(all));
         }
     }
 
-    /// The ids of the uploaded files, or None while one is still uploading.
-    pub fn ready_files(&self) -> Option<Vec<String>> {
-        let mut ids = vec![];
+    /// This room's drafts whose thread is gone (drafts.ts `orphans`): not main, not one of `threads`, not empty.
+    /// Sorted by thread id.
+    pub fn orphans(&self, room: &str, threads: &[&str]) -> Vec<(String, Draft)> {
+        let mut out: Vec<(String, Draft)> = self
+            .drafts
+            .iter()
+            .filter_map(|(k, d)| {
+                let (r, t) = k.rsplit_once(':')?;
+                (r == room && t != "main" && !threads.contains(&t) && (!d.is_empty() || self.parked.get(k).is_some_and(|f| !f.is_empty()))).then(|| (t.to_string(), d.clone()))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    /// What "Revisar rascunho" shows of an orphan draft (OrphanDrafts.svelte reviewText).
+    pub fn review_text(&self, room: &str, thread: &str) -> String {
+        let key = format!("{room}:{thread}");
+        let d = self.drafts.get(&key).cloned().unwrap_or_default();
+        let mut parts = vec![format!("Thread: {thread}"), d.text.clone()];
+        if let Some(r) = d.reply {
+            parts.push(format!("Reply: {r}"));
+        }
+        for f in self.parked.get(&key).into_iter().flatten() {
+            let (ty, size, phase) = match &f.state {
+                Up::Ready(m) => (m["type"].as_str().unwrap_or("").to_string(), m["size"].as_u64().unwrap_or(0), "ready"),
+                Up::Uploading => (mime_for(&f.name).unwrap_or("").to_string(), 0, "uploading"),
+                Up::Failed(_) => (mime_for(&f.name).unwrap_or("").to_string(), 0, "error"),
+            };
+            parts.push(format!("{} ({ty}, {size} bytes; {phase})", f.name));
+        }
+        parts.retain(|p| !p.is_empty());
+        parts.join("\n\n")
+    }
+
+    /// A stored draft (scripted runs: `DECO_COMPOSER_DEMO=orphan`).
+    pub fn seed(&mut self, key: &str, text: &str) {
+        self.drafts.insert(key.into(), Draft { text: text.into(), reply: None, at: now_ms() });
+    }
+
+    /// "Descartar rascunho": the orphan draft and its files go.
+    pub fn discard(&mut self, room: &str, thread: &str) {
+        let key = format!("{room}:{thread}");
+        self.drafts.remove(&key);
+        self.parked.remove(&key);
+    }
+
+    /// The uploaded files' metadata, or None while one is still uploading.
+    pub fn ready_files(&self) -> Option<Vec<Value>> {
+        let mut metas = vec![];
         for f in &self.files {
             match &f.state {
                 Up::Uploading => return None,
-                Up::Ready(id) => ids.push(id.clone()),
+                Up::Ready(meta) => metas.push(meta.clone()),
                 Up::Failed(_) => {}
             }
         }
-        Some(ids)
+        Some(metas)
     }
 
-    /// Another room or thread opened: park this one's draft and files, bring back that one's.
-    pub fn switch(&mut self, key: &str, draft: &mut String) {
+    /// A send the room refused comes back to the box: its files as ready cards again (the web's putBack).
+    pub fn restore(&mut self, metas: &[Value]) {
+        for meta in metas {
+            self.next += 1;
+            let name = meta["name"].as_str().unwrap_or("arquivo").to_string();
+            self.files.push(Attachment { id: self.next, name, state: Up::Ready(meta.clone()), thumb: None });
+        }
+    }
+
+    /// Another room or thread opened: park this one's draft (text, reply) and files, bring back that one's.
+    pub fn switch(&mut self, key: &str, draft: &mut String, reply: &mut Option<i64>) {
         if self.key == key {
             return;
         }
         let old = std::mem::replace(&mut self.key, key.to_string());
-        self.drafts.insert(old.clone(), std::mem::take(draft));
+        let parked = Draft { text: std::mem::take(draft), reply: reply.take(), at: now_ms() };
+        if !parked.is_empty() {
+            self.drafts.insert(old.clone(), parked);
+        } else {
+            self.drafts.remove(&old);
+        }
+        self.drafts = kept(std::mem::take(&mut self.drafts));
         self.parked.insert(old, std::mem::take(&mut self.files));
-        *draft = self.drafts.remove(key).unwrap_or_default();
+        let back = self.drafts.remove(key).unwrap_or_default();
+        (*draft, *reply) = (back.text, back.reply);
+        self.error = None;
         self.files = self.parked.remove(key).unwrap_or_default();
         self.picker = None;
         self.menu = false;
@@ -194,15 +299,16 @@ impl Composer {
 
     /// A file to attach: checked like the web (type, size), then uploaded as the person.
     pub fn add(&mut self, jobs: &jobs::Jobs, ctx: &egui::Context, room: &str, name: String, bytes: Vec<u8>) {
-        let Some(mime) = mime_for(&name) else {
-            self.error = Some(format!("{name}: {}", tr("Tipo de arquivo não aceito.")));
-            return;
-        };
-        let max = if mime.starts_with("audio/") { MAX_AUDIO_BYTES } else { MAX_BYTES };
-        if bytes.is_empty() || bytes.len() > max || self.files.len() >= FILE_LIMIT {
-            self.error = Some(format!("{name}: {}", tr("Arquivo grande demais.")));
+        // drafts.ts addFiles: the count first, then the file's own issue (model.ts fileIssue), each in the web's words
+        if self.files.len() >= FILE_LIMIT {
+            self.error = Some(crate::outbox::error_text("attachments-limit"));
             return;
         }
+        if let Some(issue) = file_issue(&name, bytes.len()) {
+            self.error = Some(crate::outbox::error_text(&format!("file-{issue}: {name}")));
+            return;
+        }
+        let Some(mime) = mime_for(&name) else { return };
         self.error = None;
         self.next += 1;
         let id = self.next;
@@ -229,7 +335,8 @@ impl Composer {
         let found = self.files.iter_mut().chain(self.parked.values_mut().flatten()).find(|f| f.id == id);
         if let Some(f) = found {
             f.state = match r {
-                Ok(meta) => meta["id"].as_str().map_or_else(|| Up::Failed("sem id".into()), |i| Up::Ready(i.into())),
+                Ok(meta) if meta["id"].is_string() => Up::Ready(meta),
+                Ok(_) => Up::Failed("sem id".into()),
                 Err(e) => Up::Failed(e),
             };
         }
@@ -246,6 +353,18 @@ impl Composer {
             })
         })
     }
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// The non-empty drafts, the newest MAX_DRAFTS of them (draftStore.ts: the oldest go first).
+fn kept(all: HashMap<String, Draft>) -> HashMap<String, Draft> {
+    let mut v: Vec<(String, Draft)> = all.into_iter().filter(|(_, d)| !d.is_empty()).collect();
+    v.sort_by(|a, b| b.1.at.cmp(&a.1.at).then_with(|| a.0.cmp(&b.0)));
+    v.truncate(MAX_DRAFTS);
+    v.into_iter().collect()
 }
 
 /// Puts the caret at char `at` and keeps the focus in the field.
@@ -288,7 +407,7 @@ impl App {
     /// emoji, mic and a round send, bottom-aligned with 2 px between.
     pub(crate) fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let key = self.thread_key();
-        self.comp.switch(&key, &mut self.draft);
+        self.comp.switch(&key, &mut self.draft, &mut self.acts.reply);
         let id = egui::Id::from("composer");
         let ctx = ui.ctx().clone();
         let c = crate::ds::colors(&ctx);
@@ -389,7 +508,12 @@ impl App {
                                     self.comp.menu = !self.comp.menu;
                                 }
                                 let w = ui.available_width() - 3.0 * 32.0 - 3.0 * 2.0;
-                                let out = egui::TextEdit::multiline(&mut self.draft)
+                                // FIELD: max-h-64 (256 px) on a computer, then it scrolls inside
+                                // (the scroll area takes the field's height of the last frame, up to 256: egui's own
+                                // minimum would hold an empty field at 64)
+                                let draft = &mut self.draft;
+                                let last_h = ctx.data(|d| d.get_temp::<f32>(egui::Id::new("composer_field_h"))).unwrap_or(32.0);
+                                let out = egui::ScrollArea::vertical().id_salt("composer_field").max_height(256.0).min_scrolled_height(last_h.min(256.0)).auto_shrink([true, true]).show(ui, |ui| egui::TextEdit::multiline(draft)
                                     .id(id)
                                     .hint_text(RichText::new(tr("Mensagem…")).size(15.0))
                                     .font(FontId::proportional(15.0))
@@ -398,7 +522,12 @@ impl App {
                                     .min_size(vec2(0.0, 32.0)) // min-h-8
                                     .desired_rows(1)
                                     .desired_width(w)
-                                    .show(ui);
+                                    .show(ui)).inner;
+                                let field_h = out.response.rect.height();
+                                if (field_h - last_h).abs() > 0.5 {
+                                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("composer_field_h"), field_h));
+                                    ctx.request_repaint();
+                                }
                                 if let Some(c) = out.cursor_range {
                                     self.comp.caret = c.primary.index.0;
                                 }
@@ -414,7 +543,7 @@ impl App {
                                 }
                                 field_icon(ui, Icon::Mic, tr("Ditar (em breve)"), false);
                                 // variant default, rounded-full; disabled (40 %) until there is something to send
-                                let ready = (!self.draft.trim().is_empty() || !self.comp.files.is_empty()) && !self.sending && self.comp.ready_files().is_some();
+                                let ready = (!self.draft.trim().is_empty() || !self.comp.files.is_empty()) && self.comp.ready_files().is_some();
                                 let send = ui.add(crate::ds::button::Button::icon(Icon::ArrowUp, tr("Enviar")).variant(crate::ds::button::Variant::Default).size(crate::ds::button::Size::Icon).enabled(ready));
                                 self.hits.insert("composer_send".into(), send.rect);
                                 if send.clicked() {
@@ -428,6 +557,7 @@ impl App {
                     ui.add_space(8.0);
                     ui.label(RichText::new(err).size(12.0).color(p.destructive));
                 }
+                self.orphan_strip(ui, p);
                 let top = card.response.rect.left_top();
                 // the + menu (ComposerMenuItems): above its trigger, mb-2, min-w-56
                 if self.comp.menu {
@@ -542,6 +672,76 @@ impl App {
                 }
             });
         self.emoji_picker(&ctx, id, emoji_rect, p);
+        self.orphan_review(&ctx, p);
+    }
+
+    /// OrphanDrafts.svelte: under the composer, when drafts of this room's removed threads are kept —
+    /// `border-t p-2 text-sm text-muted-foreground`, "Rascunhos de conversas removidas: N" and one outline sm button
+    /// "Revisar rascunho: <thread>" each, gap-2, wrapping.
+    fn orphan_strip(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let Some(room) = self.room.as_ref() else { return };
+        let threads: Vec<&str> = room.epics.iter().map(|e| e.id.as_str()).collect();
+        let orphans = self.comp.orphans(&room.room_id, &threads);
+        if orphans.is_empty() {
+            return;
+        }
+        ui.add_space(8.0);
+        let top = ui.cursor().top();
+        ui.painter().hline(ui.max_rect().x_range(), top, Stroke::new(1.0, p.border));
+        Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                ui.label(RichText::new(format!("{}: {}", tr("Rascunhos de conversas removidas"), orphans.len())).size(14.0).color(p.muted_fg));
+                for (thread, _) in &orphans {
+                    let b = ui.add(crate::ds::button::Button::new(format!("{}: {thread}", tr("Revisar rascunho"))).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Sm));
+                    self.hits.entry("orphan_review".into()).or_insert(b.rect);
+                    if b.clicked() {
+                        self.comp.review = Some((thread.clone(), String::new()));
+                    }
+                }
+            });
+        });
+    }
+
+    /// "Revisar rascunho" (OrphanDrafts.svelte's Dialog): what the draft held, read-only (8 rows, "Rascunho original"),
+    /// a line for the copy's outcome, then Copiar (outline) and Descartar rascunho (destructive). Nothing is sent.
+    fn orphan_review(&mut self, ctx: &egui::Context, _p: &Palette) {
+        let Some((thread, notice)) = self.comp.review.clone() else { return };
+        let Some(room) = self.room_id.clone() else { return };
+        // the draft went (discarded elsewhere, or its thread came back): the dialog closes
+        let threads: Vec<String> = self.room.as_ref().map(|r| r.epics.iter().map(|e| e.id.clone()).collect()).unwrap_or_default();
+        let threads: Vec<&str> = threads.iter().map(String::as_str).collect();
+        if !self.comp.orphans(&room, &threads).iter().any(|(t, _)| *t == thread) {
+            self.comp.review = None;
+            return;
+        }
+        let mut text = self.comp.review_text(&room, &thread);
+        let (mut copy, mut discard) = (false, false);
+        let shown = crate::ds::dialog::Dialog::new("orphan_review")
+            .title(tr("Revisar rascunho"))
+            .description(tr("A conversa original não está disponível. Copie ou descarte este rascunho local. Nada será enviado ou movido. Descartar não desfaz um upload ou uma mensagem já enviada."))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 20.0;
+                // read-only: what is typed into it is thrown away each frame
+                crate::ds::input::Input::area(&mut text).id(egui::Id::new("orphan_text")).rows(8).width(ui.available_width()).show(ui);
+                if !notice.is_empty() {
+                    ui.label(RichText::new(&notice).size(14.0).color(crate::ds::colors(ui.ctx()).muted_foreground));
+                }
+                crate::ds::dialog::footer(ui, |ui| {
+                    discard = ui.add(crate::ds::button::Button::new(tr("Descartar rascunho")).variant(crate::ds::button::Variant::Destructive)).clicked();
+                    copy = ui.add(crate::ds::button::Button::new(tr("Copiar")).variant(crate::ds::button::Variant::Outline)).clicked();
+                });
+            });
+        if copy {
+            ctx.copy_text(self.comp.review_text(&room, &thread));
+            self.comp.review = Some((thread.clone(), tr("Copiado").into()));
+        }
+        if discard {
+            self.comp.discard(&room, &thread);
+            self.comp.review = None;
+        } else if shown.close {
+            self.comp.review = None;
+        }
     }
 
     /// The attachments (AttachmentCards.svelte): `px-2 pt-2 gap-2` above the row, one 128 px card each (rounded-control
@@ -690,5 +890,53 @@ mod tests {
         assert_eq!(mime_for("Print 1.PNG"), Some("image/png"));
         assert_eq!(mime_for("x.exe"), None);
         assert_eq!(fold("João"), "joao");
+        assert_eq!(file_issue("a.exe", 3), Some("type"));
+        assert_eq!(file_issue("a.png", 0), Some("empty"));
+        assert_eq!(file_issue("a.png", MAX_BYTES + 1), Some("size"));
+        assert_eq!(file_issue("a.mp3", MAX_BYTES + 1), None);
+        assert_eq!(crate::outbox::error_text("file-size: a.png"), format!("a.png: {}", tr("Arquivo maior que o limite: 10MB, ou 50MB para áudio.")));
+    }
+
+    #[test]
+    fn each_thread_keeps_its_draft_and_reply() {
+        let mut c = Composer::default();
+        let (mut text, mut reply) = (String::new(), None);
+        c.switch("r:main", &mut text, &mut reply);
+        (text, reply) = ("na sala".into(), Some(7));
+        c.switch("r:e1", &mut text, &mut reply);
+        assert_eq!((text.as_str(), reply), ("", None), "a new thread starts empty");
+        text = "na thread".into();
+        c.switch("r:main", &mut text, &mut reply);
+        assert_eq!((text.as_str(), reply), ("na sala", Some(7)));
+        c.switch("r:e1", &mut text, &mut reply);
+        assert_eq!((text.as_str(), reply), ("na thread", None));
+        // an emptied draft is forgotten
+        text.clear();
+        c.switch("r:main", &mut text, &mut reply);
+        assert!(!c.drafts.contains_key("r:e1"));
+    }
+
+    #[test]
+    fn drafts_of_removed_threads_are_orphans() {
+        let mut c = Composer::default();
+        let (mut text, mut reply) = (String::new(), None);
+        for (k, t) in [("r:gone", "perdido"), ("r:e1", "vivo"), ("r:main", "sala"), ("x:gone2", "outra sala")] {
+            c.switch(k, &mut text, &mut reply);
+            text = t.into();
+        }
+        c.switch("r:main", &mut text, &mut reply);
+        let o = c.orphans("r", &["e1"]);
+        assert_eq!(o.iter().map(|(t, d)| (t.as_str(), d.text.as_str())).collect::<Vec<_>>(), [("gone", "perdido")]);
+        assert_eq!(c.review_text("r", "gone"), "Thread: gone\n\nperdido");
+        c.discard("r", "gone");
+        assert!(c.orphans("r", &["e1"]).is_empty());
+    }
+
+    #[test]
+    fn at_most_64_drafts_the_oldest_go() {
+        let all: HashMap<String, Draft> = (0..70).map(|i| (format!("r:{i}"), Draft { text: "x".into(), reply: None, at: i })).collect();
+        let k = kept(all);
+        assert_eq!(k.len(), MAX_DRAFTS);
+        assert!(!k.contains_key("r:5") && k.contains_key("r:6") && k.contains_key("r:69"));
     }
 }

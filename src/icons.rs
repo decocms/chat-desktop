@@ -19,6 +19,8 @@ pub enum Icon {
     ArrowLeft,
     ArrowRight,
     CircleCheck,
+    /// Lucide circle-alert (the web's alert-circle): an unsent message, an error.
+    CircleAlert,
     Circle,
     ChevronDown,
     ChevronUp,
@@ -190,6 +192,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::CircleCheck => {
             circle(12.0, 12.0, 10.0);
             line(&[(9.0, 12.0), (11.0, 14.0), (15.0, 10.0)]);
+        }
+        Icon::CircleAlert => {
+            circle(12.0, 12.0, 10.0);
+            line(&[(12.0, 8.0), (12.0, 12.0)]);
+            line(&[(12.0, 16.0), (12.01, 16.0)]);
         }
         Icon::Circle => {
             circle(12.0, 12.0, 10.0);
