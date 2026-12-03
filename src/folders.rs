@@ -6,14 +6,14 @@
 //! localStorage); a right click is its menu (mark read, settings, move, close all). Drag a tile (rooms and folders):
 //! on another room's middle it makes a folder, on a folder's it joins it, at an edge before/after, out of an open
 //! folder's box it leaves it. Writes go as the person (`POST /api/rail` with the whole rail, `POST
-//! /api/rail/folders/<id>` for name and colour), drawn at once and settled by /api/me (the server pokes `/ws-me` on
+//! /api/rail/folders/<id>` for name and colour), drawn at once and settled by /api/me (the server pokes `/realtime` on
 //! every write, so other devices and the web follow); a failed save rolls back with the error.
 
 use crate::api::RoomRef;
 use crate::ds::dialog::{self, Dialog};
 use crate::ds::input;
 use crate::ds::menu::{ContextMenu, Item as MenuItem, Kind, MenuUi};
-use crate::ds::radius;
+use crate::ds::{self, radius};
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::live_ui;
@@ -453,7 +453,7 @@ impl App {
         self.person_write("rail", body.to_string(), move |pe| pe.api_post("/api/rail", body));
     }
 
-    /// A rail write answered (panels.rs nav_frame): read /api/me now (the server also pokes `/ws-me`); a failure
+    /// A rail write answered (panels.rs nav_frame): read /api/me now (the server also pokes `/realtime`); a failure
     /// rolls the rail back and says why.
     pub(crate) fn rail_wrote(&mut self, kind: &str, r: Result<serde_json::Value, String>) {
         self.nav.busy = false;
@@ -530,7 +530,7 @@ impl App {
             });
             if let Some(e) = &s.error {
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new(e).size(13.0).color(p.destructive));
+                ui.label(egui::RichText::new(e).font(ds::body(ds::weight::REGULAR)).color(p.destructive));
             }
             if save && !s.busy {
                 (s.busy, s.error) = (true, None);
