@@ -31,12 +31,18 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   `deco-chat` is the person's CLI).
 - By hand: Actions → Release → Run workflow. `dry_run` (default on) only builds: the files are in the run's artifacts
   (`app-<system>`). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
-  files (release.yml, `scripts/bins.ts`, bundle.sh, package.sh, the .wxs) runs it as a dry run.
+  files (release.yml, `scripts/bins.ts`, `scripts/bins.test.ts`, bundle.sh, package.sh, the .wxs) or `Cargo.toml` (a
+  version bump) runs it as a dry run.
 - How people get it: decocms/chat's `/api/tray/latest` (5-minute edge cache) answers the newest of this repo's
   releases (those with `SHA256SUMS.txt`) and decocms/chat's old `tray-v*` ones, with each file's link. The core's
   update line (the sidebar foot's "Nova versão", the menu's "Instalar atualização") reads it and runs decocms/chat's
   `setup.sh`, which downloads from those links; new installs: `curl -fsSL https://chat.decocms.com/setup.sh | sh`
   or chat.decocms.com/download. Those live in decocms/chat (core): changing them is a PR there.
+
+The first release from here (1.11.0) waits for decocms/chat's side (the PR that makes `/api/tray/latest` read this
+repo and `setup.sh` download from its links, and the CLI 1.10.42 it publishes): merge and deploy that first, then
+the version bump here. Published before it, the release reaches nobody (the server still reads only decocms/chat)
+and carries the older CLI.
 
 Does a release carry a fix? Its notes name `decocms/chat-desktop@<sha>`: check the fix is in that SHA's history. On a
 downloaded app: `strings deco.chat.app/Contents/MacOS/deco-chat-desktop | grep '<a string the fix added>'`.

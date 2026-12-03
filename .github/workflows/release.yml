@@ -6,8 +6,8 @@
 #   build nothing. So a merge that raises the version is the release.
 # - workflow_dispatch: dry_run (the default) only builds (files in the run's artifacts). dry_run off on main publishes
 #   the version, if it is new (a release that failed half-way: delete it, run again).
-# - A pull request that changes the release (this file, scripts/bins.ts, bundle.sh, package.sh, the .wxs) runs the
-#   builds as a dry run.
+# - A pull request that changes the release (this file, scripts/bins.ts and its test, bundle.sh, package.sh, the .wxs)
+#   or Cargo.toml (a version bump, whose merge publishes) runs the builds as a dry run.
 # Each build has the deco-chat CLI (decocms/chat's npm package @decocms/chat, compiled for the target: scripts/bins.ts)
 # and herdr-core (hc, pinned with its SHA-256) beside the app's executable; the CLI version is read once (input
 # cli_version, else npm's latest) so the four builds carry the same one. The release notes name it.
@@ -20,6 +20,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - Cargo.toml # a version bump: its merge publishes, so build it first
       - scripts/bins.ts
       - scripts/bins.test.ts
       - scripts/bundle.sh

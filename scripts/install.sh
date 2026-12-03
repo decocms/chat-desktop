@@ -10,7 +10,7 @@ app that keeps your agents running). Install or update it with:
 
   curl -fsSL https://chat.decocms.com/setup.sh | sh
 
-Windows: https://github.com/decocms/chat/releases/latest/download/deco.chat-windows-x86_64.msi
+Windows: the .msi from https://chat.decocms.com/download
 Then quit "deco.chat Desktop" and move /Applications/deco.chat Desktop.app to the Trash: it gets no more updates.
 Your session and room cache carry over (same app id and folders).
 EOF

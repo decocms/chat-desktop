@@ -82,9 +82,11 @@ function find(name: string, at: string): string | undefined {
 function unpack(archive: string, into: string) {
   mkdirSync(into, { recursive: true });
   if (archive.endsWith(".zip")) {
-    if (process.platform === "win32")
-      run(["powershell", "-NoProfile", "-Command", `Expand-Archive -LiteralPath '${archive}' -DestinationPath '${into}' -Force`]);
-    else run(["unzip", "-q", archive, "-d", into]);
+    if (process.platform === "win32") {
+      // PowerShell single quotes: a ' inside is written ''.
+      const q = (p: string) => `'${p.replace(/'/g, "''")}'`;
+      run(["powershell", "-NoProfile", "-Command", `Expand-Archive -LiteralPath ${q(archive)} -DestinationPath ${q(into)} -Force`]);
+    } else run(["unzip", "-q", archive, "-d", into]);
   } else run(["tar", "-xzf", archive, "-C", into]);
 }
 
@@ -126,7 +128,7 @@ export function checkIntegrity(bytes: Uint8Array, integrity: string, what: strin
 
 async function main() {
   const triple = process.argv[2] || hostTriple();
-  if (!(triple in TARGETS)) throw new Error(`unknown target ${triple}. Known: ${Object.keys(TARGETS).join(", ")}`);
+  if (!Object.hasOwn(TARGETS, triple)) throw new Error(`unknown target ${triple}. Known: ${Object.keys(TARGETS).join(", ")}`);
   const pin = TARGETS[triple as Target];
   const exe = triple.includes("windows") ? ".exe" : "";
   const version = await cliVersion(process.argv[3] || process.env.DECO_CLI_VERSION || "");
