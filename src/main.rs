@@ -486,14 +486,15 @@ struct App {
     forward: Vec<(String, View)>,
     /// A message to bring into view and highlight (a clicked banner, a `#m<id>` link, a quote), and the search for it.
     jump: Option<jump::Jump>,
-    /// The message highlighted after a jump, and since when (1.8 s, the web's `flash`).
-    flash: Option<(i64, Instant)>,
+    /// The row highlighted after a jump (jump.rs Flash: in, hold, out).
+    flash: Option<jump::Flash>,
     /// The message list's first message and its offset last frame: older pages come in above without moving you.
     anchor: Option<jump::Anchor>,
     /// The thread you just started from a main-room message: its origin card offers "Desfazer" for 5 s.
     pub(crate) started: Option<jump::Started>,
-    /// A "Desfazer" sent: once the room takes the `epic.del`, back to main on this message.
-    undo_to: Option<i64>,
+    /// A "Desfazer" sent: once the room takes the `epic.del` (in a few seconds, with no error first), back to main on
+    /// this message.
+    undo_to: Option<(i64, Instant)>,
     /// The chat's notice over the composer ("Buscando a mensagem…"), until when.
     notice: Option<(String, Instant)>,
     /// The thread last open in each room ("main" or an epic id), as the web's: a room opens where you left it.
@@ -850,6 +851,7 @@ impl App {
     fn open_room(&mut self, id: &str) {
         self.nav.home = false;
         if self.room_id.as_deref() != Some(id) {
+            self.jump = None;
             if let Some(old) = self.room_id.take() {
                 self.room_views.insert(old.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
                 self.history.push((old.clone(), self.view.clone()));
@@ -902,14 +904,14 @@ impl App {
     /// `#m<id>` and a link to this app's rooms (`/b/<room>?t=…#m<id>`) go to that message (jump.rs).
     fn card_link(&mut self, url: &str) {
         if let Some(id) = jump::message_ref(url) {
-            self.jump = Some(jump::Jump::new(id, None));
+            self.jump_to(id, None);
         } else if let Some(l) = jump::app_link(url, &jobs::origin()) {
             // a link to a room, a thread or a message of this app: go there in the app (the web's AppLinkChip)
             if self.room_id.as_deref() != Some(&l.room) {
                 self.open_room(&l.room);
             }
             match (&l.thread, l.message) {
-                (_, Some(id)) => self.jump = Some(jump::Jump::new(id, l.thread.clone())),
+                (_, Some(id)) => self.jump_to(id, l.thread.clone()),
                 (Some(t), None) => self.go(View::Epic(t.clone())),
                 (None, None) => self.go(View::Main),
             }
@@ -930,6 +932,7 @@ impl App {
     /// A view change inside the room that back can undo.
     fn go(&mut self, view: View) {
         if self.view != view {
+            self.jump = None; // a jump is for where it was asked (its own thread changes go through jump_go)
             if let Some(r) = &self.room_id {
                 self.history.push((r.clone(), self.view.clone()));
                 self.forward.clear();
@@ -937,6 +940,20 @@ impl App {
             self.view = view;
             self.to_bottom = true;
         }
+    }
+
+    /// A jump's own move to the thread its message is in: the jump goes on there.
+    fn jump_go(&mut self, view: View) {
+        let j = self.jump.take();
+        self.go(view);
+        self.jump = j;
+    }
+
+    /// Go to message `id` of the open room (`thread`: the one a link named): it is brought to the middle of the list
+    /// and highlighted. A search hides what it doesn't match, so it is cleared.
+    fn jump_to(&mut self, id: i64, thread: Option<String>) {
+        self.search.clear();
+        self.jump = Some(jump::Jump::new(id, thread).in_room(self.room_id.clone()));
     }
 
     /// Back: the previous room/view; with no history, a thread goes up to the main room.
@@ -950,6 +967,7 @@ impl App {
             None if self.view != View::Main => {
                 self.forward.extend(here);
                 self.view = View::Main;
+                self.jump = None;
             }
             None => {}
         }
@@ -967,6 +985,7 @@ impl App {
 
     /// Back's and forward's move: that room (swapped in without touching either stack) and view.
     fn jump(&mut self, (room, view): (String, View)) {
+        self.jump = None;
         if self.room_id.as_deref() != Some(&room) {
             self.room_id = Some(room.clone());
             self.swap_room(&room);
@@ -1190,9 +1209,9 @@ impl App {
                         self.acts.done += 1;
                     }
                     if method == "epic.del" {
-                        if let Some(id) = self.undo_to.take() {
+                        if let Some((id, _)) = self.undo_to.take().filter(|(_, at)| at.elapsed() < jump::UNDO_ANSWER) {
                             self.go(View::Main);
-                            self.jump = Some(jump::Jump::new(id, None));
+                            self.jump_to(id, None);
                         }
                     }
                 }
@@ -1204,6 +1223,7 @@ impl App {
                 }
                 Ev::Error(e) => {
                     self.sending = false;
+                    self.undo_to = None; // a "Desfazer" that failed: no later epic.del takes you anywhere
                     if self.app.as_ref().is_some_and(|a| a.html.is_none()) {
                         self.app = None; // the app failed to load: back to the doc
                     }
@@ -1826,7 +1846,10 @@ impl App {
         let Some((room, thread, msg)) = self.notify.tick(ctx, here, self.live, self.waiting, &self.rooms) else { return };
         self.reveal_room(ctx, &room, thread);
         // the banner's message: the list goes to it once it is drawn (looking in older pages when it isn't loaded)
-        self.jump = msg.map(|m| jump::Jump::new(m, None));
+        match msg {
+            Some(m) => self.jump_to(m, None),
+            None => self.jump = None,
+        }
     }
 
     /// The window forward (it may be hidden in the menu bar) on `room` and `thread`: a banner's or the panel's click.
@@ -2184,7 +2207,7 @@ impl App {
             }
             // jump.rs: the message the quote or the link names is the one highlighted (looked for in older pages)
             "quote_jump" | "message_link_jump" => {
-                let lit = self.flash.map(|(id, _)| id.to_string());
+                let lit = self.flash.map(|f| f.id.to_string());
                 if lit.is_none() && (self.jump.is_some() || self.notice.is_none()) && self.frames_loaded <= 1500 {
                     return;
                 }
@@ -2223,6 +2246,15 @@ impl App {
             },
         };
         if self.screenshot.is_some() {
+            // DECO_FLASH_AT_MS: a jump's picture that far into its highlight (a frame of the fade, with DECO_MOTION=1)
+            let at = std::env::var("DECO_FLASH_AT_MS").ok().and_then(|v| v.parse::<u64>().ok());
+            if let (true, Some(ms), Some(f)) = (p.name.ends_with("_jump"), at, self.flash) {
+                let wait = Duration::from_millis(ms).saturating_sub(f.at.elapsed());
+                if !wait.is_zero() {
+                    ctx.request_repaint_after(wait.min(Duration::from_millis(8)));
+                    return;
+                }
+            }
             if p.name.starts_with("home_inbox") || p.name.ends_with("_jump") || p.name == "write_thread_start" {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default())); // now: a toast lasts 5 s, a highlight 1.8
             }
@@ -3189,17 +3221,23 @@ impl App {
         };
         // a jump: its thread first, then older pages until the message is here (jump.rs, the web's go)
         let mut reveal = None;
-        if let Some(j) = self.jump.clone() {
+        if self.jump.as_ref().is_some_and(|j| j.expired(Instant::now())) {
+            // pages that never came, a room that never opened: it stops looking
+            self.jump = None;
+            self.notice = Some((i18n::tr("Não achei essa mensagem nesta sala.").into(), Instant::now() + jump::NOTICE_MISSING));
+        }
+        // another room's jump (the room it opened is still swapping in) waits for that room's list
+        if let Some(j) = self.jump.clone().filter(|j| j.room.as_ref().is_none_or(|r| *r == room.room_id)) {
             let ctx = ui.ctx().clone();
-            let asked = |before: Option<i64>| live_ui::older_asked(&ctx, &room.room_id, &view_epic, before);
+            let asked = |before: Option<i64>| live_ui::older_asked(&ctx, &room, &view_epic, before);
             let step = jump::step(&room, &view_epic, &j, asked);
             // the room is still coming (a link to another room, a socket on its way): wait for it, 10 s at most
             let coming = self.live && room.live.is_none() && j.at.elapsed() < Duration::from_secs(10);
             match step {
                 jump::Step::Reveal => reveal = Some(j.id),
-                jump::Step::Thread(t) => self.go(view_of(t)),
+                jump::Step::Thread(t) => self.jump_go(view_of(t)),
                 jump::Step::Older(before) => {
-                    live_ui::ask_older(ui.ctx(), &room.room_id, &view_epic, before);
+                    live_ui::ask_older(ui.ctx(), &room, &view_epic, before);
                     self.tx.send(Cmd::Older { thread: view_epic.clone(), before }).ok();
                     if j.pages == 0 {
                         self.notice = Some((i18n::tr("Buscando a mensagem…").into(), Instant::now() + jump::NOTICE_SEARCHING));
@@ -3230,6 +3268,7 @@ impl App {
                 let mut older_near = false;
                 let mut first: Option<(i64, f32)> = None;
                 let jumping = reveal.is_some() || self.to_bottom;
+                let mut revealed = false;
                 let mut area = egui::ScrollArea::vertical().id_salt("messages").auto_shrink(false).stick_to_bottom(true);
                 if let Some(y) = self.msg_offset.take() {
                     area = area.vertical_scroll_offset(y);
@@ -3260,7 +3299,9 @@ impl App {
                             let live_origins = room.live.iter().flat_map(|l| l.origins.iter());
                             let origin = e.from_message_id.and_then(|id| room.messages.iter().chain(live_origins).find(|m| m.id == id));
                             if let Some(o) = origin.cloned() {
-                                self.thread_origin(ui, &room, &o, msgs.len(), row_w, p);
+                                // its replies, all of them (the search filters what is drawn, not what was said)
+                                let replies = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(view_epic.as_str())).count();
+                                self.thread_origin(ui, &room, &o, replies, row_w, p);
                             }
                         }
                         if msgs.is_empty() && !q.is_empty() {
@@ -3310,12 +3351,12 @@ impl App {
                             }
                             prev_faces = self.message_row(ui, &room, m, lead, foot, row_w, false, p);
                             if reveal == Some(m.id) {
-                                // the middle of the chat, then the highlight (surface.ts reveal + highlight)
+                                // the middle of the chat (surface.ts reveal); the jump ends, and the highlight starts,
+                                // once a pass that scrolled is shown (a discarded pass drops its scroll)
                                 self.to_bottom = false;
                                 let r = egui::Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
                                 ui.scroll_to_rect(r, Some(egui::Align::Center));
-                                self.jump = None;
-                                self.flash = Some((m.id, Instant::now()));
+                                revealed = true;
                             }
                             prev = Some(m);
                         }
@@ -3363,7 +3404,7 @@ impl App {
                     let shift = jump::anchor_shift(self.anchor.as_ref(), &anchor_key, id, anchor_seen);
                     if shift.abs() > 0.5 && !jumping {
                         // this pass drew at the old offset over the new content: draw again at the kept place
-                        self.msg_offset = Some(self.msg_scroll + shift);
+                        self.msg_offset = Some(out.state.offset.y + shift);
                         ui.ctx().request_discard("messages: older ones came in above");
                         ui.ctx().request_repaint();
                     }
@@ -3380,6 +3421,11 @@ impl App {
                     self.older_armed = true;
                 }
                 self.msg_scroll = out.state.offset.y;
+                if revealed && !ui.ctx().will_discard() {
+                    let now = Instant::now();
+                    self.flash = reveal.map(|id| jump::Flash::start(self.flash.as_ref(), id, now, ds::motion::reduce_motion()));
+                    self.jump = None;
+                }
             });
     }
 
@@ -3422,11 +3468,11 @@ impl App {
         ui.add_space(above);
         if let Some(q) = &m.reply_quote {
             // a click goes to the message it answers and highlights it (Message.svelte data-quote)
-            let quote = quote_line(ui, q, row_w, p);
+            let quote = quote_line(ui, q, row_w, origin, p);
             self.hits.insert("quote_line".into(), quote.rect);
             if quote.clicked() && !origin {
                 if let Some(id) = m.reply_to {
-                    self.jump = Some(jump::Jump::new(id, None));
+                    self.jump_to(id, None);
                 }
             }
         }
@@ -3581,14 +3627,19 @@ impl App {
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let in_bar = self.toolbar.is_some_and(|(id, bar)| id == m.id && pointer.is_some_and(|p| bar.contains(p)));
         self.probe_target(m, r.rect);
-        // just jumped to: `bg-accent` for 1.8 s (Message.svelte `flash`), over the hover's accent/55
-        let flash = self.flash.filter(|(id, _)| *id == m.id && !origin).map(|(_, at)| at.elapsed()).filter(|t| *t < jump::FLASH);
-        if let Some(t) = flash {
-            ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, p.accent));
-            ui.ctx().request_repaint_after(jump::FLASH - t);
+        // just jumped to: the whole row of the list in the accent's tint with a 2 pt bar at its left edge, faded in
+        // and out (jump.rs Flash); the hover's grey gives way to it while it shows
+        let still = ds::motion::reduce_motion();
+        let flash = self.flash.filter(|f| f.id == m.id && !origin).and_then(|f| f.level(Instant::now(), still));
+        if let Some(a) = flash {
+            let list = ui.clip_rect();
+            let row = egui::Rect::from_x_y_ranges(list.x_range(), r.rect.y_range());
+            ui.painter().set(hover_bg, flash_shape(row, a, ui.ctx()));
+            if still { ui.ctx().request_repaint_after(jump::FLASH_HOLD) } else { ui.ctx().request_repaint() }
+            self.hits.insert("flash".into(), row);
         }
         if (ui.rect_contains_pointer(r.rect) || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) {
-            if flash.is_none() {
+            if flash.is_none_or(|a| a < 0.05) {
                 ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
             }
             if cont {
@@ -3673,7 +3724,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     icons::icon(ui, Icon::CircleCheck, 14.0, p.foreground);
-                    ui.label(RichText::new(i18n::tr("Thread criada")).size(12.0).color(p.foreground));
+                    ui.label(RichText::new(i18n::tr("Thread criada")).size(14.0).color(p.foreground));
                     let b = ui.add(ds::button::Button::new(i18n::tr("Desfazer")).variant(ds::button::Variant::Link).size(ds::button::Size::Sm));
                     *undo |= b.clicked();
                     rect = b.rect;
@@ -3718,7 +3769,7 @@ impl App {
         if back {
             // to the message in the main room, highlighted (Chat.svelte: actions.navigate(origin.id, origin.thread))
             self.go(View::Main);
-            self.jump = Some(jump::Jump::new(m.id, None));
+            self.jump_to(m.id, None);
         }
         if rect.is_positive() {
             self.hits.insert("thread_undo".into(), rect);
@@ -3727,7 +3778,7 @@ impl App {
             // Desfazer: the thread goes (`epic.del`); once the room takes it, back to the message in main
             self.started = None;
             self.act("epic.del", serde_json::json!({"id": thread}), None);
-            self.undo_to = Some(m.id);
+            self.undo_to = Some((m.id, Instant::now()));
         }
     }
 
@@ -4001,11 +4052,25 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
 
 /// The line over a reply (web Message.svelte `data-quote`): a spine from the avatar curling up, the quoted author's
 /// face, "@name" and the start of their text, in one 22 px line.
-fn quote_line(ui: &mut egui::Ui, q: &serde_json::Value, row_w: f32, p: &Palette) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 22.0), Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+/// The jump highlight at opacity `a` over the row `row` (the list's full width): the accent's tint, and its bar on the
+/// left edge, both at `a` (Discord's look). Light: the purple at 10 %, the bar #6a58d6; dark: 16 %, the bar #a595ff.
+fn flash_shape(row: egui::Rect, a: f32, ctx: &egui::Context) -> egui::Shape {
+    let c = ds::colors(ctx);
+    let dark = ds::is_dark(ctx);
+    let tint = c.brand_purple.gamma_multiply(if dark { 0.16 } else { 0.10 } * a);
+    let bar = c.brand_purple_text.gamma_multiply(a);
+    egui::Shape::Vec(vec![
+        egui::Shape::rect_filled(row, 0.0, tint),
+        egui::Shape::rect_filled(egui::Rect::from_min_size(row.min, vec2(2.0, row.height())), 0.0, bar),
+    ])
+}
+
+/// `quiet`: inside a thread's origin card, where it goes nowhere (no hand, no hover).
+fn quote_line(ui: &mut egui::Ui, q: &serde_json::Value, row_w: f32, quiet: bool, p: &Palette) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 22.0), if quiet { Sense::hover() } else { Sense::click() });
+    let resp = if quiet { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) };
     // group-hover/quote: the text goes from muted to the foreground
-    let snippet_fg = if resp.hovered() { p.foreground } else { p.muted_fg };
+    let snippet_fg = if resp.hovered() && !quiet { p.foreground } else { p.muted_fg };
     ui.add_space(4.0);
     let from = q["from"].as_str().unwrap_or("");
     let (name, email) = person(from);

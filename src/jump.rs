@@ -8,8 +8,15 @@
 use crate::api::Room;
 use std::time::{Duration, Instant};
 
-/// How long a message stays highlighted after a jump (Message.svelte `highlight`).
-pub const FLASH: Duration = Duration::from_millis(1800);
+/// The highlight after a jump, Discord's way (Rafael, over the web's 1.8 s `bg-accent`): the row's tint and edge bar
+/// come in over 150 ms, stay 1.5 s and go over 600 ms, all ease-out on one opacity.
+pub const FLASH_IN: Duration = Duration::from_millis(150);
+pub const FLASH_HOLD: Duration = Duration::from_millis(1500);
+pub const FLASH_OUT: Duration = Duration::from_millis(600);
+/// How long after "Desfazer" its `epic.del` answer still takes you back to the message.
+pub const UNDO_ANSWER: Duration = Duration::from_secs(10);
+/// A jump that hasn't found its message by then gives up (a room that never came, pages that never answered).
+pub const JUMP_TIMEOUT: Duration = Duration::from_secs(20);
 /// Older pages a jump reads before it gives up (controller.ts MESSAGE_SEARCH_PAGES).
 pub const SEARCH_PAGES: u32 = 15;
 /// How long a thread you just started from a main-room message offers "Desfazer" (threadUndo.ts THREAD_UNDO_MS).
@@ -27,6 +34,8 @@ pub struct Jump {
     pub id: i64,
     /// The thread the link named (`?t=`), when the message is not loaded to say its own.
     pub thread: Option<String>,
+    /// The room it is in (None: whichever is open): another room's list never runs it.
+    pub room: Option<String>,
     pub at: Instant,
     /// Older pages asked for while looking for it.
     pub pages: u32,
@@ -34,7 +43,60 @@ pub struct Jump {
 
 impl Jump {
     pub fn new(id: i64, thread: Option<String>) -> Self {
-        Jump { id, thread, at: Instant::now(), pages: 0 }
+        Jump { id, thread, room: None, at: Instant::now(), pages: 0 }
+    }
+
+    pub fn in_room(mut self, room: Option<String>) -> Self {
+        self.room = room;
+        self
+    }
+
+    /// Too old to keep looking.
+    pub fn expired(&self, now: Instant) -> bool {
+        now.duration_since(self.at) > JUMP_TIMEOUT
+    }
+}
+
+/// A row highlighted after a jump: which, since when, and the opacity it started from (a second jump to it while it
+/// still shows goes on from where it is, without a blink).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flash {
+    pub id: i64,
+    pub at: Instant,
+    pub from: f32,
+}
+
+impl Flash {
+    /// A highlight of `id` now; it picks up `prev`'s opacity when that one is the same row's.
+    pub fn start(prev: Option<&Flash>, id: i64, now: Instant, still: bool) -> Flash {
+        let from = prev.filter(|f| f.id == id).and_then(|f| f.level(now, still)).unwrap_or(0.0);
+        Flash { id, at: now, from }
+    }
+
+    /// Its opacity now (0..1); None once it is over.
+    pub fn level(&self, now: Instant, still: bool) -> Option<f32> {
+        flash_level(self.from, now.saturating_duration_since(self.at), still)
+    }
+}
+
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// The highlight's opacity `t` into it, from `from`: in, hold, out. `still` (reduced motion): on at once, off at once.
+pub fn flash_level(from: f32, t: Duration, still: bool) -> Option<f32> {
+    let (a, b, c) = (FLASH_IN, FLASH_IN + FLASH_HOLD, FLASH_IN + FLASH_HOLD + FLASH_OUT);
+    if still {
+        return (t < b).then_some(1.0);
+    }
+    if t < a {
+        Some(from + (1.0 - from) * ease_out(t.as_secs_f32() / a.as_secs_f32()))
+    } else if t < b {
+        Some(1.0)
+    } else if t < c {
+        Some(1.0 - ease_out((t - b).as_secs_f32() / FLASH_OUT.as_secs_f32()))
+    } else {
+        None
     }
 }
 
@@ -164,6 +226,42 @@ pub fn undoable(started: Option<&Started>, thread: &str, replies: usize, now: In
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_highlight_fades_in_holds_and_fades_out() {
+        let ms = Duration::from_millis;
+        assert_eq!(flash_level(0.0, ms(0), false), Some(0.0));
+        let half_in = flash_level(0.0, ms(75), false).unwrap();
+        assert!(half_in > 0.5 && half_in < 1.0, "ease-out: past half at half time ({half_in})");
+        assert_eq!(flash_level(0.0, ms(150), false), Some(1.0));
+        assert_eq!(flash_level(0.0, ms(1600), false), Some(1.0));
+        let going = flash_level(0.0, ms(1650 + 300), false).unwrap();
+        assert!(going > 0.0 && going < 0.5, "half out: under half ({going})");
+        assert_eq!(flash_level(0.0, ms(2250), false), None);
+        // reduced motion: on, then off, no fade
+        assert_eq!(flash_level(0.0, ms(0), true), Some(1.0));
+        assert_eq!(flash_level(0.0, ms(1649), true), Some(1.0));
+        assert_eq!(flash_level(0.0, ms(1650), true), None);
+    }
+
+    #[test]
+    fn a_second_jump_goes_on_from_where_the_highlight_is() {
+        let t0 = Instant::now();
+        let first = Flash::start(None, 7, t0, false);
+        let mid_out = t0 + FLASH_IN + FLASH_HOLD + Duration::from_millis(300);
+        let level = first.level(mid_out, false).unwrap();
+        let again = Flash::start(Some(&first), 7, mid_out, false);
+        assert_eq!(again.from, level);
+        assert_eq!(again.level(mid_out, false), Some(level), "no blink");
+        assert_eq!(Flash::start(Some(&first), 8, mid_out, false).from, 0.0, "another row starts from nothing");
+    }
+
+    #[test]
+    fn a_jump_expires() {
+        let j = Jump::new(1, None).in_room(Some("r1".into()));
+        assert!(!j.expired(j.at + Duration::from_secs(5)));
+        assert!(j.expired(j.at + JUMP_TIMEOUT + Duration::from_millis(1)));
+    }
     use crate::api::{Epic, Message};
     use crate::live::Extra;
 

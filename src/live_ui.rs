@@ -410,28 +410,38 @@ pub fn has_older(room: &Room, thread: &str) -> bool {
     room.live.as_ref().is_some_and(|l| !l.complete.contains(thread))
 }
 
-/// The page of `thread` before `before` was already asked for (each is asked once; a new oldest asks the next).
-pub fn older_asked(ctx: &egui::Context, room: &str, thread: &str, before: Option<i64>) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(egui::Id::new(("older", room, thread, before))).is_some())
+/// The page of `thread` before `before` was already asked for (each is asked once; a new oldest asks the next). The
+/// mark holds for one room state: after a reconnect the worker forgot what it asked, and so does this.
+pub fn older_asked(ctx: &egui::Context, room: &Room, thread: &str, before: Option<i64>) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(older_key(room, thread, before)).is_some())
 }
 
 /// Marks that page as asked for.
-pub fn ask_older(ctx: &egui::Context, room: &str, thread: &str, before: Option<i64>) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new(("older", room, thread, before)), true));
+pub fn ask_older(ctx: &egui::Context, room: &Room, thread: &str, before: Option<i64>) {
+    ctx.data_mut(|d| d.insert_temp(older_key(room, thread, before), true));
+}
+
+fn older_key(room: &Room, thread: &str, before: Option<i64>) -> egui::Id {
+    egui::Id::new(("older", &room.room_id, thread, before, room.live.as_ref().map_or(0, |l| l.state_no)))
 }
 
 /// The page before the oldest message of `thread` when the "Carregando…" line is near the view (`near`: within
 /// 150 px, the web's IntersectionObserver rootMargin, or clicked) and the socket is up; once per page.
 pub fn wants_older(ctx: &egui::Context, room: &Room, thread: &str, near: bool) -> Option<(String, Option<i64>)> {
     let live = room.live.as_ref()?;
-    if !near || !live.connected || live.complete.contains(thread) {
+    if !live.connected || live.complete.contains(thread) {
         return None;
     }
     let before = room.messages.iter().filter(|m| thread_of(m) == thread).map(|m| m.id).min();
-    if older_asked(ctx, &room.room_id, thread, before) {
+    // a thread the socket already opened with nothing loaded asks for its newest page at once (there is no line to
+    // come near); one that is still opening gets its page from `thread.open`
+    if !near && (before.is_some() || live.thread != thread) {
         return None;
     }
-    ask_older(ctx, &room.room_id, thread, before);
+    if older_asked(ctx, room, thread, before) {
+        return None;
+    }
+    ask_older(ctx, room, thread, before);
     Some((thread.to_string(), before))
 }
 

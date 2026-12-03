@@ -66,6 +66,8 @@ pub struct Extra {
     pub origins: Vec<Message>,
     /// The room socket is up (false while it reconnects).
     pub connected: bool,
+    /// Bumped by every room state (a reconnect): older pages asked before it are asked again.
+    pub state_no: u32,
     /// The room's polls by id (state `polls`, `poll` events): {id, question, options, multi, closed, author, votes}.
     pub polls: HashMap<String, Value>,
     /// The room's members (emails) and its owner: task owners to pick, who may close a poll.
@@ -145,6 +147,10 @@ pub fn agent_of(name: &Option<String>, who: &str) -> String {
 
 #[derive(Deserialize, Clone, Default)]
 struct Wire {
+    /// Which room state this is for the open room (a reconnect's state is a new one): the UI's "older page asked"
+    /// marks are for one state, as the worker's `asked`.
+    #[serde(skip)]
+    state_no: u32,
     #[serde(default)]
     me: String,
     #[serde(default)]
@@ -375,6 +381,7 @@ impl Wire {
                 thread: thread.to_string(),
                 origins: self.origins.iter().filter(|o| !self.messages.iter().any(|m| m.id == o.id)).map(|m| self.message(m, &by_id)).collect(),
                 connected,
+                state_no: self.state_no,
                 polls: self.polls.clone(),
                 members: self.members.clone(),
                 owner: self.book.owner.clone(),
@@ -667,7 +674,7 @@ pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let logins = person.logins();
-        let mut w = Worker { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now() };
+        let mut w = Worker { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), states: 0, peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now() };
         loop {
             loop {
                 match rx.try_recv() {
@@ -826,6 +833,8 @@ struct Worker<F> {
     next: u64,
     /// `older` pages asked for and not answered yet (thread, before).
     asked: HashSet<(String, i64)>,
+    /// Room states received (Wire::state_no).
+    states: u32,
     /// Warm rooms, newest first (PEEKS).
     peeks: Vec<Peek>,
     /// The person's channel: up, down after trying, or not tried yet.
@@ -1036,7 +1045,9 @@ impl<F: Fn(Out)> Worker<F> {
                     let parsed = serde_json::from_value::<Wire>(p.clone());
                     trace(None, || format!("room {id}: state ({} messages) into Wire in {:.0} ms", p["messages"].as_array().map_or(0, Vec::len), at.elapsed().as_secs_f64() * 1000.0));
                     match parsed {
-                        Ok(w) => {
+                        Ok(mut w) => {
+                            self.states += 1;
+                            w.state_no = self.states;
                             if self.thread != "main" {
                                 link.send(json!({"jsonrpc": "2.0", "method": "thread.open", "params": {"thread": self.thread}}));
                                 if !w.docs.contains_key(&self.thread) {
