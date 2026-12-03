@@ -3165,7 +3165,6 @@ impl App {
             quote_line(ui, q, row_w, p);
         }
         let body_w = row_w - 24.0 - 56.0;
-        // a person's photo and name open your DM with them (as People's names do); not an agent's, nor yours
         // An agent's message opens its person's DM. Only a member's: with someone who left, /api/friends would send a
         // request instead (decocms/chat#878).
         let dm_with = !cont && !is_vibe && self.live && !self.nav.busy && is_member(&room.members, &email) && email != self.me_email();
