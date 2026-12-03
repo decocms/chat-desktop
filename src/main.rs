@@ -3173,7 +3173,9 @@ impl App {
                             if self.scroll_to.is_some_and(|(id, _)| id == m.id) {
                                 self.to_bottom = false;
                                 let r = egui::Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
-                                ui.scroll_to_rect(r, Some(egui::Align::Center));
+                                // the edit box (↑ from the composer): the whole row with its "esc / enter" line, the
+                                // nearest scroll (the web's block "nearest"); anything else centred
+                                ui.scroll_to_rect(r, if self.editing(m.id) { None } else { Some(egui::Align::Center) });
                                 self.scroll_to = None;
                             }
                             prev = Some(m);

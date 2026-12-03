@@ -41,6 +41,8 @@ pub struct Acts {
     pub reply: Option<i64>,
     /// Your message being edited in place, and its text.
     editing: Option<(i64, String, bool)>,
+    /// The edit was opened with ↑ from the composer: closing it gives the composer its focus back (web editing.ts returnTo).
+    return_to_composer: bool,
     /// The emoji picker / the ⋯ menu open on this message's toolbar, and the popup's rect.
     picker: Option<(i64, Rect)>,
     more: Option<(i64, Rect)>,
@@ -379,7 +381,7 @@ impl App {
                 match k {
                     "copy" => ui.ctx().copy_text(copy.to_string()),
                     "thread" => self.thread_from(m, thread.clone()),
-                    "edit" => self.acts.editing = Some((m.id, m.text.clone(), true)),
+                    "edit" => (self.acts.editing, self.acts.return_to_composer) = (Some((m.id, m.text.clone(), true)), false),
                     "link" => ui.ctx().copy_text(message_link(&crate::jobs::origin(), &room.room_id, m.epic_id.as_deref(), m.id)),
                     _ => self.acts.confirm = Some(Confirm::Delete(m.id)),
                 }
@@ -405,7 +407,7 @@ impl App {
                 self.acts.reply = Some(m.id);
                 ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
             }
-            Some(Bar::Edit) => self.acts.editing = Some((m.id, m.text.clone(), true)),
+            Some(Bar::Edit) => (self.acts.editing, self.acts.return_to_composer) = (Some((m.id, m.text.clone(), true)), false),
             Some(Bar::Thread) => self.thread_from(m, thread),
             Some(Bar::Copy) => ui.ctx().copy_text(copy.to_string()),
             None => {}
@@ -508,6 +510,7 @@ impl App {
         let Some((id, text)) = last else { return false };
         self.scroll_to = Some((id, std::time::Instant::now()));
         self.acts.editing = Some((id, text, true));
+        self.acts.return_to_composer = true;
         true
     }
 
@@ -550,15 +553,20 @@ impl App {
             }
         }
         ui.label(RichText::new(tr("esc para cancelar · enter para salvar")).size(12.0).color(p.muted_fg));
-        if cancel {
-            return;
-        }
+        // ponytail: act() is fire-and-forget, so a failed save can't keep the box open with its error as the web does
+        let closed = cancel || save && !text.trim().is_empty();
         if save {
             // an empty text does not delete the message (that is delete, which asks first)
             if text.trim().is_empty() {
                 self.acts.editing = Some((id, text, false));
+                return;
             } else if text != m.text {
                 self.act("msg.edit", json!({"id": id, "text": text}), None);
+            }
+        }
+        if closed {
+            if std::mem::take(&mut self.acts.return_to_composer) {
+                ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
             }
             return;
         }
