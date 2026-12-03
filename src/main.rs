@@ -1454,6 +1454,8 @@ struct InboxLine {
     last: Option<(LastWho, String)>,
     /// Tasks done / total (1 without tasks: the bar runs full in the status color).
     progress: f32,
+    /// None of its messages loaded: how many it has (state `counts`), said "N respostas" (inbox.ts `unloaded`).
+    unloaded: u64,
 }
 
 enum LastWho {
@@ -1514,7 +1516,8 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 unread: is_unread,
                 for_you: !done && (wrote || mentioned || agent_wrote || need),
                 // ms: `created` may come in seconds from an older server
-                at: msgs.last().map(|m| msg_ms(m)).or(e.created.map(|c| if c < 1e12 { (c * 1000.0) as i64 } else { c as i64 })).unwrap_or(0),
+                at: msgs.last().map(|m| msg_ms(m)).or(e.last.or(e.created).map(|c| if c < 1e12 { (c * 1000.0) as i64 } else { c as i64 })).unwrap_or(0),
+                unloaded: if last.is_some() { 0 } else { room.live.as_ref().and_then(|l| l.counts.get(&e.id).copied()).unwrap_or(0) },
                 last,
                 progress,
             }
@@ -1650,13 +1653,19 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
     } else {
         Signal::None
     };
+    // none of its lines loaded: how many it has, as the web says it (inbox.ts `unloaded`)
+    let replies = match e.unloaded {
+        0 => String::new(),
+        1 => i18n::tr("1 resposta").to_string(),
+        n => i18n::trf("{n} respostas", &[("n", &n.to_string())]),
+    };
     let it = Item {
         title: &e.title,
         time: (e.at > 0).then(|| short_ago(e.at, live_ui::now_ms())),
         strong,
         muted: e.done,
         done: e.done,
-        preview: e.last.as_ref().map(|(w, t)| (Some(w), t.as_str())),
+        preview: e.last.as_ref().map(|(w, t)| (Some(w), t.as_str())).or((!replies.is_empty()).then_some((None, replies.as_str()))),
         signal,
         progress: Some((e.progress, c)),
         selected,
@@ -4789,6 +4798,20 @@ mod tests {
         assert!(matches!(rows[0].last, Some((super::LastWho::You, _))), "your own last line reads Você");
         assert!(matches!(&rows[1].last, Some((super::LastWho::Name(n), _)) if n == "Bia"));
         assert_eq!(rows[2].progress, 1.0, "no tasks: the bar runs full");
+        assert_eq!(rows[0].unloaded, 0, "lines loaded: the last one is the preview");
+    }
+
+    #[test]
+    fn an_unloaded_thread_says_how_many_replies_and_when_it_last_spoke() {
+        let mut room: crate::api::Room = serde_json::from_value(serde_json::json!({
+            "room_id": "r", "title": "R",
+            "epics": [{"id": "a", "title": "Call", "status": "done", "created": 1700000000000.0, "last": 1700000900000.0}]
+        }))
+        .unwrap();
+        room.live = Some(crate::live::Extra { counts: [("a".to_string(), 3)].into_iter().collect(), ..Default::default() });
+        let rows = super::inbox_lines(&room, "ana@x.test", &[], &Default::default());
+        assert!(rows[0].last.is_none());
+        assert_eq!((rows[0].unloaded, rows[0].at), (3, 1700000900000), "counts says 3, the time is epic.last");
     }
 
     #[test]

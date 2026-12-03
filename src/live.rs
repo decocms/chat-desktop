@@ -66,6 +66,8 @@ pub struct Extra {
     pub complete: HashSet<String>,
     /// Threads with a message you have not seen (state `unread`, then new lines): the sidebar's bold rows.
     pub unread: HashSet<String>,
+    /// Each thread's message count (state `counts`), loaded or not.
+    pub counts: HashMap<String, u64>,
     /// The thread the socket was told you look at (`thread.open`).
     pub thread: String,
     /// Messages kept apart from the threads' pages (state `origins`): where epics came from, for their origin card.
@@ -199,6 +201,9 @@ struct Wire {
     doc_version: Option<Value>,
     #[serde(default)]
     full: Vec<String>,
+    /// Each thread's message count (state `counts`): an inbox row with none loaded says "N respostas".
+    #[serde(default)]
+    counts: HashMap<String, f64>,
     #[serde(default)]
     unread: Vec<String>,
     #[serde(default)]
@@ -278,6 +283,9 @@ struct WEpic {
     pinned: Option<bool>,
     #[serde(default)]
     created: Option<f64>,
+    /// When its thread last spoke (ms).
+    #[serde(default)]
+    last: Option<f64>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -354,6 +362,7 @@ impl Wire {
                     tasks: e.tasks.iter().map(|t| Task { id: t.id.clone(), title: t.title.clone(), done: t.done, owner: owner(&t.owner), status: t.status.clone().unwrap_or_default() }).collect(),
                     pinned: e.pinned.unwrap_or(false),
                     created: e.created,
+                    last: e.last,
                 })
                 .collect(),
             messages: self.messages.iter().filter(shown).map(|m| self.message(m, &by_id)).collect(),
@@ -379,6 +388,7 @@ impl Wire {
                 complete: complete.clone(),
                 unread: self.unread.iter().filter(|t| *t != thread).cloned().collect(),
                 thread: thread.to_string(),
+                counts: self.counts.iter().map(|(k, v)| (k.clone(), *v as u64)).collect(),
                 origins: self.origins.iter().filter(|o| !self.messages.iter().any(|m| m.id == o.id)).map(|m| self.message(m, &by_id)).collect(),
                 connected,
                 polls: self.polls.clone(),

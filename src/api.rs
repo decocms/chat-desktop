@@ -216,6 +216,9 @@ pub struct Epic {
     /// When it was made (ms); the sidebar lists the newest first, like the web's byCreated.
     #[serde(default)]
     pub created: Option<f64>,
+    /// When its thread last spoke (ms; web `epic.last`): the inbox row's time when none of it is loaded.
+    #[serde(default)]
+    pub last: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
