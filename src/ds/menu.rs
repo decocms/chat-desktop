@@ -78,6 +78,7 @@ pub struct Item {
     label: String,
     icon: Option<Icon>,
     shortcut: Option<String>,
+    detail: Option<String>,
     destructive: bool,
     checked: Option<bool>,
     disabled: bool,
@@ -108,6 +109,12 @@ impl Item {
     /// `DropdownMenuShortcut`.
     pub fn shortcut(mut self, s: impl Into<String>) -> Self {
         self.shortcut = Some(s.into());
+        self
+    }
+
+    /// A muted note right after the label (the composer's `<small>ou Cmd+V</small>`): 12 px, 8 after it.
+    pub fn detail(mut self, s: impl Into<String>) -> Self {
+        self.detail = Some(s.into());
         self
     }
 
@@ -225,9 +232,10 @@ impl MenuUi<'_> {
         let sm = text::SM;
         let galley: Arc<Galley> = self.ui.painter().layout_job(job(&item.label, sm.size, sm.line_height, weight::REGULAR, sm.tracking_em, self.c.popover_foreground));
         let short: Option<Arc<Galley>> = item.shortcut.as_ref().map(|s| self.ui.painter().layout_job(job(s, text::XS.size, text::XS.line_height, weight::REGULAR, 0.1, self.c.muted_foreground)));
+        let detail: Option<Arc<Galley>> = item.detail.as_ref().map(|s| self.ui.painter().layout_job(job(s, text::XS.size, text::XS.line_height, weight::REGULAR, text::XS.tracking_em, self.c.muted_foreground)));
         let lead = if item.checked.is_some() || item.inset { 32.0 } else if item.icon.is_some() { 8.0 + 16.0 + 8.0 } else { 8.0 };
         let tail = short.as_ref().map_or(0.0, |g| g.size().x + 8.0) + if item.sub || item.trailing_check { 16.0 + 8.0 } else { 0.0 };
-        let want = lead + galley.size().x + 8.0 + tail;
+        let want = lead + galley.size().x + detail.as_ref().map_or(0.0, |g| 8.0 + g.size().x) + 8.0 + tail;
         let w = want.max(self.st.width).max(MIN_WIDTH - 2.0 * PAD);
         let sense = if item.disabled { Sense::hover() } else { Sense::click() };
         let (rect, resp) = self.ui.allocate_exact_size(vec2(w, ITEM_H), sense);
@@ -258,7 +266,11 @@ impl MenuUi<'_> {
         } else if let Some(ic) = item.icon {
             icons::paint(&painter, Rect::from_center_size(pos2(rect.left() + 16.0, cy), Vec2::splat(16.0)), ic, 16.0, item.icon_color.unwrap_or(icon_c));
         }
+        let label_w = galley.size().x;
         painter.galley_with_override_text_color(pos2(rect.left() + lead, cy - galley.size().y / 2.0), galley, fg);
+        if let Some(g) = detail {
+            painter.galley(pos2(rect.left() + lead + label_w + 8.0, cy - g.size().y / 2.0), g, self.c.muted_foreground);
+        }
         let mut right = rect.right() - 8.0;
         if item.sub {
             icons::paint(&painter, Rect::from_center_size(pos2(right - 8.0, cy), Vec2::splat(16.0)), Icon::ChevronRight, 16.0, icon_c);

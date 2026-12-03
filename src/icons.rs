@@ -67,6 +67,10 @@ pub enum Icon {
     AtSign,
     /// download-01 (a message file's "Baixar").
     Download,
+    /// hash-02 (the composer's "Mencionar sala").
+    Hash,
+    /// bar-chart-square-02 (the composer's "Criar votação").
+    Poll,
 }
 
 /// Draws `icon` centred in `rect` at `size` px.
@@ -104,6 +108,18 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             arc(19.0, 13.0, 3.0, 180.0, 0.0);
             line(&[(22.0, 13.0), (22.0, 12.0)]);
             arc(12.0, 12.0, 10.0, 360.0, 53.13);
+        }
+        Icon::Hash => {
+            line(&[(4.0, 9.0), (20.0, 9.0)]);
+            line(&[(4.0, 15.0), (20.0, 15.0)]);
+            line(&[(10.0, 3.0), (8.0, 21.0)]);
+            line(&[(16.0, 3.0), (14.0, 21.0)]);
+        }
+        Icon::Poll => {
+            p.rect_stroke(Rect::from_min_max(at(3.0, 3.0), at(21.0, 21.0)), 3.0 * s, st, egui::StrokeKind::Middle);
+            line(&[(8.0, 13.0), (8.0, 17.0)]);
+            line(&[(12.0, 8.0), (12.0, 17.0)]);
+            line(&[(16.0, 11.0), (16.0, 17.0)]);
         }
         Icon::Download => {
             line(&[(21.0, 15.0), (21.0, 19.0), (19.0, 21.0), (5.0, 21.0), (3.0, 19.0), (3.0, 15.0)]);

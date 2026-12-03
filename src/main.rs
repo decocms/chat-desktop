@@ -1519,6 +1519,8 @@ impl eframe::App for App {
             raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, dy), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE });
         }
         if let Some(p) = self.probe.as_mut().filter(|p| p.started()) {
+            // a scripted run in the background has no OS focus, and egui drops typed text and the focus without it
+            raw.focused = true;
             if let Some(path) = p.drop.take() {
                 raw.dropped_files.push(Arc::new(probe::PathDrop(path)));
             }
@@ -3395,6 +3397,10 @@ impl App {
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let in_bar = self.toolbar.is_some_and(|(id, bar)| id == m.id && pointer.is_some_and(|p| bar.contains(p)));
         self.probe_target(m, r.rect);
+        // while its text is a box, the row looks hovered (the web's bg-accent/55), the mouse anywhere
+        if self.editing(m.id) && !origin {
+            ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
+        }
         if (ui.rect_contains_pointer(r.rect) || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
             if cont {
@@ -3580,7 +3586,11 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(200));
         } else if ds::gallery::enabled() && t0.elapsed() > Duration::from_secs(1) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-        } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some() || (self.nav.home && self.inbox.data.is_some())) && t0.elapsed() > Duration::from_secs(6) {
+        } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some() || (self.nav.home && self.inbox.data.is_some()))
+            && t0.elapsed() > Duration::from_secs(6)
+            // DECO_PROBE: the picture once its script has run (up to 30 s)
+            && (self.probe.as_ref().is_none_or(|p| !p.running()) || t0.elapsed() > Duration::from_secs(30))
+        {
             if std::env::var_os("DECO_SCREENCAPTURE").is_some() {
                 let r = ctx.input(|i| i.viewport().outer_rect).unwrap_or(egui::Rect::ZERO);
                 let region = format!("-R{},{},{},{}", r.min.x, r.min.y, r.width(), r.height());

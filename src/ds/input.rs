@@ -117,7 +117,10 @@ impl<'t> Input<'t> {
         let enabled = ui.is_enabled();
         let bg = ui.painter().add(Shape::Noop);
         let sm = text::SM;
-        let pad_y = if self.area { 8.0 } else { ((self.size.height() - sm.line_height) / 2.0).floor() };
+        // one line: the font's own row centred in the control (egui's row is shorter than the CSS line-height, so
+        // padding by `line_height` left the text high)
+        let row_h = ui.fonts_mut(|f| f.row_height(&font(sm.size, weight::REGULAR)));
+        let pad_y = if self.area { 8.0 } else { ((self.size.height() - row_h) / 2.0).round().max(0.0) };
         let width = self.width.unwrap_or_else(|| ui.available_width());
         let out = ui.scope(|ui| {
             let v = ui.visuals_mut();
@@ -132,7 +135,7 @@ impl<'t> Input<'t> {
             } else {
                 TextEdit::singleline(self.text).min_size(vec2(0.0, self.size.height()))
             };
-            te = te.hint_text(hint).font(font(sm.size, weight::REGULAR)).frame(frame).desired_width(width - 24.0);
+            te = te.hint_text(hint).font(font(sm.size, weight::REGULAR)).frame(frame).desired_width(width); // the outer width: egui counts the frame's margin inside it
             if let Some(id) = self.id {
                 te = te.id(id);
             }

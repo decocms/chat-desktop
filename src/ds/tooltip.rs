@@ -425,7 +425,7 @@ fn state_id() -> Id {
     Id::new("ds_tooltip_state")
 }
 
-fn layer() -> LayerId {
+pub(crate) fn layer() -> LayerId {
     LayerId::new(Order::Tooltip, Id::new("ds_tooltip"))
 }
 
