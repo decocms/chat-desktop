@@ -624,10 +624,10 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let plain = |ui: &mut egui::Ui, t: &str| {
-                ui.label(RichText::new(t).size(12.0).color(p.muted_fg));
+                ui.label(RichText::new(t).font(crate::ds::meta()).color(p.muted_fg));
             };
             let link = |ui: &mut egui::Ui, t: &str, hit: &str, hits: &mut HashMap<String, Rect>| {
-                let g = ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(12.0), p.link);
+                let g = ui.painter().layout_no_wrap(t.to_string(), crate::ds::meta(), p.link);
                 let (r, resp) = ui.allocate_exact_size(g.size(), Sense::click());
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 ui.painter().galley(r.min, g, p.link);

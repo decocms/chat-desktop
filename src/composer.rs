@@ -697,7 +697,7 @@ impl App {
                                 }
                                 let w = ui.available_width() - 3.0 * 32.0 - 3.0 * 2.0;
                                 // FIELD_TYPE px-1.5, and the line centred in the 32 px control (min-h-8)
-                                let field_font = FontId::proportional(14.0);
+                                let field_font = crate::ds::body(crate::ds::weight::REGULAR); // body text, 14 (Rafael's rule; the web's is 15)
                                 let row_h = ui.fonts_mut(|f| f.row_height(&field_font));
                                 let pad_y = ((32.0 - row_h) / 2.0).round().max(0.0) as i8;
                                 // a known @mention is the chat's purple text on a purple/15 pill (ChatField's mirror)
@@ -748,7 +748,7 @@ impl App {
                                 let mut buf = ViewBuf { draft: &mut self.draft, view, tokens: tokens.clone(), fix: None };
                                 let out = egui::TextEdit::multiline(&mut buf)
                                     .id(id)
-                                    .hint_text(RichText::new(tr("Mensagem…")).size(14.0))
+                                    .hint_text(RichText::new(tr("Mensagem…")).font(field_font.clone()))
                                     .font(field_font.clone())
                                     // egui 0.36 takes the padding from the frame when one is given (margin() is then ignored)
                                     .frame(Frame::NONE.inner_margin(Margin::symmetric(6, pad_y)))
