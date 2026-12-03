@@ -23,6 +23,10 @@ pub struct Probe {
     pub missing: Option<&'static str>,
     /// What the check expects to find (the room the switcher should open).
     pub want: Option<String>,
+    /// The last Hover's target: a Click waiting for what that hover brings up (a message's toolbar) moves the pointer
+    /// onto it again, wherever it is now (the list moves when the room is read once more after it loads, and a
+    /// message posted just before the app opened comes in a beat later: the pointer was left where the row had been).
+    hovered: Option<&'static str>,
 }
 
 /// A file the probe drops on the window, as winit would.
@@ -110,7 +114,7 @@ impl Probe {
 
     pub fn from_env() -> Option<Self> {
         let name = std::env::var("DECO_PROBE").ok()?;
-        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None })
+        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None, hovered: None })
     }
 
     pub fn started(&self) -> bool {
@@ -259,6 +263,7 @@ impl Probe {
         };
         match hits.get(name).filter(|r| r.is_positive()) {
             Some(r) if matches!(step, Step::Hover(_)) => {
+                self.hovered = Some(name);
                 frames.push_front(Step::Frame(vec![]));
                 frames.push_front(Step::Frame(vec![]));
                 Some(vec![Event::PointerMoved(r.center())])
@@ -274,7 +279,9 @@ impl Probe {
             None if self.waited < 300 => {
                 self.waited += 1;
                 frames.push_front(step);
-                Some(vec![])
+                // hover again, every few frames, what the last Hover pointed at (it may have moved since)
+                let again = self.hovered.filter(|_| self.waited % 10 == 0).and_then(|h| hits.get(h)).filter(|r| r.is_positive());
+                Some(again.map(|r| vec![Event::PointerMoved(r.center())]).unwrap_or_default())
             }
             None => {
                 eprintln!("probe: {name} never appeared");
