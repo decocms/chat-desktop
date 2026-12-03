@@ -75,6 +75,14 @@ const W = 1360, H = 860;
 const railRoom = (p: Page, id: string) => p.locator(`[data-rail-item="${id}"] a`).first();
 const menu = async (p: Page, id: string) => { await railRoom(p, id).click({ button: "right" }); await p.locator(`[data-room-menu="${id}"]`).waitFor(); };
 const item = (p: Page, name: string) => p.getByRole("menuitem", { name }).first();
+const palette = async (p: Page, q: string) => {
+  await p.locator("[data-rail-item]").first().click({ button: "middle" }).catch(() => {}); // the page has the keyboard
+  await p.keyboard.press("Meta+k");
+  const box = p.getByRole("combobox");
+  await box.waitFor();
+  if (q) await box.fill(q);
+  await p.waitForTimeout(1500);
+};
 const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; room?: () => string }> = {
   // the room menu of a room bia owns (with news): every item
   menu: { web: (p) => menu(p, S.bias), desk: `menu:${S.bias}` },
@@ -85,8 +93,11 @@ const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; ro
   archive: { web: async (p) => { await menu(p, S.loose); await item(p, "Arquivar").click(); await p.getByRole("dialog").waitFor(); }, desk: `archive:${S.loose}` },
   leave: { web: async (p) => { await menu(p, S.bias); await item(p, "Sair da sala").click(); await p.getByRole("dialog").waitFor(); }, desk: `leave:${S.bias}` },
   copied: { web: async (p) => { await menu(p, S.loose); await item(p, "Copiar link da sala").click(); await p.locator("[data-room-menu-notice]").waitFor(); }, desk: `copied:${S.loose}` },
-  search: { web: async (p) => { await p.keyboard.press("Meta+k"); await p.waitForTimeout(500); }, desk: "search:" },
-  "search-q": { web: async (p) => { await p.keyboard.press("Meta+k"); await p.keyboard.type("bia"); await p.waitForTimeout(1200); }, desk: "search:bia" },
+  search: { web: (p) => palette(p, ""), desk: "search:" },
+  // rooms, a DM and what was said: "bia" is a room's title, a DM and a line
+  "search-q": { web: (p) => palette(p, "bia"), desk: "search:bia" },
+  "search-msg": { web: (p) => palette(p, "navegação"), desk: "search:navegação" },
+  "search-none": { web: (p) => palette(p, "zzzz"), desk: "search:zzzz" },
 };
 
 async function web(name: string, theme: string) {

@@ -36,7 +36,7 @@ pub struct RoomMenuUi {
     notice: Option<(String, Instant)>,
     /// "Editar sala…" on a room that wasn't open: its dialog opens once the room is.
     edit_after_open: Option<String>,
-    /// DECO_NAV (screenshots): a state held open, `menu:<id>`, `edit:<id>`, `archive:<id>`, `leave:<id>`, `copied:<id>`.
+    /// DECO_NAV (screenshots): a state held open, `search:<query>`, `menu:<id>`, `edit:<id>`, `archive:<id>`, `leave:<id>`, `copied:<id>`.
     pub hold: Option<(String, String)>,
 }
 
@@ -256,6 +256,13 @@ impl App {
 
     /// Once a frame: DECO_NAV's held state, "Editar sala…" after its room opened, the dialogs and the foot's pill.
     pub(crate) fn room_overlays(&mut self, ctx: &egui::Context, p: &Palette) {
+        // DECO_NAV=search:<query>: ⌘K open on that query, once /api/me's rooms are here
+        if let Some((_, q)) = self.room_menu.hold.clone().filter(|(k, _)| k == "search" && !self.rooms.is_empty()) {
+            self.room_menu.hold = None;
+            self.nav.search.open();
+            self.nav.search.query = q;
+            self.nav.search.edited();
+        }
         if let Some((k, id)) = self.room_menu.hold.clone().filter(|_| self.rooms.iter().any(|r| self.room_menu.hold.as_ref().is_some_and(|(_, h)| *h == r.room_id))) {
             match k.as_str() {
                 "edit" => {

@@ -1,6 +1,8 @@
-//! ⌘K (the web's SearchPalette, app-navigation/search.ts): a dialog 12% from the top, 640 wide, a 56 px search row,
-//! results grouped as Salas (the inbox's rooms whose title matches, at once), Épicos and Nas conversas (the
-//! `search` tool, 250 ms after typing stops, 2+ characters), ↑↓ to move, ↵ to open, Esc to close.
+//! ⌘K (the web's SearchPalette.svelte + search.ts): a dialog 12% from the top, 640 wide, a 56 px search row, results
+//! grouped as Salas and Mensagens diretas (your /api/me rooms whose title or folder holds the query, 12 at most, rooms
+//! then DMs, at once), Threads and Nas conversas (`GET /api/search?q=` as the person, 250 ms after typing stops, 2+
+//! characters; the CLI's `search` tool without a person session), the query in bold (`mark`), ↑↓ to move, ↵ to open,
+//! Esc to close. A message opens its thread at that message (`#m<id>`).
 
 use crate::ds::radius;
 use crate::i18n::tr;
@@ -8,6 +10,7 @@ use crate::icons::{self, Icon};
 use crate::jobs::Job;
 use crate::theme::Palette;
 use crate::{App, View};
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Align2, FontId, Frame, Key, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
@@ -17,27 +20,53 @@ pub struct Search {
     pub open: bool,
     pub query: String,
     pub selected: usize,
-    /// The search tool's answer for `result_for`.
+    /// The search's answer for `result_for`.
     pub result: Option<Value>,
     result_for: String,
     pub loading: bool,
+    /// Why the last search failed (the web's error row with Tentar novamente).
+    pub error: Option<String>,
     /// When the typed query goes to the server (250 ms after the last key).
     due: Option<Instant>,
+    /// The arrows moved the highlight: keep its row in view.
+    scroll_sel: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Target {
     Room(String),
     Epic(String, String),
-    /// room, thread ("main" or an epic id)
-    Message(String, String),
+    /// room, thread ("main" or an epic id), the message
+    Message(String, String, Option<i64>),
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Group {
+    Rooms,
+    Dms,
+    Epics,
+    Messages,
+}
+
+impl Group {
+    fn label(self) -> &'static str {
+        match self {
+            Group::Rooms => "Salas",
+            Group::Dms => "Mensagens diretas",
+            Group::Epics => "Threads",
+            Group::Messages => "Nas conversas",
+        }
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct Row {
-    group: &'static str,
+    group: Group,
     title: String,
     detail: String,
     target: Target,
+    /// A DM's person (their face instead of the room's mark).
+    person: Option<String>,
 }
 
 impl Search {
@@ -45,43 +74,107 @@ impl Search {
         *self = Self { open: true, ..Default::default() };
     }
 
-    /// The search tool answered `query`.
+    /// The search answered `query`.
     pub fn answered(&mut self, query: &str, r: Result<Value, String>) {
         if query == self.query.trim() {
             self.loading = false;
-            self.result = r.ok();
+            self.selected = 0;
+            match r {
+                Ok(v) => (self.result, self.error) = (Some(v), None),
+                Err(e) => (self.result, self.error) = (None, Some(e)),
+            }
             self.result_for = query.into();
         }
     }
+
+    /// The query changed (or Tentar novamente): the old answer goes, the new one is asked 250 ms later.
+    pub(crate) fn edited(&mut self) {
+        self.selected = 0;
+        self.result = None;
+        self.error = None;
+        self.loading = self.query.trim().chars().count() >= 2;
+        self.due = self.loading.then(|| Instant::now() + Duration::from_millis(250));
+    }
 }
 
-fn matches(text: &str, q: &str) -> bool {
+/// The web's roomMatches: the folded query inside the folded title or folder.
+fn matches(title: &str, folder: &str, q: &str) -> bool {
     let f = crate::composer::fold;
-    q.split_whitespace().all(|w| f(text).contains(&f(w)))
+    let q = f(q.trim());
+    q.is_empty() || f(title).contains(&q) || f(folder).contains(&q)
+}
+
+/// The web's `parts`: the query (2+ characters) in `text`, case-insensitive, as (piece, hit).
+pub(crate) fn parts(text: &str, query: &str) -> Vec<(String, bool)> {
+    let q = query.trim();
+    if q.chars().count() < 2 {
+        return vec![(text.to_string(), false)];
+    }
+    let (lt, lq) = (text.to_lowercase(), q.to_lowercase());
+    // lowercasing can change byte lengths (rare letters): then no highlight rather than a wrong one
+    if lt.len() != text.len() {
+        return vec![(text.to_string(), false)];
+    }
+    let mut out = vec![];
+    let mut at = 0;
+    while let Some(i) = lt[at..].find(&lq) {
+        let (a, b) = (at + i, at + i + lq.len());
+        if a > at {
+            out.push((text[at..a].to_string(), false));
+        }
+        out.push((text[a..b].to_string(), true));
+        at = b;
+    }
+    if at < text.len() {
+        out.push((text[at..].to_string(), false));
+    }
+    out
+}
+
+/// One search answer (the web's /api/search, or the CLI tool's older shape) as rows: Threads, then Nas conversas.
+fn found(v: &Value) -> Vec<Row> {
+    let mut rows = vec![];
+    for e in v["epics"].as_array().into_iter().flatten() {
+        let room = e["room_id"].as_str().unwrap_or("");
+        let id = e["id"].as_str().or(e["epic_id"].as_str()).unwrap_or("");
+        let done = if e["done"].as_bool() == Some(true) { format!(" · {}", tr("feita")) } else { String::new() };
+        rows.push(Row { group: Group::Epics, title: e["title"].as_str().unwrap_or("").into(), detail: format!("{}{done}", e["room"].as_str().unwrap_or("")), target: Target::Epic(room.into(), id.into()), person: None });
+    }
+    for m in v["messages"].as_array().into_iter().flatten() {
+        let room = m["room_id"].as_str().unwrap_or("");
+        let thread = m["thread"].as_str().or(m["thread_id"].as_str()).unwrap_or("main");
+        let title = match m["snippet"].as_str() {
+            Some(s) if !s.is_empty() => s.to_string(),
+            _ => {
+                let files: Vec<&str> = m["files"].as_array().into_iter().flatten().filter_map(|f| f["name"].as_str()).collect();
+                if files.is_empty() { crate::api::display_text(m["text"].as_str().unwrap_or("")) } else { files.join(", ") }
+            }
+        };
+        let topic = m["topic"].as_str().filter(|t| !t.is_empty()).map(|t| format!(" › {t}")).unwrap_or_default();
+        let id = m["id"].as_i64().filter(|i| *i > 0);
+        rows.push(Row { group: Group::Messages, title, detail: format!("{}{topic}", m["room"].as_str().unwrap_or("")), target: Target::Message(room.into(), thread.into(), id), person: None });
+    }
+    rows
 }
 
 impl App {
     pub(crate) fn palette_rows(&self) -> Vec<Row> {
         let s = &self.nav.search;
         let q = s.query.trim();
-        let mut rows: Vec<Row> = self
+        // your rooms in the rail's order, then your DMs (yours first, as "Você"), 12 at most (roomMatches)
+        let mut rooms: Vec<Row> = self
             .rooms
             .iter()
-            .filter(|r| q.is_empty() || matches(&r.title, q))
-            .map(|r| Row { group: "rooms", title: r.title.clone(), detail: String::new(), target: Target::Room(r.room_id.clone()) })
+            .filter(|r| r.room_id != self.own_dm && matches(&r.title, &r.folder, q))
+            .map(|r| Row { group: Group::Rooms, title: r.title.clone(), detail: r.folder.clone(), target: Target::Room(r.room_id.clone()), person: None })
             .collect();
+        let own = (!self.own_dm.is_empty()).then(|| (tr("Você").to_string(), self.own_dm.clone(), self.me.clone()));
+        let dms = own.into_iter().chain(self.dms.iter().map(|(r, email)| (r.title.clone(), r.room_id.clone(), email.clone())));
+        rooms.extend(dms.filter(|(t, _, _)| matches(t, "", q)).map(|(title, id, email)| Row { group: Group::Dms, title, detail: String::new(), target: Target::Room(id), person: Some(email) }));
+        rooms.truncate(12);
+        let mut rows = rooms;
         if let Some(v) = s.result.as_ref().filter(|_| s.result_for == q) {
-            for e in v["epics"].as_array().into_iter().flatten() {
-                let (room, id) = (e["room_id"].as_str().unwrap_or(""), e["epic_id"].as_str().unwrap_or(""));
-                rows.push(Row { group: "epics", title: e["title"].as_str().unwrap_or("").into(), detail: e["room"].as_str().unwrap_or("").into(), target: Target::Epic(room.into(), id.into()) });
-            }
-            for m in v["messages"].as_array().into_iter().flatten() {
-                let room = m["room_id"].as_str().unwrap_or("");
-                let thread = m["thread_id"].as_str().or(m["thread"].as_str()).unwrap_or("main");
-                let who = crate::api::split_from(m["from"].as_str().unwrap_or("")).0.to_string();
-                let text = crate::api::display_text(m["text"].as_str().unwrap_or(""));
-                rows.push(Row { group: "messages", title: text, detail: format!("{} · {who}", m["room"].as_str().unwrap_or("")), target: Target::Message(room.into(), thread.into()) });
-            }
+            rows.extend(found(v));
         }
         rows
     }
@@ -91,12 +184,33 @@ impl App {
         self.nav.home = false;
         match t {
             Target::Room(r) => self.open_room(&r),
-            Target::Epic(r, e) | Target::Message(r, e) => {
+            Target::Epic(r, e) => {
                 self.open_room(&r);
                 if e != "main" {
                     self.view = View::Epic(e);
                 }
             }
+            Target::Message(r, e, m) => {
+                self.open_room(&r);
+                if e != "main" {
+                    self.view = View::Epic(e);
+                }
+                if let Some(m) = m {
+                    self.jump_to_message(m);
+                }
+            }
+        }
+    }
+
+    /// Asks the search now (the debounce ran out, or Tentar novamente).
+    fn palette_ask(&mut self, q: String) {
+        self.nav.search.loading = true;
+        if self.live {
+            let path = format!("/api/search?q={}", crate::person::url_encode(&q));
+            self.nav.jobs.write(Job::Search(q), crate::jobs::origin(), move |pe| pe.get(&path));
+        } else {
+            let query = q.clone();
+            self.nav.jobs.read(Job::Search(q), move |c| c.call("search", json!({"query": query})));
         }
     }
 
@@ -111,9 +225,7 @@ impl App {
             if Instant::now() >= due {
                 self.nav.search.due = None;
                 if q.chars().count() >= 2 {
-                    self.nav.search.loading = true;
-                    let query = q.clone();
-                    self.nav.jobs.read(Job::Search(q.clone()), move |c| c.call("search", json!({"query": query})));
+                    self.palette_ask(q.clone());
                 }
             } else {
                 ctx.request_repaint_after(due - Instant::now());
@@ -129,9 +241,11 @@ impl App {
             }
             if n > 0 && i.consume_key(egui::Modifiers::NONE, Key::ArrowDown) {
                 self.nav.search.selected = (self.nav.search.selected + 1) % n;
+                self.nav.search.scroll_sel = true;
             }
             if n > 0 && i.consume_key(egui::Modifiers::NONE, Key::ArrowUp) {
                 self.nav.search.selected = (self.nav.search.selected + n - 1) % n;
+                self.nav.search.scroll_sel = true;
             }
             if n > 0 && i.consume_key(egui::Modifiers::NONE, Key::Enter) {
                 go = rows.get(self.nav.search.selected.min(n - 1)).map(|r| r.target.clone());
@@ -140,15 +254,21 @@ impl App {
         let screen = ctx.content_rect();
         let w = (screen.width() - 32.0).min(640.0);
         let area = egui::Modal::default_area(egui::Id::new("palette")).anchor(Align2::CENTER_TOP, vec2(0.0, screen.height() * 0.12));
+        let mut retry = false;
         let modal = egui::Modal::new(egui::Id::new("palette"))
             .area(area)
             .frame(Frame::new().fill(p.card).corner_radius(radius::SURFACE).stroke(Stroke::new(1.0, p.border)))
             .show(ctx, |ui| {
                 ui.set_width(w);
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                // the 56 px search row
+                // the 56 px search row (h-14 px-4 gap-3): the icon (a spinner while searching), the field, Esc
                 let (head, _) = ui.allocate_exact_size(vec2(w, 56.0), Sense::hover());
-                icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(head.left() + 26.0, head.center().y), Vec2::splat(20.0)), Icon::Search, 20.0, p.muted_fg);
+                let lead = egui::Rect::from_center_size(pos2(head.left() + 26.0, head.center().y), Vec2::splat(20.0));
+                if self.nav.search.loading {
+                    ui.put(lead, egui::Spinner::new().size(18.0).color(p.muted_fg));
+                } else {
+                    icons::paint(ui.painter(), lead, Icon::Search, 20.0, p.muted_fg);
+                }
                 let field = egui::Rect::from_min_max(pos2(head.left() + 48.0, head.top()), pos2(head.right() - 56.0, head.bottom()));
                 let mut fui = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(egui::Layout::left_to_right(egui::Align::Center)));
                 fui.visuals_mut().weak_text_color = Some(p.muted_fg);
@@ -164,65 +284,68 @@ impl App {
                     edit.request_focus();
                 }
                 if edit.changed() {
-                    self.nav.search.selected = 0;
-                    self.nav.search.due = Some(Instant::now() + Duration::from_millis(250));
-                    self.nav.search.loading = self.nav.search.query.trim().chars().count() >= 2;
+                    self.nav.search.edited();
                 }
                 kbd(ui, egui::Rect::from_center_size(pos2(head.right() - 30.0, head.center().y), vec2(28.0, 20.0)), "Esc", p);
                 ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0, p.border));
-                // results
+                // results (p-2), in groups (a label px-2.5 pt-1.5 pb-1, 12/500 muted), rows of min-h-11 rounded-lg
                 let max_h = (screen.height() * 0.76 - 56.0 - 40.0).max(120.0);
                 egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                     ui.add_space(8.0);
-                    let mut last = "";
+                    let mut last = None;
                     for (i, r) in rows.iter().enumerate() {
-                        if r.group != last {
-                            last = r.group;
-                            let label = match r.group {
-                                "rooms" => tr("Salas"),
-                                "epics" => tr("Épicos"),
-                                _ => tr("Nas conversas"),
-                            };
+                        if last != Some(r.group) {
+                            if last.is_some() {
+                                ui.add_space(8.0);
+                            }
+                            last = Some(r.group);
                             let (h, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
-                            ui.painter().text(pos2(h.left() + 18.0, h.center().y + 2.0), Align2::LEFT_CENTER, label, crate::md::semibold(12.0), p.muted_fg);
+                            ui.painter().text(pos2(h.left() + 18.0, h.center().y + 1.0), Align2::LEFT_CENTER, tr(r.group.label()), crate::ds::font(12.0, crate::ds::weight::MEDIUM), p.muted_fg);
                         }
-                        let (row, resp) = ui.allocate_exact_size(vec2(w, 48.0), Sense::click());
-                        let inner = row.shrink2(vec2(8.0, 2.0));
+                        let two = r.group == Group::Messages;
+                        let tx_w = w - 16.0 - 20.0 - 36.0 - 12.0 - 28.0;
+                        let title = self.palette_title(ui, &r.title, &self.nav.search.query, tx_w, two, p);
+                        let body_h = title.size().y + if r.detail.is_empty() { 0.0 } else { 16.0 };
+                        let h = (body_h + 16.0).max(52.0);
+                        let (row, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+                        let inner = row.shrink2(vec2(8.0, 0.0));
                         if resp.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
                             self.nav.search.selected = i;
                         }
                         let sel = i == self.nav.search.selected;
                         if sel {
-                            ui.painter().rect_filled(inner, radius::MD, p.accent);
+                            ui.painter().rect_filled(inner, radius::LG, p.accent);
+                            if self.nav.search.scroll_sel {
+                                ui.scroll_to_rect(row, None);
+                            }
                         }
-                        let icon = egui::Rect::from_center_size(pos2(inner.left() + 26.0, inner.center().y), Vec2::splat(32.0));
-                        match &r.target {
-                            Target::Room(id) => {
+                        let icon = egui::Rect::from_center_size(pos2(inner.left() + 10.0 + 18.0, inner.center().y), Vec2::splat(36.0));
+                        match (&r.target, &r.person) {
+                            (_, Some(email)) => {
+                                crate::avatar::paint(ui.ctx(), ui.painter(), icon, email);
+                            }
+                            (Target::Room(id), None) => {
                                 let v = self.rooms.iter().find(|x| &x.room_id == id).and_then(|x| x.icon);
-                                crate::avatar::paint_room(ui.ctx(), ui.painter(), icon, &r.title, 9.0, v.map(|v| (id.as_str(), v)));
+                                crate::avatar::paint_room(ui.ctx(), ui.painter(), icon, &r.title, 10.0, v.map(|v| (id.as_str(), v)));
                             }
-                            t => {
-                                ui.painter().rect_filled(icon, radius::MD, p.muted);
-                                let ic = if matches!(t, Target::Epic(..)) { Icon::Branch } else { Icon::Doc };
-                                icons::paint(ui.painter(), icon, ic, 16.0, p.muted_fg);
+                            (t, None) => {
+                                let sq = egui::Rect::from_center_size(icon.center(), Vec2::splat(32.0));
+                                ui.painter().rect_filled(sq, radius::LG, p.muted);
+                                let ic = if matches!(t, Target::Epic(..)) { Icon::Target } else { Icon::MessageCircle };
+                                icons::paint(ui.painter(), sq, ic, 16.0, p.muted_fg);
                             }
                         }
-                        let tx = inner.left() + 52.0;
-                        let tw = inner.right() - 40.0 - tx;
-                        let one = |s: &str, f: FontId, c| {
-                            let mut job = egui::text::LayoutJob::simple_singleline(s.replace('\n', " "), f, c);
-                            job.wrap = egui::text::TextWrapping::truncate_at_width(tw);
-                            ui.fonts_mut(|fo| fo.layout_job(job))
-                        };
-                        let g = one(&r.title, crate::md::semibold(14.0), p.foreground);
-                        let y = if r.detail.is_empty() { inner.center().y - g.size().y / 2.0 } else { inner.top() + 6.0 };
-                        ui.painter().galley(pos2(tx, y), g, p.foreground);
+                        let tx = icon.right() + 12.0;
+                        let top = inner.center().y - body_h / 2.0;
+                        ui.painter().galley(pos2(tx, top), title, p.foreground);
                         if !r.detail.is_empty() {
-                            let d = one(&r.detail, FontId::proportional(12.0), p.muted_fg);
-                            ui.painter().galley(pos2(tx, inner.top() + 25.0), d, p.muted_fg);
+                            let mut job = LayoutJob::simple_singleline(r.detail.clone(), FontId::proportional(12.0), p.muted_fg);
+                            job.wrap = TextWrapping::truncate_at_width(tx_w);
+                            let d = ui.fonts_mut(|fo| fo.layout_job(job));
+                            ui.painter().galley(pos2(tx, inner.center().y + body_h / 2.0 - 16.0), d, p.muted_fg);
                         }
                         if sel {
-                            ui.painter().text(pos2(inner.right() - 14.0, inner.center().y), Align2::RIGHT_CENTER, "↵", FontId::proportional(14.0), p.muted_fg);
+                            ui.painter().text(pos2(inner.right() - 12.0, inner.center().y), Align2::RIGHT_CENTER, "↵", FontId::proportional(14.0), p.muted_fg);
                         }
                         if i == 0 {
                             self.hits.insert("palette_first".into(), row);
@@ -231,29 +354,46 @@ impl App {
                             go = Some(r.target.clone());
                         }
                     }
+                    self.nav.search.scroll_sel = false;
                     let s = &self.nav.search;
-                    let msg = if s.loading {
-                        Some(tr("Buscando nas conversas…"))
-                    } else if rows.is_empty() {
-                        Some(tr("Nada com esse nome."))
-                    } else {
-                        None
-                    };
-                    if let Some(m) = msg {
+                    let typed = s.query.trim().chars().count() >= 2;
+                    if rows.is_empty() && s.loading {
                         let (r, _) = ui.allocate_exact_size(vec2(w, 72.0), Sense::hover());
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, m, FontId::proportional(14.0), p.muted_fg);
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Buscando nas conversas…"), FontId::proportional(14.0), p.muted_fg);
+                    } else if rows.is_empty() && s.error.is_none() {
+                        // py-10, the search icon over the line
+                        let (r, _) = ui.allocate_exact_size(vec2(w, 132.0), Sense::hover());
+                        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.center().x, r.top() + 52.0), Vec2::splat(24.0)), Icon::Search, 24.0, p.muted_fg);
+                        let m = if typed { tr("Nada nas conversas.") } else { tr("Nada com esse nome.") };
+                        ui.painter().text(pos2(r.center().x, r.top() + 82.0), Align2::CENTER_CENTER, m, FontId::proportional(14.0), p.muted_fg);
+                    }
+                    let partial = s.result.as_ref().is_some_and(|v| v["failed"].as_u64().unwrap_or(0) > 0);
+                    let problem = match (&s.error, partial) {
+                        (Some(e), _) => Some((e.clone(), p.destructive)),
+                        (None, true) => Some((tr("Algumas salas não puderam ser consultadas. Tente de novo.").to_string(), p.muted_fg)),
+                        _ => None,
+                    };
+                    if let Some((m, c)) = problem {
+                        ui.horizontal(|ui| {
+                            ui.add_space(18.0);
+                            ui.add(egui::Label::new(egui::RichText::new(m).size(14.0).color(c)).wrap()).rect.width();
+                            ui.add_space(12.0);
+                            retry = ui.add(crate::ds::button::Button::new(tr("Tentar novamente")).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Sm)).clicked();
+                        });
                     }
                     ui.add_space(8.0);
                 });
-                // footer: ↑↓ navegar · ↵ abrir · esc fechar
+                // footer (border-t, muted/40, px-4 py-2.5): ↑ ↓ navegar · ↵ abrir · Esc fechar
                 let (foot, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
                 ui.painter().rect_filled(foot, egui::CornerRadius { nw: 0, ne: 0, sw: 16, se: 16 }, p.muted.gamma_multiply(0.4));
                 ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, p.border));
                 let mut x = foot.left() + 16.0;
-                for (k, label) in [("↑↓", tr("navegar")), ("↵", tr("abrir")), ("esc", tr("fechar"))] {
-                    let kw = 10.0 + 7.0 * k.chars().count() as f32;
-                    kbd(ui, egui::Rect::from_min_size(pos2(x, foot.center().y - 10.0), vec2(kw, 20.0)), k, p);
-                    x += kw + 6.0;
+                for (keys, label) in [(&["↑", "↓"][..], tr("navegar")), (&["↵"][..], tr("abrir")), (&["Esc"][..], tr("fechar"))] {
+                    for k in keys {
+                        let kw = if k.chars().count() > 1 { 28.0 } else { 20.0 };
+                        kbd(ui, egui::Rect::from_min_size(pos2(x, foot.center().y - 10.0), vec2(kw, 20.0)), k, p);
+                        x += kw + 6.0;
+                    }
                     let g = ui.painter().layout_no_wrap(label.into(), FontId::proportional(12.0), p.muted_fg);
                     let gw = g.size().x;
                     ui.painter().galley(pos2(x, foot.center().y - g.size().y / 2.0), g, p.muted_fg);
@@ -261,12 +401,33 @@ impl App {
                 }
             });
         self.hits.insert("palette".into(), modal.response.rect);
+        if retry {
+            let q = self.nav.search.query.trim().to_string();
+            self.nav.search.edited();
+            self.nav.search.due = None;
+            self.palette_ask(q);
+        }
         if modal.should_close() || close {
             self.nav.search.open = false;
         }
         if let Some(t) = go {
             self.palette_go(t);
         }
+    }
+
+    /// A row's title (14/500): the query in bold over the brand at 30 % (`mark`); one line, a message's two.
+    fn palette_title(&self, ui: &egui::Ui, text: &str, query: &str, width: f32, two: bool, p: &Palette) -> std::sync::Arc<egui::Galley> {
+        let mut job = LayoutJob::default();
+        let font = crate::ds::font(14.0, crate::ds::weight::MEDIUM);
+        for (piece, hit) in parts(&text.replace('\n', " "), query) {
+            let mut f = TextFormat::simple(font.clone(), p.foreground);
+            if hit {
+                f.background = p.brand.gamma_multiply(0.3);
+            }
+            job.append(&piece, 0.0, f);
+        }
+        job.wrap = TextWrapping { max_width: width, max_rows: if two { 2 } else { 1 }, break_anywhere: false, overflow_character: Some('…') };
+        ui.fonts_mut(|fo| fo.layout_job(job))
     }
 }
 
@@ -278,10 +439,36 @@ pub fn kbd(ui: &egui::Ui, r: egui::Rect, k: &str, p: &Palette) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn every_word_matches() {
-        assert!(super::matches("Sala de bench", "sala BENCH"));
-        assert!(super::matches("Paridade do desktop", "paridade"));
-        assert!(!super::matches("Sala de bench", "outra"));
+    fn rooms_match_the_whole_query_in_the_title_or_folder() {
+        assert!(matches("Sala de bench", "", "sala de BENCH"));
+        assert!(matches("Paridade do desktop", "", "parid"));
+        assert!(matches("Projeto", "clientes/acme", "acme"));
+        assert!(!matches("Sala de bench", "", "sala bench"), "the web folds the whole query, not word by word");
+        assert!(matches("Ação", "", "acao"));
+    }
+
+    #[test]
+    fn the_query_is_marked_in_the_text() {
+        assert_eq!(parts("Sala de bench, sala", "sala"), vec![("Sala".into(), true), (" de bench, ".into(), false), ("sala".into(), true)]);
+        assert_eq!(parts("Sala", "s"), vec![("Sala".into(), false)], "one letter marks nothing");
+    }
+
+    #[test]
+    fn the_webs_search_answer_and_the_tools_read_the_same() {
+        let web = json!({"rooms": 2, "epics": [{"id": "e1", "title": "Plano", "done": true, "ts": 1, "room_id": "r1", "room": "Sala"}],
+            "messages": [{"id": 42, "thread": "e1", "topic": "Plano", "author": "a", "by_agent": false, "via": null, "ts": 1, "files": [], "snippet": "o plano", "room_id": "r1", "room": "Sala"}]});
+        let rows = found(&web);
+        assert_eq!((rows[0].group, rows[0].detail.as_str(), &rows[0].target), (Group::Epics, "Sala · feita", &Target::Epic("r1".into(), "e1".into())));
+        assert_eq!((rows[1].title.as_str(), rows[1].detail.as_str(), &rows[1].target), ("o plano", "Sala › Plano", &Target::Message("r1".into(), "e1".into(), Some(42))));
+        let tool = json!({"epics": [{"epic_id": "e2", "title": "T", "room_id": "r2", "room": "R"}], "messages": [{"room_id": "r2", "thread_id": "main", "text": "oi", "room": "R"}]});
+        let rows = found(&tool);
+        assert_eq!(rows[0].target, Target::Epic("r2".into(), "e2".into()));
+        assert_eq!((rows[1].title.as_str(), &rows[1].target), ("oi", &Target::Message("r2".into(), "main".into(), None)));
+        // a message with only files: their names
+        let files = json!({"messages": [{"id": 1, "thread": "main", "snippet": "", "files": [{"id": "f", "name": "plano.pdf"}], "room_id": "r", "room": "R"}]});
+        assert_eq!(found(&files)[0].title, "plano.pdf");
     }
 }

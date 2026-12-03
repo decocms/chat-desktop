@@ -908,6 +908,12 @@ impl App {
         }
     }
 
+    /// The open room's list scrolls to message `m` once it is drawn (`#m<id>`; given up after 10 s if it is not in
+    /// the pages loaded).
+    pub(crate) fn jump_to_message(&mut self, m: i64) {
+        self.scroll_to = Some((m, Instant::now()));
+    }
+
     /// A view change inside the room that back can undo.
     fn go(&mut self, view: View) {
         if self.view != view {

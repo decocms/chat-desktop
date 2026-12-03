@@ -130,7 +130,12 @@ In this repo:
   keycaps) match longest-first against Twemoji's names; a lone text-style symbol (↗ ▶ ☑ ©, the UI's glyphs) stays text
   unless U+FE0F follows, as in a browser. Layout stays the font's: the glyphs underneath are the full Noto Emoji
   (`assets/NotoEmoji.ttf`, OFL, after Inter and Menlo), also the fallback for an emoji Twemoji lacks.
-- `src/palette.rs`: ⌘K (rooms from the inbox at once; threads and messages from the `search` tool, 250 ms debounce).
+- `src/palette.rs`: ⌘K and the rail's 🔍, the web's SearchPalette: Salas and Mensagens diretas from /api/me at once (the
+  folded query inside a title or folder, 12 at most, rooms in rail order then "Você" and your DMs with their faces),
+  Threads (· feita) and Nas conversas (the snippet in two lines, room › topic) from `GET /api/search?q=` as the person
+  (the CLI's `search` tool without a person session), 250 ms after typing stops, 2+ characters; the query marked in
+  brand/30; a spinner in the field while it searches; the web's empty lines, partial-results and error rows with
+  Tentar novamente; ↑↓ (the row kept in view), ↵, Esc. A message opens its thread scrolled to it.
 - `src/inbox.rs`: the web's Inbox (application/homeInboxLists.ts + roomInboxModel.ts, shared/threadWait.ts), no egui:
   `GET /api/inbox` read leniently (`#[serde(default)]`, unknown fields ignored, a row that doesn't read is dropped) with
   the /api/me it came after (`Who`: names, DMs, your handles), made into the home's tabs. Pra você: asks (m), your
