@@ -534,8 +534,9 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
   `GET /api/books/<id>/org` back. Other test people act through the local Worker's `dev_as` cookie: in the bench room
   bia joins (her agent reads it with model, repo and the CLI's `x-deco-chat-context`/`-limits` headers: the agent row
   under a person in the people-* states), davi stays invited, carla asks to come in. People checks: `people_copy_invite`,
-  `agent_hover_card`, `write_people_dm` (bench room; target via `DECO_PROBE_MSG=<email>`) and, in the write room on a
-  fresh person each, `write_people_remove` / `_resend` / `_approve` / `_deny` (verified on the room state's
+  `agent_hover_card`, `write_people_dm` (bench room; target via `DECO_PROBE_MSG=<email>`), `write_author_dm`
+  (desktop only: bia's photo on her message in the other room opens the same DM) and, in the write room on a fresh
+  person each, `write_people_remove` / `_resend` / `_approve` / `_deny` (verified on the room state's
   members/pending/requests; a resend leaves no trace, so it checks the 200 and that the invite stays).
 - Cards: a "Sala de cards" room with one thread per card of `bench/cards.json` (states `card-<name>`; `data/demo.json`
   uploaded with `upload_file`), the check `card_set_state` and the write `write_card_reply`.

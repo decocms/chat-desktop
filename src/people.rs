@@ -5,7 +5,7 @@
 //! agents (`GET /api/books/<id>/agents`, refetched on `/ws-me` `agents`): model · repo, @name, "ouvindo" or when seen,
 //! and a context bar. Presence, invites and both reads are live only; without a person session it is the member list.
 //! Row actions as the web's (people/PeoplePanel.svelte, api.ts), as the person over HTTP: a name opens your DM with
-//! them (`POST /api/friends`); on hover, an invite's "copiar" (the invite message to the clipboard) and "reenviar"
+//! them (`POST /api/friends`, `open_dm`, also behind a message author's photo and name); on hover, an invite's "copiar" (the invite message to the clipboard) and "reenviar"
 //! (`POST /members` again), × removes someone or cancels an invite (`DELETE /api/books/<id>/members/<email>`, after the
 //! web's confirm); "Pedindo pra entrar" lists access requests with "liberar" and × (`POST /requests {email, ok}`).
 //! An agent row's hover card says model · person, repo · status, and its context and plan limits as meters.
@@ -191,6 +191,17 @@ pub fn people_verdict(nav: &crate::panels::Nav, kind: &str, waited: bool) -> Opt
 }
 
 impl App {
+    /// You, as the open room's socket knows you, else the CLI's identity.
+    pub(crate) fn me_in(&self, room: &crate::api::Room) -> String {
+        room.live.as_ref().map(|l| l.me.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| self.me.clone())
+    }
+
+    /// Opens your DM with someone (the web's `onopen`): `POST /api/friends`, then the room it answers opens.
+    pub(crate) fn open_dm(&mut self, email: &str) {
+        let who = email.to_string();
+        self.person_write("dm", who.clone(), move |pe| pe.api_post("/api/friends", json!({"email": who})));
+    }
+
     /// One of People's writes about someone, as the person (web people/api.ts createPeopleRequest).
     pub(crate) fn people_write(&mut self, action: &'static str, email: &str) {
         let Some(room) = self.room_id.clone() else { return };
@@ -227,7 +238,7 @@ impl App {
         let (Some(room), Some(id)) = (self.room.clone(), self.room_id.clone()) else { return };
         self.people_reads(&id);
         let live = room.live.as_ref();
-        let me = live.map(|l| l.me.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| self.me.clone());
+        let me = self.me_in(&room);
         let names = crate::panels::names(&room);
         let name_of = |e: &str| match live {
             Some(l) => l.name(e),
@@ -440,8 +451,7 @@ impl App {
                         self.hits.insert("target_name".into(), nr);
                     }
                     if writes && nresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(trf("Abrir conversa com {name}", &[("name", &name_of(email))])).clicked() {
-                        let who = email.clone();
-                        self.person_write("dm", email.clone(), move |pe| pe.api_post("/api/friends", json!({"email": who})));
+                        self.open_dm(email);
                     }
                 }
                 if key != "online" && !hot {

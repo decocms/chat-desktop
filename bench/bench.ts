@@ -747,6 +747,9 @@ const CHECKS: Check[] = [
     await page.waitForURL(/\/b\/dm[0-9a-f]{20}/, { timeout: 8000 });
     return true;
   } },
+  // desktop only (the web's message author is not a link yet, so its side is inconclusive): in the other room, bia's
+  // photo on her message opens ana's DM with her
+  { id: "write_author_dm", title: "Chat: a message author's photo opens your DM with them", web: async () => false },
   { id: "pins_panel", title: "Fixados: + takes a link and pins it", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
     await page.locator("[data-pins] button[aria-label='Fixar um link'], [data-pin-empty]").first().click();
@@ -1171,6 +1174,7 @@ async function desktopCheck(c: Check) {
   };
   const where = c.id === "files_panel" ? { DECO_ROOM: other } : c.id === "app_pin_opens" ? { DECO_ROOM: wroom } : c.id === "card_set_state" ? { DECO_ROOM: croom, DECO_EPIC: cardEpic("tabs") }
     : c.id === "people_copy_invite" ? { DECO_PROBE_MSG: "davi@example.test" } : c.id === "write_people_dm" ? { DECO_PROBE_MSG: BIA }
+    : c.id === "write_author_dm" ? { DECO_ROOM: other, DECO_PROBE_MSG: BIA }
     : c.id === "home_inbox_counts" ? { DECO_HOME: "1", DECO_PROBE_MSG: inboxCounts } : {};
   const out = await run(desktopEnv(s, { DECO_PROBE: c.id, ...where }), 40000, onLine);
   const line = out.split("\n").reverse().find((l) => l.startsWith("{") && l.includes('"probe"'));

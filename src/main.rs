@@ -1242,10 +1242,11 @@ fn dashed_round_rect(painter: &egui::Painter, rect: egui::Rect, r: f32, stroke: 
     painter.extend(egui::Shape::dashed_line(&pts, stroke, 4.0, 3.0));
 }
 
-/// A person (the web's PersonAvatar: their photo, else the generated face of their email). The rect when the photo was drawn.
-fn face(ui: &mut egui::Ui, email: &str, size: f32) -> Option<egui::Rect> {
+/// A person (the web's PersonAvatar: their photo, else the generated face of their email). Its rect, and whether the
+/// photo was drawn.
+fn face(ui: &mut egui::Ui, email: &str, size: f32) -> (egui::Rect, bool) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    avatar::paint(ui.ctx(), ui.painter(), rect, email).then_some(rect)
+    (rect, avatar::paint(ui.ctx(), ui.painter(), rect, email))
 }
 
 /// (name, email) of a `from` ("Name <email>" or a bare email): the room's name for them, else the email's local part,
@@ -2015,7 +2016,7 @@ impl App {
                 None => return,
                 Some(v) => v,
             },
-            "write_people_dm" => {
+            "write_people_dm" | "write_author_dm" => {
                 let dm = self.room_id.as_deref().is_some_and(|r| r.starts_with("dm"));
                 match people::people_verdict(&self.nav, "dm", self.frames_loaded > 1500) {
                     None => return,
@@ -3154,6 +3155,11 @@ impl App {
             quote_line(ui, q, row_w, p);
         }
         let body_w = row_w - 24.0 - 56.0;
+        // a person's photo and name open your DM with them (as People's names do); not an agent's, nor yours
+        let dm_with = !cont && !agent && !is_vibe && self.live && email.contains('@') && email != self.me_in(room);
+        let dm_tip = i18n::trf("Abrir conversa com {name}", &[("name", &name)]);
+        let mut open_dm = false;
+        let mut author = None;
         let mut copy = None;
         let mut photo = None;
         let hover_bg = ui.painter().add(egui::Shape::Noop);
@@ -3171,7 +3177,13 @@ impl App {
                     } else if agent {
                         agent_tile(ui, &via, &email, p);
                     } else {
-                        photo = face(ui, &email, 40.0);
+                        let (rect, drawn) = face(ui, &email, 40.0);
+                        photo = drawn.then_some(rect);
+                        if dm_with {
+                            let r = ui.interact(rect, ui.id().with(("author_dm", m.id)), Sense::click());
+                            open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(dm_tip.as_str()).clicked();
+                            author = Some(rect);
+                        }
                     }
                     ui.vertical(|ui| {
                         ui.set_max_width(body_w);
@@ -3190,7 +3202,13 @@ impl App {
                                 } else {
                                     (name.clone(), p.foreground)
                                 };
-                                ui.label(RichText::new(label).font(semibold(14.0)).color(color));
+                                let label = egui::Label::new(RichText::new(label).font(semibold(14.0)).color(color));
+                                if dm_with {
+                                    let r = ui.add(label.sense(Sense::click()));
+                                    open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(dm_tip.as_str()).clicked();
+                                } else {
+                                    ui.add(label);
+                                }
                                 if m.tag.as_deref() == Some("done") {
                                     live_ui::badge(ui, "entregue", p.success, p);
                                 }
@@ -3264,6 +3282,13 @@ impl App {
         self.hits.insert("message".into(), r.rect);
         if let Some(rect) = photo {
             self.hits.insert("author_photo".into(), rect);
+        }
+        // the bench's write_author_dm names the author to click (DECO_PROBE_MSG)
+        if let Some(rect) = author.filter(|_| self.probe.is_some() && std::env::var("DECO_PROBE_MSG").ok() == Some(email.clone())) {
+            self.hits.insert("target_author".into(), rect);
+        }
+        if open_dm && !self.nav.busy {
+            self.open_dm(&email);
         }
         // the bar is its own layer on top: test the pointer itself (rect_contains_pointer is false under another layer)
         let pointer = ui.input(|i| i.pointer.hover_pos());
