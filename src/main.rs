@@ -52,7 +52,7 @@ mod theme;
 mod tray;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Datelike, Local};
 use egui::{
     Align, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Key,
     Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2,
@@ -513,8 +513,8 @@ struct App {
     msg_scroll: f32,
     /// The message list's content height last frame (V1: a short conversation is padded down to the composer).
     msg_content_h: f32,
-    /// The small lines (reminders, issues, deploys) opened by a click, by their row's first message.
-    open_notices: HashSet<i64>,
+    /// The small lines (reminders, issues, deploys) opened by a click: (room, their row's first message).
+    open_notices: HashSet<(String, i64)>,
     /// Named rects of this frame (bench targets) and the bench's input script, when DECO_PROBE is set.
     hits: Hits,
     probe: Option<Probe>,
@@ -3715,14 +3715,19 @@ impl App {
                         ui.add_space(foot_pad(view_h, self.msg_content_h));
                         let content_top = ui.cursor().top();
                         ui.add_space(12.0);
+                        // the rows the chat draws (notices folded, @vibe's routine lines hidden in them): what the origin
+                        // card counts, what a jump lands on, where footers go
+                        let day_of = |m: &Message| local_time(&m.at).map(|t| t.date_naive());
+                        let rows = notices::fold(&msgs, |a, b| day_of(a) == day_of(b));
                         if let Some(e) = self.current_epic() {
                             let live_origins = room.live.iter().flat_map(|l| l.origins.iter());
                             let origin = e.from_message_id.and_then(|id| room.messages.iter().chain(live_origins).find(|m| m.id == id));
                             if let Some(o) = origin.cloned() {
-                                self.thread_origin(ui, &room, &o, msgs.len(), row_w, p);
+                                let replies = rows.iter().map(|r| r.group.len()).sum();
+                                self.thread_origin(ui, &room, &o, replies, row_w, p);
                             }
                         }
-                        if msgs.is_empty() {
+                        if rows.is_empty() {
                             ui.label(RichText::new(i18n::tr("Nada por aqui nas últimas 40 mensagens.")).color(p.muted_fg));
                         }
                         let today = Local::now().date_naive();
@@ -3732,46 +3737,44 @@ impl App {
                         let seen_at = msgs.iter().rev().find(|m| !(m.by_agent && person(&m.from).1 == me)).map(|m| m.id);
                         // Live: every agent's acks and receipts (web messageFooters) instead of your own agent's face.
                         let footers = live_ui::footers(&room, &view_epic);
+                        // a jump's message: the row that holds it (a hidden notice's is the row it sits under)
+                        let target = self.scroll_to.and_then(|(id, _)| rows.iter().position(|r| r.holds(id)));
                         let mut prev: Option<&Message> = None;
                         let mut prev_faces = false;
-                        for row in notices::fold(&msgs) {
+                        for (i, row) in rows.iter().enumerate() {
                             let m = row.m();
-                            let day = local_time(&m.at).map(|t| t.date_naive());
-                            let new_day = prev.is_none_or(|pm| local_time(&pm.at).map(|t| t.date_naive()) != day);
+                            let day = day_of(row.group[0]);
+                            let new_day = prev.is_none_or(|pm| day_of(pm) != day);
                             if let (true, Some(d)) = (new_day, day) {
                                 day_divider(ui, &day_label(d, today), prev_faces, p);
                             }
+                            // the row's footer: its newest message's that has one (a folded run's, a hidden notice's)
+                            let foot = match (row.newest_first().into_iter().find_map(|x| footers.get(&x.id)), &room.live) {
+                                (Some(f), Some(live)) => Foot::Live(f, live),
+                                // Your agent read the room: its face on the last message it saw (not under live)
+                                _ if seen_at.is_some_and(|id| row.holds(id)) && !me.is_empty() && room.live.is_none() => Foot::Seen(&me),
+                                _ => Foot::None,
+                            };
+                            let top = ui.cursor().top();
                             if m.tag.as_deref() == Some("call") {
                                 // a call's line (web CallLine.svelte): mt-3, mt-6 after faces
                                 ui.add_space(if prev_faces { 24.0 } else { 12.0 });
                                 self.call_row(ui, &room, m, row_w, p);
-                                prev = Some(m);
-                                prev_faces = false;
-                                continue;
-                            }
-                            let kind = notices::kind(m);
-                            if kind != notices::Kind::Regular {
+                                prev_faces = self.row_foot(ui, m.id, foot, row_w, p);
+                            } else if notices::kind(m) != notices::Kind::Regular {
                                 // a reminder, an issue or a deploy: one small line (web Message.svelte `compact`)
                                 let above = if new_day { ds::sp(3.0) } else if prev_faces { ds::sp(5.0) } else { 0.0 };
                                 ui.add_space(above);
-                                self.notice_row(ui, &row, kind, row_w, p);
-                                prev = Some(m);
-                                prev_faces = false;
-                                continue;
+                                self.notice_row(ui, row, notices::kind(m), row_w, p);
+                                prev_faces = self.row_foot(ui, m.id, foot, row_w, p);
+                            } else {
+                                // a call's line or a notice ends a run: the next message starts a group (web: only a
+                                // regular message continues one)
+                                let run = prev.is_some_and(|pm| continues(pm, m) && pm.tag.as_deref() != Some("call") && notices::kind(pm) == notices::Kind::Regular);
+                                let lead = lead_of(new_day, run, prev_faces);
+                                prev_faces = self.message_row(ui, &room, m, lead, foot, row_w, false, p);
                             }
-                            // a call's line or a notice ends a run: the next message starts a group (web: only a regular
-                            // message continues one)
-                            let run = prev.is_some_and(|pm| continues(pm, m) && pm.tag.as_deref() != Some("call") && notices::kind(pm) == notices::Kind::Regular);
-                            let lead = lead_of(new_day, run, prev_faces);
-                            let foot = match (footers.get(&m.id), &room.live) {
-                                (Some(f), Some(live)) => Foot::Live(f, live),
-                                // Your agent read the room: its face on the last message it saw (not under live)
-                                _ if seen_at == Some(m.id) && !me.is_empty() && room.live.is_none() => Foot::Seen(&me),
-                                _ => Foot::None,
-                            };
-                            let top = ui.cursor().top();
-                            prev_faces = self.message_row(ui, &room, m, lead, foot, row_w, false, p);
-                            if self.scroll_to.is_some_and(|(id, _)| id == m.id) {
+                            if target == Some(i) {
                                 self.to_bottom = false;
                                 let r = egui::Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
                                 ui.scroll_to_rect(r, Some(egui::Align::Center));
@@ -3856,9 +3859,6 @@ impl App {
             });
     }
 
-    /// A reminder, an issue or a deploy banner as the web draws them (Message.svelte `compact`, Gui #6969): no avatar or
-    /// name, its icon where the avatar goes, one muted 12 pt line cut with an ellipsis; a click opens what it says
-    /// (`details`). A folded run says how many.
     /// A call's line (web chat/CallLine.svelte): a 32 px phone disc (green; muted when missed), then the sentence in
     /// 14 px muted with the name in medium foreground, " · Call de N min" when it ended, and the time at 12. px-3 py-1,
     /// gap-3. No "Entrar na call" here: the desktop has no call stage (a line that doesn't parse is its plain text).
@@ -3879,11 +3879,13 @@ impl App {
         };
         let mark = "\u{0}";
         let (text, name) = match line {
-            notices::CallLine::Missed if author == me => {
-                let other = room.members.iter().filter_map(|m| m.split_whitespace().next()).find(|e| *e != author).unwrap_or("").to_string();
-                (i18n::trf("{name} não atendeu.", &[("name", mark)]), first(&other, other.split('@').next().unwrap_or("")))
-            }
-            notices::CallLine::Missed => (i18n::trf("Você perdeu uma call de {name}.", &[("name", mark)]), first(&author, &author_name)),
+            // a DM's call nobody answered (the only "missed" the server writes): who didn't, or that you missed it
+            notices::CallLine::Missed => match self.dm_peer() {
+                Some(other) if author == me => (i18n::trf("{name} não atendeu.", &[("name", mark)]), first(&other, other.split('@').next().unwrap_or(""))),
+                Some(_) => (i18n::trf("Você perdeu uma call de {name}.", &[("name", mark)]), first(&author, &author_name)),
+                // a room's: no one person to name
+                None => (format!("{mark}{}", i18n::tr("Call não atendida.")), String::new()),
+            },
             _ => (
                 i18n::trf("{name} iniciou uma call.", &[("name", mark)]),
                 if author == me { i18n::tr("Você").to_string() } else { first(&author, &author_name) },
@@ -3918,10 +3920,43 @@ impl App {
         });
     }
 
+    /// The footer under a notice's or a call's line (acks, receipts, "Visto por"), in the message body's column: faces
+    /// alone hang in the gap below (no height, returns true), anything else takes its 24 px line 8 under it.
+    fn row_foot(&mut self, ui: &mut egui::Ui, key: i64, foot: Foot, row_w: f32, p: &Palette) -> bool {
+        let faces = match foot {
+            Foot::Live(f, _) => f.faces_only(),
+            Foot::Seen(_) => true,
+            Foot::None => return false,
+        };
+        let body_w = row_w - 24.0 - 56.0;
+        let left = ui.max_rect().left() + 12.0 + 56.0;
+        if !faces {
+            ui.add_space(ds::sp(2.0));
+        }
+        let line = egui::Rect::from_min_size(pos2(left, ui.cursor().top()), vec2(body_w, 24.0));
+        match foot {
+            Foot::Live(f, live) => {
+                live_ui::footer(ui, line, key, f, live, p, &mut self.hits);
+            }
+            Foot::Seen(email) => {
+                receipt_at(ui, line, email, p);
+            }
+            Foot::None => {}
+        }
+        if !faces {
+            ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
+        }
+        faces
+    }
+
+    /// A reminder, an issue or a deploy banner as the web draws them (Message.svelte `compact`, Gui #6969): no avatar or
+    /// name, its icon where the avatar goes, one muted 14 px line (its time at 12) cut with an ellipsis; a click opens
+    /// what it says (`details`). A folded run says how many.
     fn notice_row(&mut self, ui: &mut egui::Ui, row: &notices::Row, kind: notices::Kind, row_w: f32, p: &Palette) {
         let m = row.m();
         let n = row.group.len();
-        let open = self.open_notices.contains(&row.id());
+        let key = (self.room_id.clone().unwrap_or_default(), row.id());
+        let open = self.open_notices.contains(&key);
         let when = |m: &Message| local_time(&m.at).map(|t| notice_day(&t, Local::now().date_naive())).unwrap_or_default();
         // (bold part, the rest) of the summary; its time goes after it at 12
         let (bold, rest) = match kind {
@@ -4029,8 +4064,8 @@ impl App {
         if ui.rect_contains_pointer(rect) {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(rect, radius::CONTROL, theme::mix(p.background, p.accent, 0.55)));
         }
-        if toggle && !self.open_notices.remove(&row.id()) {
-            self.open_notices.insert(row.id());
+        if toggle && !self.open_notices.remove(&key) {
+            self.open_notices.insert(key);
         }
     }
 
@@ -4684,7 +4719,9 @@ fn working_banner(ui: &mut egui::Ui, w: &[live_ui::Worker], row_w: f32, p: &Pale
     };
     ui.add_space(16.0);
     let stack_w = 32.0 + 26.0 * (marks.len() - 1) as f32;
-    let text_w = (row_w - 24.0 - 16.0 - stack_w - 12.0 - 12.0 - 14.0 - 16.0).max(40.0);
+    // the people's faces push the text right (10 per face after the first, as `text_at`): its width gives that back
+    let shift = if people.len() > 1 { 10.0 * (people.len() - 1) as f32 } else { 0.0 };
+    let text_w = (row_w - 24.0 - 16.0 - stack_w - 12.0 - shift - 12.0 - 14.0 - 16.0).max(40.0);
     let font = semibold(14.0);
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = text_w;
@@ -4774,14 +4811,24 @@ fn end_card(ui: &mut egui::Ui, title: &str, note: Option<&str>, top: f32, row_w:
     rect
 }
 
-/// A small line's time (web Message.svelte `day`): the time today, else "3 de dez. 17:48".
+/// A small line's time (web Message.svelte `day`): the time today, else "3 de dez. 17:48" ("Dec 3, 17:48").
 fn notice_day(t: &DateTime<Local>, today: chrono::NaiveDate) -> String {
+    notice_day_in(t, today, i18n::english())
+}
+
+fn notice_day_in(t: &DateTime<Local>, today: chrono::NaiveDate, en: bool) -> String {
+    let hhmm = t.format("%H:%M");
     if t.date_naive() == today {
-        return t.format("%H:%M").to_string();
+        return hhmm.to_string();
     }
-    const MONTHS: [&str; 12] = ["jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."];
-    let month = t.format("%m").to_string().parse::<usize>().unwrap_or(1);
-    format!("{} de {} {}", t.format("%-d"), MONTHS[month - 1], t.format("%H:%M"))
+    let i = t.month0() as usize;
+    if en {
+        const EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        format!("{} {}, {hhmm}", EN[i], t.day())
+    } else {
+        const PT: [&str; 12] = ["jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."];
+        format!("{} de {} {hhmm}", t.day(), PT[i])
+    }
 }
 
 /// A reminder's name is bold and followed by a space ("**daily** Bom dia"): the summary keeps it.
@@ -4858,7 +4905,6 @@ fn foot_pad(view_h: f32, content_h: f32) -> f32 {
 
 /// "Hoje", "Ontem", else "quarta, 18 de nov." (with the year when it isn't this year), as web model.ts dayLabel.
 fn day_label(d: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
-    use chrono::Datelike;
     if d == today {
         return "Hoje".into();
     }
@@ -5098,7 +5144,7 @@ fn app_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lead, PinTile, PinView, TASKS_SLOT, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, pin_view, tasks_slot};
+    use super::{Lead, PinTile, PinView, TASKS_SLOT, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot};
     use serde_json::json;
 
     #[test]
@@ -5213,7 +5259,16 @@ mod tests {
         assert_eq!(s("oi\n[[tarefas]]\nfim"), "oi\n@\nfim");
         assert_eq!(s("# só título"), "# só título\n@");
     }
-    use chrono::NaiveDate;
+    use chrono::{Local, NaiveDate, TimeZone};
+
+    #[test]
+    fn notice_days() {
+        let t = Local.with_ymd_and_hms(2026, 12, 3, 17, 48, 0).unwrap();
+        assert_eq!(notice_day_in(&t, t.date_naive(), false), "17:48");
+        let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
+        assert_eq!(notice_day_in(&t, today, false), "3 de dez. 17:48");
+        assert_eq!(notice_day_in(&t, today, true), "Dec 3, 17:48");
+    }
 
     #[test]
     fn day_labels() {

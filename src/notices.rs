@@ -80,9 +80,11 @@ fn fold_key(m: &Message) -> Option<String> {
     }
 }
 
-/// A row the chat draws: one message, or a folded run (`group`, oldest first; the row shows the newest).
+/// A row the chat draws: one message, or a folded run (`group`, oldest first; the row shows the newest). `hidden`: the
+/// routine notices not drawn that came after it (or before the first row), so a jump to one or its footer lands here.
 pub struct Row<'a> {
     pub group: Vec<&'a Message>,
+    pub hidden: Vec<&'a Message>,
 }
 
 impl<'a> Row<'a> {
@@ -95,19 +97,37 @@ impl<'a> Row<'a> {
     pub fn id(&self) -> i64 {
         self.group[0].id
     }
+
+    /// Whether message `id` is in this row, drawn or hidden.
+    pub fn holds(&self, id: i64) -> bool {
+        self.group.iter().chain(&self.hidden).any(|m| m.id == id)
+    }
+
+    /// Every message of the row, drawn or hidden, newest first.
+    pub fn newest_first(&self) -> Vec<&'a Message> {
+        let mut all: Vec<&'a Message> = self.group.iter().chain(&self.hidden).copied().collect();
+        all.sort_by_key(|m| std::cmp::Reverse(m.id));
+        all
+    }
 }
 
-/// The web's foldMessages (without the approvals, which are the composer's): notices out, runs folded.
-pub fn fold<'a>(list: &[&'a Message]) -> Vec<Row<'a>> {
+/// The web's foldMessages (without the approvals, which are the composer's): notices out, runs folded. A run never
+/// goes past a day (`same_day`): the day's divider is its first message's.
+pub fn fold<'a>(list: &[&'a Message], same_day: impl Fn(&Message, &Message) -> bool) -> Vec<Row<'a>> {
     let mut out: Vec<Row<'a>> = vec![];
+    let mut early: Vec<&'a Message> = vec![];
     for &m in list {
         if is_notice(m) {
+            match out.last_mut() {
+                Some(prev) => prev.hidden.push(m),
+                None => early.push(m),
+            }
             continue;
         }
         let key = fold_key(m);
         match out.last_mut() {
-            Some(prev) if key.is_some() && fold_key(prev.m()) == key => prev.group.push(m),
-            _ => out.push(Row { group: vec![m] }),
+            Some(prev) if key.is_some() && fold_key(prev.m()) == key && same_day(prev.m(), m) => prev.group.push(m),
+            _ => out.push(Row { group: vec![m], hidden: std::mem::take(&mut early) }),
         }
     }
     out
@@ -175,9 +195,19 @@ mod tests {
             msg(8, "Ana <ana@x.test>", "oi", None),
         ];
         let refs: Vec<&Message> = list.iter().collect();
-        let rows = fold(&refs);
+        let rows = fold(&refs, |_, _| true);
         let ids: Vec<Vec<i64>> = rows.iter().map(|r| r.group.iter().map(|m| m.id).collect()).collect();
         assert_eq!(ids, vec![vec![2, 3], vec![4], vec![6, 7], vec![8]]);
+        // the hidden notices belong to a row: the first (the one before any row) and the one after the weekly
+        assert_eq!(rows[0].hidden.iter().map(|m| m.id).collect::<Vec<_>>(), vec![1]);
+        assert!(rows[1].holds(5) && !rows[2].holds(5));
+        assert_eq!(rows[1].newest_first().iter().map(|m| m.id).collect::<Vec<_>>(), vec![5, 4]);
+        // a run doesn't fold across a day
+        let split = fold(&refs, |a, b| !(a.id == 2 && b.id == 3));
+        assert_eq!(split[0].group.len(), 1);
+        assert_eq!(split[1].group.iter().map(|m| m.id).collect::<Vec<_>>(), vec![3]);
+        // only notices: no row
+        assert!(fold(&refs[..1], |_, _| true).is_empty());
         assert_eq!((rows[0].id(), rows[0].m().id), (2, 3));
         assert_eq!(kind(rows[2].m()), Kind::Deploy);
         assert_eq!(deploy_parts(rows[2].m()), Some(("Site novo".into(), 2)));

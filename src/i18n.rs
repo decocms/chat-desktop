@@ -336,6 +336,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Issue de um agent", "Issue from an agent"),
     ("{name} iniciou uma call.", "{name} started a call."),
     ("{name} não atendeu.", "{name} didn't answer."),
+    ("Call não atendida.", "Missed call."),
     ("Você perdeu uma call de {name}.", "You missed a call from {name}."),
     ("Call de {n} min", "Call, {n} min"),
     ("Conversas", "Conversations"),
