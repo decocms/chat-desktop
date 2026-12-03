@@ -164,14 +164,21 @@ pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
 
 /// The footer row under a message (web MessageFooter): ack lines, then up to 3 faces (readers, then agents that
 /// passed), "+N", and the ✓ / ✓✓ pill tucked at the last face's bottom right, at the row's right.
-pub fn footer(ui: &mut egui::Ui, f: &Footer, live: &Extra, row_w: f32, p: &Palette, hits: &mut Hits) {
+impl Footer {
+    /// Only faces (no ack line): with no reaction either, the row hangs in the gap under the message and takes no
+    /// height (web Message.svelte `facesOnly`).
+    pub fn faces_only(&self) -> bool {
+        self.statuses.is_empty() && !(self.readers.is_empty() && self.passed.is_empty())
+    }
+}
+
+/// The footer painted right-aligned on the 24 px line `rect` (the message body's width): ack lines, then the faces.
+/// Returns the left edge of what it painted, so the reaction chips on the same line stop before it.
+pub fn footer(ui: &egui::Ui, rect: Rect, f: &Footer, live: &Extra, p: &Palette, hits: &mut Hits) -> f32 {
     let who = |name: &Option<String>, model: &str, email: &str| format!("{} de {}", name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(model)), live.name(email));
-    ui.add_space(-4.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
-    ui.add_space(3.0);
     let painter = ui.painter();
     let y = rect.center().y;
-    let mut x = rect.right() - 12.0 - 4.0;
+    let mut x = rect.right() - 4.0;
     // (email, agent kind or None for a person)
     let mut faces: Vec<(String, Option<String>)> = f.readers.iter().map(|(r, _)| (r.email.clone(), (!r.person).then(|| r.kind.clone().unwrap_or_else(|| r.who.clone())))).collect();
     for a in &f.passed {
@@ -231,7 +238,7 @@ pub fn footer(ui: &mut egui::Ui, f: &Footer, live: &Extra, row_w: f32, p: &Palet
             lines.extend(f.passed.iter().map(|a| format!("{} · parou · {}", who(&a.name, &a.who, &a.email), ago(a.ts))));
             // on the faces, not the whole footer row, so it opens over what the pointer is on; registered every frame so
             // its Escape dismissal resets when the pointer leaves and its accessible description is always there
-            ui.interact(faces_rect, resp.id.with("receipt_faces"), Sense::hover()).ds_tooltip(lines.join("\n"));
+            ui.interact(faces_rect, ui.id().with(("receipt", rect.top() as i64)), Sense::hover()).ds_tooltip(lines.join("\n"));
         }
         x -= 8.0;
     }
@@ -251,6 +258,7 @@ pub fn footer(ui: &mut egui::Ui, f: &Footer, live: &Extra, row_w: f32, p: &Palet
         ui.painter().galley(r.min, g, color);
         x -= 8.0;
     }
+    x + 8.0
 }
 
 /// Who works in this thread (web threadWorkers): agents with a fresh "doing" ack on its messages; in an epic with no
