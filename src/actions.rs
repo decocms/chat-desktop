@@ -6,6 +6,10 @@
 //! write has one. The bench's `write_*` checks drive these through probe steps (`probe_script`).
 
 use crate::api::{Message, Room, display_text};
+use crate::ds::button::{Button, Variant};
+use crate::ds::dialog::{self, Dialog};
+use crate::ds::float::Align;
+use crate::ds::menu::{Item, Menu};
 use crate::ds::radius;
 use crate::icons::{self, Icon};
 use crate::md::semibold;
@@ -341,27 +345,14 @@ impl App {
         }
         // the ⋯ menu, under the bar's right end
         if let Some((id, _)) = self.acts.more.filter(|x| x.0 == m.id) {
-            let mw = 200.0;
-            let at = pos2(rect.right() - mw, rect.bottom() + 6.0);
-            let mr = Rect::from_min_size(at, vec2(mw, 8.0 + 32.0 * menu.len() as f32 + if can_delete && menu.len() > 1 { 9.0 } else { 0.0 }));
+            // MessageActions: a DropdownMenu at the bar's end (align end, 6 below)
+            let anchor = rect;
             let mut chosen = None;
-            egui::Area::new(egui::Id::new(("more", id))).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
-            ui.set_min_size(mr.size()); // the layer takes the pointer only over what it holds
-                ui.painter().add(egui::epaint::RectShape::filled(mr.translate(vec2(0.0, 2.0)), 10.0, Color32::from_black_alpha(14)).with_blur_width(8.0));
-                ui.painter().rect(mr, radius::CONTROL, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                let mut y = at.y + 4.0;
+            let shown = Menu::new(egui::Id::new(("more", id)), anchor).align(Align::End).side(Side::Bottom, 6.0).min_width(200.0).show(ui.ctx(), |mm| {
                 for (k, label) in &menu {
                     if *k == "delete" && menu.len() > 1 {
-                        ui.painter().rect_filled(Rect::from_min_size(pos2(at.x + 4.0, y + 4.0), vec2(mw - 8.0, 1.0)), 0.0, p.border);
-                        y += 9.0;
+                        mm.separator();
                     }
-                    let r = Rect::from_min_size(pos2(at.x + 4.0, y), vec2(mw - 8.0, 32.0));
-                    y += 32.0;
-                    let resp = ui.interact(r, egui::Id::new(("menu", id, *k)), Sense::click());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(r, radius::SM, p.accent);
-                    }
-                    let fg = if *k == "delete" { Color32::from_rgb(0xdf, 0x22, 0x25) } else { p.foreground };
                     let icon = match *k {
                         "copy" => Icon::Copy,
                         "thread" => Icon::Branch,
@@ -369,14 +360,18 @@ impl App {
                         "link" => Icon::LinkExternal,
                         _ => Icon::Trash,
                     };
-                    icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), Vec2::splat(16.0)), icon, 16.0, fg);
-                    ui.painter().text(pos2(r.left() + 32.0, r.center().y), egui::Align2::LEFT_CENTER, *label, FontId::proportional(14.0), fg);
-                    self.hits.insert(format!("menu_{k}"), r);
+                    let mut item = Item::new(*label).icon(icon);
+                    if *k == "delete" {
+                        item = item.destructive();
+                    }
+                    let resp = mm.item(item);
+                    self.hits.insert(format!("menu_{k}"), resp.rect);
                     if resp.clicked() {
                         chosen = Some(*k);
                     }
                 }
             });
+            let mr = shown.rect;
             self.acts.more = Some((id, mr));
             covered = covered.union(mr);
             if let Some(k) = chosen {
@@ -388,6 +383,8 @@ impl App {
                     "link" => ui.ctx().copy_text(message_link(&crate::jobs::origin(), &room.room_id, m.epic_id.as_deref(), m.id)),
                     _ => self.acts.confirm = Some(Confirm::Delete(m.id)),
                 }
+            } else if shown.close {
+                self.acts.more = None;
             }
         }
         // a click anywhere else closes the popups
@@ -846,28 +843,18 @@ impl App {
             }
         };
         let (mut yes, mut no) = (false, false);
-        // the web's AlertDialog: 24 pt padding, rounded 16, title 18 semibold, pill buttons (outlined Cancelar, red action)
-        let frame = egui::Frame::new().fill(p.popover).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::SURFACE).inner_margin(24.0)
-            .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 32, spread: 0, color: Color32::from_black_alpha(60) });
-        let modal = egui::Modal::new(egui::Id::new("confirm")).frame(frame).show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.label(RichText::new(title).font(semibold(18.0)).color(p.foreground));
-            if !body.is_empty() {
-                ui.add_space(8.0);
-                ui.label(RichText::new(body).size(14.0).color(p.muted_fg));
-            }
-            ui.add_space(24.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.spacing_mut().button_padding = vec2(16.0, 6.0);
-                let pill = |text: RichText| egui::Button::new(text).corner_radius(radius::BUTTON).min_size(vec2(0.0, 32.0));
-                let r = ui.add(pill(RichText::new(ok).size(14.0).color(p.destructive_fg)).fill(p.destructive).stroke(Stroke::NONE));
+        // the web's ConfirmDialog (AlertDialog): title, the body as its description, Cancelar (outline) and the
+        // destructive action; no ✕, the overlay doesn't close it, Esc does
+        let _ = p;
+        let modal = Dialog::new("confirm").alert().title(title).description(body).show(ctx, |ui| {
+            dialog::footer(ui, |ui| {
+                let r = ui.add(Button::new(ok).variant(Variant::Destructive));
                 self.hits.insert("confirm_ok".into(), r.rect);
                 yes = r.clicked() || ui.input(|i| i.key_pressed(Key::Enter));
-                no = ui.add(pill(RichText::new(tr("Cancelar")).size(14.0).color(p.foreground)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border))).clicked();
+                no = ui.add(Button::new(tr("Cancelar")).variant(Variant::Outline)).clicked();
             });
         });
-        if no || modal.should_close() && !yes {
+        if no || modal.close && !yes {
             self.acts.confirm = None;
         } else if yes {
             match self.acts.confirm.take() {

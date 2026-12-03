@@ -10,6 +10,9 @@
 //! every write, so other devices and the web follow); a failed save rolls back with the error.
 
 use crate::api::RoomRef;
+use crate::ds::dialog::{self, Dialog};
+use crate::ds::input;
+use crate::ds::menu::{ContextMenu, Item as MenuItem, Kind, MenuUi};
 use crate::ds::radius;
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
@@ -228,49 +231,43 @@ impl App {
             }
         }
         // right click: this room's banners and sound (notify.rs), and where it sits (RoomMenu's Mover)
-        resp.context_menu(|ui| {
+        ContextMenu::new(&resp).kind(Kind::Dropdown).show(|m| {
             let label = if muted { "Ativar notificações" } else { "Silenciar notificações" };
-            if ui.button(tr(label)).clicked() {
+            if m.item(MenuItem::new(tr(label))).clicked() {
                 self.notify.set_muted(&r.room_id, !muted);
-                ui.close();
             }
-            ui.menu_button(tr("Mover"), |ui| self.move_menu(ui, &r.room_id, p));
+            m.submenu(MenuItem::new(tr("Mover")), |m| self.move_menu(m, &r.room_id, p));
         });
         turning
     }
 
     /// RoomMenu's Mover: up, down, into one of your folders, a new folder, out of its folder.
-    fn move_menu(&mut self, ui: &mut egui::Ui, room: &str, p: &Palette) {
+    fn move_menu(&mut self, m: &mut MenuUi, room: &str, p: &Palette) {
         let shape = self.rail_shape();
         let inside = rail::folder_of(&shape, room);
         let mut next = None;
-        if ui.add_enabled(rail::can_step(&shape, room, -1), egui::Button::new(tr("Para cima"))).clicked() {
+        if m.item(MenuItem::new(tr("Para cima")).icon(Icon::ArrowUp).enabled(rail::can_step(&shape, room, -1))).clicked() {
             next = Some(rail::step(&shape, room, -1));
         }
-        if ui.add_enabled(rail::can_step(&shape, room, 1), egui::Button::new(tr("Para baixo"))).clicked() {
+        if m.item(MenuItem::new(tr("Para baixo")).icon(Icon::ChevronDown).enabled(rail::can_step(&shape, room, 1))).clicked() {
             next = Some(rail::step(&shape, room, 1));
         }
-        ui.separator();
+        m.separator();
         for f in self.folders.clone().iter().filter(|f| Some(&f.id) != inside.as_ref() && rail::rooms_of(&shape, &f.id).len() > 0) {
             let color = rail::tint_color(f.tint.as_deref()).unwrap_or(p.muted_fg);
-            let r = ui.horizontal(|ui| {
-                icons::icon(ui, Icon::Folder, 16.0, color);
-                ui.button(folder_name(Some(f)))
-            });
-            if r.inner.clicked() {
+            if m.item(MenuItem::new(folder_name(Some(f))).icon(Icon::Folder).icon_color(color)).clicked() {
                 next = Some(rail::move_to_folder(&shape, room, &f.id));
             }
         }
-        if ui.button(tr("Nova pasta")).clicked() {
+        if m.item(MenuItem::new(tr("Nova pasta")).icon(Icon::Plus)).clicked() {
             let id = rail::new_folder_id(&crate::random_bytes(11));
             self.set_open(&id, true);
             next = Some(rail::new_folder(&shape, room, &id));
         }
-        if inside.is_some() && ui.button(tr("Tirar da pasta")).clicked() {
+        if inside.is_some() && m.item(MenuItem::new(tr("Tirar da pasta")).icon(Icon::X)).clicked() {
             next = Some(rail::take_out(&shape, room));
         }
         if let Some(n) = next {
-            ui.close();
             self.save_rail(n);
         }
     }
@@ -324,14 +321,14 @@ impl App {
         if resp.clicked() {
             self.set_open(id, !open);
         }
-        resp.context_menu(|ui| self.folder_menu(ui, id, folder, rooms, &sig));
+        ContextMenu::new(&resp).kind(Kind::Dropdown).show(|m| self.folder_menu(m, id, folder, rooms, &sig));
         false
     }
 
     /// The folder's menu (FolderMenu): mark all its rooms read, its settings, move it, close every folder.
-    fn folder_menu(&mut self, ui: &mut egui::Ui, id: &str, folder: Option<&rail::Folder>, rooms: &[&RoomRef], sig: &RoomRef) {
+    fn folder_menu(&mut self, m: &mut MenuUi, id: &str, folder: Option<&rail::Folder>, rooms: &[&RoomRef], sig: &RoomRef) {
         let news = sig.unread.is_some() || sig.waits > 0;
-        if ui.add_enabled(news, egui::Button::new(tr("Marcar pasta como lida"))).clicked() {
+        if m.item(MenuItem::new(tr("Marcar pasta como lida")).enabled(news)).clicked() {
             let ids: Vec<String> = rooms.iter().map(|r| r.room_id.clone()).collect();
             self.person_write("rail_read", ids.join(","), move |pe| {
                 for r in &ids {
@@ -339,10 +336,9 @@ impl App {
                 }
                 Ok(json!({}))
             });
-            ui.close();
         }
-        ui.separator();
-        if ui.button(tr("Configurações da pasta…")).clicked() {
+        m.separator();
+        if m.item(MenuItem::new(tr("Configurações da pasta…"))).clicked() {
             self.rail_ui.settings = Some(Settings {
                 id: id.into(),
                 name: folder.and_then(|f| f.name.clone()).unwrap_or_default(),
@@ -350,21 +346,18 @@ impl App {
                 busy: false,
                 error: None,
             });
-            ui.close();
         }
         let shape = self.rail_shape();
-        ui.menu_button(tr("Mover"), |ui| {
+        m.submenu(MenuItem::new(tr("Mover")), |m| {
             for (label, d) in [("Para cima", -1), ("Para baixo", 1)] {
-                if ui.add_enabled(rail::can_step(&shape, id, d), egui::Button::new(tr(label))).clicked() {
+                if m.item(MenuItem::new(tr(label)).enabled(rail::can_step(&shape, id, d))).clicked() {
                     self.save_rail(rail::step(&shape, id, d));
-                    ui.close();
                 }
             }
         });
-        ui.separator();
-        if ui.add_enabled(!self.rail_ui.open.is_empty(), egui::Button::new(tr("Fechar todas as pastas"))).clicked() {
+        m.separator();
+        if m.item(MenuItem::new(tr("Fechar todas as pastas")).enabled(!self.rail_ui.open.is_empty())).clicked() {
             self.rail_ui.open.clear();
-            ui.close();
         }
     }
 
@@ -468,20 +461,14 @@ impl App {
     fn folder_settings(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(mut s) = self.rail_ui.settings.take() else { return };
         let mut close = false;
-        let frame = egui::Frame::new().fill(p.card).corner_radius(radius::SURFACE).stroke(Stroke::new(1.0, p.border)).inner_margin(egui::Margin::same(20));
-        let modal = egui::Modal::new(Id::new("folder_settings")).frame(frame).show(ctx, |ui| {
-            ui.set_width(360.0);
-            self.hits.insert("folder_settings".into(), ui.max_rect());
-            ui.label(egui::RichText::new(tr("Configurações da pasta")).font(crate::md::semibold(18.0)));
-            ui.add_space(12.0);
-            ui.label(egui::RichText::new(tr("Nome")).font(crate::md::semibold(13.0)));
-            ui.add_space(4.0);
+        let modal = Dialog::new("folder_settings").title(tr("Configurações da pasta")).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            input::label(ui, tr("Nome"));
             let r = crate::panels::field(ui, &mut s.name, tr("Pasta"), "folder_name", 1);
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             self.hits.insert("folder_name".into(), r.rect);
-            ui.add_space(12.0);
-            ui.label(egui::RichText::new(tr("Cor")).font(crate::md::semibold(13.0)));
-            ui.add_space(6.0);
+            ui.add_space(20.0);
+            input::label(ui, tr("Cor"));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 for t in std::iter::once(None).chain(rail::TINTS.iter().map(|t| Some(*t))) {
@@ -506,15 +493,14 @@ impl App {
                     }
                 }
             });
-            ui.add_space(14.0);
             let mut save = enter;
-            ui.horizontal(|ui| {
-                if crate::panels::button(ui, tr("Cancelar"), false, p).clicked() {
-                    close = true;
-                }
+            dialog::footer(ui, |ui| {
                 let b = crate::panels::button(ui, tr("Salvar"), true, p);
                 self.hits.insert("folder_save".into(), b.rect);
                 save |= b.clicked();
+                if crate::panels::button(ui, tr("Cancelar"), false, p).clicked() {
+                    close = true;
+                }
             });
             if let Some(e) = &s.error {
                 ui.add_space(8.0);
@@ -526,7 +512,8 @@ impl App {
                 self.person_write("rail_folder", format!("{id} {body}"), move |pe| pe.api_post(&format!("/api/rail/folders/{id}"), body));
             }
         });
-        if !(close || modal.should_close()) {
+        self.hits.insert("folder_settings".into(), modal.rect);
+        if !(close || modal.close) {
             self.rail_ui.settings = Some(s);
         }
     }

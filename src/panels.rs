@@ -4,6 +4,10 @@
 //! (read_room's members, pins and message files; get_file); writes go as the person (`person::with`).
 
 use crate::api::{Room, display_text, split_from};
+use crate::ds::button::{Button, Variant};
+use crate::ds::dialog::{self, Dialog as DsDialog};
+use crate::ds::input::Input;
+use crate::ds::menu::{Item, Menu};
 use crate::ds::radius;
 use crate::emoji;
 use crate::i18n::{tr, trf};
@@ -163,19 +167,15 @@ pub(crate) fn pane_header(ui: &mut egui::Ui, title: &str, count: Option<usize>, 
     r
 }
 
-/// A bordered button with a label (the web's outline Button, sm).
-pub(crate) fn button(ui: &mut egui::Ui, label: &str, primary: bool, p: &Palette) -> egui::Response {
-    let g = ui.painter().layout_no_wrap(label.into(), semibold(13.0), if primary { p.primary_fg } else { p.foreground });
-    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 32.0), Sense::click());
-    let fill = if primary { p.primary } else if resp.hovered() { p.accent } else { p.background };
-    ui.painter().rect(r, radius::MD, fill, Stroke::new(1.0, if primary { p.primary } else { p.border }), egui::StrokeKind::Inside);
-    ui.painter().galley(r.center() - g.size() / 2.0, g, if primary { p.primary_fg } else { p.foreground });
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+/// The web's Button, default size: `primary` = the `default` variant (the one main action), else `outline`.
+pub(crate) fn button(ui: &mut egui::Ui, label: &str, primary: bool, _p: &Palette) -> egui::Response {
+    ui.add(Button::new(label).variant(if primary { Variant::Default } else { Variant::Outline }))
 }
 
+/// The web's Input (`rows` 1) or Textarea (more).
 pub(crate) fn field(ui: &mut egui::Ui, text: &mut String, hint: &str, id: &str, rows: usize) -> egui::Response {
-    let edit = if rows > 1 { egui::TextEdit::multiline(text).desired_rows(rows) } else { egui::TextEdit::singleline(text) };
-    ui.add(edit.id(egui::Id::new(id)).hint_text(hint).desired_width(f32::INFINITY).margin(Margin::symmetric(10, 8)).font(FontId::proportional(14.0)))
+    let f = if rows > 1 { Input::area(text).rows(rows) } else { Input::new(text) };
+    f.hint(hint).id(egui::Id::new(id)).show(ui).response.response
 }
 
 impl App {
@@ -907,9 +907,9 @@ impl App {
             }
             ui.horizontal(|ui| {
                 if c.clear().is_some() {
-                    let b = ui.add(egui::Button::new(RichText::new(format!("✓  {}", c.done_label())).size(13.0).color(p.foreground)).stroke(Stroke::new(1.0, p.border)).fill(p.background).corner_radius(radius::MD).min_size(vec2(0.0, 32.0)));
+                    let b = ui.add(Button::new(c.done_label()).variant(Variant::Outline).leading(Icon::Check));
                     self.hits.insert("home_ack".into(), b.rect);
-                    ack = b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                    ack = b.clicked();
                 }
                 if matches!(c.kind, Kind::Task | Kind::Thread) {
                     leave = button(ui, tr("Abrir na sala"), false, p).clicked();
@@ -1224,39 +1224,27 @@ impl App {
     }
 
     /// The ⋮ of the room bar (web data-desktop-more): the panes that aren't buttons in the bar. Here: Arquivos.
-    pub(crate) fn more_menu(&mut self, ui: &egui::Ui, anchor: egui::Rect, p: &Palette) {
+    pub(crate) fn more_menu(&mut self, ui: &egui::Ui, anchor: egui::Rect, _p: &Palette) {
         if !self.nav.more {
             return;
         }
-        let area = egui::Area::new(egui::Id::new("more_menu")).order(egui::Order::Foreground).pivot(Align2::RIGHT_TOP).fixed_pos(anchor.right_bottom() + vec2(0.0, 6.0));
-        let r = area.show(ui.ctx(), |ui| {
-            Frame::popup(ui.style()).fill(p.card).corner_radius(radius::LG).inner_margin(Margin::same(4)).show(ui, |ui| {
-                ui.set_min_width(224.0);
-                for (side, icon, label, hit) in [
-                    (Side::Files, Icon::Doc, tr("Arquivos"), "more_files"),
-                    (Side::Pins, Icon::Pin, tr("Fixados"), "more_pins"),
-                    (Side::Decisions, Icon::Flag, tr("Decisões"), "more_decisions"),
-                    (Side::Reminders, Icon::Bell, tr("Lembretes"), "more_reminders"),
-                ] {
-                    let (r, resp) = ui.allocate_exact_size(vec2(224.0, 32.0), Sense::click());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(r, radius::MD, p.accent);
-                    }
-                    icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), Vec2::splat(16.0)), icon, 16.0, p.muted_fg);
-                    ui.painter().text(pos2(r.left() + 34.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.0), p.foreground);
-                    if self.nav.side.as_ref() == Some(&side) {
-                        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), Vec2::splat(16.0)), Icon::Check, 14.0, p.foreground);
-                    }
-                    self.hits.insert(hit.into(), r);
-                    if resp.clicked() {
-                        self.nav.more = false;
-                        self.show_doc = true;
-                        self.nav.side = Some(side);
-                    }
+        let menu = Menu::new(egui::Id::new("more_menu"), anchor).align(crate::ds::float::Align::End).min_width(224.0).show(ui.ctx(), |m| {
+            for (side, icon, label, hit) in [
+                (Side::Files, Icon::Doc, tr("Arquivos"), "more_files"),
+                (Side::Pins, Icon::Pin, tr("Fixados"), "more_pins"),
+                (Side::Decisions, Icon::Flag, tr("Decisões"), "more_decisions"),
+                (Side::Reminders, Icon::Bell, tr("Lembretes"), "more_reminders"),
+            ] {
+                let current = self.nav.side.as_ref() == Some(&side);
+                let resp = m.item(Item::new(label).icon(icon).current(current));
+                self.hits.insert(hit.into(), resp.rect);
+                if resp.clicked() {
+                    self.show_doc = true;
+                    self.nav.side = Some(side);
                 }
-            });
+            }
         });
-        if ui.input(|i| i.pointer.any_pressed()) && !r.response.contains_pointer() && !anchor.contains(ui.input(|i| i.pointer.interact_pos()).unwrap_or_default()) {
+        if menu.close {
             self.nav.more = false;
         }
     }
@@ -1266,17 +1254,17 @@ impl App {
     fn dialogs(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(mut d) = self.nav.dialog.take() else { return };
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("nav_dialog")).frame(Frame::new().fill(p.card).corner_radius(radius::SURFACE).stroke(Stroke::new(1.0, p.border)).inner_margin(Margin::same(20))).show(ctx, |ui| {
-            ui.set_width(440.0);
-            self.hits.insert("dialog".into(), ui.max_rect());
+        let (title, about) = match &d {
+            Dialog::NewRoom { .. } => (tr("Nova sala"), tr("Vira o título da sala e a primeira mensagem. Quem você citar é convidado, e seu agent já liga na sala.")),
+            Dialog::NewDm { .. } => (tr("Nova mensagem"), ""),
+        };
+        let modal = DsDialog::new("nav_dialog").title(title).description(about).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             match &mut d {
                 // web AppNavigationDialogs "create": Nova sala, its help, "O que é e com quem?", Cancelar / Criar
                 Dialog::NewRoom { text } => {
-                    ui.label(RichText::new(tr("Nova sala")).font(semibold(18.0)));
-                    ui.label(RichText::new(tr("Vira o título da sala e a primeira mensagem. Quem você citar é convidado, e seu agent já liga na sala.")).size(13.0).color(p.muted_fg));
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(tr("O que é e com quem?")).size(13.0).font(semibold(13.0)));
-                    ui.add_space(4.0);
+                    ui.label(RichText::new(tr("O que é e com quem?")).font(semibold(14.0)).color(p.foreground));
+                    ui.add_space(8.0);
                     // Enter creates, Shift+Enter breaks the line (the web's onkeydown): taken before the field sees it
                     let focused = ui.memory(|m| m.has_focus(egui::Id::new("new_room")));
                     let enter = focused
@@ -1289,13 +1277,12 @@ impl App {
                     if !r.has_focus() && text.is_empty() {
                         r.request_focus();
                     }
-                    ui.add_space(12.0);
                     let mut create = enter;
-                    ui.horizontal(|ui| {
+                    dialog::footer(ui, |ui| {
+                        create |= button(ui, if self.nav.busy { tr("Criando…") } else { tr("Criar") }, true, p).clicked();
                         if button(ui, tr("Cancelar"), false, p).clicked() {
                             close = true;
                         }
-                        create |= button(ui, if self.nav.busy { tr("Criando…") } else { tr("Criar") }, true, p).clicked();
                     });
                     if create && !text.trim().is_empty() && !self.nav.busy {
                         let t = text.trim().to_string();
@@ -1304,8 +1291,6 @@ impl App {
                 }
                 // web NewMessage: someone from your rooms opens the DM; an email outside them goes as a request
                 Dialog::NewDm { query, to, text } => {
-                    ui.label(RichText::new(tr("Nova mensagem")).font(semibold(18.0)));
-                    ui.add_space(8.0);
                     match to.clone() {
                         None => {
                             let r = field(ui, query, tr("Pessoas das suas salas, ou um email"), "dm_query", 1);
@@ -1348,10 +1333,11 @@ impl App {
                                     *to = Some(email);
                                 }
                             }
-                            ui.add_space(10.0);
-                            if button(ui, tr("Cancelar"), false, p).clicked() {
-                                close = true;
-                            }
+                            dialog::footer(ui, |ui| {
+                                if button(ui, tr("Cancelar"), false, p).clicked() {
+                                    close = true;
+                                }
+                            });
                         }
                         Some(email) => {
                             ui.label(RichText::new(trf("Escrever para {email}", &[("email", &email)])).size(13.0).color(p.muted_fg));
@@ -1360,15 +1346,14 @@ impl App {
                             if !r.has_focus() && text.is_empty() {
                                 r.request_focus();
                             }
-                            ui.add_space(10.0);
                             let mut send = false;
-                            ui.horizontal(|ui| {
-                                if button(ui, tr("Cancelar"), false, p).clicked() {
-                                    close = true;
-                                }
+                            dialog::footer(ui, |ui| {
                                 let b = button(ui, if self.nav.busy { tr("Enviando…") } else { tr("Enviar pedido") }, true, p);
                                 self.hits.insert("dm_send".into(), b.rect);
                                 send = b.clicked();
+                                if button(ui, tr("Cancelar"), false, p).clicked() {
+                                    close = true;
+                                }
                             });
                             if send && !self.nav.busy && !text.trim().is_empty() {
                                 let body = json!({"email": email, "text": text.trim()});
@@ -1383,7 +1368,8 @@ impl App {
                 ui.label(RichText::new(n).size(13.0).color(p.muted_fg));
             }
         });
-        if modal.should_close() {
+        self.hits.insert("dialog".into(), modal.rect);
+        if modal.close {
             close = true;
         }
         if !close {

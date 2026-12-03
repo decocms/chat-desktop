@@ -5,6 +5,8 @@
 //! {text, epic}` 400 ms after the last key, then `doc.get` to read back what the server kept. A change from
 //! elsewhere over edits not sent yet is a conflict the person settles (the web's Yjs merges; this client can't).
 
+use crate::ds::float::Align;
+use crate::ds::menu::{Item, Menu};
 use crate::ds::radius;
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
@@ -119,27 +121,17 @@ fn bar_button(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A DS menu row (ds::menu's item look) for rows inside a scroll area, where `MenuUi::item` can't reach: 32 high,
+/// `accent` on hover with radius 10, 14/20 at 400, the current one ✓ at the right.
 fn menu_row(ui: &mut egui::Ui, label: &str, checked: bool, p: &Palette) -> egui::Response {
-    let (r, resp) =
-        ui.allocate_exact_size(vec2(ui.available_width().max(200.0), 32.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(200.0), crate::ds::menu::ITEM_H), Sense::click());
     if resp.hovered() {
-        ui.painter().rect_filled(r, radius::MD, p.accent);
+        ui.painter().rect_filled(r, radius::LG, p.accent);
     }
-    ui.painter().text(
-        pos2(r.left() + 10.0, r.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(14.0),
-        p.foreground,
-    );
+    let sm = crate::ds::text::SM;
+    ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, label, crate::ds::font(sm.size, crate::ds::weight::REGULAR), p.foreground);
     if checked {
-        icons::paint(
-            ui.painter(),
-            egui::Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), Vec2::splat(16.0)),
-            Icon::Check,
-            14.0,
-            p.foreground,
-        );
+        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), Vec2::splat(16.0)), Icon::Check, 14.0, p.foreground);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -288,34 +280,18 @@ impl App {
                     .current_epic()
                     .map(|e| e.id.clone())
                     .unwrap_or_default();
-                let area = egui::Area::new(egui::Id::new("doc_more_menu"))
-                    .order(egui::Order::Foreground)
-                    .pivot(Align2::RIGHT_TOP)
-                    .fixed_pos(r.right_bottom() + vec2(0.0, 6.0));
-                let m = area.show(ui.ctx(), |ui| {
-                    Frame::popup(ui.style())
-                        .fill(p.card)
-                        .corner_radius(radius::LG)
-                        .inner_margin(Margin::same(4))
-                        .show(ui, |ui| {
-                            ui.set_min_width(224.0);
-                            let room_on = self.doc.room_doc_in.as_deref() == Some(thread.as_str());
-                            let a = menu_row(ui, tr("Doc da sala"), room_on, p);
-                            self.hits.insert("doc_scope_room".into(), a.rect);
-                            if a.clicked() {
-                                self.doc.room_doc_in = Some(thread.clone());
-                                self.doc.more = false;
-                            }
-                            if menu_row(ui, tr("Doc da thread"), !room_on, p).clicked() {
-                                self.doc.room_doc_in = None;
-                                self.doc.more = false;
-                            }
-                        });
+                let shown = Menu::new(egui::Id::new("doc_more_menu"), r).align(Align::End).side(Side::Bottom, 6.0).min_width(224.0).show(ui.ctx(), |m| {
+                    let room_on = self.doc.room_doc_in.as_deref() == Some(thread.as_str());
+                    let a = m.item(Item::new(tr("Doc da sala")).current(room_on));
+                    self.hits.insert("doc_scope_room".into(), a.rect);
+                    if a.clicked() {
+                        self.doc.room_doc_in = Some(thread.clone());
+                    }
+                    if m.item(Item::new(tr("Doc da thread")).current(!room_on)).clicked() {
+                        self.doc.room_doc_in = None;
+                    }
                 });
-                if ui.input(|i| i.pointer.any_pressed())
-                    && !m.response.contains_pointer()
-                    && !r.contains(ui.input(|i| i.pointer.interact_pos()).unwrap_or_default())
-                {
+                if shown.close {
                     self.doc.more = false;
                 }
             }
@@ -423,17 +399,10 @@ impl App {
             }
             if self.doc.picker {
                 let room = self.room.clone().unwrap_or_default();
-                let area = egui::Area::new(egui::Id::new("doc_versions_menu"))
-                    .order(egui::Order::Foreground)
-                    .pivot(Align2::RIGHT_TOP)
-                    .fixed_pos(r.right_bottom() + vec2(0.0, 6.0));
-                let m = area.show(ui.ctx(), |ui| {
-                    Frame::popup(ui.style())
-                        .fill(p.card)
-                        .corner_radius(radius::LG)
-                        .inner_margin(Margin::same(4))
-                        .show(ui, |ui| {
-                            ui.set_min_width(260.0);
+                let shown = Menu::new(egui::Id::new("doc_versions_menu"), r).align(Align::End).side(Side::Bottom, 6.0).min_width(260.0).show(ui.ctx(), |m| {
+                    let ui = &mut *m.ui;
+                    {
+                        {
                             if menu_row(ui, tr("Atual (ao vivo)"), self.doc.want.is_none(), p)
                                 .clicked()
                             {
@@ -464,12 +433,10 @@ impl App {
                                         }
                                     }
                                 });
-                        });
+                        }
+                    }
                 });
-                if ui.input(|i| i.pointer.any_pressed())
-                    && !m.response.contains_pointer()
-                    && !r.contains(ui.input(|i| i.pointer.interact_pos()).unwrap_or_default())
-                {
+                if shown.close {
                     self.doc.picker = false;
                 }
             }

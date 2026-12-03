@@ -5,7 +5,9 @@
 //! `@par` suggests people of the room and @room, `:sho` emoji (same list, keys and close rules as the web).
 //! Drafts are kept per room and thread, across launches (the web keeps them in IndexedDB).
 
+use crate::ds::menu::{Item, Menu};
 use crate::ds::radius;
+use crate::ds::tooltip::Side;
 use crate::emoji;
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
@@ -404,33 +406,27 @@ impl App {
                 let top = card.response.rect.left_top();
                 // `+`: Anexar arquivo (ou Cmd+V), Mencionar alguém @
                 if self.comp.menu {
-                    let area = egui::Area::new(egui::Id::new("composer_menu")).order(egui::Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(top + vec2(0.0, -6.0));
-                    let r = area.show(&ctx, |ui| {
-                        Frame::popup(ui.style()).fill(p.card).corner_radius(12.0).inner_margin(Margin::same(4)).show(ui, |ui| {
-                            ui.set_min_width(220.0);
-                            if menu_row(ui, &format!("{}  {}V", tr("Anexar arquivo"), crate::MOD_KEY), p).clicked() {
-                                self.comp.menu = false;
-                                #[cfg(any(target_os = "macos", windows))]
-                                if let Some(room) = self.room_id.clone() {
-                                    for path in crate::os::pick_files() {
-                                        self.comp.add_path(&self.nav.jobs, &ctx, &room, &path);
-                                    }
+                    // the web's + DropdownMenu, above its trigger
+                    let anchor = self.hits.get("composer_more").copied().unwrap_or(egui::Rect::from_min_size(top, Vec2::ZERO));
+                    let shown = Menu::new(egui::Id::new("composer_menu"), anchor).side(Side::Top, 6.0).min_width(220.0).show(&ctx, |m| {
+                        if m.item(Item::new(tr("Anexar arquivo")).shortcut(format!("{}V", crate::MOD_KEY))).clicked() {
+                            #[cfg(any(target_os = "macos", windows))]
+                            if let Some(room) = self.room_id.clone() {
+                                for path in crate::os::pick_files() {
+                                    self.comp.add_path(&self.nav.jobs, &ctx, &room, &path);
                                 }
                             }
-                            if menu_row(ui, &format!("{} @", tr("Mencionar alguém")), p).clicked() {
-                                self.comp.menu = false;
-                                let at = self.comp.caret.min(self.draft.chars().count());
-                                let before: String = self.draft.chars().take(at).collect();
-                                let ins = if before.is_empty() || before.ends_with(char::is_whitespace) { "@" } else { " @" };
-                                let to = splice(&mut self.draft, at, at, ins);
-                                set_caret(&ctx, id, to);
-                                self.comp.closed_for = None;
-                            }
-                        });
+                        }
+                        if m.item(Item::new(tr("Mencionar alguém")).shortcut("@")).clicked() {
+                            let at = self.comp.caret.min(self.draft.chars().count());
+                            let before: String = self.draft.chars().take(at).collect();
+                            let ins = if before.is_empty() || before.ends_with(char::is_whitespace) { "@" } else { " @" };
+                            let to = splice(&mut self.draft, at, at, ins);
+                            set_caret(&ctx, id, to);
+                            self.comp.closed_for = None;
+                        }
                     });
-                    let at = ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default();
-                    let on_plus = self.hits.get("composer_more").is_some_and(|r| r.contains(at));
-                    if ctx.input(|i| i.pointer.any_pressed()) && !r.response.rect.contains(at) && !on_plus {
+                    if shown.close {
                         self.comp.menu = false;
                     }
                 }
@@ -593,16 +589,6 @@ impl App {
             None => {}
         }
     }
-}
-
-/// A row of the `+` menu.
-fn menu_row(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(220.0), 32.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, radius::MD, p.accent);
-    }
-    ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.0), p.foreground);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The clipboard's image as PNG, when it holds an image and no text (text pastes into the field as usual).

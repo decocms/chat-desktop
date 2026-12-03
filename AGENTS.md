@@ -342,6 +342,20 @@ In this repo:
   150 ms entrance (none with the system's reduced motion on macOS and Windows, or in scripted runs on any platform; Linux has no reduced-motion check, so outside scripted runs it always animates), closes at once; the text is also the trigger's accessible description. Use it instead of egui's
   `on_hover_text`; egui's stays only where the web has a HoverCard (a poll's voters). `DECO_PROBE=rail_search_tooltip`
   hovers the rail's search.
+  The primitives (each file's header has the web's values and its chat-ux spec; build new UI from these, not by hand):
+  `ds::button::Button` (`Button::new(label).variant(..).size(..)`, `Button::icon(icon, label)` = IconButton: pill /
+  circle, 150 ms colour, −1 px press, 40 % disabled, keyboard focus ring), `ds::menu` (`Dropdown::new(&trigger)`,
+  `ContextMenu::new(&resp)`, `Menu::new(id, anchor)` when the caller holds the open state; `MenuUi::item(Item::new(..)
+  .icon().shortcut().destructive().checked().current())`, `separator`, `label`, `submenu`; ↑/↓/Enter/Esc/→/←),
+  `ds::popover::Popover` (default and glass), `ds::input::Input` (`Input::new`, `Input::area` = Textarea, `input::label`)
+  and `ds::dialog::Dialog` (overlay `scrim`, glass card over `blur.rs`, title/description, ✕, `.alert()`,
+  `dialog::footer`). Menus, popovers and dialogs share `ds::float` (placement, flip, shift) and `ds::motion` (curves,
+  reduced motion, and the exit: an open surface records its layer's shapes each frame and `motion::paint_exits`, run
+  once at the end of `App::ui`, replays the last picture fading out after its owner stops drawing it). Shadows and the
+  focus ring: `ds::elevation`. `DECO_DS_GALLERY=components` shows them all in their states (live, plus pinned hover,
+  pressed, focus). Not on them yet: the ⌘K palette and the emoji picker (egui `Modal`), the composer's suggestion list,
+  the people pane's invite field, the doc editor and composer fields (their own shapes), card buttons
+  (`native_app.rs`, the card catalog's own look).
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
   (props, formats, `$file` state from a room's `data/<name>.json`) is `docs/card-charts.md`, the same file as in decocms/chat.
 - Apps (`src/apps.rs`, `src/bridge.rs`): room apps (`apps/<name>.html`, from `[[app:room/<name>]]` doc lines, app_open
@@ -459,6 +473,7 @@ HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO
 #   + DECO_PROBE=home_inbox_resolve (✓, Desfazer, ✓, sent once after 5 s) | home_inbox_toast | home_inbox_open, + DECO_SCREENSHOT=…
 DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
 DECO_DS_GALLERY=1 DECO_THEME=dark DECO_SCREENSHOT=/tmp/ds.png cargo run  # the design system: tokens, radius, type, spacing, tooltip (1440×900)
+DECO_DS_GALLERY=components DECO_SCREENSHOT=/tmp/c.png cargo run  # the primitives: button, icon button, menu, context menu, popover, input, textarea, dialog
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_NOTIFY_DEMO=1 "target/deco.chat Desktop.app/Contents/MacOS/deco-chat-desktop"  # sample waits: Dock badge 3, two banners; prints both at 5 s (no account touched)
 DECO_SWITCH_BENCH=1 <live env> cargo run --release     # prints ms from click to messages drawn: first visit, visited, visited
 DECO_CACHE_DIR=<dir> <live env> DECO_FRAMES=20 cargo run  # writes the room cache there; then a dead DECO_ORIGIN = the offline launch

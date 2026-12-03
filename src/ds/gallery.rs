@@ -2,13 +2,21 @@
 //! color token as a light | dark swatch pair, the radius scale, the type scale at each weight, the spacing unit and the
 //! tooltip (pinned open on each side; the page's theme shows it inverted).
 //! With DECO_SCREENSHOT it saves the PNG and exits (DECO_THEME picks the page's theme; the swatches show both).
+//! `DECO_DS_GALLERY=components`: the primitives (button, icon button, menu, context menu, popover, input, textarea,
+//! dialog) in each state, live (hover and keys work) with the states a pointer can't hold pinned.
 
+use super::button::{Button, Pin, Size, Variant};
+use super::dialog::{self, Dialog};
+use super::input::{self, Input};
+use super::menu::{Item, Kind, Menu};
+use super::popover::{self, Popover};
 use super::tokens::{self, COLOR_NAMES};
 use super::tooltip::{self, Side, Tip};
 use super::{font, italic, radius, sp, text, weight};
+use crate::icons::Icon;
 use crate::theme::Palette;
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align2, Color32, FontId, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontId, Rect, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 /// The window size the gallery is laid out for (points), used when DECO_SIZE is not set.
 pub const SIZE: [f32; 2] = [1440.0, 900.0];
@@ -17,7 +25,16 @@ pub fn enabled() -> bool {
     std::env::var_os("DECO_DS_GALLERY").is_some()
 }
 
+/// The components page (`DECO_DS_GALLERY=components`).
+pub fn components_page() -> bool {
+    std::env::var("DECO_DS_GALLERY").is_ok_and(|v| v == "components")
+}
+
 pub fn show(ui: &mut Ui, p: &Palette, dark: bool) {
+    if components_page() {
+        components(ui, p, dark);
+        return;
+    }
     let full = ui.max_rect();
     let painter = ui.painter().clone();
     painter.rect_filled(full, 0.0, p.background);
@@ -151,6 +168,208 @@ pub fn show(ui: &mut Ui, p: &Palette, dark: bool) {
     for (dx, dy, tip) in examples {
         tooltip::paint_static(&painter, trigger(pos2(left + dx, hy + dy)), &tip, p, bounds);
     }
+}
+
+/// Puts `b` at `at` (its own size); returns its width.
+fn put(ui: &mut Ui, at: egui::Pos2, b: Button) -> f32 {
+    let size = b.measure(ui);
+    ui.put(Rect::from_min_size(at, size), b);
+    size.x
+}
+
+fn components(ui: &mut Ui, p: &Palette, dark: bool) {
+    let ctx = ui.ctx().clone();
+    let full = ui.max_rect();
+    let painter = ui.painter().clone();
+    painter.rect_filled(full, 0.0, p.background);
+    let left = full.left() + sp(8.0);
+    let right = full.right() - sp(8.0);
+    let top = full.top() + sp(6.0);
+    painter.text(pos2(left, top), Align2::LEFT_TOP, "Components", font(text::XL2.size, weight::SEMIBOLD), p.foreground);
+    painter.text(
+        pos2(right, top + 8.0),
+        Align2::RIGHT_TOP,
+        format!("{} · src/ds/{{button,menu,popover,input,dialog}}.rs · live; pinned: hover, pressed, focus", if dark { "dark" } else { "light" }),
+        font(text::XS.size, weight::REGULAR),
+        p.muted_fg,
+    );
+    let mut y = top + text::XL2.line_height + sp(5.0);
+
+    // buttons: one row per variant, its states across
+    y = heading(&painter, p, left, y, "Button", "pill · 14/20 at 500 · 150 ms ease-out-cubic · press −1 px · disabled 40 % · focus ring 2 px +2");
+    let cols = ["rest", "hover", "pressed", "focus", "disabled", "selected"];
+    let col_x = |i: usize| left + 150.0 + i as f32 * 128.0;
+    for (i, c) in cols.iter().enumerate() {
+        painter.text(pos2(col_x(i), y), Align2::LEFT_TOP, *c, font(text::XS2.size, weight::MEDIUM), p.muted_fg);
+    }
+    y += 22.0;
+    let variants = [
+        ("default", Variant::Default, "Criar", false),
+        ("secondary", Variant::Secondary, "Copiar", false),
+        ("outline", Variant::Outline, "Cancelar", true),
+        ("ghost", Variant::Ghost, "Ver mais", false),
+        ("ghost-destructive", Variant::GhostDestructive, "Remover", false),
+        ("destructive", Variant::Destructive, "Apagar", false),
+        ("success", Variant::Success, "Marcar feito", false),
+        ("brand", Variant::Brand, "Começar", false),
+        ("link", Variant::Link, "Abrir", false),
+        ("tab", Variant::Tab, "Abertas", true),
+    ];
+    for (name, v, label, selectable) in variants {
+        painter.text(pos2(left, y + 8.0), Align2::LEFT_TOP, name, font(text::XS.size, weight::MEDIUM), p.foreground);
+        let mk = || Button::new(label).variant(v);
+        put(ui, pos2(col_x(0), y), mk());
+        put(ui, pos2(col_x(1), y), mk().pin(Pin::Hover));
+        put(ui, pos2(col_x(2), y), mk().pin(Pin::Pressed));
+        put(ui, pos2(col_x(3), y), mk().pin(Pin::Focus));
+        put(ui, pos2(col_x(4), y), mk().enabled(false));
+        if selectable {
+            put(ui, pos2(col_x(5), y), mk().selected(true));
+        }
+        y += 40.0;
+    }
+    // sizes and icon buttons
+    y += 6.0;
+    painter.text(pos2(left, y + 12.0), Align2::LEFT_TOP, "sizes", font(text::XS.size, weight::MEDIUM), p.foreground);
+    let mut x = col_x(0);
+    for (s, name) in [(Size::Xs, "xs 24"), (Size::Sm, "sm 28"), (Size::Default, "default 32"), (Size::Lg, "lg 40"), (Size::Xl, "xl 48")] {
+        let b = Button::new(name).variant(Variant::Outline).size(s).leading(Icon::Plus);
+        let h = s.height();
+        x += put(ui, pos2(x, y + (48.0 - h) / 2.0), b) + 10.0;
+    }
+    x += 16.0;
+    let more = Button::icon(Icon::MoreV, "Mais ações").tooltip_side(super::tooltip::Side::Bottom, 0.0);
+    x += put(ui, pos2(x, y + 10.0), more) + 10.0;
+    for (s, v) in [(Size::IconXs, Variant::Ghost), (Size::IconSm, Variant::Ghost), (Size::Icon, Variant::Ghost), (Size::IconSm, Variant::Outline), (Size::Icon, Variant::Default)] {
+        let b = Button::icon(Icon::MoreH, "Mais").variant(v).size(s);
+        let h = s.height();
+        let b = if v == Variant::Ghost && s == Size::Icon { b.pin(Pin::Hover) } else { b };
+        x += put(ui, pos2(x, y + (48.0 - h) / 2.0), b) + 10.0;
+    }
+
+    // live triggers: a dropdown and a glass popover (click them)
+    let ly = y + 58.0;
+    painter.text(pos2(left, ly + 8.0), Align2::LEFT_TOP, "live", font(text::XS.size, weight::MEDIUM), p.foreground);
+    let open = super::menu::is_open(&ctx, egui::Id::new("gallery_status"));
+    let b = Button::new("Status").variant(Variant::Outline).size(Size::Sm).trailing(Icon::ChevronDown).selected(open).tooltip("Abre um DropdownMenu").min_width(96.0);
+    let bs = b.measure(ui);
+    let trig = ui.put(Rect::from_min_size(pos2(col_x(0), ly), bs), b);
+    let trig = ui.interact(trig.rect, egui::Id::new("gallery_status"), egui::Sense::click()).union(trig);
+    super::menu::Dropdown::new(&trig).align(super::float::Align::Start).side(super::float::Side::Bottom, 4.0).min_width(180.0).show(|m| {
+        m.label("Status");
+        let _ = m.item(Item::new("A fazer").inset());
+        let _ = m.item(Item::new("Fazendo").current(true));
+        let _ = m.item(Item::new("Fixar (fica aberto)").keep_open());
+        if m.item(Item::new("Fechar")).clicked() {
+            m.close();
+        }
+    });
+    let b = Button::new("Popover glass").variant(Variant::Secondary).size(Size::Sm);
+    let bs = b.measure(ui);
+    let trig = ui.put(Rect::from_min_size(pos2(col_x(1) + 20.0, ly), bs), b);
+    Popover::toggle(&trig)
+        .configure(|pop| pop.variant(popover::Variant::Glass).side(super::float::Side::Bottom, 6.0).width(Some(240.0)).pad(vec2(14.0, 12.0)))
+        .show(|ui| {
+            ui.label(egui::RichText::new("Vidro: glass + rim + glass-shadow").color(p.foreground));
+            ui.add_space(8.0);
+            ui.add(Button::new("Ver tudo").variant(Variant::Ghost).size(Size::Sm).full_width());
+        });
+
+    // menus (right column)
+    let mx = left + 950.0;
+    let my = top + text::XL2.line_height + sp(5.0);
+    heading(&painter, p, mx, my, "Menu", "popover · border · shadow-md · r 10 · items 32");
+    let anchor = Rect::from_min_size(pos2(mx, my + 30.0), vec2(0.0, 0.0));
+    Menu::new(egui::Id::new("gallery_menu"), anchor).show(&ctx, |m| {
+        m.label("Mensagem");
+        let _ = m.item(Item::new("Copiar texto").icon(Icon::Copy).shortcut("⌘C"));
+        let _ = m.item(Item::new("Responder em thread").icon(Icon::Branch).pin_highlight());
+        let _ = m.item(Item::new("Editar").icon(Icon::Pencil).enabled(false));
+        m.submenu(Item::new("Mover").icon(Icon::Folder), |m| {
+            let _ = m.item(Item::new("Clientes"));
+            let _ = m.item(Item::new("Interno"));
+        });
+        m.separator();
+        let _ = m.item(Item::new("Banners").checked(true));
+        let _ = m.item(Item::new("Som").checked(false));
+        m.separator();
+        let _ = m.item(Item::new("Apagar").icon(Icon::Trash).destructive());
+    });
+    let cx = mx + 250.0;
+    painter.text(pos2(cx, my + 30.0), Align2::LEFT_TOP, "context · r 8 · items r 6", font(text::XS.size, weight::MEDIUM), p.muted_fg);
+    Menu::new(egui::Id::new("gallery_context"), Rect::from_min_size(pos2(cx, my + 50.0), Vec2::ZERO)).kind(Kind::Context).show(&ctx, |m| {
+        let _ = m.item(Item::new("Silenciar"));
+        let _ = m.item(Item::new("Marcar como lida").pin_highlight());
+        let _ = m.item(Item::new("Sair da sala").destructive().pin_highlight());
+    });
+
+    // popover with inputs
+    let py = my + 360.0;
+    heading(&painter, p, mx, py, "Popover", "r 16 · p 16 · w 288");
+    let mut a = String::from("Planejamento");
+    let pop = Popover::new(egui::Id::new("gallery_popover"), Rect::from_min_size(pos2(mx, py + 26.0), Vec2::ZERO)).align(super::float::Align::Start).show(&ctx, |ui| {
+        ui.label(egui::RichText::new("Fixar um link").font(font(text::SM.size, weight::MEDIUM)).color(p.foreground));
+        ui.add_space(8.0);
+        Input::new(&mut a).id(egui::Id::new("gallery_pop_input")).show(ui);
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.add(Button::new("Fixar").size(Size::Sm));
+            ui.add(Button::new("Cancelar").variant(Variant::Ghost).size(Size::Sm));
+        });
+    });
+    let _ = (pop.inner, pop.rect, pop.dismissed); // pinned open: nothing closes it
+
+    // inputs (left, under the buttons)
+    let iy = y + 108.0;
+    heading(&painter, p, left, iy, "Input · Textarea", "36 · r 10 · shadow-edge · hover sidebar · focus ring · invalid");
+    let fields = [("rest", false, false, false), ("focus", true, false, false), ("invalid", false, true, false), ("disabled", false, false, true)];
+    for (i, (name, focus, invalid, disabled)) in fields.into_iter().enumerate() {
+        let x = left + i as f32 * 220.0;
+        painter.text(pos2(x, iy + 28.0), Align2::LEFT_TOP, name, font(text::XS2.size, weight::MEDIUM), p.muted_fg);
+        let mut s = if i == 0 { String::new() } else { String::from("deco.cx") };
+        let r = Rect::from_min_size(pos2(x, iy + 48.0), vec2(200.0, 36.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+            ui.add_enabled_ui(!disabled, |ui| {
+                let mut f = Input::new(&mut s).hint("Nome da pasta").id(egui::Id::new(("gallery_input", i))).invalid(invalid);
+                if focus {
+                    f = f.pin_focus();
+                }
+                f.show(ui);
+            });
+        });
+    }
+    let mut t = String::from("O que é e com quem?\nViagem pra SP com o time");
+    let r = Rect::from_min_size(pos2(left, iy + 100.0), vec2(420.0, input::AREA_MIN_H));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+        Input::area(&mut t).id(egui::Id::new("gallery_area")).show(ui);
+    });
+    let mut s = String::new();
+    let r = Rect::from_min_size(pos2(left + 440.0, iy + 100.0), vec2(200.0, 32.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+        Input::new(&mut s).size(input::Size::Sm).width(200.0).hint("sm 32").id(egui::Id::new("gallery_sm")).show(ui);
+    });
+
+    // dialog over a scrim box (bottom right)
+    let dbox = Rect::from_min_max(pos2(mx - 20.0, py + 250.0), pos2(right, full.bottom() - sp(4.0)));
+    painter.text(pos2(dbox.left(), dbox.top() - 20.0), Align2::LEFT_TOP, "Dialog · glass · r 18 · p 24 · title 22/500", font(text::XS.size, weight::MEDIUM), p.muted_fg);
+    painter.rect_filled(dbox, radius::LG, p.sidebar);
+    for k in 0..6 {
+        painter.text(pos2(dbox.left() + 16.0, dbox.top() + 14.0 + k as f32 * 22.0), Align2::LEFT_TOP, "Sala principal · mensagens por trás do vidro", font(text::SM.size, weight::REGULAR), p.muted_fg);
+    }
+    painter.rect_filled(dbox, radius::LG, if dark { tokens::DARK.scrim } else { tokens::LIGHT.scrim });
+    let d = Dialog::new("gallery_dialog")
+        .busy(false)
+        .title("Apagar mensagem?")
+        .description("Ela some para todo mundo e fica \"Mensagem apagada\" no lugar.")
+        .width(dbox.width() - 48.0)
+        .preview(dbox.center())
+        .show(&ctx, |ui| {
+            dialog::footer(ui, |ui| {
+                ui.add(Button::new("Apagar").variant(Variant::Destructive));
+                ui.add(Button::new("Cancelar").variant(Variant::Outline));
+            });
+        });
+    let _ = (d.inner, d.close); // pinned open
 }
 
 fn heading(painter: &egui::Painter, p: &Palette, left: f32, y: f32, title: &str, note: &str) -> f32 {

@@ -2,7 +2,15 @@
 //! color tokens (light/dark), the radius, type and weight scales as the web redefines them, and the spacing unit.
 //! `theme::Palette` reads its colors from here; new code takes radii, sizes and weights from here too.
 
+pub mod button;
+pub mod dialog;
+pub mod elevation;
+pub mod float;
 pub mod gallery;
+pub mod input;
+pub mod menu;
+pub mod motion;
+pub mod popover;
 pub mod tokens;
 pub mod tooltip;
 
@@ -30,6 +38,15 @@ pub fn font(size: f32, w: u16) -> FontId {
 /// Inter Italic at 400 (the web's `italic`; egui's `.italics()` only slants the regular).
 pub fn italic(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(ITALIC_FAMILY.into()))
+}
+
+/// The color tokens of the context's current theme.
+pub fn colors(ctx: &egui::Context) -> &'static tokens::Colors {
+    if is_dark(ctx) { &tokens::DARK } else { &tokens::LIGHT }
+}
+
+pub fn is_dark(ctx: &egui::Context) -> bool {
+    ctx.theme() == egui::Theme::Dark
 }
 
 /// Tailwind spacing: `sp(3.0)` = `p-3` = 12 px.
