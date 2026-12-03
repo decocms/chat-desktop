@@ -16,7 +16,7 @@ use crate::live_ui;
 use crate::rail::{self, Hit, Intent, Item, Shape, Source};
 use crate::theme::Palette;
 use crate::{App, View, avatar};
-use egui::{Color32, CornerRadius, Id, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use egui::{Color32, Id, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -206,10 +206,10 @@ impl App {
         let turning = live_ui::rail_badges(painter, tile, row.left(), r, selected, star, p, &mut self.hits) && !still;
         if selected {
             let bar = Rect::from_min_size(pos2(row.left(), row.center().y - 12.0), vec2(3.0, 24.0));
-            painter.rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, p.foreground);
+            live_ui::rail_mark(painter, bar, p.foreground);
         } else if resp.hovered() && r.unread.is_none() && self.rail_ui.drag.is_none() {
             let bar = Rect::from_min_size(pos2(row.left(), row.center().y - 4.0), vec2(4.0, 8.0));
-            painter.rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, p.muted_fg);
+            live_ui::rail_mark(painter, bar, p.muted_fg);
         }
         let muted = self.notify.muted(&r.room_id);
         let tip = if muted { format!("{}\n{}", live_ui::rail_tip(r), tr("Notificações silenciadas")) } else { live_ui::rail_tip(r) };
@@ -302,7 +302,7 @@ impl App {
             live_ui::rail_badges(painter, head, edge, &sig, selected, star, p, &mut self.hits);
             if selected {
                 let bar = Rect::from_min_size(pos2(edge, head.center().y - 12.0), vec2(3.0, 24.0));
-                painter.rect_filled(bar, CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, p.foreground);
+                live_ui::rail_mark(painter, bar, p.foreground);
             }
         }
         let n = rooms.len().to_string();
