@@ -145,7 +145,7 @@ impl App {
         let s = shown(r, dm, own_dm, &self.me_email());
         let id = r.room_id.clone();
         if m.item(MenuItem::new(tr("Marcar como lido")).icon(Icon::CircleCheck).enabled(s.read)).clicked() {
-            self.mark_read(&id);
+            self.room_menu_mark_read(&id);
         }
         if s.edit {
             m.separator();
@@ -181,7 +181,7 @@ impl App {
     }
 
     /// "Marcar como lido": the dot goes now (the local `seen`); the server keeps it for your other devices.
-    fn mark_read(&mut self, id: &str) {
+    fn room_menu_mark_read(&mut self, id: &str) {
         for r in self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.own_dm_ref.iter_mut()).filter(|r| r.room_id == id) {
             (r.unread, r.fresh, r.new_messages) = (None, 0, 0);
         }
