@@ -2,7 +2,7 @@
 //! room-sidebar/AgentPresenceRows.svelte): a card with "Convidar pessoas" (→ an email field) and "Aberta pra @<domain>"
 //! (a switch: `POST /api/books/<id>/org {open}` as the person, read with `GET` of the same route, which also says the
 //! domain), then Online — N / Offline — N / Convidados — N, each person with a presence dot and, under them, their
-//! agents (`GET /api/books/<id>/agents`, refetched on `/ws-me` `agents`): model · repo, @name, "ouvindo" or when seen,
+//! agents (`GET /api/books/<id>/agents`, refetched on `/realtime` `agents`): model · repo, @name, "ouvindo" or when seen,
 //! and a context bar. Presence, invites and both reads are live only; without a person session it is the member list.
 //! Row actions as the web's (people/PeoplePanel.svelte, api.ts), as the person over HTTP: a name opens your DM with
 //! them (`POST /api/friends`, `open_dm`, also behind a message author's photo and name); on hover, an invite's "copiar" (the invite message to the clipboard) and "reenviar"

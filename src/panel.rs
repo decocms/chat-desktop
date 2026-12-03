@@ -4,7 +4,7 @@
 //! Drawn as a macOS menu bar extra (Control Center, Wi-Fi): a plain neutral surface, 13 pt text, 11 pt grey section
 //! headers, hairline separators, rows that highlight in the system accent like NSMenu items. What it shows and where
 //! each line comes from:
-//! - header: you (/api/me name and photo, Online/Offline from `/ws-me`) over the core's info lines (its leading
+//! - header: you (/api/me name and photo, Online/Offline from `/realtime`) over the core's info lines (its leading
 //!   disabled items: the signed-in account, the version);
 //! - "Esperando você": the 3 newest /api/me waits (the count: all of them);
 //! - "Salas recentes": the 3 rooms with the newest activity, their last line (/api/me last_by_name/last_text);

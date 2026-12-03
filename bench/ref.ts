@@ -93,27 +93,19 @@ export function seeder(base: string, page: any) {
     if (!r.ok) throw new Error(`create room ${r.status}`);
     return ((await r.json()) as { id: string }).id;
   }
-  /** Room commands as the person, over the room socket (as decocms/chat scripts/screens.ts does). */
+  /** Room commands as the person, one `room.command` each over POST /api/rpc (the content API: the room socket
+   *  /ws/<room> is deprecated, decocms/chat#794), in order. */
   async function commands(room: string, list: object[]) {
     await page.goto(`${base}/b/${room}`, { waitUntil: "networkidle" });
     await page.evaluate(async ({ room, list }: { room: string; list: object[] }) => {
-      const ws = new WebSocket(`${location.origin.replace(/^http/, "ws")}/ws/${room}`);
-      await new Promise((ok, fail) => ((ws.onopen = ok), (ws.onerror = fail)));
-      for (const [id, c] of list.entries()) {
-        const { t, ...params } = c as { t: string };
-        const done = new Promise<void>((ok, fail) => {
-          const on = (e: MessageEvent) => {
-            const f = JSON.parse(String(e.data));
-            if (f.id !== id) return;
-            ws.removeEventListener("message", on);
-            f.error ? fail(new Error(`${t}: ${f.error.message}`)) : ok();
-          };
-          ws.addEventListener("message", on);
+      for (const [id, command] of list.entries()) {
+        const r = await fetch("/api/rpc", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id, method: "room.command", params: { room, command } }),
         });
-        ws.send(JSON.stringify({ jsonrpc: "2.0", id, method: t, params }));
-        await done;
+        const f = await r.json().catch(() => ({ error: { message: `HTTP ${r.status}` } }));
+        if (f.error) throw new Error(`${(command as { t: string }).t}: ${f.error.message}`);
       }
-      ws.close();
     }, { room, list });
   }
   /** A loopback OAuth/PKCE agent token (scope rooms), the flow of decocms/chat scripts/test-mcp.ts testAgent. */

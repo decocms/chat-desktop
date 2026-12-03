@@ -3,7 +3,7 @@
 //! reaches us over wry's IPC (INIT_JS); answers go back as `message` events from `parent` (apps::reply).
 //! - Room apps (`apps/<name>.html`) get the room tools (`deco_chat_*`, old `vibebook_*` names too): reads answer at
 //!   once; post, add_task, task_status and call_connection ask the person first ("Este app quer …, como você:"), then
-//!   go as the person (room socket, /api). Connection apps (MCP apps of a room connection) call their own connection.
+//!   go as the person (`room.command`, /api). Connection apps (MCP apps of a room connection) call their own connection.
 //! - ui/initialize gives the web's host context (theme, locale, time zone, user, room, toolInfo, compose); a change is
 //!   `ui/notifications/host-context-changed`. After `initialized`: tool-input `{}`, then tool-result (room apps: the
 //!   room read; connection apps: their tool called with `{}`).
@@ -35,7 +35,7 @@ const MAX: usize = 16;
 /// Background work the host does for the app, as the person (main.rs runs it off the UI thread with `run`).
 #[derive(Debug, Clone)]
 pub enum Work {
-    /// A room command over a room socket (`{"t": …}`); the tool's output is `ok` once the room took it.
+    /// A room command (`room.command`) (`{"t": …}`); the tool's output is `ok` once the room took it.
     Cmd { cmd: Value, ok: &'static str },
     /// GET a JSON route of the API (the report metrics): its body is the tool's output.
     Get(String),
@@ -329,7 +329,7 @@ impl Bridge {
         self.post(id, &text, h.thread, h, Shape::Message)
     }
 
-    /// deco_chat_post (and ui/message): asked, then `msg` on the room socket as the person.
+    /// deco_chat_post (and ui/message): asked, then `msg` by `room.command` as the person.
     fn post(&mut self, id: Value, text: &str, thread: &str, h: &Host, shape: Shape) -> Vec<Do> {
         let text: String = text.trim().chars().take(4000).collect();
         let cancel = if shape == Shape::Message { json!({"isError": true}) } else { tool_error("the person cancelled") };
@@ -414,7 +414,7 @@ impl Bridge {
 pub fn run(work: Work, origin: &str, room: &str) -> Value {
     let conns = |p: &mut crate::person::Person| p.get(&format!("/api/books/{room}/connections"));
     let r = crate::person::with(origin, |p| match work {
-        Work::Cmd { cmd, ok } => p.command(room, "main", cmd).map(|_| tool_output(json!(ok))),
+        Work::Cmd { cmd, ok } => p.command(room, cmd).map(|_| tool_output(json!(ok))),
         Work::Get(path) => p.get(&path).map(tool_output),
         Work::Connections => conns(p).map(|v| {
             let list: Vec<Value> = v["connections"].as_array().into_iter().flatten().map(|c| json!({"id": c["id"], "title": c["title"], "scope": c["scope"], "tools": c["tools"]})).collect();

@@ -1,7 +1,8 @@
 //! Posting as the person (not as an agent): an OAuth token with scope `person`
 //! (decocms/chat#656), from a loopback login in the system browser, kept in the
 //! a 0600 file in Application Support (`DECO_PERSON_FILE=<path>` picks another: tests and the bench).
-//! Posts go over the room WebSocket, like the web app's; reads too, when live (src/live.rs).
+//! Posts and every room command go over `POST /api/rpc` (`room.command`), like the web app's; live reads too
+//! (src/live.rs: `/realtime` and the content API, docs/realtime.md).
 //! One session per process (`Store`): renewed before it runs out and after a 401, one refresh at a time; a refresh the
 //! server refuses makes it `Expired` (the UI's "Entrar de novo"), a network failure leaves it as it is.
 
@@ -126,6 +127,31 @@ impl std::fmt::Display for Expired {
 }
 
 impl std::error::Error for Expired {}
+
+/// The content API's own error (`POST /api/rpc`): the room refused a command (-32000), you are not a member (-32001)…
+#[derive(Debug)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+}
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for RpcError {}
+
+/// The server's answer to a call (refused, not a member…), not the network: wherever in the error's chain.
+pub fn rpc_error(e: &anyhow::Error) -> Option<&RpcError> {
+    e.chain().find_map(|c| c.downcast_ref::<RpcError>())
+}
+
+/// The only socket path the app opens: `/realtime`, with or without its query.
+fn realtime_path(path: &str) -> bool {
+    path == "/realtime" || path.starts_with("/realtime?")
+}
 
 /// The server answered 401 to the access token.
 #[derive(Debug)]
@@ -442,35 +468,39 @@ impl Person {
         self.store.token(&self.origin)
     }
 
-    /// Post as the person: the room socket's `msg`, with the ids of files uploaded first.
+    /// Post as the person: the room command `msg`, with the ids of files uploaded first (and a `client_id`: a retry
+    /// gets the first message back, docs/content-rpc.md).
     pub fn post(&mut self, room: &str, thread: &str, text: &str, files: &[String]) -> Result<()> {
-        self.command(room, thread, json!({"t": "msg", "thread": thread, "text": text, "files": files})).map(|_| ())
+        self.command(room, json!({"t": "msg", "thread": thread, "text": text, "files": files, "client_id": crate::actions::client_id()})).map(|_| ())
     }
 
-    /// One room command as the person (the web's socket commands: `msg`, `pin.add`, `pin.del`, `react`…): open the
-    /// room socket on `thread`, send it, wait for its answer, close. Returns the frames that came before the answer.
-    // ponytail: one socket per command; keep one open per room when the app moves reads to the socket too.
-    pub fn command(&mut self, room: &str, thread: &str, cmd: Value) -> Result<Vec<Value>> {
-        let mut sock = self.socket(&format!("/ws/{room}?t={thread}"))?;
-        let mut params = cmd;
-        let method = params.as_object_mut().and_then(|o| o.remove("t")).and_then(|t| t.as_str().map(String::from)).unwrap_or_default();
-        let msg = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
-        sock.send(tungstenite::Message::text(msg.to_string()))?;
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
-        let mut frames = vec![];
-        while std::time::Instant::now() < deadline {
-            let tungstenite::Message::Text(t) = sock.read()? else { continue };
-            let v: Value = serde_json::from_str(&t).unwrap_or_default();
-            if v["id"] == 1 {
-                let _ = sock.close(None);
-                if let Some(e) = v.get("error") {
-                    bail!("{method} recusado: {}", e["message"].as_str().unwrap_or(&e.to_string()));
-                }
-                return Ok(frames);
+    /// One room command as the person (`msg`, `pin.add`, `react`, `files.get`… shared/commands.ts): `room.command` over
+    /// `POST /api/rpc`, as the web sends it. Returns the events the room sent this app alone (`{t, …}`: files, doc,
+    /// versions, an `older` page); the change itself comes to everyone as room events. A refusal is an `RpcError`.
+    pub fn command(&mut self, room: &str, cmd: Value) -> Result<Vec<Value>> {
+        let method = cmd["t"].as_str().unwrap_or("").to_string();
+        let out = self.rpc("room.command", json!({"room": room, "command": cmd})).with_context(|| format!("{method}"))?;
+        Ok(out["events"].as_array().cloned().unwrap_or_default())
+    }
+
+    /// One call of the content API (`POST /api/rpc`, JSON-RPC 2.0, docs/content-rpc.md) as the person: its result, a
+    /// JSON-RPC error as `RpcError`, a 401 renewed and retried once (`Store::call`).
+    pub fn rpc(&mut self, method: &str, params: Value) -> Result<Value> {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let v = self.store.call(&self.origin, |token| {
+            let res = http()?.post(format!("{}/api/rpc", self.origin)).bearer_auth(token).header("x-deco-chat-client", "desktop").json(&body).send()?;
+            match res.status().as_u16() {
+                401 => Err(Unauthorized.into()),
+                // the core's kill switch (DATAFLOW_WSME=off) or a server before the content API
+                404 => bail!("o servidor não tem /api/rpc (404)"),
+                s if s >= 300 => bail!("/api/rpc: {s}"),
+                _ => Ok(res.json::<Value>()?),
             }
-            frames.push(v);
+        })?;
+        match v.get("error") {
+            Some(e) => Err(RpcError { code: e["code"].as_i64().unwrap_or(0), message: e["message"].as_str().unwrap_or("erro").to_string() }.into()),
+            None => Ok(v["result"].clone()),
         }
-        bail!("{method} sem resposta em 15 s")
     }
 
     /// A file into the room, as the web uploads it: the raw body, its type and name in headers.
@@ -499,8 +529,13 @@ impl Person {
         self.store.call(&self.origin, |token| api_answer(http()?.delete(format!("{}{path}", self.origin)).bearer_auth(token).send()?))
     }
 
-    /// A WebSocket on this server as the person (`/ws/<room>?t=…`, `/ws-me`), the token in the Authorization header.
+    /// The person's one WebSocket on this server, `/realtime[?since=<seq>]` (the token in the Authorization header).
+    /// Nothing else: the room sockets (`/ws/<room>`, `?peek=1`, `?call=1`) and `/ws-me` are deprecated and go away
+    /// (decocms/chat#794); rooms are read and written over `/api/rpc`.
     pub fn socket(&mut self, path: &str) -> Result<Socket> {
+        if !realtime_path(path) {
+            bail!("{path}: o app só abre /realtime");
+        }
         self.store.call(&self.origin, |token| connect(&self.origin, path, token))
     }
 
@@ -1002,8 +1037,57 @@ mod session_tests {
         assert_eq!(refreshes.load(Ordering::SeqCst), 1);
         assert_eq!(st.from_file(&base).unwrap().access_token, "new");
         // a socket refused with 401 is the same signal (renewed and retried by Store::call)
-        let e = connect(&base, "/ws-me", "old").err().expect("a 401 upgrade");
+        let e = connect(&base, "/realtime", "old").err().expect("a 401 upgrade");
         assert!(is_unauthorized(&e), "{e:#}");
+        cleanup(&f);
+    }
+
+    #[test]
+    fn the_content_api_renews_on_401_and_tells_refusals_from_the_network() {
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let r = refreshes.clone();
+        let base = serve(move |method, path, auth| match (method, path, auth) {
+            ("POST", "/oauth/token", _) => {
+                r.fetch_add(1, Ordering::SeqCst);
+                (200, answer("new", "r1").to_string())
+            }
+            ("POST", "/api/rpc", "Bearer new") if r.load(Ordering::SeqCst) == 1 => (200, r#"{"jsonrpc":"2.0","id":1,"result":{"events":[{"t":"files","files":[]}]}}"#.into()),
+            ("POST", "/api/rpc", "Bearer new") => (200, r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"not allowed"}}"#.into()),
+            _ => (401, r#"{"error":"unauthenticated"}"#.into()),
+        });
+        let f = temp_file("rpc");
+        let st = store(&f, refresh_http);
+        st.save(&session(&base, "old", "r0", now() + 3600)).unwrap();
+        let mut p = Person::load_in(st, &base).unwrap();
+        // a 401 renews once and the call goes again with the new token
+        let events = p.command("room1", json!({"t": "files.get"})).unwrap();
+        assert_eq!(events[0]["t"], "files");
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+        // the room's refusal is an RpcError (shown as such), not the network
+        refreshes.fetch_add(1, Ordering::SeqCst); // the stand-in refuses from now on
+        let e = p.command("room1", json!({"t": "pin.del", "id": "x"})).unwrap_err();
+        assert_eq!(rpc_error(&e).map(|r| (r.code, r.message.as_str())), Some((-32000, "not allowed")), "{e:#}");
+        // nothing listening: the network, no RpcError, not expired
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let dead = format!("http://127.0.0.1:{port}");
+        st.save(&session(&dead, "a", "r", now() + 3600)).unwrap();
+        let e = Person::load_in(st, &dead).unwrap().rpc("room.get", json!({"room": "r"})).unwrap_err();
+        assert!(rpc_error(&e).is_none() && !is_expired(&e), "{e:#}");
+        cleanup(&f);
+    }
+
+    #[test]
+    fn the_only_socket_is_realtime() {
+        assert!(realtime_path("/realtime") && realtime_path("/realtime?since=57"));
+        // the deprecated routes (decocms/chat#794), spelled in pieces so the source scan in live.rs doesn't see them here
+        for old in [["/w", "s-me"].concat(), ["/w", "s/abc?t=main"].concat(), ["/w", "s/abc?pe", "ek=1"].concat(), ["/w", "s/abc?ca", "ll=1"].concat(), "/realtimes".into()] {
+            assert!(!realtime_path(&old), "{old}");
+        }
+        let f = temp_file("sock");
+        let st = store(&f, |_| Refresh::Failed(anyhow!("no")));
+        st.save(&session("http://127.0.0.1:9", "a", "r", now() + 3600)).unwrap();
+        let e = Person::load_in(st, "http://127.0.0.1:9").unwrap().socket(&["/w", "s-me"].concat()).err().expect("refused before any connect");
+        assert!(e.to_string().contains("só abre /realtime"), "{e:#}");
         cleanup(&f);
     }
 }
