@@ -2,6 +2,7 @@
 //! color tokens (light/dark), the radius, type and weight scales as the web redefines them, and the spacing unit.
 //! `theme::Palette` reads its colors from here; new code takes radii, sizes and weights from here too.
 
+pub mod badge;
 pub mod button;
 pub mod dialog;
 pub mod elevation;
