@@ -528,7 +528,7 @@ fn rooms(books: &[Value], seen: &HashMap<String, i64>, waits: &[Value]) -> Vec<R
 
 /// The home sidebar's DMs (web home/model.ts dmEntries): your own DM's id, then the ones you have talked in, newest
 /// first, each titled with the other person's name, with their email.
-fn dms(me: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> (String, Vec<(RoomRef, String)>) {
+fn dms(me: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> (String, Option<RoomRef>, Vec<(RoomRef, String)>) {
     let who = crate::inbox::Who::from_me(me);
     let books = me["books"].as_array().map(Vec::as_slice).unwrap_or_default();
     let mut talked: Vec<(RoomRef, String)> = books
@@ -541,7 +541,9 @@ fn dms(me: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> (String, Vec
         })
         .collect();
     talked.sort_by_key(|(r, _)| std::cmp::Reverse(r.last_activity.parse::<i64>().unwrap_or(0)));
-    (who.dm, talked)
+    // your own DM's row ("Você"): rooms() leaves every DM out, so it is built here
+    let own = books.iter().find(|b| b["id"].as_str() == Some(who.dm.as_str())).map(|b| room_ref(b, seen, waits));
+    (who.dm, own, talked)
 }
 
 /// One /api/me book as a list row: its unread state, waits, busy_until and call.
@@ -582,7 +584,7 @@ pub enum Out {
     Room(Room),
     Rooms(Vec<RoomRef>),
     /// /api/me's DMs, for the home sidebar (`dms`): your own DM's id, and the ones you have talked in.
-    Dms { own: String, talked: Vec<(RoomRef, String)> },
+    Dms { own: String, own_ref: Option<RoomRef>, talked: Vec<(RoomRef, String)> },
     /// `/ws-me` `presence` (src/person.ts): who of your contacts is online; `all` replaces what was known.
     Presence { people: Vec<(String, bool)>, all: bool },
     /// /api/me's `folders` (yours on the rail; none from a server before folders), sent just before its `Rooms`.
@@ -1134,8 +1136,8 @@ impl<F: Fn(Out)> Worker<F> {
                     (self.on)(Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()));
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
                     (self.on)(Out::Contacts(contacts(&me)));
-                    let (own, talked) = dms(&me, &self.seen, &self.waits);
-                    (self.on)(Out::Dms { own, talked });
+                    let (own, own_ref, talked) = dms(&me, &self.seen, &self.waits);
+                    (self.on)(Out::Dms { own, own_ref, talked });
                     self.me_raw = me;
                     // what you see changed: the open home's Inbox too (the same trigger), not more often than INBOX_GAP
                     if self.home && self.inbox_due.is_none() {
@@ -1269,8 +1271,9 @@ mod tests {
                 {"id": "room", "title": "Vendas", "members": "ana@x.test,bia@x.test", "updated_at": 99},
             ],
         });
-        let (own, talked) = dms(&me, &HashMap::new(), &[]);
+        let (own, own_ref, talked) = dms(&me, &HashMap::new(), &[]);
         assert_eq!(own, "dself");
+        assert_eq!(own_ref.map(|r| r.last_activity), Some("50".into()), "your own DM's row has its time");
         let rows: Vec<_> = talked.iter().map(|(r, e)| (r.room_id.as_str(), r.title.as_str(), e.as_str())).collect();
         assert_eq!(rows, [("dcau", "cau@x.test", "cau@x.test"), ("dbia", "Bia Lima", "bia@x.test")], "newest first, named, no rooms, not yours");
         assert_eq!(talked[1].0.unread.as_deref(), Some("human"));

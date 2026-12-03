@@ -112,7 +112,7 @@ enum Ev {
     Name(String),
     Inbox(Vec<RoomRef>),
     /// The home sidebar's DMs (live.rs `Out::Dms`): your own DM's id, the ones you have talked in.
-    Dms(String, Vec<(RoomRef, String)>),
+    Dms(String, Option<RoomRef>, Vec<(RoomRef, String)>),
     /// Who of your contacts is online (live.rs `Out::Presence`).
     Presence(Vec<(String, bool)>, bool),
     Room(Room),
@@ -208,7 +208,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Name(n) => Ev::Name(n),
                     live::Out::Room(r) => Ev::Room(r),
                     live::Out::Rooms(r) => Ev::Inbox(r),
-                    live::Out::Dms { own, talked } => Ev::Dms(own, talked),
+                    live::Out::Dms { own, own_ref, talked } => Ev::Dms(own, own_ref, talked),
                     live::Out::Presence { people, all } => Ev::Presence(people, all),
                     live::Out::Folders(f) => Ev::Folders(f),
                     live::Out::Error(e) => Ev::Error(e),
@@ -426,6 +426,10 @@ struct App {
     /// titled with the other person's name, with their email.
     own_dm: String,
     dms: Vec<(RoomRef, String)>,
+    /// Your own DM's row (its last line, time, unread), for DmNav's "Você".
+    own_dm_ref: Option<RoomRef>,
+    /// The sidebar inbox's search field is open (closed again on a room switch).
+    inbox_search: bool,
     /// Your contacts online now (`/ws-me` presence): the DM rows' dots.
     online: std::collections::HashSet<String>,
     /// Your folders on the rail (/api/me `folders`).
@@ -516,7 +520,6 @@ struct App {
     /// DECO_FRAMES: the UI's time per frame.
     frame_times: Vec<Duration>,
     born: Instant,
-    /// The thread bar's search, unfolded from its icon in a narrow window.
     /// Room writes in flight and their UI state (reply, edit, popups, confirms): src/actions.rs.
     acts: actions::Acts,
     /// The composer's files, suggestions, emoji picker and per-thread drafts (composer.rs).
@@ -680,6 +683,8 @@ impl App {
             rooms: cache.rooms,
             own_dm: String::new(),
             dms: vec![],
+            own_dm_ref: None,
+            inbox_search: false,
             online: Default::default(),
             folders: cache.folders,
             rail_ui: folders::RailUi::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default()),
@@ -850,6 +855,9 @@ impl App {
 
     /// The open room goes to the cache and `id` comes out of it as it was last seen (None: never seen, the skeleton).
     fn swap_room(&mut self, id: &str) {
+        // the inbox's search is this room's: another room or a DM starts without it
+        self.search.clear();
+        self.inbox_search = false;
         if let Some(old) = self.room.take() {
             self.cache.put(old, true);
         }
@@ -1020,7 +1028,7 @@ impl App {
                         if !self.me.is_empty() {
                             // another account than the cached one: drop its rooms (its disk cache stays under its email)
                             self.rooms.clear();
-                            (self.own_dm, self.dms) = Default::default();
+                            (self.own_dm, self.own_dm_ref, self.dms) = Default::default();
                             self.room = None;
                             self.my_name.clear();
                             self.notify.forget();
@@ -1050,7 +1058,7 @@ impl App {
                 }
                 Ev::Name(n) => self.my_name = n,
                 Ev::Contacts(c) => self.contacts = c,
-                Ev::Dms(own, talked) => (self.own_dm, self.dms) = (own, talked),
+                Ev::Dms(own, own_ref, talked) => (self.own_dm, self.own_dm_ref, self.dms) = (own, own_ref, talked),
                 Ev::Presence(people, all) => {
                     if all {
                         self.online.clear();
@@ -1330,8 +1338,6 @@ fn face(ui: &mut egui::Ui, email: &str, size: f32) -> (egui::Rect, bool) {
     (rect, avatar::paint(ui.ctx(), ui.painter(), rect, email))
 }
 
-/// (name, email) of a `from` ("Name <email>" or a bare email): the room's name for them, else the email's local part,
-/// as the web's roomName.
 /// The web's `<Button variant="tab">` (h-8, px-3 with its icon, gap-2, 14/500, rounded-full): muted, `accent` on
 /// hover, `card` + the edge shadow while its pane is open; a muted count after the label (Doc's d/n). No tooltip:
 /// it shows its text.
@@ -1391,11 +1397,15 @@ fn msg_ms(m: &Message) -> i64 {
 
 fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collections::HashSet<&str>) -> Vec<InboxLine> {
     let unread = room.live.as_ref().map(|l| &l.unread);
+    // your read point (inbox.ts: your person receipt, else yours without an agent): an @ older than it is read
+    let read = room.live.as_ref().map_or(0, |l| {
+        l.receipts.iter().find(|r| r.email == me && r.person).or_else(|| l.receipts.iter().find(|r| r.email == me && r.kind.is_none())).map_or(0, |r| r.read)
+    });
     room.epics
         .iter()
         .map(|e| {
             let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(e.id.as_str())).collect();
-            let (mut wrote, mut agent_wrote, mut mentioned) = (false, false, false);
+            let (mut wrote, mut agent_wrote, mut mentioned, mut mentioned_new) = (false, false, false, false);
             for m in &msgs {
                 let author = person(&m.from).1;
                 if author == me && !m.by_agent {
@@ -1404,6 +1414,7 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                     agent_wrote = true;
                 } else if inbox::ats(&m.text, handles) {
                     mentioned = true;
+                    mentioned_new |= m.id > read;
                 }
             }
             let is_unread = unread.is_some_and(|u| u.contains(&e.id));
@@ -1429,10 +1440,11 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 status: e.status.clone(),
                 done,
                 need,
-                mention: mentioned && is_unread,
+                mention: mentioned_new && is_unread,
                 unread: is_unread,
                 for_you: !done && (wrote || mentioned || agent_wrote || need),
-                at: msgs.last().map(|m| msg_ms(m)).or(e.created.map(|c| c as i64)).unwrap_or(0),
+                // ms: `created` may come in seconds from an older server
+                at: msgs.last().map(|m| msg_ms(m)).or(e.created.map(|c| if c < 1e12 { (c * 1000.0) as i64 } else { c as i64 })).unwrap_or(0),
                 last,
                 progress,
             }
@@ -1571,7 +1583,7 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
     };
     let it = Item {
         title: &e.title,
-        time: (e.at > 0).then(|| live_ui::ago(e.at)),
+        time: (e.at > 0).then(|| short_ago(e.at, live_ui::now_ms())),
         strong,
         muted: e.done,
         done: e.done,
@@ -1601,6 +1613,8 @@ fn short_ago(ts: i64, now: i64) -> String {
     }
 }
 
+/// (name, email) of a `from` ("Name <email>" or a bare email): the room's name for them, else the email's local part,
+/// as the web's roomName.
 fn person(from: &str) -> (String, String) {
     let (n, e) = split_from(from);
     if e.is_empty() { (n.split('@').next().unwrap_or(n).to_string(), n.to_string()) } else { (n.to_string(), e.to_string()) }
@@ -2601,9 +2615,8 @@ impl App {
                 if !loading && !chips.iter().any(|c| c.0 == self.filter) {
                     self.filter = if n_you > 0 { "you" } else { "all" };
                 }
-                let search_id = egui::Id::new("inbox_search_open");
                 let pins_id = egui::Id::new("inbox_pins_open");
-                let mut searching = ui.ctx().data(|d| d.get_temp::<bool>(search_id)).unwrap_or(false);
+                let mut searching = self.inbox_search;
                 let mut pins_open = ui.ctx().data(|d| d.get_temp::<bool>(pins_id)).unwrap_or(false);
                 // h-8 px-3 pb-2: 26 px controls, 12 in from the sidebar's edges
                 let bar_y = full.top() + 60.0;
@@ -2633,7 +2646,7 @@ impl App {
                         ui.painter().circle_filled(close.center(), 10.0, p.sidebar_accent);
                     }
                     icons::paint(ui.painter(), egui::Rect::from_center_size(close.center(), Vec2::splat(12.0)), Icon::X, 12.0, p.muted_fg);
-                    let esc = edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    let esc = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
                     if x.clicked() || esc {
                         searching = false;
                         self.search.clear();
@@ -2690,8 +2703,8 @@ impl App {
                         pins_open = !pins_open;
                     }
                 }
+                self.inbox_search = searching;
                 ui.ctx().data_mut(|d| {
-                    d.insert_temp(search_id, searching);
                     d.insert_temp(pins_id, pins_open);
                 });
                 // the foot: your agent and you, in a muted card
@@ -2841,7 +2854,7 @@ impl App {
         let mut open: Option<String> = None;
         let mut inbox = false;
         let own = self.own_dm.clone();
-        let own_ref = self.rooms.iter().find(|r| r.room_id == own).cloned();
+        let own_ref = self.own_dm_ref.clone();
         let dms = self.dms.clone();
         let waits = self.waits.clone();
         let online = self.online.clone();
@@ -2912,6 +2925,8 @@ impl App {
                     painter.circle_filled(c, 6.0, p.sidebar);
                     painter.circle_filled(c, 4.0, if on { p.brand } else { p.subtle_fg });
                 }, p);
+                // names and photos can be anyone's (Gui #7256): the row tells whose email it is
+                let resp = if !is_self && title != email { resp.ds_tip(Tip::new(title).meta(email).side(Side::Right, 6.0).max_width(256.0).delay(400)) } else { resp };
                 resp.clicked()
             };
             if !own.is_empty() {

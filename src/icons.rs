@@ -45,7 +45,6 @@ pub enum Icon {
     Contrast,
     Sun,
     Moon,
-    /// Untitled UI clock and eye: a thread's Fazendo and Requer ação (web room-sidebar/model.ts epicStatusLooks).
     /// untitled-ui volume-max (the call badge's speaker).
     Volume,
     /// untitled-ui laptop-01 and cloud-01 (the agent picker's Computador / Nuvem).
@@ -83,6 +82,7 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             circle(11.0, 11.0, 8.0);
             line(&[(21.0, 21.0), (16.65, 16.65)]);
         }
+        // untitled-ui user-plus-01: the person a little left, a + at the bottom right
         Icon::UserPlus => {
             circle(10.0, 7.0, 4.0);
             line(&[(3.0, 21.0), (3.0, 19.0)]);
