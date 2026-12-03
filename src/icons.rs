@@ -61,6 +61,8 @@ pub enum Icon {
     Refresh,
     /// untitled-ui message-circle-01 (an open thread in the home's Inbox).
     MessageCircle,
+    /// Lucide globe (the agent browser's live view).
+    Globe,
 }
 
 /// Draws `icon` centred in `rect` at `size` px.
@@ -166,6 +168,13 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         }
         Icon::Circle => {
             circle(12.0, 12.0, 10.0);
+        }
+        Icon::Globe => {
+            circle(12.0, 12.0, 10.0);
+            // the meridian: an ellipse 4.5 wide, 10 tall
+            let pts: Vec<(f32, f32)> = (0..=24).map(|i| i as f32 * std::f32::consts::TAU / 24.0).map(|a| (12.0 + 4.5 * a.cos(), 12.0 + 10.0 * a.sin())).collect();
+            line(&pts);
+            line(&[(2.0, 12.0), (22.0, 12.0)]);
         }
         Icon::MessageCircle => {
             // the bubble, open at its bottom left where the tail is

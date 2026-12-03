@@ -328,6 +328,16 @@ In this repo:
   environment (never a normal launch) and logs its pid. Why not Velopack: its `vpk` packer is a .NET tool, it builds its
   own bundle and .pkg, and asks for a signed, notarized app; this is ~300 lines on crates already in the tree. Only
   arm64 releases are published: an x86_64 build has no default feed (off unless `DECO_UPDATE_FEED`).
+- `src/agent_browser.rs`: "Browser do agent", the live view of the Chrome tab an agent of this computer drives (decocms/chat
+  `docs/agent-browser.md`, "Live view"), view-only, in the right pane (`Side::Browser`). Read only from this computer's
+  deco-chat hub, never from deco.chat: `$DECO_CHAT_HOME/hub.json` or `~/.deco-chat/hub.json` (`~/.vibebook/hub.json`)
+  gives the port and token (`x-deco-chat-hub`, no Origin); a hub.json without `browser_live` is an older hub and gets
+  no request. One thread polls `GET /browser/live/state` every 1.5 s (5 s while no hub has it); while the pane is on
+  screen a second thread reads `GET /browser/live` (MJPEG, plain HTTP/1.1 on a TcpStream with a 500 ms read timeout,
+  chunked or not) and decodes each JPEG into one texture. The top bar's Browser pill shows only while the browser is
+  open (a green dot while an agent drives it); the pane opens by itself over the doc when an agent starts in the open
+  room and closes again when it stops (30 s after its last call); a click keeps it open until the browser closes.
+  `DECO_BROWSER_LIVE=0` turns it off; `DECO_SIDE=browser` opens on the pane (screenshots).
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt or unset → pt-BR).
 - `src/theme.rs`: colour tokens copied from `web/styles/tailwind.css`. `src/md.rs`: small Markdown.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract
@@ -404,6 +414,10 @@ In this repo:
   (this repo's own release/dev-install) has no CLI inside, so no menu bar icon: only the deco.chat app has one. The
   release workflow in decocms/chat that builds the deco.chat app was not run from here (only `bundle.sh` with a fake core).
   An app opened by an update (setup.sh's `open`, "Reabrir") shows its window, as a first install does.
+- Browser do agent: view-only (no clicks or typing into the tab), one tab (the newest call's), no agent name (the hub
+  knows only the agent id), and a headed Chrome renders no frames for a tab behind another or a minimized window (the
+  pane keeps the last frame). The auto open/close is checked by hand (screenshots), not by a probe. Windows and Linux
+  build it but nobody ran it there.
 - Message cards: no "Abrir em tela cheia" for tables, no `#m<id>` scroll-to-message.
   The web collapses "🚀 No ar" deploy cards into a quiet line; the desktop draws them as cards.
 - Windows and Linux (what works: rooms, live, posting, cards, native apps, the tray with its core, close-to-tray,
@@ -439,6 +453,7 @@ DECO_NATIVE_APP=<name> DECO_ROOM=<id> cargo run       # a room's apps/<name>.jso
 DECO_LOCAL_FILES=<dir> DECO_ROOM=<id> DECO_EPIC=<epic> cargo run  # apps/*.json and data/*.json from <dir>, not the room
 DECO_DOC_APP=<name> DECO_ROOM=<id> DECO_EPIC=<epic> DECO_SCREENSHOT=/tmp/x.png cargo run  # the doc scrolled to that inline app
 DECO_SIDE=people DECO_ROOM=<id> cargo run              # opens on the People pane
+DECO_CHAT_HOME=<test hub home> DECO_SIDE=browser DECO_SKELETON=1 DECO_ROOM=<room> <isolated env> DECO_SCREENSHOT=/tmp/x.png cargo run  # the agent browser's pane from a test hub
 DECO_AGENTS_OPEN=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the foot's agent picker held open
 DECO_ADD_AGENT=2 <bench env> DECO_SCREENSHOT=/tmp/x.png cargo run  # "Adicionar agent" held open at step 1, 2 or other
 DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab panel held open (DECO_PROBE=room_switcher checks keys)

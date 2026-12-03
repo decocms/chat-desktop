@@ -452,6 +452,19 @@ const TABLE: &[(&str, &str)] = &[
     ("usar {tool} em {conn}", "use {tool} in {conn}"),
     ("abrir um link", "open a link"),
     ("sala principal", "main room"),
+    // the agent browser's live view (agent_browser.rs)
+    ("Browser do agent", "Agent's browser"),
+    ("Browser", "Browser"),
+    ("agent controlando", "agent in control"),
+    ("agent parado {when}", "agent idle {when}"),
+    ("há {n} s", "{n} s ago"),
+    ("há {n} min", "{n} min ago"),
+    ("há {n} h", "{n} h ago"),
+    ("em {room}", "in {room}"),
+    ("Conectando ao browser…", "Connecting to the browser…"),
+    ("Nenhuma aba aberta.", "No tab is open."),
+    ("Só visualização: a janela do Chrome continua neste computador.", "View only: the Chrome window stays on this computer."),
+    ("Ver o browser do agent", "See the agent's browser"),
 ];
 
 pub fn english() -> bool {

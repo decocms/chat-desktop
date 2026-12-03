@@ -1,6 +1,7 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod actions;
+mod agent_browser;
 mod agents;
 mod api;
 mod apps;
@@ -538,6 +539,12 @@ struct App {
     inbox: inbox::Inbox,
     /// Whether the live worker was last told the home is open (it reads the Inbox while it is).
     home_told: bool,
+    /// The agent browser's live view (agent_browser.rs): the hub's state and frames, the pane "Browser do agent".
+    browser: agent_browser::Live,
+    /// The pane opened itself when an agent started to drive the browser in this room (it closes itself again).
+    browser_auto: Option<bool>,
+    /// The hub said "active" on the last frame: an agent drives the browser.
+    browser_was_active: bool,
 }
 
 enum DocApp {
@@ -746,6 +753,9 @@ impl App {
             panel: panel::Panel::new(),
             inbox: Default::default(),
             home_told: false,
+            browser: agent_browser::Live::new(&cc.egui_ctx),
+            browser_auto: None,
+            browser_was_active: false,
         };
         #[cfg(target_os = "macos")]
         mac::watch_reopen(&cc.egui_ctx);
@@ -765,6 +775,9 @@ impl App {
         }
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
+        }
+        if std::env::var("DECO_SIDE").as_deref() == Ok("browser") {
+            app.nav.side = Some(panels::Side::Browser); // the agent browser's pane, for screenshots
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("people") {
             app.nav.side = Some(panels::Side::People); // the web's remembered pane (vb.restingPane), for the bench
@@ -1663,6 +1676,7 @@ impl App {
             }
             return;
         }
+        self.browser_frame();
         self.rail(ui, &p);
         // The room is a rounded card on the chrome colour, 7 px from the top and 6 from the right and bottom (web).
         let full = ui.available_rect_before_wrap();
@@ -1712,6 +1726,9 @@ impl App {
         if let Some((doc, max)) = handle {
             self.doc_handle(ui, doc, max, &p);
         }
+        // the live stream runs only while its pane is on screen
+        let watching = self.show_doc && self.nav.side == Some(panels::Side::Browser) && !self.nav.home;
+        self.browser.watch(watching);
         // Square corners of the panels inside, covered by the chrome colour, then the card's outline.
         ui.painter().rect_stroke(surface, 16.0, Stroke::new(8.0, p.sidebar), egui::StrokeKind::Outside);
         ui.painter().rect_stroke(surface, 16.0, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
@@ -2705,6 +2722,43 @@ impl App {
                             // with People or Arquivos open, Doc brings the doc back; otherwise it opens or closes the pane
                             if self.nav.side.take().is_none() || !self.show_doc {
                                 self.show_doc = !self.show_doc;
+                            }
+                        }
+                        // Browser: only while the agent browser is open on this computer (agent_browser.rs), a lime dot
+                        // while an agent drives it.
+                        if let Some(st) = self.browser.state().filter(|st| st.open) {
+                            ui.add_space(4.0);
+                            let on = self.show_doc && self.nav.side == Some(panels::Side::Browser);
+                            let c = if on { p.foreground } else { p.muted_fg };
+                            let label = (!narrow).then(|| ui.painter().layout_no_wrap(i18n::tr("Browser").into(), FontId::proportional(14.0), c));
+                            let w = 13.0 + 16.0 + label.as_ref().map_or(0.0, |g| 8.0 + g.size().x) + if st.active { 12.0 } else { 0.0 } + 13.0;
+                            let (rect, b) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+                            if on {
+                                ui.painter().rect(rect, 99.0, p.card, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
+                            } else if b.hovered() {
+                                ui.painter().rect_filled(rect, 99.0, p.sidebar_accent);
+                            }
+                            let mut x = rect.left() + 13.0;
+                            icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(x, rect.center().y - 8.0), Vec2::splat(16.0)), Icon::Globe, 16.0, c);
+                            x += 16.0;
+                            if let Some(g) = label {
+                                x += 8.0;
+                                let gw = g.size();
+                                ui.painter().galley(pos2(x, rect.center().y - gw.y / 2.0), g, c);
+                                x += gw.x;
+                            }
+                            if st.active {
+                                ui.painter().circle_filled(pos2(x + 8.0, rect.center().y), 3.5, p.success);
+                            }
+                            self.hits.insert("browser_toggle".into(), b.rect);
+                            if b.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(i18n::tr("Ver o browser do agent")).clicked() {
+                                self.browser_auto = None;
+                                if on {
+                                    self.nav.side = None;
+                                } else {
+                                    self.nav.side = Some(panels::Side::Browser);
+                                    self.show_doc = true;
+                                }
                             }
                         }
                         if epic.is_some() {
