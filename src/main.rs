@@ -10,6 +10,7 @@ mod chart;
 mod cube;
 mod composer;
 mod doc_edit;
+mod ds;
 mod emoji;
 mod folders;
 mod i18n;

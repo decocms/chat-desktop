@@ -1,5 +1,7 @@
-//! Tokens copied from deco.chat's web/styles/tailwind.css (light :root, dark [data-theme=dark]).
+//! The app's palette: the web's color tokens (src/ds/tokens.rs, generated from web/styles/tailwind.css and the Studio
+//! tokens) under the names the UI code uses.
 
+use crate::ds::tokens::{self, Colors};
 use egui::Color32;
 
 #[derive(Clone, Copy)]
@@ -45,66 +47,42 @@ const fn hex(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-pub const LIGHT: Palette = Palette {
-    background: hex(0xfefdfb),
-    foreground: hex(0x0a0a09),
-    card: hex(0xfffffd),
-    muted: hex(0xf5f4f2),
-    muted_fg: hex(0x676664),
-    subtle_fg: hex(0xa4a3a1),
-    accent: hex(0xf5f4f2),
-    border: hex(0xedecea),
-    input: hex(0xe4e3e1),
-    primary: hex(0x0a0a09),
-    primary_fg: hex(0xffffff),
-    sidebar: hex(0xfaf9f7),
-    sidebar_accent: hex(0xedecea),
-    link: hex(0x216bf2),
-    brand: hex(0xd0ec1a),
-    claude_name: hex(0xa84a25),
-    series: [hex(0x257de0), hex(0xf47230), hex(0x00b894), hex(0xf2a600), hex(0xee7fac), hex(0x008a17), hex(0x6a4ce2), hex(0xec4647)],
-    good: hex(0x006c10),
-    bad: hex(0xc62f30),
-    edge: hex(0xdedddb),
-    success: hex(0x009a41),
-    warning: hex(0xc56e00),
-    purple_text: hex(0x6a58d6),
-    destructive: hex(0xdf2225),
-    destructive_fg: hex(0xffffff),
-    agent_claude: hex(0xd97757),
-    popover: hex(0xfffffd),
-};
+/// The palette from the generated tokens (src/ds/tokens.rs), plus the few colors that are not web tokens.
+const fn from_tokens(t: &Colors, good: Color32, bad: Color32, edge: Color32) -> Palette {
+    Palette {
+        background: t.background,
+        foreground: t.foreground,
+        card: t.card,
+        muted: t.muted,
+        muted_fg: t.muted_foreground,
+        subtle_fg: t.subtle_foreground,
+        accent: t.accent,
+        border: t.border,
+        input: t.input,
+        primary: t.primary,
+        primary_fg: t.primary_foreground,
+        sidebar: t.sidebar,
+        sidebar_accent: t.sidebar_accent,
+        link: t.link,
+        brand: t.brand,
+        claude_name: t.agent_claude_text,
+        series: [t.series_1, t.series_2, t.series_3, t.series_4, t.series_5, t.series_6, t.series_7, t.series_8],
+        good,
+        bad,
+        edge,
+        success: t.success,
+        warning: t.warning,
+        purple_text: t.brand_purple_text,
+        destructive: t.destructive,
+        destructive_fg: t.destructive_foreground,
+        agent_claude: t.agent_claude,
+        popover: t.popover,
+    }
+}
 
-pub const DARK: Palette = Palette {
-    background: hex(0x101010),
-    foreground: hex(0xf2f2f2),
-    card: hex(0x181818),
-    muted: hex(0x1d1d1d),
-    muted_fg: hex(0x868686),
-    subtle_fg: hex(0x636363),
-    accent: hex(0x242424),
-    border: hex(0x242424),
-    input: hex(0x292929),
-    primary: hex(0xc4c4c4),
-    primary_fg: hex(0x090909),
-    sidebar: hex(0x0c0c0c),
-    sidebar_accent: hex(0x1d1d1d),
-    link: hex(0x739eff),
-    brand: hex(0xd0ec1a),
-    claude_name: hex(0xe07f55),
-    series: [hex(0x338ced), hex(0xe76624), hex(0x00a888), hex(0xd28e05), hex(0xe24d8b), hex(0x0aac23), hex(0x9887ef), hex(0xeb6263)],
-    good: hex(0x53c556),
-    bad: hex(0xeb6263),
-    edge: hex(0x242424),
-    success: hex(0x006a1e),
-    warning: hex(0xc87b00),
-    purple_text: hex(0xa595ff),
-    // oklch(62% 0.22 27) and oklch(97% 0.01 17)
-    destructive: hex(0xee3533),
-    destructive_fg: hex(0xfcf3f3),
-    agent_claude: hex(0xe07f55),
-    popover: hex(0x1b1b1b),
-};
+// good/bad: the dataviz reference's delta text; edge: the room card's outline. Not tokens of the web.
+pub const LIGHT: Palette = from_tokens(&tokens::LIGHT, hex(0x006c10), hex(0xc62f30), hex(0xdedddb));
+pub const DARK: Palette = from_tokens(&tokens::DARK, hex(0x53c556), hex(0xeb6263), hex(0x242424));
 
 /// Agent provider from the `via`/model name, same regexes as web/lib/components/agent.ts.
 pub fn agent_glyph(via: &str) -> (&'static str, Color32, Color32) {
