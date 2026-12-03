@@ -2,12 +2,19 @@
 //! **bold**, `code`, [links](url). Raw HTML is shown as text, never interpreted.
 // ponytail: line-based, no tables or nesting; swap for pulldown-cmark when docs need tables.
 
+use crate::ds::{self, weight};
 use crate::theme::Palette;
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Color32, FontFamily, FontId, RichText, Ui};
+use egui::{Color32, FontId, RichText, Ui};
 
+/// The web's `font-semibold` (and `font-medium`): Inter 500, as the web redefines it (src/ds).
 pub fn semibold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("semibold".into()))
+    ds::font(size, weight::SEMIBOLD)
+}
+
+/// The web's `font-bold`: Inter 600 (`**strong**`, the receipts' ✓ pill).
+pub fn bold(size: f32) -> FontId {
+    ds::font(size, weight::BOLD)
 }
 
 thread_local! {
@@ -354,7 +361,7 @@ fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32
         match m {
             "**" => match after.find("**") {
                 Some(j) => {
-                    job.append(&after[..j], 0.0, base(semibold(size), p.foreground));
+                    job.append(&after[..j], 0.0, base(self::bold(size), p.foreground));
                     rest = &after[j + 2..];
                 }
                 None => {

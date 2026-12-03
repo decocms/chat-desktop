@@ -5,7 +5,7 @@
 
 use crate::api::{Message, Room, RoomRef};
 use crate::live::{Ack, Extra, Receipt, agent_of};
-use crate::md::semibold;
+use crate::md::bold;
 use crate::probe::Hits;
 use crate::theme::{self, Palette};
 use egui::{Color32, FontId, Rect, Sense, Vec2, pos2, vec2};
@@ -181,7 +181,7 @@ pub fn footer(ui: &mut egui::Ui, f: &Footer, live: &Extra, row_w: f32, p: &Palet
         let right = x;
         let check = (!f.readers.is_empty()).then(|| {
             let read = f.readers.iter().any(|r| r.1);
-            let g = painter.layout_no_wrap(if read { "✓✓" } else { "✓" }.into(), semibold(8.0), p.muted_fg);
+            let g = painter.layout_no_wrap(if read { "✓✓" } else { "✓" }.into(), bold(8.0), p.muted_fg);
             let w = (g.size().x + 7.0).max(14.0);
             x -= w;
             (Rect::from_min_size(pos2(x, y), vec2(w, 14.0)), g)

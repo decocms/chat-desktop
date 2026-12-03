@@ -924,7 +924,8 @@ fn table(ui: &mut Ui, props: &Value, sc: Scope, p: &Palette) {
                     rt = rt.color(col);
                 }
                 if c.is_some_and(|c| c.italic) {
-                    rt = rt.italics();
+                    // Inter Italic where the cell is regular; egui's slant only over the medium ones
+                    rt = if head || bold { rt.italics() } else { rt.font(crate::ds::italic(13.0)) };
                 }
                 let align = if right[i] { Align::Max } else { Align::Min };
                 ui.allocate_ui_with_layout(vec2(*w, h), Layout::top_down(align), |ui| {

@@ -4,9 +4,41 @@
 
 pub mod tokens;
 
+use egui::{FontFamily, FontId};
+
+pub use tokens::weight;
+
+/// The egui family for a weight. Inter is embedded at 400, 500 and 600 (the only weights the web uses: its
+/// `font-medium` and `font-semibold` are both 500, `font-bold` is 600); anything else snaps to the nearest one.
+pub fn family(w: u16) -> FontFamily {
+    if w >= 550 {
+        FontFamily::Name(SEMIBOLD_FAMILY.into())
+    } else if w >= 450 {
+        FontFamily::Name(MEDIUM_FAMILY.into())
+    } else {
+        FontFamily::Proportional
+    }
+}
+
+/// `size` px at weight `w`.
+pub fn font(size: f32, w: u16) -> FontId {
+    FontId::new(size, family(w))
+}
+
+/// Inter Italic at 400 (the web's `italic`; egui's `.italics()` only slants the regular).
+pub fn italic(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(ITALIC_FAMILY.into()))
+}
+
+/// Font family names installed by main.rs `install_fonts`.
+pub const MEDIUM_FAMILY: &str = "medium";
+pub const SEMIBOLD_FAMILY: &str = "semibold";
+pub const ITALIC_FAMILY: &str = "italic";
+
 #[cfg(test)]
 mod tests {
-    use super::tokens::{self, radius, text, weight};
+    use super::tokens::{self, radius, text};
+    use super::*;
     use sha2::{Digest, Sha256};
 
     fn hex(b: &[u8]) -> String {
@@ -44,5 +76,8 @@ mod tests {
         assert_eq!((text::XS.size, text::XS.line_height), (12.0, 16.0));
         assert_eq!((text::SM.size, text::SM.line_height), (14.0, 20.0));
         assert_eq!((text::BASE.size, text::BASE.line_height), (15.0, 23.0));
+        assert_eq!(family(weight::SEMIBOLD), family(weight::MEDIUM));
+        assert_ne!(family(weight::BOLD), family(weight::MEDIUM));
+        assert_eq!(family(weight::REGULAR), FontFamily::Proportional);
     }
 }

@@ -57,7 +57,7 @@ use egui::{
     Layout, Margin, RichText, Sense, Stroke, Vec2, pos2, vec2,
 };
 use icons::Icon;
-use md::semibold;
+use md::{bold, semibold};
 use native_app::NativeApp;
 use person::Person;
 use probe::{Hits, Probe};
@@ -1223,10 +1223,13 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
         "inter".into(),
         Arc::new(FontData::from_static(include_bytes!("../assets/Inter-Regular.ttf"))),
     );
+    // Inter at the weights the web draws (src/ds: font-medium and font-semibold are 500, font-bold 600) and its italic.
+    fonts.font_data.insert("inter-medium".into(), Arc::new(FontData::from_static(include_bytes!("../assets/Inter-Medium.ttf"))));
     fonts.font_data.insert(
         "inter-semibold".into(),
         Arc::new(FontData::from_static(include_bytes!("../assets/Inter-SemiBold.ttf"))),
     );
+    fonts.font_data.insert("inter-italic".into(), Arc::new(FontData::from_static(include_bytes!("../assets/Inter-Italic.ttf"))));
     // Agent marks (✻ ✦ ◎ ▲ ◉) and arrows: Inter lacks them; the system has them (macOS Menlo, Windows Segoe UI
     // Symbol, Linux DejaVu Sans). ponytail: a Linux without DejaVu draws boxes; bundle a symbols font if that shows up.
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
@@ -1241,9 +1244,11 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("noto-emoji".into());
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "inter".into());
-    let mut semi = vec!["inter-semibold".to_string()];
-    semi.extend(fallback);
-    fonts.families.insert(FontFamily::Name("semibold".into()), semi);
+    for (family, face) in [(ds::MEDIUM_FAMILY, "inter-medium"), (ds::SEMIBOLD_FAMILY, "inter-semibold"), (ds::ITALIC_FAMILY, "inter-italic")] {
+        let mut faces = vec![face.to_string()];
+        faces.extend(fallback.iter().cloned());
+        fonts.families.insert(FontFamily::Name(family.into()), faces);
+    }
     ctx.set_fonts(fonts);
 }
 
@@ -3291,7 +3296,7 @@ impl App {
                         if self.editing(m.id) {
                             self.edit_box(ui, m, body_w, p);
                         } else if m.deleted {
-                            ui.label(RichText::new("Mensagem apagada").size(14.0).italics().color(p.muted_fg));
+                            ui.label(RichText::new("Mensagem apagada").font(ds::italic(14.0)).color(p.muted_fg));
                         } else if agent || is_vibe {
                             md::chat(ui, &text, p);
                         } else if !text.is_empty() {
@@ -3755,7 +3760,7 @@ fn receipt_row(ui: &mut egui::Ui, email: &str, row_w: f32, p: &Palette) {
     painter.text(mc, egui::Align2::CENTER_CENTER, "✻", FontId::proportional(6.0), Color32::WHITE);
     painter.circle_filled(check.center(), 9.0, p.background);
     painter.circle_filled(check.center(), 7.0, p.muted);
-    painter.text(check.center(), egui::Align2::CENTER_CENTER, "✓", semibold(8.0), p.muted_fg);
+    painter.text(check.center(), egui::Align2::CENTER_CENTER, "✓", bold(8.0), p.muted_fg);
 }
 
 /// "<agent> de <pessoa> está trabalhando nisso" (web Chat.svelte `data-chat-working`): a full block in the agent's
