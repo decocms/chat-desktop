@@ -184,9 +184,9 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
                     let y = ui.painter().round_to_pixel_center(baseline + 3.0);
                     ui.painter().hline(rect.x_range(), y, egui::Stroke::new(1.0, *color));
                 }
-                // text-xs (16 px line) + py-0.5, on the text's baseline; px-1 each side
+                // a 14 px line + py-0.5, on the text's baseline; px-1 each side
                 Decor::Code(fill) => {
-                    let bg = egui::Rect::from_min_max(egui::pos2(rect.left() - 4.0, baseline - 14.0), egui::pos2(rect.right() + 4.0, baseline + 6.0));
+                    let bg = egui::Rect::from_min_max(egui::pos2(rect.left() - 4.0, baseline - 16.0), egui::pos2(rect.right() + 4.0, baseline + 6.0));
                     fills.insert(0, egui::Shape::rect_filled(bg, radius::SM, *fill));
                 }
             }
@@ -531,7 +531,8 @@ fn person_line(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
             // rounded-sm bg-muted px-1 font-mono text-xs
             Mark::Code(code) => {
                 let mut f = fmt.clone();
-                f.font_id = FontId::monospace(12.0);
+                // the app's 14 px (the web's text-xs)
+                f.font_id = FontId::monospace(14.0);
                 f.valign = egui::Align::BOTTOM;
                 // px-1: 4 px before (leading space) and a no-break space (~4 px) after, inside the fill
                 let start = job.text.len();
@@ -562,7 +563,7 @@ fn person_line(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
 }
 
 /// A person's message as the web's `human` blocks: its text (person_text), a ``` block up to a ``` line
-/// (`rounded-control bg-muted p-3 font-mono text-xs leading-5`), and lines that start with `> ` as a quote
+/// (`rounded-control bg-muted p-3 font-mono leading-5`, at the app's 14 px), and lines that start with `> ` as a quote
 /// (`my-3 border-l-2 border-border pl-3 text-muted-foreground`). Blank lines around a block are dropped.
 pub fn person(ui: &mut Ui, text: &str, p: &Palette) {
     let lines: Vec<&str> = text.split('\n').collect();
@@ -603,7 +604,7 @@ pub fn person(ui: &mut Ui, text: &str, p: &Palette) {
             egui::Frame::new().fill(p.muted).corner_radius(radius::CONTROL).inner_margin(12.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 egui::ScrollArea::horizontal().id_salt(ui.next_auto_id()).show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(&code).monospace().size(12.0).line_height(Some(20.0)).color(p.foreground)).extend());
+                    ui.add(egui::Label::new(RichText::new(&code).monospace().size(14.0).line_height(Some(20.0)).color(p.foreground)).extend());
                 });
             });
             at = close + 1;

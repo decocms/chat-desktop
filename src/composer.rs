@@ -1217,15 +1217,16 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 for f in &self.comp.files {
                     let text_w = 112.0;
-                    let name = ui.painter().layout(f.name.clone(), FontId::proportional(12.0), p.foreground, text_w);
-                    // role=status text-xs text-muted-foreground, an error's words too (composerError)
+                    // the name and the status at the app's 14 px (the web's are text-xs)
+                    let name = ui.painter().layout(f.name.clone(), FontId::proportional(14.0), p.foreground, text_w);
+                    // role=status text-muted-foreground, an error's words too (composerError)
                     let status = match &f.state {
                         Up::Uploading => tr("Enviando…").to_string(),
                         Up::Ready(_) => tr("Pronto").to_string(),
                         Up::Failed(e) => crate::outbox::upload_error_text(e),
                     };
                     let sc = p.muted_fg;
-                    let status = ui.painter().layout(status, FontId::proportional(12.0), sc, text_w);
+                    let status = ui.painter().layout(status, FontId::proportional(14.0), sc, text_w);
                     let lead = if f.thumb.is_some() { 80.0 } else { 16.0 };
                     // after an error, Button sm outline "Tentar novamente" (gap-1, the card's width)
                     let can_retry = matches!(f.state, Up::Failed(_)) && f.source.is_some();
@@ -1458,15 +1459,16 @@ fn clipboard_files() -> Vec<std::path::PathBuf> {
 }
 
 /// ChatField's format hints: over the field's left edge (`bottom-full left-0 mb-2`), `rounded-lg border bg-popover
-/// px-2 py-1 text-xs shadow-sm`, gap-3 between "⌘B Negrito"…, the keys `font-medium text-foreground`, the words muted.
+/// px-2 py-1 shadow-sm`, gap-3 between "⌘B Negrito"…, the keys `font-medium text-foreground`, the words muted; at the
+/// app's 14 px (the web's is text-xs).
 fn format_hints(ctx: &egui::Context, field: egui::Rect, p: &Palette) {
     let c = crate::ds::colors(ctx);
     let dark = crate::ds::is_dark(ctx);
-    let font = FontId::proportional(12.0);
+    let font = FontId::proportional(14.0);
     let mut job = egui::text::LayoutJob::default();
     for (n, (keys, label)) in mdkeys::hints().iter().enumerate() {
         let gap = if n == 0 { 0.0 } else { 12.0 };
-        job.append(keys, gap, egui::TextFormat::simple(crate::ds::font(12.0, crate::ds::weight::MEDIUM), c.foreground));
+        job.append(keys, gap, egui::TextFormat::simple(crate::ds::font(14.0, crate::ds::weight::MEDIUM), c.foreground));
         job.append(&format!(" {}", tr(label)), 0.0, egui::TextFormat::simple(font.clone(), p.muted_fg));
     }
     let g = ctx.fonts_mut(|f| f.layout_job(job));
