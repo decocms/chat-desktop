@@ -1324,16 +1324,18 @@ impl App {
         let left = ui.max_rect().left();
         let y = ui.cursor().top();
         if item.status == outbox::Status::Sending {
+            // 12 px: the row's meta, where its time and receipts go (the app's text is 14 px)
             ui.painter().text(pos2(left + row_w - 12.0, y + 12.0), egui::Align2::RIGHT_CENTER, i18n::tr("enviando…"), FontId::proportional(12.0), p.muted_fg);
             return;
         }
         let (line, _) = ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
-        let font = FontId::proportional(12.0);
+        // the app's text size (14 px; the web's is text-xs), the icon with it
+        let font = FontId::proportional(14.0);
         // the text column: the row's px-3 + the 40 px face + gap-4
         let mut x = line.left() + 12.0 + 40.0 + 16.0;
         let cy = line.center().y;
-        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(x + 6.0, cy), Vec2::splat(12.0)), icons::Icon::CircleAlert, 12.0, p.destructive);
-        x += 12.0 + 4.0;
+        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(x + 7.0, cy), Vec2::splat(14.0)), icons::Icon::CircleAlert, 14.0, p.destructive);
+        x += 14.0 + 4.0;
         let g = ui.painter().layout_no_wrap(i18n::tr("Não enviada").into(), font.clone(), p.destructive);
         x += g.size().x;
         let at = egui::Rect::from_min_size(pos2(x - g.size().x, cy - g.size().y / 2.0), g.size());

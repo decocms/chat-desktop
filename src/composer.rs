@@ -571,10 +571,10 @@ impl App {
                             });
                         });
                     });
-                // under the box: the error lines (text-xs text-destructive), gap-2
+                // under the box: the error lines (text-destructive at the app's 14 px; the web's are text-xs), gap-2
                 for err in [self.error.as_ref(), self.comp.error.as_ref()].into_iter().flatten() {
                     ui.add_space(8.0);
-                    ui.label(RichText::new(err).size(12.0).color(p.destructive));
+                    ui.label(RichText::new(err).size(14.0).color(p.destructive));
                 }
                 self.orphan_strip(ui, p);
                 let top = card.response.rect.left_top();
