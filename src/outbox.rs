@@ -95,7 +95,8 @@ pub fn retryable(error: &str) -> bool {
 pub fn error_text(error: &str) -> String {
     let t = |s: &'static str| tr(s).to_string();
     match error {
-        "timeout" => t("O upload não foi confirmado. Confira os arquivos antes de tentar novamente."),
+        // the web's composerError "timeout" is about uploads; here it is a message the room never confirmed
+        "timeout" | "unconfirmed" => t("A sala não confirmou o envio."),
         "forbidden" => t("Você não tem acesso a esta sala."),
         "offline" => t("Sem conexão. Seu rascunho foi mantido."),
         "text-limit" => t("A mensagem pode ter no máximo 4000 caracteres."),
@@ -404,5 +405,7 @@ mod tests {
         assert!(error_text("blocked: um token").contains("um token"));
         assert_eq!(error_text("file-empty: a.png"), format!("a.png: {}", tr("Arquivo vazio.")));
         assert!(retryable("timeout") && !retryable("blocked: x"));
+        assert_eq!(error_text("timeout"), tr("A sala não confirmou o envio."));
+        assert_eq!(error_text("unconfirmed"), error_text("timeout"));
     }
 }

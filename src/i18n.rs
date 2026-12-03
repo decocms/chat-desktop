@@ -9,7 +9,7 @@ const TABLE: &[(&str, &str)] = &[
     // composer: unsent messages, errors, drafts (web composer/model.ts composerError, Message.svelte, OrphanDrafts)
     ("enviando…", "sending…"),
     ("Não enviada", "Not sent"),
-    ("O upload não foi confirmado. Confira os arquivos antes de tentar novamente.", "The upload was not confirmed. Check the files before trying again."),
+    ("A sala não confirmou o envio.", "The room didn't confirm the message."),
     ("Você não tem acesso a esta sala.", "You don't have access to this room."),
     ("Sem conexão. Seu rascunho foi mantido.", "No connection. Your draft was kept."),
     ("A mensagem pode ter no máximo 4000 caracteres.", "A message can have at most 4000 characters."),
