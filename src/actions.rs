@@ -450,7 +450,6 @@ impl App {
         if all.is_empty() {
             return;
         }
-        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             for (e, who) in &all {

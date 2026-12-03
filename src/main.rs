@@ -492,6 +492,8 @@ struct App {
     resize_from: Option<(f32, f32)>,
     /// Message list scroll offset, for the bench's scroll check.
     msg_scroll: f32,
+    /// The message list's content height last frame (V1: a short conversation is padded down to the composer).
+    msg_content_h: f32,
     /// Named rects of this frame (bench targets) and the bench's input script, when DECO_PROBE is set.
     hits: Hits,
     probe: Option<Probe>,
@@ -711,6 +713,7 @@ impl App {
             doc_w: DOC_DEFAULT,
             resize_from: None,
             msg_scroll: 0.0,
+            msg_content_h: 0.0,
             hits: Hits::new(),
             probe: Probe::from_env(),
             frames_loaded: 0,
@@ -3129,6 +3132,11 @@ impl App {
                         let row_w = ui.available_width() - 12.0;
                         ui.set_max_width(row_w);
                         ui.spacing_mut().item_spacing.y = 0.0;
+                        // A short conversation sits at the foot, next to the composer, the space above it (web
+                        // Chat.svelte `mt-auto`): the space is what last frame's content left of the viewport.
+                        let view_h = ui.clip_rect().height();
+                        ui.add_space(foot_pad(view_h, self.msg_content_h));
+                        let content_top = ui.cursor().top();
                         ui.add_space(12.0);
                         if let Some(e) = self.current_epic() {
                             let live_origins = room.live.iter().flat_map(|l| l.origins.iter());
@@ -3148,29 +3156,27 @@ impl App {
                         // Live: every agent's acks and receipts (web messageFooters) instead of your own agent's face.
                         let footers = live_ui::footers(&room, &view_epic);
                         let mut prev: Option<&Message> = None;
+                        let mut prev_faces = false;
                         for m in &msgs {
                             let day = local_time(&m.at).map(|t| t.date_naive());
                             let new_day = prev.is_none_or(|pm| local_time(&pm.at).map(|t| t.date_naive()) != day);
                             if let (true, Some(d)) = (new_day, day) {
-                                day_divider(ui, &day_label(d, today), p);
+                                day_divider(ui, &day_label(d, today), prev_faces, p);
                             }
-                            let cont = !new_day && prev.is_some_and(|pm| continues(pm, m));
+                            let lead = lead_of(new_day, prev.is_some_and(|pm| continues(pm, m)), prev_faces);
+                            let foot = match (footers.get(&m.id), &room.live) {
+                                (Some(f), Some(live)) => Foot::Live(f, live),
+                                // Your agent read the room: its face on the last message it saw (not under live)
+                                _ if seen_at == Some(m.id) && !me.is_empty() && room.live.is_none() => Foot::Seen(&me),
+                                _ => Foot::None,
+                            };
                             let top = ui.cursor().top();
-                            self.message_row(ui, &room, m, cont, row_w, false, p);
+                            prev_faces = self.message_row(ui, &room, m, lead, foot, row_w, false, p);
                             if self.scroll_to.is_some_and(|(id, _)| id == m.id) {
                                 self.to_bottom = false;
                                 let r = egui::Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
                                 ui.scroll_to_rect(r, Some(egui::Align::Center));
                                 self.scroll_to = None;
-                            }
-                            if let (Some(f), Some(live)) = (footers.get(&m.id), &room.live) {
-                                live_ui::footer(ui, f, live, row_w, p, &mut self.hits);
-                            } else if seen_at == Some(m.id) && !me.is_empty() && room.live.is_none() {
-                                // under a thread card the row keeps a gap instead of pulling up into it (web mt-1.5)
-                                if self.view == View::Main && room.epics.iter().any(|e| e.from_message_id == Some(m.id)) {
-                                    ui.add_space(14.0); // mt-1.5 + the card's own margin
-                                }
-                                receipt_row(ui, &me, row_w, p);
                             }
                             prev = Some(m);
                         }
@@ -3194,7 +3200,15 @@ impl App {
                                 ui.ctx().request_repaint_after(Duration::from_secs((180 - age) as u64));
                             }
                         }
-                        ui.add_space(12.0);
+                        ui.add_space(ds::sp(6.0)); // the timeline's pb-6 (where the last message's faces hang)
+                        let content_h = ui.cursor().top() - content_top;
+                        if (content_h - self.msg_content_h).abs() > 0.5 {
+                            // the pad above was last frame's guess: lay out again before anything is shown
+                            self.msg_content_h = content_h;
+                            ui.ctx().request_discard("messages: the conversation's height changed");
+                            // a discard past egui's pass limit is dropped: the next frame settles it then
+                            ui.ctx().request_repaint();
+                        }
                         // a room just opened (or a thread from the rail): the newest messages, as the web's
                         if self.to_bottom && !msgs.is_empty() {
                             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
@@ -3213,17 +3227,20 @@ impl App {
 
     /// One message as the web's (chat/Message.svelte): the reply line, then a 40 px avatar column and the body
     /// (name, time and zone on a 20 px line, the text on 24 px lines); a follow-up shows its time on hover only.
-    /// `origin`: drawn inside the thread's origin card (no toolbar, no thread cards).
-    fn message_row(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, cont: bool, row_w: f32, origin: bool, p: &Palette) {
+    /// `origin`: drawn inside the thread's origin card (no toolbar, no thread cards). `lead` sets the space above it;
+    /// `foot` is what goes under it. True when only faces hang under it (in the gap to the next row, no height).
+    #[allow(clippy::too_many_arguments)]
+    fn message_row(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, lead: Lead, foot: Foot, row_w: f32, origin: bool, p: &Palette) -> bool {
+        let cont = lead == Lead::Run;
         let (name, email) = person(&m.from);
         let via = m.from_agent.clone().unwrap_or_default();
         let is_vibe = m.from == "@vibe";
         let agent = m.by_agent;
         let time = local_time(&m.at);
         let hhmm = time.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
-        if !cont {
-            ui.add_space(4.0); // mt-1
-        }
+        // the origin card keeps its own tighter top (its frame is the group's edge)
+        let (above, pad) = if origin { (4.0, 4.0) } else { lead_space(lead) };
+        ui.add_space(above);
         if let Some(q) = &m.reply_quote {
             quote_line(ui, q, row_w, p);
         }
@@ -3236,9 +3253,10 @@ impl App {
         let mut author = None;
         let mut copy = None;
         let mut photo = None;
+        let mut faces_only = false;
         let hover_bg = ui.painter().add(egui::Shape::Noop);
         let row = Frame::new()
-            .inner_margin(Margin { left: 12, right: 12, top: if cont { 2 } else { 4 }, bottom: 0 })
+            .inner_margin(Margin { left: 12, right: 12, top: pad as i8, bottom: 0 })
             .show(ui, |ui| {
                 // a block row as the web's (px-3, w-full): the hover tint and its hit area reach the toolbar's edge
                 ui.set_min_width(row_w - 24.0);
@@ -3338,13 +3356,15 @@ impl App {
                             self.poll(ui, room, id, p);
                         }
                         if !m.files.is_empty() {
+                            ui.add_space(ds::sp(2.0) - 4.0); // mt-2 (the body's 4 px spacing is in it)
                             ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::splat(ds::sp(2.0)); // gap-2
                                 for f in &m.files {
                                     self.message_file(ui, f, p);
                                 }
                             });
                         }
-                        self.reactions(ui, m, p);
+                        let mut under_card = false;
                         if self.view == View::Main && !origin {
                             for e in room.epics.iter().filter(|e| e.from_message_id == Some(m.id)) {
                                 let card = thread_card(ui, room, e, p);
@@ -3352,8 +3372,10 @@ impl App {
                                 if card.clicked() {
                                     self.go(View::Epic(e.id.clone()));
                                 }
+                                under_card = true;
                             }
                         }
+                        faces_only = self.reaction_row(ui, m, foot, origin, under_card, body_w, p);
                     });
                 });
             });
@@ -3376,16 +3398,65 @@ impl App {
         if (ui.rect_contains_pointer(r.rect) || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
             if cont {
-                let col = egui::Rect::from_min_size(r.rect.left_top() + vec2(0.0, 2.0), vec2(64.0, 24.0));
+                let col = egui::Rect::from_min_size(r.rect.left_top() + vec2(0.0, pad), vec2(64.0, 24.0));
                 ui.painter().text(col.center(), egui::Align2::CENTER_CENTER, &hhmm, FontId::proportional(12.0), p.muted_fg);
             }
-            let anchor = pos2(r.rect.left() + row_w - 12.0, r.rect.top() + if cont { -32.0 } else { -12.0 });
+            // the bar keeps its place against the text: 34 px above a follow-up's line, 16 above a name
+            let anchor = pos2(r.rect.left() + row_w - 12.0, r.rect.top() + pad + if cont { -34.0 } else { -16.0 });
             let bar = self.message_toolbar(ui, room, m, anchor, &copy.unwrap_or_default(), p);
             self.toolbar = Some((m.id, bar));
             self.hits.insert("msg_toolbar".into(), self.toolbar.map_or(egui::Rect::NOTHING, |t| t.1));
         } else if self.toolbar.is_some_and(|t| t.0 == m.id) {
             self.toolbar = None;
         }
+        faces_only
+    }
+
+    /// The bar under a message (web Message.svelte `data-reaction-row`): reaction chips at the left and the footer
+    /// (acks, the faces of who saw it) at the right of the same line, 8 px under the body (mt-2; 6 under a thread
+    /// card). With faces only it hangs in the gap below the body, right-aligned, and takes no height: returns true.
+    #[allow(clippy::too_many_arguments)]
+    fn reaction_row(&mut self, ui: &mut egui::Ui, m: &Message, foot: Foot, origin: bool, under_card: bool, body_w: f32, p: &Palette) -> bool {
+        let reacted = m.reactions.as_ref().is_some_and(|rx| rx.values().any(|w| w.as_array().is_some_and(|a| !a.is_empty())));
+        let foot = if origin || self.editing(m.id) { Foot::None } else { foot };
+        let faces = match foot {
+            Foot::Live(f, _) => f.faces_only(),
+            Foot::Seen(_) => true,
+            Foot::None => false,
+        };
+        let body = ui.max_rect();
+        let paint = |ui: &egui::Ui, line: egui::Rect, hits: &mut Hits| match foot {
+            Foot::Live(f, live) => live_ui::footer(ui, line, f, live, p, hits),
+            Foot::Seen(email) => receipt_at(ui, line, email, p),
+            Foot::None => line.right(),
+        };
+        if faces && !reacted {
+            let line = egui::Rect::from_min_size(pos2(body.left(), ui.min_rect().bottom()), vec2(body_w, 24.0));
+            paint(ui, line, &mut self.hits);
+            return true;
+        }
+        if !reacted && matches!(foot, Foot::None) {
+            return false;
+        }
+        ui.add_space(if under_card { ds::sp(1.5) } else { ds::sp(2.0) } - 4.0); // the body's 4 px spacing is in it
+        let line = egui::Rect::from_min_size(pos2(body.left(), ui.cursor().top()), vec2(body_w, 24.0));
+        let stop = paint(ui, line, &mut self.hits);
+        // gap-x-3 only when the footer shares the line
+        let gap = if matches!(foot, Foot::None) { 0.0 } else { ds::sp(3.0) };
+        let chips_w = (stop - line.left() - gap).max(0.0);
+        if reacted && chips_w >= 60.0 {
+            ui.allocate_ui(vec2(chips_w, 24.0), |ui| {
+                ui.set_min_height(24.0);
+                self.reactions(ui, m, p);
+            });
+        } else {
+            // the footer alone (or too wide to share its line: the chips wrap under it, as flex-wrap)
+            ui.allocate_exact_size(vec2(body_w, 24.0), Sense::hover());
+            if reacted {
+                self.reactions(ui, m, p);
+            }
+        }
+        false
     }
 
     /// A thread's first block (web Chat.svelte `data-chat-origin`): the message it came from in a card,
@@ -3399,7 +3470,7 @@ impl App {
             .outer_margin(Margin { left: 12, right: 12, top: 0, bottom: 0 })
             .show(ui, |ui| {
                 ui.set_width(row_w - 26.0);
-                self.message_row(ui, room, m, false, row_w - 26.0, true, p);
+                self.message_row(ui, room, m, Lead::Group, Foot::None, row_w - 26.0, true, p);
                 let (line, _) = ui.allocate_exact_size(vec2(row_w - 26.0, 1.0), Sense::hover());
                 ui.painter().rect_filled(line, 0.0, p.border);
                 Frame::new().inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
@@ -3753,14 +3824,11 @@ fn file_chip(ui: &mut egui::Ui, f: &serde_json::Value, p: &Palette) -> egui::Res
     ui.interact(chip.response.rect, egui::Id::new(("file_chip", f["id"].to_string())), Sense::click())
 }
 
-/// The footer under a message with your agent's receipt (web chat/MessageFooter.svelte): at the right, its face
-/// (20 px, ringed) with the agent's mark at the bottom left and a "✓" pill tucked at the bottom right.
-fn receipt_row(ui: &mut egui::Ui, email: &str, row_w: f32, p: &Palette) {
-    ui.add_space(-4.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
-    ui.add_space(3.0);
+/// Your agent's receipt (web chat/MessageFooter.svelte), right-aligned on the 24 px line `rect`: its face (20 px,
+/// ringed) with the agent's mark at the bottom left and a "✓" pill tucked at the bottom right. Returns its left edge.
+fn receipt_at(ui: &egui::Ui, rect: egui::Rect, email: &str, p: &Palette) -> f32 {
     let painter = ui.painter();
-    let check = egui::Rect::from_min_size(pos2(rect.right() - 12.0 - 4.0 - 14.0, rect.center().y), Vec2::splat(14.0));
+    let check = egui::Rect::from_min_size(pos2(rect.right() - 4.0 - 14.0, rect.center().y), Vec2::splat(14.0));
     let fc = pos2(check.left() - 4.0, rect.center().y);
     painter.circle_filled(fc, 12.0, p.background);
     avatar::paint(ui.ctx(), painter, egui::Rect::from_center_size(fc, Vec2::splat(20.0)), email);
@@ -3771,6 +3839,7 @@ fn receipt_row(ui: &mut egui::Ui, email: &str, row_w: f32, p: &Palette) {
     painter.circle_filled(check.center(), 9.0, p.background);
     painter.circle_filled(check.center(), 7.0, p.muted);
     painter.text(check.center(), egui::Align2::CENTER_CENTER, "✓", bold(8.0), p.muted_fg);
+    fc.x - 12.0
 }
 
 /// "<agent> de <pessoa> está trabalhando nisso" (web Chat.svelte `data-chat-working`): a full block in the agent's
@@ -3797,9 +3866,10 @@ fn working_banner(ui: &mut egui::Ui, via: &str, text: String, email: &str, row_w
     painter.text(pos2(rect.right() - 16.0, rect.center().y), egui::Align2::RIGHT_CENTER, glyph, FontId::proportional(14.0), fg);
 }
 
-/// The web's day divider (Chat.svelte `data-day-divider`): a rule, the day in 12 px medium muted, a rule.
-fn day_divider(ui: &mut egui::Ui, label: &str, p: &Palette) {
-    ui.add_space(12.0);
+/// The web's day divider (Chat.svelte `data-day-divider`): a rule, the day in 12 px medium muted, a rule. Nothing
+/// under it: its my-3 collapses into the next message's mt-5 (`lead_space`).
+fn day_divider(ui: &mut egui::Ui, label: &str, prev_faces: bool, p: &Palette) {
+    ui.add_space(divider_above(prev_faces));
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
     let text = ui.painter().layout_no_wrap(label.to_string(), semibold(12.0), p.muted_fg);
@@ -3810,7 +3880,57 @@ fn day_divider(ui: &mut egui::Ui, label: &str, p: &Palette) {
     ui.painter().line_segment([pos2(x0, y), pos2(c.x - half, y)], Stroke::new(1.0, p.border));
     ui.painter().line_segment([pos2(c.x + half, y), pos2(x1, y)], Stroke::new(1.0, p.border));
     ui.painter().galley(c - text.size() / 2.0, text, p.muted_fg);
-    ui.add_space(8.0); // my-3, collapsed with the message's mt-1
+}
+
+/// What a message row follows in the list, which sets the space above it (web Message.svelte, Chat.svelte).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Lead {
+    /// Right under a day divider.
+    Day,
+    /// A new group (avatar and name): another author, a pause, or faces hanging under the previous message.
+    Group,
+    /// A follow-up in the same person's run.
+    Run,
+}
+
+/// What goes under a message: the live footer (acks, receipts) or, from read_room, your agent's "delivered" face.
+#[derive(Clone, Copy)]
+enum Foot<'a> {
+    None,
+    Live(&'a live_ui::Footer, &'a live::Extra),
+    Seen(&'a str),
+}
+
+fn lead_of(new_day: bool, continues: bool, prev_faces: bool) -> Lead {
+    if new_day {
+        Lead::Day
+    } else if continues && !prev_faces {
+        Lead::Run
+    } else {
+        // faces hang in the gap under the previous message: a follow-up leaves them the group's gap too
+        Lead::Group
+    }
+}
+
+/// (space above the row, the row's own top padding): a group starts 24 px below the previous message (mt-5 + pt-1),
+/// a follow-up 6 px (pt-1.5); under a day divider its my-3 collapses into the message's mt-5, so the name is 24 px
+/// under the rule's line too.
+fn lead_space(lead: Lead) -> (f32, f32) {
+    match lead {
+        Lead::Day | Lead::Group => (ds::sp(5.0), ds::sp(1.0)),
+        Lead::Run => (0.0, ds::sp(1.5)),
+    }
+}
+
+/// The space above a day divider: my-3, or mt-6 when faces hang in the gap above it.
+fn divider_above(prev_faces: bool) -> f32 {
+    if prev_faces { ds::sp(6.0) } else { ds::sp(3.0) }
+}
+
+/// The space above a conversation shorter than the viewport, so it sits at the foot (web Chat.svelte `mt-auto`).
+/// Nothing until its height is known.
+fn foot_pad(view_h: f32, content_h: f32) -> f32 {
+    if content_h <= 0.0 { 0.0 } else { (view_h - content_h).max(0.0) }
 }
 
 /// "Hoje", "Ontem", else "quarta, 18 de nov." (with the year when it isn't this year), as web model.ts dayLabel.
@@ -4055,7 +4175,7 @@ fn app_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
-    use super::{TASKS_SLOT, day_label, is_member, tasks_slot};
+    use super::{Lead, TASKS_SLOT, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, tasks_slot};
 
     #[test]
     fn only_a_member_opens_a_dm() {
@@ -4063,6 +4183,26 @@ mod tests {
         assert!(is_member(&members, "ana@x.test") && is_member(&members, "bia@x.test"));
         assert!(!is_member(&members, "cau@x.test"), "someone who left is not a link");
         assert!(!is_member(&members, "ana"), "a handle alone is not an email");
+    }
+
+    #[test]
+    fn rows_keep_the_webs_rhythm() {
+        // the space from the previous message's last line to the next row's text (margin + padding)
+        let gap = |l: Lead| lead_space(l).0 + lead_space(l).1;
+        assert_eq!(gap(lead_of(false, false, false)), 24.0, "a new author: mt-5 + pt-1");
+        assert_eq!(gap(lead_of(false, true, false)), 6.0, "a follow-up: pt-1.5");
+        assert_eq!(gap(lead_of(false, true, true)), 24.0, "a follow-up under hanging faces leaves them the gap");
+        assert_eq!(lead_of(true, true, false), Lead::Day);
+        // a day change: 12 above the divider's 16 px line, its my-3 collapsed into the name's 24
+        assert_eq!((divider_above(false), gap(Lead::Day)), (12.0, 24.0));
+        assert_eq!(divider_above(true), 24.0, "mt-6 under hanging faces");
+    }
+
+    #[test]
+    fn a_short_conversation_sits_at_the_foot() {
+        assert_eq!(foot_pad(600.0, 200.0), 400.0);
+        assert_eq!(foot_pad(600.0, 900.0), 0.0, "a long one scrolls from the top as before");
+        assert_eq!(foot_pad(600.0, 0.0), 0.0, "nothing before its height is known");
     }
 
     #[test]

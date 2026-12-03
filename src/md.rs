@@ -491,10 +491,13 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
             continue;
         }
         let item = !prefix.is_empty();
-        let head = doc && size > 14.0;
+        // a heading (web RichNodes: my-3, Inter 500): a doc's and, since the web draws them there too, a chat's
+        let head = (doc || chat) && size > 14.0;
         if chat {
             if head {
-                gap = gap.max(12.0);
+                gap = gap.max(ds::sp(3.0));
+            } else if started && item != prev_item {
+                gap = gap.max(ds::sp(2.0)); // a list's my-2 against a paragraph's
             }
             if started {
                 ui.add_space(if item && prev_item && gap == 0.0 { 4.0 } else { gap });
@@ -508,15 +511,22 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
         let indent = (line.len() - t.len()) as f32 * 4.0 + if prefix.is_empty() { 0.0 } else if chat { 3.0 } else { 4.0 };
         let mut job = LayoutJob::default();
         job.wrap.max_width = ui.available_width() - indent;
-        if chat && prefix == "•  " {
-            // the web's list-disc: the marker 3 px in, the text at 20 px (pl-5)
+        if chat && item {
+            // the web's list-disc: the marker 3 px in, the text at 20 px (pl-5); a task item's box after it, in mono
+            // and the text's color (`mr-1 font-mono`: the space after it)
             let f = TextFormat { font_id: FontId::proportional(size), color: p.foreground, line_height: lh, ..Default::default() };
             job.append("•", 0.0, f.clone());
             job.append(" ", 8.0, f);
+            if let Some(task) = prefix.chars().next().filter(|c| *c != '•') {
+                let mono = TextFormat { font_id: FontId::monospace(size), color: p.foreground, line_height: lh, ..Default::default() };
+                job.append(&task.to_string(), 0.0, mono);
+                job.append(" ", 0.0, TextFormat { font_id: FontId::proportional(size), color: p.foreground, line_height: lh, ..Default::default() });
+            }
         } else if !prefix.is_empty() {
             job.append(prefix, 0.0, TextFormat { font_id: FontId::proportional(size), color: p.muted_fg, line_height: lh, ..Default::default() });
         }
-        inline(&mut job, body, size, bold && !head, lh, p);
+        // a doc's headings stay as they were drawn; a chat's are Inter 500 (font-semibold)
+        inline(&mut job, body, size, bold && !(head && doc), lh, p);
         ui.horizontal(|ui| {
             ui.add_space(indent);
             label(ui, job);
@@ -700,5 +710,41 @@ mod link_style_tests {
         let (r, _) = runs[0];
         assert!(r.left() > 10.0, "`ab ` is not the link: {r:?}");
         assert!(r.right() < rows[0].right() - 10.0, "` fim` is not the link: {r:?} in {:?}", rows[0]);
+    }
+
+    /// The height `chat` gives `text` (the app's fonts, a wide column).
+    fn chat_height(text: &str) -> f32 {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut h = 0.0;
+        let mut frame = ctx.run_ui(Default::default(), |ui| {
+            h = ui.vertical(|ui| chat(ui, text, &crate::theme::LIGHT)).response.rect.height();
+        });
+        frame.textures_delta.clear();
+        h
+    }
+
+    #[test]
+    fn chat_headings_and_lists_keep_the_webs_margins() {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        // h1 on a 28 px line, my-3 to the paragraph (RichNodes h1 `text-xl leading-7 my-3`)
+        let h1 = chat_height("# Título\npara");
+        assert!(near(h1, 28.0 + 12.0 + 24.0), "{h1}");
+        let h3 = chat_height("### Título\npara");
+        assert!(near(h3, 24.0 + 12.0 + 24.0), "{h3}");
+        // a list's my-2 against a paragraph, items 4 apart (space-y-1)
+        let list = chat_height("para\n- a\n- b\nfim");
+        assert!(near(list, 24.0 + 8.0 + 24.0 + 4.0 + 24.0 + 8.0 + 24.0), "{list}");
+    }
+
+    #[test]
+    fn task_boxes_have_a_mono_glyph() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        let id = FontId::monospace(14.0);
+        for c in ['☐', '☑'] {
+            assert!(ctx.fonts_mut(|f| f.has_glyph(&id, c)), "{c} has no monospace glyph");
+        }
     }
 }
