@@ -121,6 +121,13 @@ fn agent_name(h: &str) -> bool {
     ["claude", "codex", "agy", "opencode", "gemini", "vibe", "ai"].contains(&base)
 }
 
+/// An in-room href a message may link to: `#e<8 hex>` (a thread), `#doc`, `#doc:<8 hex>` or `#app:…`; any other
+/// `#…` (`[x](#example)`) is not a place and stays text.
+fn room_ref(href: &str) -> bool {
+    let id = |s: &str| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit());
+    href == "#doc" || href.strip_prefix("#e").is_some_and(id) || href.strip_prefix("#doc:").is_some_and(id) || href.starts_with("#app:")
+}
+
 /// `shown` in the link colour and clickable to `href` (`label` takes it). A URL has no underline until hovered (the
 /// web's `text-link no-underline`, `label` draws the hover's); a `#e<id>` thread ref keeps its underline.
 fn link(job: &mut LayoutJob, shown: &str, href: &str, fmt: &TextFormat, p: &Palette) {
@@ -369,6 +376,10 @@ fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32
             },
             // the text ends at its first `]`: `[A] costs (x), see [docs](url)` links only `docs`
             _ => match after.find(']').filter(|&a| after[a..].starts_with("](")).and_then(|a| close_paren(&after[a + 2..]).map(|j| (a, a + 2 + j))) {
+                Some((a, b)) if after[a + 2..b].starts_with('#') && !room_ref(&after[a + 2..b]) => {
+                    job.append(&after[..a], 0.0, base(normal.clone(), p.foreground));
+                    rest = &after[b + 1..];
+                }
                 Some((a, b)) => {
                     link(job, &after[..a], &after[a + 2..b], &base(normal.clone(), p.foreground), p);
                     rest = &after[b + 1..];
@@ -608,6 +619,18 @@ mod link_style_tests {
         // a person's text links only http(s) (rich-text/project.ts sourceLink)
         let job = person_text("www.deco.chat", &p);
         assert!(links(&job).is_empty());
+    }
+
+    #[test]
+    fn an_agents_hash_link_must_name_a_room_place() {
+        let p = crate::theme::LIGHT;
+        let mut job = LayoutJob::default();
+        inline(&mut job, "[x](#example) [t](#e86f0a8a7) [d](#doc) [dd](#doc:86f0a8a7) [a](#app:room/poll)", 14.0, false, None, &p);
+        assert_eq!(
+            links(&job),
+            vec![pair("t", "#e86f0a8a7"), pair("d", "#doc"), pair("dd", "#doc:86f0a8a7"), pair("a", "#app:room/poll")]
+        );
+        assert!(job.text.starts_with("x "), "an unknown #… keeps its label as text");
     }
 
     #[test]
