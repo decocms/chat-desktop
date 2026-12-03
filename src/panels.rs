@@ -214,7 +214,7 @@ impl App {
                     }
                     self.inbox.landed(&items, r.is_ok(), std::time::Instant::now());
                     if r.is_ok() && self.nav.home {
-                        self.tx.send(Cmd::Home(true)).ok(); // read the Inbox again (the server also pokes /ws-me)
+                        self.tx.send(Cmd::Home(true)).ok(); // read the Inbox again (the server also pokes /realtime)
                     }
                 }
                 Job::Command(cmd) => {
@@ -1094,8 +1094,9 @@ impl App {
             }
         }
         let origin = jobs::origin();
-        let (book, thread, body) = (cmd.book.clone(), cmd.thread.clone(), cmd.cmd.clone());
-        self.nav.jobs.run(Job::Command(cmd), move || crate::person::saved(&origin, |pe| pe.command(&book, &thread, body)).map(|_| Value::Null));
+        // room.command over /api/rpc (/realtime): the thread rides in the command (`msg`'s), not the call
+        let (book, body) = (cmd.book.clone(), cmd.cmd.clone());
+        self.nav.jobs.run(Job::Command(cmd), move || crate::person::saved(&origin, |pe| pe.command(&book, body)).map(|_| Value::Null));
     }
 
     /// "Abrir na sala": the item's room, at its thread (the home closes as you leave, web homeInboxLeave).
@@ -1277,7 +1278,7 @@ impl App {
             self.open_app_in(conn, &tool);
         }
         if let (Some(id), Some(room)) = (unpin, self.room_id.clone()) {
-            self.person_write("unpin", id.clone(), move |pe| pe.command(&room, "main", json!({"t": "pin.del", "id": id})).map(|_| Value::Null));
+            self.person_write("unpin", id.clone(), move |pe| pe.command(&room, json!({"t": "pin.del", "id": id})).map(|_| Value::Null));
         }
         if room.pins.is_empty() {
             ui.label(RichText::new(tr("Nada fixado ainda.")).size(14.0).color(p.muted_fg));
@@ -1297,7 +1298,7 @@ impl App {
         if pin.clicked() && !url.trim().is_empty() && !self.nav.busy {
             if let Some(room) = self.room_id.clone() {
                 let (u, t) = (url.trim().to_string(), title.trim().to_string());
-                self.person_write("pin", u.clone(), move |pe| pe.command(&room, "main", json!({"t": "pin.add", "kind": "link", "ref": u, "title": t})).map(|_| Value::Null));
+                self.person_write("pin", u.clone(), move |pe| pe.command(&room, json!({"t": "pin.add", "kind": "link", "ref": u, "title": t})).map(|_| Value::Null));
                 url.clear();
                 title.clear();
             }
@@ -1604,6 +1605,7 @@ impl App {
             "people_panel" => out(self.nav.side == Some(Side::People) && self.hits.contains_key("member"), format!("side: {:?}", self.nav.side)),
             "pins_open" => out(self.hits.contains_key("pins_add"), format!("Fixados open: {}", self.hits.contains_key("pins_add"))),
             "inbox_search_open" => out(self.inbox_search, format!("search open: {}", self.inbox_search)),
+            "new_room_open" => out(matches!(self.nav.dialog, Some(Dialog::NewRoom { .. })), format!("dialog: {}", self.nav.dialog.is_some())),
             "status_menu" => out(self.hits.contains_key("status_done"), format!("menu open: {}", self.hits.contains_key("status_done"))),
             "pins_panel" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("pin ")), format!("write: {:?}", self.nav.swallowed)),
             "files_panel" => {

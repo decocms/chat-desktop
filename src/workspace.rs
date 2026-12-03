@@ -1,5 +1,5 @@
 //! The home as the place you work (web TaskWorkspace): on a live session the open Inbox item is its thread, read
-//! over a peek socket of its own (`Cmd::Work`, live.rs: state and events without a read or presence), cut to the
+//! as a peek of its own (`Cmd::Work`, live.rs `Worker::work`: `room.here` peek + `room.get`, no read, no presence), cut to the
 //! stretch around the ask (EXCERPT messages before and after, the asked message on a muted fill), with the item's
 //! actions and the thread's composer under it. Your Claude's question takes the composer's place (web ComposerAsk,
 //! one question: numbered options, "Outra coisa…" hands over to the composer). The demo (no server) keeps the item

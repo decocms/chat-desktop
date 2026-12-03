@@ -9,9 +9,9 @@
 //!   - The open room's lines: a banner while the window is not focused; focused, the chime when the line is in
 //!     another thread or names you (the web's chime).
 //!   - What waits on you (a new /api/me wait: an ask, your agent waiting on you, an answer to your Home ask, a task
-//!     to review) and `/ws-me` `alert {book}` (a mention or a DM in a room you don't have open): a banner, unless you
+//!     to review) and `/realtime` `alert {book}` (a mention or a DM in a room you don't have open): a banner, unless you
 //!     look at that very thread (then the chime). An alert takes its words from a new wait or from the room's warm
-//!     socket (live.rs peeks), else it says "Nova mensagem pra você".
+//!     state (live.rs warm rooms), else it says "Nova mensagem pra você".
 //!   - Each message once (room + id). A muted room never banners or chimes (the number still counts its waits).
 //! - A click on a banner brings the app forward on that room and thread.
 //!
@@ -111,7 +111,7 @@ pub struct Notifier {
     opened: Option<String>,
     /// Keys already notified, oldest first.
     done: VecDeque<String>,
-    /// Per room, its warm socket's newest line for you not notified yet (and whether it names you): an alert's words.
+    /// Per room, its warm state's newest line for you not notified yet (and whether it names you): an alert's words.
     words: HashMap<String, (Line, bool, Instant)>,
     /// `alert {book}`s waiting for their words: (book, title, when).
     alerts: Vec<(String, String, Instant)>,
@@ -181,7 +181,7 @@ impl Notifier {
         }
     }
 
-    /// A room's state from its socket: the open room's or a warm one's. New lines since the last state alert you.
+    /// A room's live state: the open room's or a warm one's. New lines since the last state alert you.
     pub fn room(&mut self, room: &Room, here: &Here) {
         let Some(me) = room.live.as_ref().map(|l| l.me.clone()).filter(|_| self.on) else { return };
         let newest = room.messages.iter().map(|m| m.id).max().unwrap_or(0);
@@ -232,7 +232,7 @@ impl Notifier {
         }
     }
 
-    /// `/ws-me` `alert {book}`: something there is for you; its words come from a wait or the warm room, else plain.
+    /// `/realtime` `alert {book}`: something there is for you; its words come from a wait or the warm room, else plain.
     pub fn alert(&mut self, book: String, title: String, here: &Here) {
         let busy = self.recent.get(&book).is_some_and(|t| t.elapsed() < ROOM_QUIET);
         if !self.on || busy || self.muted(&book) || here.room.as_deref() == Some(book.as_str()) || self.alerts.iter().any(|a| a.0 == book) {
