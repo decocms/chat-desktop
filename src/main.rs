@@ -3156,7 +3156,7 @@ impl App {
         }
         let body_w = row_w - 24.0 - 56.0;
         // a person's photo and name open your DM with them (as People's names do); not an agent's, nor yours
-        let dm_with = !cont && !agent && !is_vibe && self.live && email.contains('@') && email != self.me_in(room);
+        let dm_with = !cont && !agent && !is_vibe && self.live && email.contains('@') && email != self.me_email();
         let dm_tip = i18n::trf("Abrir conversa com {name}", &[("name", &name)]);
         let mut open_dm = false;
         let mut author = None;

@@ -191,11 +191,6 @@ pub fn people_verdict(nav: &crate::panels::Nav, kind: &str, waited: bool) -> Opt
 }
 
 impl App {
-    /// You, as the open room's socket knows you, else the CLI's identity.
-    pub(crate) fn me_in(&self, room: &crate::api::Room) -> String {
-        room.live.as_ref().map(|l| l.me.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| self.me.clone())
-    }
-
     /// Opens your DM with someone (the web's `onopen`): `POST /api/friends`, then the room it answers opens.
     pub(crate) fn open_dm(&mut self, email: &str) {
         let who = email.to_string();
@@ -238,7 +233,7 @@ impl App {
         let (Some(room), Some(id)) = (self.room.clone(), self.room_id.clone()) else { return };
         self.people_reads(&id);
         let live = room.live.as_ref();
-        let me = self.me_in(&room);
+        let me = self.me_email();
         let names = crate::panels::names(&room);
         let name_of = |e: &str| match live {
             Some(l) => l.name(e),
