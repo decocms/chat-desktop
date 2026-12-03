@@ -490,18 +490,23 @@ impl App {
     /// lastEditable (yours, not an agent's, not deleted, with text). False when there is none.
     pub fn edit_last(&mut self) -> bool {
         let me = self.me_email();
+        // the message list's rule (main.rs messages): its thread, and the search filter when one is typed
         let thread = match &self.view {
-            crate::View::Main => None,
-            crate::View::Epic(e) => Some(e.as_str()),
+            crate::View::Main => "main",
+            crate::View::Epic(e) => e.as_str(),
         };
+        let q = self.search.to_lowercase();
         let last = self.room.as_ref().and_then(|r| {
             r.messages
                 .iter()
                 .rev()
-                .find(|m| m.epic_id.as_deref().filter(|e| !e.is_empty() && *e != "main") == thread && author(m) == me && !m.by_agent && !m.deleted && !m.text.is_empty())
+                .filter(|m| m.epic_id.as_deref().unwrap_or("main") == thread)
+                .filter(|m| q.is_empty() || m.text.to_lowercase().contains(&q) || m.from.to_lowercase().contains(&q))
+                .find(|m| author(m) == me && !m.by_agent && !m.deleted && !m.text.is_empty())
                 .map(|m| (m.id, m.text.clone()))
         });
         let Some((id, text)) = last else { return false };
+        self.scroll_to = Some((id, std::time::Instant::now()));
         self.acts.editing = Some((id, text, true));
         true
     }
@@ -565,7 +570,8 @@ impl App {
     /// Above the composer while it answers a message: ↩ "Respondendo a <name> · <start of the text>", and ✕. Esc cancels.
     pub fn reply_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let Some(id) = self.acts.reply else { return };
-        if ui.input(|i| i.key_pressed(Key::Escape)) {
+        // Esc while the emoji picker is open closes the picker only
+        if self.comp.picker.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.acts.reply = None;
             return;
         }

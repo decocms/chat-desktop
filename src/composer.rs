@@ -460,6 +460,7 @@ impl App {
                 if let Some((start, items)) = &picks {
                     if !items.is_empty() {
                         let font = |w: u16, s: f32| crate::ds::font(s, w);
+                        let max_w = ui.available_width() - 16.0;
                         let lay = |ui: &egui::Ui, pick: &Pick| {
                             // a person: their name (medium) then @handle (small, muted); @room: "@room" (bold) then the label;
                             // an emoji: :name: (muted)
@@ -468,13 +469,20 @@ impl App {
                                 (None, false) => ((pick.label.clone(), font(500, 14.0), p.foreground), Some((pick.detail.clone(), font(400, 12.0), p.muted_fg))),
                                 (None, true) => ((pick.detail.clone(), font(700, 14.0), p.foreground), Some((pick.label.clone(), font(400, 12.0), p.muted_fg))),
                             };
-                            let ga = ui.painter().layout_no_wrap(a.0, a.1, a.2);
-                            let gb = b.map(|b| ui.painter().layout_no_wrap(b.0, b.1, b.2));
+                            // truncated so a long name stays inside the popover in a narrow window
+                            let room = (max_w - 8.0 - 24.0 - 8.0 - 8.0).max(40.0);
+                            let one = |t: String, f: FontId, c: Color32, w: f32| {
+                                let mut job = egui::text::LayoutJob::simple_singleline(t, f, c);
+                                job.wrap = egui::text::TextWrapping::truncate_at_width(w.max(20.0));
+                                ui.fonts_mut(|fo| fo.layout_job(job))
+                            };
+                            let ga = one(a.0, a.1, a.2, room * if b.is_some() { 0.65 } else { 1.0 });
+                            let left = room - ga.size().x - 8.0;
+                            let gb = b.map(|b| one(b.0, b.1, b.2, left));
                             (ga, gb)
                         };
                         let anchor = top + vec2(4.0, -4.0);
                         let area = egui::Area::new(egui::Id::new("composer_picks")).order(egui::Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(anchor);
-                        let max_w = ui.available_width() - 16.0;
                         area.show(&ctx, |ui| {
                             let shadow = ui.painter().add(egui::Shape::Noop);
                             let inner = Frame::new().fill(p.popover).corner_radius(radius::XL).inner_margin(Margin::same(4)).show(ui, |ui| {
@@ -616,7 +624,7 @@ impl App {
                 }
                 egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
                     let cols = ((ui.available_width() + 4.0) / (38.0 + 4.0)).floor().max(1.0);
-                    let cell = vec2((ui.available_width() - (cols - 1.0) * 4.0) / cols, 36.0);
+                    let cell = vec2(((ui.available_width() - (cols - 1.0) * 4.0) / cols - 0.5).floor(), 36.0); // under the row's width, so float rounding never wraps at cols - 1
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                         for (i, (e, name)) in picks.iter().enumerate() {

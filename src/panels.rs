@@ -1235,7 +1235,7 @@ impl App {
         let c = crate::ds::colors(ui.ctx());
         let name = f["name"].as_str().unwrap_or("arquivo").to_string();
         let ext = name.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_uppercase());
-        let meta = format!("{ext} · {}", size_label(f));
+        let meta = [ext, size_label(f)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         let key = f["id"].to_string();
         let w = ui.available_width().min(448.0);
         let (r, _) = ui.allocate_exact_size(vec2(w, 68.0), Sense::hover());
@@ -1272,7 +1272,7 @@ impl App {
         }
         if acts[0] {
             if let Some(room) = &self.room_id {
-                let _ = crate::open_url(&format!("{}/api/books/{room}/files/{}", jobs::origin(), f["id"].as_str().unwrap_or("")));
+                let _ = crate::open_url(&format!("{}/api/books/{room}/files/{}", jobs::origin(), crate::person::url_encode(f["id"].as_str().unwrap_or(""))));
             }
         }
         if resp.clicked() || acts[1] {
