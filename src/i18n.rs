@@ -133,6 +133,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Fechar busca", "Close search"),
     ("Mostrar fixados", "Show pinned"),
     ("Fixar um link", "Pin a link"),
+    ("Ao vivo", "Live"),
+    ("Arquivo", "File"),
     ("Nenhuma conversa ainda", "No conversations yet"),
     ("Nada pra você agora.", "Nothing for you right now."),
     ("Nenhuma thread aqui.", "No threads here."),

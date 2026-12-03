@@ -4,6 +4,7 @@
 //! (read_room's members, pins and message files; get_file); writes go as the person (`person::with`).
 
 use crate::api::{Room, display_text, split_from};
+use crate::ds::badge;
 use crate::ds::button::{Button, Variant};
 use crate::ds::dialog::{self, Dialog as DsDialog};
 use crate::ds::input::Input;
@@ -435,9 +436,10 @@ impl App {
             let g = painter.layout_no_wrap(tr(tab.label()).into(), if on { semibold(14.0) } else { FontId::proportional(14.0) }, if on { p.foreground } else { p.muted_fg });
             let count = (n > 0).then(|| {
                 let (font, c) = if tab == inbox::Tab::ForYou { (semibold(11.0), p.destructive_fg) } else { (FontId::proportional(12.0), p.muted_fg) };
-                painter.layout_no_wrap(n.to_string(), font, c)
+                let text = if tab == inbox::Tab::ForYou { badge::label(n as u64) } else { n.to_string() };
+                painter.layout_no_wrap(text, font, c)
             });
-            let cw = count.as_ref().map_or(0.0, |c| 6.0 + if tab == inbox::Tab::ForYou { (c.size().x + 12.0).max(20.0) } else { c.size().x });
+            let cw = count.as_ref().map_or(0.0, |c| 6.0 + if tab == inbox::Tab::ForYou { badge::measure(&painter, c.text(), badge::SIZE) } else { c.size().x });
             let pad = if tab == inbox::Tab::ForYou { 0.0 } else { 12.0 };
             let hit = egui::Rect::from_min_max(pos2(x, tabs.top()), pos2(x + pad + g.size().x + cw + 12.0, tabs.bottom()));
             let resp = ui.interact(hit, egui::Id::new(("home_tab", tab.label())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -447,9 +449,9 @@ impl App {
             if let Some(c) = count {
                 let cx = tx + g.size().x + 6.0;
                 if tab == inbox::Tab::ForYou {
-                    let pill = egui::Rect::from_min_size(pos2(cx, tabs.center().y - 10.0), vec2((c.size().x + 12.0).max(20.0), 20.0));
-                    painter.rect_filled(pill, radius::CONTROL, p.destructive);
-                    painter.galley(pill.center() - c.size() / 2.0, c, p.destructive_fg);
+                    let text = c.text().to_string();
+                    let w = badge::measure(&painter, &text, badge::SIZE);
+                    badge::paint(&painter, pos2(cx + w / 2.0, tabs.center().y), &text, badge::SIZE, None, p);
                 } else {
                     painter.galley(pos2(cx, tabs.center().y - c.size().y / 2.0 + 1.0), c, p.muted_fg);
                 }
@@ -1345,6 +1347,9 @@ impl App {
             }
             "agent_hover_card" => out(self.hits.contains_key("agent_card"), format!("hover card drawn: {}", self.hits.contains_key("agent_card"))),
             "people_panel" => out(self.nav.side == Some(Side::People) && self.hits.contains_key("member"), format!("side: {:?}", self.nav.side)),
+            "pins_open" => out(self.hits.contains_key("pins_add"), format!("Fixados open: {}", self.hits.contains_key("pins_add"))),
+            "inbox_search_open" => out(self.inbox_search, format!("search open: {}", self.inbox_search)),
+            "status_menu" => out(self.hits.contains_key("status_done"), format!("menu open: {}", self.hits.contains_key("status_done"))),
             "pins_panel" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("pin ")), format!("write: {:?}", self.nav.swallowed)),
             "files_panel" => {
                 let viewer = matches!(self.nav.side, Some(Side::File(_)));
