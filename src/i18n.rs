@@ -184,6 +184,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Pessoas", "People"),
     ("Mais", "More"),
     ("Buscar", "Search"),
+    ("Guia do deco.chat", "deco.chat guide"),
+    ("Não deu pra abrir o guia.", "Couldn't open the guide."),
     ("Buscar em {room}", "Search in {room}"),
     ("Filtrar por pessoa (em breve)", "Filter by person (soon)"),
     ("Doc", "Doc"),

@@ -36,8 +36,10 @@ pub struct RoomMenuUi {
     notice: Option<(String, Instant)>,
     /// "Editar sala…" on a room that wasn't open: its dialog opens once the room is.
     edit_after_open: Option<String>,
-    /// DECO_NAV (screenshots): a state held open, `search:<query>`, `menu:<id>`, `edit:<id>`, `archive:<id>`, `leave:<id>`, `copied:<id>`.
+    /// DECO_NAV (screenshots): a state held open, `search:<query>`, `menu:<id>`, `edit:<id>`, `archive:<id>`, `leave:<id>`, `copied:<id>`, `guide:`.
     pub hold: Option<(String, String)>,
+    /// The rail's 📖 asked `/guide`, not answered yet.
+    guide_wait: bool,
 }
 
 impl RoomMenuUi {
@@ -52,7 +54,7 @@ impl RoomMenuUi {
         match &self.hold {
             Some((k, id)) if HELD_MENUS.contains(&k.as_str()) => !rooms.iter().any(|r| r.room_id == *id),
             Some((k, _)) if HELD_DIALOGS.contains(&k.as_str()) => true,
-            _ => self.edit_after_open.is_some(),
+            _ => self.edit_after_open.is_some() || self.guide_wait,
         }
     }
 
@@ -69,7 +71,7 @@ impl RoomMenuUi {
 /// DECO_NAV kinds: a rail menu held open (no wait once its room is listed), a dialog, notice or ⌘K it opens (waits
 /// until room_overlays opens it and drops the hold).
 const HELD_MENUS: [&str; 2] = ["menu", "menu-move"];
-const HELD_DIALOGS: [&str; 5] = ["edit", "archive", "leave", "copied", "search"];
+const HELD_DIALOGS: [&str; 6] = ["edit", "archive", "leave", "copied", "search", "guide"];
 
 pub enum RoomDialog {
     /// `tint_was`: the rail's tint before the last pick, put back if the server refuses it. `focus`: the name field
@@ -207,6 +209,26 @@ impl App {
         self.say(tr(if ok { "Copiado" } else { "Não consegui copiar o link." }));
     }
 
+    /// The rail's 📖 (web RailButton book-open-01 → `/guide`): your "deco.chat docs" room, made or brought up to this
+    /// version by the server, which redirects to it.
+    pub(crate) fn open_guide(&mut self) {
+        self.room_menu.guide_wait = true;
+        self.person_write("guide", String::new(), |pe| Ok(json!({ "url": pe.landing("/guide")? })));
+    }
+
+    /// `/guide` answered: open the room it went to (and read /api/me, where a new guide room shows up).
+    pub(crate) fn guide_opened(&mut self, r: Result<Value, String>) {
+        (self.nav.busy, self.room_menu.guide_wait) = (false, false);
+        let url = r.as_ref().ok().and_then(|v| v["url"].as_str()).unwrap_or("").to_string();
+        match crate::links::route(&url, &crate::jobs::origin(), None) {
+            Some(crate::links::Route::Room(t)) => {
+                self.follow(t);
+                self.tx.send(Cmd::Me).ok();
+            }
+            _ => self.say(r.err().map(|e| issue(&e)).unwrap_or_else(|| tr("Não deu pra abrir o guia.").into())),
+        }
+    }
+
     fn say(&mut self, text: impl Into<String>) {
         self.room_menu.notice = Some((text.into(), Instant::now()));
     }
@@ -256,6 +278,11 @@ impl App {
     /// Once a frame: DECO_NAV's held state, "Editar sala…" after its room opened, the dialogs and the foot's pill.
     pub(crate) fn room_overlays(&mut self, ctx: &egui::Context, p: &Palette) {
         // DECO_NAV=search:<query>: ⌘K open on that query, once /api/me's rooms are here
+        // DECO_NAV=guide: the rail's 📖, once /api/me is here
+        if self.room_menu.hold.as_ref().is_some_and(|(k, _)| k == "guide") && !self.rooms.is_empty() {
+            self.room_menu.hold = None;
+            self.open_guide();
+        }
         if let Some((_, q)) = self.room_menu.hold.clone().filter(|(k, _)| k == "search" && !self.rooms.is_empty()) {
             self.room_menu.hold = None;
             self.nav.search.open();

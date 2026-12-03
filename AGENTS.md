@@ -144,6 +144,10 @@ In this repo:
   scheme (the web has none to match; a macOS universal link needs an associated domain on the server).
   `src/history.rs`: back/forward (⌘[ ⌘], the mouse's buttons, a two-finger swipe) over rooms, threads and the home,
   like the browser's; a room + thread opened together is one step.
+- The rail's 📖 (room_menu.rs `open_guide`, web RailButton book-open-01): `GET /guide` as the person, which makes or
+  updates your "deco.chat docs" room and redirects to it; the landing `/b/<id>` opens like a link. Room cache
+  (rooms.rs): every visited room on disk for 7 days (the web replica's expiry, 300 at most), `logout` deletes them;
+  no resume yet (the replica's `room.get` with since/at/eh/rev needs `/realtime` + `/api/rpc`).
 - `src/inbox.rs`: the web's Inbox (application/homeInboxLists.ts + roomInboxModel.ts, shared/threadWait.ts), no egui:
   `GET /api/inbox` read leniently (`#[serde(default)]`, unknown fields ignored, a row that doesn't read is dropped) with
   the /api/me it came after (`Who`: names, DMs, your handles), made into the home's tabs. Pra você: asks (m), your

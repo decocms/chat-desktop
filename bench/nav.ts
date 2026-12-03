@@ -122,6 +122,8 @@ const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; li
   "search-q": { web: (p) => palette(p, "bia"), desk: "search:bia" },
   "search-msg": { web: (p) => palette(p, "navegação"), desk: "search:navegação" },
   "search-none": { web: (p) => palette(p, "zzzz"), desk: "search:zzzz" },
+  // the rail's 📖: your "deco.chat docs" room (GET /guide makes it and redirects there)
+  guide: { web: async (p) => { await p.getByRole("button", { name: "Guia do deco.chat" }).first().click(); await p.waitForURL((u) => !u.pathname.includes(S.room)); await p.waitForTimeout(2500); }, desk: "guide:" },
   // a link to a message far up a long room: the room opens there, the message lit (web: within its 1.8 s)
   "link-msg": { web: async (p) => { await p.goto(`${base}/b/${S.long}#m${MID}`); await p.locator(`[data-chat-message="${MID}"]`).waitFor(); await p.waitForTimeout(700); }, desk: "", link: () => `${base}/b/${S.long}#m${MID}` },
   // a link to a file: the room opens with the file in the viewer

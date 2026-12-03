@@ -205,6 +205,7 @@ impl App {
                     self.nav.files.insert(id, data);
                 }
                 Job::Write("reminder") => self.reminder_saved(r),
+                Job::Write("guide") => self.guide_opened(r),
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
                 Job::Write(kind @ ("room_read" | "room_tint" | "room_icon" | "room_title" | "room_archive" | "room_leave")) => self.room_wrote(kind, r),
                 Job::App(generation) => self.app_answered(generation, r),

@@ -515,6 +515,11 @@ impl Person {
         self.store.call(&self.origin, |token| Ok(checked(http()?.get(format!("{}{path}", self.origin)).bearer_auth(token).send()?)?.json()?))
     }
 
+    /// GET a page of this server as the person and where its redirects land (`/guide` → `/b/<id>`).
+    pub fn landing(&mut self, path: &str) -> Result<String> {
+        self.store.call(&self.origin, |token| Ok(checked(http()?.get(format!("{}{path}", self.origin)).bearer_auth(token).send()?)?.url().to_string()))
+    }
+
     /// GET raw bytes (an avatar, a file) as the person.
     pub fn get_bytes(&mut self, path: &str) -> Result<Vec<u8>> {
         self.store.call(&self.origin, |token| Ok(checked(http()?.get(format!("{}{path}", self.origin)).bearer_auth(token).send()?)?.bytes()?.to_vec()))

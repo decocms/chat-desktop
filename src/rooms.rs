@@ -1,15 +1,37 @@
 //! Every visited room, so a switch draws at once and a launch without network still shows them: the newest `KEEP`
 //! rooms in memory (most recent first, with their live extras), and on disk one JSON per room under
-//! `~/Library/Caches/deco-chat-desktop/rooms/<email>/<room>.json` (messages, threads, docs; no live extras), the
-//! newest `KEEP` files per account, each with its newest `MAX_MESSAGES`. Written on eframe's save (every 30 s, quit).
-//! No directory (scripted runs, no account yet) = memory only.
+//! `~/Library/Caches/deco-chat-desktop/rooms/<email>/<room>.json` (messages, threads, docs; no live extras), each with
+//! its newest `MAX_MESSAGES`, kept `EXPIRY` after it was last saved (the web replica's 7 days, decocms/chat
+//! docs/replica.md; `KEEP_FILES` at most per account). `logout` deletes all of it. Written on eframe's save (every
+//! 30 s, quit). No directory (scripted runs, no account yet) = memory only.
+//! ponytail: a room still reads whole from its socket; the replica's resume (`room.get` with since/at/eh/rev, only what
+//! changed) needs the desktop on `/realtime` + `/api/rpc` first.
 
 use crate::api::Room;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
 pub const KEEP: usize = 30;
+const KEEP_FILES: usize = 300;
 const MAX_MESSAGES: usize = 400;
+/// The replica's expiry: a room saved longer ago than this doesn't draw (its file goes).
+const EXPIRY: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+
+/// The cache's root (`DECO_CACHE_DIR`, else the OS cache dir when `disk`).
+fn base(disk: bool) -> Option<PathBuf> {
+    std::env::var_os("DECO_CACHE_DIR").map(PathBuf::from).or_else(|| disk.then(dirs::cache_dir).flatten().map(|d| d.join("deco-chat-desktop")))
+}
+
+/// Sign-out: every account's rooms leave this device (the replica's `clear`).
+pub fn clear_all() {
+    if let Some(b) = base(true) {
+        let _ = std::fs::remove_dir_all(b.join("rooms"));
+    }
+}
+
+fn expired(f: &std::path::Path) -> bool {
+    std::fs::metadata(f).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > EXPIRY)
+}
 
 #[derive(Default)]
 pub struct Rooms {
@@ -23,8 +45,7 @@ impl Rooms {
     /// The cache of `me`'s rooms; on disk only when `disk` (not the bench or scripted runs) and the account is known.
     /// `DECO_CACHE_DIR=<dir>` puts it in `<dir>/rooms/` instead, in any run (the offline test).
     pub fn new(me: &str, disk: bool) -> Self {
-        let base = std::env::var_os("DECO_CACHE_DIR").map(PathBuf::from).or_else(|| disk.then(dirs::cache_dir).flatten().map(|d| d.join("deco-chat-desktop")));
-        Self::at(base.filter(|_| !me.is_empty()).map(|d| d.join("rooms").join(me.replace(['/', '\\'], "_"))))
+        Self::at(base(disk).filter(|_| !me.is_empty()).map(|d| d.join("rooms").join(me.replace(['/', '\\'], "_"))))
     }
 
     pub fn at(dir: Option<PathBuf>) -> Self {
@@ -36,7 +57,12 @@ impl Rooms {
         if let Some(i) = self.list.iter().position(|r| r.room_id == id) {
             return Some(self.list.remove(i));
         }
-        let raw = std::fs::read(self.file(id)?).ok()?;
+        let f = self.file(id)?;
+        if expired(&f) {
+            let _ = std::fs::remove_file(f);
+            return None;
+        }
+        let raw = std::fs::read(f).ok()?;
         serde_json::from_slice(&raw).ok()
     }
 
@@ -74,7 +100,8 @@ impl Rooms {
         let Ok(entries) = std::fs::read_dir(&dir) else { return };
         let mut files: Vec<_> = entries.flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).collect();
         files.sort_by(|a, b| b.0.cmp(&a.0));
-        for (_, f) in files.into_iter().skip(KEEP) {
+        let old = |t: &std::time::SystemTime| t.elapsed().is_ok_and(|age| age > EXPIRY);
+        for (_, f) in files.into_iter().enumerate().filter(|(i, (t, _))| *i >= KEEP_FILES || old(t)).map(|(_, x)| x) {
             let _ = std::fs::remove_file(f); // a cache file: nothing of the person's is lost
         }
     }
@@ -134,6 +161,12 @@ mod tests {
         assert!(again.take("small").is_none());
         assert!(Rooms::at(Some(dir.join("bia@x.test"))).take("big").is_none(), "another account sees none of it");
         assert!(again.take("../x").is_none());
+        // saved more than 7 days ago: expired, and its file goes
+        let f = dir.join("ana@x.test").join("open.json");
+        let week = std::time::SystemTime::now() - EXPIRY - std::time::Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&f).unwrap().set_modified(week).unwrap();
+        assert!(Rooms::at(Some(dir.join("ana@x.test"))).take("open").is_none());
+        assert!(!f.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
