@@ -148,8 +148,15 @@ In this repo:
   Concluir, a room command (`command`/`Act`: `task.status done`, `epic.done`), as are the open item's Aprovar
   (`task.status done`), Reprovar (`doing`) and your Claude's choice buttons (`msg` reply_to the question): panels.rs
   `send_command` runs it on the room socket as the person (Job::Command), `acted` hides the item and says "Tarefa
-  aprovada"… (`NOTICE` 2.4 s, not over the Undo toast). The keys (panels.rs `inbox_home`): j/k ↓/↑ move a cursor apart
-  from the open item (its focus ring), Enter/o/r open it, e resolves the x-picked asks (else the cursor's), x picks an
+  aprovada"… (`NOTICE` 2.4 s, not over the Undo toast). On a live session the right side is the item's thread
+  (workspace.rs, web TaskWorkspace): `Cmd::Work` opens a peek socket of its own (live.rs `Peek::at`, `?peek=1`: no read,
+  no presence) on the item's room and thread, `Ev::Work` brings its Room; `conversation` (main.rs, the room's own rows)
+  draws `excerpt` (`EXCERPT` 10 on each side of the asked message, on a muted fill, scrolled to once) with `elsewhere`
+  set so the rows link out instead of acting in the open room; under it the item's actions and the thread's composer
+  (`message`: `msg`, as the person, Job::Command with no hide/notice; a refusal puts the text back), or your Claude's
+  open question in its place (`question`: 1–9 pick, "Outra coisa…" / Esc hand over to the composer, whose text replies
+  to it). `Inbox::keep`: the item shown last stays open when it leaves the list (web `kept`), `gone` with no actions. The keys (panels.rs `inbox_home`): j/k ↓/↑ move a cursor apart
+  from the open item (the hover fill), Enter/o open it, r opens it with its composer focused, e resolves the x-picked asks (else the cursor's), x picks an
   ask (the bar at its left; "{n} selecionados · Resolver selecionados"), ? the hints bar, Esc hides it, then closes
   the item. `inbox_count` is the web's inboxCount (one per thread): the cube, the
   Dock badge and the Caixa de entrada row. Tests port the web's room-inbox
@@ -444,9 +451,11 @@ In this repo:
   a person session has no presence, org switch, agents or row actions (read_room has none). People's writes have no
   "Aguardando confirmação…" / unconfirmed state (the web's 20 s/10 s session timers): an error shows, success is the
   room's next members event.
-- Home Inbox: the right side is the item (who, what, its actions, Abrir na sala), not the web's TaskWorkspace (its
-  thread's conversation, doc, composer and your Claude's question picker); no reply or 👍 from the home (r opens the
-  item), an item that left the list is not kept open (the next one opens), and the ask box still opens Nova sala.
+- Home Inbox workspace: the thread's conversation is read-only for what acts in a room (reactions, the hover toolbar,
+  card/poll buttons; a thread card or "ver na sala principal" opens the room); the composer has no attachments, emoji,
+  mentions or dictation; the question picker is one question (no multi-select, slider, Revisar, plan or permission
+  bodies) and only 1–9 / Esc (no ↑/↓ / Enter on its options); no doc, task or file pane (the web's artifacts); the ask
+  box still opens Nova sala. The demo (no server) shows the item card (`inbox_detail`).
 - Agent picker: no rename/remove of an agent on hover (the web's ✎ and 🗑), no "deco-chat herdr" fix line for an offline
   computer, and a machine with two agents is one row (the web adds a line per agent). Adicionar agent: no step
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
@@ -507,7 +516,7 @@ HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO
 #   DECO_HOME_VISIT=<minutes ago> (the "new" dots), DECO_HOME_MENU=1 (⋯ held open)
 # DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|Escape…>,text:<s>,wait:<n>
 #   + DECO_SCREENSHOT=…: the state as the last step leaves it (taken then: a 2.4 s notice is still up), to compare with the web's (targets are `hits` names, e.g. home_tab_tasks, home_card_0,
-#   rail_room_<title>)
+#   rail_room_<title>); DECO_PROBE=write_steps does the same and its writes go out (local DECO_ORIGIN only)
 DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
 DECO_DS_GALLERY=1 DECO_THEME=dark DECO_SCREENSHOT=/tmp/ds.png cargo run  # the design system: tokens, radius, type, spacing, tooltip (1440×900)
 DECO_DS_GALLERY=components DECO_SCREENSHOT=/tmp/c.png cargo run  # the primitives: button, icon button, menu, context menu, popover, input, textarea, dialog

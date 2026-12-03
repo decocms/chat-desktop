@@ -49,6 +49,7 @@ mod rooms;
 mod skeleton;
 mod theme;
 mod tray;
+mod workspace;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
 use chrono::{DateTime, Local};
@@ -112,9 +113,13 @@ enum Cmd {
     Me,
     /// Live only: the home opened (read its Inbox now and on each change) or closed.
     Home(bool),
+    /// Live only: peek at the home's open item's room and thread (None: stop).
+    Work(Option<(String, String)>),
 }
 
 enum Ev {
+    /// The home's open item's room at its thread (live.rs `Out::Work`).
+    Work(Room),
     Me(String),
     /// Your full name (/api/me).
     Name(String),
@@ -229,6 +234,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
                     live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
                     live::Out::Contacts(c) => Ev::Contacts(c),
+                    live::Out::Work(r) => Ev::Work(r),
                 });
                 ctx.request_repaint();
             })
@@ -282,6 +288,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::Work(at), l) => {
+                    if let Some(l) = l {
+                        l.work(at);
+                    }
+                    continue;
+                }
                 (cmd @ (Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. }), _) => {
                     let _ = fetch_tx.send(cmd);
                     continue;
@@ -328,7 +340,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                 // ponytail: not live, the command opens its own socket on this thread (up to 15 s)
                 Cmd::RoomCmd { room, cmd } => person::with(&origin, |p| p.command(&room, "main", cmd)).map(|_| Ev::Posted(room)),
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::Work(_) => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -438,6 +450,12 @@ struct App {
     dms: Vec<(RoomRef, String)>,
     /// Your own DM's row (its last line, time, unread), for DmNav's "Você".
     own_dm_ref: Option<RoomRef>,
+    /// The home's open item's room, live at its thread (the web's TaskWorkspace), and the (room, thread) asked for.
+    /// The home's open item as its thread (workspace.rs).
+    work: workspace::Work,
+    /// Drawing a room that is not the open one (the home's TaskWorkspace), at this thread: its messages take no
+    /// action that goes to the open room (toolbar, edit, reactions); a thread card or ↩ opens that room there.
+    elsewhere: Option<String>,
     /// The sidebar inbox's search field is open (closed again on a room switch).
     inbox_search: bool,
     /// Your contacts online now (`/ws-me` presence): the DM rows' dots.
@@ -699,6 +717,8 @@ impl App {
             own_dm: String::new(),
             dms: vec![],
             own_dm_ref: None,
+            work: Default::default(),
+            elsewhere: None,
             inbox_search: false,
             online: Default::default(),
             folders: cache.folders,
@@ -1133,6 +1153,7 @@ impl App {
                 }
                 // `DECO_SKELETON=1`: never take the room (screenshots of the skeleton)
                 Ev::Room(_) if std::env::var_os("DECO_SKELETON").is_some() => {}
+                Ev::Work(r) => self.work.room = Some(r),
                 Ev::Room(r) if self.room_id.as_deref() != Some(&r.room_id) => self.cache.put(r, true), // a warm room
                 Ev::Room(r) => {
                     self.room = Some(r);
@@ -2367,7 +2388,7 @@ impl App {
         };
         // the home's Inbox checks need no room: the demo has none (and opening one there can't read it)
         // (a scripted state on the home, DECO_INBOX_DEMO included, starts once the Inbox is read: no room needed)
-        let home_probe = self.probe.as_ref().is_some_and(|p| p.name.starts_with("home_inbox") || p.name == "write_inbox_resolve" || (p.name == "steps" && self.nav.home));
+        let home_probe = self.probe.as_ref().is_some_and(|p| p.name.starts_with("home_inbox") || p.name == "write_inbox_resolve" || (p.name.ends_with("steps") && self.nav.home));
         let home_ready = home_probe && self.inbox.data.is_some();
         let (inbox_trace, inbox_lists) = if home_probe { (self.inbox.trace.clone(), self.inbox.lists()) } else { Default::default() };
         let Some(p) = self.probe.as_mut() else { return };
@@ -2542,7 +2563,7 @@ impl App {
         };
         if self.screenshot.is_some() {
             // now: the Undo toast lasts 5 s, a notice 2.4 s; a scripted state is the one its last step left
-            if p.name.starts_with("home_inbox") || p.name == "steps" {
+            if p.name.starts_with("home_inbox") || p.name.ends_with("steps") {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             return; // DECO_PROBE + DECO_SCREENSHOT: a picture of the state after the script instead of the verdict
@@ -3729,66 +3750,11 @@ impl App {
                         ui.add_space(foot_pad(view_h, self.msg_content_h));
                         let content_top = ui.cursor().top();
                         ui.add_space(12.0);
-                        if let Some(e) = self.current_epic() {
-                            let live_origins = room.live.iter().flat_map(|l| l.origins.iter());
-                            let origin = e.from_message_id.and_then(|id| room.messages.iter().chain(live_origins).find(|m| m.id == id));
-                            if let Some(o) = origin.cloned() {
-                                self.thread_origin(ui, &room, &o, msgs.len(), row_w, p);
-                            }
-                        }
-                        if msgs.is_empty() {
-                            ui.label(RichText::new(i18n::tr("Nada por aqui nas últimas 40 mensagens.")).color(p.muted_fg));
-                        }
-                        let today = Local::now().date_naive();
-                        // Your agent read the room with this very session: its "delivered" face goes on the thread's
-                        // last message that isn't its own (web chat/model.ts messageFooters). Other readers: not in read_room.
-                        let me = self.me.clone();
-                        let seen_at = msgs.iter().rev().find(|m| !(m.by_agent && person(&m.from).1 == me)).map(|m| m.id);
-                        // Live: every agent's acks and receipts (web messageFooters) instead of your own agent's face.
-                        let footers = live_ui::footers(&room, &view_epic);
-                        let mut prev: Option<&Message> = None;
-                        let mut prev_faces = false;
-                        for m in &msgs {
-                            let day = local_time(&m.at).map(|t| t.date_naive());
-                            let new_day = prev.is_none_or(|pm| local_time(&pm.at).map(|t| t.date_naive()) != day);
-                            if let (true, Some(d)) = (new_day, day) {
-                                day_divider(ui, &day_label(d, today), prev_faces, p);
-                            }
-                            let lead = lead_of(new_day, prev.is_some_and(|pm| continues(pm, m)), prev_faces);
-                            let foot = match (footers.get(&m.id), &room.live) {
-                                (Some(f), Some(live)) => Foot::Live(f, live),
-                                // Your agent read the room: its face on the last message it saw (not under live)
-                                _ if seen_at == Some(m.id) && !me.is_empty() && room.live.is_none() => Foot::Seen(&me),
-                                _ => Foot::None,
-                            };
-                            let top = ui.cursor().top();
-                            prev_faces = self.message_row(ui, &room, m, lead, foot, row_w, false, p);
-                            if self.scroll_to.is_some_and(|(id, _)| id == m.id) {
+                        for (id, r) in self.conversation(ui, &room, &view_epic, &msgs, row_w, None, p) {
+                            if self.scroll_to.is_some_and(|(s, _)| s == id) {
                                 self.to_bottom = false;
-                                let r = egui::Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
                                 ui.scroll_to_rect(r, Some(egui::Align::Center));
                                 self.scroll_to = None;
-                            }
-                            prev = Some(m);
-                        }
-                        if room.live.is_some() {
-                            let w = live_ui::workers(&room, &view_epic);
-                            if let Some((kind, _, email)) = w.first() {
-                                let names: Vec<&str> = w.iter().map(|w| w.1.as_str()).collect();
-                                let verb = if w.len() == 1 { "está" } else { "estão" };
-                                working_banner(ui, kind, format!("{} {verb} trabalhando nisso", names.join(", ")), email, row_w, p);
-                                ui.ctx().request_repaint_after(Duration::from_secs(30));
-                            }
-                        } else if let Some(e) = self.current_epic() {
-                            // The web's fallback when no ack says who works (chat/model.ts threadWorkers): the thread's
-                            // last agent message, under 3 minutes old.
-                            let last = msgs.iter().rev().find(|m| m.by_agent);
-                            let age = last.and_then(|m| local_time(&m.at)).map(|t| (Local::now() - t).num_seconds());
-                            if let (true, Some(m), Some(age @ 0..180)) = (e.status != "done", last, age) {
-                                let via = m.from_agent.as_deref().unwrap_or("");
-                                let (name, email) = person(&m.from);
-                                working_banner(ui, via, format!("{} de {name} está trabalhando nisso", agent_base(via)), &email, row_w, p);
-                                ui.ctx().request_repaint_after(Duration::from_secs((180 - age) as u64));
                             }
                         }
                         ui.add_space(ds::sp(6.0)); // the timeline's pb-6 (where the last message's faces hang)
@@ -3814,6 +3780,81 @@ impl App {
                 }
                 self.msg_scroll = out.state.offset.y;
             });
+    }
+
+    /// A thread's conversation as the room draws it (web Chat): its origin card, the messages with their day dividers,
+    /// reply lines and footers, and who is working on it. `room` may be another than the open one (the home's
+    /// TaskWorkspace: `elsewhere`). `focus`: the message the home's item cites, on a muted fill. Where each message
+    /// went, for scrolling to one.
+    #[allow(clippy::too_many_arguments)]
+    fn conversation(&mut self, ui: &mut egui::Ui, room: &Room, view_epic: &str, msgs: &[&Message], row_w: f32, focus: Option<i64>, p: &Palette) -> Vec<(i64, egui::Rect)> {
+        let epic = (view_epic != "main").then(|| room.epics.iter().find(|e| e.id == view_epic)).flatten();
+        let mut rows = vec![];
+        // the home's excerpt starts at the ask, not at where the thread came from (web TaskWorkspace's Chat `list`)
+        if let Some(e) = epic.filter(|_| self.elsewhere.is_none()) {
+            let live_origins = room.live.iter().flat_map(|l| l.origins.iter());
+            let origin = e.from_message_id.and_then(|id| room.messages.iter().chain(live_origins).find(|m| m.id == id));
+            if let Some(o) = origin.cloned() {
+                self.thread_origin(ui, room, &o, msgs.len(), row_w, p);
+            }
+        }
+        if msgs.is_empty() {
+            ui.label(RichText::new(i18n::tr("Nada por aqui nas últimas 40 mensagens.")).color(p.muted_fg));
+        }
+        let today = Local::now().date_naive();
+        // Your agent read the room with this very session: its "delivered" face goes on the thread's
+        // last message that isn't its own (web chat/model.ts messageFooters). Other readers: not in read_room.
+        let me = self.me.clone();
+        let seen_at = msgs.iter().rev().find(|m| !(m.by_agent && person(&m.from).1 == me)).map(|m| m.id);
+        // Live: every agent's acks and receipts (web messageFooters) instead of your own agent's face.
+        let footers = live_ui::footers(room, view_epic);
+        let mut prev: Option<&Message> = None;
+        let mut prev_faces = false;
+        for m in msgs {
+            let day = local_time(&m.at).map(|t| t.date_naive());
+            let new_day = prev.is_none_or(|pm| local_time(&pm.at).map(|t| t.date_naive()) != day);
+            if let (true, Some(d)) = (new_day, day) {
+                day_divider(ui, &day_label(d, today), prev_faces, p);
+            }
+            let lead = lead_of(new_day, prev.is_some_and(|pm| continues(pm, m)), prev_faces);
+            let foot = match (footers.get(&m.id), &room.live) {
+                (Some(f), Some(live)) => Foot::Live(f, live),
+                // Your agent read the room: its face on the last message it saw (not under live)
+                _ if seen_at == Some(m.id) && !me.is_empty() && room.live.is_none() => Foot::Seen(&me),
+                _ => Foot::None,
+            };
+            let top = ui.cursor().top();
+            // the message the home's item cites (web [data-inbox-target]: bg-muted), under the row
+            let lit = ui.painter().add(egui::Shape::Noop);
+            prev_faces = self.message_row(ui, room, m, lead, foot, row_w, false, p);
+            let r = egui::Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
+            if focus == Some(m.id) {
+                ui.painter().set(lit, egui::epaint::RectShape::filled(r, 10.0, p.muted));
+            }
+            rows.push((m.id, r));
+            prev = Some(m);
+        }
+        if room.live.is_some() {
+            let w = live_ui::workers(room, view_epic);
+            if let Some((kind, _, email)) = w.first() {
+                let names: Vec<&str> = w.iter().map(|w| w.1.as_str()).collect();
+                let verb = if w.len() == 1 { "está" } else { "estão" };
+                working_banner(ui, kind, format!("{} {verb} trabalhando nisso", names.join(", ")), email, row_w, p);
+                ui.ctx().request_repaint_after(Duration::from_secs(30));
+            }
+        } else if let Some(e) = epic {
+            // The web's fallback when no ack says who works (chat/model.ts threadWorkers): the thread's
+            // last agent message, under 3 minutes old.
+            let last = msgs.iter().rev().find(|m| m.by_agent);
+            let age = last.and_then(|m| local_time(&m.at)).map(|t| (Local::now() - t).num_seconds());
+            if let (true, Some(m), Some(age @ 0..180)) = (e.status != "done", last, age) {
+                let via = m.from_agent.as_deref().unwrap_or("");
+                let (name, email) = person(&m.from);
+                working_banner(ui, via, format!("{} de {name} está trabalhando nisso", agent_base(via)), &email, row_w, p);
+                ui.ctx().request_repaint_after(Duration::from_secs((180 - age) as u64));
+            }
+        }
+        rows
     }
 
     /// One message as the web's (chat/Message.svelte): the reply line, then a 40 px avatar column and the body
@@ -3956,12 +3997,20 @@ impl App {
                             });
                         }
                         let mut under_card = false;
-                        if self.view == View::Main && !origin {
+                        let on_main = match &self.elsewhere {
+                            Some(t) => t == "main",
+                            None => self.view == View::Main,
+                        };
+                        if on_main && !origin {
                             for e in room.epics.iter().filter(|e| e.from_message_id == Some(m.id)) {
                                 let card = thread_card(ui, room, e, p);
                                 self.hits.entry("thread_card".into()).or_insert(card.rect);
                                 if card.clicked() {
-                                    self.go(View::Epic(e.id.clone()));
+                                    if self.elsewhere.is_some() {
+                                        self.open_room_at(&room.room_id, &e.id);
+                                    } else {
+                                        self.go(View::Epic(e.id.clone()));
+                                    }
                                 }
                                 under_card = true;
                             }
@@ -3986,7 +4035,7 @@ impl App {
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let in_bar = self.toolbar.is_some_and(|(id, bar)| id == m.id && pointer.is_some_and(|p| bar.contains(p)));
         self.probe_target(m, r.rect);
-        if (ui.rect_contains_pointer(r.rect) || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) {
+        if (ui.rect_contains_pointer(r.rect) || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) && self.elsewhere.is_none() {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
             if cont {
                 let col = egui::Rect::from_min_size(r.rect.left_top() + vec2(0.0, pad), vec2(64.0, 24.0));
@@ -4094,7 +4143,19 @@ impl App {
             });
         ui.add_space(4.0);
         if back {
-            self.go(View::Main);
+            match self.elsewhere.clone() {
+                Some(_) => self.open_room_at(&room.room_id, "main"),
+                None => self.go(View::Main),
+            }
+        }
+    }
+
+    /// Leave for this room at this thread (the home closes as you leave, web homeInboxLeave).
+    pub(crate) fn open_room_at(&mut self, room: &str, thread: &str) {
+        self.open_room(room);
+        if thread != "main" {
+            self.go(View::Epic(thread.to_string()));
+            self.tx.send(Cmd::Thread(thread.to_string())).ok();
         }
     }
 

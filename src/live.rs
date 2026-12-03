@@ -612,6 +612,8 @@ pub enum Out {
     Contacts(Vec<(String, String)>),
     /// `/api/inbox` (the home is open), with the /api/me it was read after; or why it could not be read.
     HomeInbox(Result<crate::inbox::InboxResult, String>),
+    /// The home's open item's room, at its thread (`Live::work`): its state on each change.
+    Work(Room),
 }
 
 enum In {
@@ -627,6 +629,8 @@ enum In {
     Me,
     /// The home opened (read the Inbox now, and again on each change) or closed (stop).
     Home(bool),
+    /// The room and thread of the home's open item (the web's TaskWorkspace), None: none.
+    Work(Option<(String, String)>),
 }
 
 pub struct Live {
@@ -666,13 +670,18 @@ impl Live {
     pub fn home(&self, open: bool) {
         let _ = self.tx.send(In::Home(open));
     }
+
+    /// Peek at this room's thread for the home's open item (None: stop).
+    pub fn work(&self, at: Option<(String, String)>) {
+        let _ = self.tx.send(In::Work(at));
+    }
 }
 
 pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let logins = person.logins();
-        let mut w = Worker { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now() };
+        let mut w = Worker { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None };
         loop {
             loop {
                 match rx.try_recv() {
@@ -843,6 +852,9 @@ struct Worker<F> {
     inbox_at: Option<Instant>,
     /// When the open room was opened: warm rooms wait for its state, at most PEEK_HOLD after this.
     opened: Instant,
+    /// The home's open item: a peek on its room at its thread (`/ws/<room>?t=<thread>&peek=1`, the web
+    /// TaskWorkspace's: live, not reading, not online), and that thread.
+    work: Option<(Peek, String)>,
 }
 
 struct Peek {
@@ -855,6 +867,30 @@ struct Peek {
 impl Peek {
     fn new(id: String) -> Self {
         Self { link: Link::peek(&id), id, wire: None, complete: HashSet::new() }
+    }
+
+    /// At a thread: its messages come with the state.
+    fn at(id: String, thread: &str) -> Self {
+        let link = Link { wait: PEEK_WAIT, ..Link::new(format!("/ws/{id}?t={thread}&peek=1")) };
+        Self { link, id, wire: None, complete: HashSet::new() }
+    }
+
+    /// This tick's frames into its state; true when it changed.
+    fn read(&mut self) -> bool {
+        let mut changed = false;
+        for v in self.link.read() {
+            let (Some(t), None) = (v["method"].as_str(), v.get("id")) else { continue };
+            if t == "state" {
+                if let Ok(w) = serde_json::from_value::<Wire>(v["params"].clone()) {
+                    self.complete = w.full.iter().cloned().collect();
+                    self.wire = Some(w);
+                    changed = true;
+                }
+            } else if let Some(w) = self.wire.as_mut() {
+                changed |= w.apply(t, &v["params"], &mut self.complete);
+            }
+        }
+        changed
     }
 }
 
@@ -910,6 +946,21 @@ impl<F: Fn(Out)> Worker<F> {
                 self.home = open;
                 self.inbox_due = open.then(Instant::now);
             }
+            In::Work(at) => {
+                if at.as_ref() == self.work.as_ref().map(|(p, t)| (p.id.clone(), t.clone())).as_ref() {
+                    // the same item again: its state as it is now
+                    if let Some((p, t)) = &self.work
+                        && let Some(w) = &p.wire
+                    {
+                        (self.on)(Out::Work(w.room(&p.id, &p.complete, p.link.sock.is_some(), t)));
+                    }
+                    return;
+                }
+                if let Some((mut p, _)) = self.work.take() {
+                    p.link.close();
+                }
+                self.work = at.map(|(room, thread)| (Peek::at(room, &thread), thread));
+            }
             In::Older { thread, before } => {
                 let key = (thread.clone(), before.unwrap_or(0));
                 if self.complete.contains(&thread) || !self.asked.insert(key) {
@@ -955,21 +1006,17 @@ impl<F: Fn(Out)> Worker<F> {
             if connect {
                 let _ = p.link.ensure(&mut self.person);
             }
-            let mut changed = false;
-            for v in p.link.read() {
-                let (Some(t), None) = (v["method"].as_str(), v.get("id")) else { continue };
-                if t == "state" {
-                    if let Ok(w) = serde_json::from_value::<Wire>(v["params"].clone()) {
-                        p.complete = w.full.iter().cloned().collect();
-                        p.wire = Some(w);
-                        changed = true;
-                    }
-                } else if let Some(w) = p.wire.as_mut() {
-                    changed |= w.apply(t, &v["params"], &mut p.complete);
-                }
-            }
-            if let (true, Some(w)) = (changed, &p.wire) {
+            if let (true, Some(w)) = (p.read(), &p.wire) {
                 (self.on)(Out::Room(w.room(&p.id, &p.complete, p.link.sock.is_some(), "main")));
+            }
+        }
+        // the home's open item: connects even while the open room loads (it is what the person looks at)
+        if let Some((p, thread)) = self.work.as_mut() {
+            if self.online != Some(false) && !self.expired {
+                let _ = p.link.ensure(&mut self.person);
+            }
+            if let (true, Some(w)) = (p.read(), &p.wire) {
+                (self.on)(Out::Work(w.room(&p.id, &p.complete, p.link.sock.is_some(), thread)));
             }
         }
     }
@@ -987,7 +1034,7 @@ impl<F: Fn(Out)> Worker<F> {
         if logins != self.logins {
             self.logins = logins;
             // sockets still open were upgraded with the old session (maybe another account): open them all again now
-            for l in self.room.iter_mut().map(|r| &mut r.1).chain([&mut self.me]).chain(self.peeks.iter_mut().map(|p| &mut p.link)) {
+            for l in self.room.iter_mut().map(|r| &mut r.1).chain([&mut self.me]).chain(self.peeks.iter_mut().map(|p| &mut p.link)).chain(self.work.iter_mut().map(|w| &mut w.0.link)) {
                 l.close();
                 l.retry_now();
             }

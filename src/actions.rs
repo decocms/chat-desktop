@@ -159,6 +159,10 @@ impl App {
     /// (the old tool) when the write has one, else a socket of its own. The bench's probe records it, and only its
     /// `write_*` checks really send it (to a loopback server).
     pub fn act(&mut self, method: &str, params: Value, mcp: Option<(&'static str, Value)>) {
+        // a room drawn elsewhere (the home's workspace) is not the open one: its buttons would act here
+        if self.elsewhere.is_some() {
+            return;
+        }
         if let Some(p) = self.probe.as_mut() {
             p.sent = Some(format!("{method} {params}"));
             if !probe_writes(&p.name) {
@@ -472,7 +476,8 @@ impl App {
                     n => trf("{names} e {last}", &[("names", &names[..n - 1].join(", ")), ("last", &names[n - 1])]),
                 };
                 let line = format!("{people} {}", tr(if names.len() > 1 { "reagiram" } else { "reagiu" }));
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tip(Tip::new(line).lead(glyph(e)).side(Side::Top, 6.0)).clicked() {
+                // (a room drawn elsewhere, the home's: its chips are read-only, a click would react in the open room)
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tip(Tip::new(line).lead(glyph(e)).side(Side::Top, 6.0)).clicked() && self.elsewhere.is_none() {
                     self.act("react", json!({"id": m.id, "emoji": e}), None);
                 }
             }
