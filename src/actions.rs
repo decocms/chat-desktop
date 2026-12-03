@@ -828,7 +828,7 @@ impl App {
     // ---- confirms ----
 
     /// The confirm dialogs (delete, a permission answer, closing a poll); call once a frame.
-    pub fn confirms(&mut self, ctx: &egui::Context, p: &Palette) {
+    pub fn confirms(&mut self, ctx: &egui::Context, _p: &Palette) {
         let Some(c) = &self.acts.confirm else { return };
         let people_title;
         let (title, body, ok) = match c {
@@ -845,7 +845,6 @@ impl App {
         let (mut yes, mut no) = (false, false);
         // the web's ConfirmDialog (AlertDialog): title, the body as its description, Cancelar (outline) and the
         // destructive action; no ✕, the overlay doesn't close it, Esc does
-        let _ = p;
         let modal = Dialog::new("confirm").alert().title(title).description(body).show(ctx, |ui| {
             dialog::footer(ui, |ui| {
                 let r = ui.add(Button::new(ok).variant(Variant::Destructive));
