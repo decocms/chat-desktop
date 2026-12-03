@@ -321,6 +321,11 @@ impl MenuUi<'_> {
 
     /// `DropdownMenuSub`: a row with › that opens `add` beside it (hover, →, Enter). Returns what `add` returned
     /// while open.
+    /// Opens the next submenu as if hovered (DECO_NAV holds one open for a screenshot).
+    pub fn open_submenu(&mut self) {
+        self.st.sub = Some(self.n);
+    }
+
     pub fn submenu<R>(&mut self, item: Item, add: impl FnOnce(&mut MenuUi) -> R) -> Option<R> {
         let i = self.n;
         let item = Item { sub: true, ..item };

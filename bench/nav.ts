@@ -10,6 +10,9 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { startRef, seeder, say } from "./ref";
+// types only (erased when run): playwright itself is loaded at runtime from the web checkout, by createRequire below
+import type * as Playwright from "playwright";
+import type { Page } from "playwright";
 
 const ROOT = resolve(import.meta.dir, "..");
 const OUT = join(ROOT, "shots");
@@ -20,7 +23,7 @@ mkdirSync(OUT, { recursive: true });
 const webDir = join(ROOT, `bench/out/web-ref-${GIT_REF.replace(/\W/g, "_")}`);
 const ref = await startRef({ port: PORT, dir: webDir, src: process.env.DECO_BENCH_WEB, gitRef: GIT_REF, log: join(ROOT, "bench/out/nav-worker.log") });
 const { base } = ref;
-const { chromium } = createRequire(join(webDir, "package.json"))("playwright") as typeof import("playwright");
+const { chromium } = createRequire(join(webDir, "package.json"))("playwright") as typeof Playwright;
 const browser = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
 const PT = { locale: "pt-BR", timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone };
 const BIA = "bia@example.test";
@@ -69,7 +72,6 @@ console.log("seed:", JSON.stringify(S));
 
 // ---------- the states ----------
 const W = 1360, H = 860;
-type Page = import("playwright").Page;
 const railRoom = (p: Page, id: string) => p.locator(`[data-rail-item="${id}"] a`).first();
 const menu = async (p: Page, id: string) => { await railRoom(p, id).click({ button: "right" }); await p.locator(`[data-room-menu="${id}"]`).waitFor(); };
 const item = (p: Page, name: string) => p.getByRole("menuitem", { name }).first();

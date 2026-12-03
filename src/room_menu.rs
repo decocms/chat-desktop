@@ -47,23 +47,34 @@ impl RoomMenuUi {
     }
 
     /// DECO_NAV's state isn't on screen yet (the screenshot waits): its room hasn't come with /api/me, or its dialog
-    /// hasn't opened.
+    /// hasn't opened. A kind this file doesn't hold never waits.
     pub fn pending(&self, rooms: &[RoomRef]) -> bool {
         match &self.hold {
-            Some((k, id)) if k == "menu" => !rooms.iter().any(|r| r.room_id == *id),
-            Some(_) => true,
-            None => self.edit_after_open.is_some(),
+            Some((k, id)) if HELD_MENUS.contains(&k.as_str()) => !rooms.iter().any(|r| r.room_id == *id),
+            Some((k, _)) if HELD_DIALOGS.contains(&k.as_str()) => true,
+            _ => self.edit_after_open.is_some(),
         }
     }
 
-    /// The rail tile whose menu DECO_NAV holds open.
+    /// The rail tile whose menu DECO_NAV holds open (`menu`, or `menu-move` with Mover's submenu open too).
     pub fn held_menu(&self, room: &str) -> bool {
-        self.hold.as_ref().is_some_and(|(k, id)| k == "menu" && id == room)
+        self.hold.as_ref().is_some_and(|(k, id)| HELD_MENUS.contains(&k.as_str()) && id == room)
+    }
+
+    fn held_move(&self, room: &str) -> bool {
+        self.hold.as_ref().is_some_and(|(k, id)| k == "menu-move" && id == room)
     }
 }
 
+/// DECO_NAV kinds: a rail menu held open (no wait once its room is listed), a dialog or notice it opens (waits until
+/// room_overlays opens it and drops the hold).
+const HELD_MENUS: [&str; 2] = ["menu", "menu-move"];
+const HELD_DIALOGS: [&str; 4] = ["edit", "archive", "leave", "copied"];
+
 pub enum RoomDialog {
-    Edit { id: String, name: String, busy: bool, error: Option<String>, icon_busy: bool, tint_busy: bool },
+    /// `tint_was`: the rail's tint before the last pick, put back if the server refuses it. `focus`: the name field
+    /// asks for the keys once, when the dialog opens.
+    Edit { id: String, name: String, busy: bool, error: Option<String>, icon_busy: bool, tint_busy: bool, tint_was: Option<String>, focus: bool },
     Archive { id: String, dm: bool, busy: bool, error: Option<String> },
     Leave { id: String, busy: bool, error: Option<String> },
 }
@@ -141,6 +152,9 @@ impl App {
             if m.item(MenuItem::new(tr("Editar sala…")).icon(Icon::Pencil)).clicked() {
                 self.ask_edit(&id);
             }
+            if self.room_menu.held_move(&id) {
+                m.open_submenu();
+            }
             m.submenu(MenuItem::new(tr("Mover")).icon(Icon::SwitchVertical), |m| self.move_menu(m, &id, p));
         }
         m.separator();
@@ -168,7 +182,7 @@ impl App {
 
     /// "Marcar como lido": the dot goes now (the local `seen`); the server keeps it for your other devices.
     fn mark_read(&mut self, id: &str) {
-        if let Some(r) = self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).find(|r| r.room_id == id) {
+        for r in self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.own_dm_ref.iter_mut()).filter(|r| r.room_id == id) {
             (r.unread, r.fresh, r.new_messages) = (None, 0, 0);
         }
         let id = id.to_string();
@@ -184,7 +198,7 @@ impl App {
             return;
         }
         let name = self.rooms.iter().find(|r| r.room_id == id).map(|r| r.title.clone()).unwrap_or_default();
-        self.room_menu.dialog = Some(RoomDialog::Edit { id: id.into(), name, busy: false, error: None, icon_busy: false, tint_busy: false });
+        self.room_menu.dialog = Some(RoomDialog::Edit { id: id.into(), name, busy: false, error: None, icon_busy: false, tint_busy: false, tint_was: None, focus: true });
     }
 
     fn copy_link(&mut self, id: &str) {
@@ -205,7 +219,13 @@ impl App {
         let err = r.as_ref().err().map(|e| issue(e));
         match (kind, self.room_menu.dialog.as_mut()) {
             ("room_icon", Some(RoomDialog::Edit { icon_busy, error, .. })) => (*icon_busy, *error) = (false, err.clone()),
-            ("room_tint", Some(RoomDialog::Edit { tint_busy, error, .. })) => (*tint_busy, *error) = (false, err.clone()),
+            ("room_tint", Some(RoomDialog::Edit { id, tint_busy, error, tint_was, .. })) => {
+                (*tint_busy, *error) = (false, err.clone());
+                // refused (403, no network): the rail goes back to the tint it had
+                if let (true, Some(r)) = (err.is_some(), self.rooms.iter_mut().find(|r| r.room_id == *id)) {
+                    r.tint = tint_was.take();
+                }
+            }
             ("room_title", Some(RoomDialog::Edit { busy, error, .. })) => (*busy, *error) = (false, err.clone()),
             ("room_archive", Some(RoomDialog::Archive { busy, error, .. }) | Some(RoomDialog::Leave { busy, error, .. })) | ("room_leave", Some(RoomDialog::Leave { busy, error, .. })) => {
                 (*busy, *error) = (false, err.clone())
@@ -221,10 +241,10 @@ impl App {
             if done {
                 let gone = self.room_menu.dialog.take().map(|d| d.id().to_string());
                 if let (Some(id), true) = (gone, kind != "room_title") {
-                    // archived or left: off the rail now; leaving (or archiving) the open room goes home
+                    // archived or left: off the rail now; the open room archived or left goes home
                     self.rooms.retain(|r| r.room_id != id);
                     self.dms.retain(|(r, _)| r.room_id != id);
-                    if self.room_id.as_deref() == Some(id.as_str()) && kind == "room_leave" {
+                    if self.room_id.as_deref() == Some(id.as_str()) && matches!(kind, "room_leave" | "room_archive") {
                         self.nav.home = true;
                         self.tx.send(Cmd::Home(true)).ok();
                     }
@@ -290,7 +310,7 @@ impl App {
         };
         let mut close = false;
         let modal = match &mut d {
-            RoomDialog::Edit { id, name, busy, error, icon_busy, tint_busy } => {
+            RoomDialog::Edit { id, name, busy, error, icon_busy, tint_busy, tint_was, focus } => {
                 let m = Dialog::new("room_edit").title(tr("Editar sala")).show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 // the icon (ImagePicker: a click picks an image; "Tirar ícone" when it has one)
@@ -337,7 +357,7 @@ impl App {
                 if let Some(t) = tint_picker(ui, room.tint.as_deref(), *tint_busy, "room_tint", &mut self.hits, p) {
                     *tint_busy = true;
                     if let Some(r) = self.rooms.iter_mut().find(|r| r.room_id == *id) {
-                        r.tint = t.map(Into::into);
+                        *tint_was = std::mem::replace(&mut r.tint, t.map(Into::into));
                     }
                     let id = id.clone();
                     self.person_write("room_tint", format!("{id} {t:?}"), move |pe| pe.api_post(&format!("/api/books/{id}/tint"), json!({"tint": t})));
@@ -345,7 +365,7 @@ impl App {
                 ui.add_space(12.0);
                 input::label(ui, tr("Nome da sala"));
                 let r = crate::panels::field(ui, name, "", "room_edit_name", 1);
-                if ui.memory(|m| m.focused().is_none()) && !*busy {
+                if std::mem::take(focus) {
                     r.request_focus();
                 }
                 if name.chars().count() > 120 {
@@ -474,6 +494,18 @@ pub(crate) fn tint_picker(ui: &mut egui::Ui, value: Option<&str>, disabled: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screenshot_waits_only_for_the_states_it_holds() {
+        let ui = |k: &str, id: &str| RoomMenuUi { hold: Some((k.into(), id.into())), ..Default::default() };
+        let listed = [RoomRef { room_id: "r1".into(), ..Default::default() }];
+        assert!(ui("menu-move", "r1").pending(&[]), "its room isn't listed yet");
+        assert!(!ui("menu-move", "r1").pending(&listed));
+        assert!(ui("menu-move", "r1").held_menu("r1"));
+        assert!(ui("archive", "r1").pending(&listed), "until room_overlays opens the dialog");
+        assert!(!ui("search", "bia").pending(&listed), "a kind this file doesn't hold");
+        assert!(!ui("search", "").pending(&[]));
+    }
 
     fn room(owner: &str, unread: Option<&str>, waits: u32) -> RoomRef {
         RoomRef { room_id: "r1".into(), owner: owner.into(), unread: unread.map(Into::into), waits, ..Default::default() }
