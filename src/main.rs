@@ -1136,7 +1136,10 @@ impl App {
                     }
                 }
                 Ev::Done(method) => {
-                    (self.sending, self.unsent) = (false, None);
+                    self.sending = false;
+                    if method == "msg" {
+                        self.unsent = None; // the post landed (other commands' answers say nothing about it)
+                    }
                     // the room writes' answers (the doc side's doc/doc.versions… answers are not theirs)
                     if actions::WRITES.contains(&method.as_str()) {
                         self.acts.done += 1;
