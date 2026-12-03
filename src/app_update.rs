@@ -86,6 +86,7 @@ pub fn fetch_latest(origin: &str) -> Option<String> {
 
 /// The shell command that runs the server's setup.sh (cli/cliUpdate.ts setupCommand, word for word): saved to a file
 /// first, so a failed download is a failure (with `curl | sh`, sh ran nothing and exited 0).
+#[cfg_attr(not(unix), allow(dead_code))] // setup.sh's: Setup::start (unix)
 pub fn setup_command(origin: &str) -> String {
     let url = format!("{}/setup.sh", origin.trim_end_matches('/')).replace('\'', "");
     format!("f=$(mktemp) && curl -fsSL '{url}' -o \"$f\" && sh \"$f\"; c=$?; rm -f \"$f\"; exit $c")
@@ -93,6 +94,7 @@ pub fn setup_command(origin: &str) -> String {
 
 /// Where CLIs install besides PATH (the CLI's agentDirs): an app started at login has a short PATH, and setup.sh
 /// must find deco-chat, claude and herdr (Gimenes #6057). Duplicates dropped, order kept.
+#[cfg_attr(not(unix), allow(dead_code))] // setup.sh's: Setup::start (unix)
 pub fn agent_path(path: &str, home: &Path) -> String {
     let h = |p: &str| home.join(p).to_string_lossy().into_owned();
     let mut dirs: Vec<String> = path.split(':').filter(|d| !d.is_empty()).map(String::from).collect();
@@ -181,6 +183,7 @@ pub fn take_updated(home: &Path) -> Option<(String, u64)> {
 }
 
 /// 0600 file (the CLI's writePrivate).
+#[cfg_attr(not(unix), allow(dead_code))] // setup.sh's: Setup::start (unix)
 fn write_private(f: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = f.parent() {
@@ -192,6 +195,7 @@ fn write_private(f: &Path, text: &str) -> std::io::Result<()> {
     o.write(true).create(true).truncate(true).open(f)?.write_all(text.as_bytes())
 }
 
+#[cfg_attr(not(unix), allow(dead_code))] // setup.sh's: Setup::start (unix)
 pub fn write_updated(home: &Path, to: &str, at_ms: u64) -> std::io::Result<()> {
     write_private(&home.join("app-updated.json"), &serde_json::json!({ "to": to, "at": at_ms }).to_string())
 }

@@ -224,6 +224,15 @@ impl Menu {
 mod tests {
     use super::*;
 
+    /// The labels in the run's language (CI runs in English, a pt-BR Mac in Portuguese).
+    fn retry(s: &'static str) -> String {
+        format!("{}. {}", tr(s), tr("Tentar de novo"))
+    }
+
+    fn install(v: &str) -> String {
+        format!("{} · deco.chat {v}", tr("Instalar atualização"))
+    }
+
     fn ids(m: &[Item]) -> Vec<&str> {
         m.iter().map(|i| if i.sep { "-" } else { i.id.as_str() }).collect()
     }
@@ -262,34 +271,34 @@ mod tests {
     fn check_states() {
         let t0 = Instant::now();
         let mut m = Menu::new("1.11.0");
-        assert_eq!(m.update_line().label, "Procurar atualizações");
+        assert_eq!(m.update_line().label, tr("Procurar atualizações"));
         assert!(crate::tray::update_item(&m.items(&both())).is_none(), "no foot row for a check");
         assert!(m.click_check());
         assert!(!m.click_check(), "one check at a time");
         let l = m.update_line();
-        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("check", "Procurando atualizações…", Some(false)));
-        // up to date: "Atualizado" (off), then after 30 s "Procurar atualizações" again
+        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("check", tr("Procurando atualizações…"), Some(false)));
+        // up to date: tr("Atualizado") (off), then after 30 s tr("Procurar atualizações") again
         m.checked(Some("1.11.0".into()), t0);
         let l = m.update_line();
-        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("check", "Atualizado", Some(false)));
+        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("check", tr("Atualizado"), Some(false)));
         m.tick(t0 + REST - Duration::from_secs(1));
-        assert_eq!(m.update_line().label, "Atualizado");
+        assert_eq!(m.update_line().label, tr("Atualizado"));
         m.tick(t0 + REST);
-        assert_eq!(m.update_line().label, "Procurar atualizações");
+        assert_eq!(m.update_line().label, tr("Procurar atualizações"));
         // a newer version: the install line, which stays until clicked
         m.click_check();
         m.checked(Some("1.11.2".into()), t0);
         let l = m.update_line();
-        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("update", "Instalar atualização · deco.chat 1.11.2", None));
+        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("update", install("1.11.2").as_str(), None));
         m.tick(t0 + REST * 10);
         assert_eq!(m.update_line().id, "update");
         assert_eq!(crate::tray::update_item(&m.items(&both())).map(|i| i.id.as_str()), Some("update"), "the foot's Nova versão row");
-        // nothing read: say so with a retry, never "Atualizado"
+        // nothing read: say so with a retry, never tr("Atualizado")
         let mut m = Menu::new("1.11.0");
         m.click_check();
         m.checked(None, t0);
         let l = m.update_line();
-        assert_eq!((l.id.as_str(), l.label.as_str()), ("check", "Não deu para ler a versão nova. Tentar de novo"));
+        assert_eq!((l.id.as_str(), l.label.as_str()), ("check", retry("Não deu para ler a versão nova").as_str()));
         assert!(crate::tray::update_item(&m.items(&both())).is_none(), "a failed read is no Nova versão");
         assert!(m.click_check(), "the retry checks again");
     }
@@ -303,18 +312,18 @@ mod tests {
         m.checked(Some("1.11.2".into()), t0);
         assert_eq!(m.click_update().as_deref(), Some("1.11.2"));
         let l = m.update_line();
-        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("update", "Instalando atualização…", Some(false)));
+        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("update", tr("Instalando atualização…"), Some(false)));
         assert_eq!(m.click_update(), None, "one install at a time");
         assert!(m.quiet_start().is_none(), "a quiet check leaves an install alone");
         // setup.sh ended without replacing this app
         m.setup_ended();
         let l = m.update_line();
-        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("update", "A instalação do app parou. Tentar de novo", None));
+        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("update", retry("A instalação do app parou").as_str(), None));
         assert!(crate::tray::update_item(&m.items(&both())).is_some(), "the retry lights the foot's row");
         assert_eq!(m.click_update().as_deref(), Some("1.11.2"), "Tentar de novo installs again");
         // the download page (Windows, a .deb): the install line stays
         m.page_opened();
-        assert_eq!(m.update_line().label, "Instalar atualização · deco.chat 1.11.2");
+        assert_eq!(m.update_line().label, install("1.11.2").as_str());
     }
 
     #[test]
@@ -322,38 +331,38 @@ mod tests {
         let mut m = Menu::new("1.11.0");
         m.on_disk = "1.11.2".into();
         let l = m.update_line();
-        assert_eq!((l.id.as_str(), l.label.as_str()), ("relaunch", "Reabrir para concluir a atualização · deco.chat 1.11.2"));
+        assert_eq!((l.id.as_str(), l.label.as_str()), ("relaunch", format!("{} · deco.chat 1.11.2", tr("Reabrir para concluir a atualização")).as_str()));
         assert_eq!(crate::tray::update_item(&m.items(&both())).map(|i| i.id.as_str()), Some("relaunch"));
         m.line = Line::Updating;
-        assert_eq!(m.update_line().label, "Instalando atualização…", "while installing, the install's line");
+        assert_eq!(m.update_line().label, tr("Instalando atualização…"), "while installing, the install's line");
     }
 
     #[test]
     fn quiet_checks() {
         let t0 = Instant::now();
         let mut m = Menu::new("1.11.0");
-        // up to date, or nothing read: nothing shows (no "Procurando…", no "Atualizado")
+        // up to date, or nothing read: nothing shows (no "Procurando…", no tr("Atualizado"))
         let seen = m.quiet_start().unwrap();
         m.quiet(seen, Some("1.11.0".into()), t0);
-        assert_eq!(m.update_line().label, "Procurar atualizações");
+        assert_eq!(m.update_line().label, tr("Procurar atualizações"));
         let seen = m.quiet_start().unwrap();
         m.quiet(seen, None, t0);
-        assert_eq!(m.update_line().label, "Procurar atualizações");
+        assert_eq!(m.update_line().label, tr("Procurar atualizações"));
         // a newer version lights the install line
         let seen = m.quiet_start().unwrap();
         m.quiet(seen, Some("1.11.1".into()), t0);
-        assert_eq!(m.update_line().label, "Instalar atualização · deco.chat 1.11.1");
+        assert_eq!(m.update_line().label, install("1.11.1").as_str());
         // a failed read later keeps the version read before
         let seen = m.quiet_start().unwrap();
         m.quiet(seen, None, t0);
-        assert_eq!(m.update_line().label, "Instalar atualização · deco.chat 1.11.1");
+        assert_eq!(m.update_line().label, install("1.11.1").as_str());
         // a click's check started after the quiet one: the quiet answer is older, dropped
         let mut m = Menu::new("1.11.0");
         let seen = m.quiet_start().unwrap();
         m.click_check();
         m.checked(Some("1.11.0".into()), t0);
         m.quiet(seen, Some("1.11.5".into()), t0);
-        assert_eq!(m.update_line().label, "Atualizado");
+        assert_eq!(m.update_line().label, tr("Atualizado"));
         // a failed line is left alone
         let mut m = Menu::new("1.11.0");
         m.click_check();
@@ -368,9 +377,9 @@ mod tests {
         let mut m = Menu::new("1.11.2");
         m.updated("1.11.2", now_ms - 60_000, now_ms, t0);
         let l = m.update_line();
-        assert_eq!((l.label.as_str(), l.enabled), ("Atualizado", Some(false)));
+        assert_eq!((l.label.as_str(), l.enabled), (tr("Atualizado"), Some(false)));
         m.tick(t0 + REST);
-        assert_eq!(m.update_line().label, "Procurar atualizações");
+        assert_eq!(m.update_line().label, tr("Procurar atualizações"));
         // another version (the install did not take), or an old file: nothing
         let mut m = Menu::new("1.11.2");
         m.updated("1.11.3", now_ms, now_ms, t0);
