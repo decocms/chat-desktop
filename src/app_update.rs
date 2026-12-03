@@ -230,6 +230,12 @@ pub fn loopback(origin: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "[::1]")
 }
 
+/// Whether setup.sh may be downloaded from `origin` and run: https (a normal launch), or loopback (local dev; the only
+/// one a scripted run, `normal` false, takes: a fake setup.sh).
+pub fn trusted(origin: &str, normal: bool) -> bool {
+    loopback(origin) || (normal && origin.starts_with("https://"))
+}
+
 /// One update by setup.sh.
 pub struct Setup {
     pub origin: String,
@@ -375,6 +381,10 @@ mod tests {
         assert_eq!(how("windows", false), How::Page);
         assert!(loopback("http://127.0.0.1:8798") && loopback("http://localhost:9/") && loopback("http://[::1]:80"));
         assert!(!loopback("https://chat.decocms.com") && !loopback("https://127.0.0.1.evil.test"));
+        assert!(trusted("https://chat.decocms.com", true));
+        assert!(!trusted("http://chat.decocms.com", true), "never a script over plain http");
+        assert!(!trusted("https://chat.decocms.com", false), "scripted runs: loopback only");
+        assert!(trusted("http://127.0.0.1:8798", false) && trusted("http://localhost:8787", true));
     }
 
     #[test]

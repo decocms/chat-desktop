@@ -9,7 +9,7 @@
 //! With `DECO_TRAY_MENU=1` (tray_menu.rs, off by default for one release) the menu is built here instead: the core
 //! still runs as `watch --menu` (the agents' supervisor; it ends when our stdin closes) but its menu lines are ignored,
 //! its clicks are ours (the update: app_update.rs; "Entrar": the bundled `deco-chat login`; "Sair da conta": the
-//! person's logout), and its end no longer quits the app.
+//! person's logout). Its end still quits the app.
 
 use serde::Deserialize;
 use std::io::{BufRead, BufReader, Write};
@@ -303,6 +303,8 @@ struct Own {
     logging_in: bool,
     /// Installs started (a Recheck of an older one is dropped).
     installs: u64,
+    /// setup.sh still runs: no second install, no recheck over it.
+    setup_running: bool,
 }
 
 impl Own {
@@ -333,6 +335,7 @@ impl Own {
             next_read: Instant::now(),
             logging_in: false,
             installs: 0,
+            setup_running: false,
         }
     }
 
@@ -363,8 +366,12 @@ impl Own {
             match e {
                 Event::Latest { loud: true, latest, .. } => self.menu.checked(latest, now),
                 Event::Latest { loud: false, seen, latest } => self.menu.quiet(seen, latest, now),
-                Event::SetupEnded(n) if n == self.installs => self.menu.setup_ended(),
-                Event::Recheck(n) if n == self.installs => self.check(),
+                Event::SetupEnded(n) if n == self.installs => {
+                    self.setup_running = false;
+                    self.menu.setup_ended();
+                }
+                // 5 minutes on and this app still runs: check again, unless setup.sh is still at it (its end says)
+                Event::Recheck(n) if n == self.installs && !self.setup_running => self.check(),
                 Event::SetupEnded(_) | Event::Recheck(_) => {}
                 Event::LoginEnded => {
                     self.logging_in = false;
@@ -396,6 +403,9 @@ impl Own {
 
     /// "Instalar atualização": setup.sh (macOS; Linux's AppImage) or the download page (Windows; a .deb).
     fn update(&mut self) {
+        if self.setup_running {
+            return;
+        }
         let Some(to) = self.menu.click_update() else { return };
         let origin = crate::jobs::origin();
         if crate::app_update::how_here() == crate::app_update::How::Page {
@@ -404,9 +414,10 @@ impl Own {
             self.menu.page_opened();
             return;
         }
-        // scripted runs (tests) install only from a loopback origin (a fake setup.sh), never the real one
-        if !crate::cache_on() && !crate::app_update::loopback(&origin) {
-            eprintln!("update: scripted run against {origin}: setup.sh not run");
+        // a script from the server runs here: only over https (or loopback, local dev); scripted runs (tests) only
+        // from a loopback origin (a fake setup.sh), never the real one
+        if !crate::app_update::trusted(&origin, crate::cache_on()) {
+            eprintln!("update: setup.sh not run from {origin} (https only; loopback in scripted runs)");
             self.menu.setup_ended();
             return;
         }
@@ -416,6 +427,7 @@ impl Own {
         eprintln!("update: setup.sh from {origin} ({} -> {to}), log in {}", self.menu.app, setup.log_file().display());
         match setup.start(&self.menu.app, &to, crate::live_ui::now_ms() as u64) {
             Ok(mut child) => {
+                self.setup_running = true;
                 let (tx, wake) = (self.tx.clone(), self.wake.clone());
                 std::thread::spawn(move || {
                     let status = child.wait();
@@ -571,11 +583,11 @@ impl Tray {
         let mut act = self.pending.take();
         while let Ok(f) = self.frames.try_recv() {
             match f {
-                // the menu built here ignores the core's lines, and the core's end doesn't quit the app (the window,
-                // the menu and the update work without it)
+                // the menu built here ignores the core's lines
                 Some(_) if self.own.is_some() => {}
-                None if self.own.is_some() => eprintln!("tray: the core ended; the menu stays (built here)"),
                 Some((menu, on)) => self.draw(menu, on),
+                // the core ended (Sair, a crash): the app quits with it, as always, so the agents' supervisor never
+                // stops while the menu looks fine (the LaunchAgent / systemd unit starts both again)
                 None => return Some(Act::Quit),
             }
         }
@@ -610,37 +622,44 @@ impl Tray {
     /// shows this window, our browser item sends the core its open, the rest go to the core. The menu built here acts
     /// itself.
     pub fn click(&mut self, id: &str) {
-        if id == OPEN {
-            self.pending = Some(Act::Show);
-            return;
+        let route = route(self.own.is_some(), id);
+        if self.own.is_some() {
+            eprintln!("tray: {id}");
         }
-        let Some(o) = self.own.as_mut() else {
-            self.send(if id == BROWSER { OPEN } else { id });
-            return;
-        };
-        eprintln!("tray: {id}");
-        match id {
-            BROWSER => {
+        match route {
+            Route::Show => self.pending = Some(Act::Show),
+            Route::Core(id) => self.send(&id),
+            Route::Browser => {
                 let _ = crate::open_url(&crate::jobs::origin());
             }
-            "check" => o.check(),
-            "update" => o.update(),
-            "login" => o.login(),
-            "logout" => crate::person::Person::logout(&crate::jobs::origin()),
-            "relaunch" => match o.bundle.as_deref() {
-                // the app on disk opens a second after this one quits
-                Some(b) if !o.menu.on_disk.is_empty() => match crate::app_update::relaunch(b) {
-                    Ok(()) => self.pending = Some(Act::Quit),
-                    Err(e) => eprintln!("tray: reopen failed: {e}"),
-                },
-                _ => {}
-            },
             // Sair: the core too (it stops the agents' runner it started), then the app
-            "quit" => {
+            Route::Quit => {
                 self.send("quit");
                 self.pending = Some(Act::Quit);
             }
-            _ => eprintln!("tray: no such item: {id}"),
+            Route::Logout => {
+                // off the UI thread: a refresh in flight holds the session's lock for its HTTP call
+                let origin = crate::jobs::origin();
+                std::thread::spawn(move || crate::person::Person::logout(&origin));
+            }
+            Route::Unknown => eprintln!("tray: no such item: {id}"),
+            r => {
+                let Some(o) = self.own.as_mut() else { return };
+                match r {
+                    Route::Check => o.check(),
+                    Route::Update => o.update(),
+                    Route::Login => o.login(),
+                    Route::Relaunch => match o.bundle.as_deref() {
+                        // the app on disk opens a second after this one quits
+                        Some(b) if !o.menu.on_disk.is_empty() => match crate::app_update::relaunch(b) {
+                            Ok(()) => self.pending = Some(Act::Quit),
+                            Err(e) => eprintln!("tray: reopen failed: {e}"),
+                        },
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -650,6 +669,41 @@ impl Tray {
         if let Err(e) = self.stdin.write_all(line.as_bytes()).and_then(|_| self.stdin.flush()) {
             eprintln!("tray: click {id} not sent: {e}");
         }
+    }
+}
+
+/// What a click on item `id` does: with the core's menu (`own` false) open shows the window and everything else goes
+/// to the core (our browser item as its `open`); with the menu built here each item is ours.
+#[derive(Debug, PartialEq)]
+enum Route {
+    Show,
+    Core(String),
+    Browser,
+    Check,
+    Update,
+    Relaunch,
+    Login,
+    Logout,
+    Quit,
+    Unknown,
+}
+
+fn route(own: bool, id: &str) -> Route {
+    if id == OPEN {
+        return Route::Show;
+    }
+    if !own {
+        return Route::Core(if id == BROWSER { OPEN } else { id }.to_string());
+    }
+    match id {
+        BROWSER => Route::Browser,
+        "check" => Route::Check,
+        "update" => Route::Update,
+        "relaunch" => Route::Relaunch,
+        "login" => Route::Login,
+        "logout" => Route::Logout,
+        "quit" => Route::Quit,
+        _ => Route::Unknown,
     }
 }
 
@@ -802,6 +856,26 @@ mod tests {
         assert_eq!(up(MouseButton::Right), Some(at), "a right click opens the same panel, no text menu");
         assert_eq!(up(MouseButton::Middle), None);
         assert_eq!(panel_click(&click_event(MouseButton::Right, MouseButtonState::Down, at)), None, "once, on release");
+    }
+
+    #[test]
+    fn clicks_route_by_menu() {
+        // the core's menu: open shows the window, the rest go to the core (the browser item as its open)
+        assert_eq!(route(false, OPEN), Route::Show);
+        assert_eq!(route(false, BROWSER), Route::Core(OPEN.into()));
+        for id in ["update", "check", "relaunch", "login", "quit", "anything"] {
+            assert_eq!(route(false, id), Route::Core(id.into()), "{id}");
+        }
+        // the menu built here: every item is ours, nothing goes to the core but quit (Tray::click sends it)
+        assert_eq!(route(true, OPEN), Route::Show);
+        assert_eq!(route(true, BROWSER), Route::Browser);
+        assert_eq!(route(true, "check"), Route::Check);
+        assert_eq!(route(true, "update"), Route::Update);
+        assert_eq!(route(true, "relaunch"), Route::Relaunch);
+        assert_eq!(route(true, "login"), Route::Login);
+        assert_eq!(route(true, "logout"), Route::Logout);
+        assert_eq!(route(true, "quit"), Route::Quit);
+        assert_eq!(route(true, "who"), Route::Unknown);
     }
 
     #[test]

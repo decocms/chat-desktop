@@ -380,6 +380,8 @@ impl Store {
         }
         self.expired.store(true, Ordering::SeqCst);
         self.logins.fetch_add(1, Ordering::SeqCst);
+        // under the file's lock: another process's refresh (post-me, a second app) can't save its pair back over it
+        let _held = self.file_lock(origin);
         if let Some(f) = (self.file_of)(origin) {
             let _ = std::fs::remove_file(f);
         }

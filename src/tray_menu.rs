@@ -146,6 +146,9 @@ impl Menu {
 
     /// A click's read answered: the newest version, or None (offline, or the server could not tell).
     pub fn checked(&mut self, latest: Option<String>, now: Instant) {
+        if self.line != Line::Checking {
+            return; // an install started meanwhile: its line stays
+        }
         let Some(v) = latest.filter(|v| !v.is_empty()) else {
             self.line = Line::Failed(Why::Unknown);
             return;
@@ -321,6 +324,14 @@ mod tests {
         assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("update", retry("A instalação do app parou").as_str(), None));
         assert!(crate::tray::update_item(&m.items(&both())).is_some(), "the retry lights the foot's row");
         assert_eq!(m.click_update().as_deref(), Some("1.11.2"), "Tentar de novo installs again");
+        // a check's answer that comes after an install started leaves the install's line
+        let mut m2 = Menu::new("1.11.0");
+        m2.click_check();
+        m2.checked(Some("1.11.2".into()), t0);
+        m2.click_check();
+        m2.line = Line::Updating;
+        m2.checked(Some("1.11.2".into()), t0);
+        assert_eq!(m2.line, Line::Updating);
         // the download page (Windows, a .deb): the install line stays
         m.page_opened();
         assert_eq!(m.update_line().label, install("1.11.2").as_str());

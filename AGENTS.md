@@ -383,10 +383,11 @@ In this repo:
   active, ordering the window alone did not match the window server's list (mac.rs).
   With `DECO_TRAY_MENU=1` the menu is built here (`Tray::own`, tray_menu.rs + app_update.rs) and the core is only the
   agents' supervisor: it still runs as `watch --menu` (it ends when our stdin closes), its menu lines are read and
-  ignored, its end is logged and no longer quits the app, and the clicks are ours: open shows the window, "Abrir no
+  ignored, its end still quits the app (so the agents' supervisor never stops unseen), and the clicks are ours: open shows the window, "Abrir no
   navegador" opens the origin, `check`/`update`/`relaunch` are app_update.rs's, `login` runs the CLI's `login` (the
   bundled `deco-chat login`, or `DECO_CHAT_TRAY_CORE`'s words + `login`), `logout` is the person's
-  (`Person::logout`), `quit` tells the core and quits. Before the core starts it reads (and deletes) `app-updated.json`
+  (`Person::logout`, on a thread), `quit` tells the core and quits (`route`, unit-tested, maps an id to its action in
+  each mode). Before the core starts it reads (and deletes) `app-updated.json`
   (an older core deletes it first) and on macOS links `~/.local/bin/deco-chat` and `vibebook` to the installed app's
   CLI (the CLI's linkCli, owner apps only). The menu is redrawn when it changes (a frame every 15 s while hidden, as the
   core's lines did) and each change is logged (`tray: menu [...]`). `Tray::set_person` (each frame) gives it the
@@ -408,7 +409,9 @@ In this repo:
   `agent_path` (the CLI's agentDirs), `DECO_CHAT_APP` = the installed app (`owner_app`, else empty), output in
   `<cli home>/app-update.log` (emptied, then `== <time> app X -> Y: <command>` … `exit N`), `app-updated.json` {to, at}
   for the new app's "Atualizado"; Linux = the same setup.sh only from an AppImage (`APPIMAGE`), else (a .deb, a dev
-  build) and on Windows `<origin>/download` in the browser. Scripted runs install only from a loopback origin.
+  build) and on Windows `<origin>/download` in the browser. setup.sh runs only from an https origin (`trusted`; loopback
+  for local dev), and scripted runs only from a loopback one; one at a time (no recheck or second install while it
+  runs).
   `relaunch` (macOS Reabrir: `sleep 1; open <bundle>`, detached), `link_cli`, `cli_home` (DECO_CHAT_HOME, VIBEBOOK_HOME,
   ~/.deco-chat or an old ~/.vibebook) and `cli_account` (the CLI session's email, read locally). Unit tests run setup.sh
   from a loopback fake origin (temp homes; checks the PATH, DECO_CHAT_APP, the log, the exit code and its own process
@@ -575,7 +578,7 @@ In this repo:
   focus-loss close and the icon's real click rect are unverified by scripts (they can't click the menu bar).
 - Menu built in Rust (`DECO_TRAY_MENU=1`): the flag is an environment variable only (an app opened by setup.sh or
   the LaunchAgent doesn't have it: the server flag is the rollout); the core still writes (and its quiet check still
-  reads) its own menu and update state, ignored; the core's end is only logged (no restart of the agents' runner);
+  reads) its own menu and update state, ignored (it installs nothing without a click);
   the language is the app's (`LANG`, no `AppleLocale` like the CLI's); "Sair da conta" leaves the window on the
   expired session's "Entrar de novo" bar (its words say expired); a real setup.sh run was not tested (only the fake
   one, by design: never the person's app).
