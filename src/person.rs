@@ -796,6 +796,7 @@ mod session_tests {
         assert!(!st.expired.load(Ordering::SeqCst));
         assert_eq!(st.logins.load(Ordering::SeqCst), before + 1);
         assert_eq!(st.token(O).unwrap(), "b0");
+        cleanup(&f);
     }
 
     #[test]
