@@ -8,9 +8,10 @@
 //! record nothing: the surface closes at once, as the tooltip does.
 
 use egui::emath::TSTransform;
-use egui::epaint::ClippedShape;
+use egui::epaint::{ClippedShape, Shape};
 use egui::{Context, Id, LayerId, Order, Pos2};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// CSS `ease` = cubic-bezier(.25, .1, .25, 1): tw-animate-css's default (menus, popovers, the dialog's overlay).
 pub const EASE: [f32; 4] = [0.25, 0.1, 0.25, 1.0];
@@ -58,9 +59,19 @@ pub fn ease_tw(t: f32) -> f32 {
     bezier(EASE_TW, t)
 }
 
-/// Scripted runs stay still (the bench's web runs with reduced motion), and so does the system setting.
+/// Scripted runs stay still (the bench's web runs with reduced motion), and so does the system setting. Asked by
+/// every button, field and surface each frame, so the answer is kept for a second (the setting is an OS call).
 pub fn reduce_motion() -> bool {
-    std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some() || system_reduce_motion()
+    static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    match *cache {
+        Some((at, on)) if at.elapsed() < Duration::from_secs(1) => on,
+        _ => {
+            let on = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some() || system_reduce_motion();
+            *cache = Some((Instant::now(), on));
+            on
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -139,7 +150,11 @@ pub fn record(ctx: &Context, key: Id, layer: LayerId, leave: Leave) {
     if reduce_motion() {
         return;
     }
-    let shapes: Vec<ClippedShape> = ctx.graphics(|g| g.get(layer).map(|l| l.all_entries().cloned().collect()).unwrap_or_default());
+    // paint callbacks (the dialog's backdrop blur) are left out: opacity doesn't reach them, so they would stay at
+    // full strength while the rest fades
+    let shapes: Vec<ClippedShape> = ctx.graphics(|g| {
+        g.get(layer).map(|l| l.all_entries().filter(|s| !matches!(s.shape, Shape::Callback(_))).cloned().collect()).unwrap_or_default()
+    });
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| {
         let list = d.get_temp_mut_or_default::<Vec<Afterimage>>(store_id());

@@ -366,7 +366,7 @@ impl Button {
             let g = self.galley(ui, fg);
             let has_icon = self.icon.is_some() || self.trailing.is_some();
             let content_w = g.size().x + self.icon.map_or(0.0, |_| ICON + self.size.gap()) + self.trailing.map_or(0.0, |_| ICON + self.size.gap());
-            let mut x = if self.variant == Variant::Menu || self.full_width && self.variant == Variant::Menu {
+            let mut x = if self.variant == Variant::Menu {
                 r.left() + self.size.pad(has_icon)
             } else {
                 r.center().x - content_w / 2.0

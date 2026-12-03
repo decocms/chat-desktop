@@ -118,10 +118,19 @@ pub fn focus_ring(painter: &Painter, rect: Rect, r: f32, color: Color32) {
     painter.rect_stroke(rect.expand(2.0), r + 2.0, Stroke::new(2.0, color), StrokeKind::Outside);
 }
 
+fn keyboard_focus_id() -> egui::Id {
+    egui::Id::new("ds_keyboard_focus")
+}
+
 /// Whether focus came from the keyboard (a Tab since the last pointer press): `:focus-visible` for buttons and items.
-/// Text fields show the ring on any focus (the browser's rule), so they don't ask.
+/// Text fields show the ring on any focus (the browser's rule), so they don't ask. `track_keyboard_focus` keeps it.
 pub fn keyboard_focus(ctx: &egui::Context) -> bool {
-    let id = egui::Id::new("ds_keyboard_focus");
+    ctx.data(|d| d.get_temp::<bool>(keyboard_focus_id())).unwrap_or(false)
+}
+
+/// Updates `keyboard_focus` from this frame's input; call once at the start of every frame.
+pub fn track_keyboard_focus(ctx: &egui::Context) {
+    let id = keyboard_focus_id();
     let (tab, arrows, press) = ctx.input(|i| {
         (
             i.key_pressed(egui::Key::Tab),
@@ -137,7 +146,6 @@ pub fn keyboard_focus(ctx: &egui::Context) -> bool {
         on = false;
     }
     ctx.data_mut(|d| d.insert_temp(id, on));
-    on
 }
 
 #[cfg(test)]

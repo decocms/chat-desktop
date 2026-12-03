@@ -1470,6 +1470,7 @@ impl eframe::App for App {
         if (cfg!(not(target_os = "linux")) && self.tray.as_ref().is_some_and(|t| t.has_icon())) || self.panel.lock().pinned {
             panel::register(ui.ctx(), &self.panel.model);
         }
+        ds::elevation::track_keyboard_focus(ui.ctx()); // :focus-visible, read by every DS button this pass
         self.frame(ui, frame);
         ds::motion::paint_exits(ui.ctx()); // menus, popovers and dialogs closed this pass leave in their own time
         self.sweep_doc_apps(ui.ctx().cumulative_frame_nr());
