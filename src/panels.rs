@@ -213,7 +213,7 @@ impl App {
                     }
                     self.inbox.landed(&items, r.is_ok(), std::time::Instant::now());
                     if r.is_ok() && self.nav.home {
-                        self.tx.send(Cmd::Home(true)).ok(); // read the Inbox again (the server also pokes /ws-me)
+                        self.tx.send(Cmd::Home(true)).ok(); // read the Inbox again (the server also pokes /realtime)
                     }
                 }
                 Job::Read(kind) => {
@@ -1094,7 +1094,7 @@ impl App {
             self.open_app_in(conn, &tool);
         }
         if let (Some(id), Some(room)) = (unpin, self.room_id.clone()) {
-            self.person_write("unpin", id.clone(), move |pe| pe.command(&room, "main", json!({"t": "pin.del", "id": id})).map(|_| Value::Null));
+            self.person_write("unpin", id.clone(), move |pe| pe.command(&room, json!({"t": "pin.del", "id": id})).map(|_| Value::Null));
         }
         if room.pins.is_empty() {
             ui.label(RichText::new(tr("Nada fixado ainda.")).size(14.0).color(p.muted_fg));
@@ -1114,7 +1114,7 @@ impl App {
         if pin.clicked() && !url.trim().is_empty() && !self.nav.busy {
             if let Some(room) = self.room_id.clone() {
                 let (u, t) = (url.trim().to_string(), title.trim().to_string());
-                self.person_write("pin", u.clone(), move |pe| pe.command(&room, "main", json!({"t": "pin.add", "kind": "link", "ref": u, "title": t})).map(|_| Value::Null));
+                self.person_write("pin", u.clone(), move |pe| pe.command(&room, json!({"t": "pin.add", "kind": "link", "ref": u, "title": t})).map(|_| Value::Null));
                 url.clear();
                 title.clear();
             }

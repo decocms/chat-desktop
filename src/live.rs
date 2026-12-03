@@ -1,16 +1,19 @@
-//! Live rooms as the person, like the web app: the open room's WebSocket (`/ws/<room>`) and the person's own channel
-//! (`/ws-me`, "something you see changed": refetch `/api/me` for the rail, and `/api/inbox` while the home is open).
-//! Protocol: docs/socket.md.
-//! One thread, both sockets polled with a short read timeout; each reconnects with a capped backoff, passing the
-//! previous close code as `rc` (the web's). The room state is kept in the socket's shape and handed to the UI as the
-//! same `api::Room` that read_room fills, plus `Room::live` (receipts, acks, presence, paging).
+//! Live rooms as the person, like the web app (decocms/chat web/features/ws-me-dataflow): the person's one socket,
+//! `/realtime` (content-free room notices, the open rooms' live events, and "something you see changed": refetch
+//! `/api/me` for the rail, and `/api/inbox` while the home is open), and the content API (`POST /api/rpc`): the open
+//! room read with `room.get`, kept "here" with `room.here` every 30 s, its changed messages read with
+//! `messages.getMany`, every command sent with `room.command`. Protocol: docs/realtime.md.
+//! One thread polls the socket with a short read timeout and does the reads (in order: a read that started later lands
+//! later); commands and heartbeats go one after the other on a thread of their own. The room state is kept in the
+//! server's `state` shape and handed to the UI as the same `api::Room` that read_room fills, plus `Room::live`
+//! (receipts, acks, presence, paging).
 
 use crate::api::{Epic, Message, Room, RoomRef, Task};
 use crate::person::{Person, Socket};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc::{Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 use tungstenite::Message as Frame;
 
@@ -19,14 +22,17 @@ const BACKOFF_MAX: Duration = Duration::from_secs(30);
 const PING_EVERY: Duration = Duration::from_secs(25);
 /// How often the person's access token is looked at; person.rs renews it when it has less than 5 minutes left.
 const RENEW_EVERY: Duration = Duration::from_secs(60);
-/// Warm rooms: peek sockets (`/ws/<room>?peek=1`, the web Home Inbox's: the whole room live, but looking is not
-/// reading and not being online) on the rooms you left last (and, at launch, the switcher's most recent), so the next
-/// switch draws them fresh. A peek is read with a 1 ms wait: it never holds up the open room.
+/// `room.here`'s heartbeat (the web's HERE_EVERY_MS): the room counts this app as here for 75 s after each.
+const HERE_EVERY: Duration = Duration::from_secs(30);
+/// A lasting change with no live event before it (`room` notice, kind `state`) reads the room again once for a burst.
+const REREAD_AFTER: Duration = Duration::from_millis(500);
+/// Warm rooms: the rooms you left last (and, at launch, the switcher's most recent), kept fresh as the web Home Inbox's
+/// look (`room.here` with `peek`: the room's live events come, but looking is not reading and not being online), so
+/// the next switch draws them at once.
 pub const PEEKS: usize = 3;
-const PEEK_WAIT: Duration = Duration::from_millis(1);
-/// How long warm rooms wait to connect while the room just opened has no state yet.
+/// How long warm rooms wait to be read while the room just opened has no state yet.
 const PEEK_HOLD: Duration = Duration::from_secs(3);
-/// The home's Inbox (`/api/inbox`, a fan-out over your 30 newest rooms): read again on a `/ws-me` change at most this
+/// The home's Inbox (`/api/inbox`, a fan-out over your 30 newest rooms): read again on a `me` change at most this
 /// often while the home is open.
 const INBOX_GAP: Duration = Duration::from_secs(3);
 
@@ -64,7 +70,7 @@ pub struct Extra {
     pub thread: String,
     /// Messages kept apart from the threads' pages (state `origins`): where epics came from, for their origin card.
     pub origins: Vec<Message>,
-    /// The room socket is up (false while it reconnects).
+    /// The room is live: read from the server, and `/realtime` is up (false while it reconnects).
     pub connected: bool,
     /// The room's polls by id (state `polls`, `poll` events): {id, question, options, multi, closed, author, votes}.
     pub polls: HashMap<String, Value>,
@@ -499,6 +505,44 @@ impl Wire {
         }
         true
     }
+
+    /// A message read by id (`messages.getMany`) as it is now, whatever the notice said (shared/replica/sync.ts
+    /// messageEvents): every field replaced, so notices that land out of order still end on the newest message. One
+    /// not here is added only when it is new (`add`): an edit of a line older than the pages here would leave a gap.
+    fn upsert(&mut self, m: WMsg, add: bool) -> bool {
+        for o in self.origins.iter_mut().filter(|o| o.id == m.id) {
+            *o = m.clone();
+        }
+        if let Some(have) = self.messages.iter_mut().find(|o| o.id == m.id) {
+            *have = m;
+            return true;
+        }
+        if !add {
+            return false;
+        }
+        // the web's countsAsUnread: not your own words, not a quiet line, not a reminder for someone else
+        let mine = m.author == self.me && m.kind.is_none();
+        if !mine && m.quiet != Some(true) && m.for_who.as_deref().is_none_or(|w| w == self.me) && !self.unread.contains(&m.thread) {
+            self.unread.push(m.thread.clone());
+        }
+        let at = self.messages.partition_point(|o| o.id < m.id);
+        self.messages.insert(at, m);
+        true
+    }
+
+    /// The room read again (a gap, a reconnect): the new state, plus what only this app had: older pages scrolled to,
+    /// other threads' docs, the doc bar's versions.
+    fn merged(mut self, old: Wire) -> Wire {
+        let have: HashSet<i64> = self.messages.iter().map(|m| m.id).collect();
+        self.messages.extend(old.messages.into_iter().filter(|m| !have.contains(&m.id)));
+        self.messages.sort_by_key(|m| m.id);
+        for (k, v) in old.docs {
+            self.docs.entry(k).or_insert(v);
+        }
+        self.doc_versions = self.doc_versions.or(old.doc_versions);
+        self.doc_version = self.doc_version.or(old.doc_version);
+        self
+    }
 }
 
 // ---- the rail: /api/me's rooms with their unread state ----
@@ -575,7 +619,7 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> RoomRef 
     }
 }
 
-// ---- the sockets ----
+// ---- the transport: /realtime and POST /api/rpc ----
 
 pub enum Out {
     Room(Room),
@@ -591,15 +635,15 @@ pub enum Out {
     Error(String),
     /// A command (`Live::send`) the room took, by its method.
     Done(String),
-    /// `/ws-me` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
+    /// `/realtime` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
     Agents(String),
     /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`) is how many; notify.rs banners
     /// the new ones.
     Waiting(Vec<crate::api::Wait>),
-    /// `/ws-me` `alert {book}`: something in a room you don't have open is for you (a mention, a DM, your agent asks;
-    /// sent with the web push, src/book.ts notify). The room's title (DMs too, which the rail leaves out).
+    /// `/realtime` `alert {book}`: something in a room you don't have open is for you (a mention, a DM, your agent
+    /// asks; sent with the web push, src/book.ts notify). The room's title (DMs too, which the rail leaves out).
     Alert { book: String, title: String },
-    /// The person's channel connected (true) or can't (false: no network, the app runs on its cache).
+    /// The person's socket connected (true) or can't (false: no network, the app runs on its cache).
     Online(bool),
     /// The person's session can't be renewed (true: nothing connects until "Entrar de novo"), or is back (false).
     Expired(bool),
@@ -614,9 +658,9 @@ enum In {
     /// The thread on screen: `thread.open` (the server reads it for you; it leaves the unread ones).
     Thread(String),
     Older { thread: String, before: Option<i64> },
-    /// A command for the open room (`{"t": method, …params}`), sent with an id: a refusal comes back as an error.
+    /// A command for the open room (`{"t": method, …params}`): a refusal comes back as an error.
     Send(Value),
-    /// Keep these rooms warm (peek sockets), the first one newest.
+    /// Keep these rooms warm, the first one newest.
     Warm(Vec<String>),
     /// Read /api/me again now.
     Me,
@@ -629,7 +673,7 @@ pub struct Live {
 }
 
 impl Live {
-    /// Show this room (connects its socket, or hands back what is already here).
+    /// Show this room (reads it, or hands back what is already here).
     pub fn open(&self, room: &str) {
         let _ = self.tx.send(In::Open(room.into()));
     }
@@ -643,7 +687,7 @@ impl Live {
         let _ = self.tx.send(In::Older { thread: thread.into(), before });
     }
 
-    /// A room command over the open room's socket (`doc`, `doc.versions`, `decision.del`, `reminder.*`…).
+    /// A room command for the open room (`msg`, `doc`, `doc.versions`, `decision.del`, `reminder.*`…).
     pub fn send(&self, cmd: Value) {
         let _ = self.tx.send(In::Send(cmd));
     }
@@ -657,7 +701,7 @@ impl Live {
         let _ = self.tx.send(In::Me);
     }
 
-    /// The home opened (its Inbox is read now and on each `/ws-me` change) or closed.
+    /// The home opened (its Inbox is read now and on each `me` change) or closed.
     pub fn home(&self, open: bool) {
         let _ = self.tx.send(In::Home(open));
     }
@@ -666,8 +710,8 @@ impl Live {
 pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let logins = person.logins();
-        let mut w = Worker { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now() };
+        let (jobs, answers) = sender(person.clone());
+        let mut w = Worker::new(person, on, jobs, answers);
         loop {
             loop {
                 match rx.try_recv() {
@@ -682,37 +726,95 @@ pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
     Live { tx }
 }
 
-/// One socket and its reconnect schedule.
+/// What goes out over `POST /api/rpc` without an answer the live thread waits on.
+enum Job {
+    /// `room.here`: this app shows the room (on `thread`), or left it; `peek`: only a look (a warm room).
+    Here { room: String, thread: String, here: bool, peek: bool },
+    /// `room.command`; `report`: the UI hears it was taken (`Out::Done`).
+    Command { room: String, cmd: Value, report: bool },
+}
+
+/// A command's answer: the events the room sent this app alone (files, doc, versions, an `older` page), or why not.
+struct Answer {
+    room: String,
+    method: String,
+    report: bool,
+    out: anyhow::Result<Vec<Value>>,
+}
+
+/// Where commands and heartbeats go: two threads, each sending one after the other in the order asked (the web's
+/// chain), so a write never holds up the reads, and a slow `room.here` never holds up a post (nor a slow command the
+/// heartbeats: the room forgets a viewer 75 s after its last beat).
+struct Jobs {
+    commands: Sender<Job>,
+    beats: Sender<Job>,
+}
+
+impl Jobs {
+    fn send(&self, j: Job) -> Result<(), ()> {
+        match j {
+            Job::Here { .. } => self.beats.send(j),
+            Job::Command { .. } => self.commands.send(j),
+        }
+        .map_err(|_| ())
+    }
+}
+
+fn sender(person: Person) -> (Jobs, Receiver<Answer>) {
+    let (commands, rx) = channel::<Job>();
+    let (beats, beat_rx) = channel::<Job>();
+    let (tx, answers) = channel();
+    let mut p = person.clone();
+    std::thread::spawn(move || {
+        for job in beat_rx {
+            let Job::Here { room, thread, here, peek } = job else { continue };
+            if p.expired() {
+                continue;
+            }
+            let mut params = json!({"room": room, "thread": thread, "here": here});
+            if peek {
+                params["peek"] = json!(true);
+            }
+            // best effort, as the web's: the next beat says it again
+            if let Err(e) = p.rpc("room.here", params) {
+                trace(None, || format!("room.here {room}: {e:#}"));
+            }
+        }
+    });
+    let mut p = person;
+    std::thread::spawn(move || {
+        for job in rx {
+            let Job::Command { room, cmd, report } = job else { continue };
+            let method = cmd["t"].as_str().unwrap_or("").to_string();
+            let out = p.command(&room, cmd);
+            if tx.send(Answer { room, method, report, out }).is_err() {
+                return;
+            }
+        }
+    });
+    (Jobs { commands, beats }, answers)
+}
+
+/// `/realtime` and its reconnect schedule: backoff 1 s doubling to 30 s, reset by any frame.
 struct Link {
-    path: String,
     sock: Option<Socket>,
     retry_at: Instant,
     backoff: Duration,
-    /// The last close code, sent as `rc` on the next connect (the server logs reconnects by it).
-    rc: Option<u16>,
     fails: u32,
     pinged: Instant,
-    /// How long a read waits for a frame.
-    wait: Duration,
 }
 
 impl Link {
-    fn new(path: String) -> Self {
-        Self { path, sock: None, retry_at: Instant::now(), backoff: Duration::from_secs(1), rc: None, fails: 0, pinged: Instant::now(), wait: READ_WAIT }
+    fn new() -> Self {
+        Self { sock: None, retry_at: Instant::now(), backoff: Duration::from_secs(1), fails: 0, pinged: Instant::now() }
     }
 
-    fn peek(room: &str) -> Self {
-        Self { wait: PEEK_WAIT, ..Self::new(format!("/ws/{room}?peek=1")) }
-    }
-
-    /// Connects when it is time; Some(error) on the 3rd failure in a row (the UI says so once, then keeps retrying).
-    fn ensure(&mut self, person: &mut Person) -> Option<String> {
+    /// Connects to `path` when it is time; Some(error) on the 3rd failure in a row (said once, then it keeps trying).
+    fn ensure(&mut self, person: &mut Person, path: &str) -> Option<String> {
         if self.sock.is_some() || Instant::now() < self.retry_at {
             return None;
         }
-        let sep = if self.path.contains('?') { '&' } else { '?' };
-        let path = self.rc.map_or(self.path.clone(), |c| format!("{}{sep}rc={c}", self.path));
-        match person.socket(&path) {
+        match person.socket(path) {
             Ok(s) => {
                 let tcp = match s.get_ref() {
                     tungstenite::stream::MaybeTlsStream::Plain(t) => Some(t),
@@ -720,27 +822,26 @@ impl Link {
                     _ => None,
                 };
                 if let Some(t) = tcp {
-                    let _ = t.set_read_timeout(Some(self.wait));
+                    let _ = t.set_read_timeout(Some(READ_WAIT));
                 }
                 self.sock = Some(s);
                 self.pinged = Instant::now();
                 None
             }
-            // not the network: the session is over (live.rs stops connecting until a new login)
+            // not the network: the session is over (nothing connects until a new login)
             Err(e) if crate::person::is_expired(&e) => {
                 self.retry_at = Instant::now() + Duration::from_secs(2);
                 None
             }
             Err(e) => {
-                self.down(1006);
+                self.down();
                 (self.fails == 3).then(|| format!("ao vivo: {e:#} (tentando de novo)"))
             }
         }
     }
 
-    fn down(&mut self, code: u16) {
+    fn down(&mut self) {
         self.sock = None;
-        self.rc = Some(code);
         self.fails += 1;
         self.retry_at = Instant::now() + self.backoff;
         self.backoff = (self.backoff * 2).min(BACKOFF_MAX);
@@ -750,43 +851,27 @@ impl Link {
     fn read(&mut self) -> Vec<Value> {
         let mut out = vec![];
         let Some(s) = self.sock.as_mut() else { return out };
-        let mut closed = None;
+        let mut closed = false;
         if self.pinged.elapsed() > PING_EVERY {
             self.pinged = Instant::now();
-            if s.send(Frame::Ping(Default::default())).is_err() {
-                closed = Some(1006);
-            }
+            closed = s.send(Frame::Ping(Default::default())).is_err();
         }
-        while closed.is_none() && out.len() < 256 {
+        while !closed && out.len() < 256 {
             match s.read() {
-                Ok(Frame::Text(t)) => {
-                    let at = Instant::now();
-                    out.extend(serde_json::from_str::<Value>(&t).ok());
-                    if t.len() > 64 * 1024 {
-                        trace(None, || format!("{}: a {} KB frame, JSON in {:.0} ms", self.path, t.len() / 1024, at.elapsed().as_secs_f64() * 1000.0));
-                    }
-                }
-                Ok(Frame::Close(f)) => closed = Some(f.map_or(1005, |f| f.code.into())),
+                Ok(Frame::Text(t)) => out.extend(serde_json::from_str::<Value>(&t).ok()),
+                Ok(Frame::Close(_)) => closed = true,
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => break,
-                Err(_) => closed = Some(1006),
+                Err(_) => closed = true,
             }
         }
         if !out.is_empty() {
             (self.fails, self.backoff) = (0, Duration::from_secs(1));
         }
-        if let Some(c) = closed {
-            self.down(c);
+        if closed {
+            self.down();
         }
         out
-    }
-
-    fn send(&mut self, v: Value) {
-        if let Some(s) = self.sock.as_mut() {
-            if s.send(Frame::text(v.to_string())).is_err() {
-                self.down(1006);
-            }
-        }
     }
 
     /// Connect again at once (a new login): the backoff and the failures start over.
@@ -802,33 +887,91 @@ impl Link {
     }
 }
 
+/// A room this app shows (the open one) or keeps warm (a peek): its state as the server sent it, kept current by the
+/// `/realtime` notices for it.
+struct View {
+    id: String,
+    /// A warm room: `room.here` with `peek` (live events, not online, reads nothing).
+    peek: bool,
+    /// The thread on screen (`room.get`'s and `room.here`'s), "main" for a peek.
+    thread: String,
+    wire: Option<Wire>,
+    complete: HashSet<String>,
+    /// When `room.get` runs (None: not due).
+    read_at: Option<Instant>,
+    /// Reads failed in a row (their backoff).
+    tries: u32,
+    /// When `room.here` is sent next.
+    here_at: Instant,
+    /// The kinds of live events not yet followed by their logged `state` notice: that change is applied already.
+    pending: HashSet<String>,
+}
+
+impl View {
+    fn new(id: String, peek: bool) -> Self {
+        Self { id, peek, thread: "main".into(), wire: None, complete: HashSet::new(), read_at: Some(Instant::now()), tries: 0, here_at: Instant::now(), pending: HashSet::new() }
+    }
+
+    fn room(&self, online: bool) -> Option<Room> {
+        self.wire.as_ref().map(|w| w.room(&self.id, &self.complete, online, &self.thread))
+    }
+
+    /// Read it again from now (a reconnect, a new login, a resync): the backoff starts over.
+    fn reread(&mut self) {
+        (self.read_at, self.tries) = (Some(Instant::now()), 0);
+        self.here_at = Instant::now();
+        self.pending.clear();
+    }
+
+    /// `room.get`'s answer: the room's `state`, merged with what only this app had when it is a read again.
+    fn read(&mut self, state: Value) -> anyhow::Result<()> {
+        let w: Wire = serde_json::from_value(state)?;
+        self.complete.extend(w.full.iter().cloned());
+        if self.wire.is_none() {
+            self.complete = w.full.iter().cloned().collect();
+        }
+        self.wire = Some(match self.wire.take() {
+            Some(old) => w.merged(old),
+            None => w,
+        });
+        (self.read_at, self.tries) = (None, 0);
+        Ok(())
+    }
+
+    /// A failed read: again after 1 s, doubling to 30 s (the web's resync).
+    fn failed(&mut self) {
+        self.read_at = Some(Instant::now() + Duration::from_secs(1u64 << self.tries.min(5)).min(BACKOFF_MAX));
+        self.tries += 1;
+    }
+}
+
 struct Worker<F> {
     person: Person,
-    /// `person.logins()` last seen: when it moves (Entrar de novo), every socket connects again at once.
+    /// `person.logins()` last seen: when it moves (Entrar de novo), everything connects and reads again at once.
     logins: u64,
     /// The session can't be renewed (told to the UI as `Out::Expired`): nothing connects or reads until a login.
     expired: bool,
     /// When the access token is checked next (renewed ahead of its end, so a reconnect never waits on a refresh).
     renew_at: Instant,
     on: F,
-    room: Option<(String, Link)>,
-    /// The thread on screen (the socket's `t`, then `thread.open`).
-    thread: String,
-    me: Link,
-    wire: Option<Wire>,
-    complete: HashSet<String>,
+    /// `/realtime`.
+    rt: Link,
+    /// The newest notice applied (its `seq`): `/realtime?since=` after a drop gets what came meanwhile.
+    seq: Option<u64>,
+    jobs: Jobs,
+    answers: Receiver<Answer>,
+    room: Option<View>,
     /// /api/me's books, and the newest message seen per room while it was open (the web's local `seen`).
     books: Vec<Value>,
     seen: HashMap<String, i64>,
     /// /api/me's waits: what waits on you, per room (the rail's red numbers; all of them on the cube).
     waits: Vec<Value>,
     me_due: Option<Instant>,
-    next: u64,
     /// `older` pages asked for and not answered yet (thread, before).
     asked: HashSet<(String, i64)>,
     /// Warm rooms, newest first (PEEKS).
-    peeks: Vec<Peek>,
-    /// The person's channel: up, down after trying, or not tried yet.
+    peeks: Vec<View>,
+    /// The person's socket: up, down after trying, or not tried yet.
     online: Option<bool>,
     /// The last /api/me, for the Inbox's names.
     me_raw: Value,
@@ -840,65 +983,77 @@ struct Worker<F> {
     opened: Instant,
 }
 
-struct Peek {
-    id: String,
-    link: Link,
-    wire: Option<Wire>,
-    complete: HashSet<String>,
-}
-
-impl Peek {
-    fn new(id: String) -> Self {
-        Self { link: Link::peek(&id), id, wire: None, complete: HashSet::new() }
-    }
-}
-
 impl<F: Fn(Out)> Worker<F> {
+    fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>) -> Self {
+        let logins = person.logins();
+        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now() }
+    }
+
+    fn job(&self, j: Job) {
+        let _ = self.jobs.send(j);
+    }
+
+    /// A command for the open room that the UI doesn't wait on (thread.open, doc.get, older).
+    fn quiet(&self, cmd: Value) {
+        if let Some(v) = &self.room {
+            self.job(Job::Command { room: v.id.clone(), cmd, report: false });
+        }
+    }
+
     fn cmd(&mut self, c: In) {
         match c {
-            In::Open(id) if self.room.as_ref().is_some_and(|r| r.0 == id) => self.emit_room(),
+            In::Open(id) if self.room.as_ref().is_some_and(|r| r.id == id) => self.emit_room(),
             In::Open(id) => {
                 trace(None, || format!("open {id} (warm: {})", self.peeks.iter().any(|p| p.id == id)));
                 self.opened = Instant::now();
-                if let Some((old_id, mut old)) = self.room.take() {
-                    old.close();
-                    self.warm(vec![old_id]); // the room you leave stays warm
+                self.asked.clear();
+                let view = match self.peeks.iter().position(|p| p.id == id) {
+                    Some(i) => {
+                        // a look is not an open: it goes first, so this open reads the room for you
+                        let mut v = self.peeks.remove(i);
+                        self.job(Job::Here { room: id.clone(), thread: "main".into(), here: false, peek: true });
+                        // read again (what only came live while it was warm: acks, receipts, who is online); its copy
+                        // draws meanwhile
+                        v.peek = false;
+                        v.reread();
+                        v
+                    }
+                    None => View::new(id, false),
+                };
+                if let Some(mut old) = self.room.replace(view) {
+                    // the room you leave stays warm: left, then looked at
+                    self.job(Job::Here { room: old.id.clone(), thread: old.thread.clone(), here: false, peek: false });
+                    (old.peek, old.thread, old.here_at) = (true, "main".into(), Instant::now());
+                    self.peeks.insert(0, old);
+                    self.trim_peeks();
                 }
-                if let Some(i) = self.peeks.iter().position(|p| p.id == id) {
-                    self.peeks.remove(i).link.close();
-                }
-                self.room = Some((id.clone(), Link::new(format!("/ws/{id}?t=main"))));
-                self.thread = "main".into();
-                (self.wire, self.complete, self.asked) = (None, HashSet::new(), HashSet::new());
+                self.emit_room(); // a warm room draws at once, live
                 if !self.books.is_empty() {
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
                 }
             }
-            In::Thread(t) if t == self.thread => self.emit_room(),
+            In::Thread(t) if self.room.as_ref().is_none_or(|v| v.thread == t) => self.emit_room(),
             In::Thread(t) => {
-                if let Some((_, l)) = self.room.as_mut() {
-                    l.send(json!({"jsonrpc": "2.0", "method": "thread.open", "params": {"thread": t}}));
-                    // the state carries only the open thread's doc: an epic opened later asks for its own (as the web)
-                    if t != "main" && !self.wire.as_ref().is_some_and(|w| w.docs.contains_key(&t)) {
-                        l.send(json!({"jsonrpc": "2.0", "method": "doc.get", "params": {"epic": t}}));
+                // room.here's beat carries the thread from now on; thread.open reads it for you now
+                self.quiet(json!({"t": "thread.open", "thread": t}));
+                // the state carries only the open thread's doc: an epic opened later asks for its own (as the web)
+                if let Some(v) = self.room.as_mut() {
+                    if t != "main" && !v.wire.as_ref().is_some_and(|w| w.docs.contains_key(&t)) {
+                        let _ = self.jobs.send(Job::Command { room: v.id.clone(), cmd: json!({"t": "doc.get", "epic": t}), report: false });
                     }
+                    if let Some(w) = v.wire.as_mut() {
+                        w.unread.retain(|u| u != &t);
+                    }
+                    v.thread = t;
                 }
-                if let Some(w) = self.wire.as_mut() {
-                    w.unread.retain(|u| u != &t);
-                }
-                self.thread = t;
                 self.emit_room();
             }
-            In::Send(mut params) => {
-                let method = params.as_object_mut().and_then(|o| o.remove("t")).and_then(|t| t.as_str().map(String::from)).unwrap_or_default();
-                self.next += 1;
-                match self.room.as_mut().filter(|(_, l)| l.sock.is_some()) {
-                    Some((_, l)) => l.send(json!({"jsonrpc": "2.0", "id": format!("c-{}-{method}", self.next), "method": method, "params": params})),
-                    None if self.person.expired() => (self.on)(Out::Expired(true)), // the composer's bar asks to log in
-                    // ponytail: no queue while the socket reconnects (the web's also refuses); say so and let the person retry.
-                    None => (self.on)(Out::Error("sem conexão com a sala agora: tente de novo".into())),
-                }
-            }
+            In::Send(cmd) => match self.room.as_ref().filter(|v| v.wire.is_some()) {
+                Some(v) => self.job(Job::Command { room: v.id.clone(), cmd, report: true }),
+                None if self.person.expired() => (self.on)(Out::Expired(true)), // the composer's bar asks to log in
+                // ponytail: no queue while the room is not read yet (the web's also refuses); say so and let the person retry.
+                None => (self.on)(Out::Error("sem conexão com a sala agora: tente de novo".into())),
+            },
             In::Warm(ids) => self.warm(ids),
             In::Me => self.me_due = Some(Instant::now()),
             In::Home(open) => {
@@ -907,84 +1062,62 @@ impl<F: Fn(Out)> Worker<F> {
             }
             In::Older { thread, before } => {
                 let key = (thread.clone(), before.unwrap_or(0));
-                if self.complete.contains(&thread) || !self.asked.insert(key) {
+                if self.room.as_ref().is_none_or(|v| v.complete.contains(&thread)) || !self.asked.insert(key) {
                     return;
                 }
-                self.next += 1;
-                let mut params = json!({"thread": thread});
+                let mut cmd = json!({"t": "older", "thread": thread});
                 if let Some(b) = before {
-                    params["before"] = json!(b);
+                    cmd["before"] = json!(b);
                 }
-                if let Some((_, l)) = self.room.as_mut() {
-                    l.send(json!({"jsonrpc": "2.0", "id": format!("o-{}", self.next), "method": "older", "params": params}));
-                }
+                self.quiet(cmd);
             }
         }
     }
 
-    /// Peeks on `ids` (newest first) ahead of the others; the open room is never one.
+    /// Warm rooms on `ids` (newest first) ahead of the others; the open room is never one.
     fn warm(&mut self, ids: Vec<String>) {
         for id in ids.into_iter().rev() {
-            if self.room.as_ref().is_some_and(|r| r.0 == id) {
+            if self.room.as_ref().is_some_and(|r| r.id == id) {
                 continue;
             }
             let p = match self.peeks.iter().position(|p| p.id == id) {
                 Some(i) => self.peeks.remove(i),
-                None => Peek::new(id),
+                None => View::new(id, true),
             };
             self.peeks.insert(0, p);
         }
-        for mut p in self.peeks.drain(PEEKS.min(self.peeks.len())..) {
-            p.link.close();
-        }
+        self.trim_peeks();
     }
 
-    /// The warm rooms' frames: their state and events kept, each change handed to the UI's cache.
-    fn tick_peeks(&mut self) {
-        // a warm room's connect (~1 s: DNS, TLS, the upgrade) waits while the open room has no state yet: it ran
-        // before that state was read, on this one thread. At most PEEK_HOLD: a room whose state never comes (its
-        // socket refused, its state unreadable) doesn't keep the warm rooms cold.
-        let loading = self.room.is_some() && self.wire.is_none() && self.opened.elapsed() < PEEK_HOLD;
-        let connect = self.online != Some(false) && !loading && !self.expired;
-        for p in &mut self.peeks {
-            if connect {
-                let _ = p.link.ensure(&mut self.person);
-            }
-            let mut changed = false;
-            for v in p.link.read() {
-                let (Some(t), None) = (v["method"].as_str(), v.get("id")) else { continue };
-                if t == "state" {
-                    if let Ok(w) = serde_json::from_value::<Wire>(v["params"].clone()) {
-                        p.complete = w.full.iter().cloned().collect();
-                        p.wire = Some(w);
-                        changed = true;
-                    }
-                } else if let Some(w) = p.wire.as_mut() {
-                    changed |= w.apply(t, &v["params"], &mut p.complete);
-                }
-            }
-            if let (true, Some(w)) = (changed, &p.wire) {
-                (self.on)(Out::Room(w.room(&p.id, &p.complete, p.link.sock.is_some(), "main")));
-            }
+    /// At most PEEKS warm rooms: the others stop being looked at.
+    fn trim_peeks(&mut self) {
+        for p in self.peeks.split_off(PEEKS.min(self.peeks.len())) {
+            self.job(Job::Here { room: p.id, thread: "main".into(), here: false, peek: true });
         }
     }
 
     fn emit_room(&self) {
-        if let (Some(w), Some((id, l))) = (&self.wire, &self.room) {
-            (self.on)(Out::Room(w.room(id, &self.complete, l.sock.is_some(), &self.thread)));
+        if let Some(r) = self.room.as_ref().and_then(|v| v.room(self.rt.sock.is_some())) {
+            (self.on)(Out::Room(r));
         }
     }
 
-    /// The session's state, before anything connects: expired (stop, tell the UI), or a new login (connect again now),
-    /// and the token renewed ahead of its end.
+    fn view(&mut self, book: &str) -> Option<&mut View> {
+        self.room.iter_mut().chain(self.peeks.iter_mut()).find(|v| v.id == book)
+    }
+
+    /// The session's state, before anything connects: expired (stop, tell the UI), or a new login (connect and read
+    /// again now), and the token renewed ahead of its end.
     fn session(&mut self) {
         let logins = self.person.logins();
         if logins != self.logins {
             self.logins = logins;
-            // sockets still open were upgraded with the old session (maybe another account): open them all again now
-            for l in self.room.iter_mut().map(|r| &mut r.1).chain([&mut self.me]).chain(self.peeks.iter_mut().map(|p| &mut p.link)) {
-                l.close();
-                l.retry_now();
+            // the socket was upgraded with the old session (maybe another account): open it again now, read again
+            self.rt.close();
+            self.rt.retry_now();
+            self.seq = None;
+            for v in self.room.iter_mut().chain(self.peeks.iter_mut()) {
+                v.reread();
             }
             self.me_due = Some(Instant::now());
         }
@@ -1003,68 +1136,257 @@ impl<F: Fn(Out)> Worker<F> {
         }
     }
 
-    fn tick(&mut self) {
-        self.session();
-        let mut idle = true;
-        // the room
+    /// Commands answered: the events the room sent this app alone go into its room, then the UI hears.
+    fn answers(&mut self) -> bool {
         let mut changed = false;
-        if let Some((id, link)) = self.room.as_mut() {
-            let was = link.sock.is_some();
-            let t = Instant::now();
-            // an expired session connects nothing until a new login
-            let failed = if self.expired { None } else { link.ensure(&mut self.person) };
-            if let Some(e) = failed.filter(|_| self.online != Some(false)) {
-                (self.on)(Out::Error(e)); // offline, the foot says so: no error on top
-            }
-            trace(Some(t), || format!("room {id}: connect"));
-            idle &= link.sock.is_none();
-            let t = Instant::now();
-            let frames = link.read();
-            trace(Some(t), || format!("room {id}: read {} frames", frames.len()));
-            for v in frames {
-                let (Some(t), None) = (v["method"].as_str(), v.get("id")) else {
-                    if let Some(e) = v["error"]["message"].as_str() {
-                        (self.on)(Out::Error(format!("sala: {e}")));
-                    } else if let Some(method) = v["id"].as_str().and_then(|i| i.strip_prefix("c-")).and_then(|i| i.split_once('-')).map(|x| x.1) {
-                        (self.on)(Out::Done(method.into()));
+        while let Ok(a) = self.answers.try_recv() {
+            match a.out {
+                Ok(events) => {
+                    for e in events {
+                        changed |= self.event(&a.room, &e, false);
                     }
-                    continue;
-                };
-                let p = &v["params"];
-                if t == "state" {
-                    let at = Instant::now();
-                    let parsed = serde_json::from_value::<Wire>(p.clone());
-                    trace(None, || format!("room {id}: state ({} messages) into Wire in {:.0} ms", p["messages"].as_array().map_or(0, Vec::len), at.elapsed().as_secs_f64() * 1000.0));
-                    match parsed {
-                        Ok(w) => {
-                            if self.thread != "main" {
-                                link.send(json!({"jsonrpc": "2.0", "method": "thread.open", "params": {"thread": self.thread}}));
-                                if !w.docs.contains_key(&self.thread) {
-                                    link.send(json!({"jsonrpc": "2.0", "method": "doc.get", "params": {"epic": self.thread}}));
-                                }
-                            }
-                            self.complete = w.full.iter().cloned().collect();
-                            self.asked.clear();
-                            self.wire = Some(w);
-                            changed = true;
-                        }
-                        Err(e) => (self.on)(Out::Error(format!("estado da sala ilegível: {e}"))),
+                    if a.report {
+                        (self.on)(Out::Done(a.method));
                     }
-                } else if let Some(w) = self.wire.as_mut() {
-                    if t == "older" {
-                        let thread = p["thread"].as_str().unwrap_or("main").to_string();
-                        self.asked.retain(|(th, _)| th != &thread);
+                }
+                // the session is over: the composer's bar says so (next tick); a post on its way comes back to the
+                // composer (main.rs takes this error as that, not as a banner)
+                Err(e) if crate::person::is_expired(&e) => {
+                    if a.report {
+                        (self.on)(Out::Error(format!("{e:#}")));
                     }
-                    if t == "doc" && p["stale"].as_bool() == Some(true) {
-                        link.send(json!({"jsonrpc": "2.0", "method": "doc.get", "params": {"epic": p["epic"]}}));
+                }
+                Err(e) => {
+                    if a.method == "older" {
+                        self.asked.clear();
                     }
-                    changed |= w.apply(t, p, &mut self.complete);
+                    // thread.open, doc.get, older: the UI didn't ask, and an error would undo its "sending"
+                    if !a.report {
+                        trace(None, || format!("{} {}: {e:#}", a.method, a.room));
+                    } else {
+                        (self.on)(Out::Error(match crate::person::rpc_error(&e) {
+                            Some(r) => format!("sala: {}", r.message),
+                            None => "sem conexão com a sala agora: tente de novo".into(),
+                        }));
+                    }
                 }
             }
-            changed |= was != link.sock.is_some() && self.wire.is_some();
-            if let Some(w) = &self.wire {
+        }
+        changed
+    }
+
+    /// One room event (the socket's shape, `{t, …}`) for `book`: a live one, or one a command's answer carried.
+    /// True when the open room changed.
+    fn event(&mut self, book: &str, e: &Value, live: bool) -> bool {
+        let Some(t) = e["t"].as_str().map(String::from) else { return false };
+        let open = self.room.as_ref().is_some_and(|v| v.id == book);
+        if t == "older" && open {
+            let thread = e["thread"].as_str().unwrap_or("main").to_string();
+            self.asked.retain(|(th, _)| th != &thread);
+        }
+        let Some(v) = self.view(book) else { return false };
+        if live {
+            v.pending.insert(t.clone());
+        }
+        if t == "doc" && e["stale"].as_bool() == Some(true) {
+            let (room, epic) = (v.id.clone(), e["epic"].clone());
+            let _ = self.jobs.send(Job::Command { room, cmd: json!({"t": "doc.get", "epic": epic}), report: false });
+        }
+        let Some(v) = self.view(book) else { return false };
+        let Some(w) = v.wire.as_mut() else { return false };
+        let changed = w.apply(&t, e, &mut v.complete);
+        if changed && !open {
+            self.emit_peek(book);
+        }
+        changed && open
+    }
+
+    fn emit_peek(&self, book: &str) {
+        if let Some(r) = self.peeks.iter().find(|p| p.id == book).and_then(|p| p.room(self.rt.sock.is_some())) {
+            (self.on)(Out::Room(r));
+        }
+    }
+
+    /// A `room` notice: messages changed (their ids wait in `ids` for one read per room after this batch of frames:
+    /// a socket back with `?since=` replays up to 200 notices), or a lasting change that is not a message (read the
+    /// room again, unless its live event came already).
+    fn notice(&mut self, n: &Value, ids: &mut Vec<(String, Vec<(i64, bool)>)>) {
+        if let Some(seq) = n["seq"].as_u64() {
+            if self.seq.is_some_and(|s| seq <= s) {
+                return; // a repeat (a catch-up that overlaps what came live)
+            }
+            self.seq = Some(seq);
+        }
+        let book = n["book"].as_str().unwrap_or("").to_string();
+        let kind = n["kind"].as_str().unwrap_or("");
+        let Some(v) = self.view(&book) else { return };
+        if kind == "state" {
+            let what = n["what"].as_str().unwrap_or("");
+            if !v.pending.remove(what) && v.read_at.is_none() {
+                v.read_at = Some(Instant::now() + REREAD_AFTER);
+            }
+            return;
+        }
+        if v.wire.is_none() {
+            return; // its first read has them
+        }
+        queue_ids(ids, book, n["ids"].as_array().into_iter().flatten().filter_map(Value::as_i64), kind == "new");
+    }
+
+    /// The messages the notices named, one `messages.getMany` per room (≤100 ids a call), applied as they are now; a
+    /// new one is added. True when the open room changed.
+    fn read_messages(&mut self, book: &str, ids: &[(i64, bool)]) -> bool {
+        let t = Instant::now();
+        let want: Vec<i64> = ids.iter().map(|x| x.0).collect();
+        let got = read_ids(&mut self.person, book, &want);
+        trace(Some(t), || format!("messages.getMany {book} ({} ids)", want.len()));
+        let Some(v) = self.view(book) else { return false };
+        let Some(w) = v.wire.as_mut() else { return false };
+        let changed = match got {
+            Ok((acks, msgs)) => {
+                let mut changed = !acks.is_empty() && w.apply("ackRows", &json!({"acks": acks}), &mut v.complete);
+                for m in msgs {
+                    let add = ids.iter().any(|x| x.0 == m.id && x.1);
+                    changed |= w.upsert(m, add);
+                }
+                changed
+            }
+            Err(e) => {
+                trace(None, || format!("messages.getMany {book}: {e:#}"));
+                v.failed(); // read the room again (the web's resync)
+                false
+            }
+        };
+        let open = self.room.as_ref().is_some_and(|v| v.id == book);
+        if changed && !open {
+            self.emit_peek(book);
+        }
+        changed && open
+    }
+
+    /// `/realtime`'s frames: room notices, live events, and the person's own (me, agents, alert).
+    fn realtime(&mut self) -> bool {
+        let fresh = self.rt.sock.is_none();
+        let t = Instant::now();
+        let path = self.seq.map_or_else(|| "/realtime".to_string(), |s| format!("/realtime?since={s}"));
+        if let Some(e) = if self.expired { None } else { self.rt.ensure(&mut self.person, &path) } {
+            eprintln!("{e}");
+        }
+        trace(Some(t), || "/realtime: connect".into());
+        let mut changed = false;
+        if fresh && self.rt.sock.is_some() {
+            self.me_due = Some(Instant::now()); // pokes may have been missed while it was down
+            // live events are not logged: what was read before this socket may have missed some
+            for v in self.room.iter_mut().chain(self.peeks.iter_mut()).filter(|v| v.wire.is_some()) {
+                v.reread();
+            }
+            changed = true; // connected again
+        }
+        let mut ids = vec![];
+        for f in self.rt.read() {
+            let p = &f["params"];
+            match f["method"].as_str().unwrap_or("") {
+                "room" => self.notice(p, &mut ids),
+                "live" => changed |= self.event(p["book"].as_str().unwrap_or(""), &p["event"], true),
+                // a socket opened without since: where the log is now (one we had is kept)
+                "seq" => {
+                    let s = p["seq"].as_u64().unwrap_or(0);
+                    if self.seq.is_none_or(|have| s < have) {
+                        self.seq = Some(s);
+                    }
+                }
+                // the log no longer had our gap: read every room shown again
+                "resync" => {
+                    self.seq = p["seq"].as_u64();
+                    for v in self.room.iter_mut().chain(self.peeks.iter_mut()) {
+                        v.reread();
+                    }
+                }
+                "agents" => (self.on)(Out::Agents(p["book"].as_str().unwrap_or("*").to_string())),
+                // something in /api/me changed (rooms, unread): refetch at most every 300 ms
+                "me" if self.me_due.is_none() => self.me_due = Some(Instant::now() + Duration::from_millis(300)),
+                "alert" => {
+                    let book = p["book"].as_str().unwrap_or("").to_string();
+                    let title = self.books.iter().find(|b| b["id"] == book.as_str()).and_then(|b| b["title"].as_str()).unwrap_or("").to_string();
+                    (self.on)(Out::Alert { book, title });
+                    self.me_due = Some(Instant::now()); // its wait (an ask), if any, is in /api/me now: the banner's words
+                }
+                _ => {}
+            }
+        }
+        for (book, ids) in ids {
+            changed |= self.read_messages(&book, &ids);
+        }
+        changed |= !fresh && self.rt.sock.is_none() && self.room.as_ref().is_some_and(|v| v.wire.is_some()); // went down
+        let online = if self.rt.sock.is_some() { Some(true) } else if self.rt.fails > 0 { Some(false) } else { self.online };
+        if online != self.online {
+            self.online = online;
+            (self.on)(Out::Online(online == Some(true)));
+        }
+        changed
+    }
+
+    /// Each shown room: `room.here` when its beat is due, `room.get` when a read is due (warm rooms after the open
+    /// room's first state, at most PEEK_HOLD). True when the open room changed.
+    fn rooms(&mut self) -> bool {
+        if self.expired {
+            return false;
+        }
+        let now = Instant::now();
+        let loading = self.room.as_ref().is_some_and(|v| v.wire.is_none()) && self.opened.elapsed() < PEEK_HOLD;
+        let offline = self.online == Some(false);
+        let mut changed = false;
+        let mut shown: Vec<&mut View> = self.room.iter_mut().chain(self.peeks.iter_mut()).collect();
+        for v in shown.iter_mut() {
+            // offline, no beats piling up: the socket coming back beats again (reread)
+            if now >= v.here_at && !offline {
+                v.here_at = now + HERE_EVERY;
+                let _ = self.jobs.send(Job::Here { room: v.id.clone(), thread: v.thread.clone(), here: true, peek: v.peek });
+            }
+            // warm rooms wait for the open room's first state, and for the network
+            if v.read_at.is_none_or(|at| now < at) || (v.peek && (loading || offline)) {
+                continue;
+            }
+            let t = Instant::now();
+            let got = self.person.rpc("room.get", json!({"room": v.id, "thread": v.thread}));
+            trace(Some(t), || format!("room.get {}", v.id));
+            match got.and_then(|s| v.read(s)) {
+                Ok(()) => {
+                    if v.peek {
+                        if let Some(r) = v.room(self.rt.sock.is_some()) {
+                            (self.on)(Out::Room(r));
+                        }
+                    } else {
+                        self.asked.clear();
+                        changed = true;
+                    }
+                }
+                Err(e) if crate::person::is_expired(&e) => v.read_at = None, // a new login reads it again
+                Err(e) => {
+                    v.failed();
+                    // not a member (-32001) says so at once; the network on the 3rd failure in a row
+                    let refused = crate::person::rpc_error(&e).is_some_and(|r| r.code == -32001);
+                    if !v.peek && (v.tries == 3 || refused && v.tries == 1) && !offline {
+                        (self.on)(Out::Error(match crate::person::rpc_error(&e) {
+                            Some(r) => format!("sala: {}", r.message),
+                            None => format!("ao vivo: {e:#} (tentando de novo)"),
+                        }));
+                    }
+                }
+            }
+        }
+        changed
+    }
+
+    fn tick(&mut self) {
+        self.session();
+        let mut changed = self.answers();
+        changed |= self.realtime();
+        changed |= self.rooms();
+        if let Some(v) = &self.room {
+            if let Some(w) = &v.wire {
                 let newest = w.messages.iter().map(|m| m.id).max().unwrap_or(0);
-                let s = self.seen.entry(id.clone()).or_default();
+                let s = self.seen.entry(v.id.clone()).or_default();
                 *s = (*s).max(newest);
             }
         }
@@ -1073,40 +1395,7 @@ impl<F: Fn(Out)> Worker<F> {
             self.emit_room();
             trace(Some(t), || "emit the room to the UI".into());
         }
-        // the person's channel: a `me` notice means /api/me changed (rooms, unread); refetch at most every 300 ms
-        let fresh = self.me.sock.is_none();
-        let t = Instant::now();
-        if let Some(e) = if self.expired { None } else { self.me.ensure(&mut self.person) } {
-            eprintln!("{e}");
-        }
-        trace(Some(t), || "/ws-me: connect".into());
-        if fresh && self.me.sock.is_some() {
-            self.me_due = Some(Instant::now()); // pokes may have been missed while it was down
-        }
-        idle &= self.me.sock.is_none();
-        for v in self.me.read() {
-            if v["method"] == "agents" {
-                (self.on)(Out::Agents(v["params"]["book"].as_str().unwrap_or("*").to_string()));
-            }
-            if v["method"] == "me" && self.me_due.is_none() {
-                self.me_due = Some(Instant::now() + Duration::from_millis(300));
-            }
-            if v["method"] == "alert" {
-                let book = v["params"]["book"].as_str().unwrap_or("").to_string();
-                let title = self.books.iter().find(|b| b["id"] == book.as_str()).and_then(|b| b["title"].as_str()).unwrap_or("").to_string();
-                (self.on)(Out::Alert { book, title });
-                self.me_due = Some(Instant::now()); // its wait (an ask), if any, is in /api/me now: the banner's words
-            }
-        }
-        let online = if self.me.sock.is_some() { Some(true) } else if self.me.fails > 0 { Some(false) } else { self.online };
-        if online != self.online {
-            self.online = online;
-            (self.on)(Out::Online(online == Some(true)));
-        }
-        let t = Instant::now();
-        self.tick_peeks();
-        trace(Some(t), || format!("warm rooms ({})", self.peeks.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", ")));
-        // offline: no /api/me (the channel coming back asks for it)
+        // offline: no /api/me (the socket coming back asks for it)
         if self.online != Some(false) && !self.expired && self.me_due.is_some_and(|t| Instant::now() >= t) {
             self.me_due = None;
             let t = Instant::now();
@@ -1152,10 +1441,39 @@ impl<F: Fn(Out)> Worker<F> {
             trace(Some(t), || "GET /api/inbox".into());
             (self.on)(Out::HomeInbox(r.map_err(|e| format!("/api/inbox: {e:#}"))));
         }
-        if idle {
-            std::thread::sleep(Duration::from_millis(50)); // nothing connected: don't spin while waiting to retry
+        if self.rt.sock.is_none() {
+            std::thread::sleep(Duration::from_millis(50)); // the socket's read timeout paces the loop; without it, don't spin
         }
     }
+}
+
+/// Notices' ids waiting for their read, per room in the order first named, each once; `add` when a notice said it is
+/// new (an edit of a line not here adds nothing).
+fn queue_ids(queue: &mut Vec<(String, Vec<(i64, bool)>)>, book: String, ids: impl Iterator<Item = i64>, new: bool) {
+    let i = match queue.iter().position(|(b, _)| *b == book) {
+        Some(i) => i,
+        None => {
+            queue.push((book, vec![]));
+            queue.len() - 1
+        }
+    };
+    for id in ids {
+        match queue[i].1.iter_mut().find(|(have, _)| *have == id) {
+            Some(x) => x.1 |= new,
+            None => queue[i].1.push((id, new)),
+        }
+    }
+}
+
+/// Messages by id (`messages.getMany`, 100 a call), as they are now, and their acks.
+fn read_ids(person: &mut Person, room: &str, ids: &[i64]) -> anyhow::Result<(Vec<Value>, Vec<WMsg>)> {
+    let (mut acks, mut msgs) = (vec![], vec![]);
+    for chunk in ids.chunks(100) {
+        let r = person.rpc("messages.getMany", json!({"room": room, "ids": chunk}))?;
+        acks.extend(r["acks"].as_array().cloned().unwrap_or_default());
+        msgs.extend(r["items"].as_array().into_iter().flatten().filter_map(|m| serde_json::from_value::<WMsg>(m.clone()).ok()));
+    }
+    Ok((acks, msgs))
 }
 
 #[cfg(test)]
@@ -1219,6 +1537,80 @@ mod tests {
         assert!(done.contains("main"));
         w.apply("epicsPatch", &json!({"changed": [{"id": "e2", "title": "Novo", "tasks": []}], "order": ["e2", "e1"]}), &mut done);
         assert_eq!(w.epics.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e2", "e1"]);
+    }
+
+    #[test]
+    fn messages_read_by_id_land_as_they_are_now() {
+        let mut w = wire();
+        let m = |v: Value| serde_json::from_value::<WMsg>(v).unwrap();
+        // an edit of a line here replaces every field (also in origins); edited stays as the server says
+        assert!(w.upsert(m(json!({"id": 1, "thread": "main", "author": "ana@x.test", "ts": 1.0, "text": "oi!", "reactions": {"👍": ["bia@x.test"]}})), false));
+        let one = w.messages.iter().find(|x| x.id == 1).unwrap();
+        assert!(one.text == "oi!" && one.edited.is_none() && one.reactions.is_some());
+        assert_eq!(w.origins[0].text, "oi!");
+        // a new line from someone else: in id order, its thread unread; an edit of a line not here adds nothing
+        assert!(w.upsert(m(json!({"id": 2, "thread": "e1", "author": "bia@x.test", "ts": 2.0, "text": "nova"})), true));
+        assert_eq!(w.messages.iter().map(|x| x.id).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(w.unread, ["e1"]);
+        assert!(!w.upsert(m(json!({"id": -5, "thread": "main", "author": "bia@x.test", "ts": 0.0, "text": "velha"})), false));
+        // a delete read later wins, whatever order the notices came in
+        assert!(w.upsert(m(json!({"id": 2, "thread": "e1", "author": "bia@x.test", "ts": 2.0, "text": "", "deleted": 9.0})), true));
+        assert!(w.room("r1", &HashSet::new(), true, "main").messages.iter().any(|x| x.id == 2 && x.deleted));
+    }
+
+    #[test]
+    fn replayed_notices_are_one_read_per_room() {
+        let mut q = vec![];
+        queue_ids(&mut q, "a".into(), [5, 6].into_iter(), true);
+        queue_ids(&mut q, "b".into(), [1].into_iter(), false);
+        queue_ids(&mut q, "a".into(), [6, 7].into_iter(), false); // 6 edited after it came: still new
+        queue_ids(&mut q, "a".into(), [7].into_iter(), true);
+        assert_eq!(q, [("a".to_string(), vec![(5, true), (6, true), (7, true)]), ("b".to_string(), vec![(1, false)])]);
+    }
+
+    #[test]
+    fn a_read_again_keeps_older_pages_and_other_docs() {
+        let mut old = wire();
+        old.messages.insert(0, serde_json::from_value(json!({"id": -9, "thread": "main", "author": "ana@x.test", "ts": 0.0, "text": "antiga"})).unwrap());
+        old.docs.insert("e7".into(), "doc do e7".into());
+        old.doc_versions = Some(json!({"epic": "e1", "versions": []}));
+        let new: Wire = serde_json::from_value(json!({"me": "ana@x.test", "messages": [{"id": 3, "thread": "e1", "author": "ana@x.test", "ts": 1.0, "text": "agora"}], "docs": {"e1": "novo"}})).unwrap();
+        let w = new.merged(old);
+        assert_eq!(w.messages.iter().map(|m| m.id).collect::<Vec<_>>(), [-9, 1, 3]);
+        assert_eq!(w.messages.last().unwrap().text, "agora", "the server's copy wins");
+        assert_eq!((w.docs["e1"].as_str(), w.docs["e7"].as_str()), ("novo", "doc do e7"));
+        assert!(w.doc_versions.is_some());
+    }
+
+    /// The deprecated routes (decocms/chat#794) are built nowhere in the app: the open room, the warm rooms, the call
+    /// and the person's channel speak `/realtime` and `POST /api/rpc`. Comments may name them; code may not.
+    #[test]
+    fn no_code_builds_a_deprecated_route() {
+        let banned = [["/w", "s/"].concat(), ["/w", "s-me"].concat(), ["peek", "=1"].concat(), ["call", "=1"].concat(), ["?pe", "ek"].concat()];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = vec![];
+        for dir in ["src", "examples"] {
+            for e in std::fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
+                if e.path().extension().is_some_and(|x| x == "rs") {
+                    files.push(e.path());
+                }
+            }
+        }
+        assert!(files.len() > 10, "the scan found the sources");
+        let mut hits = vec![];
+        for f in files {
+            for (n, line) in std::fs::read_to_string(&f).unwrap().lines().enumerate() {
+                // the code of the line: up to a `//` comment that starts it or follows a space (not a URL's `://`)
+                let code = match line.match_indices("//").find(|(i, _)| *i == 0 || line[..*i].ends_with(char::is_whitespace)) {
+                    Some((i, _)) => &line[..i],
+                    None => line,
+                };
+                if let Some(b) = banned.iter().find(|b| code.contains(b.as_str())) {
+                    hits.push(format!("{}:{}: {b}", f.display(), n + 1));
+                }
+            }
+        }
+        assert!(hits.is_empty(), "deprecated routes in code:\n{}", hits.join("\n"));
     }
 
     #[test]
