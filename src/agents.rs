@@ -513,26 +513,9 @@ impl App {
         let mut way: Option<&'static str> = None;
         let busy = self.nav.busy;
         let copied = self.picker.copied.filter(|(_, t)| t.elapsed() < Duration::from_millis(1500)).map(|(k, _)| k);
-        // the web's bg-glass (white 86% / #1c1c1c 72% over the dimmed room): a touch of muted in the popover colour
-        let frame = egui::Frame::new()
-            .fill(theme::mix(p.popover, p.muted, 0.6))
-            .corner_radius(radius::SURFACE)
-            .stroke(Stroke::new(1.0, p.border))
-            .inner_margin(24.0)
-            .shadow(egui::epaint::Shadow { offset: [0, 24], blur: 64, spread: 0, color: Color32::from_black_alpha(40) });
-        let modal = egui::Modal::new(egui::Id::new("add_agent")).frame(frame).backdrop_color(Color32::from_black_alpha(40)).show(ctx, |ui| {
-            ui.set_width(width);
+        // AgentAddWizard: the DS Dialog (glass, scrim, ✕) with the wizard's own header row
+        let modal = crate::ds::dialog::Dialog::new("add_agent").width(width + 2.0 * crate::ds::dialog::PAD).show(ctx, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            let top = ui.max_rect().min;
-            self.hits.insert("add_agent".into(), ui.max_rect().expand(24.0));
-            // × (absolute, top-5 right-5 of the dialog)
-            let x = Rect::from_center_size(pos2(top.x + width - 10.0, top.y + 10.0), Vec2::splat(28.0));
-            let xr = ui.interact(x, egui::Id::new("add_agent_close"), Sense::click()).ds_tooltip(tr("Fechar")).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if xr.hovered() {
-                ui.painter().circle_filled(x.center(), 14.0, p.accent);
-            }
-            icons::paint(ui.painter(), x, Icon::X, 16.0, if xr.hovered() { p.foreground } else { p.muted_fg });
-            close |= xr.clicked();
             // the top row: ‹ (not on step 1), the two segments and "Passo n de 2" (not on the other ways)
             let (row, _) = ui.allocate_exact_size(vec2(width - 36.0, 28.0), Sense::hover());
             let mut x0 = row.left();
@@ -687,7 +670,8 @@ impl App {
                 }
             }
         });
-        if modal.should_close() {
+        self.hits.insert("add_agent".into(), modal.rect);
+        if modal.close {
             close = true;
         }
         if let Some(key) = way {

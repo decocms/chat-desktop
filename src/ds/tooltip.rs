@@ -12,6 +12,7 @@
 //! (the rail), or `.ds_tip(Tip::stack(..))` / `Tip::new(..).lead(emoji)` for the web's few richer contents (a rail
 //! tile's title over its details, a reaction's big emoji before the names).
 
+use super::motion::reduce_motion;
 use super::{font, radius, text, weight};
 use crate::theme::{self, Palette};
 use egui::emath::TSTransform;
@@ -40,7 +41,7 @@ impl Side {
     }
 
     /// The unit vector from the box towards its trigger.
-    fn towards_trigger(self) -> Vec2 {
+    pub fn towards_trigger(self) -> Vec2 {
         match self {
             Side::Top => vec2(0.0, 1.0),
             Side::Bottom => vec2(0.0, -1.0),
@@ -296,24 +297,7 @@ pub fn enter(elapsed: f64, side: Side, animate: bool) -> Enter {
 
 /// CSS `ease`: cubic-bezier(.25, .1, .25, 1).
 pub fn ease(t: f32) -> f32 {
-    if t <= 0.0 {
-        return 0.0;
-    }
-    if t >= 1.0 {
-        return 1.0;
-    }
-    let (x1, y1, x2, y2) = (0.25f32, 0.1f32, 0.25f32, 1.0f32);
-    let bez = |a: f32, b: f32, s: f32| 3.0 * a * (1.0 - s).powi(2) * s + 3.0 * b * (1.0 - s) * s * s + s * s * s;
-    let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    for _ in 0..24 {
-        let mid = (lo + hi) / 2.0;
-        if bez(x1, x2, mid) < t {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    bez(y1, y2, (lo + hi) / 2.0)
+    super::motion::bezier(super::motion::EASE, t)
 }
 
 /// `text-balance`: the narrowest wrap width (≤ `max`) that keeps the line count `rows_at(max)` gives.
@@ -445,27 +429,6 @@ fn layer() -> LayerId {
     LayerId::new(Order::Tooltip, Id::new("ds_tooltip"))
 }
 
-/// Scripted runs stay still (the bench's web runs with reduced motion), and so does the system setting.
-fn reduce_motion() -> bool {
-    std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some() || system_reduce_motion()
-}
-
-#[cfg(target_os = "macos")]
-fn system_reduce_motion() -> bool {
-    crate::mac::reduce_motion()
-}
-
-#[cfg(windows)]
-fn system_reduce_motion() -> bool {
-    crate::win::reduce_motion()
-}
-
-/// Linux: no setting read (GNOME's `enable-animations` needs gio or a subprocess); the entrance always plays.
-#[cfg(not(any(target_os = "macos", windows)))]
-fn system_reduce_motion() -> bool {
-    false
-}
-
 fn show(resp: &Response, tip: &Tip) {
     let ctx = &resp.ctx;
     let id = resp.id;
@@ -528,7 +491,9 @@ fn show(resp: &Response, tip: &Tip) {
     painter.set_opacity(e.opacity);
     paint_laid(&painter, &pl, &laid, &p);
     let text = tip.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
-    ctx.data_mut(|d| d.insert_temp(shown_id(), Shown { pass: ctx.cumulative_pass_nr(), text, rect: pl.rect, side: pl.side }));
+    // the pass number is read before `data_mut`: reading it inside would take the context's lock twice (deadlock)
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(shown_id(), Shown { pass, text, rect: pl.rect, side: pl.side }));
 }
 
 /// The tooltip as the trigger's accessible description (and its name when it has none: an icon-only button), open or

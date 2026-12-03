@@ -1362,15 +1362,10 @@ fn local_time(at: &str) -> Option<DateTime<Local>> {
     DateTime::parse_from_rfc3339(at).ok().map(|t| t.with_timezone(&Local))
 }
 
-/// A 32 px ghost icon button (the web's IconButton size="icon"): muted glyph, hover fill.
+/// The web's IconButton as the room bar and composer use it (`size="icon"` 32, `text-muted-foreground`): a circle,
+/// hover `accent` with the glyph in `foreground`, the label as tooltip and accessible name.
 fn icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
-    let hover = resp.hovered();
-    if hover {
-        ui.painter().rect_filled(rect, radius::MD, p.sidebar_accent);
-    }
-    icons::paint(ui.painter(), rect, icon, 16.0, if hover { p.foreground } else { p.muted_fg });
-    resp.ds_tooltip(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
+    ui.add(ds::button::Button::icon(icon, tip).size(ds::button::Size::Icon).color(p.muted_fg).hover(p.accent, p.foreground))
 }
 
 /// A 24 px rounded-full chip (the web's ghost xs button): icon, semibold 12 px label, optional trailing chevron.
@@ -1416,11 +1411,10 @@ fn status_pill(ui: &mut egui::Ui, e: &Epic, hits: &mut Hits, p: &Palette) -> Opt
     let r = pill(ui, Some(icon), label, Some(Icon::ChevronDown), fg, bg, p).ds_tooltip("Status");
     hits.insert("status_pill".into(), r.rect);
     let mut act = None;
-    egui::Popup::menu(&r).show(|ui| {
-        ui.label(RichText::new("Status").size(12.0).color(p.muted_fg));
+    ds::menu::Dropdown::new(&r).show(|m| {
+        m.label("Status");
         for (value, name) in STATES {
-            let text = if value == current { RichText::new(i18n::tr(name)).font(semibold(14.0)) } else { RichText::new(i18n::tr(name)) };
-            let b = ui.button(text);
+            let b = m.item(ds::menu::Item::new(i18n::tr(name)).current(value == current));
             hits.insert(format!("status_{value}"), b.rect);
             if b.clicked() && value != current {
                 act = Some(TaskAct::Status(value));
@@ -1476,7 +1470,9 @@ impl eframe::App for App {
         if (cfg!(not(target_os = "linux")) && self.tray.as_ref().is_some_and(|t| t.has_icon())) || self.panel.lock().pinned {
             panel::register(ui.ctx(), &self.panel.model);
         }
+        ds::elevation::track_keyboard_focus(ui.ctx()); // :focus-visible, read by every DS button this pass
         self.frame(ui, frame);
+        ds::motion::paint_exits(ui.ctx()); // menus, popovers and dialogs closed this pass leave in their own time
         self.sweep_doc_apps(ui.ctx().cumulative_frame_nr());
         self.time_frames(ui.ctx(), t0.elapsed());
     }
@@ -2573,12 +2569,11 @@ impl App {
     /// The web's Tema (Settings → Dispositivo): automatic (the system's), light, dark, a segmented row of icons.
     /// `DECO_THEME_MENU=1` holds it open (screenshots).
     fn theme_menu(&mut self, resp: &egui::Response, p: &Palette) {
-        let mut popup = egui::Popup::menu(resp).width(220.0);
-        if std::env::var_os("DECO_THEME_MENU").is_some() {
-            popup = popup.open(true);
-        }
-        popup.show(|ui| {
-            ui.horizontal(|ui| {
+        let held = std::env::var_os("DECO_THEME_MENU").is_some();
+        ds::menu::Dropdown::new(resp).width(240.0).open(held).show(|m| {
+            let ui = &mut *m.ui;
+            ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
+            Frame::new().inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| ui.horizontal(|ui| {
                 ui.label(RichText::new(i18n::tr("Tema")).color(p.foreground));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     Frame::new().fill(p.muted).corner_radius(radius::MD).inner_margin(Margin::same(2)).show(ui, |ui| {
@@ -2601,8 +2596,8 @@ impl App {
                         }
                     });
                 });
-            });
-            self.notify.prefs_ui(ui, p, &mut self.hits);
+            }));
+            Frame::new().inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| self.notify.prefs_ui(ui, p, &mut self.hits));
         });
     }
 
@@ -2853,7 +2848,7 @@ impl App {
                                         webs.push((name.to_string(), g, rect, ui.clip_rect()));
                                     }
                                     Some(DocApp::Missing | DocApp::Web(..)) => {
-                                        if ui.add(egui::Button::new(format!("▶ Abrir {name}")).fill(p.muted).stroke(Stroke::new(1.0, p.border))).clicked() {
+                                        if ui.add(ds::button::Button::new(format!("▶ Abrir {name}")).variant(ds::button::Variant::Outline).size(ds::button::Size::Sm)).clicked() {
                                             open = Some(name.to_string());
                                         }
                                     }
@@ -3011,7 +3006,7 @@ impl App {
                 Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&a.title).font(semibold(14.0)));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = ui.button(i18n::tr("Fechar")).clicked());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = ui.add(ds::button::Button::new(i18n::tr("Fechar")).variant(ds::button::Variant::Ghost).size(ds::button::Size::Sm)).clicked());
                     });
                 });
                 ui.separator();
@@ -3052,7 +3047,7 @@ impl App {
                     ui.horizontal(|ui| {
                         let name = self.app.as_ref().map(|a| a.name.clone()).unwrap_or_default();
                         ui.label(RichText::new(name).font(semibold(14.0)));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = ui.button(i18n::tr("Fechar")).clicked());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = ui.add(ds::button::Button::new(i18n::tr("Fechar")).variant(ds::button::Variant::Ghost).size(ds::button::Size::Sm)).clicked());
                     });
                 });
                 ui.separator();
@@ -3731,10 +3726,9 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
             hits.entry("task_owner".into()).or_insert(owner_rect);
             let or = ui.interact(owner_rect, egui::Id::new(("owner", &t.id)), Sense::click()).ds_tooltip(i18n::tr("Responsável"));
             let current = t.owner.as_deref().map(|o| match split_from(o) { (_, "") => o.to_string(), (_, e) => e.to_string() }).unwrap_or_default();
-            egui::Popup::menu(&or).show(|ui| {
+            ds::menu::Dropdown::new(&or).show(|m| {
                 for (value, label) in owners {
-                    let text = if *value == current { RichText::new(label).font(semibold(14.0)) } else { RichText::new(label) };
-                    let b = ui.button(text);
+                    let b = m.item(ds::menu::Item::new(label.as_str()).current(*value == current));
                     if *value != current {
                         hits.entry("owner_other".into()).or_insert(b.rect);
                     }
