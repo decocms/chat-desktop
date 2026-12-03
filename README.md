@@ -28,7 +28,9 @@ Then sign in with your deco account. Every system's files (and their SHA256SUMS)
 
 ## Build from source
 ```bash
-cargo run              # macOS: scripts/bundle.sh → target/deco.chat.app; scripts/dev-install.sh → your installed deco.chat
+cargo run              # run the app from the checkout
+scripts/bundle.sh      # macOS: build target/deco.chat.app (no CLI inside, so no menu bar icon)
+scripts/dev-install.sh # macOS: put this checkout's binary into your installed deco.chat.app
 ```
 Windows/Linux packages (.msi, AppImage, .deb): `scripts/package.sh`, which takes the version, target, CLI and hc as
 `APP_*` variables (see AGENTS.md, "Windows and Linux").
