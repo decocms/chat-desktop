@@ -934,6 +934,7 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         "write_people_approve" => [at("people_button"), wait(3), at("target_approve"), wait(3)].concat(),
         "write_people_deny" => [at("people_button"), wait(3), at("target_deny"), wait(3), at("confirm_ok"), wait(3)].concat(),
         "write_people_dm" => [at("people_button"), wait(3), at("target_name"), wait(3)].concat(),
+        "write_author_dm" => [wait(3), at("target_author"), wait(3)].concat(),
         // the foot's agent picker: the first agent's switch for this room
         "write_agent_switch" => [at("agent_foot"), wait(3), at("agent_switch"), wait(3)].concat(),
         _ => vec![],
