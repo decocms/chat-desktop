@@ -3441,7 +3441,9 @@ impl App {
         ui.add_space(if under_card { ds::sp(1.5) } else { ds::sp(2.0) } - 4.0); // the body's 4 px spacing is in it
         let line = egui::Rect::from_min_size(pos2(body.left(), ui.cursor().top()), vec2(body_w, 24.0));
         let stop = paint(ui, line, &mut self.hits);
-        let chips_w = (stop - line.left() - ds::sp(3.0)).max(0.0); // gap-x-3
+        // gap-x-3 only when the footer shares the line
+        let gap = if matches!(foot, Foot::None) { 0.0 } else { ds::sp(3.0) };
+        let chips_w = (stop - line.left() - gap).max(0.0);
         if reacted && chips_w >= 60.0 {
             ui.allocate_ui(vec2(chips_w, 24.0), |ui| {
                 ui.set_min_height(24.0);
