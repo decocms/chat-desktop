@@ -46,9 +46,13 @@ pub fn show(ui: &mut Ui, p: &Palette, dark: bool) {
         let cy = y + (i / cols) as f32 * (cell_h + gap);
         let sw = Rect::from_min_size(pos2(x, cy + 2.0), vec2(44.0, 26.0));
         let r = radius::SM as u8;
-        painter.rect_filled(sw, radius::SM, checker(dark));
-        painter.rect_filled(Rect::from_min_max(sw.min, pos2(sw.center().x, sw.max.y)), egui::CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, *l);
-        painter.rect_filled(Rect::from_min_max(pos2(sw.center().x, sw.min.y), sw.max), egui::CornerRadius { ne: r, se: r, nw: 0, sw: 0 }, *d);
+        // each half over its own theme's background, so a translucent token (hairline, scrim) shows as it looks there
+        let (lh, dh) = (Rect::from_min_max(sw.min, pos2(sw.center().x, sw.max.y)), Rect::from_min_max(pos2(sw.center().x, sw.min.y), sw.max));
+        let (lr, dr) = (egui::CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, egui::CornerRadius { ne: r, se: r, nw: 0, sw: 0 });
+        painter.rect_filled(lh, lr, tokens::LIGHT.background);
+        painter.rect_filled(lh, lr, *l);
+        painter.rect_filled(dh, dr, tokens::DARK.background);
+        painter.rect_filled(dh, dr, *d);
         painter.rect_stroke(sw, radius::SM, Stroke::new(1.0, p.border), StrokeKind::Inside);
         let tx = sw.right() + sp(2.0);
         painter.text(pos2(tx, cy), Align2::LEFT_TOP, *name, font(text::XS2.size, weight::MEDIUM), p.foreground);
@@ -124,11 +128,6 @@ fn heading(painter: &egui::Painter, p: &Palette, left: f32, y: f32, title: &str,
     painter.galley(pos2(left, y), g, p.foreground);
     painter.text(pos2(left + w + sp(3.0), y + 5.0), Align2::LEFT_TOP, note, font(text::SM.size, weight::REGULAR), p.muted_fg);
     y + text::LG.line_height + sp(3.0)
-}
-
-/// Under the swatches: shows a translucent token (hairline, scrim) as translucent.
-fn checker(dark: bool) -> Color32 {
-    if dark { Color32::from_gray(60) } else { Color32::from_gray(200) }
 }
 
 fn hex(c: Color32) -> String {

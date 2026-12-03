@@ -1,0 +1,3 @@
+assets/ds/** -text
+scripts/gen-tokens.ts text eol=lf
+src/ds/tokens.rs text eol=lf

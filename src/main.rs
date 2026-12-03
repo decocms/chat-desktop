@@ -4006,8 +4006,8 @@ fn main() -> eframe::Result {
             .with_fullsize_content_view(true)
             .with_titlebar_shown(false)
             .with_title_shown(false),
-        // a set size wins over the size eframe restored from the last run
-        persist_window: std::env::var_os("DECO_SIZE").is_none(),
+        // a set size wins over the size eframe restored from the last run; the gallery is laid out for its own size
+        persist_window: std::env::var_os("DECO_SIZE").is_none() && !ds::gallery::enabled(),
         ..Default::default()
     };
     eframe::run_native("deco.chat", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
