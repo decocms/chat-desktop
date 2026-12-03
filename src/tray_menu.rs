@@ -164,21 +164,33 @@ impl Menu {
     }
 
     /// A check without a click may start: the scans counter to hand back to `quiet`, or None (a click's check, an
-    /// update or a failed line is on: left alone).
+    /// update or a stopped install is on: left alone). After a failed read ("Não deu para ler…") it still runs, so a
+    /// network blip at start doesn't hide updates until the next click.
     pub fn quiet_start(&self) -> Option<u64> {
-        self.idle().then_some(self.scans)
+        self.quiet_ok().then_some(self.scans)
+    }
+
+    fn quiet_ok(&self) -> bool {
+        self.idle() || self.line == Line::Failed(Why::Unknown)
     }
 
     /// The check without a click answered. It only lights "Instalar atualização"; a read that failed changes nothing.
     pub fn quiet(&mut self, seen: u64, latest: Option<String>, now: Instant) {
-        if !self.idle() || self.scans != seen {
+        if !self.quiet_ok() || self.scans != seen {
             return; // a click's check or an update ran meanwhile: its reads are newer
         }
-        if let Some(v) = latest.filter(|v| !v.is_empty()) {
+        let read = latest.filter(|v| !v.is_empty());
+        let failed = self.line == Line::Failed(Why::Unknown);
+        if read.is_none() && failed {
+            return; // still no answer: the retry line stays
+        }
+        if let Some(v) = read {
             self.latest = v;
         }
         if !self.behind() {
-            if self.line == Line::Checked {
+            if failed {
+                self.line = Line::Idle; // read now: the failure is over
+            } else if self.line == Line::Checked {
                 self.rest_at = Some(now + REST);
             }
             return;
@@ -385,10 +397,27 @@ mod tests {
         m.checked(Some("1.11.0".into()), t0);
         m.quiet(seen, Some("1.11.5".into()), t0);
         assert_eq!(m.update_line().label, tr("Atualizado"));
-        // a failed line is left alone
+        // after a failed read the quiet check still runs: no answer keeps the retry line, an answer clears it
         let mut m = Menu::new("1.11.0");
         m.click_check();
         m.checked(None, t0);
+        let seen = m.quiet_start().expect("a failed read doesn't stop the checks");
+        m.quiet(seen, None, t0);
+        assert_eq!(m.update_line().label, retry("Não deu para ler a versão nova"));
+        let seen = m.quiet_start().unwrap();
+        m.quiet(seen, Some("1.11.0".into()), t0);
+        assert_eq!(m.update_line().label, tr("Procurar atualizações"));
+        m.click_check();
+        m.checked(None, t0);
+        let seen = m.quiet_start().unwrap();
+        m.quiet(seen, Some("1.11.3".into()), t0);
+        assert_eq!(m.update_line().label, install("1.11.3").as_str());
+        // a stopped install is left alone
+        let mut m = Menu::new("1.11.0");
+        m.click_check();
+        m.checked(Some("1.11.3".into()), t0);
+        m.click_update();
+        m.setup_ended();
         assert!(m.quiet_start().is_none());
     }
 

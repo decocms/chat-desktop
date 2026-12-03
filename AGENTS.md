@@ -118,7 +118,8 @@ In this repo:
   publishes deco.chat `v<version>` here, and installed apps offer it within minutes. A merge without a bump ships with
   the next one, so `main` must always be releasable. How to release: "Release / deploy" above.
 - Flags: none at run time. `DECO_TRAY_MENU=0` is an escape hatch (the CLI's menu instead of the one built in Rust,
-  `src/tray_menu.rs`, which is the default). Other `DECO_*` variables are for scripted runs only. For a per-person flag, read the
+  `src/tray_menu.rs`, which is the default). For an app the LaunchAgent or Finder opens: `launchctl setenv
+  DECO_TRAY_MENU 0`, then quit and reopen it (`launchctl unsetenv DECO_TRAY_MENU` undoes it). Other `DECO_*` variables are for scripted runs only. For a per-person flag, read the
   server's `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
   no branch protection, so nothing stops a red merge. cubic does not review a push that rewrites the branch: after a
@@ -403,15 +404,15 @@ In this repo:
   after setup.sh started with this app still running, it checks again. No CLI steps: on macOS the app's binary is the
   CLI, on Linux the person's npm CLI is theirs, the agents' login stays the CLI's. `DECO_TRAY_MENU=0` turns it off (the CLI's menu).
 - `src/app_update.rs`: `fetch_latest` (`GET <origin>/api/tray/latest` straight over HTTPS, 15 s, `{version}`
-  x.y.z), the install (`how`): macOS = the server's setup.sh exactly as the CLI runs it (`setup_command`, downloaded to
-  a file first), detached with `setsid` (setup.sh kills every process under the app's Contents/MacOS), the PATH of
+  x.y.z), the install (`how`): macOS = the server's setup.sh as the CLI runs it (`setup_command`, downloaded to
+  a file first, plus curl time limits so "Instalando…" can't hang), detached with `setsid` (setup.sh kills every process under the app's Contents/MacOS), the PATH of
   `agent_path` (the CLI's agentDirs), `DECO_CHAT_APP` = the installed app (`owner_app`, else empty), output in
   `<cli home>/app-update.log` (emptied, then `== <time> app X -> Y: <command>` … `exit N`), `app-updated.json` {to, at}
   for the new app's "Atualizado"; Linux = the same setup.sh only from an AppImage (`APPIMAGE`), else (a .deb, a dev
   build) and on Windows `<origin>/download` in the browser. setup.sh runs only from an https origin (`trusted`; loopback
   for local dev), and scripted runs only from a loopback one; one at a time (no recheck or second install while it
   runs).
-  `relaunch` (macOS Reabrir: `sleep 1; open <bundle>`, detached), `link_cli`, `cli_home` (DECO_CHAT_HOME, VIBEBOOK_HOME,
+  `relaunch` (macOS Reabrir: `open <bundle>` once this pid ended, 30 s at most, detached), `link_cli`, `cli_home` (DECO_CHAT_HOME, VIBEBOOK_HOME,
   ~/.deco-chat or an old ~/.vibebook) and `cli_account` (the CLI session's email, read locally). Unit tests run setup.sh
   from a loopback fake origin (temp homes; checks the PATH, DECO_CHAT_APP, the log, the exit code and its own process
   group). `bench/tray-menu.sh` runs it all end to end with bench/fake-core.sh and the panel PNGs.
@@ -575,7 +576,10 @@ In this repo:
 - Menu bar panel: no server endpoint for message stats (the chart counts the rooms cached on this computer, newest 400
   messages a room, 30 rooms); "online" is only the rooms shown live (open or warm); waits aren't cached, so offline it shows none;
   focus-loss close and the icon's real click rect are unverified by scripts (they can't click the menu bar).
-- Menu built in Rust: the core still writes (and its quiet check still
+- Menu built in Rust: "Sair da conta" forgets the window's person session on this computer (no server revoke; the CLI's
+  agent session stays, so the icon stays lit), and a session file another process writes later (`post-me`) signs it in
+  again; an app run from outside /Applications and ~/Applications has no `DECO_CHAT_APP`, so setup.sh installs the
+  usual one and this copy says the install stopped. The core still writes (and its quiet check still
   reads) its own menu and update state, ignored (it installs nothing without a click);
   the language is the app's (`LANG`, no `AppleLocale` like the CLI's); "Sair da conta" leaves the window on the
   expired session's "Entrar de novo" bar (its words say expired); a real setup.sh run was not tested (only the fake

@@ -84,12 +84,13 @@ pub fn fetch_latest(origin: &str) -> Option<String> {
     latest_of(&res.text().ok()?)
 }
 
-/// The shell command that runs the server's setup.sh (cli/cliUpdate.ts setupCommand, word for word): saved to a file
-/// first, so a failed download is a failure (with `curl | sh`, sh ran nothing and exited 0).
+/// The shell command that runs the server's setup.sh (cli/cliUpdate.ts setupCommand, plus curl's time limits: a stalled
+/// download of the small script ends, so "Instalando…" can't stay forever): saved to a file first, so a failed download
+/// is a failure (with `curl | sh`, sh ran nothing and exited 0).
 #[cfg_attr(not(unix), allow(dead_code))] // setup.sh's: Setup::start (unix)
 pub fn setup_command(origin: &str) -> String {
     let url = format!("{}/setup.sh", origin.trim_end_matches('/')).replace('\'', "");
-    format!("f=$(mktemp) && curl -fsSL '{url}' -o \"$f\" && sh \"$f\"; c=$?; rm -f \"$f\"; exit $c")
+    format!("f=$(mktemp) && curl -fsSL --connect-timeout 20 --max-time 120 '{url}' -o \"$f\" && sh \"$f\"; c=$?; rm -f \"$f\"; exit $c")
 }
 
 /// Where CLIs install besides PATH (the CLI's agentDirs): an app started at login has a short PATH, and setup.sh
@@ -315,13 +316,15 @@ impl Setup {
     }
 }
 
-/// macOS "Reabrir para concluir": the app on disk opens a second after this one quits (detached, it outlives us).
+/// macOS "Reabrir para concluir": the app on disk opens once this one has quit (detached, it outlives us). It waits
+/// for this pid to end (a quit that saves the cache or sends an Undo's resolve takes more than a second, and an `open`
+/// that reaches the old app only brings it forward), 30 s at most, then opens it anyway.
 #[cfg(unix)]
 pub fn relaunch(bundle: &Path) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
-    let quoted = format!("'{}'", bundle.to_string_lossy().replace('\'', "'\\''"));
     let mut cmd = Command::new("/bin/sh");
-    cmd.args(["-c", &format!("sleep 1; open {quoted}")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.args(["-c", RELAUNCH, "sh", &std::process::id().to_string()]).arg(bundle);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     // SAFETY: as in Setup::start.
     unsafe {
         cmd.pre_exec(|| {
@@ -331,6 +334,10 @@ pub fn relaunch(bundle: &Path) -> std::io::Result<()> {
     }
     cmd.spawn().map(|_| ())
 }
+
+/// `sh -c RELAUNCH sh <pid> <bundle>`: waits up to 30 s for <pid> to end, then opens <bundle>.
+#[cfg_attr(not(unix), allow(dead_code))]
+const RELAUNCH: &str = r#"i=0; while kill -0 "$1" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.2; i=$((i+1)); done; sleep 0.3; exec open "$2""#;
 
 #[cfg(not(unix))]
 pub fn relaunch(_bundle: &Path) -> std::io::Result<()> {
@@ -363,12 +370,35 @@ mod tests {
         assert_eq!(latest_of("<html>"), None);
     }
 
+    // Reabrir: `open` waits for the old app's pid to end (a fake `open` on PATH; never the real one).
+    #[cfg(unix)]
+    #[test]
+    fn relaunch_waits_for_the_app_to_quit() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp("relaunch");
+        let mark = d.join("opened");
+        std::fs::write(d.join("open"), format!("#!/bin/sh\necho \"$1\" > '{}'\n", mark.display())).unwrap();
+        std::fs::set_permissions(d.join("open"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut app = Command::new("sleep").arg("1.5").spawn().unwrap();
+        let mut sh = Command::new("/bin/sh")
+            .args(["-c", RELAUNCH, "sh", &app.id().to_string(), "/Applications/deco.chat.app"])
+            .env("PATH", format!("{}:/bin:/usr/bin", d.display()))
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        assert!(!mark.exists(), "opened while the old app still ran");
+        app.wait().unwrap(); // reaped: kill -0 fails from now on
+        assert!(sh.wait().unwrap().success());
+        assert_eq!(std::fs::read_to_string(&mark).unwrap().trim(), "/Applications/deco.chat.app");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn setup_command_is_the_clis() {
-        // cli/cliUpdate.ts setupCommand, character for character
+        // cli/cliUpdate.ts setupCommand, with curl's time limits
         assert_eq!(
             setup_command("https://chat.decocms.com/"),
-            r#"f=$(mktemp) && curl -fsSL 'https://chat.decocms.com/setup.sh' -o "$f" && sh "$f"; c=$?; rm -f "$f"; exit $c"#
+            r#"f=$(mktemp) && curl -fsSL --connect-timeout 20 --max-time 120 'https://chat.decocms.com/setup.sh' -o "$f" && sh "$f"; c=$?; rm -f "$f"; exit $c"#
         );
         assert!(!setup_command("https://x.test/'; rm -rf ~; '").contains("'; rm"), "no quote gets out of the URL");
     }
