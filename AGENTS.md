@@ -353,6 +353,13 @@ In this repo:
   it drifts from its sources. `ds::font(size, weight)` picks Inter 400/500/600 (`md::semibold` = 500, `md::bold` = 600
   only where the web says `font-bold`), `ds::italic` the real italic; radii come from `ds::radius`. `src/theme.rs`: the
   palette the UI uses, read from those tokens. `src/md.rs`: small Markdown.
+  **Type size (Rafael's rule, the whole app): text is 14 px.** Names, row titles, previews, list and section labels,
+  menu items, button labels, empty states, notices, message text: `ds::body(weight)` (`ds::BODY` = `text::SM`, 14/20),
+  even where the web has 13 or 12. Never a bare number for these. Other sizes only with a reason, from this list:
+  timestamps and metadata (a time, "Online"/status lines, an email or count beside a name, a shortcut hint):
+  `ds::meta()` (`ds::META` = `text::XS`, 12); quotes; Markdown headings; jumbo emoji; count badges and status chips
+  (`ds::badge`, 11); glyphs drawn inside an icon or tile (the agent's mark, ✻); the DS tooltip (`text::XS`, as the
+  web's). A new exception goes into this list with its reason.
   `ds::tooltip` is the web's Tooltip (chat-ux `areas/ds/tooltip.md`): `resp.ds_tooltip(text)` (top, offset 0, the
   web's IconButton), `.ds_tooltip_side(text, Side::Right, 8.0)` (the rail), `.ds_tip(Tip::stack(..)/Tip::new(..).lead(e))`
   for the rail tile's and the reaction's richer content. Inverted box, arrow, no delay, opens on hover or keyboard focus,

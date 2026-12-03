@@ -13,7 +13,7 @@ use crate::api::RoomRef;
 use crate::ds::dialog::{self, Dialog};
 use crate::ds::input;
 use crate::ds::menu::{ContextMenu, Item as MenuItem, Kind, MenuUi};
-use crate::ds::radius;
+use crate::ds::{self, radius};
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::live_ui;
@@ -504,7 +504,7 @@ impl App {
             });
             if let Some(e) = &s.error {
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new(e).size(13.0).color(p.destructive));
+                ui.label(egui::RichText::new(e).font(ds::body(ds::weight::REGULAR)).color(p.destructive));
             }
             if save && !s.busy {
                 (s.busy, s.error) = (true, None);
