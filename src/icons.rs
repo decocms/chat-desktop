@@ -15,6 +15,7 @@ pub enum Icon {
     Smile,
     Mic,
     ArrowUp,
+    ArrowDown,
     ArrowLeft,
     ArrowRight,
     CircleCheck,
@@ -58,6 +59,24 @@ pub enum Icon {
     Refresh,
     /// untitled-ui message-circle-01 (an open thread in the home's Inbox).
     MessageCircle,
+    /// paperclip (the composer's "Anexar arquivo").
+    Paperclip,
+    /// at-sign (the composer's "Mencionar alguém").
+    AtSign,
+    /// download-01 (a message file's "Baixar").
+    Download,
+    /// hash-02 (the composer's "Mencionar sala").
+    Hash,
+    Lock,
+    /// bar-chart-square-02 (the composer's "Criar votação").
+    Poll,
+    /// untitled-ui link-01, archive, log-out-01, switch-vertical-01, camera-01 (the room menu, the edit dialog's
+    /// icon badge).
+    Link,
+    Archive,
+    LogOut,
+    SwitchVertical,
+    Camera,
     /// Untitled UI clock and eye: a thread's Fazendo and Requer ação (web room-sidebar/model.ts epicStatusLooks).
     Clock,
     Eye,
@@ -87,6 +106,46 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         p.add(Shape::line(pts, st));
     };
     match icon {
+        Icon::Paperclip => {
+            line(&[(21.44, 11.05), (12.25, 20.24)]);
+            arc(8.0, 16.0, 6.0, 45.0, 225.0);
+            line(&[(3.76, 11.75), (12.33, 3.18)]);
+            arc(15.165, 6.01, 4.0, 225.0, 405.0);
+            line(&[(18.0, 8.84), (9.41, 17.41)]);
+            arc(7.995, 15.995, 2.0, 45.0, 225.0);
+            line(&[(6.58, 14.58), (15.07, 6.1)]);
+        }
+        Icon::AtSign => {
+            circle(12.0, 12.0, 4.0);
+            line(&[(16.0, 8.0), (16.0, 13.0)]);
+            arc(19.0, 13.0, 3.0, 180.0, 0.0);
+            line(&[(22.0, 13.0), (22.0, 12.0)]);
+            arc(12.0, 12.0, 10.0, 360.0, 53.13);
+        }
+        Icon::Hash => {
+            line(&[(4.0, 9.0), (20.0, 9.0)]);
+            line(&[(4.0, 15.0), (20.0, 15.0)]);
+            line(&[(10.0, 3.0), (8.0, 21.0)]);
+            line(&[(16.0, 3.0), (14.0, 21.0)]);
+        }
+        Icon::Lock => {
+            // lock-01: the body, and the shackle over it
+            p.rect_stroke(Rect::from_min_max(at(4.0, 11.0), at(20.0, 21.5)), 3.0 * s, st, egui::StrokeKind::Middle);
+            line(&[(7.0, 11.0), (7.0, 8.0)]);
+            arc(12.0, 8.0, 5.0, 180.0, 360.0);
+            line(&[(17.0, 8.0), (17.0, 11.0)]);
+        }
+        Icon::Poll => {
+            p.rect_stroke(Rect::from_min_max(at(3.0, 3.0), at(21.0, 21.0)), 3.0 * s, st, egui::StrokeKind::Middle);
+            line(&[(8.0, 13.0), (8.0, 17.0)]);
+            line(&[(12.0, 8.0), (12.0, 17.0)]);
+            line(&[(16.0, 11.0), (16.0, 17.0)]);
+        }
+        Icon::Download => {
+            line(&[(21.0, 15.0), (21.0, 19.0), (19.0, 21.0), (5.0, 21.0), (3.0, 19.0), (3.0, 15.0)]);
+            line(&[(7.0, 10.0), (12.0, 15.0), (17.0, 10.0)]);
+            line(&[(12.0, 15.0), (12.0, 3.0)]);
+        }
         Icon::Search => {
             circle(11.0, 11.0, 8.0);
             line(&[(21.0, 21.0), (16.65, 16.65)]);
@@ -146,6 +205,10 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         }
         Icon::ArrowUp => {
             line(&[(5.0, 12.0), (12.0, 5.0), (19.0, 12.0)]);
+            line(&[(12.0, 5.0), (12.0, 19.0)]);
+        }
+        Icon::ArrowDown => {
+            line(&[(5.0, 12.0), (12.0, 19.0), (19.0, 12.0)]);
             line(&[(12.0, 5.0), (12.0, 19.0)]);
         }
         Icon::ArrowLeft => {
@@ -341,6 +404,31 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::Inbox => {
             line(&[(9.0, 4.0), (15.0, 4.0), (17.4, 4.5), (18.6, 6.6), (21.6, 12.2), (22.0, 13.4), (22.0, 16.5), (21.4, 18.8), (19.6, 19.7), (17.0, 20.0), (7.0, 20.0), (4.4, 19.7), (2.6, 18.8), (2.0, 16.5), (2.0, 13.4), (2.4, 12.2), (5.4, 6.6), (6.6, 4.5), (9.0, 4.0)]);
             line(&[(2.5, 12.0), (5.9, 12.0), (7.2, 12.6), (8.3, 13.7), (9.1, 14.0), (14.9, 14.0), (15.7, 13.7), (16.8, 12.6), (18.1, 12.0), (21.5, 12.0)]);
+        }
+        Icon::Link => {
+            line(&[(12.71, 18.36), (11.29, 19.78), (9.0, 21.0), (6.0, 21.0), (4.2, 19.8), (3.0, 18.0), (3.0, 15.0), (4.22, 12.71), (5.64, 11.29)]);
+            line(&[(18.36, 12.71), (19.78, 11.29), (21.0, 9.0), (21.0, 6.0), (19.8, 4.2), (18.0, 3.0), (15.0, 3.0), (12.71, 4.22), (11.29, 5.64)]);
+            line(&[(8.5, 15.5), (15.5, 8.5)]);
+        }
+        Icon::Archive => {
+            p.rect_stroke(Rect::from_min_max(at(3.0, 3.0), at(21.0, 8.0)), 1.0 * s, st, egui::StrokeKind::Middle);
+            line(&[(4.0, 8.0), (4.0, 19.0), (5.0, 21.0), (19.0, 21.0), (20.0, 19.0), (20.0, 8.0)]);
+            line(&[(10.0, 12.0), (14.0, 12.0)]);
+        }
+        Icon::LogOut => {
+            line(&[(16.0, 17.0), (21.0, 12.0), (16.0, 7.0)]);
+            line(&[(21.0, 12.0), (9.0, 12.0)]);
+            line(&[(9.0, 3.0), (5.0, 3.0), (3.6, 3.6), (3.0, 5.0), (3.0, 19.0), (3.6, 20.4), (5.0, 21.0), (9.0, 21.0)]);
+        }
+        Icon::SwitchVertical => {
+            line(&[(7.0, 4.0), (7.0, 20.0)]);
+            line(&[(3.0, 8.0), (7.0, 4.0), (11.0, 8.0)]);
+            line(&[(17.0, 20.0), (17.0, 4.0)]);
+            line(&[(13.0, 16.0), (17.0, 20.0), (21.0, 16.0)]);
+        }
+        Icon::Camera => {
+            line(&[(2.0, 8.4), (2.6, 7.0), (4.0, 6.4), (6.4, 6.4), (8.0, 5.0), (9.0, 3.0), (15.0, 3.0), (16.0, 5.0), (17.6, 6.4), (20.0, 6.4), (21.4, 7.0), (22.0, 8.4), (22.0, 19.0), (21.4, 20.4), (20.0, 21.0), (4.0, 21.0), (2.6, 20.4), (2.0, 19.0), (2.0, 8.4)]);
+            circle(12.0, 13.5, 4.5);
         }
         Icon::Branch => {
             line(&[(6.0, 3.0), (6.0, 15.0)]);
