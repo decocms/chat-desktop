@@ -393,7 +393,7 @@ pub fn count_badge(painter: &egui::Painter, corner: egui::Pos2, n: u32, p: &Pale
     rect
 }
 
-/// Your status dot (the sidebar foot): lime while the room socket has you online, muted while it reconnects.
+/// Your status dot (the sidebar foot): lime while the open room has you online, muted while it reconnects.
 /// `offline`: no network (the app shows its cache): a grey dot and "Offline".
 pub fn presence_dot(painter: &egui::Painter, c: egui::Pos2, room: &Room, me: &str, offline: bool, p: &Palette, hits: &mut Hits) -> &'static str {
     let online = !offline && room.live.as_ref().is_none_or(|l| l.connected && l.online.iter().any(|e| e == me || e == &l.me));
@@ -433,8 +433,8 @@ pub fn wants_older(ctx: &egui::Context, room: &Room, thread: &str, near: bool) -
         return None;
     }
     let before = room.messages.iter().filter(|m| thread_of(m) == thread).map(|m| m.id).min();
-    // a thread the socket already opened with nothing loaded asks for its newest page at once (there is no line to
-    // come near); one that is still opening gets its page from `thread.open`
+    // a thread already read (room.get) with nothing loaded asks for its newest page at once (there is no line to
+    // come near); one still being read gets its page from that read
     if !near && (before.is_some() || live.thread != thread) {
         return None;
     }

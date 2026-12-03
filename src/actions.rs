@@ -903,8 +903,10 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         "write_reaction_chip" => [at("reaction_chip"), wait(3)].concat(),
         "write_reply" => [hover("target"), at("tb_reply"), wait(3), at("composer"), text("resposta do desktop"), enter(), wait(3)].concat(),
         "write_thread_start" => [hover("target"), at("tb_thread"), wait(3)].concat(),
-        // Criar thread, then the origin card's Desfazer within its 5 s: the thread goes, back to the message in main
-        "write_thread_undo" => [hover("target"), at("tb_thread"), wait(20), at("thread_undo"), wait(10)].concat(),
+        // Criar thread, then the origin card's Desfazer within its 5 s: the thread goes, back to the message in main. The
+        // thread's list settles (its page read, stuck to the bottom) for a while after it opens: clicking sooner lands
+        // where the button was a frame before. The room's list settles too: the target is hovered again once it has
+        "write_thread_undo" => [hover("target"), wait(60), hover("target"), at("tb_thread"), wait(90), at("thread_undo"), wait(10)].concat(),
         "write_edit" => [hover("target"), at("tb_edit"), wait(3), all(), text("editada no desktop"), enter(), wait(3)].concat(),
         "write_delete" => [hover("target"), at("tb_more"), wait(3), at("menu_delete"), wait(3), at("confirm_ok"), wait(3)].concat(),
         "write_task_toggle" => [at("task_check"), wait(3)].concat(),

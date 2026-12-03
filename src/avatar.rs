@@ -289,7 +289,7 @@ enum Slot {
 type Key = (String, u64);
 static IMAGES: Mutex<Option<HashMap<Key, Slot>>> = Mutex::new(None);
 static QUEUE: OnceLock<Mutex<Sender<(Key, Context)>>> = OnceLock::new();
-/// email (trimmed, lowercased) → picture version, from the room sockets' `avatars` and /api/me (PersonAvatar's `version`).
+/// email (trimmed, lowercased) → picture version, from the room states' `avatars` and /api/me (PersonAvatar's `version`).
 static VERSIONS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
 
 fn avatar_key(email: &str) -> String {
