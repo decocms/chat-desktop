@@ -578,6 +578,9 @@ In this repo:
 - Menu bar panel: no server endpoint for message stats (the chart counts the rooms cached on this computer, newest 400
   messages a room, 30 rooms); "online" is only the rooms shown live (open or warm); waits aren't cached, so offline it shows none;
   focus-loss close and the icon's real click rect are unverified by scripts (they can't click the menu bar).
+- `watch --app` probe: `deco-chat help watch` runs on the main thread before the first frame (3 s at most; the log
+  line has its time). The first launch of a new binary can be slower (macOS checks it); past 3 s that launch runs
+  `--menu` (works the same, its menu lines ignored).
 - Menu built in Rust: "Sair da conta" forgets the window's person session on this computer (no server revoke; the CLI's
   agent session stays, so the icon stays lit), and a session file another process writes later (`post-me`) signs it in
   again; an app run from outside /Applications and ~/Applications has no `DECO_CHAT_APP`, so setup.sh installs the

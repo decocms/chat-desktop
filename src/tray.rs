@@ -82,8 +82,9 @@ fn cli() -> Option<Cli> {
         let words: Vec<String> = spec.split_whitespace().map(String::from).collect();
         return (!words.is_empty()).then_some(Cli::Spec(words));
     }
-    if let Some(bin) = std::env::var_os("DECO_CHAT_TRAY_CLI").filter(|v| !v.is_empty()) {
-        return Some(Cli::Bundled(bin.into()));
+    if let Some(bin) = std::env::var_os("DECO_CHAT_TRAY_CLI") {
+        // set, even empty: never the real CLI next to the executable (main.rs starts a scripted run's core on it)
+        return (!bin.is_empty()).then(|| Cli::Bundled(bin.into()));
     }
     let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
     let found = ["deco-chat", "vibebook"].iter().map(|name| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))).find(|p| p.exists())?;
@@ -103,14 +104,19 @@ fn core_command(own: bool) -> Option<Command> {
             cmd
         }
         Cli::Bundled(bin) => {
-            let dir = bin.parent()?.to_path_buf();
             let mode = watch_mode(own, || supports_app(&bin));
             eprintln!("tray: deco-chat watch {mode}");
-            let mut cmd = Command::new(&bin);
-            cmd.args(["watch", mode]).env("DECO_CHAT_HERDR_DIR", &dir).env("DECO_CHAT_TRAY_VERSION", app_version(&dir));
-            cmd
+            bundled_command(&bin, mode)?
         }
     }))
+}
+
+/// The bundled CLI as `watch <mode>`, with DECO_CHAT_HERDR_DIR (its folder: its `hc`) and DECO_CHAT_TRAY_VERSION.
+fn bundled_command(bin: &std::path::Path, mode: &str) -> Option<Command> {
+    let dir = bin.parent()?.to_path_buf();
+    let mut cmd = Command::new(bin);
+    cmd.args(["watch", mode]).env("DECO_CHAT_HERDR_DIR", &dir).env("DECO_CHAT_TRAY_VERSION", app_version(&dir));
+    Some(cmd)
 }
 
 /// `watch --app` (decocms/chat#909: the supervisor without a menu, ending with our stdin) when the menu is built here
@@ -121,10 +127,12 @@ fn watch_mode(own: bool, supports_app: impl FnOnce() -> bool) -> &'static str {
 }
 
 /// How long `deco-chat help watch` may take (once, at start, on the main thread): a CLI that doesn't answer by then
-/// runs `--menu`, which every CLI has.
+/// runs `--menu`, which every CLI has. Typically far less; the first run of a new binary can be slower (macOS checks
+/// it), and the log line says how long it took.
 const PROBE_WAIT: Duration = Duration::from_secs(3);
 
-/// Whether the bundled CLI has `watch --app`: its `help watch` (prints and exits, touches nothing) names it.
+/// Whether the bundled CLI has `watch --app`: its `help watch` names it. The help prints and exits; it starts no
+/// runner and installs nothing (the CLI's start-up bookkeeping is the same as any command's).
 fn supports_app(bin: &std::path::Path) -> bool {
     let started = Instant::now();
     let yes = probe_help(Command::new(bin), PROBE_WAIT).is_some_and(|help| names_app(&help));
@@ -132,24 +140,38 @@ fn supports_app(bin: &std::path::Path) -> bool {
     yes
 }
 
-/// `cmd help watch`'s stdout, or None when it doesn't start, fails, or takes longer than `wait` (then it is killed).
+/// `cmd help watch`'s stdout, or None when it doesn't start, fails, or hasn't printed and exited within `wait` (then
+/// it is killed and reaped).
 fn probe_help(mut cmd: Command, wait: Duration) -> Option<String> {
     use std::io::Read;
+    let deadline = Instant::now() + wait;
     cmd.args(["help", "watch"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = no_window(cmd).spawn().ok()?;
-    let mut out = child.stdout.take()?;
+    let Some(mut out) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let mut s = String::new();
-        let ok = out.read_to_string(&mut s).is_ok();
-        let _ = tx.send(ok.then_some(s));
+        let mut b = Vec::new();
+        let ok = out.read_to_end(&mut b).is_ok();
+        let _ = tx.send(ok.then(|| String::from_utf8_lossy(&b).into_owned()));
     });
-    let help = rx.recv_timeout(wait).ok().flatten();
-    if help.is_none() {
-        let _ = child.kill();
-    }
-    let ok = child.wait().is_ok_and(|s| s.success());
-    help.filter(|_| ok)
+    let help = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok().flatten();
+    // its stdout closed: it should be exiting; still bounded by the same deadline
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if help.is_some() && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    help.filter(|_| status.is_some_and(|s| s.success()))
 }
 
 /// `watch`'s usage line (`  deco-chat watch [--verbose] [--json] [--menu | --app]`) names the flag `--app` (not
@@ -946,16 +968,30 @@ mod tests {
         };
         let new = fake("new", r#"[ "$1 $2" = "help watch" ] && echo '  deco-chat watch [--verbose] [--json] [--menu | --app]'"#);
         let old = fake("old", r#"echo '  deco-chat watch [--verbose] [--json] [--menu]'"#);
-        let hangs = fake("hangs", "echo '--app'; exec sleep 30");
-        let fails = fake("fails", "echo '--app'; exit 2");
+        let hangs = fake("hangs", "echo '  deco-chat watch [--app]'; exec sleep 30");
+        let fails = fake("fails", "echo '  deco-chat watch [--app]'; exit 2");
+        let closes = fake("closes", "echo '  deco-chat watch [--app]'; exec 1>&-; sleep 30");
+        // through sh, not exec'd: a file just written can't be exec'd while another test's fork holds it (ETXTBSY)
+        let sh = |p: &std::path::Path| {
+            let mut c = Command::new("/bin/sh");
+            c.arg(p);
+            c
+        };
         let wait = Duration::from_secs(5);
-        assert!(probe_help(Command::new(&new), wait).is_some_and(|h| names_app(&h)));
-        assert!(probe_help(Command::new(&old), wait).is_some_and(|h| !names_app(&h)));
-        assert_eq!(probe_help(Command::new(&fails), wait), None, "a failed help: --menu");
+        assert!(probe_help(sh(&new), wait).is_some_and(|h| names_app(&h)));
+        assert!(probe_help(sh(&old), wait).is_some_and(|h| !names_app(&h)));
+        assert_eq!(probe_help(sh(&fails), wait), None, "a failed help: --menu");
         assert_eq!(probe_help(Command::new(dir.join("missing")), wait), None);
         let t = Instant::now();
-        assert_eq!(probe_help(Command::new(&hangs), Duration::from_millis(300)), None, "no answer in time: --menu");
+        assert_eq!(probe_help(sh(&hangs), Duration::from_millis(300)), None, "no answer in time: --menu");
         assert!(t.elapsed() < Duration::from_secs(5), "the hung CLI was killed, not waited for");
+        let t = Instant::now();
+        assert_eq!(probe_help(sh(&closes), Duration::from_millis(300)), None, "stdout closed, still running: killed at the deadline");
+        assert!(t.elapsed() < Duration::from_secs(5), "a CLI that closed stdout but kept running was not waited for");
+        // the command handed to the spawn carries the mode
+        let args = |mode| bundled_command(&new, mode).unwrap().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(args("--app"), ["watch", "--app"]);
+        assert_eq!(args("--menu"), ["watch", "--menu"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
