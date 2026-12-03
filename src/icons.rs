@@ -28,6 +28,8 @@ pub enum Icon {
     Branch,
     /// untitled-ui folder (a rail folder, open; the room menu's Mover ▸ <pasta>).
     Folder,
+    /// untitled-ui inbox-01 (the DM sidebar's "Caixa de entrada" row).
+    Inbox,
     Grid,
     Pin,
     Trash,
@@ -298,6 +300,10 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::Folder => {
             line(&[(2.0, 7.0), (2.0, 5.0), (3.2, 3.2), (9.5, 3.0), (10.7, 3.6), (13.0, 7.0)]);
             p.rect_stroke(Rect::from_min_max(at(2.0, 7.0), at(22.0, 21.0)), 3.0 * s, st, egui::StrokeKind::Middle);
+        }
+        Icon::Inbox => {
+            line(&[(9.0, 4.0), (15.0, 4.0), (17.4, 4.5), (18.6, 6.6), (21.6, 12.2), (22.0, 13.4), (22.0, 16.5), (21.4, 18.8), (19.6, 19.7), (17.0, 20.0), (7.0, 20.0), (4.4, 19.7), (2.6, 18.8), (2.0, 16.5), (2.0, 13.4), (2.4, 12.2), (5.4, 6.6), (6.6, 4.5), (9.0, 4.0)]);
+            line(&[(2.5, 12.0), (5.9, 12.0), (7.2, 12.6), (8.3, 13.7), (9.1, 14.0), (14.9, 14.0), (15.7, 13.7), (16.8, 12.6), (18.1, 12.0), (21.5, 12.0)]);
         }
         Icon::Branch => {
             line(&[(6.0, 3.0), (6.0, 15.0)]);

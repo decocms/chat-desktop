@@ -62,6 +62,11 @@ use icons::Icon;
 use md::{bold, semibold};
 use native_app::NativeApp;
 use person::Person;
+
+/// The rail's width: the web's 68 px, plus room on macOS for the traffic lights over it (Tahoe puts them at
+/// x 9 / 32 / 55, 14 pt each: the green one would touch the room card at 68), so the card starts 9 pt after them,
+/// the margin they keep from the window's edge.
+pub(crate) const RAIL_W: f32 = if cfg!(target_os = "macos") { 78.0 } else { 68.0 };
 use probe::{Hits, Probe};
 use serde_json::json;
 use std::collections::HashMap;
@@ -1486,7 +1491,7 @@ struct Item<'a> {
 /// and an optional 2 px bar. The highlight sits inset 4 × 2, rounded-lg (selected `sidebar-accent`, hover at 70%).
 fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, egui::Rect), p: &Palette) -> egui::Response {
     let w = ui.available_width();
-    let h = if it.progress.is_some() { 66.0 } else { 60.0 };
+    let h = if it.progress.is_some() { 68.0 } else { 60.0 };
     let (row, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     if it.selected {
         ui.painter().rect_filled(row.shrink2(vec2(4.0, 2.0)), radius::LG, p.sidebar_accent);
@@ -1553,7 +1558,7 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
         ui.painter().galley(pos2(tx, cy - g.size().y / 2.0), g, p.muted_fg);
     }
     if let Some((v, c)) = it.progress {
-        let bar = egui::Rect::from_min_size(pos2(tx, top + 44.0), vec2((x1 - tx) * v.clamp(0.0, 1.0), 2.0));
+        let bar = egui::Rect::from_min_size(pos2(tx, top + 46.0), vec2((x1 - tx) * v.clamp(0.0, 1.0), 2.0));
         if bar.width() > 0.0 {
             ui.painter().rect_filled(bar, 1.0, c);
         }
@@ -2016,6 +2021,10 @@ impl App {
                 self.doc_pane(&mut doc_ui, &p, frame);
             }
             handle = Some((doc, max)).filter(|_| doc.min.x > rest.min.x);
+            // one hairline between the chat and the pane (web border-l)
+            if doc.min.x > rest.min.x {
+                ui.painter().vline(doc.min.x + 0.5, doc.y_range(), Stroke::new(1.0, p.border));
+            }
         } else {
             self.app = None; // hiding the doc pane closes its app (the webview would float over the chat)
         }
@@ -2459,13 +2468,13 @@ impl App {
     /// The cube sits a little lower than the web's, under the macOS traffic lights; the tiles start where the web's do.
     fn rail(&mut self, ui: &mut egui::Ui, p: &Palette) {
         egui::Panel::left("rail")
-            .exact_size(68.0)
+            .exact_size(RAIL_W)
             .resizable(false)
             .show_separator_line(false)
             .frame(Frame::new().fill(p.sidebar))
             .show(ui, |ui| {
                 let full = ui.max_rect();
-                window_drag(ui, egui::Rect::from_min_size(full.min, vec2(68.0, 62.0)), "rail_drag");
+                window_drag(ui, egui::Rect::from_min_size(full.min, vec2(RAIL_W, 62.0)), "rail_drag");
                 // The web's motion runs on a clock; scripted runs (screenshots, probes) stay still, as the bench's web
                 // does (reduced motion).
                 let still = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some();
@@ -2531,11 +2540,15 @@ impl App {
     /// thread (owner's face, title, task bar, status), "Fixados", and at the foot a card with your agent and you.
     fn sidebar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         egui::Panel::left("sidebar")
-            .exact_size(271.0)
+            .exact_size(272.0)
             .resizable(false)
-            .frame(Frame::new().fill(p.sidebar).stroke(Stroke::new(1.0, p.border)))
+            .frame(Frame::new().fill(p.sidebar).inner_margin(Margin { left: 0, right: 1, top: 0, bottom: 0 }))
+            .show_separator_line(false)
             .show(ui, |ui| {
+                // web w-[272px] border-r: 271 of content and one hairline after it (the card's outline is the other
+                // edges); painted on the layer, past the content's clip
                 let full = ui.max_rect();
+                ui.ctx().layer_painter(ui.layer_id()).vline(full.right() + 0.5, full.y_range(), Stroke::new(1.0, p.border));
                 let (l, r) = (full.left() + 9.0, full.right() - 8.0);
                 window_drag(ui, egui::Rect::from_min_size(full.min - vec2(0.0, 8.0), vec2(full.width(), 8.0)), "sidebar_drag");
                 // a room never seen: its frame with the name the rail knows, skeleton rows for its threads
@@ -2557,7 +2570,7 @@ impl App {
                     return;
                 }
                 // the room's bar: marble, name; opens the main thread
-                let head = egui::Rect::from_min_max(pos2(l, full.top() + 6.0), pos2(r, full.top() + 42.0));
+                let head = egui::Rect::from_min_max(pos2(l, full.top() + 8.0), pos2(r, full.top() + 44.0)); // centred on the 52 px bar
                 let h = ui.interact(head, egui::Id::new("room_home"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 if h.hovered() {
                     ui.painter().rect_filled(head, radius::MD, p.sidebar_accent);
@@ -2619,7 +2632,7 @@ impl App {
                 let mut searching = self.inbox_search;
                 let mut pins_open = ui.ctx().data(|d| d.get_temp::<bool>(pins_id)).unwrap_or(false);
                 // h-8 px-3 pb-2: 26 px controls, 12 in from the sidebar's edges
-                let bar_y = full.top() + 60.0;
+                let bar_y = full.top() + 63.0;
                 let (bl, br) = (full.left() + 12.0, full.right() - 12.0);
                 let ptr = egui::CursorIcon::PointingHand;
                 if searching {
@@ -2712,7 +2725,7 @@ impl App {
                 let update_h = if self.update_row_shown() { 50.0 } else { 0.0 };
                 let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
                 self.sidebar_foot(ui, foot, &room, p);
-                let mut list_top = bar_y + 32.0;
+                let mut list_top = bar_y + 33.5;
                 if loading {
                     skeleton::threads(ui.painter(), l, r, list_top, skeleton::ink(ui.ctx(), p));
                     return;
@@ -2869,7 +2882,7 @@ impl App {
             if selected || ir.hovered() {
                 ui.painter().rect_filled(row, radius::LG, p.sidebar_accent);
             }
-            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), Vec2::splat(16.0)), Icon::Doc, 16.0, p.muted_fg);
+            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), Vec2::splat(16.0)), Icon::Inbox, 16.0, p.muted_fg);
             let f = if selected { ds::font(14.0, ds::weight::MEDIUM) } else { FontId::proportional(14.0) };
             ui.painter().text(pos2(row.left() + 32.0, row.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Caixa de entrada"), f, p.foreground);
             if waiting > 0 {
@@ -3138,9 +3151,15 @@ impl App {
         let mut act = None;
         egui::Panel::top("top")
             .exact_size(52.0)
-            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 15, top: 0, bottom: 0 }).stroke(Stroke::new(1.0, p.border)))
+            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 20, right: 13, top: 0, bottom: 0 }))
+            .show_separator_line(false)
             .show(ui, |ui| {
-                window_drag(ui, ui.max_rect().expand2(vec2(16.0, 0.0)), "top_drag");
+                // the whole bar (the content sits where the web's does: 20 in, 13 from the card's right)
+                let m = ui.max_rect();
+                let bar = egui::Rect::from_min_max(pos2(m.left() - 20.0, m.top()), pos2(m.right() + 13.0, m.bottom()));
+                // one hairline under it (web border-b); the card's outline is the other edges
+                ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, p.border));
+                window_drag(ui, bar, "top_drag");
                 let bar_w = ui.available_width();
                 let title_max = (bar_w - 290.0 - 240.0).max(40.0);
                 ui.horizontal_centered(|ui| {
@@ -3230,7 +3249,7 @@ impl App {
             return self.native_pane(ui, p);
         }
         if self.room.is_none() && self.room_id.is_some() {
-            egui::CentralPanel::default_margins().frame(Frame::new().fill(p.background).stroke(Stroke::new(1.0, p.border))).show(ui, |ui| {
+            egui::CentralPanel::default_margins().frame(Frame::new().fill(p.background)).show(ui, |ui| {
                 skeleton::doc(ui.painter(), ui.max_rect(), skeleton::ink(ui.ctx(), p));
             });
             return;
@@ -3245,7 +3264,7 @@ impl App {
         // the doc's HTML apps laid out this frame (name, opening, rect, the doc's visible part) and a marker resized
         let (mut webs, mut resize) = (vec![], None);
         egui::CentralPanel::default_margins()
-            .frame(Frame::new().fill(p.background).stroke(Stroke::new(1.0, p.border)))
+            .frame(Frame::new().fill(p.background))
             .show(ui, |ui| {
                 // The web's doc bar: the doc's name (the thread's title, or the room's), 47 px and a rule.
                 let name = epic.as_ref().map(|e| e.title.clone()).or_else(|| self.room.as_ref().map(|r| r.title.clone())).unwrap_or_default();
@@ -3457,7 +3476,7 @@ impl App {
         let mut calls = vec![];
         let mut close = false;
         egui::CentralPanel::default_margins()
-            .frame(Frame::new().fill(p.background).stroke(Stroke::new(1.0, p.border)))
+            .frame(Frame::new().fill(p.background))
             .show(ui, |ui| {
                 let Some(a) = self.native.as_mut() else { return };
                 Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
@@ -3497,7 +3516,7 @@ impl App {
     fn app_pane(&mut self, ui: &mut egui::Ui, p: &Palette, frame: &eframe::Frame) {
         let zoom = ui.ctx().zoom_factor();
         egui::CentralPanel::default_margins()
-            .frame(Frame::new().fill(p.background).stroke(Stroke::new(1.0, p.border)))
+            .frame(Frame::new().fill(p.background))
             .show(ui, |ui| {
                 let mut close = false;
                 Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {

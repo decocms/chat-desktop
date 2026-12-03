@@ -936,7 +936,6 @@ impl App {
         let Some(side) = self.nav.side.clone() else { return false };
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, p.background);
-        ui.painter().vline(full.left(), full.y_range(), Stroke::new(1.0, p.border));
         self.hits.insert("side".into(), full);
         // People: the web's p-2 member list; the others keep the pane's 16 × 12 margins
         let inner = if side == Side::People { full.shrink(8.0) } else { full.shrink2(vec2(16.0, 12.0)) };

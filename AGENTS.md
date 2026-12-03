@@ -65,8 +65,9 @@ In this repo:
 - `src/api.rs`: calls the same `/mcp` tool endpoint as the `deco-chat` CLI (`inbox`, `read_room`, `post`),
   with the CLI's session in `~/.vibebook/session.json`. Reads the token, never prints or writes it;
   when it is near expiry, runs `deco-chat call inbox` so the CLI refreshes it under its lock.
-- `src/main.rs`: the UI. Regions and sizes follow the web (`~/Projects/chat/web`): rail 68 px,
-  sidebar 272, top bar 52, doc 380, composer card. One network thread; one poller (inbox every 15 s,
+- `src/main.rs`: the UI. Regions and sizes follow the web (`~/Projects/chat/web`): rail 68 px (78 on macOS: the
+  traffic lights sit over it, 9 pt clear of the card), sidebar 272, top bar 52, one 1 px `border` line per
+  edge (the card's outline is drawn once; panels draw no strokes of their own), doc 380, composer card. One network thread; one poller (inbox every 15 s,
   reloads the open room only when its `last_activity` moved).
 - `src/person.rs`: posts go as the person, not as an agent. First post opens the login in the browser
   (loopback OAuth with PKCE, scope `person`; server side is decocms/chat#656). The session lives in the
