@@ -7,6 +7,8 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.105"
 base64 = "0.23.1"
+# An upload's body sent again after a 401 without a copy (person.rs); already in the tree through reqwest.
+bytes = "1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
 # Ids and the login's PKCE verifier/state (main.rs random_bytes); already in the tree (reqwest/tungstenite).

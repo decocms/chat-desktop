@@ -17,6 +17,8 @@ use tungstenite::Message as Frame;
 const READ_WAIT: Duration = Duration::from_millis(30);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
 const PING_EVERY: Duration = Duration::from_secs(25);
+/// How often the person's access token is looked at; person.rs renews it when it has less than 5 minutes left.
+const RENEW_EVERY: Duration = Duration::from_secs(60);
 /// Warm rooms: peek sockets (`/ws/<room>?peek=1`, the web Home Inbox's: the whole room live, but looking is not
 /// reading and not being online) on the rooms you left last (and, at launch, the switcher's most recent), so the next
 /// switch draws them fresh. A peek is read with a 1 ms wait: it never holds up the open room.
@@ -599,6 +601,8 @@ pub enum Out {
     Alert { book: String, title: String },
     /// The person's channel connected (true) or can't (false: no network, the app runs on its cache).
     Online(bool),
+    /// The person's session can't be renewed (true: nothing connects until "Entrar de novo"), or is back (false).
+    Expired(bool),
     /// Who you can DM at once (/api/me `people`, then `friends`): the new-message search, as (email, name).
     Contacts(Vec<(String, String)>),
     /// `/api/inbox` (the home is open), with the /api/me it was read after; or why it could not be read.
@@ -662,7 +666,8 @@ impl Live {
 pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let mut w = Worker { person, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now() };
+        let logins = person.logins();
+        let mut w = Worker { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, room: None, thread: "main".into(), me: Link::new("/ws-me".into()), wire: None, complete: HashSet::new(), books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), next: 0, asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now() };
         loop {
             loop {
                 match rx.try_recv() {
@@ -719,6 +724,11 @@ impl Link {
                 }
                 self.sock = Some(s);
                 self.pinged = Instant::now();
+                None
+            }
+            // not the network: the session is over (live.rs stops connecting until a new login)
+            Err(e) if crate::person::is_expired(&e) => {
+                self.retry_at = Instant::now() + Duration::from_secs(2);
                 None
             }
             Err(e) => {
@@ -779,6 +789,11 @@ impl Link {
         }
     }
 
+    /// Connect again at once (a new login): the backoff and the failures start over.
+    fn retry_now(&mut self) {
+        (self.retry_at, self.backoff, self.fails) = (Instant::now(), Duration::from_secs(1), 0);
+    }
+
     fn close(&mut self) {
         if let Some(mut s) = self.sock.take() {
             let _ = s.close(None);
@@ -789,6 +804,12 @@ impl Link {
 
 struct Worker<F> {
     person: Person,
+    /// `person.logins()` last seen: when it moves (Entrar de novo), every socket connects again at once.
+    logins: u64,
+    /// The session can't be renewed (told to the UI as `Out::Expired`): nothing connects or reads until a login.
+    expired: bool,
+    /// When the access token is checked next (renewed ahead of its end, so a reconnect never waits on a refresh).
+    renew_at: Instant,
     on: F,
     room: Option<(String, Link)>,
     /// The thread on screen (the socket's `t`, then `thread.open`).
@@ -873,6 +894,7 @@ impl<F: Fn(Out)> Worker<F> {
                 self.next += 1;
                 match self.room.as_mut().filter(|(_, l)| l.sock.is_some()) {
                     Some((_, l)) => l.send(json!({"jsonrpc": "2.0", "id": format!("c-{}-{method}", self.next), "method": method, "params": params})),
+                    None if self.person.expired() => (self.on)(Out::Expired(true)), // the composer's bar asks to log in
                     // ponytail: no queue while the socket reconnects (the web's also refuses); say so and let the person retry.
                     None => (self.on)(Out::Error("sem conexão com a sala agora: tente de novo".into())),
                 }
@@ -923,7 +945,7 @@ impl<F: Fn(Out)> Worker<F> {
         // before that state was read, on this one thread. At most PEEK_HOLD: a room whose state never comes (its
         // socket refused, its state unreadable) doesn't keep the warm rooms cold.
         let loading = self.room.is_some() && self.wire.is_none() && self.opened.elapsed() < PEEK_HOLD;
-        let connect = self.online != Some(false) && !loading;
+        let connect = self.online != Some(false) && !loading && !self.expired;
         for p in &mut self.peeks {
             if connect {
                 let _ = p.link.ensure(&mut self.person);
@@ -953,17 +975,44 @@ impl<F: Fn(Out)> Worker<F> {
         }
     }
 
+    /// The session's state, before anything connects: expired (stop, tell the UI), or a new login (connect again now),
+    /// and the token renewed ahead of its end.
+    fn session(&mut self) {
+        let logins = self.person.logins();
+        if logins != self.logins {
+            self.logins = logins;
+            for l in self.room.iter_mut().map(|r| &mut r.1).chain([&mut self.me]).chain(self.peeks.iter_mut().map(|p| &mut p.link)) {
+                l.retry_now();
+            }
+            self.me_due = Some(Instant::now());
+        }
+        if !self.expired && self.online != Some(false) && Instant::now() >= self.renew_at {
+            self.renew_at = Instant::now() + RENEW_EVERY;
+            if let Err(e) = self.person.token() {
+                if !crate::person::is_expired(&e) {
+                    eprintln!("person: {e:#}"); // offline or a server error: the next check tries again
+                }
+            }
+        }
+        let expired = self.person.expired();
+        if expired != self.expired {
+            self.expired = expired;
+            (self.on)(Out::Expired(expired));
+        }
+    }
+
     fn tick(&mut self) {
+        self.session();
         let mut idle = true;
         // the room
         let mut changed = false;
         if let Some((id, link)) = self.room.as_mut() {
             let was = link.sock.is_some();
             let t = Instant::now();
-            if let Some(e) = link.ensure(&mut self.person) {
-                if self.online != Some(false) {
-                    (self.on)(Out::Error(e)); // offline, the foot says so: no error on top
-                }
+            // an expired session connects nothing until a new login
+            let failed = if self.expired { None } else { link.ensure(&mut self.person) };
+            if let Some(e) = failed.filter(|_| self.online != Some(false)) {
+                (self.on)(Out::Error(e)); // offline, the foot says so: no error on top
             }
             trace(Some(t), || format!("room {id}: connect"));
             idle &= link.sock.is_none();
@@ -1025,7 +1074,7 @@ impl<F: Fn(Out)> Worker<F> {
         // the person's channel: a `me` notice means /api/me changed (rooms, unread); refetch at most every 300 ms
         let fresh = self.me.sock.is_none();
         let t = Instant::now();
-        if let Some(e) = self.me.ensure(&mut self.person) {
+        if let Some(e) = if self.expired { None } else { self.me.ensure(&mut self.person) } {
             eprintln!("{e}");
         }
         trace(Some(t), || "/ws-me: connect".into());
@@ -1056,7 +1105,7 @@ impl<F: Fn(Out)> Worker<F> {
         self.tick_peeks();
         trace(Some(t), || format!("warm rooms ({})", self.peeks.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", ")));
         // offline: no /api/me (the channel coming back asks for it)
-        if self.online != Some(false) && self.me_due.is_some_and(|t| Instant::now() >= t) {
+        if self.online != Some(false) && !self.expired && self.me_due.is_some_and(|t| Instant::now() >= t) {
             self.me_due = None;
             let t = Instant::now();
             let got = self.person.get("/api/me");
@@ -1086,12 +1135,15 @@ impl<F: Fn(Out)> Worker<F> {
                 }
                 Err(e) => {
                     self.me_due = Some(Instant::now() + Duration::from_secs(30));
-                    (self.on)(Out::Error(format!("/api/me: {e:#}")));
+                    // an expired session is the composer's bar (next tick), not an error over it
+                    if !crate::person::is_expired(&e) {
+                        (self.on)(Out::Error(format!("/api/me: {e:#}")));
+                    }
                 }
             }
         }
         // the home's Inbox (after /api/me above, when both are due: its names)
-        if self.home && self.online != Some(false) && self.inbox_due.is_some_and(|t| Instant::now() >= t) {
+        if self.home && self.online != Some(false) && !self.expired && self.inbox_due.is_some_and(|t| Instant::now() >= t) {
             (self.inbox_due, self.inbox_at) = (None, Some(Instant::now()));
             let t = Instant::now();
             let r = self.person.get("/api/inbox").and_then(|v| crate::inbox::parse(v, &self.me_raw));

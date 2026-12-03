@@ -2,6 +2,8 @@
 //! (decocms/chat#656), from a loopback login in the system browser, kept in the
 //! a 0600 file in Application Support (`DECO_PERSON_FILE=<path>` picks another: tests and the bench).
 //! Posts go over the room WebSocket, like the web app's; reads too, when live (src/live.rs).
+//! One session per process (`Store`): renewed before it runs out and after a 401, one refresh at a time; a refresh the
+//! server refuses makes it `Expired` (the UI's "Entrar de novo"), a network failure leaves it as it is.
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
@@ -11,19 +13,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tungstenite::client::IntoClientRequest;
-
-
-#[derive(Serialize, Deserialize, Clone)]
-pub struct Person {
-    origin: String,
-    client_id: String,
-    access_token: String,
-    refresh_token: String,
-    /// unix seconds
-    expires_at: u64,
-}
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
@@ -68,129 +61,27 @@ fn connect_tcp(host: &str, port: u16) -> Result<TcpStream> {
     Err(last.map_or_else(|| anyhow!("{host}: sem endereço"), |e| anyhow!("{host}: {e}")))
 }
 
-/// One session per process, shared by posts, uploads and the other writes, so a refresh never races another.
-static SESSION: std::sync::Mutex<Option<Person>> = std::sync::Mutex::new(None);
+/// The access token is renewed this long before it runs out (the server gives an hour), so a call rarely meets a dead one.
+const RENEW_BEFORE: u64 = 5 * 60;
+/// After a refresh that got no answer (offline, a 5xx), the next one waits this long: every socket and call asks.
+const RETRY_REFRESH_MS: u64 = 5_000;
 
-/// Runs `f` with the person's session for `origin`: the saved one, else a login in the browser (blocks, up to 5 min).
-/// A refused refresh forgets it, so the next call logs in again.
-pub fn with<T>(origin: &str, f: impl FnOnce(&mut Person) -> Result<T>) -> Result<T> {
-    let mut s = SESSION.lock().unwrap_or_else(|e| e.into_inner());
-    if s.as_ref().is_none_or(|p| p.origin != origin) {
-        *s = Some(match Person::load(origin) {
-            Some(p) => p,
-            None => Person::login(origin)?,
-        });
-    }
-    let r = f(s.as_mut().expect("session set above"));
-    if r.is_err() && Person::load(origin).is_none() {
-        *s = None;
-    }
-    r
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
-/// `with`, with the saved session only: never opens a login (reads that have another way, room apps' files).
-pub fn saved<T>(origin: &str, f: impl FnOnce(&mut Person) -> Result<T>) -> Result<T> {
-    let mut s = SESSION.lock().unwrap_or_else(|e| e.into_inner());
-    if s.as_ref().is_none_or(|p| p.origin != origin) {
-        *s = Some(Person::load(origin).ok_or_else(|| anyhow!("sem sessão da pessoa"))?);
-    }
-    f(s.as_mut().expect("set above"))
+/// The person's OAuth session, as its file keeps it.
+#[derive(Serialize, Deserialize, Clone)]
+struct Session {
+    origin: String,
+    client_id: String,
+    access_token: String,
+    refresh_token: String,
+    /// unix seconds
+    expires_at: u64,
 }
 
-/// GET raw bytes (a room icon) as the person, with the saved session only: never opens a login.
-pub fn get_bytes(origin: &str, path: &str) -> Result<Vec<u8>> {
-    let token = saved(origin, |p| p.token())?;
-    let res = http()?.get(format!("{origin}{path}")).bearer_auth(token).send()?.error_for_status()?;
-    Ok(res.bytes()?.to_vec())
-}
-
-impl Person {
-    /// The session file: `DECO_PERSON_FILE`, else `~/Library/Application Support/deco-chat-desktop/person-<host>.json` (0600;
-    /// Linux `~/.local/share/…`, Windows `%APPDATA%\…`).
-    /// Not the Keychain while the app is ad hoc signed: its signature changes with every build, so the Keychain asked for
-    /// the login password on every update. Same protection as the CLI's `~/.vibebook/session.json`.
-    // ponytail: back to the Keychain once the app has a stable Developer ID signature.
-    fn file(origin: &str) -> Option<std::path::PathBuf> {
-        if let Some(f) = std::env::var_os("DECO_PERSON_FILE") {
-            return Some(f.into());
-        }
-        let host: String = origin.split("://").last()?.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect();
-        Some(dirs::data_dir()?.join("deco-chat-desktop").join(format!("person-{host}.json")))
-    }
-
-    /// The saved session for this server, if any.
-    pub fn load(origin: &str) -> Option<Self> {
-        let raw = std::fs::read_to_string(Self::file(origin)?).ok()?;
-        serde_json::from_str::<Self>(&raw).ok().filter(|p| p.origin == origin)
-    }
-
-    /// 0700 folder, 0600 file on macOS and Linux; on Windows the folder is the user's own %APPDATA% (its ACL).
-    fn save(&self) -> Result<()> {
-        #[cfg(unix)]
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        let raw = serde_json::to_string(self)?;
-        let f = Self::file(&self.origin).ok_or_else(|| anyhow!("sem pasta pra sessão"))?;
-        if let Some(dir) = f.parent() {
-            let mut b = std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            b.mode(0o700);
-            b.recursive(true).create(dir)?;
-        }
-        let mut o = std::fs::OpenOptions::new();
-        #[cfg(unix)]
-        o.mode(0o600);
-        let mut out = o.write(true).create(true).truncate(true).open(&f)?;
-        out.write_all(raw.as_bytes())?;
-        Ok(())
-    }
-
-    pub fn forget(origin: &str) {
-        if let Some(f) = Self::file(origin) {
-            let _ = std::fs::remove_file(f);
-        }
-    }
-
-    /// Loopback OAuth (PKCE, dynamic registration), like `deco-chat login`, with scope `person`.
-    /// Opens the system browser and waits up to 5 minutes for the redirect.
-    pub fn login(origin: &str) -> Result<Self> {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        let redirect = format!("http://127.0.0.1:{}/callback", listener.local_addr()?.port());
-        let http = http()?;
-        let reg: Value = http
-            .post(format!("{origin}/oauth/register"))
-            .json(&json!({"redirect_uris": [redirect], "client_name": "deco.chat desktop",
-                          "token_endpoint_auth_method": "none"}))
-            .send()?
-            .error_for_status()?
-            .json()?;
-        let client_id = reg["client_id"].as_str().ok_or_else(|| anyhow!("registro sem client_id"))?.to_string();
-        let verifier = random(32);
-        let challenge = B64.encode(Sha256::digest(verifier.as_bytes()));
-        let state = random(16);
-        let url = reqwest::Url::parse_with_params(
-            &format!("{origin}/authorize"),
-            &[("response_type", "code"), ("client_id", &client_id), ("redirect_uri", &redirect),
-              ("scope", "person offline_access"), ("code_challenge", &challenge),
-              ("code_challenge_method", "S256"), ("state", &state)],
-        )?;
-        if std::env::var_os("DECO_NO_BROWSER").is_some() {
-            println!("LOGIN_URL {url}");
-        } else {
-            crate::open_url(url.as_str()).context("abrir o navegador")?;
-        }
-        let code = wait_for_code(&listener, &state)?;
-        let tok: Value = http
-            .post(format!("{origin}/oauth/token"))
-            .form(&[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", &redirect),
-                    ("client_id", &client_id), ("code_verifier", &verifier)])
-            .send()?
-            .error_for_status()?
-            .json()?;
-        let p = Self::from_token(origin, client_id, &tok)?;
-        p.save()?;
-        Ok(p)
-    }
-
+impl Session {
     fn from_token(origin: &str, client_id: String, tok: &Value) -> Result<Self> {
         let scope = tok["scope"].as_str().unwrap_or("");
         if !scope.split(' ').any(|s| s == "person") {
@@ -205,31 +96,335 @@ impl Person {
         })
     }
 
-    /// A valid access token, refreshed (and saved) when it is within a minute of expiry.
+    fn fresh(&self) -> bool {
+        self.expires_at > now() + RENEW_BEFORE
+    }
+
+    /// The session file: `DECO_PERSON_FILE`, else `~/Library/Application Support/deco-chat-desktop/person-<host>.json` (0600;
+    /// Linux `~/.local/share/…`, Windows `%APPDATA%\…`).
+    /// Not the Keychain while the app is ad hoc signed: its signature changes with every build, so the Keychain asked for
+    /// the login password on every update. Same protection as the CLI's `~/.vibebook/session.json`.
+    // ponytail: back to the Keychain once the app has a stable Developer ID signature.
+    fn file(origin: &str) -> Option<std::path::PathBuf> {
+        if let Some(f) = std::env::var_os("DECO_PERSON_FILE") {
+            return Some(f.into());
+        }
+        let host: String = origin.split("://").last()?.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect();
+        Some(dirs::data_dir()?.join("deco-chat-desktop").join(format!("person-{host}.json")))
+    }
+}
+
+/// The session can't be renewed any more (the server refused its refresh token: expired, revoked, or spent): only a
+/// new login brings it back. Not a network failure, which is retried and leaves the session as it is.
+#[derive(Debug)]
+pub struct Expired;
+
+impl std::fmt::Display for Expired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(crate::i18n::tr("Sua sessão expirou. Entre de novo pra continuar."))
+    }
+}
+
+impl std::error::Error for Expired {}
+
+/// The server answered 401 to the access token.
+#[derive(Debug)]
+struct Unauthorized;
+
+impl std::fmt::Display for Unauthorized {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("401: token recusado")
+    }
+}
+
+impl std::error::Error for Unauthorized {}
+
+/// The session is gone for good (`Expired`), wherever in the error's chain.
+pub fn is_expired(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<Expired>())
+}
+
+fn is_unauthorized(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<Unauthorized>())
+}
+
+/// What the token endpoint said to a refresh.
+enum Refresh {
+    Ok(Value),
+    /// 400/401 (RFC 6749 §5.2 `invalid_grant`, `invalid_client`): this refresh token will never work again.
+    Refused(String),
+    /// No answer, or a server error: try again later, the session stays.
+    Failed(anyhow::Error),
+}
+
+fn refresh_http(s: &Session) -> Refresh {
+    let sent = http().and_then(|h| {
+        Ok(h.post(format!("{}/oauth/token", s.origin))
+            .form(&[("grant_type", "refresh_token"), ("refresh_token", &s.refresh_token), ("client_id", &s.client_id)])
+            .send()?)
+    });
+    let res = match sent {
+        Ok(r) => r,
+        Err(e) => return Refresh::Failed(e),
+    };
+    let status = res.status();
+    if status.is_success() {
+        return res.json().map_or_else(|e| Refresh::Failed(e.into()), Refresh::Ok);
+    }
+    let why: Value = res.json().unwrap_or_default();
+    let why = format!("{status} {}", why["error"].as_str().unwrap_or(""));
+    if status == 400 || status == 401 { Refresh::Refused(why) } else { Refresh::Failed(anyhow!("renovar a sessão: {why}")) }
+}
+
+type FileOf = Box<dyn Fn(&str) -> Option<std::path::PathBuf> + Send + Sync>;
+type Refresher = Box<dyn Fn(&Session) -> Refresh + Send + Sync>;
+
+/// The one session of the process, shared by everything that acts as the person (the live sockets, /api/me, writes,
+/// uploads, avatars), so there is one refresh token in use. The server (workers-oauth-provider) rotates it on every
+/// refresh and keeps only the one just used as a spare: two copies refreshing on their own kill each other's token.
+/// The lock is held only to read the token or to renew it, never during a call: one refresh at a time, and whoever
+/// waited for it takes its result.
+pub struct Store {
+    slot: Mutex<Option<Session>>,
+    expired: AtomicBool,
+    /// How many logins this process made: the live sockets reconnect when it moves.
+    logins: AtomicU64,
+    /// No refresh before this (unix ms): the last one got no answer.
+    refresh_after: AtomicU64,
+    file_of: FileOf,
+    refresh: Refresher,
+}
+
+static STORE: LazyLock<Store> = LazyLock::new(|| Store::new(Box::new(Session::file), Box::new(refresh_http)));
+
+/// The person's session can't be renewed: the UI shows "Entrar de novo" (reads keep the cache).
+pub fn expired() -> bool {
+    STORE.expired.load(Ordering::SeqCst)
+}
+
+impl Store {
+    fn new(file_of: FileOf, refresh: Refresher) -> Self {
+        Self { slot: Mutex::new(None), expired: AtomicBool::new(false), logins: AtomicU64::new(0), refresh_after: AtomicU64::new(0), file_of, refresh }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Session>> {
+        self.slot.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn from_file(&self, origin: &str) -> Option<Session> {
+        let raw = std::fs::read_to_string((self.file_of)(origin)?).ok()?;
+        serde_json::from_str::<Session>(&raw).ok().filter(|s| s.origin == origin)
+    }
+
+    /// 0700 folder, 0600 file on macOS and Linux; on Windows the folder is the user's own %APPDATA% (its ACL).
+    fn save(&self, s: &Session) -> Result<()> {
+        #[cfg(unix)]
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let raw = serde_json::to_string(s)?;
+        let f = (self.file_of)(&s.origin).ok_or_else(|| anyhow!("sem pasta pra sessão"))?;
+        if let Some(dir) = f.parent() {
+            let mut b = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            b.mode(0o700);
+            b.recursive(true).create(dir)?;
+        }
+        let mut o = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        o.mode(0o600);
+        let mut out = o.write(true).create(true).truncate(true).open(&f)?;
+        out.write_all(raw.as_bytes())?;
+        Ok(())
+    }
+
+    /// The session for `origin` in memory, read from its file the first time.
+    fn loaded<'a>(&self, g: &'a mut Option<Session>, origin: &str) -> Option<&'a mut Session> {
+        if g.as_ref().is_none_or(|s| s.origin != origin) {
+            *g = Some(self.from_file(origin)?);
+        }
+        g.as_mut()
+    }
+
+    /// A valid access token for `origin`, renewed first when it is near its end.
+    fn token(&self, origin: &str) -> Result<String> {
+        let mut g = self.lock();
+        let Some(s) = self.loaded(&mut g, origin) else { bail!("sem sessão da pessoa") };
+        if self.expired.load(Ordering::SeqCst) {
+            // another instance of the app (or `post-me`) may have logged in since: its file holds a live session
+            let Some(f) = self.from_file(origin).filter(|f| f.refresh_token != s.refresh_token) else { return Err(Expired.into()) };
+            *s = f;
+            self.expired.store(false, Ordering::SeqCst);
+            self.logins.fetch_add(1, Ordering::SeqCst);
+        }
+        if s.fresh() {
+            return Ok(s.access_token.clone());
+        }
+        self.renew_locked(s)
+    }
+
+    /// After a 401 to `used`: renew once however many calls were refused with it at the same time; the ones that
+    /// waited take the token the first one got.
+    fn renew(&self, origin: &str, used: &str) -> Result<String> {
+        let mut g = self.lock();
+        let Some(s) = self.loaded(&mut g, origin) else { bail!("sem sessão da pessoa") };
+        if self.expired.load(Ordering::SeqCst) {
+            return Err(Expired.into());
+        }
+        if s.access_token != used {
+            return Ok(s.access_token.clone());
+        }
+        s.expires_at = 0; // the server says it is over, whatever the clock says
+        self.renew_locked(s)
+    }
+
+    /// Spends the refresh token. The caller holds the lock: this is the only refresh in flight.
+    fn renew_locked(&self, s: &mut Session) -> Result<String> {
+        // another process (a second instance, `post-me`) may have renewed it: the pair in its file is the live one
+        if let Some(f) = self.from_file(&s.origin).filter(|f| f.refresh_token != s.refresh_token) {
+            *s = f;
+            if s.fresh() {
+                return Ok(s.access_token.clone());
+            }
+        }
+        if s.refresh_token.is_empty() {
+            self.expire(s);
+            return Err(Expired.into());
+        }
+        if now_ms() < self.refresh_after.load(Ordering::SeqCst) {
+            bail!("renovar a sessão: o servidor não respondeu, tentando de novo em instantes");
+        }
+        match (self.refresh)(s) {
+            Refresh::Ok(tok) => {
+                self.refresh_after.store(0, Ordering::SeqCst);
+                let mut next = Session::from_token(&s.origin, s.client_id.clone(), &tok)?;
+                if next.refresh_token.is_empty() {
+                    next.refresh_token = s.refresh_token.clone();
+                }
+                *s = next;
+                if let Err(e) = self.save(s) {
+                    eprintln!("person: the renewed session was not saved: {e:#}");
+                }
+                Ok(s.access_token.clone())
+            }
+            Refresh::Refused(why) => {
+                eprintln!("person: the server refused the refresh ({why}): the session expired");
+                self.expire(s);
+                Err(Expired.into())
+            }
+            Refresh::Failed(e) => {
+                self.refresh_after.store(now_ms() + RETRY_REFRESH_MS, Ordering::SeqCst);
+                Err(e)
+            }
+        }
+    }
+
+    /// The session is over: say so, and forget its file while it still holds this dead pair (another process may have
+    /// saved a live one there since).
+    fn expire(&self, s: &Session) {
+        self.expired.store(true, Ordering::SeqCst);
+        if self.from_file(&s.origin).is_some_and(|f| f.refresh_token == s.refresh_token) {
+            if let Some(f) = (self.file_of)(&s.origin) {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+    }
+
+    /// A new login's session: the one in use from now on.
+    fn install(&self, s: Session) {
+        *self.lock() = Some(s);
+        self.expired.store(false, Ordering::SeqCst);
+        self.logins.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// `f` with a valid access token; on a 401 the token is renewed (once, shared) and `f` runs again with the new one.
+    fn call<T>(&self, origin: &str, mut f: impl FnMut(&str) -> Result<T>) -> Result<T> {
+        let used = self.token(origin)?;
+        match f(&used) {
+            Err(e) if is_unauthorized(&e) => {
+                let fresh = self.renew(origin, &used)?;
+                f(&fresh)
+            }
+            r => r,
+        }
+    }
+}
+
+/// Runs `f` as the person for `origin`: the saved session, else (never logged in) a login in the browser (blocks, up
+/// to 5 min). An expired session is an `Expired` error, not a login: the UI's "Entrar de novo" asks for that.
+pub fn with<T>(origin: &str, f: impl FnOnce(&mut Person) -> Result<T>) -> Result<T> {
+    let mut p = match Person::load(origin) {
+        Some(p) => p,
+        None => Person::login(origin)?,
+    };
+    f(&mut p)
+}
+
+/// `with`, with the saved session only: never opens a login (reads that have another way, room apps' files).
+pub fn saved<T>(origin: &str, f: impl FnOnce(&mut Person) -> Result<T>) -> Result<T> {
+    f(&mut Person::load(origin).ok_or_else(|| anyhow!("sem sessão da pessoa"))?)
+}
+
+/// GET raw bytes (a room icon) as the person, with the saved session only: never opens a login.
+pub fn get_bytes(origin: &str, path: &str) -> Result<Vec<u8>> {
+    saved(origin, |p| p.get_bytes(path))
+}
+
+/// The response, or a 401 as `Unauthorized` (renewed and retried by `Store::call`), or its status as the error.
+fn checked(res: reqwest::blocking::Response) -> Result<reqwest::blocking::Response> {
+    if res.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(Unauthorized.into());
+    }
+    Ok(res.error_for_status()?)
+}
+
+/// Acting as the person on one server: a handle on the process's one session (`Store`), cheap to clone.
+#[derive(Clone)]
+pub struct Person {
+    origin: String,
+    store: &'static Store,
+}
+
+impl Person {
+    /// The saved session for this server, if any (an expired one too: its calls say `Expired`).
+    pub fn load(origin: &str) -> Option<Self> {
+        Self::load_in(&STORE, origin)
+    }
+
+    fn load_in(store: &'static Store, origin: &str) -> Option<Self> {
+        store.loaded(&mut store.lock(), origin)?;
+        Some(Self { origin: origin.to_string(), store })
+    }
+
+    /// Logs out: the session file deleted, nothing kept in memory.
+    pub fn forget(origin: &str) {
+        STORE.lock().take_if(|s| s.origin == origin);
+        if let Some(f) = (STORE.file_of)(origin) {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
+    /// The session can't be renewed: only a new login (`Person::login`) brings it back.
+    pub fn expired(&self) -> bool {
+        self.store.expired.load(Ordering::SeqCst)
+    }
+
+    /// How many logins this process made (moves when "Entrar de novo" succeeds).
+    pub fn logins(&self) -> u64 {
+        self.store.logins.load(Ordering::SeqCst)
+    }
+
+    /// Loopback OAuth (PKCE, dynamic registration), like `deco-chat login`, with scope `person`.
+    /// Opens the system browser and waits up to 5 minutes for the redirect. The new session replaces the process's
+    /// (an expired one too): every handle acts with it from now on.
+    pub fn login(origin: &str) -> Result<Self> {
+        let s = login_session(origin)?;
+        STORE.save(&s)?;
+        STORE.install(s);
+        Ok(Self { origin: origin.to_string(), store: &STORE })
+    }
+
+    /// A valid access token: renewed (and saved) first when it is within RENEW_BEFORE of its end.
     pub fn token(&mut self) -> Result<String> {
-        if self.expires_at > now() + 60 {
-            return Ok(self.access_token.clone());
-        }
-        if self.refresh_token.is_empty() {
-            bail!("sessão expirou: faça login de novo");
-        }
-        let res = http()?
-            .post(format!("{}/oauth/token", self.origin))
-            .form(&[("grant_type", "refresh_token"), ("refresh_token", &self.refresh_token),
-                    ("client_id", &self.client_id)])
-            .send()?;
-        if !res.status().is_success() {
-            Self::forget(&self.origin);
-            bail!("sessão recusada ({}): faça login de novo", res.status());
-        }
-        let tok: Value = res.json()?;
-        let mut next = Self::from_token(&self.origin, self.client_id.clone(), &tok)?;
-        if next.refresh_token.is_empty() {
-            next.refresh_token = self.refresh_token.clone();
-        }
-        next.save()?;
-        *self = next;
-        Ok(self.access_token.clone())
+        self.store.token(&self.origin)
     }
 
     /// Post as the person: the room socket's `msg`, with the ids of files uploaded first.
@@ -266,39 +461,94 @@ impl Person {
     /// A file into the room, as the web uploads it: the raw body, its type and name in headers.
     /// Returns its meta ({id, name, type, size, …}); the id goes with the message.
     pub fn upload(&mut self, room: &str, name: &str, mime: &str, bytes: Vec<u8>) -> Result<Value> {
-        let token = self.token()?;
-        let res = http()?
-            .post(format!("{}/api/books/{room}/files", self.origin))
-            .timeout(Duration::from_secs(120))
-            .bearer_auth(token)
-            .header("content-type", mime)
-            .header("x-filename", url_encode(name))
-            .body(bytes)
-            .send()?;
-        api_answer(res)
+        let body = bytes::Bytes::from(bytes); // a retry after a 401 sends it again without a copy
+        self.store.call(&self.origin, |token| {
+            let res = http()?
+                .post(format!("{}/api/books/{room}/files", self.origin))
+                .timeout(Duration::from_secs(120))
+                .bearer_auth(token)
+                .header("content-type", mime)
+                .header("x-filename", url_encode(name))
+                .body(body.clone())
+                .send()?;
+            api_answer(res)
+        })
     }
 
     /// A JSON POST to the web's API as the person (`/api/books/start`, `/api/friends`, `/api/books/<id>/members`).
     pub fn api_post(&mut self, path: &str, body: Value) -> Result<Value> {
-        let token = self.token()?;
-        let res = http()?.post(format!("{}{path}", self.origin)).bearer_auth(token).json(&body).send()?;
-        api_answer(res)
+        self.store.call(&self.origin, |token| api_answer(http()?.post(format!("{}{path}", self.origin)).bearer_auth(token).json(&body).send()?))
     }
 
     pub fn api_delete(&mut self, path: &str) -> Result<Value> {
-        let token = self.token()?;
-        api_answer(http()?.delete(format!("{}{path}", self.origin)).bearer_auth(token).send()?)
+        self.store.call(&self.origin, |token| api_answer(http()?.delete(format!("{}{path}", self.origin)).bearer_auth(token).send()?))
+    }
+
+    /// A WebSocket on this server as the person (`/ws/<room>?t=…`, `/ws-me`), the token in the Authorization header.
+    pub fn socket(&mut self, path: &str) -> Result<Socket> {
+        self.store.call(&self.origin, |token| connect(&self.origin, path, token))
+    }
+
+    /// GET a JSON route of the app's API (`/api/me`) as the person.
+    pub fn get(&mut self, path: &str) -> Result<Value> {
+        self.store.call(&self.origin, |token| Ok(checked(http()?.get(format!("{}{path}", self.origin)).bearer_auth(token).send()?)?.json()?))
+    }
+
+    /// GET raw bytes (an avatar, a file) as the person.
+    pub fn get_bytes(&mut self, path: &str) -> Result<Vec<u8>> {
+        self.store.call(&self.origin, |token| Ok(checked(http()?.get(format!("{}{path}", self.origin)).bearer_auth(token).send()?)?.bytes()?.to_vec()))
     }
 }
 
-/// The API's JSON answer, or its `{error}` as the error.
+/// The API's JSON answer, or its `{error}` as the error (a 401 as `Unauthorized`).
 fn api_answer(res: reqwest::blocking::Response) -> Result<Value> {
     let status = res.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(Unauthorized.into());
+    }
     let v: Value = res.json().unwrap_or_default();
     if !status.is_success() {
         bail!("{}", v["error"].as_str().map_or_else(|| status.to_string(), String::from));
     }
     Ok(v)
+}
+
+/// Loopback OAuth (PKCE, dynamic registration) with scope `person`: the browser, then the code for a token.
+fn login_session(origin: &str) -> Result<Session> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let redirect = format!("http://127.0.0.1:{}/callback", listener.local_addr()?.port());
+    let http = http()?;
+    let reg: Value = http
+        .post(format!("{origin}/oauth/register"))
+        .json(&json!({"redirect_uris": [redirect], "client_name": "deco.chat desktop",
+                      "token_endpoint_auth_method": "none"}))
+        .send()?
+        .error_for_status()?
+        .json()?;
+    let client_id = reg["client_id"].as_str().ok_or_else(|| anyhow!("registro sem client_id"))?.to_string();
+    let verifier = random(32);
+    let challenge = B64.encode(Sha256::digest(verifier.as_bytes()));
+    let state = random(16);
+    let url = reqwest::Url::parse_with_params(
+        &format!("{origin}/authorize"),
+        &[("response_type", "code"), ("client_id", &client_id), ("redirect_uri", &redirect),
+          ("scope", "person offline_access"), ("code_challenge", &challenge),
+          ("code_challenge_method", "S256"), ("state", &state)],
+    )?;
+    if std::env::var_os("DECO_NO_BROWSER").is_some() {
+        println!("LOGIN_URL {url}");
+    } else {
+        crate::open_url(url.as_str()).context("abrir o navegador")?;
+    }
+    let code = wait_for_code(&listener, &state)?;
+    let tok: Value = http
+        .post(format!("{origin}/oauth/token"))
+        .form(&[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", &redirect),
+                ("client_id", &client_id), ("code_verifier", &verifier)])
+        .send()?
+        .error_for_status()?
+        .json()?;
+    Session::from_token(origin, client_id, &tok)
 }
 
 /// encodeURIComponent, for the file name header.
@@ -311,34 +561,26 @@ pub fn url_encode(s: &str) -> String {
         .collect()
 }
 
-impl Person {
-    /// A WebSocket on this server as the person (`/ws/<room>?t=…`, `/ws-me`), the token in the Authorization header.
-    pub fn socket(&mut self, path: &str) -> Result<Socket> {
-        let token = self.token()?;
-        let ws = self.origin.replacen("http", "ws", 1);
-        let mut req = format!("{ws}{path}").into_client_request()?;
-        req.headers_mut().insert("authorization", format!("Bearer {token}").parse()?);
-        let uri = req.uri();
-        // an IPv6 literal comes bracketed (`[::1]`), which the resolver doesn't take
-        let host = uri.host().ok_or_else(|| anyhow!("{ws}: sem host"))?.trim_start_matches('[').trim_end_matches(']').to_string();
-        let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });
-        let tcp = connect_tcp(&host, port)?;
-        // small frames go out at once (as tungstenite::connect set it): `thread.open` then `doc.get` back to back
-        tcp.set_nodelay(true)?;
-        // the handshake's own bound (live.rs sets the poll wait once it is up)
-        tcp.set_read_timeout(Some(Duration::from_secs(15)))?;
-        let (sock, _) = tungstenite::client_tls(req, tcp).map_err(|e| match e {
-            tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r)) => anyhow!("socket recusado: {}", r.status()),
-            e => anyhow!("{e}"),
-        })?;
-        Ok(sock)
-    }
-
-    /// GET a JSON route of the app's API (`/api/me`) as the person.
-    pub fn get(&mut self, path: &str) -> Result<Value> {
-        let token = self.token()?;
-        Ok(http()?.get(format!("{}{path}", self.origin)).bearer_auth(token).send()?.error_for_status()?.json()?)
-    }
+/// The WebSocket handshake with `token`; a 401 is `Unauthorized` (renewed and retried by `Store::call`).
+fn connect(origin: &str, path: &str, token: &str) -> Result<Socket> {
+    let ws = origin.replacen("http", "ws", 1);
+    let mut req = format!("{ws}{path}").into_client_request()?;
+    req.headers_mut().insert("authorization", format!("Bearer {token}").parse()?);
+    let uri = req.uri();
+    // an IPv6 literal comes bracketed (`[::1]`), which the resolver doesn't take
+    let host = uri.host().ok_or_else(|| anyhow!("{ws}: sem host"))?.trim_start_matches('[').trim_end_matches(']').to_string();
+    let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("wss") { 443 } else { 80 });
+    let tcp = connect_tcp(&host, port)?;
+    // small frames go out at once (as tungstenite::connect set it): `thread.open` then `doc.get` back to back
+    tcp.set_nodelay(true)?;
+    // the handshake's own bound (live.rs sets the poll wait once it is up)
+    tcp.set_read_timeout(Some(Duration::from_secs(15)))?;
+    let (sock, _) = tungstenite::client_tls(req, tcp).map_err(|e| match e {
+        tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r)) if r.status() == 401 => Unauthorized.into(),
+        tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r)) => anyhow!("socket recusado: {}", r.status()),
+        e => anyhow!("{e}"),
+    })?;
+    Ok(sock)
 }
 
 pub type Socket = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
@@ -417,5 +659,301 @@ mod tests {
     fn encodes_like_encode_uri_component() {
         assert_eq!(super::url_encode("print 1.png"), "print%201.png");
         assert_eq!(super::url_encode("ação.txt"), "a%C3%A7%C3%A3o.txt");
+    }
+}
+
+/// The session store with fake refreshers (and, at the end, the real HTTP path against a loopback stand-in for the
+/// server). Test tokens only; each test has its own temp file and its own `Store`, never the person's.
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+    use std::io::Read;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    const O: &str = "http://127.0.0.1:9";
+
+    fn temp_file(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("deco-person-test-{}-{name}.json", std::process::id()))
+    }
+
+    fn session(origin: &str, access: &str, refresh: &str, expires_at: u64) -> Session {
+        Session { origin: origin.into(), client_id: "c".into(), access_token: access.into(), refresh_token: refresh.into(), expires_at }
+    }
+
+    fn answer(access: &str, refresh: &str) -> Value {
+        json!({"access_token": access, "refresh_token": refresh, "expires_in": 3600, "scope": "person offline_access"})
+    }
+
+    /// A store on `file` whose refresh is `refresh` (leaked: handles hold a `&'static Store`, as the app's).
+    fn store(file: &std::path::Path, refresh: impl Fn(&Session) -> Refresh + Send + Sync + 'static) -> &'static Store {
+        let file = file.to_path_buf();
+        Box::leak(Box::new(Store::new(Box::new(move |_| Some(file.clone())), Box::new(refresh))))
+    }
+
+    /// A refresher that counts its calls and answers a<n>/r<n>, slowly (so concurrent callers really overlap).
+    fn counting(calls: &Arc<AtomicUsize>) -> impl Fn(&Session) -> Refresh + Send + Sync + 'static {
+        let calls = calls.clone();
+        move |_| {
+            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            std::thread::sleep(Duration::from_millis(150));
+            Refresh::Ok(answer(&format!("a{n}"), &format!("r{n}")))
+        }
+    }
+
+    #[test]
+    fn one_refresh_for_many_callers() {
+        let f = temp_file("single");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let st = store(&f, counting(&calls));
+        st.save(&session(O, "a0", "r0", 0)).unwrap();
+        let threads: Vec<_> = (0..8).map(|_| std::thread::spawn(move || st.token(O).unwrap())).collect();
+        let tokens: Vec<String> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "one refresh in flight, the others reuse it");
+        assert!(tokens.iter().all(|t| t == "a1"), "{tokens:?}");
+        assert_eq!(st.from_file(O).unwrap().refresh_token, "r1", "the rotated refresh token is saved");
+        assert!(!st.expired.load(Ordering::SeqCst));
+        let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn renews_ahead_of_the_end() {
+        let f = temp_file("ahead");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let st = store(&f, counting(&calls));
+        st.save(&session(O, "a0", "r0", now() + 3600)).unwrap();
+        assert_eq!(st.token(O).unwrap(), "a0");
+        st.lock().as_mut().unwrap().expires_at = now() + RENEW_BEFORE - 10; // under 5 minutes left: renewed before it ends
+        assert_eq!(st.token(O).unwrap(), "a1");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn a_401_renews_once_and_retries() {
+        let f = temp_file("401");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let st = store(&f, counting(&calls));
+        // the clock says the token is good; the server says it is not (revoked, or renewed elsewhere)
+        st.save(&session(O, "a0", "r0", now() + 3600)).unwrap();
+        let threads: Vec<_> = (0..4)
+            .map(|_| std::thread::spawn(move || st.call(O, |t| if t == "a0" { Err(Unauthorized.into()) } else { Ok(t.to_string()) }).unwrap()))
+            .collect();
+        for t in threads {
+            assert_eq!(t.join().unwrap(), "a1");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "four 401s, one refresh");
+        // a second 401 after a good refresh is the call's error: no loop, and not an expired session
+        let r = st.call(O, |_| -> Result<()> { Err(Unauthorized.into()) });
+        assert!(r.is_err_and(|e| !is_expired(&e)));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(!st.expired.load(Ordering::SeqCst));
+        let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn refused_refresh_is_expired_until_a_login() {
+        let f = temp_file("refused");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let st = store(&f, move |_| {
+            c.fetch_add(1, Ordering::SeqCst);
+            Refresh::Refused("400 invalid_grant".into())
+        });
+        st.save(&session(O, "a0", "r0", now() + 3600)).unwrap();
+        // a 401, then the refresh refused: the call says Expired
+        let e = st.call(O, |_| -> Result<()> { Err(Unauthorized.into()) }).unwrap_err();
+        assert!(is_expired(&e), "{e:#}");
+        assert!(st.expired.load(Ordering::SeqCst));
+        assert!(!f.exists(), "the dead pair's file is forgotten");
+        // nothing spends the dead token again: every call says Expired at once
+        assert!(is_expired(&st.token(O).unwrap_err()));
+        assert!(is_expired(&st.call(O, |t| Ok(t.to_string())).unwrap_err()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        // "Entrar de novo": the new session is used from now on, and the live sockets see the login
+        let before = st.logins.load(Ordering::SeqCst);
+        st.install(session(O, "b0", "s0", now() + 3600));
+        assert!(!st.expired.load(Ordering::SeqCst));
+        assert_eq!(st.logins.load(Ordering::SeqCst), before + 1);
+        assert_eq!(st.token(O).unwrap(), "b0");
+    }
+
+    #[test]
+    fn a_network_failure_is_not_expired() {
+        let f = temp_file("offline");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let c = calls.clone();
+        let st = store(&f, move |_| {
+            c.fetch_add(1, Ordering::SeqCst);
+            Refresh::Failed(anyhow!("connection refused"))
+        });
+        st.save(&session(O, "a0", "r0", 0)).unwrap();
+        let e = st.token(O).unwrap_err();
+        assert!(!is_expired(&e));
+        assert!(!st.expired.load(Ordering::SeqCst));
+        assert!(f.exists(), "the session stays for when the network is back");
+        assert!(st.token(O).is_err_and(|e| !is_expired(&e)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "the calls right after don't ask again");
+        st.refresh_after.store(0, Ordering::SeqCst); // RETRY_REFRESH_MS later
+        let _ = st.token(O);
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "then it tries again");
+        let _ = std::fs::remove_file(f);
+    }
+
+    /// The server's rule (workers-oauth-provider 1.2.4 handleRefreshTokenGrant): the current refresh token or the one
+    /// used just before it is taken, and each refresh makes the presented one the spare and issues a new current one.
+    /// So two copies of the session that refresh on their own kill each other: A spends r0 → r1, B spends its stale r0
+    /// (still the spare) → r2, and r1 is gone; A's next refresh is refused. That was the bug.
+    fn rotating_server() -> impl Fn(&Session) -> Refresh + Send + Sync + 'static {
+        let grant = Arc::new(Mutex::new(("r0".to_string(), None::<String>, 0u32)));
+        move |s| {
+            let mut g = grant.lock().unwrap();
+            if s.refresh_token != g.0 && Some(&s.refresh_token) != g.1.as_ref() {
+                return Refresh::Refused("400 invalid_grant".into());
+            }
+            g.2 += 1;
+            let next = format!("r{}", g.2);
+            g.1 = Some(s.refresh_token.clone());
+            g.0 = next.clone();
+            Refresh::Ok(answer(&format!("a{}", g.2), &next))
+        }
+    }
+
+    #[test]
+    fn two_copies_refreshing_on_their_own_die() {
+        // the old app: the live worker's own copy (A) and the writes' copy (B), both loaded with r0
+        let server = rotating_server();
+        let (a, b) = (session(O, "a0", "r0", 0), session(O, "a0", "r0", 0));
+        let Refresh::Ok(t) = server(&a) else { panic!("A's first refresh") };
+        let a = session(O, "a1", t["refresh_token"].as_str().unwrap(), 0);
+        assert!(matches!(server(&b), Refresh::Ok(_)), "B's stale r0 is still the spare");
+        assert!(matches!(server(&a), Refresh::Refused(_)), "and A's r1 is dead: /api/me fails until a relaunch");
+    }
+
+    #[test]
+    fn the_live_thread_and_the_writes_share_one_refresh_token() {
+        let f = temp_file("rotation");
+        let st = store(&f, rotating_server());
+        st.save(&session(O, "a0", "r0", 0)).unwrap();
+        // the live worker's handle and a write's handle, each renewing in turn for a day of hours
+        let (mut live, mut write) = (Person::load_in(st, O).unwrap(), Person::load_in(st, O).unwrap());
+        for _ in 0..24 {
+            st.lock().as_mut().unwrap().expires_at = 0;
+            live.token().unwrap();
+            st.lock().as_mut().unwrap().expires_at = 0;
+            write.token().unwrap();
+        }
+        assert!(!st.expired.load(Ordering::SeqCst));
+        let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn two_processes_on_one_file_dont_kill_each_other() {
+        let f = temp_file("processes");
+        let server = Arc::new(rotating_server());
+        let (s1, s2) = (server.clone(), server);
+        let (one, two) = (store(&f, move |s| s1(s)), store(&f, move |s| s2(s)));
+        one.save(&session(O, "a0", "r0", 0)).unwrap();
+        assert_eq!(one.token(O).unwrap(), "a1");
+        // the second process still holds r0 in memory, but takes the pair the first one saved instead of spending r0
+        two.lock().replace(session(O, "a0", "r0", 0));
+        assert_eq!(two.token(O).unwrap(), "a1");
+        two.lock().as_mut().unwrap().expires_at = 0;
+        assert_eq!(two.token(O).unwrap(), "a2");
+        one.lock().as_mut().unwrap().expires_at = 0;
+        assert_eq!(one.token(O).unwrap(), "a2", "the first takes the second's pair from the file too");
+        assert!(!one.expired.load(Ordering::SeqCst) && !two.expired.load(Ordering::SeqCst));
+        let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn takes_the_pair_another_process_saved() {
+        let f = temp_file("other");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let st = store(&f, counting(&calls));
+        st.save(&session(O, "a0", "r0", 0)).unwrap();
+        assert!(Person::load_in(st, O).is_some());
+        // a second instance renewed it meanwhile: its file holds the live pair (spending r0 again would kill r1)
+        st.save(&session(O, "x1", "y1", now() + 3600)).unwrap();
+        assert_eq!(st.token(O).unwrap(), "x1");
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        // and an expired session comes back when another instance logged in (its file has a new pair)
+        st.expired.store(true, Ordering::SeqCst);
+        assert!(is_expired(&st.token(O).unwrap_err()));
+        st.save(&session(O, "z1", "w1", now() + 3600)).unwrap();
+        assert_eq!(st.token(O).unwrap(), "z1");
+        assert!(!st.expired.load(Ordering::SeqCst));
+        let _ = std::fs::remove_file(f);
+    }
+
+    /// A loopback HTTP stand-in: one answer per connection from `answer(method, path, authorization)`.
+    fn serve(answer: impl Fn(&str, &str, &str) -> (u16, String) + Send + 'static) -> String {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let mut r = BufReader::new(s.try_clone().unwrap());
+                let mut line = String::new();
+                let _ = r.read_line(&mut line);
+                let mut parts = line.split_whitespace();
+                let (method, path) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
+                let (mut auth, mut len) = (String::new(), 0usize);
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                    let (k, v) = h.split_once(':').unwrap_or(("", ""));
+                    match k.to_ascii_lowercase().as_str() {
+                        "authorization" => auth = v.trim().to_string(),
+                        "content-length" => len = v.trim().parse().unwrap_or(0),
+                        _ => {}
+                    }
+                }
+                let mut body = vec![0; len];
+                let _ = r.read_exact(&mut body);
+                let (status, out) = answer(&method, &path, &auth);
+                let _ = write!(s, "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{out}", out.len());
+            }
+        });
+        base
+    }
+
+    #[test]
+    fn the_token_endpoint_tells_refused_from_failed() {
+        let refused = serve(|_, _, _| (400, r#"{"error":"invalid_grant"}"#.into()));
+        assert!(matches!(refresh_http(&session(&refused, "a", "r", 0)), Refresh::Refused(_)));
+        let down = serve(|_, _, _| (503, "{}".into()));
+        assert!(matches!(refresh_http(&session(&down, "a", "r", 0)), Refresh::Failed(_)));
+        let ok = serve(|_, _, _| (200, answer("a1", "r1").to_string()));
+        assert!(matches!(refresh_http(&session(&ok, "a", "r", 0)), Refresh::Ok(_)));
+        // nothing listening: the network, not the session
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        assert!(matches!(refresh_http(&session(&format!("http://127.0.0.1:{port}"), "a", "r", 0)), Refresh::Failed(_)));
+    }
+
+    #[test]
+    fn http_401_renews_and_retries_over_the_wire() {
+        let refreshes = Arc::new(AtomicUsize::new(0));
+        let r = refreshes.clone();
+        let base = serve(move |method, path, auth| match (method, path) {
+            ("POST", "/oauth/token") => {
+                r.fetch_add(1, Ordering::SeqCst);
+                (200, answer("new", "r1").to_string())
+            }
+            ("GET", "/api/me") if auth == "Bearer new" => (200, r#"{"email":"ana@example.test"}"#.into()),
+            _ => (401, r#"{"error":"unauthenticated"}"#.into()),
+        });
+        let f = temp_file("wire");
+        let st = store(&f, refresh_http);
+        st.save(&session(&base, "old", "r0", now() + 3600)).unwrap();
+        let mut p = Person::load_in(st, &base).unwrap();
+        assert_eq!(p.get("/api/me").unwrap()["email"], "ana@example.test");
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+        assert_eq!(st.from_file(&base).unwrap().access_token, "new");
+        // a socket refused with 401 is the same signal (renewed and retried by Store::call)
+        let e = connect(&base, "/ws-me", "old").err().expect("a 401 upgrade");
+        assert!(is_unauthorized(&e), "{e:#}");
+        let _ = std::fs::remove_file(f);
     }
 }
