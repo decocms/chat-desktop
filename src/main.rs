@@ -1963,7 +1963,7 @@ impl App {
         let task_done = self.current_epic().and_then(|e| e.tasks.first()).is_some_and(|t| t.done);
         // composer and navigation checks (panels.rs): judged once the script is over, waiting for async state
         let nav_check = self.probe.as_ref().filter(|p| p.started() && p.left == 0).map(|p| p.name.clone());
-        let nav = nav_check.map(|n| self.nav_verdict(&n));
+        let nav = nav_check.map(|n| self.nav_verdict(&n, ctx));
         let thread = match &self.view {
             View::Main => "main".to_string(),
             View::Epic(id) => id.clone(),

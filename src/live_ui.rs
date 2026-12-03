@@ -229,7 +229,8 @@ pub fn footer(ui: &mut egui::Ui, f: &Footer, live: &Extra, row_w: f32, p: &Palet
                 })
                 .collect();
             lines.extend(f.passed.iter().map(|a| format!("{} · parou · {}", who(&a.name, &a.who, &a.email), ago(a.ts))));
-            resp.ds_tooltip(lines.join("\n"));
+            // on the faces, not the whole footer row, so it opens over what the pointer is on
+            ui.interact(faces_rect, resp.id.with("receipt_faces"), Sense::hover()).ds_tooltip(lines.join("\n"));
         }
         x -= 8.0;
     }

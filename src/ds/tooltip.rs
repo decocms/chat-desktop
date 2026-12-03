@@ -3,8 +3,10 @@
 //! no border or shadow, and a 10 px square turned 45° (2 px corners) on the side facing the trigger. No delay: it
 //! opens as the pointer rests on the trigger or the trigger takes the keyboard focus; a press on the trigger or Esc
 //! closes it until the pointer leaves. Enters in 150 ms `ease` (fade, scale .95 → 1 from the trigger's side, 8 px
-//! slide from the trigger); closes at once (the chat's `data-[state=closed]:hidden`). Reduced motion (and scripted
-//! runs): no entrance at all.
+//! slide from the trigger); closes at once (the chat's `data-[state=closed]:hidden`). Reduced motion (the system
+//! setting on macOS and Windows; Linux has no portable one without a new dependency, so it always animates there)
+//! and scripted runs: no entrance at all. The trigger's accessible node gets the text as its description (and as its
+//! label when it has none), the web's `aria-describedby` / IconButton `aria-label`.
 //!
 //! Use: `response.ds_tooltip(text)` (top, offset 0: the web's IconButton), `.ds_tooltip_side(text, Side::Right, 8.0)`
 //! (the rail), or `.ds_tip(Tip::stack(..))` / `Tip::new(..).lead(emoji)` for the web's few richer contents (a rail
@@ -453,7 +455,13 @@ fn system_reduce_motion() -> bool {
     crate::mac::reduce_motion()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn system_reduce_motion() -> bool {
+    crate::win::reduce_motion()
+}
+
+/// Linux: no setting read (GNOME's `enable-animations` needs gio or a subprocess); the entrance always plays.
+#[cfg(not(any(target_os = "macos", windows)))]
 fn system_reduce_motion() -> bool {
     false
 }
@@ -498,6 +506,7 @@ fn show(resp: &Response, tip: &Tip) {
     }
     let (since, instant) = (st.since, st.instant);
     ctx.data_mut(|d| d.insert_temp(state_id(), st));
+    describe(resp, tip);
     if !want {
         return;
     }
@@ -518,6 +527,39 @@ fn show(resp: &Response, tip: &Tip) {
     ctx.set_transform_layer(layer(), TSTransform::new(pl.origin.to_vec2() * (1.0 - e.scale) + e.slide, e.scale));
     painter.set_opacity(e.opacity);
     paint_laid(&painter, &pl, &laid, &p);
+    let text = tip.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+    ctx.data_mut(|d| d.insert_temp(shown_id(), Shown { pass: ctx.cumulative_pass_nr(), text, rect: pl.rect, side: pl.side }));
+}
+
+/// The tooltip as the trigger's accessible description (and its name when it has none: an icon-only button), open or
+/// not, as the web's `aria-describedby`. Nothing while accessibility is off.
+fn describe(resp: &Response, tip: &Tip) {
+    resp.ctx.accesskit_node_builder(resp.id, |node| {
+        let text = tip.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n");
+        if node.label().is_none() {
+            node.set_label(text.clone());
+        }
+        node.set_description(text);
+    });
+}
+
+/// The last tooltip drawn (for probes): its text, box and side.
+#[derive(Clone, Debug)]
+pub struct Shown {
+    pass: u64,
+    pub text: String,
+    pub rect: Rect,
+    pub side: Side,
+}
+
+fn shown_id() -> Id {
+    Id::new("ds_tooltip_shown")
+}
+
+/// The tooltip drawn in this pass or the one before, if any.
+pub fn shown(ctx: &egui::Context) -> Option<Shown> {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Shown>(shown_id())).filter(|s| s.pass + 1 >= pass)
 }
 
 #[cfg(test)]

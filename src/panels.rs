@@ -1393,7 +1393,7 @@ impl App {
     }
 
     /// The bench's verdicts for the composer and navigation checks: None while the state is not there yet.
-    pub(crate) fn nav_verdict(&mut self, name: &str) -> Option<(bool, String)> {
+    pub(crate) fn nav_verdict(&mut self, name: &str, ctx: &egui::Context) -> Option<(bool, String)> {
         self.nav.probe_frames += 1;
         let waited = self.nav.probe_frames > 900; // ~15 s at 60 fps
         let out = |ok: bool, d: String| if ok || waited { Some((ok, d)) } else { None };
@@ -1421,6 +1421,14 @@ impl App {
                 let room = self.room_id.clone().unwrap_or_default();
                 let ok = self.nav.copied.as_deref().is_some_and(|t| t.contains(&format!("/b/{room}")) && t.contains(&who) && t.contains("llms.txt"));
                 out(ok, format!("copied: {:?}", self.nav.copied.as_deref().map(|t| t.lines().next().unwrap_or(""))))
+            }
+            "rail_search_tooltip" => {
+                // the web's RailButton: "Buscar (⌘K)" on the right, 8 px past the 10 px arrow
+                let tip = tooltip::shown(ctx);
+                let want = format!("{} ({}K)", tr("Buscar"), crate::MOD_KEY);
+                let gap = self.hits.get("rail_search").zip(tip.as_ref()).map(|(b, t)| t.rect.left() - b.right());
+                let ok = tip.as_ref().is_some_and(|t| t.text == want && t.side == tooltip::Side::Right) && gap.is_some_and(|g| (g - 18.0).abs() < 0.5);
+                out(ok, format!("tooltip: {:?}, gap: {gap:?}", tip.map(|t| (t.text, t.side))))
             }
             "agent_hover_card" => out(self.hits.contains_key("agent_card"), format!("hover card drawn: {}", self.hits.contains_key("agent_card"))),
             "people_panel" => out(self.nav.side == Some(Side::People) && self.hits.contains_key("member"), format!("side: {:?}", self.nav.side)),

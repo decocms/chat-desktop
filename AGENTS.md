@@ -339,7 +339,7 @@ In this repo:
   `ds::tooltip` is the web's Tooltip (chat-ux `areas/ds/tooltip.md`): `resp.ds_tooltip(text)` (top, offset 0, the
   web's IconButton), `.ds_tooltip_side(text, Side::Right, 8.0)` (the rail), `.ds_tip(Tip::stack(..)/Tip::new(..).lead(e))`
   for the rail tile's and the reaction's richer content. Inverted box, arrow, no delay, opens on hover or keyboard focus,
-  150 ms entrance (none with reduced motion or in scripted runs), closes at once. Use it instead of egui's
+  150 ms entrance (none with the system's reduced motion on macOS and Windows, or in scripted runs; Linux always animates), closes at once; the text is also the trigger's accessible description. Use it instead of egui's
   `on_hover_text`; egui's stays only where the web has a HoverCard (a poll's voters). `DECO_PROBE=rail_search_tooltip`
   hovers the rail's search.
 - `src/chart.rs`: LineChart, AreaChart, BarChart, Stat, Sparkline drawn with the egui painter; the contract

@@ -123,34 +123,33 @@ pub fn show(ui: &mut Ui, p: &Palette, dark: bool) {
         x += w.max(30.0) + sp(4.0);
     }
 
-    // tooltip (a row across the foot): each pinned open next to a 32 px ghost trigger
-    let left = full.left() + sp(8.0);
-    let y = full.bottom() - 112.0;
-    painter.text(pos2(left, y), Align2::LEFT_TOP, "Tooltip", font(text::LG.size, weight::SEMIBOLD), p.foreground);
-    for (i, note) in ["inverted · 12/16 500 · 8×4", "radius 10 · arrow 10 · no delay", "top · right 8 (rail) · bottom (doc)"].iter().enumerate() {
-        painter.text(pos2(left, y + text::LG.line_height + 4.0 + 18.0 * i as f32), Align2::LEFT_TOP, *note, font(text::SM.size, weight::REGULAR), p.muted_fg);
-    }
+    y += 20.0 + 5.0 + text::XS2.line_height + sp(3.0);
+
+    // tooltip (right column, under Spacing; the color grid ends above the foot on the left): each one pinned open next
+    // to a 32 px ghost trigger
+    let hy = y;
+    painter.text(pos2(left, hy), Align2::LEFT_TOP, "Tooltip", font(text::LG.size, weight::SEMIBOLD), p.foreground);
     let trigger = |c: egui::Pos2| {
         let r = Rect::from_center_size(c, vec2(32.0, 32.0));
         painter.rect_filled(r, radius::MD, p.muted);
         r
     };
-    let cy = y + 52.0;
     let examples = [
-        (300.0, Tip::new("Responder")),
-        (450.0, Tip::new("Ana, Bruno e você reagiram").lead("👍").side(Side::Top, 6.0)),
-        (620.0, Tip::new("Versões do doc").side(Side::Bottom, 0.0)),
-        (730.0, Tip::new("Ciente").side(Side::Left, 0.0)),
-        (760.0, Tip::new("Buscar (⌘K)").side(Side::Right, 8.0)),
+        (25.0, 75.0, Tip::new("Versões do doc").side(Side::Bottom, 0.0)),
+        (90.0, 75.0, Tip::new("Responder")),
+        (240.0, 75.0, Tip::new("Ana, Bruno e você reagiram").lead("👍").side(Side::Top, 6.0)),
+        (500.0, 75.0, Tip::new("Copiar a mensagem de convite (link da sala + setup do agent) para mandar no WhatsApp").max_width(320.0)),
+        (200.0, 140.0, Tip::new("Ciente").side(Side::Left, 0.0)),
+        (230.0, 140.0, Tip::new("Buscar (⌘K)").side(Side::Right, 8.0)),
         (
-            900.0,
+            400.0,
+            135.0,
             Tip::new("Sala principal").note("Planejamento do lançamento").meta("2 esperando você · mensagens novas de pessoas").side(Side::Right, 8.0).max_width(256.0),
         ),
-        (1330.0, Tip::new("Copiar a mensagem de convite (link da sala + setup do agent) para mandar no WhatsApp").max_width(320.0)),
     ];
-    let bounds = full.shrink2(vec2(sp(8.0), 0.0));
-    for (dx, tip) in examples {
-        tooltip::paint_static(&painter, trigger(pos2(left + dx, cy)), &tip, p, bounds);
+    let bounds = Rect::from_min_max(pos2(left, full.top()), pos2(right, full.bottom()));
+    for (dx, dy, tip) in examples {
+        tooltip::paint_static(&painter, trigger(pos2(left + dx, hy + dy)), &tip, p, bounds);
     }
 }
 
