@@ -862,6 +862,20 @@ impl App {
         self.tx.send(Cmd::Room(id.to_string())).ok();
     }
 
+    /// Whether a key belongs to something else this frame: a focused text field, a dialog or confirm, a menu or popover
+    /// (ds::float), an egui popup or modal, ⌘K's search, the room switcher or the home over the room.
+    fn keys_elsewhere(&self, ctx: &egui::Context) -> bool {
+        ctx.egui_wants_keyboard_input()
+            || self.nav.dialog.is_some()
+            || self.acts.confirm.is_some()
+            || self.nav.search.open
+            || self.nav.home
+            || !self.switcher.items.is_empty()
+            || ds::float::any_open(ctx)
+            || egui::Popup::is_any_open(ctx)
+            || ctx.memory(|m| m.top_modal_layer()).is_some()
+    }
+
     /// The open room goes to the cache and `id` comes out of it as it was last seen (None: never seen, the skeleton).
     fn swap_room(&mut self, id: &str) {
         // the inbox's search is this room's: another room or a DM starts without it
@@ -2761,8 +2775,12 @@ impl App {
                     }
                     icons::paint(ui.painter(), egui::Rect::from_center_size(search_r.center(), Vec2::splat(16.0)), Icon::Search, 16.0, if s.hovered() { p.foreground } else { p.muted_fg });
                     self.hits.insert("room_search".into(), search_r);
-                    // "/" opens it too (InboxList onwindowkey), unless typing somewhere
-                    let slash = !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(t) if t == "/")));
+                    // "/" opens it too (InboxList onwindowkey): not while typing somewhere or with a dialog, menu or
+                    // overlay up; taken, so no field focused after it gets the "/"
+                    let slash = !self.keys_elsewhere(ui.ctx()) && ui.input_mut(|i| {
+                        let at = i.events.iter().position(|e| matches!(e, egui::Event::Text(t) if t == "/"));
+                        at.map(|n| i.events.remove(n)).is_some()
+                    });
                     if s.clicked() || slash {
                         searching = true;
                         ui.memory_mut(|m| m.request_focus(egui::Id::from("search")));
