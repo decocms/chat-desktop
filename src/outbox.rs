@@ -5,6 +5,7 @@
 //! goes back to an empty composer with the reason. Kept across launches (the web keeps them in localStorage).
 
 use crate::api::Message;
+use crate::i18n::{tr, trf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -12,6 +13,8 @@ use std::time::{Duration, Instant};
 
 /// optimistic/index.ts CONFIRM_MS: how long an answered send waits for the room's copy before it counts as unconfirmed.
 pub const CONFIRM: Duration = Duration::from_secs(10);
+/// app/roomConnection.ts REQUEST_TIMEOUT_MS: a send the room never answered fails as "timeout" (lost: it may have run).
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 /// outbox.ts MAX_OUTBOX: at most this many unsent messages per thread are kept.
 pub const MAX_PER_THREAD: usize = 50;
 /// shared/composition.ts MESSAGE_TEXT_LIMIT
@@ -44,6 +47,9 @@ pub struct Item {
     /// The room answered ok at this moment (not kept: a relaunch waits for the copy again).
     #[serde(skip)]
     pub acked: Option<Instant>,
+    /// When it last left for the room (not kept): unanswered after REQUEST_TIMEOUT it fails as "timeout".
+    #[serde(skip)]
+    pub sent_at: Option<Instant>,
 }
 
 impl Item {
@@ -59,6 +65,7 @@ impl Item {
             error: None,
             retried: false,
             acked: None,
+            sent_at: None,
         }
     }
 
@@ -86,7 +93,6 @@ pub fn retryable(error: &str) -> bool {
 
 /// The web's composerError (composer/model.ts): what the line under the composer says for an error code.
 pub fn error_text(error: &str) -> String {
-    use crate::i18n::{tr, trf};
     let t = |s: &'static str| tr(s).to_string();
     match error {
         "timeout" => t("O upload não foi confirmado. Confira os arquivos antes de tentar novamente."),
@@ -122,8 +128,8 @@ fn author_email(from: &str) -> &str {
 #[derive(Debug, PartialEq)]
 pub enum Answered {
     Nothing,
-    /// The room refused it for good and the composer is empty: it goes back there with this error.
-    PutBack(Item, String),
+    /// The room refused it for good and its thread's composer is empty: it goes back there (room, item, error).
+    PutBack(String, Item, String),
 }
 
 /// Every room's unsent messages, by room id.
@@ -141,7 +147,8 @@ impl Outbox {
         self.items(room).iter().filter(move |i| i.thread == thread)
     }
 
-    pub fn push(&mut self, room: &str, item: Item) {
+    pub fn push(&mut self, room: &str, mut item: Item) {
+        item.sent_at = Some(Instant::now());
         let list = self.0.entry(room.to_string()).or_default();
         list.push(item);
         let thread = list.last().map(|i| i.thread.clone()).unwrap_or_default();
@@ -163,17 +170,25 @@ impl Outbox {
         list.len() != n
     }
 
-    /// The room's answer to a send. `composer_empty`: a refusal may go back to the box only when it holds nothing.
-    pub fn answer(&mut self, client_id: &str, r: Result<(), String>, composer_empty: bool, now: Instant) -> Answered {
-        let Some((_, list, at)) = self.find(client_id) else { return Answered::Nothing };
+    /// Whether this send is one of the composer's (a card's answer or a permission's goes with a client_id too).
+    pub fn has(&self, client_id: &str) -> bool {
+        self.0.values().flatten().any(|i| i.client_id == client_id)
+    }
+
+    /// The room's answer to a send. `empty(room, thread)`: whether that thread's composer holds nothing, so a refusal
+    /// may go back there.
+    pub fn answer(&mut self, client_id: &str, r: Result<(), String>, empty: impl Fn(&str, &str) -> bool, now: Instant) -> Answered {
+        let Some((room, list, at)) = self.find(client_id) else { return Answered::Nothing };
+        let room = room.clone();
         match r {
             Ok(()) => {
-                list[at].acked = Some(now);
+                let i = &mut list[at];
+                (i.status, i.error, i.acked) = (Status::Sending, None, Some(now));
                 Answered::Nothing
             }
-            Err(e) if !retryable(&e) && composer_empty => {
+            Err(e) if !retryable(&e) && empty(&room, &list[at].thread) => {
                 let item = list.remove(at);
-                Answered::PutBack(item, e)
+                Answered::PutBack(room, item, e)
             }
             Err(e) => {
                 let i = &mut list[at];
@@ -183,14 +198,18 @@ impl Outbox {
         }
     }
 
-    /// Answered sends whose copy never came within CONFIRM fail as "unconfirmed". True when one changed.
+    /// Answered sends whose copy never came within CONFIRM fail as "unconfirmed"; sends the room never answered
+    /// within REQUEST_TIMEOUT as "timeout" (both lost: retried with the same id). True when one changed.
     pub fn expire(&mut self, now: Instant) -> bool {
         let mut changed = false;
-        for i in self.0.values_mut().flatten() {
-            if i.status == Status::Sending && i.acked.is_some_and(|a| now.duration_since(a) >= CONFIRM) {
-                (i.status, i.error, i.acked) = (Status::Failed, Some("unconfirmed".into()), None);
-                changed = true;
-            }
+        for i in self.0.values_mut().flatten().filter(|i| i.status == Status::Sending) {
+            let error = match (i.acked, i.sent_at) {
+                (Some(a), _) if now.duration_since(a) >= CONFIRM => "unconfirmed",
+                (None, Some(t)) if now.duration_since(t) >= REQUEST_TIMEOUT => "timeout",
+                _ => continue,
+            };
+            (i.status, i.error, i.acked, i.sent_at) = (Status::Failed, Some(error.into()), None, None);
+            changed = true;
         }
         changed
     }
@@ -207,7 +226,7 @@ impl Outbox {
         if i.error.as_deref() == Some("idempotency conflict") {
             i.client_id = crate::actions::client_id();
         }
-        (i.status, i.error, i.acked) = (Status::Sending, None, None);
+        (i.status, i.error, i.acked, i.sent_at) = (Status::Sending, None, None, Some(Instant::now()));
         Some((room, i.command()))
     }
 
@@ -221,9 +240,9 @@ impl Outbox {
         }
     }
 
-    /// An answered send waits for its copy (the frame should look again within a second).
+    /// A send waits for its answer or its copy (the frame should look again within a second).
     pub fn waiting(&self) -> bool {
-        self.0.values().flatten().any(|i| i.status == Status::Sending && i.acked.is_some())
+        self.0.values().flatten().any(|i| i.status == Status::Sending && (i.acked.is_some() || i.sent_at.is_some()))
     }
 
     /// "Apagar": a failed one goes.
@@ -245,7 +264,7 @@ impl Outbox {
                 || i.status == Status::Failed && i.error.as_deref().is_some_and(|e| retryable(e) && e != "idempotency conflict");
             if again && !i.retried {
                 i.retried = true;
-                (i.status, i.error) = (Status::Sending, None);
+                (i.status, i.error, i.sent_at) = (Status::Sending, None, Some(Instant::now()));
                 out.push(i.command());
             }
         }
@@ -267,6 +286,7 @@ impl Outbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::tr;
 
     fn msg(client: &str, from: &str) -> Message {
         serde_json::from_value(serde_json::json!({"id": 9, "at": "", "from": from, "text": "oi", "client_id": client})).unwrap()
@@ -279,7 +299,7 @@ mod tests {
         let id = i.client_id.clone();
         o.push("r", i);
         // offline: stays in the thread as failed (never back in the box)
-        assert_eq!(o.answer(&id, Err("offline".into()), true, Instant::now()), Answered::Nothing);
+        assert_eq!(o.answer(&id, Err("offline".into()), |_, _| true, Instant::now()), Answered::Nothing);
         assert_eq!(o.items("r")[0].status, Status::Failed);
         let (room, cmd) = o.retry(&id).unwrap();
         assert_eq!((room.as_str(), cmd["client_id"].as_str()), ("r", Some(id.as_str())));
@@ -296,15 +316,15 @@ mod tests {
         let i = Item::new("main", "segredo", vec![], Some(4));
         let id = i.client_id.clone();
         o.push("r", i);
-        match o.answer(&id, Err("blocked: uma chave".into()), true, Instant::now()) {
-            Answered::PutBack(item, e) => assert_eq!((item.text.as_str(), item.reply_to, e.as_str()), ("segredo", Some(4), "blocked: uma chave")),
+        match o.answer(&id, Err("blocked: uma chave".into()), |_, _| true, Instant::now()) {
+            Answered::PutBack(_, item, e) => assert_eq!((item.text.as_str(), item.reply_to, e.as_str()), ("segredo", Some(4), "blocked: uma chave")),
             other => panic!("{other:?}"),
         }
         // with something in the box it stays in the thread instead
         let i = Item::new("main", "b", vec![], None);
         let id = i.client_id.clone();
         o.push("r", i);
-        assert_eq!(o.answer(&id, Err("invalid command".into()), false, Instant::now()), Answered::Nothing);
+        assert_eq!(o.answer(&id, Err("invalid command".into()), |_, _| false, Instant::now()), Answered::Nothing);
         assert_eq!(o.items("r")[0].status, Status::Failed);
     }
 
@@ -315,11 +335,11 @@ mod tests {
         let id = i.client_id.clone();
         o.push("r", i);
         let t = Instant::now();
-        o.answer(&id, Ok(()), true, t);
+        o.answer(&id, Ok(()), |_, _| true, t);
         assert!(!o.expire(t + Duration::from_secs(9)));
         assert!(o.expire(t + CONFIRM));
         assert_eq!(o.items("r")[0].error.as_deref(), Some("unconfirmed"));
-        o.answer(&id, Err("idempotency conflict".into()), true, t);
+        o.answer(&id, Err("idempotency conflict".into()), |_, _| true, t);
         let (_, cmd) = o.retry(&id).unwrap();
         assert_ne!(cmd["client_id"].as_str(), Some(id.as_str()));
         // someone else's (or your agent's) copy with that id is not the echo
@@ -331,16 +351,46 @@ mod tests {
     }
 
     #[test]
+    fn unanswered_times_out_and_a_late_ok_clears_the_failure() {
+        let mut o = Outbox::default();
+        let i = Item::new("e1", "oi", vec![], None);
+        let id = i.client_id.clone();
+        o.push("r", i);
+        let t = Instant::now();
+        assert!(o.waiting(), "waits for the answer: the frame keeps looking");
+        assert!(!o.expire(t + Duration::from_secs(9)));
+        assert!(o.expire(t + REQUEST_TIMEOUT));
+        assert_eq!((o.items("r")[0].status, o.items("r")[0].error.as_deref()), (Status::Failed, Some("timeout")));
+        assert!(retryable("timeout"));
+        // the answer came after all: sending again (waiting for its copy), no error
+        o.answer(&id, Ok(()), |_, _| true, t);
+        assert_eq!((o.items("r")[0].status, o.items("r")[0].error.as_deref()), (Status::Sending, None));
+        // a card's answer is not the composer's: its errors go elsewhere
+        assert!(o.has(&id) && !o.has("other"));
+    }
+
+    #[test]
+    fn a_refusal_goes_back_only_to_its_own_empty_thread() {
+        let mut o = Outbox::default();
+        let i = Item::new("e1", "segredo", vec![], None);
+        let id = i.client_id.clone();
+        o.push("r", i);
+        let only_main = |room: &str, thread: &str| room == "r" && thread == "main";
+        assert_eq!(o.answer(&id, Err("blocked: x".into()), only_main, Instant::now()), Answered::Nothing);
+        assert_eq!(o.items("r")[0].status, Status::Failed);
+    }
+
+    #[test]
     fn live_again_retries_once() {
         let mut o = Outbox::default();
         let i = Item::new("main", "oi", vec![serde_json::json!({"id": "f1", "name": "a.png"})], None);
         let id = i.client_id.clone();
         o.push("r", i);
-        o.answer(&id, Err("offline".into()), true, Instant::now());
+        o.answer(&id, Err("offline".into()), |_, _| true, Instant::now());
         let again = o.live_again("r");
         assert_eq!(again.len(), 1);
         assert_eq!(again[0]["files"], serde_json::json!(["f1"]));
-        o.answer(&id, Err("offline".into()), true, Instant::now());
+        o.answer(&id, Err("offline".into()), |_, _| true, Instant::now());
         assert!(o.live_again("r").is_empty(), "one automatic retry");
         // a relaunch: what was sending with its retry used is failed
         o.retry(&id);
@@ -350,7 +400,6 @@ mod tests {
 
     #[test]
     fn errors_read_as_the_web() {
-        use crate::i18n::tr;
         assert_eq!(error_text("text-limit"), tr("A mensagem pode ter no máximo 4000 caracteres."));
         assert!(error_text("blocked: um token").contains("um token"));
         assert_eq!(error_text("file-empty: a.png"), format!("a.png: {}", tr("Arquivo vazio.")));

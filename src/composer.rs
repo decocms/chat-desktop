@@ -17,7 +17,7 @@ use crate::{App, View};
 use crate::ds::tooltip::DsTooltip;
 use egui::{Align2, Color32, FontId, Frame, Key, Margin, RichText, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 /// eframe storage: the drafts (text and reply) of every room and thread, as the web's localStorage `vb:draft:*`.
@@ -209,15 +209,15 @@ impl Composer {
     /// This room's drafts whose thread is gone (drafts.ts `orphans`): not main, not one of `threads`, not empty.
     /// Sorted by thread id.
     pub fn orphans(&self, room: &str, threads: &[&str]) -> Vec<(String, Draft)> {
-        let mut out: Vec<(String, Draft)> = self
-            .drafts
-            .iter()
-            .filter_map(|(k, d)| {
+        // the text drafts and the parked files: a draft of files only is one too
+        let keys: BTreeSet<&String> = self.drafts.keys().chain(self.parked.keys()).collect();
+        let out: Vec<(String, Draft)> = keys
+            .into_iter()
+            .filter_map(|k| {
                 let (r, t) = k.rsplit_once(':')?;
-                (r == room && t != "main" && !threads.contains(&t) && (!d.is_empty() || self.parked.get(k).is_some_and(|f| !f.is_empty()))).then(|| (t.to_string(), d.clone()))
+                (r == room && t != "main" && !threads.contains(&t) && !self.draft_empty(k)).then(|| (t.to_string(), self.drafts.get(k).cloned().unwrap_or_default()))
             })
             .collect();
-        out.sort_by(|a, b| a.0.cmp(&b.0));
         out
     }
 
@@ -239,6 +239,25 @@ impl Composer {
         }
         parts.retain(|p| !p.is_empty());
         parts.join("\n\n")
+    }
+
+    /// The open room/thread's key ("room:thread").
+    pub fn open_key(&self) -> &str {
+        &self.key
+    }
+
+    /// Whether another thread's kept draft holds nothing (text, reply or files).
+    pub fn draft_empty(&self, key: &str) -> bool {
+        self.drafts.get(key).is_none_or(Draft::is_empty) && self.parked.get(key).is_none_or(Vec::is_empty)
+    }
+
+    /// A refused send back as another thread's draft (it shows when that thread opens).
+    pub fn keep_draft(&mut self, key: &str, text: String, reply: Option<i64>, files: &[Value]) {
+        self.drafts.insert(key.into(), Draft { text, reply, at: now_ms() });
+        let open = std::mem::replace(&mut self.files, self.parked.remove(key).unwrap_or_default());
+        self.restore(files);
+        let back = std::mem::replace(&mut self.files, open);
+        self.parked.insert(key.into(), back);
     }
 
     /// A stored draft (scripted runs: `DECO_COMPOSER_DEMO=orphan`).
@@ -679,7 +698,8 @@ impl App {
     /// `border-t p-2 text-sm text-muted-foreground`, "Rascunhos de conversas removidas: N" and one outline sm button
     /// "Revisar rascunho: <thread>" each, gap-2, wrapping.
     fn orphan_strip(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let Some(room) = self.room.as_ref() else { return };
+        // only against the room's own thread list: a cached or /mcp one may not have a new thread yet
+        let Some(room) = self.room.as_ref().filter(|r| r.live.as_ref().is_some_and(|l| l.threads_known)) else { return };
         let threads: Vec<&str> = room.epics.iter().map(|e| e.id.as_str()).collect();
         let orphans = self.comp.orphans(&room.room_id, &threads);
         if orphans.is_empty() {
@@ -873,6 +893,7 @@ fn clipboard_png() -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[test]
     fn mentions_like_the_web() {
         let members = vec!["ana@x.test @ana".to_string(), "joao.silva@x.test @joao".to_string()];
@@ -930,6 +951,33 @@ mod tests {
         assert_eq!(c.review_text("r", "gone"), "Thread: gone\n\nperdido");
         c.discard("r", "gone");
         assert!(c.orphans("r", &["e1"]).is_empty());
+    }
+
+    #[test]
+    fn a_draft_of_files_only_is_kept_and_can_be_an_orphan() {
+        let mut c = Composer::default();
+        let (mut text, mut reply) = (String::new(), None);
+        c.switch("r:gone", &mut text, &mut reply);
+        c.restore(&[json!({"id": "f1", "name": "a.png", "type": "image/png", "size": 3})]);
+        c.switch("r:main", &mut text, &mut reply);
+        assert!(!c.draft_empty("r:gone"));
+        assert_eq!(c.orphans("r", &[]).len(), 1);
+        c.switch("r:gone", &mut text, &mut reply);
+        assert_eq!(c.files.len(), 1);
+    }
+
+    #[test]
+    fn a_refusal_for_another_thread_becomes_its_draft() {
+        let mut c = Composer::default();
+        let (mut text, mut reply) = (String::new(), None);
+        c.switch("r:main", &mut text, &mut reply);
+        text = "aberto".into();
+        assert!(c.draft_empty("r:e1"));
+        c.keep_draft("r:e1", "recusada".into(), Some(7), &[json!({"id": "f1", "name": "a.pdf"})]);
+        assert!(!c.draft_empty("r:e1"));
+        assert_eq!((text.as_str(), c.files.len()), ("aberto", 0), "the open composer stays as it was");
+        c.switch("r:e1", &mut text, &mut reply);
+        assert_eq!((text.as_str(), reply, c.files.len()), ("recusada", Some(7), 1));
     }
 
     #[test]

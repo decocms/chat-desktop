@@ -1215,7 +1215,10 @@ impl App {
             View::Epic(id) => id.clone(),
         };
         let reply = self.acts.reply;
-        if reply.is_some_and(|id| !self.room.as_ref().is_some_and(|r| r.messages.iter().any(|m| m.id == id))) {
+        // the reply's message where reply_bar looks (the thread's messages and the live origins): gone only when the
+        // room says it was deleted; one not loaded here (after a relaunch, an older page) is the server's to judge
+        let replied = |id: i64| self.room.as_ref().and_then(|r| r.messages.iter().chain(r.live.iter().flat_map(|l| l.origins.iter())).find(|m| m.id == id));
+        if reply.and_then(replied).is_some_and(|m| m.deleted) {
             self.comp.error = Some(outbox::error_text("reply-missing"));
             return;
         }
@@ -1245,17 +1248,45 @@ impl App {
     /// The room answered a send (outbox.rs `answer`): a refusal for good goes back to an empty box with its reason.
     fn sent(&mut self, client: &str, r: Result<(), String>) {
         // the bench's write checks count the room's answers (actions.rs write_verdict)
-        match &r {
-            Ok(()) => self.acts.done += 1,
-            Err(e) if self.probe.is_some() => self.error = Some(e.clone()),
-            Err(_) => {}
+        if r.is_ok() {
+            self.acts.done += 1;
         }
-        let empty = self.draft.trim().is_empty() && self.comp.files.is_empty() && self.acts.reply.is_none();
-        if let outbox::Answered::PutBack(item, e) = self.outbox.answer(client, r, empty, Instant::now()) {
+        // a `msg` that is not the composer's (a card's answer, a permission's): its answer as any other command's
+        if !self.outbox.has(client) {
+            self.sending = false;
+            if let Err(e) = r {
+                self.error = Some(if e == "offline" { "sem conexão com a sala agora: tente de novo".into() } else { format!("sala: {e}") });
+            }
+            return;
+        }
+        if let (Err(e), true) = (&r, self.probe.is_some()) {
+            self.error = Some(e.clone());
+        }
+        // a refusal goes back to its own thread's composer, only when that one holds nothing: the open one, or the
+        // draft kept for it; otherwise it stays in the thread as failed
+        let open = self.comp.open_key().to_string();
+        let open_empty = self.draft.trim().is_empty() && self.comp.files.is_empty() && self.acts.reply.is_none();
+        let comp = &self.comp;
+        let empty = |room: &str, thread: &str| {
+            let key = format!("{room}:{thread}");
+            if key == open { open_empty } else { comp.draft_empty(&key) }
+        };
+        if let outbox::Answered::PutBack(room, item, e) = self.outbox.answer(client, r, empty, Instant::now()) {
+            self.put_back(&room, item, &e);
+        }
+    }
+
+    /// A refused send back in its thread's composer (the web's putBack): the open one with the reason under it, or
+    /// that thread's kept draft.
+    fn put_back(&mut self, room: &str, item: outbox::Item, error: &str) {
+        let key = format!("{room}:{}", item.thread);
+        if key == self.comp.open_key() {
             self.draft = item.text;
             self.acts.reply = item.reply_to;
             self.comp.restore(&item.files);
-            self.comp.error = Some(outbox::error_text(&e));
+            self.comp.error = Some(outbox::error_text(error));
+        } else {
+            self.comp.keep_draft(&key, item.text, item.reply_to, &item.files);
         }
     }
 
@@ -1305,8 +1336,20 @@ impl App {
         x += 12.0 + 4.0;
         let g = ui.painter().layout_no_wrap(i18n::tr("Não enviada").into(), font.clone(), p.destructive);
         x += g.size().x;
-        ui.painter().galley(pos2(x - g.size().x, cy - g.size().y / 2.0), g, p.destructive);
+        let at = egui::Rect::from_min_size(pos2(x - g.size().x, cy - g.size().y / 2.0), g.size());
+        ui.painter().galley(at.min, g, p.destructive);
         x += 4.0;
+        // why (the web says only "Não enviada"): on hover, and in the line when the room refused it for good, since
+        // trying again would fail the same way
+        let error = item.error.as_deref().unwrap_or("failed");
+        let reason = outbox::error_text(error);
+        ui.interact(at, egui::Id::new(("outbox_reason", &item.client_id)), Sense::hover()).on_hover_text(&reason);
+        let retryable = outbox::retryable(error);
+        if !retryable {
+            let g = ui.painter().layout_no_wrap(reason, font.clone(), p.muted_fg);
+            ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g.clone(), p.muted_fg);
+            x += g.size().x + 4.0;
+        }
         // Button variant link, size sm, h-auto px-1 text-xs: foreground/80, hover foreground; Apagar muted
         let mut link = |ui: &mut egui::Ui, x: &mut f32, text: &str, color: Color32, key: &str| {
             let g = ui.painter().layout_no_wrap(text.into(), font.clone(), color);
@@ -1318,10 +1361,18 @@ impl App {
             *x = r.right() + 4.0;
             resp.clicked()
         };
-        let retry = link(ui, &mut x, i18n::tr("Tentar de novo"), p.foreground.gamma_multiply(0.8), "outbox_retry");
+        let (retry, edit) = if retryable {
+            (link(ui, &mut x, i18n::tr("Tentar de novo"), p.foreground.gamma_multiply(0.8), "outbox_retry"), false)
+        } else {
+            (false, link(ui, &mut x, i18n::tr("Editar"), p.foreground.gamma_multiply(0.8), "outbox_edit"))
+        };
         let discard = link(ui, &mut x, i18n::tr("Apagar"), p.muted_fg, "outbox_discard");
         if retry {
             self.outbox_retry(&item.client_id);
+        }
+        if edit {
+            self.outbox_edit(item);
+            ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
         }
         if discard {
             self.outbox.discard(&item.client_id);
@@ -1357,13 +1408,27 @@ impl App {
             let id = item.client_id.clone();
             self.outbox.push(&room, item);
             if demo == "failed" {
-                self.outbox.answer(&id, Err("offline".into()), false, Instant::now());
+                self.outbox.answer(&id, Err("offline".into()), |_, _| false, Instant::now());
             }
             self.to_bottom = true; // as a real send: the new row in view
         }
     }
 
     /// "Tentar de novo" on an unsent message.
+    /// A refused message back in the composer to fix: its text after what is there, its files, its reply when the
+    /// composer has none; the failed row goes.
+    fn outbox_edit(&mut self, item: &outbox::Item) {
+        if self.draft.trim().is_empty() {
+            self.draft = item.text.clone();
+        } else {
+            self.draft = format!("{}\n\n{}", self.draft.trim_end(), item.text);
+        }
+        self.acts.reply = self.acts.reply.or(item.reply_to);
+        self.comp.restore(&item.files);
+        self.comp.error = None;
+        self.outbox.discard(&item.client_id);
+    }
+
     pub(crate) fn outbox_retry(&mut self, client: &str) {
         if let Some((room, cmd)) = self.outbox.retry(client) {
             let thread = cmd["thread"].as_str().unwrap_or("main").to_string();

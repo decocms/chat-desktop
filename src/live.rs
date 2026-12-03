@@ -66,6 +66,8 @@ pub struct Extra {
     pub origins: Vec<Message>,
     /// The room socket is up (false while it reconnects).
     pub connected: bool,
+    /// The room's thread list came from the socket (not a cache): drafts of the threads not in it are orphans.
+    pub threads_known: bool,
     /// The room's polls by id (state `polls`, `poll` events): {id, question, options, multi, closed, author, votes}.
     pub polls: HashMap<String, Value>,
     /// The room's members (emails) and its owner: task owners to pick, who may close a poll.
@@ -155,6 +157,10 @@ struct Wire {
     origins: Vec<WMsg>,
     #[serde(default)]
     epics: Vec<WEpic>,
+    /// The thread list came from the room (a state with `epics`, an `epics` frame): drafts of threads not in it are
+    /// orphans only then.
+    #[serde(skip)]
+    epics_live: bool,
     #[serde(default)]
     doc: String,
     #[serde(default)]
@@ -378,6 +384,7 @@ impl Wire {
                 thread: thread.to_string(),
                 origins: self.origins.iter().filter(|o| !self.messages.iter().any(|m| m.id == o.id)).map(|m| self.message(m, &by_id)).collect(),
                 connected,
+                threads_known: self.epics_live,
                 polls: self.polls.clone(),
                 members: self.members.clone(),
                 owner: self.book.owner.clone(),
@@ -427,7 +434,7 @@ impl Wire {
             "closed" => msg(self, id).for_each(|m| m.choices = p["choices"].as_str().map(Into::into)),
             "delta" => msg(self, id).for_each(|m| m.text = p["text"].as_str().unwrap_or("").into()),
             "reactions" => msg(self, id).for_each(|m| m.reactions = p["reactions"].as_object().cloned()),
-            "epics" => self.epics = get(&p["epics"]).unwrap_or_default(),
+            "epics" => (self.epics, self.epics_live) = (get(&p["epics"]).unwrap_or_default(), true),
             "epicsPatch" => {
                 let mut have: HashMap<String, WEpic> = self.epics.drain(..).map(|e| (e.id.clone(), e)).collect();
                 for e in get::<Vec<WEpic>>(&p["changed"]).unwrap_or_default() {
@@ -964,7 +971,8 @@ impl<F: Fn(Out)> Worker<F> {
             for v in p.link.read() {
                 let (Some(t), None) = (v["method"].as_str(), v.get("id")) else { continue };
                 if t == "state" {
-                    if let Ok(w) = serde_json::from_value::<Wire>(v["params"].clone()) {
+                    if let Ok(mut w) = serde_json::from_value::<Wire>(v["params"].clone()) {
+                        w.epics_live = v["params"].get("epics").is_some();
                         p.complete = w.full.iter().cloned().collect();
                         p.wire = Some(w);
                         changed = true;
@@ -1049,7 +1057,8 @@ impl<F: Fn(Out)> Worker<F> {
                     let parsed = serde_json::from_value::<Wire>(p.clone());
                     trace(None, || format!("room {id}: state ({} messages) into Wire in {:.0} ms", p["messages"].as_array().map_or(0, Vec::len), at.elapsed().as_secs_f64() * 1000.0));
                     match parsed {
-                        Ok(w) => {
+                        Ok(mut w) => {
+                            w.epics_live = p.get("epics").is_some();
                             if self.thread != "main" {
                                 link.send(json!({"jsonrpc": "2.0", "method": "thread.open", "params": {"thread": self.thread}}));
                                 if !w.docs.contains_key(&self.thread) {
@@ -1187,6 +1196,16 @@ mod tests {
             "online": ["ana@x.test"], "full": ["e1"]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn the_thread_list_is_known_once_the_room_sent_it() {
+        let known = |w: &Wire| w.room("r1", &HashSet::new(), true, "main").live.unwrap().threads_known;
+        let mut w = wire();
+        assert!(!known(&w), "set where the state is read, not by serde");
+        let mut done = HashSet::new();
+        w.apply("epics", &json!({"epics": []}), &mut done);
+        assert!(known(&w));
     }
 
     #[test]
