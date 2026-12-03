@@ -459,6 +459,8 @@ struct App {
     room_menu: room_menu::RoomMenuUi,
     room_id: Option<String>,
     room: Option<Room>,
+    /// Whether each room's live connection was up when last seen (outbox.live_again fires on false → true).
+    room_connected: HashMap<String, bool>,
     /// Every visited room (memory LRU + disk), drawn on the click's frame while the socket refreshes it (rooms.rs).
     cache: rooms::Rooms,
     /// The live channel can't connect (no network): the foot says "Offline" and the rest is the cache.
@@ -715,6 +717,7 @@ impl App {
             rail_ui: folders::RailUi::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default()),
             room_id,
             room,
+            room_connected: HashMap::new(),
             cache: rooms_cache,
             offline: false,
             expired: false,
@@ -1087,7 +1090,13 @@ impl App {
                     }
                     self.me = e;
                 }
-                Ev::Online(on) => self.offline = !on,
+                Ev::Online(on) => {
+                    self.offline = !on;
+                    // the socket went down: every room's next connected copy is a reconnect (its one retry)
+                    if !on {
+                        self.room_connected.values_mut().for_each(|c| *c = false);
+                    }
+                }
                 Ev::Expired(true) => self.outbox.offline(),
                 Ev::Expired(false) => (self.login.waiting, self.login.error) = (false, None),
                 Ev::LoginFailed(e) => (self.login.waiting, self.login.error) = (false, Some(e)),
@@ -1154,10 +1163,14 @@ impl App {
                 Ev::Room(r) => {
                     // the room's copies take the unsent rows' place; live again (a reconnect, a relaunch): what was
                     // sending or failed on the connection goes once more (outbox.rs)
-                    let me = self.me_email();
+                    // this room's own `me` (self.room is still the one before it)
+                    let me = r.live.as_ref().map(|l| l.me.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| self.me.clone());
                     self.outbox.settle(&r.room_id, &r.messages, &me);
-                    let connected = |room: Option<&Room>| room.and_then(|r| r.live.as_ref()).is_some_and(|l| l.connected);
-                    if connected(Some(&r)) && !connected(self.room.as_ref().filter(|o| o.room_id == r.room_id)) {
+                    // the one automatic retry: when this room's connection comes (back) up, not on a switch between
+                    // rooms that were connected all along
+                    let connected = r.live.as_ref().is_some_and(|l| l.connected);
+                    let was = self.room_connected.insert(r.room_id.clone(), connected).unwrap_or(false);
+                    if connected && !was {
                         for cmd in self.outbox.live_again(&r.room_id) {
                             self.post(r.room_id.clone(), cmd);
                         }
@@ -1315,6 +1328,10 @@ impl App {
         if !self.outbox.has(client) {
             self.sending = false;
             if let Err(e) = r {
+                // an expired session already says so in the composer's bar ("Entrar de novo")
+                if e == "offline" && self.expired {
+                    return;
+                }
                 self.error = Some(if e == "offline" { "sem conexão com a sala agora: tente de novo".into() } else { format!("sala: {e}") });
             }
             return;
@@ -1331,6 +1348,14 @@ impl App {
             let key = format!("{room}:{thread}");
             if key == open { open_empty } else { comp.draft_empty(&key) }
         };
+        // without the live channel (DECO_LIVE=0, or before it is up) the re-read has no client_id to settle on: the
+        // room's ok is the settle
+        let live = |room: &str| self.room.as_ref().filter(|x| x.room_id == room).is_some_and(|x| x.live.is_some());
+        let unlive = r.is_ok() && self.outbox.room_of(client).is_some_and(|room| !live(&room));
+        if unlive {
+            self.outbox.discard_sent(client);
+            return;
+        }
         if let outbox::Answered::PutBack(room, item, e) = self.outbox.answer(client, r, empty, Instant::now()) {
             self.put_back(&room, item, &e);
         }
