@@ -1,5 +1,5 @@
 #!/bin/bash
-# The menu built in Rust (DECO_TRAY_MENU=1, src/tray_menu.rs + src/app_update.rs) end to end, with bench/fake-core.sh as
+# The menu built in Rust (the default, src/tray_menu.rs + src/app_update.rs) end to end, with bench/fake-core.sh as
 # the core and a loopback "origin" (python3's http.server over a temp folder: /api/tray/latest and a fake setup.sh that
 # only writes a line and exits 1). Temp HOME and CLI folder: never the person's session, the real CLI, setup.sh or
 # /Applications. macOS (the scripted steps run on the root window; Linux and Windows run the unit tests).
@@ -8,7 +8,7 @@
 # update → Instalando… → setup.sh ran with the full PATH and logged → "A instalação do app parou. Tentar de novo";
 # "Entrar no deco.chat…" runs the CLI's `login` (the icon lights); quit stops the core. Then an update's
 # app-updated.json: "Atualizado" (read before the core starts), back to "Procurar atualizações" after 30 s.
-# Then the panel's PNG, light and dark, in bench/out/tray-menu/.
+# Then DECO_TRAY_MENU=0 (the core's menu, clicks to the core) and the panel's PNG, light and dark, in bench/out/tray-menu/
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
@@ -40,7 +40,7 @@ ORIGIN=http://127.0.0.1:$(cat "$OUT/port")
 # run <name> <steps> [extra env…]: the app with the fake core, until its last step quits it (90 s at most)
 run() {
   local NAME=$1 STEPS=$2; shift 2
-  env DECO_TRAY_MENU=1 DECO_CHAT_TRAY_CORE="sh $ROOT/bench/fake-core.sh" FAKE_CORE_LOG="$OUT/$NAME.core.log" FAKE_CORE_UPDATE=0 \
+  env DECO_CHAT_TRAY_CORE="sh $ROOT/bench/fake-core.sh" FAKE_CORE_LOG="$OUT/$NAME.core.log" FAKE_CORE_UPDATE=0 \
     HOME="$OUT/home" VIBEBOOK_HOME="$OUT/cli" DECO_ORIGIN="$ORIGIN" DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_CLICK="$STEPS" "$@" \
     "$APP" > "$OUT/$NAME.log" 2>&1 &
   local PID=$! end=$((SECONDS+90))
@@ -76,10 +76,17 @@ check "$L" "| Procurando atualizações… |" "check: Procurando…"
 if grep -q "app-updated.json was still there" "$OUT/updated.core.log"; then echo "FAIL: the core saw app-updated.json"; FAIL=1; else echo "ok: app-updated.json read before the core started"; fi
 [ -e "$OUT/cli/app-updated.json" ] && { echo "FAIL: app-updated.json not deleted"; FAIL=1; }
 
+# the escape hatch: DECO_TRAY_MENU=0 draws the core's menu and sends it every click, as before
+run off desktop:browser,row,quit DECO_TRAY_MENU=0 FAKE_CORE_UPDATE=1
+if grep -q "tray: menu \[" "$OUT/off.log"; then echo "FAIL: DECO_TRAY_MENU=0 still built the menu"; FAIL=1; else echo "ok: DECO_TRAY_MENU=0: the core's menu"; fi
+check "$OUT/off.core.log" '{"click":"open"}' "DECO_TRAY_MENU=0: the browser item goes to the core as open"
+check "$OUT/off.core.log" '{"click":"update"}' "DECO_TRAY_MENU=0: the foot's row sends the core's update"
+check "$OUT/off.core.log" '{"click":"quit"}' "DECO_TRAY_MENU=0: quit goes to the core"
+
 printf '{"access_token":"ana@example.test:fake:test","origin":"http://127.0.0.1:9"}' > "$OUT/cli/session.json"
 echo '{"version":"9.9.9","tag":"v9.9.9","assets":{}}' > "$OUT/origin/api/tray/latest"
 for THEME in light dark; do
-  env DECO_TRAY_MENU=1 DECO_CHAT_TRAY_CORE="sh $ROOT/bench/fake-core.sh" FAKE_CORE_UPDATE=0 HOME="$OUT/home" VIBEBOOK_HOME="$OUT/cli" \
+  env DECO_CHAT_TRAY_CORE="sh $ROOT/bench/fake-core.sh" FAKE_CORE_UPDATE=0 HOME="$OUT/home" VIBEBOOK_HOME="$OUT/cli" \
     DECO_ORIGIN="$ORIGIN" DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo DECO_THEME=$THEME DECO_SCREENSHOT="$OUT/panel-$THEME.png" \
     "$APP" > "$OUT/panel-$THEME.log" 2>&1 &
   PID=$! end=$((SECONDS+60))

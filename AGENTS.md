@@ -117,8 +117,8 @@ In this repo:
 - Shipping: this repo releases itself (`.github/workflows/release.yml`): a merge that raises `Cargo.toml`'s version
   publishes deco.chat `v<version>` here, and installed apps offer it within minutes. A merge without a bump ships with
   the next one, so `main` must always be releasable. How to release: "Release / deploy" above.
-- Flags: `DECO_TRAY_MENU=1` (the menu bar menu built in Rust, `src/tray_menu.rs`; off by default for one release: the
-  CLI's menu stays the default). Other `DECO_*` variables are for scripted runs only. For a per-person flag, read the
+- Flags: none at run time. `DECO_TRAY_MENU=0` is an escape hatch (the CLI's menu instead of the one built in Rust,
+  `src/tray_menu.rs`, which is the default). Other `DECO_*` variables are for scripted runs only. For a per-person flag, read the
   server's `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
   no branch protection, so nothing stops a red merge. cubic does not review a push that rewrites the branch: after a
@@ -381,7 +381,7 @@ In this repo:
   while the core's menu has an update line a click acts on (`update` enabled: install or try again; `relaunch`); a click
   sends that id to the core. Hide/show go through the app's hide/unhide, not the window's order: for an app that is not
   active, ordering the window alone did not match the window server's list (mac.rs).
-  With `DECO_TRAY_MENU=1` the menu is built here (`Tray::own`, tray_menu.rs + app_update.rs) and the core is only the
+  By default (`DECO_TRAY_MENU=0`: the core's menu, as described above) the menu is built here (`Tray::own`, tray_menu.rs + app_update.rs) and the core is only the
   agents' supervisor: it still runs as `watch --menu` (it ends when our stdin closes), its menu lines are read and
   ignored, its end still quits the app (so the agents' supervisor never stops unseen), and the clicks are ours: open shows the window, "Abrir no
   navegador" opens the origin, `check`/`update`/`relaunch` are app_update.rs's, `login` runs the CLI's `login` (the
@@ -392,7 +392,7 @@ In this repo:
   CLI (the CLI's linkCli, owner apps only). The menu is redrawn when it changes (a frame every 15 s while hidden, as the
   core's lines did) and each change is logged (`tray: menu [...]`). `Tray::set_person` (each frame) gives it the
   window's signed-in person.
-- `src/tray_menu.rs` (flag on): the menu as the CLI's `menuCore` writes it (`tray::Item`s: panel.rs, Linux's text menu and
+- `src/tray_menu.rs`: the menu as the CLI's `menuCore` writes it (`tray::Item`s: panel.rs, Linux's text menu and
   the foot's Nova versão row take it unchanged), pure and unit-tested: the person's account (the window's login) and
   `deco.chat X` (information), "Entrar no deco.chat…" while the CLI (agents) has no `session.json` (the icon is lit
   only with one), the update line, Abrir o deco.chat, "Sair da conta" with a person session, Sair. Update line:
@@ -401,9 +401,8 @@ In this repo:
   Tentar de novo (setup.sh ended without replacing the app); Reabrir para concluir a atualização · deco.chat X (macOS:
   a newer Info.plist on disk). A check without a click at start and every 4 h only lights the install line; 5 min
   after setup.sh started with this app still running, it checks again. No CLI steps: on macOS the app's binary is the
-  CLI, on Linux the person's npm CLI is theirs, the agents' login stays the CLI's. Rollout (proposed, core change): a
-  per-person `tray_menu` flag in decocms/chat `src/flags.ts`, read from `/api/me` `flags` beside the env.
-- `src/app_update.rs` (flag on): `fetch_latest` (`GET <origin>/api/tray/latest` straight over HTTPS, 15 s, `{version}`
+  CLI, on Linux the person's npm CLI is theirs, the agents' login stays the CLI's. `DECO_TRAY_MENU=0` turns it off (the CLI's menu).
+- `src/app_update.rs`: `fetch_latest` (`GET <origin>/api/tray/latest` straight over HTTPS, 15 s, `{version}`
   x.y.z), the install (`how`): macOS = the server's setup.sh exactly as the CLI runs it (`setup_command`, downloaded to
   a file first), detached with `setsid` (setup.sh kills every process under the app's Contents/MacOS), the PATH of
   `agent_path` (the CLI's agentDirs), `DECO_CHAT_APP` = the installed app (`owner_app`, else empty), output in
@@ -439,7 +438,7 @@ In this repo:
   dot for news); "N mensagens em 14 dias" with a 14-bar sparkline (your messages counted off the main thread in the rooms
   this computer keeps: rooms.rs memory + disk; no server endpoint gives it); one grey line of numbers (rooms you're in,
   online in the rooms shown live (open or warm), agents at work, `+N @<domain>` from `GET /api/org/rooms`, ≤50); Limites when
-  your agent reported them; then the core's menu (or, with `DECO_TRAY_MENU=1`, the one built here) item by item (`menu_rows`: the core's order, our "Abrir no navegador"
+  your agent reported them; then the menu (the one built here; with `DECO_TRAY_MENU=0` the core's) item by item (`menu_rows`: the core's order, our "Abrir no navegador"
   after its open, separators kept, a disabled item grey, `checked` as ✓, anything the core adds later drawn the same).
   A row's click is `Action::Menu(id)` → `Tray::menu_click`, the text menu's own path (open shows this window, the
   browser item sends the core's open, the rest go to the core as `{"click":id}`). The update line is one row in every
@@ -576,8 +575,7 @@ In this repo:
 - Menu bar panel: no server endpoint for message stats (the chart counts the rooms cached on this computer, newest 400
   messages a room, 30 rooms); "online" is only the rooms shown live (open or warm); waits aren't cached, so offline it shows none;
   focus-loss close and the icon's real click rect are unverified by scripts (they can't click the menu bar).
-- Menu built in Rust (`DECO_TRAY_MENU=1`): the flag is an environment variable only (an app opened by setup.sh or
-  the LaunchAgent doesn't have it: the server flag is the rollout); the core still writes (and its quiet check still
+- Menu built in Rust: the core still writes (and its quiet check still
   reads) its own menu and update state, ignored (it installs nothing without a click);
   the language is the app's (`LANG`, no `AppleLocale` like the CLI's); "Sair da conta" leaves the window on the
   expired session's "Entrar de novo" bar (its words say expired); a real setup.sh run was not tested (only the fake
@@ -648,15 +646,15 @@ bench/session-expiry.sh                               # the session expiring, ag
 #   (clicks it; the script answers the loopback callback) → live again without a relaunch. bench/out/session/<mode>-<theme>/
 DECO_PERSON_FILE=bench/out/.home/person.json cargo run  # the person session in that 0600 file (tests)
 cargo run -- --menu-bar                               # starts in the menu bar only (DECO_START_HIDDEN=1 too): what a LaunchAgent runs
-DECO_CHAT_TRAY_CORE="sh bench/fake-core.sh" FAKE_CORE_LOG=/tmp/clicks.log VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 \
-  DECO_ROOM=x DECO_SKELETON=1 DECO_SCREENSHOT=/tmp/x.png cargo run   # the foot's update row from a fake core (never run the real one in tests)
+DECO_TRAY_MENU=0 DECO_CHAT_TRAY_CORE="sh bench/fake-core.sh" FAKE_CORE_LOG=/tmp/clicks.log VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 \
+  DECO_ROOM=x DECO_SKELETON=1 DECO_SCREENSHOT=/tmp/x.png cargo run   # <fake-core env>: the core's menu (=0); the foot's update row from it (never run the real core in tests)
 DECO_TRAY_CLICK=close,open,close,reopen,desktop:browser,row,quit <fake-core env> cargo run  # one step every 3 s; the core logs clicks
 DECO_TRAY_CLICK=close,panel,wait,panel,quit <fake-core env> cargo run   # the panel over a hidden window (logs main window state)
 <bench env> DECO_TRAY_PANEL=1 DECO_THEME=dark DECO_SCREENSHOT=/tmp/p.png cargo run   # the menu bar panel's PNG
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_CHAT_TRAY_CORE="sh bench/fake-core.sh" FAKE_CORE_UPDATE=0 \
   DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo DECO_THEME=light DECO_SCREENSHOT=/tmp/p.png cargo run   # the panel with sample data, no server
 DECO_TRAY_CLICK=close,right,panel:check,wait,right,left,panel:open,close,right,panel:quit <fake-core env> cargo run  # right click = the panel
-DECO_TRAY_MENU=1 <fake-core env> cargo run              # the menu built in Rust (tray_menu.rs), the core's lines ignored
+DECO_TRAY_MENU=0 <fake-core env> cargo run              # the CLI's menu (the escape hatch); by default the one built in Rust
 bench/tray-menu.sh                                     # the Rust menu end to end: loopback origin, fake setup.sh, fake core, panel PNGs
 LANG=en_US.UTF-8 cargo run                            # English UI (pt-BR when the locale is Portuguese or unset)
 DECO_ORIGIN=http://127.0.0.1:8797 DECO_NO_BROWSER=1 cargo run -- post-me …  # against a local chat Worker

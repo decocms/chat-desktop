@@ -2019,7 +2019,7 @@ impl App {
             tray::show(ctx, focus);
         }
         self.tray_test(ctx);
-        // the menu built here (DECO_TRAY_MENU=1) shows the person signed in in this window (DECO_TRAY_PANEL=demo: a sample)
+        // the menu built here (the default) shows the person signed in in this window (DECO_TRAY_PANEL=demo: a sample)
         let person = if std::env::var("DECO_TRAY_PANEL").is_ok_and(|v| v == "demo") {
             Some("ana@example.test".to_string())
         } else {

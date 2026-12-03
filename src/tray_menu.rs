@@ -1,5 +1,5 @@
-//! The menu bar menu built here, not by the CLI (behind `DECO_TRAY_MENU=1`; off, the CLI's `watch --menu` draws it as
-//! before). The same items and update states as decocms/chat cli/deco-chat.ts `menuCore`, as `tray::Item`s, so the panel
+//! The menu bar menu built here, not by the CLI (on by default; `DECO_TRAY_MENU=0` is the escape hatch: the CLI's
+//! `watch --menu` draws it as before). The same items and update states as decocms/chat cli/deco-chat.ts `menuCore`, as `tray::Item`s, so the panel
 //! (panel.rs), Linux's text menu and the sidebar's "Nova versão" row take it as they took the core's:
 //! - the account (the person's: the window's login), the version (`deco.chat X`), both information only;
 //! - "Entrar no deco.chat…" while the CLI has no session (the agents' login: tray.rs runs the bundled `deco-chat login`);
@@ -21,9 +21,13 @@ pub const QUIET_EVERY: Duration = Duration::from_secs(4 * 3600);
 /// setup.sh started and no new app replaced this one by then: check again.
 pub const RECHECK_AFTER: Duration = Duration::from_secs(5 * 60);
 
-/// The flag: the menu is built here. Off by default for one release; `DECO_TRAY_MENU=1` turns it on (tests, by hand).
+/// The menu is built here unless `DECO_TRAY_MENU=0` (the escape hatch: the CLI's menu, as before).
 pub fn enabled() -> bool {
-    std::env::var("DECO_TRAY_MENU").is_ok_and(|v| v == "1")
+    enabled_by(std::env::var("DECO_TRAY_MENU").ok().as_deref())
+}
+
+fn enabled_by(v: Option<&str>) -> bool {
+    v.is_none_or(|v| v.trim() != "0")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -242,6 +246,13 @@ mod tests {
 
     fn both() -> Who {
         Who { person: Some("ana@example.test".into()), cli: Some("ana@example.test".into()) }
+    }
+
+    #[test]
+    fn on_unless_turned_off() {
+        assert!(enabled_by(None), "on by default");
+        assert!(enabled_by(Some("1")) && enabled_by(Some("")));
+        assert!(!enabled_by(Some("0")) && !enabled_by(Some(" 0")), "DECO_TRAY_MENU=0: the CLI's menu");
     }
 
     #[test]

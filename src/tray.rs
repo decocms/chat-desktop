@@ -6,7 +6,7 @@
 //! that "open" (the core opens its own server). The core's stdout ending (Sair, a crash) quits the app. A click on the
 //! icon, left or right, opens the panel (panel.rs), which draws the core's menu items itself; Linux (ksni) keeps the
 //! text menu.
-//! With `DECO_TRAY_MENU=1` (tray_menu.rs, off by default for one release) the menu is built here instead: the core
+//! By default (tray_menu.rs; `DECO_TRAY_MENU=0` goes back to the core's menu) the menu is built here instead: the core
 //! still runs as `watch --menu` (the agents' supervisor; it ends when our stdin closes) but its menu lines are ignored,
 //! its clicks are ours (the update: app_update.rs; "Entrar": the bundled `deco-chat login`; "Sair da conta": the
 //! person's logout). Its end still quits the app.
@@ -263,7 +263,7 @@ pub struct Tray {
     /// The menu as drawn (without our "Abrir no navegador"): the core's last one, or the one built here.
     pub menu: Vec<Item>,
     lit: Option<bool>,
-    /// The menu built here (`DECO_TRAY_MENU=1`); None: the core's.
+    /// The menu built here (the default); None: the core's (`DECO_TRAY_MENU=0`).
     own: Option<Own>,
     /// What the next tick does (a click that quits: Reabrir, Sair).
     pending: Option<Act>,
@@ -481,7 +481,7 @@ impl Tray {
             #[cfg(target_os = "macos")]
             link_own_cli();
             let exe_dir = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf())).unwrap_or_default();
-            eprintln!("tray: the menu is built here (DECO_TRAY_MENU=1)");
+            eprintln!("tray: the menu is built here (DECO_TRAY_MENU=0: the CLI's)");
             Own::new(ctx, &app_version(&exe_dir), updated)
         });
         let mut child = match cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn() {

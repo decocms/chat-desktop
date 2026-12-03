@@ -1,4 +1,4 @@
-//! The app's own update, for the menu built in Rust (tray_menu.rs, behind `DECO_TRAY_MENU=1`): what the CLI's
+//! The app's own update, for the menu built in Rust (tray_menu.rs; on unless `DECO_TRAY_MENU=0`): what the CLI's
 //! `watch --menu` does today (decocms/chat cli/deco-chat.ts `menuCore`, cli/cliUpdate.ts), ported without its CLI
 //! steps. It reads the newest release from `<origin>/api/tray/latest` (straight over HTTPS, no hub) and installs it:
 //! - macOS: the server's `setup.sh`, as the CLI runs it (`setup_command`: downloaded to a file first, so a failed
