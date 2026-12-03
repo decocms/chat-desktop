@@ -183,6 +183,9 @@ impl Probe {
             "shot_edit" => Some([wait(30), tap("composer"), wait(2), steps(key(Key::ArrowUp, Modifiers::NONE)), wait(6)].concat()),
             // links to this app typed in the composer (DECO_PROBE_TEXT): their chips
             "shot_links_composer" => Some([wait(30), tap("composer"), text(&std::env::var("DECO_PROBE_TEXT").unwrap_or_default()), wait(90)].concat()),
+            // a poll on screen (seeded on the server): its first option hovered; once voted (on the server), the other hovered
+            "shot_poll_hover" => Some([wait(30), vec![Step::Hover("vote_0")], wait(30)].concat()),
+            "shot_poll_vote" => Some([wait(30), vec![Step::Hover("vote_1")], wait(30)].concat()),
             "shot_poll" => Some([wait(30), tap("composer_more"), wait(3), tap("composer_poll"), wait(6)].concat()),
             "composer_mention" => Some([tap("composer"), text("@ro"), wait(3), enter(), wait(2)].concat()),
             "composer_draft_per_thread" => Some(
@@ -274,6 +277,7 @@ impl Probe {
                 Some(vec![])
             }
             None => {
+                eprintln!("probe: {name} never appeared");
                 self.missing.get_or_insert(name); // never appeared: the verdict says what is missing
                 Some(vec![])
             }

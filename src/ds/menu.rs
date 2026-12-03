@@ -256,7 +256,10 @@ impl MenuUi<'_> {
             painter.multiply_opacity(0.5);
         }
         let open_sub = item.sub && self.st.sub == Some(i);
-        let (fill, fg, icon_c) = item_colors(item.destructive, hl || open_sub, self.c, self.dark);
+        // the highlight comes and goes in 150 ms (COLOR_SECS, ease)
+        let t = super::motion::tween(self.ui.ctx(), self.ui.id().with(("menu_row_hl", i)), if hl || open_sub { 1.0 } else { 0.0 }, super::motion::COLOR_SECS, super::motion::EASE);
+        let (rest, on) = (item_colors(item.destructive, false, self.c, self.dark), item_colors(item.destructive, true, self.c, self.dark));
+        let (fill, fg, icon_c) = (rest.0.lerp_to_gamma(on.0, t), rest.1.lerp_to_gamma(on.1, t), rest.2.lerp_to_gamma(on.2, t));
         painter.rect_filled(rect, self.kind.item_radius(), fill);
         let cy = rect.center().y;
         if let Some(on) = item.checked {

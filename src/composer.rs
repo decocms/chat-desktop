@@ -910,8 +910,9 @@ impl App {
                                     if sel && moved {
                                         resp.scroll_to_me(None);
                                     }
-                                    if sel || resp.hovered() {
-                                        ui.painter().rect_filled(r, radius::LG, p.accent);
+                                    let t = crate::ds::motion::tween(ui.ctx(), egui::Id::new(("composer_pick_hl", i)), if sel || resp.hovered() { 1.0 } else { 0.0 }, crate::ds::motion::COLOR_SECS, crate::ds::motion::EASE);
+                                    if t > 0.0 {
+                                        ui.painter().rect_filled(r, radius::LG, p.accent.gamma_multiply(t));
                                     }
                                     let x = r.left() + 8.0;
                                     let lead_rect = egui::Rect::from_min_size(pos2(x, r.center().y - lead / 2.0), Vec2::splat(lead));
@@ -1194,10 +1195,14 @@ pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, 
             if search.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 pick = picks.first().map(|(e, _)| *e);
             }
+            // always the grid's height (max-h-60), found or not, so the popover never jumps
             if picks.is_empty() {
+                let (r, _) = ui.allocate_exact_size(vec2(inner_w, 240.0), Sense::hover());
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Nenhum emoji encontrado"), FontId::proportional(14.0), p.muted_fg);
                 return;
             }
             egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                ui.set_min_height(240.0);
                 let cols = ((inner_w + 4.0) / (38.0 + 4.0)).floor().max(1.0);
                 // under the row's width, so float rounding never wraps at cols - 1
                 let cell = vec2(((inner_w - (cols - 1.0) * 4.0) / cols - 0.5).floor(), 36.0);
@@ -1205,8 +1210,9 @@ pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, 
                     ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                     for (i, (e, name)) in picks.iter().enumerate() {
                         let (r, resp) = ui.allocate_exact_size(cell, Sense::click());
-                        if resp.hovered() {
-                            ui.painter().rect_filled(r, radius::BUTTON, p.accent);
+                        let t = crate::ds::motion::tween(ui.ctx(), egui::Id::new((key, "emoji_hl", i)), if resp.hovered() { 1.0 } else { 0.0 }, crate::ds::motion::COLOR_SECS, crate::ds::motion::EASE);
+                        if t > 0.0 {
+                            ui.painter().rect_filled(r, radius::BUTTON, p.accent.gamma_multiply(t));
                         }
                         emoji::paint(ui, egui::Rect::from_center_size(r.center(), Vec2::splat(20.0)), e);
                         if i == 0 {

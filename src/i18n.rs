@@ -200,6 +200,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Mais reações", "More reactions"),
     ("Reagir com {emoji}", "React with {emoji}"),
     ("Sala privada", "Private room"),
+    ("Nenhum emoji encontrado", "No emoji found"),
     ("Chat da call", "Call chat"),
     ("em", "in"),
     ("Tirar sua reação {emoji}", "Remove your {emoji} reaction"),
