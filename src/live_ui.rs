@@ -220,20 +220,24 @@ fn agent_face(ui: &egui::Ui, painter: &egui::Painter, tile: Rect, kind: &str, em
 }
 
 /// The open "Visto por" popover (one in the room at a time, web MessageFooter's `open.id`): which footer, opened by a
-/// click (it stays) or by the pointer (it closes 180 ms after the pointer leaves the faces and the popover), or
-/// dismissed (Esc, a press outside, a second click).
+/// click (it stays) or by the pointer (after OPEN_DELAY on the faces; it closes CLOSE_DELAY after the pointer leaves
+/// both the faces and the popover), or dismissed (Esc, a press outside, a second click). `rect` is the popover's while
+/// it is on screen, and only then: the hover bridge never reopens it from where it used to be.
 #[derive(Clone, Copy, Default)]
 struct SeenPop {
     id: Option<egui::Id>,
     opened: bool,
     dismissed: bool,
     inside: bool,
+    entered_at: Option<f64>,
     left_at: Option<f64>,
     rect: Option<Rect>,
 }
 
-/// MessageFooter's hover intent (CLOSE_DELAY).
+/// MessageFooter's hover intent (CLOSE_DELAY), and the hover's wait before it opens (a pointer passing over the faces
+/// opens nothing).
 const CLOSE_DELAY: f64 = 0.18;
+const OPEN_DELAY: f64 = 0.12;
 
 /// The footer painted right-aligned on the 24 px line `rect` (the message body's width): ack lines, then the faces
 /// (a ghost button that opens "Visto por"). `key`: the message's id. Returns the left edge of what it painted, so the
@@ -340,18 +344,19 @@ fn seen_popover(ui: &egui::Ui, fid: egui::Id, resp: &egui::Response, f: &Footer,
     let sid = egui::Id::new("seen_popover");
     let mut s = ctx.data(|d| d.get_temp::<SeenPop>(sid)).unwrap_or_default();
     let now = ctx.input(|i| i.time);
-    let mine = s.id == Some(fid);
-    // the wrapper's 8 pt toward the faces is the hover bridge
-    let over = resp.hovered() || (mine && ctx.pointer_hover_pos().is_some_and(|q| s.rect.is_some_and(|r| r.expand(8.0).contains(q))));
-    if over {
-        if !(mine && s.inside) {
-            // entering: this footer claims the popover, and a dismissal is forgotten
-            s = SeenPop { id: Some(fid), opened: mine && s.opened, rect: if mine { s.rect } else { None }, ..Default::default() };
-        }
-        s.inside = true;
+    let was_mine = s.id == Some(fid);
+    // on screen last frame: its rect, with the wrapper's 8 pt toward the faces as the hover bridge
+    let was_shown = was_mine && s.rect.is_some();
+    let bridge = was_shown && ctx.pointer_hover_pos().is_some_and(|q| s.rect.is_some_and(|r| r.expand(8.0).contains(q)));
+    let over = resp.hovered() || bridge;
+    if over && !(was_mine && s.inside) {
+        // entering: this footer claims the popover, and a dismissal is forgotten (web pointerenter)
+        s = SeenPop { id: Some(fid), opened: was_mine && s.opened, inside: true, entered_at: Some(now), rect: if was_mine { s.rect } else { None }, ..Default::default() };
+    } else if over {
         s.left_at = None;
-    } else if mine && s.inside {
+    } else if was_mine && s.inside {
         s.inside = false;
+        s.entered_at = None;
         s.left_at = Some(now);
     }
     if resp.clicked() {
@@ -360,11 +365,13 @@ fn seen_popover(ui: &egui::Ui, fid: egui::Id, resp: &egui::Response, f: &Footer,
         s.dismissed = !s.opened;
     }
     let mine = s.id == Some(fid);
-    let lingering = s.left_at.is_some_and(|at| now - at < CLOSE_DELAY);
-    if mine && lingering {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(CLOSE_DELAY));
+    let waiting = s.inside && !was_shown && s.entered_at.is_some_and(|at| now - at < OPEN_DELAY);
+    let lingering = was_shown && !s.inside && s.left_at.is_some_and(|at| now - at < CLOSE_DELAY);
+    if mine && (waiting || lingering) {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(if waiting { OPEN_DELAY } else { CLOSE_DELAY }) / 2);
     }
-    let shown = mine && !s.dismissed && (s.opened || s.inside || lingering);
+    let shown = mine && !s.dismissed && (s.opened || (s.inside && !waiting) || lingering);
+    s.rect = None;
     if shown {
         let rows = seen_rows(f, live);
         let inner = seen_width(ui, &rows);
@@ -380,6 +387,8 @@ fn seen_popover(ui: &egui::Ui, fid: egui::Id, resp: &egui::Response, f: &Footer,
             s.dismissed = true;
             s.opened = false;
         }
+    } else if !s.inside {
+        s.left_at = None;
     }
     if mine {
         ctx.data_mut(|d| d.insert_temp(sid, s));

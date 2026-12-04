@@ -5015,7 +5015,9 @@ impl App {
         if self.editing(m.id) && !origin {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
         }
-        let over_row = ui.rect_contains_pointer(r.rect);
+        // a popover, menu or card over the row (web: their own layer) takes the hover: no grey, no bar under it
+        let under_float = pointer.and_then(|q| ui.ctx().layer_id_at(q)).is_some_and(|l| l.order >= egui::Order::Foreground);
+        let over_row = ui.rect_contains_pointer(r.rect) && !under_float;
         if !origin && !self.editing(m.id) {
             self.pin_toolbar(ui, m.id, over_row, in_bar);
         }
