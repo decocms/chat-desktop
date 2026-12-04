@@ -53,6 +53,7 @@ mod bridge;
 mod switcher;
 mod panel;
 mod panels;
+mod parity;
 mod people;
 mod person;
 mod probe;
@@ -2927,6 +2928,7 @@ impl App {
         let ctx = ui.ctx().clone();
         self.back_input(&ctx);
         self.hits.clear();
+        parity::clear(&ctx);
         self.nav_frame(&ctx);
         let p = palette(&ctx);
         apply_visuals(&ctx, &p);
@@ -3781,10 +3783,12 @@ impl App {
                     // the filter chips' labels at 13 px (Rafael's call: a step under the 14 px rows)
                     let font = ds::font(13.0, ds::weight::REGULAR);
                     let mut x = bl;
+                    let mut row = egui::Rect::NOTHING;
                     for (key, label) in &chips {
                         let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), p.foreground).size().x;
                         let cell = egui::Rect::from_min_size(pos2(x, bar_y), vec2(w + 24.0, bar_h));
                         x = cell.right() + 4.0;
+                        row = row.union(cell);
                         let on = self.filter == *key;
                         let resp = ui.interact(cell, egui::Id::new(("inbox_chip", *key)), Sense::click()).on_hover_cursor(ptr);
                         let (fill, ink) = if on {
@@ -3800,6 +3804,7 @@ impl App {
                             self.filter = key;
                         }
                     }
+                    parity::mark(ui, "sidebar.chips", row); // web [data-sidebar-inbox] [role=tablist]
                     // 🔍 then 📌: as tall as the chips, rounded-lg, muted until hover (the pin's pressed state is inverted)
                     let pin_r = egui::Rect::from_min_size(pos2(br - bar_h, bar_y), Vec2::splat(bar_h));
                     let search_r = pin_r.translate(vec2(-(bar_h + 2.0), 0.0));
@@ -5407,6 +5412,7 @@ impl App {
                             photo = drawn.then_some(rect);
                             rect
                         };
+                        parity::mark(ui, "message.avatar", rect); // a photo or a tile: masked by the parity checks
                         if dm_with {
                             let r = ui.interact(rect, ui.id().with(("author_dm", m.id)), Sense::click());
                             open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(dm_tip.as_str()).clicked();
@@ -5431,19 +5437,24 @@ impl App {
                                     (name.clone(), p.foreground)
                                 };
                                 let label = egui::Label::new(RichText::new(label).font(semibold(14.0)).color(color));
-                                if dm_with {
+                                let name_r = if dm_with {
                                     let r = ui.add(label.sense(Sense::click()));
+                                    let rect = r.rect;
                                     open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(dm_tip.as_str()).clicked();
+                                    rect
                                 } else {
-                                    ui.add(label);
-                                }
+                                    ui.add(label).rect
+                                };
+                                parity::mark(ui, "message.author", name_r); // web [data-message-author]
                                 if m.tag.as_deref() == Some("done") {
                                     live_ui::badge(ui, "entregue", p.success, p);
                                 }
                                 let r = ui.label(RichText::new(&hhmm).size(12.0).color(p.muted_fg));
+                                parity::mark(ui, "message.time", r.rect);
                                 if let Some(t) = time {
                                     ui.add_space(-4.0);
-                                    ui.label(RichText::new(zone(&t)).size(10.0).color(p.muted_fg));
+                                    let z = ui.label(RichText::new(zone(&t)).size(10.0).color(p.muted_fg));
+                                    parity::mark(ui, "message.time", r.rect.union(z.rect));
                                     r.ds_tooltip(t.format("%d/%m/%Y %H:%M").to_string());
                                 }
                                 // "14:21 · via Decochat for iOS": where its author sent it from, when they showed it; an
@@ -5465,7 +5476,8 @@ impl App {
                         } else if agent || is_vibe {
                             md::chat(ui, &text, p);
                         } else if !text.is_empty() {
-                            md::person(ui, &text, p);
+                            let r = md::person(ui, &text, p);
+                            parity::mark(ui, "message.text", r); // web [data-rich-content], its text's box
                         }
                         if m.edited && !m.deleted {
                             ui.label(RichText::new("(editada)").size(12.0).color(p.muted_fg));
@@ -5524,6 +5536,7 @@ impl App {
             });
         let r = row.response;
         self.hits.insert("message".into(), r.rect);
+        parity::mark(ui, "message.row", r.rect); // web article[data-chat-message], the newest drawn
         if let Some(rect) = photo {
             self.hits.insert("author_photo".into(), rect);
         }
@@ -5779,6 +5792,7 @@ impl App {
                     }
                 }
                 save_png(&path, &image);
+                parity::dump(ctx, &path, &self.hits);
                 std::process::exit(0);
             }
         }

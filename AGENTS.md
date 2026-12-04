@@ -113,7 +113,8 @@ In this repo:
 - Green: `CI` (`cargo build --all-targets` and `cargo test` with warnings as errors on macOS, Windows and Linux, the
   Windows and Linux packages, one Linux window under Xvfb) and cubic. Before the PR, also run the parity bench states
   and checks of the area (`bun bench/bench.ts --only …`) and look at a `DECO_SCREENSHOT` of a visible change; put both
-  in the PR.
+  in the PR. A parity PR (desktop ≈ web) also runs the pixel parity check (`bun bench/parity.ts`, "Pixel parity
+  check" below) with a check for each region it touches, and puts its report table in the PR.
 - Shipping: this repo releases itself (`.github/workflows/release.yml`): a merge that raises `Cargo.toml`'s version
   publishes deco.chat `v<version>` here, and installed apps offer it within minutes. A merge without a bump ships with
   the next one, so `main` must always be releasable. How to release: "Release / deploy" above.
@@ -867,6 +868,35 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
   Desfazer, ✓, then the server's /api/me must no longer have it).
 - `bench/GAPS.md`: the prioritized gap list, one subagent task per item.
 - `bench/ref.ts`: the reference Worker (export, start, stop) and the seeding helpers; `bench/mem.ts` uses them too.
+
+## Pixel parity check (does the desktop look like the web, region by region)
+```bash
+DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/parity.ts [--only <check>,…] [--theme light,dark] [--run <name>] [--keep]
+```
+- One command: it seeds its own room on a local reference Worker (`origin/main` export, port 8876, DEV_EMAIL test
+  identity), captures each check's region on the web (Playwright, 1360×860, reduced motion, pt-BR) and on the desktop
+  (`DECO_SCREENSHOT` + `DECO_PARITY=1`), light and dark, scales both to 1× (`--scale 2` for 2×), and compares.
+  Output: `shots/parity/<run>/report.md` (region, size web/desk, Δsize, where each side has it, mismatch %, result) and
+  per check `<region>-<theme>/{web,desk,diff,side}.png`. Exits 1 when a check fails. It runs `cargo build` unless
+  `DECO_BIN` names a binary (use a copy of this branch's build: a shared target's binary may be another branch's).
+- A check (`bench/parity.checks.ts`) names a region: on the web a CSS selector (its last visible match), on the
+  desktop the rect the UI marks while it draws, `parity::mark(ui, "<name>", rect)` (src/parity.rs; the last mark of a
+  frame wins, so a list leaves its newest row), or any probe target in `hits`. `DECO_PARITY` unset: `mark` does
+  nothing and the app draws as always; set, the screenshot also writes `<png>.rects.json` (points, and the ppp).
+- Pass = size within ±`sizeTol` pt (default 2) and mismatch ≤ `maxMismatch` (default 3 %). Mismatch: both blurred 1 px
+  (`blur`), pixelmatch's YIQ distance (`threshold` 0.1) and anti-aliasing test, a match within `shift` px (default 0),
+  counted over the pixels with ink on either side (plus any differing one), so a small icon moved in an empty box is
+  not diluted. Text never renders the same in egui and Chromium: a surface masks its text, and a text atom (`ink:
+  true`, size of the ink, `shift` 1, ≤ 5 %) checks it.
+- `mask: { web: [selectors], desk: [marks] }`: painted out on both pictures (times, photos and avatars, a caret, live
+  counts, scrollbars). `known: "<why>"`: a gap written down, reported ⚠️ and not failing; drop it when the check passes
+  (the report says so).
+- To add a check: mark the rect where the desktop draws it (`parity::mark`, beside the web's selector in a comment),
+  add `{ name, web, desk?, mask?, … }` to `bench/parity.checks.ts`, run `bun bench/parity.ts --only <name>` and look at
+  `side.png` (web | desktop | diff: red differs, yellow is anti-aliasing or within the shift, grey masked).
+- Calibrated (decocms/chat main 227bb92b): the composer's +, emoji and send buttons and the author's name pass at 0–3.8 %;
+  a 2 pt padding added to the icon button fails them all (size +4, 25–68 %), and its icon 2 pt off centre fails 5 of 6
+  (send in dark: 1.1 %, under the line).
 
 ## Memory bench (desktop vs Tauri-equivalent vs Chrome)
 ```bash
