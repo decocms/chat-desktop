@@ -379,7 +379,7 @@ impl Own {
                 }
             }
         }
-        // without a click: at start and every 4 h; it only lights "Instalar atualização"
+        // without a click: at start and every hour; it only lights "Instalar atualização"
         if now >= self.next_quiet {
             self.next_quiet = now + tray_menu::QUIET_EVERY;
             if let Some(seen) = self.menu.quiet_start() {

@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 /// "Atualizado" stays this long, then the line is "Procurar atualizações" again (Gimenes #5958).
 pub const REST: Duration = Duration::from_secs(30);
-/// A check without a click: at start and this often (it only lights "Instalar atualização").
-pub const QUIET_EVERY: Duration = Duration::from_secs(4 * 3600);
+/// A check without a click: at start and every hour (Dex, Dec 2026; it only lights "Instalar atualização").
+pub const QUIET_EVERY: Duration = Duration::from_secs(3600);
 /// setup.sh started and no new app replaced this one by then: check again.
 pub const RECHECK_AFTER: Duration = Duration::from_secs(5 * 60);
 
