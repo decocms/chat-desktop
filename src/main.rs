@@ -1060,6 +1060,7 @@ impl App {
         self.inbox_query.clear();
         self.inbox_search = false;
         self.forget_room_messages();
+        self.forget_room_files();
         // and a jump or its highlight: ids restart in each room, so either would land on another message there
         (self.jump, self.flash, self.anchor) = (None, None, None);
         if let Some(old) = self.room.take() {
@@ -4102,7 +4103,7 @@ impl App {
                     });
                 });
                 ui.separator();
-                if self.nav.full && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                if self.nav.full && !self.keys_elsewhere(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     self.nav.full = false;
                 }
                 if close {
@@ -5467,7 +5468,8 @@ pub(crate) const MOD_KEY: &str = if cfg!(target_os = "macos") { "⌘" } else { "
 
 /// A URL in the default browser: `open` (macOS), `xdg-open` (Linux), Windows' URL handler (not `cmd /c start`,
 /// which would read a `&` in the URL as its own).
-pub(crate) fn open_url(url: &str) -> std::io::Result<std::process::ExitStatus> {
+/// Hands `url` (or a local path) to the system, without waiting on it on this thread (the opener is reaped on its own).
+pub(crate) fn open_url(url: &str) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("open");
     #[cfg(windows)]
@@ -5476,7 +5478,9 @@ pub(crate) fn open_url(url: &str) -> std::io::Result<std::process::ExitStatus> {
     cmd.arg("url.dll,FileProtocolHandler");
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut cmd = std::process::Command::new("xdg-open");
-    cmd.arg(url).status()
+    let mut child = cmd.arg(url).spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// `--menu-bar` or DECO_START_HIDDEN=1: start in the menu bar only (the login LaunchAgent). Any other launch shows

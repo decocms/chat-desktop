@@ -98,8 +98,13 @@ pub struct Nav {
     local: HashMap<String, Local>,
     /// Files to open in the system's app once their local copy lands.
     open_when_local: HashSet<String>,
-    /// Message audios loaded for their player, by file id (one plays at a time).
+    /// Message audios loaded for their player, by file id (one plays at a time), and the pass each player was last
+    /// drawn in: one no longer drawn (another room or thread, the home) stops.
     sounds: HashMap<String, audio::Player>,
+    sound_seen: HashMap<String, u64>,
+    /// Files drawn as a player, and those whose copy the system can't play (the plain card instead).
+    audio_wanted: HashSet<String>,
+    unplayable: HashSet<String>,
     /// The right pane's file viewer or app takes the room ("Abrir em tela cheia", an app's "Expandir"); Esc or its
     /// shrink button gives the chat back.
     pub full: bool,
@@ -140,6 +145,9 @@ impl Nav {
             local: HashMap::new(),
             open_when_local: HashSet::new(),
             sounds: HashMap::new(),
+            sound_seen: HashMap::new(),
+            audio_wanted: HashSet::new(),
+            unplayable: HashSet::new(),
             full: false,
             was_full: false,
             swallowed: None,
@@ -174,11 +182,11 @@ pub fn room_files(room: &Room) -> Vec<Value> {
 }
 
 fn is_image(f: &Value) -> bool {
-    f["type"].as_str().is_some_and(|t| t.starts_with("image/"))
+    files::is_image(f)
 }
 
 fn is_text(f: &Value) -> bool {
-    f["type"].as_str().is_some_and(|t| t.starts_with("text/"))
+    files::is_text(f)
 }
 
 fn size_label(f: &Value) -> String {
@@ -223,6 +231,12 @@ impl App {
 
     /// Once a frame, before drawing: job answers, ⌘K, Esc.
     pub(crate) fn nav_frame(&mut self, ctx: &egui::Context) {
+        let pass = ctx.cumulative_pass_nr();
+        for (id, s) in self.nav.sounds.iter_mut() {
+            if s.playing() && self.nav.sound_seen.get(id).is_none_or(|seen| seen + 2 < pass) {
+                s.stop();
+            }
+        }
         for (job, r) in self.nav.jobs.drain() {
             match job {
                 Job::Upload(id) => self.comp.uploaded(id, r),
@@ -1260,7 +1274,7 @@ impl App {
                 ui.painter().rect_filled(preview, radius::SM, p.muted);
                 let id = f["id"].as_str().unwrap_or("").to_string();
                 if is_image(f) {
-                    self.want_file(&id);
+                    self.want_file(f);
                 }
                 match self.nav.files.get(&id) {
                     Some(FileData::Image(t)) => paint_cover(ui, t, preview),
@@ -1344,7 +1358,9 @@ impl App {
     }
 
     /// Asks get_file once for this file (images for previews and the viewer, text for the viewer).
-    fn want_file(&mut self, id: &str) {
+    fn want_file(&mut self, f: &Value) {
+        let id = f["id"].as_str().unwrap_or("");
+        let image = is_image(f);
         if id.is_empty() || self.nav.files.contains_key(id) {
             return;
         }
@@ -1359,6 +1375,8 @@ impl App {
                 Ok(b) if image::guess_format(&b).is_ok() => {
                     Ok(json!([{"type": "image", "data": base64::engine::general_purpose::STANDARD.encode(&b)}]))
                 }
+                // a picture that isn't one (or in a format not decoded here) is no wall of text
+                Ok(_) if image => anyhow::bail!("imagem ilegível"),
                 Ok(b) => Ok(json!([{"type": "text", "text": String::from_utf8_lossy(&b)}])),
                 Err(_) => crate::api::Client::from_cli_session()?.call_content("get_file", json!({"room_id": room, "file_id": fid})),
             }
@@ -1387,7 +1405,7 @@ impl App {
             });
         });
         self.nav.was_full |= self.nav.full;
-        if self.nav.full && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if self.nav.full && !self.keys_elsewhere(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.nav.full = false;
         }
         ui.horizontal(|ui| {
@@ -1404,7 +1422,7 @@ impl App {
             ui.label(RichText::new(tr("Abrir no navegador")).size(14.0).color(p.muted_fg));
             return;
         }
-        self.want_file(&id);
+        self.want_file(f);
         match self.nav.files.get(&id) {
             Some(FileData::Image(t)) => {
                 let s = t.size_vec2();
@@ -1447,6 +1465,18 @@ impl App {
                     self.nav.full = act == Some(1);
                 }
             }
+            files::Kind::Beside if f["type"] == "text/html" => {
+                // a page: the browser shows it (the web renders it in a sandboxed frame; the desktop's webview for files
+                // comes with embeds), never its source
+                let browser = (Icon::LinkExternal, tr("Abrir no navegador"), "file_browser");
+                let (body, act) = self.file_card(ui, ("html_card", &id), file_icon, &name, &files::meta(f), &[download, browser], p);
+                match act {
+                    Some(0) => self.save_file(f),
+                    Some(_) => self.open_in_browser(f),
+                    None if body => self.open_in_browser(f),
+                    None => {}
+                }
+            }
             files::Kind::Beside => {
                 // read beside the chat by default, so you keep chatting while you read
                 let open = matches!(&self.nav.side, Some(Side::File(o)) if o["id"] == f["id"]) && self.show_doc;
@@ -1459,14 +1489,19 @@ impl App {
                     None => {}
                 }
             }
-            files::Kind::Audio if audio::SUPPORTED => self.audio_player(ui, f, p),
+            files::Kind::Audio if audio::SUPPORTED && !self.nav.unplayable.contains(&id) => self.audio_player(ui, f, p),
             files::Kind::Image if self.image_preview(ui, f, p) => {}
             files::Kind::Audio | files::Kind::Image | files::Kind::Embed | files::Kind::Other => {
-                // the body opens it: the viewer for what it shows (an image, text), the system's app for the rest
-                let (body, act) = self.file_card(ui, ("file_card", &id), file_icon, &name, &files::meta(f), &[download, expand], p);
+                // the body opens it: the viewer for what it shows (an image, text), the system's app for a document or
+                // media, and anything else (a .command, an .exe) is only saved; full screen only where the viewer is
+                let viewable = is_image(f) || is_text(f);
+                let acts: &[(Icon, &str, &str)] = if viewable { &[download, expand] } else { &[download] };
+                // the hit's name: a file only ever saved is the bench's unsafe_card
+                let hit = if viewable || files::opens_in_system_app(f) { "file_card" } else { "unsafe_card" };
+                let (body, act) = self.file_card(ui, (hit, &id), file_icon, &name, &files::meta(f), acts, p);
                 match act {
                     Some(0) => self.save_file(f),
-                    Some(_) => self.open_file(f),
+                    Some(_) => self.view_file(f, true),
                     None if body => self.open_file(f),
                     None => {}
                 }
@@ -1478,7 +1513,10 @@ impl App {
     /// opens it full screen). False until it decoded (the card stands in, as it does for an image it can't).
     fn image_preview(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) -> bool {
         let id = f["id"].as_str().unwrap_or("").to_string();
-        self.want_file(&id);
+        if !is_image(f) {
+            return false;
+        }
+        self.want_file(f);
         let Some(FileData::Image(t)) = self.nav.files.get(&id) else { return false };
         let s = t.size_vec2();
         let w = s.x.clamp(220.0, 320.0).min(ui.available_width());
@@ -1495,11 +1533,15 @@ impl App {
         true
     }
 
-    /// The web's openFile: the viewer (full screen) for what it shows, an image or text; the rest (a PDF, an audio
-    /// here without a player) in the system's app, from a local copy.
+    /// The web's openFile: the viewer (full screen) for what it shows, an image or text; a document or media (a PDF,
+    /// an audio here without a player) in the system's app, from a local copy; anything else saved, never run.
     fn open_file(&mut self, f: &Value) {
         if is_image(f) || is_text(f) {
             self.view_file(f, true);
+            return;
+        }
+        if !files::opens_in_system_app(f) {
+            self.save_file(f);
             return;
         }
         let id = f["id"].as_str().unwrap_or("").to_string();
@@ -1526,20 +1568,54 @@ impl App {
         self.show_doc = true;
     }
 
-    /// Fetches the file's local copy once (as the person, into the cache), for its player or the system's app.
+    /// A page file in the browser, from the server (the web's own URL for it).
+    fn open_in_browser(&mut self, f: &Value) {
+        let Some(room) = &self.room_id else { return };
+        let url = format!("{}/api/books/{room}/files/{}", jobs::origin(), crate::person::url_encode(f["id"].as_str().unwrap_or("")));
+        if self.probe.is_some() {
+            self.nav.swallowed = Some(format!("browser {}", f["name"].as_str().unwrap_or("")));
+            return;
+        }
+        let _ = crate::open_url(&url);
+    }
+
+    /// Another room: what names a file by this room's id (the viewer, full screen, a pending open) goes, and its
+    /// sounds stop.
+    pub(crate) fn forget_room_files(&mut self) {
+        if matches!(self.nav.side, Some(Side::File(_))) {
+            self.nav.side = None;
+        }
+        self.nav.full = false;
+        self.nav.open_when_local.clear();
+        for s in self.nav.sounds.values_mut() {
+            s.stop();
+        }
+        // what is known by file id alone (the copies on disk stay, under their room)
+        self.nav.sounds.clear();
+        self.nav.sound_seen.clear();
+        self.nav.local.clear();
+        self.nav.audio_wanted.clear();
+        self.nav.unplayable.clear();
+    }
+
+    /// Fetches the file's local copy once (as the person, into the cache, whole or not at all), for its player or the
+    /// system's app.
     fn want_local(&mut self, f: &Value) {
         let id = f["id"].as_str().unwrap_or("").to_string();
         if id.is_empty() || self.nav.local.contains_key(&id) {
             return;
         }
+        let size = f["size"].as_u64();
         let (Some(room), Some(cache)) = (self.room_id.clone(), dirs::cache_dir().map(|d| d.join("deco-chat-desktop"))) else { return };
         self.nav.local.insert(id.clone(), Local::Loading);
         let path = files::cache_path(&cache, &room, f);
         self.nav.jobs.run(Job::Local(id.clone()), move || {
-            if !path.exists() {
+            // a copy of another size (one cut short before writes were whole) is fetched again
+            let whole = std::fs::metadata(&path).is_ok_and(|m| size.is_none_or(|s| m.len() == s));
+            if !whole {
                 let bytes = crate::person::get_bytes(&jobs::origin(), &format!("/api/books/{room}/files/{}", crate::person::url_encode(&id)))?;
                 std::fs::create_dir_all(path.parent().expect("a folder"))?;
-                std::fs::write(&path, bytes)?;
+                files::write_whole(&path, &bytes)?;
             }
             Ok(json!({"path": path.to_string_lossy()}))
         });
@@ -1559,11 +1635,19 @@ impl App {
                 if open {
                     self.open_local(path);
                 }
-                if let Some(mut player) = audio::Player::open(path) {
-                    if self.probe.is_some() {
-                        player.mute(); // the bench's runs play without a sound
+                if self.nav.audio_wanted.contains(&id) {
+                    match audio::Player::open(path) {
+                        Some(mut player) => {
+                            if self.probe.is_some() {
+                                player.mute(); // the bench's runs play without a sound
+                            }
+                            self.nav.sounds.insert(id.clone(), player);
+                        }
+                        // a format the system can't play (audio/ogg on macOS): the plain card, which opens it elsewhere
+                        None => {
+                            self.nav.unplayable.insert(id.clone());
+                        }
                     }
-                    self.nav.sounds.insert(id.clone(), player);
                 }
             }
             Local::Failed(e) if open => self.notice = Some((trf("Não deu para abrir: {e}", &[("e", e)]), Instant::now() + Duration::from_secs(6))),
@@ -1596,8 +1680,7 @@ impl App {
             let dir = dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads"))).ok_or_else(|| anyhow::anyhow!("sem pasta Downloads"))?;
             let bytes = crate::person::get_bytes(&jobs::origin(), &format!("/api/books/{room}/files/{}", crate::person::url_encode(&id)))?;
             std::fs::create_dir_all(&dir)?;
-            let path = files::free_path(&dir, &name, |p| p.exists());
-            std::fs::write(&path, bytes)?;
+            let path = files::save_new(&dir, &name, &bytes)?;
             Ok(json!({"name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name)}))
         });
     }
@@ -1607,6 +1690,8 @@ impl App {
     fn audio_player(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) {
         let c = crate::ds::colors(ui.ctx());
         let id = f["id"].as_str().unwrap_or("").to_string();
+        self.nav.audio_wanted.insert(id.clone());
+        self.nav.sound_seen.insert(id.clone(), ui.ctx().cumulative_pass_nr());
         self.want_local(f);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0; // space-y-1
@@ -1650,6 +1735,11 @@ impl App {
                 if let (true, Some(t), Some(x)) = (tr_resp.clicked() || tr_resp.dragged(), total, tr_resp.interact_pointer_pos()) {
                     seek = Some(t * ((x.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64);
                 }
+            }
+            // a copy that failed to come is asked again on play
+            if br.clicked() && failed {
+                self.nav.local.remove(&id);
+                self.want_local(f);
             }
             // one at a time: starting this one stops the others
             if br.clicked() || seek.is_some() {
@@ -1906,11 +1996,16 @@ impl App {
                 out(ok, format!("expired: {}, waiting: {}, error: {:?}, offline: {}, name: {:?}", self.expired, self.login.waiting, self.login.error, self.offline, self.my_name))
             }
             "file_beside" => {
-                let open = matches!(&self.nav.side, Some(Side::File(f)) if f["name"] == "pagina.html");
+                let open = matches!(&self.nav.side, Some(Side::File(f)) if f["name"] == "roteiro.md");
                 out(open && !self.nav.full, format!("side {:?}, full {}", self.nav.side.as_ref().map(|_| "file"), self.nav.full))
             }
             // full after the click, beside again after Esc: the steps record it
             "file_full" => out(matches!(self.nav.side, Some(Side::File(_))) && !self.nav.full && self.nav.was_full, format!("was full {}, full {}", self.nav.was_full, self.nav.full)),
+            "file_html" => out(self.nav.swallowed.as_deref() == Some("browser pagina.html"), format!("{:?}", self.nav.swallowed)),
+            // a file that isn't a document or media is saved, never handed to the system
+            "file_unsafe" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("save fatura")), format!("{:?}", self.nav.swallowed)),
+            // the home took the room: its player stops (and nothing is left playing)
+            "audio_leaves" => out(self.nav.home && !self.nav.sounds.is_empty() && !self.nav.sounds.values().any(|s| s.playing()), format!("home {}, sounds {}, playing {}", self.nav.home, self.nav.sounds.len(), self.nav.sounds.values().any(|s| s.playing()))),
             "file_open_other" | "file_download" => out(self.nav.swallowed.is_some(), format!("{:?}", self.nav.swallowed)),
             "audio_play" => {
                 let s = self.nav.sounds.values().find(|s| s.playing());

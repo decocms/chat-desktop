@@ -3,6 +3,7 @@
 //! local copy a file is played or opened from.
 
 use serde_json::Value;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// How a message shows a file, in the web's order of tests.
@@ -35,6 +36,27 @@ fn app_tool(name: &str) -> Option<&str> {
 fn read_as_text(f: &Value) -> bool {
     let (ty, name) = (str_of(f, "type"), str_of(f, "name").to_ascii_lowercase());
     ty == "text/markdown" || ty == "text/plain" || [".md", ".markdown", ".txt"].iter().any(|e| name.ends_with(e))
+}
+
+/// What the viewer reads as text: any `text/*`, or Markdown and text by name (sent as application/octet-stream).
+pub fn is_text(f: &Value) -> bool {
+    str_of(f, "type").starts_with("text/") || read_as_text(f)
+}
+
+/// What the viewer decodes as a picture (the `image` crate's formats here); other images (SVG, HEIC) take the card.
+pub fn is_image(f: &Value) -> bool {
+    matches!(str_of(f, "type"), "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+}
+
+/// What a click may hand to the system's app (Preview, a player, an office suite): documents and media only, by
+/// extension (what the system goes by). Anything else (a .command, .exe, .bat, .app, a script) is only ever saved.
+pub fn opens_in_system_app(f: &Value) -> bool {
+    const SAFE: &[&str] = &[
+        "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp", "svg", "mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "ogg", "oga",
+        "opus", "mp4", "m4v", "mov", "webm", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "csv", "key", "pages", "numbers",
+    ];
+    let name = file_name(f).to_ascii_lowercase();
+    name.rsplit_once('.').is_some_and(|(_, ext)| SAFE.contains(&ext))
 }
 
 pub fn kind(f: &Value) -> Kind {
@@ -75,31 +97,69 @@ pub fn meta(f: &Value) -> String {
     [ext, size].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
-/// The file's name, safe as one path component: its last segment (`apps/x.html` → `x.html`), no separators.
+/// The file's name, safe as one path component on every system: its last segment (`apps/x.html` → `x.html`), none of
+/// `: / \\ ? * " < > |` or control characters, no leading dot, no trailing dot or space, not a reserved Windows name.
 pub fn file_name(f: &Value) -> String {
     let name = str_of(f, "name").rsplit(['/', '\\']).next().unwrap_or("").trim();
-    let clean: String = name.chars().map(|c| if c.is_control() || matches!(c, ':' | '/' | '\\') { '_' } else { c }).collect();
-    match clean.trim_start_matches('.') {
+    let clean: String = name.chars().map(|c| if c.is_control() || matches!(c, ':' | '/' | '\\' | '?' | '*' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
+    let clean = clean.trim_start_matches('.').trim_end_matches(['.', ' ']);
+    let stem = clean.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit());
+    match clean {
         "" => "arquivo".to_string(),
+        s if reserved => format!("_{s}"),
         s => s.to_string(),
     }
 }
 
-/// Where a download goes in `dir`: the name, or "name (2).ext", "name (3).ext"… past the ones already there (as a
-/// browser saves into Downloads).
-pub fn free_path(dir: &Path, name: &str, exists: impl Fn(&Path) -> bool) -> PathBuf {
-    let first = dir.join(name);
-    if !exists(&first) {
-        return first;
-    }
+/// The names a download tries in turn: the name, then "name (2).ext", "name (3).ext"… (as a browser saves into
+/// Downloads).
+pub fn names(name: &str) -> impl Iterator<Item = String> + '_ {
     let (stem, ext) = match name.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
         _ => (name, String::new()),
     };
-    (2..)
-        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
-        .find(|p| !exists(p))
-        .expect("a free name")
+    std::iter::once(name.to_string()).chain((2..).map(move |n| format!("{stem} ({n}){ext}")))
+}
+
+/// Saves `bytes` into `dir` under the first of `names` not taken, claimed with `create_new` (two downloads at once
+/// can't both pick the same name), marked as downloaded. Its path.
+pub fn save_new(dir: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    for n in names(name).take(1000) {
+        let path = dir.join(n);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(bytes)?;
+                quarantine(&path);
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("sem nome livre"))
+}
+
+/// Writes `bytes` to `path` whole or not at all (a temp file beside it, then a rename): a cut download never leaves a
+/// partial copy that later reads take for the file. Marked as downloaded.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_file_name(format!(".{}.part", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+    std::fs::write(&tmp, bytes)?;
+    quarantine(&tmp);
+    std::fs::rename(&tmp, path)
+}
+
+/// macOS: the `com.apple.quarantine` mark a browser sets on what it downloads, so Gatekeeper checks the file before
+/// it runs. Elsewhere nothing.
+fn quarantine(path: &Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = std::process::Command::new("/usr/bin/xattr").arg("-w").arg("com.apple.quarantine").arg(format!("0083;{secs:x};deco.chat;")).arg(path).status();
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
 }
 
 /// The local copy a file is played or opened from: the cache's `files/<room>/<id>/<name>` (the name kept, so the
@@ -119,7 +179,6 @@ pub fn clock(secs: f64) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::collections::HashSet;
 
     fn file(name: &str, ty: &str) -> Value {
         json!({"id": "f1", "name": name, "type": ty, "size": 22_108})
@@ -154,13 +213,47 @@ mod tests {
         assert_eq!(file_name(&file("apps/x.html", "")), "x.html");
         assert_eq!(file_name(&file("../../.ssh", "")), "ssh");
         assert_eq!(file_name(&file("", "")), "arquivo");
-        let taken: HashSet<PathBuf> = ["/d/a.pdf", "/d/a (2).pdf", "/d/LEIAME"].iter().map(PathBuf::from).collect();
-        let free = |n: &str| free_path(Path::new("/d"), n, |p| taken.contains(p));
-        assert_eq!(free("b.pdf"), PathBuf::from("/d/b.pdf"));
-        assert_eq!(free("a.pdf"), PathBuf::from("/d/a (3).pdf"));
-        assert_eq!(free("LEIAME"), PathBuf::from("/d/LEIAME (2)"));
+        assert_eq!(names("a.pdf").take(3).collect::<Vec<_>>(), ["a.pdf", "a (2).pdf", "a (3).pdf"]);
+        assert_eq!(names("LEIAME").nth(1).as_deref(), Some("LEIAME (2)"));
         let c = cache_path(Path::new("/c"), "r/1", &json!({"id": "a.b", "name": "nota.m4a"}));
         assert_eq!(c, PathBuf::from("/c/files/r_1/a_b/nota.m4a"));
+    }
+
+    #[test]
+    fn what_the_system_opens() {
+        assert!(opens_in_system_app(&file("proposta.pdf", "application/pdf")));
+        assert!(opens_in_system_app(&file("nota.OGG", "audio/ogg")));
+        for bad in ["fatura.command", "setup.exe", "run.bat", "x.sh", "App.app", "doc.pdf.exe", "semext"] {
+            assert!(!opens_in_system_app(&file(bad, "application/pdf")), "{bad}");
+        }
+        // Markdown sent as octet-stream is still read as text; an SVG is no picture here
+        assert!(is_text(&file("notas.md", "application/octet-stream")));
+        assert!(!is_image(&file("logo.svg", "image/svg+xml")));
+    }
+
+    #[test]
+    fn names_on_windows() {
+        assert_eq!(file_name(&file("what?.pdf", "")), "what_.pdf");
+        assert_eq!(file_name(&file("a<b>|c*\"d\".txt", "")), "a_b__c__d_.txt");
+        assert_eq!(file_name(&file("nota. . ", "")), "nota");
+        assert_eq!(file_name(&file("con.txt", "")), "_con.txt");
+        assert_eq!(file_name(&file("LPT1", "")), "_LPT1");
+        assert_eq!(file_name(&file("console.txt", "")), "console.txt");
+    }
+
+    #[test]
+    fn saves_never_overwrite_nor_leave_parts() {
+        let dir = std::env::temp_dir().join(format!("deco-files-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = save_new(&dir, "a.pdf", b"1").unwrap();
+        let b = save_new(&dir, "a.pdf", b"2").unwrap();
+        assert_eq!((a.file_name().unwrap(), b.file_name().unwrap()), ("a.pdf".as_ref(), "a (2).pdf".as_ref()));
+        assert_eq!(std::fs::read(&a).unwrap(), b"1");
+        let c = dir.join("nota.m4a");
+        write_whole(&c, b"som").unwrap();
+        assert_eq!(std::fs::read(&c).unwrap(), b"som");
+        assert!(!dir.join(".nota.m4a.part").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
