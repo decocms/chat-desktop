@@ -72,7 +72,7 @@ impl Item {
     /// The `msg` command (its `t` included), the same on each retry.
     pub fn command(&self) -> Value {
         let ids: Vec<&str> = self.files.iter().filter_map(|f| f["id"].as_str()).collect();
-        let mut cmd = serde_json::json!({"t": "msg", "thread": self.thread, "text": self.text, "files": ids, "client_id": self.client_id});
+        let mut cmd = serde_json::json!({"t": "msg", "thread": self.thread, "text": self.text, "files": ids, "client_id": self.client_id, "sent_via": crate::actions::SENT_VIA});
         if let Some(r) = self.reply_to {
             cmd["reply_to"] = r.into();
         }
@@ -328,6 +328,7 @@ mod tests {
         let (room, cmd) = o.retry(&id).unwrap();
         assert_eq!((room.as_str(), cmd["client_id"].as_str()), ("r", Some(id.as_str())));
         assert_eq!(cmd["text"], "oi");
+        assert_eq!(cmd["sent_via"], crate::actions::SENT_VIA, "the composer's send says which app sent it");
         assert!(o.retry(&id).is_none(), "only a failed one retries");
         // the room's copy (yours, same client_id) takes its place: no duplicate
         assert!(o.settle("r", &[msg(&id, "Ana <ana@x.test>")], "ana@x.test"));
