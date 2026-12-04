@@ -69,7 +69,8 @@ pub fn with_browser(menu: &[Item]) -> Vec<Item> {
 }
 
 /// The CLI the app runs: `DECO_CHAT_TRAY_CORE` (or its old name; words split by spaces, the whole core command), else
-/// the `deco-chat` binary next to this app's executable (or its old name; the release, .github/workflows/release.yml,
+/// `DECO_CHAT_TRAY_CLI` (tests: a fake CLI taken as the bundled one, so it is probed and given `watch …`), else the
+/// `deco-chat` binary next to this app's executable (or its old name; the release, .github/workflows/release.yml,
 /// ships it there).
 enum Cli {
     Spec(Vec<String>),
@@ -81,16 +82,21 @@ fn cli() -> Option<Cli> {
         let words: Vec<String> = spec.split_whitespace().map(String::from).collect();
         return (!words.is_empty()).then_some(Cli::Spec(words));
     }
+    if let Some(bin) = std::env::var_os("DECO_CHAT_TRAY_CLI") {
+        // set, even empty: never the real CLI next to the executable (main.rs starts a scripted run's core on it)
+        return (!bin.is_empty()).then(|| Cli::Bundled(bin.into()));
+    }
     let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
     let found = ["deco-chat", "vibebook"].iter().map(|name| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))).find(|p| p.exists())?;
     Some(Cli::Bundled(found))
 }
 
 /// The core's command (tray/src/main.rs `core_command`): DECO_CHAT_TRAY_CORE's words as they are; else the bundled CLI
-/// as `watch --menu`, with DECO_CHAT_HERDR_DIR=<its dir> (its `hc`) and DECO_CHAT_TRAY_VERSION (`app_version`). Unlike
-/// the Tauri tray, never `deco-chat tray` from PATH: the app has its own CLI, and a build without one (`cargo run`, a
-/// local `scripts/bundle.sh` without `APP_CLI`) beside the installed app would be a second icon.
-fn core_command() -> Option<Command> {
+/// as `watch --app` (the menu built here, `own`, and a CLI that has it: `supports_app`) or `watch --menu`, with
+/// DECO_CHAT_HERDR_DIR=<its dir> (its `hc`) and DECO_CHAT_TRAY_VERSION (`app_version`). Unlike the Tauri tray, never
+/// `deco-chat tray` from PATH: the app has its own CLI, and a build without one (`cargo run`, a local
+/// `scripts/bundle.sh` without `APP_CLI`) beside the installed app would be a second icon.
+fn core_command(own: bool) -> Option<Command> {
     Some(no_window(match cli()? {
         Cli::Spec(words) => {
             let mut cmd = Command::new(&words[0]);
@@ -98,12 +104,82 @@ fn core_command() -> Option<Command> {
             cmd
         }
         Cli::Bundled(bin) => {
-            let dir = bin.parent()?.to_path_buf();
-            let mut cmd = Command::new(&bin);
-            cmd.args(["watch", "--menu"]).env("DECO_CHAT_HERDR_DIR", &dir).env("DECO_CHAT_TRAY_VERSION", app_version(&dir));
-            cmd
+            let mode = watch_mode(own, || supports_app(&bin));
+            eprintln!("tray: deco-chat watch {mode}");
+            bundled_command(&bin, mode)?
         }
     }))
+}
+
+/// The bundled CLI as `watch <mode>`, with DECO_CHAT_HERDR_DIR (its folder: its `hc`) and DECO_CHAT_TRAY_VERSION.
+fn bundled_command(bin: &std::path::Path, mode: &str) -> Option<Command> {
+    let dir = bin.parent()?.to_path_buf();
+    let mut cmd = Command::new(bin);
+    cmd.args(["watch", mode]).env("DECO_CHAT_HERDR_DIR", &dir).env("DECO_CHAT_TRAY_VERSION", app_version(&dir));
+    Some(cmd)
+}
+
+/// `watch --app` (decocms/chat#909: the supervisor without a menu, ending with our stdin) when the menu is built here
+/// and the CLI has it; else `--menu` (the core's menu: `DECO_TRAY_MENU=0`, or an older CLI, whose menu lines the menu
+/// built here ignores). The probe runs only when the menu is built here.
+fn watch_mode(own: bool, supports_app: impl FnOnce() -> bool) -> &'static str {
+    if own && supports_app() { "--app" } else { "--menu" }
+}
+
+/// How long `deco-chat help watch` may take (once, at start, on the main thread): a CLI that doesn't answer by then
+/// runs `--menu`, which every CLI has. Typically far less; the first run of a new binary can be slower (macOS checks
+/// it), and the log line says how long it took.
+const PROBE_WAIT: Duration = Duration::from_secs(3);
+
+/// Whether the bundled CLI has `watch --app`: its `help watch` names it. The help prints and exits; it starts no
+/// runner and installs nothing (the CLI's start-up bookkeeping is the same as any command's).
+fn supports_app(bin: &std::path::Path) -> bool {
+    let started = Instant::now();
+    let yes = probe_help(Command::new(bin), PROBE_WAIT).is_some_and(|help| names_app(&help));
+    eprintln!("tray: deco-chat help watch {} in {} ms", if yes { "names --app" } else { "has no --app" }, started.elapsed().as_millis());
+    yes
+}
+
+/// `cmd help watch`'s stdout, or None when it doesn't start, fails, or hasn't printed and exited within `wait` (then
+/// it is killed and reaped).
+fn probe_help(mut cmd: Command, wait: Duration) -> Option<String> {
+    use std::io::Read;
+    let deadline = Instant::now() + wait;
+    cmd.args(["help", "watch"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = no_window(cmd).spawn().ok()?;
+    let Some(mut out) = child.stdout.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let ok = out.read_to_end(&mut b).is_ok();
+        let _ = tx.send(ok.then(|| String::from_utf8_lossy(&b).into_owned()));
+    });
+    let help = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok().flatten();
+    // its stdout closed: it should be exiting; still bounded by the same deadline
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if help.is_some() && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    help.filter(|_| status.is_some_and(|s| s.success()))
+}
+
+/// `watch`'s usage line (`  deco-chat watch [--verbose] [--json] [--menu | --app]`) names the flag `--app` (not
+/// `--apple`; an older CLI's whole help had `deco-chat herdr --app`, another command's).
+fn names_app(help: &str) -> bool {
+    help.lines().filter(|l| l.trim_start().starts_with("deco-chat watch ")).any(|l| {
+        l.match_indices("--app").any(|(i, m)| !l[i + m.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '-' || c == '_'))
+    })
 }
 
 /// The agents' login ("Entrar no deco.chat…" of the menu built here): the bundled CLI's `login` (its own loopback OAuth,
@@ -473,10 +549,11 @@ impl Tray {
     /// Starts the core; None (logged) when it can't run: the app works as before, without a menu bar icon.
     /// Main thread, after the event loop started (App::new).
     pub fn start(ctx: &egui::Context) -> Option<Tray> {
-        let mut cmd = core_command()?;
+        let own_menu = tray_menu::enabled();
+        let mut cmd = core_command(own_menu)?;
         // the menu built here: an update's note (app-updated.json) is read before the core starts (an older
         // `watch --menu` deletes it first), and the app's CLI is linked on PATH (the CLI's linkCli)
-        let own = tray_menu::enabled().then(|| {
+        let own = own_menu.then(|| {
             let updated = crate::app_update::take_updated(&crate::app_update::cli_home());
             #[cfg(target_os = "macos")]
             link_own_cli();
@@ -856,6 +933,66 @@ mod tests {
         assert_eq!(up(MouseButton::Right), Some(at), "a right click opens the same panel, no text menu");
         assert_eq!(up(MouseButton::Middle), None);
         assert_eq!(panel_click(&click_event(MouseButton::Right, MouseButtonState::Down, at)), None, "once, on release");
+    }
+
+    #[test]
+    fn watch_app_only_with_the_menu_built_here_and_a_cli_that_has_it() {
+        assert_eq!(watch_mode(true, || true), "--app");
+        assert_eq!(watch_mode(true, || false), "--menu", "an older CLI: --menu, its lines ignored");
+        assert_eq!(watch_mode(false, || panic!("DECO_TRAY_MENU=0 must not probe")), "--menu");
+    }
+
+    #[test]
+    fn help_names_app() {
+        assert!(names_app("  deco-chat watch [--verbose] [--json] [--menu | --app]\n"));
+        assert!(!names_app("  deco-chat herdr --app        the old herdr app mode\n  deco-chat watch [--menu]\n"), "another command's --app");
+        assert!(!names_app("with --app (the app) it prints nothing"), "not on watch's usage line");
+        assert!(!names_app("  deco-chat watch [--verbose] [--json] [--menu]\n"), "the help of chat before #909");
+        assert!(!names_app("  deco-chat watch --apple --app-x --app_y"));
+        assert!(!names_app(""));
+    }
+
+    // A fake CLI per answer: the new help, the old one, one that hangs, one that fails (never the real CLI).
+    #[cfg(unix)]
+    #[test]
+    fn probes_the_cli_help() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("deco-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = |name: &str, body: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let new = fake("new", r#"[ "$1 $2" = "help watch" ] && echo '  deco-chat watch [--verbose] [--json] [--menu | --app]'"#);
+        let old = fake("old", r#"echo '  deco-chat watch [--verbose] [--json] [--menu]'"#);
+        let hangs = fake("hangs", "echo '  deco-chat watch [--app]'; exec sleep 30");
+        let fails = fake("fails", "echo '  deco-chat watch [--app]'; exit 2");
+        let closes = fake("closes", "echo '  deco-chat watch [--app]'; exec 1>&-; sleep 30");
+        // through sh, not exec'd: a file just written can't be exec'd while another test's fork holds it (ETXTBSY)
+        let sh = |p: &std::path::Path| {
+            let mut c = Command::new("/bin/sh");
+            c.arg(p);
+            c
+        };
+        let wait = Duration::from_secs(5);
+        assert!(probe_help(sh(&new), wait).is_some_and(|h| names_app(&h)));
+        assert!(probe_help(sh(&old), wait).is_some_and(|h| !names_app(&h)));
+        assert_eq!(probe_help(sh(&fails), wait), None, "a failed help: --menu");
+        assert_eq!(probe_help(Command::new(dir.join("missing")), wait), None);
+        let t = Instant::now();
+        assert_eq!(probe_help(sh(&hangs), Duration::from_millis(300)), None, "no answer in time: --menu");
+        assert!(t.elapsed() < Duration::from_secs(5), "the hung CLI was killed, not waited for");
+        let t = Instant::now();
+        assert_eq!(probe_help(sh(&closes), Duration::from_millis(300)), None, "stdout closed, still running: killed at the deadline");
+        assert!(t.elapsed() < Duration::from_secs(5), "a CLI that closed stdout but kept running was not waited for");
+        // the command handed to the spawn carries the mode
+        let args = |mode| bundled_command(&new, mode).unwrap().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(args("--app"), ["watch", "--app"]);
+        assert_eq!(args("--menu"), ["watch", "--menu"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

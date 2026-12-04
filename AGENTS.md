@@ -397,8 +397,10 @@ In this repo:
   sends that id to the core. Hide/show go through the app's hide/unhide, not the window's order: for an app that is not
   active, ordering the window alone did not match the window server's list (mac.rs).
   By default (`DECO_TRAY_MENU=0`: the core's menu, as described above) the menu is built here (`Tray::own`, tray_menu.rs + app_update.rs) and the core is only the
-  agents' supervisor: it still runs as `watch --menu` (it ends when our stdin closes), its menu lines are read and
-  ignored, its end still quits the app (so the agents' supervisor never stops unseen), and the clicks are ours: open shows the window, "Abrir no
+  agents' supervisor: it runs as `watch --app` (decocms/chat#909: no menu, nothing on stdout, it ends when our stdin
+  closes or on `{"click":"quit"}`) when the bundled CLI's `deco-chat help watch` names `--app` on watch's usage line
+  (exit 0, 3 s at most, once at start: `supports_app`), else as `watch --menu` (an older CLI) with its menu lines read
+  and ignored; `DECO_TRAY_MENU=0` always runs `--menu` and probes nothing. Either way its end still quits the app (so the agents' supervisor never stops unseen), and the clicks are ours: open shows the window, "Abrir no
   navegador" opens the origin, `check`/`update`/`relaunch` are app_update.rs's, `login` runs the CLI's `login` (the
   bundled `deco-chat login`, or `DECO_CHAT_TRAY_CORE`'s words + `login`), `logout` is the person's
   (`Person::logout`, on a thread), `quit` tells the core and quits (`route`, unit-tested, maps an id to its action in
@@ -429,7 +431,7 @@ In this repo:
   `relaunch` (macOS Reabrir: `open <bundle>` once this pid ended, 30 s at most, detached), `link_cli`, `cli_home` (DECO_CHAT_HOME, VIBEBOOK_HOME,
   ~/.deco-chat or an old ~/.vibebook) and `cli_account` (the CLI session's email, read locally). Unit tests run setup.sh
   from a loopback fake origin (temp homes; checks the PATH, DECO_CHAT_APP, the log, the exit code and its own process
-  group). `bench/tray-menu.sh` runs it all end to end with bench/fake-core.sh and the panel PNGs.
+  group). `bench/tray-menu.sh` runs it all end to end with bench/fake-core.sh (also as the bundled CLI: `watch --app` / `--menu`) and the panel PNGs.
 - Herdr look (`herdr/`, `tray.rs` `install_herdr_look`): `scripts/bundle.sh` ships `herdr/` in Contents/Resources/herdr (Inter in
   Resources/assets); at launch (not scripted runs) its `install.sh` runs in the background into `~/.config/herdr-app` (or
   `$HERDR_APP_HOME`) when that folder exists (checked every 5 minutes until it does: Herdr installed later) and
@@ -590,6 +592,9 @@ In this repo:
 - Menu bar panel: no server endpoint for message stats (the chart counts the rooms cached on this computer, newest 400
   messages a room, 30 rooms); "online" is only the rooms shown live (open or warm); waits aren't cached, so offline it shows none;
   focus-loss close and the icon's real click rect are unverified by scripts (they can't click the menu bar).
+- `watch --app` probe: `deco-chat help watch` runs on the main thread before the first frame (3 s at most; the log
+  line has its time). The first launch of a new binary can be slower (macOS checks it); past 3 s that launch runs
+  `--menu` (works the same, its menu lines ignored).
 - Menu built in Rust: "Sair da conta" forgets the window's person session on this computer (no server revoke; the CLI's
   agent session stays, so the icon stays lit), and a session file another process writes later (`post-me`) signs it in
   again; an app run from outside /Applications and ~/Applications has no `DECO_CHAT_APP`, so setup.sh installs the
@@ -677,6 +682,7 @@ HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO
   DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo DECO_THEME=light DECO_SCREENSHOT=/tmp/p.png cargo run   # the panel with sample data, no server
 DECO_TRAY_CLICK=close,right,panel:check,wait,right,left,panel:open,close,right,panel:quit <fake-core env> cargo run  # right click = the panel
 DECO_TRAY_MENU=0 <fake-core env> cargo run              # the CLI's menu (the escape hatch); by default the one built in Rust
+DECO_CHAT_TRAY_CLI=<wrapper running bench/fake-core.sh> <scripted env> cargo run  # a fake as the bundled CLI: probed, run as watch --app/--menu
 bench/tray-menu.sh                                     # the Rust menu end to end: loopback origin, fake setup.sh, fake core, panel PNGs
 LANG=en_US.UTF-8 cargo run                            # English UI (pt-BR when the locale is Portuguese or unset)
 DECO_ORIGIN=http://127.0.0.1:8797 DECO_NO_BROWSER=1 cargo run -- post-me …  # against a local chat Worker
