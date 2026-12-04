@@ -23,7 +23,18 @@ use base64::Engine;
 use crate::ds::tooltip::{self, DsTooltip};
 use egui::{Align2, Color32, FontId, Frame, Margin, RichText, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use crate::audio;
+use crate::files::{self, Kind};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// A message file's local copy: on its way, at this path, or why not.
+enum Local {
+    Loading,
+    Ready(PathBuf),
+    Failed(String),
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Side {
@@ -83,6 +94,17 @@ pub struct Nav {
     pin_url: String,
     pin_title: String,
     files: HashMap<String, FileData>,
+    /// Message files' local copies (a player's source, what the system's app opens), by file id.
+    local: HashMap<String, Local>,
+    /// Files to open in the system's app once their local copy lands.
+    open_when_local: HashSet<String>,
+    /// Message audios loaded for their player, by file id (one plays at a time).
+    sounds: HashMap<String, audio::Player>,
+    /// The right pane's file viewer or app takes the room ("Abrir em tela cheia", an app's "Expandir"); Esc or its
+    /// shrink button gives the chat back.
+    pub full: bool,
+    /// The bench's file_full: the viewer was full screen at some point.
+    was_full: bool,
     /// What a write would have sent, when the bench's probe swallows it.
     pub swallowed: Option<String>,
     probe_frames: u32,
@@ -115,6 +137,11 @@ impl Nav {
             pin_url: String::new(),
             pin_title: String::new(),
             files: HashMap::new(),
+            local: HashMap::new(),
+            open_when_local: HashSet::new(),
+            sounds: HashMap::new(),
+            full: false,
+            was_full: false,
             swallowed: None,
             probe_frames: 0,
         }
@@ -147,7 +174,7 @@ pub fn room_files(room: &Room) -> Vec<Value> {
 }
 
 fn is_image(f: &Value) -> bool {
-    matches!(f["type"].as_str(), Some("image/png" | "image/jpeg"))
+    f["type"].as_str().is_some_and(|t| t.starts_with("image/"))
 }
 
 fn is_text(f: &Value) -> bool {
@@ -206,6 +233,13 @@ impl App {
                         Err(e) => FileData::Failed(e),
                     };
                     self.nav.files.insert(id, data);
+                }
+                Job::Local(id) => self.local_landed(id, r),
+                Job::Save(_) => {
+                    self.notice = Some(match r {
+                        Ok(v) => (trf("Salvo em Downloads: {name}", &[("name", v["name"].as_str().unwrap_or(""))]), Instant::now() + Duration::from_secs(4)),
+                        Err(e) => (trf("Não deu para baixar: {e}", &[("e", &e)]), Instant::now() + Duration::from_secs(6)),
+                    });
                 }
                 Job::Write("reminder") => self.reminder_saved(r),
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
@@ -1141,7 +1175,20 @@ impl App {
                 self.nav.side = Some(Side::Files);
             }
             ui.label(RichText::new(&name).font(semibold(15.0)));
+            // full screen (a card's "Abrir em tela cheia", an image's click) or beside the chat; Esc leaves full screen
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (icon, tip) = if self.nav.full { (Icon::Shrink, tr("Sair da tela cheia")) } else { (Icon::Expand, tr("Abrir em tela cheia")) };
+                let r = icon_button(ui, icon, p, tip);
+                self.hits.insert("viewer_full".into(), r.rect);
+                if r.clicked() {
+                    self.nav.full = !self.nav.full;
+                }
+            });
         });
+        self.nav.was_full |= self.nav.full;
+        if self.nav.full && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.nav.full = false;
+        }
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("{} · {}", f["type"].as_str().unwrap_or(""), size_label(f))).size(12.0).color(p.muted_fg));
             if ui.link(RichText::new(tr("Abrir no navegador")).size(12.0)).clicked() {
@@ -1179,88 +1226,305 @@ impl App {
         }
     }
 
-    /// A file under a message (web chat/Attachments.svelte): an image inline (min 220, max 320 wide, max 260 high,
-    /// cover from the top, rounded-control, 1 px border; a click opens the viewer), anything else the AttachmentCard.
-    pub(crate) fn message_file(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) {
+    /// A file under a message (web chat/Attachments.svelte), by kind (files.rs): a room app's card, a file read beside
+    /// the chat, the audio's player, the image, or the plain card.
+    pub(crate) fn message_file(&mut self, ui: &mut egui::Ui, room: &Room, f: &Value, p: &Palette) {
         let id = f["id"].as_str().unwrap_or("").to_string();
-        if is_image(f) {
-            self.want_file(&id);
-            if let Some(FileData::Image(t)) = self.nav.files.get(&id) {
-                let s = t.size_vec2();
-                let w = s.x.clamp(220.0, 320.0).min(ui.available_width());
-                let full = s.y * w / s.x;
-                let h = full.min(260.0);
-                let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-                let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, h / full));
-                egui::Image::from_texture((t.id(), s)).uv(uv).corner_radius(radius::CONTROL).paint_at(ui, r);
-                ui.painter().rect_stroke(r, radius::CONTROL, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                self.hits.entry("message_image".into()).or_insert(r);
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    self.open_file(f);
+        let name = f["name"].as_str().unwrap_or("").to_string();
+        let file_icon = if files::text_icon(f) { Icon::FileText } else { Icon::Doc };
+        let (download, expand) = ((Icon::Download, tr("Baixar"), "file_download"), (Icon::Expand, tr("Abrir em tela cheia"), "file_expand"));
+        match files::kind(f) {
+            Kind::App(tool) => {
+                // the shared card: its body and "Abrir ao lado" open the app beside the chat, "Expandir" in the room
+                let author = f["author"].as_str().unwrap_or("");
+                let who = names(room).get(author).cloned().unwrap_or_else(|| author.split('@').next().unwrap_or(author).to_string());
+                let meta = trf("App · {who}", &[("who", &who)]);
+                let acts = [(Icon::LayoutRight, tr("Abrir ao lado"), "app_beside"), (Icon::Expand, tr("Expandir"), "app_expand")];
+                let (body, act) = self.file_card(ui, ("app_card", &id), Icon::Grid, &tool, &meta, &acts, p);
+                if body || act.is_some() {
+                    self.open_app_in(None, &tool);
+                    self.nav.full = act == Some(1);
                 }
-                return;
+            }
+            Kind::Beside => {
+                // read beside the chat by default, so you keep chatting while you read
+                let open = matches!(&self.nav.side, Some(Side::File(o)) if o["id"] == f["id"]) && self.show_doc;
+                let meta = if open { tr("aberto ao lado").to_string() } else { files::meta(f) };
+                let (body, act) = self.file_card(ui, ("beside_card", &id), file_icon, &name, &meta, &[download, expand], p);
+                match act {
+                    Some(0) => self.save_file(f),
+                    Some(_) => self.view_file(f, true),
+                    None if body => self.view_file(f, false),
+                    None => {}
+                }
+            }
+            Kind::Audio if audio::SUPPORTED => self.audio_player(ui, f, p),
+            Kind::Image if self.image_preview(ui, f, p) => {}
+            Kind::Audio | Kind::Image | Kind::Embed | Kind::Other => {
+                // the body opens it: the viewer for what it shows (an image, text), the system's app for the rest
+                let (body, act) = self.file_card(ui, ("file_card", &id), file_icon, &name, &files::meta(f), &[download, expand], p);
+                match act {
+                    Some(0) => self.save_file(f),
+                    Some(_) => self.open_file(f),
+                    None if body => self.open_file(f),
+                    None => {}
+                }
             }
         }
-        self.file_card(ui, f, p);
     }
 
+    /// An image inline (min 220, max 320 wide, max 260 high, cover from the top, rounded-control, 1 px border; a click
+    /// opens it full screen). False until it decoded (the card stands in, as it does for an image it can't).
+    fn image_preview(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) -> bool {
+        let id = f["id"].as_str().unwrap_or("").to_string();
+        self.want_file(&id);
+        let Some(FileData::Image(t)) = self.nav.files.get(&id) else { return false };
+        let s = t.size_vec2();
+        let w = s.x.clamp(220.0, 320.0).min(ui.available_width());
+        let full = s.y * w / s.x;
+        let h = full.min(260.0);
+        let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+        let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, h / full));
+        egui::Image::from_texture((t.id(), s)).uv(uv).corner_radius(radius::CONTROL).paint_at(ui, r);
+        ui.painter().rect_stroke(r, radius::CONTROL, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+        self.hits.entry("message_image".into()).or_insert(r);
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.view_file(f, true);
+        }
+        true
+    }
+
+    /// The web's openFile: the viewer (full screen) for what it shows, an image or text; the rest (a PDF, an audio
+    /// here without a player) in the system's app, from a local copy.
     fn open_file(&mut self, f: &Value) {
+        if is_image(f) || is_text(f) {
+            self.view_file(f, true);
+            return;
+        }
+        let id = f["id"].as_str().unwrap_or("").to_string();
+        match self.nav.local.get(&id) {
+            Some(Local::Ready(path)) => {
+                let path = path.clone();
+                self.open_local(&path);
+            }
+            Some(Local::Loading) => {
+                self.nav.open_when_local.insert(id);
+            }
+            Some(Local::Failed(_)) | None => {
+                self.nav.local.remove(&id);
+                self.nav.open_when_local.insert(id);
+                self.want_local(f);
+            }
+        }
+    }
+
+    /// The file viewer in the right pane; `full`: it takes the room (Esc or its shrink button gives the chat back).
+    fn view_file(&mut self, f: &Value, full: bool) {
         self.nav.side = Some(Side::File(f.clone()));
+        self.nav.full = full;
         self.show_doc = true;
     }
 
-    /// The web's AttachmentCard: w-full max-w-md, rounded-2xl bg-secondary-hover p-1.5 pr-2.5 gap-1; the body (one
-    /// button, p-2 gap-3) holds a 40 px tile (rounded-lg bg-input, the icon 18 muted), the name (text-base, truncated)
-    /// and "EXT · 12 KB" (text-sm muted); at the right the quiet icons Baixar and Abrir em tela cheia (32 px, hover
-    /// bg-input). The body and expand open the viewer; download opens the file's link.
-    fn file_card(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) {
+    /// Fetches the file's local copy once (as the person, into the cache), for its player or the system's app.
+    fn want_local(&mut self, f: &Value) {
+        let id = f["id"].as_str().unwrap_or("").to_string();
+        if id.is_empty() || self.nav.local.contains_key(&id) {
+            return;
+        }
+        let (Some(room), Some(cache)) = (self.room_id.clone(), dirs::cache_dir().map(|d| d.join("deco-chat-desktop"))) else { return };
+        self.nav.local.insert(id.clone(), Local::Loading);
+        let path = files::cache_path(&cache, &room, f);
+        self.nav.jobs.run(Job::Local(id.clone()), move || {
+            if !path.exists() {
+                let bytes = crate::person::get_bytes(&jobs::origin(), &format!("/api/books/{room}/files/{}", crate::person::url_encode(&id)))?;
+                std::fs::create_dir_all(path.parent().expect("a folder"))?;
+                std::fs::write(&path, bytes)?;
+            }
+            Ok(json!({"path": path.to_string_lossy()}))
+        });
+    }
+
+    fn local_landed(&mut self, id: String, r: Result<Value, String>) {
+        let local = match r {
+            Ok(v) => Local::Ready(PathBuf::from(v["path"].as_str().unwrap_or(""))),
+            Err(e) => {
+                eprintln!("error: file {id}: {e}");
+                Local::Failed(e)
+            }
+        };
+        let open = self.nav.open_when_local.remove(&id);
+        match &local {
+            Local::Ready(path) => {
+                if open {
+                    self.open_local(path);
+                }
+                if let Some(mut player) = audio::Player::open(path) {
+                    if self.probe.is_some() {
+                        player.mute(); // the bench's runs play without a sound
+                    }
+                    self.nav.sounds.insert(id.clone(), player);
+                }
+            }
+            Local::Failed(e) if open => self.notice = Some((trf("Não deu para abrir: {e}", &[("e", e)]), Instant::now() + Duration::from_secs(6))),
+            Local::Failed(_) | Local::Loading => {}
+        }
+        self.nav.local.insert(id, local);
+    }
+
+    /// The local copy in the system's app (Preview for a PDF…); the bench's probe records it instead of opening one.
+    fn open_local(&mut self, path: &std::path::Path) {
+        if self.probe.is_some() {
+            self.nav.swallowed = Some(format!("open {}", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+            return;
+        }
+        let _ = crate::open_url(&path.to_string_lossy());
+    }
+
+    /// "Baixar" (the web's `download`): the file saved into Downloads under its name ("name (2).ext" past a taken one).
+    fn save_file(&mut self, f: &Value) {
+        let Some(room) = self.room_id.clone() else { return };
+        let id = f["id"].as_str().unwrap_or("").to_string();
+        let name = files::file_name(f);
+        if let Some(p) = &self.probe {
+            self.nav.swallowed = Some(format!("save {name}"));
+            if !crate::actions::probe_writes(&p.name) {
+                return;
+            }
+        }
+        self.nav.jobs.run(Job::Save(id.clone()), move || {
+            let dir = dirs::download_dir().or_else(|| dirs::home_dir().map(|h| h.join("Downloads"))).ok_or_else(|| anyhow::anyhow!("sem pasta Downloads"))?;
+            let bytes = crate::person::get_bytes(&jobs::origin(), &format!("/api/books/{room}/files/{}", crate::person::url_encode(&id)))?;
+            std::fs::create_dir_all(&dir)?;
+            let path = files::free_path(&dir, &name, |p| p.exists());
+            std::fs::write(&path, bytes)?;
+            Ok(json!({"name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name)}))
+        });
+    }
+
+    /// The audio's player (web: the browser's `<audio controls>`, 300 wide; iOS AudioChip): play/pause, the time and
+    /// the track (a click seeks), on the card's grey; under it "name · 22 KB" in 12, underlined, which downloads it.
+    fn audio_player(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) {
         let c = crate::ds::colors(ui.ctx());
-        let name = f["name"].as_str().unwrap_or("arquivo").to_string();
-        let ext = name.rsplit_once('.').map_or(String::new(), |(_, e)| e.to_uppercase());
-        let meta = [ext, size_label(f)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-        let key = f["id"].to_string();
+        let id = f["id"].as_str().unwrap_or("").to_string();
+        self.want_local(f);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0; // space-y-1
+            let w = ui.available_width().min(300.0);
+            let (r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
+            ui.painter().rect_filled(r, r.height() / 2.0, c.secondary_hover);
+            self.hits.entry("audio_player".into()).or_insert(r);
+            let failed = matches!(self.nav.local.get(&id), Some(Local::Failed(_)));
+            let sound = self.nav.sounds.get(&id);
+            let (playing, at, total) = sound.map_or((false, 0.0, None), |s| (s.playing(), s.position(), Some(s.duration())));
+            // play / pause: a 32 px round button
+            let b = egui::Rect::from_center_size(pos2(r.left() + 6.0 + 16.0, r.center().y), Vec2::splat(32.0));
+            let br = ui.interact(b, egui::Id::new(("audio_play", &id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(if playing { tr("Pausar") } else { tr("Tocar") });
+            if br.hovered() {
+                ui.painter().circle_filled(b.center(), 16.0, c.input);
+            }
+            let ink = if sound.is_some() { p.foreground } else { p.muted_fg };
+            icons::paint(ui.painter(), b, if playing { Icon::Pause } else { Icon::Play }, 18.0, ink);
+            self.hits.entry("audio_play".into()).or_insert(b);
+            // "0:02 / 0:06" (12, tabular), then the track to the right edge
+            let time = match (failed, total) {
+                (true, _) => tr("Não deu para carregar").to_string(),
+                (false, Some(t)) => format!("{} / {}", files::clock(at), files::clock(t)),
+                (false, None) => "–:–– / –:––".to_string(),
+            };
+            let g = ui.painter().layout_no_wrap(time, FontId::proportional(12.0), p.muted_fg);
+            let tx = b.right() + 8.0;
+            ui.painter().galley(pos2(tx, r.center().y - g.size().y / 2.0), g.clone(), p.muted_fg);
+            let track = egui::Rect::from_min_max(pos2(tx + g.size().x + 12.0, r.center().y - 2.0), pos2(r.right() - 18.0, r.center().y + 2.0));
+            let mut seek = None;
+            if track.width() > 8.0 && !failed {
+                let hit = track.expand2(vec2(0.0, 10.0));
+                let tr_resp = ui.interact(hit, egui::Id::new(("audio_track", &id)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.painter().rect_filled(track, 2.0, c.input);
+                let frac = total.filter(|t| *t > 0.0).map_or(0.0, |t| (at / t).clamp(0.0, 1.0) as f32);
+                let done = egui::Rect::from_min_max(track.min, pos2(track.left() + track.width() * frac, track.max.y));
+                ui.painter().rect_filled(done, 2.0, p.foreground);
+                if frac > 0.0 || tr_resp.hovered() {
+                    ui.painter().circle_filled(pos2(done.right(), track.center().y), 5.0, p.foreground);
+                }
+                if let (true, Some(t), Some(x)) = (tr_resp.clicked() || tr_resp.dragged(), total, tr_resp.interact_pointer_pos()) {
+                    seek = Some(t * ((x.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64);
+                }
+            }
+            // one at a time: starting this one stops the others
+            if br.clicked() || seek.is_some() {
+                for (_, s) in self.nav.sounds.iter_mut().filter(|(o, _)| **o != id) {
+                    s.stop();
+                }
+            }
+            if let Some(s) = self.nav.sounds.get_mut(&id) {
+                if let Some(t) = seek {
+                    s.seek(t);
+                } else if br.clicked() {
+                    s.toggle();
+                }
+                if s.playing() {
+                    ui.ctx().request_repaint_after(Duration::from_millis(250));
+                }
+            }
+            // the file's line: name · KB (text-xs, underlined at 35 %, full on hover), a download
+            let label = format!("{} · {}", f["name"].as_str().unwrap_or(""), f["size"].as_f64().map(files::kb).unwrap_or_default());
+            let g = ui.painter().layout(label, FontId::proportional(12.0), p.foreground, w);
+            let (lr, lresp) = ui.allocate_exact_size(vec2(g.size().x, 16.0), Sense::click());
+            let lresp = lresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let under = if lresp.hovered() { p.foreground } else { p.foreground.gamma_multiply(0.35) };
+            ui.painter().galley(pos2(lr.left(), lr.center().y - g.size().y / 2.0), g, p.foreground);
+            ui.painter().hline(lr.x_range(), lr.bottom() + 1.0, Stroke::new(1.0, under));
+            self.hits.entry("audio_link".into()).or_insert(lr);
+            if lresp.clicked() {
+                self.save_file(f);
+            }
+        });
+    }
+
+    /// The web's AttachmentCard: w-full max-w-md, rounded-2xl bg-secondary-hover p-1.5 pr-2.5 gap-1; the body (one
+    /// button, p-2 gap-3) holds a 40 px tile (rounded-lg bg-input, the icon 18 muted), the name and the meta line; at
+    /// the right the quiet icons `acts` (32 px, hover bg-input). Whether the body was clicked, and which icon was.
+    #[allow(clippy::too_many_arguments)]
+    fn file_card(&mut self, ui: &mut egui::Ui, key: (&str, &str), icon: Icon, name: &str, meta: &str, acts: &[(Icon, &str, &str)], p: &Palette) -> (bool, Option<usize>) {
+        let c = crate::ds::colors(ui.ctx());
         let w = ui.available_width().min(448.0);
         let (r, _) = ui.allocate_exact_size(vec2(w, 68.0), Sense::hover());
         ui.painter().rect_filled(r, radius::XL2, c.secondary_hover);
-        let icons_w = 2.0 * 32.0;
+        let icons_w = acts.len() as f32 * 32.0;
         let body = egui::Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 6.0), pos2(r.right() - 10.0 - icons_w - 4.0, r.bottom() - 6.0));
-        let resp = ui.interact(body, egui::Id::new(("file_card", &key)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = ui.interact(body, egui::Id::new(key), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let tile = egui::Rect::from_min_size(pos2(body.left() + 8.0, body.center().y - 20.0), Vec2::splat(40.0));
         ui.painter().rect_filled(tile, radius::LG, c.input);
-        icons::paint(ui.painter(), tile, Icon::Doc, 18.0, p.muted_fg);
+        icons::paint(ui.painter(), tile, icon, 18.0, p.muted_fg);
         let tx = tile.right() + 12.0;
         let tw = (body.right() - 8.0 - tx).max(20.0);
-        let line = |text: String, size: f32, color: Color32| {
-            let mut job = egui::text::LayoutJob::simple_singleline(text, FontId::proportional(size), color);
+        let line = |text: &str, size: f32, color: Color32| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(size), color);
             job.wrap = egui::text::TextWrapping::truncate_at_width(tw);
             ui.fonts_mut(|fo| fo.layout_job(job))
         };
         // the app's text is 14 (the name), meta 12 (size and kind)
-        let (gn, gm) = (line(name.clone(), 14.0, p.foreground), line(meta, 12.0, p.muted_fg));
+        let (gn, gm) = (line(name, 14.0, p.foreground), line(meta, 12.0, p.muted_fg));
         let th = 20.0 + 16.0; // their line heights
         ui.painter().galley(pos2(tx, body.center().y - th / 2.0 + (20.0 - gn.size().y) / 2.0), gn, p.foreground);
         ui.painter().galley(pos2(tx, body.center().y - th / 2.0 + 20.0 + (16.0 - gm.size().y) / 2.0), gm, p.muted_fg);
-        self.hits.entry("file_card".into()).or_insert(r);
+        self.hits.entry(key.0.into()).or_insert(r);
         let mut x = r.right() - 10.0 - icons_w;
-        let mut acts = [false; 2];
-        for (i, (icon, tip)) in [(Icon::Download, tr("Baixar")), (Icon::Expand, tr("Abrir em tela cheia"))].into_iter().enumerate() {
+        let mut clicked = None;
+        for (i, (icon, tip, hit)) in acts.iter().enumerate() {
             let b = egui::Rect::from_min_size(pos2(x, r.center().y - 16.0), Vec2::splat(32.0));
-            let br = ui.interact(b, egui::Id::new(("file_card_act", &key, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tip);
+            let br = ui.interact(b, egui::Id::new((key, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(*tip);
             if br.hovered() {
                 ui.painter().circle_filled(b.center(), 16.0, c.input);
             }
-            icons::paint(ui.painter(), b, icon, 18.0, if br.hovered() { p.foreground } else { p.muted_fg });
-            acts[i] = br.clicked();
+            icons::paint(ui.painter(), b, *icon, 18.0, if br.hovered() { p.foreground } else { p.muted_fg });
+            self.hits.entry((*hit).into()).or_insert(b);
+            if br.clicked() {
+                clicked = Some(i);
+            }
             x += 32.0;
         }
-        if acts[0] {
-            if let Some(room) = &self.room_id {
-                let _ = crate::open_url(&format!("{}/api/books/{room}/files/{}", jobs::origin(), crate::person::url_encode(f["id"].as_str().unwrap_or(""))));
-            }
-        }
-        if resp.clicked() || acts[1] {
-            self.open_file(f);
-        }
+        (resp.clicked(), clicked)
     }
 
     /// The ⋮ of the room bar (web data-desktop-more): the panes that aren't buttons in the bar. Here: Arquivos.
@@ -1440,6 +1704,18 @@ impl App {
                 let ok = !self.expired && !crate::person::expired() && self.login.error.is_none() && !self.my_name.is_empty();
                 out(ok, format!("expired: {}, waiting: {}, error: {:?}, offline: {}, name: {:?}", self.expired, self.login.waiting, self.login.error, self.offline, self.my_name))
             }
+            "file_beside" => {
+                let open = matches!(&self.nav.side, Some(Side::File(f)) if f["name"] == "pagina.html");
+                out(open && !self.nav.full, format!("side {:?}, full {}", self.nav.side.as_ref().map(|_| "file"), self.nav.full))
+            }
+            // full after the click, beside again after Esc: the steps record it
+            "file_full" => out(matches!(self.nav.side, Some(Side::File(_))) && !self.nav.full && self.nav.was_full, format!("was full {}, full {}", self.nav.was_full, self.nav.full)),
+            "file_open_other" | "file_download" => out(self.nav.swallowed.is_some(), format!("{:?}", self.nav.swallowed)),
+            "audio_play" => {
+                let s = self.nav.sounds.values().find(|s| s.playing());
+                out(s.is_some_and(|s| s.position() > 0.2), format!("playing {}, at {:?}", s.is_some(), s.map(|s| s.position())))
+            }
+            "app_card" => out(self.app.is_some() && self.nav.full, format!("app {}, full {}", self.app.is_some(), self.nav.full)),
             "home_view" => out(self.nav.home && (self.hits.contains_key("home_room") || self.hits.contains_key("home_list")), format!("home: {}", self.nav.home)),
             "new_room_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("room ")), format!("write: {:?}", self.nav.swallowed)),
             "new_dm_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("dm ")), format!("write: {:?}", self.nav.swallowed)),

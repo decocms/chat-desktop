@@ -7,6 +7,7 @@ mod api;
 mod app_update;
 mod applinks;
 mod apps;
+mod audio;
 mod avatar;
 mod board;
 mod chart;
@@ -15,6 +16,7 @@ mod composer;
 mod doc_edit;
 mod ds;
 mod emoji;
+mod files;
 mod folders;
 mod i18n;
 mod icons;
@@ -2232,7 +2234,12 @@ impl App {
             }
             let max = (rest.width() - CHAT_MIN).max(DOC_MIN);
             // ⤢ (doc_edit.rs): the doc takes the room, the chat waits behind it
-            let mut w = if self.doc.expanded && self.nav.side.is_none() { rest.width() } else { self.doc_w.clamp(DOC_MIN, max) };
+            // a file viewer or an app opened full screen (panels.rs `full`) too
+            let full = self.nav.full && (matches!(self.nav.side, Some(panels::Side::File(_))) || (self.nav.side.is_none() && self.app.is_some()));
+            if self.nav.full && !full {
+                self.nav.full = false; // what was full closed: the next viewer opens beside again
+            }
+            let mut w = if (self.doc.expanded && self.nav.side.is_none()) || full { rest.width() } else { self.doc_w.clamp(DOC_MIN, max) };
             if self.nav.side == Some(panels::Side::People) {
                 w = w.min(330.0); // a member list never needs more, whatever the doc was dragged to (web max-w-[330px])
             }
@@ -3842,10 +3849,22 @@ impl App {
                     ui.horizontal(|ui| {
                         let name = self.app.as_ref().map(|a| a.name.clone()).unwrap_or_default();
                         ui.label(RichText::new(name).font(semibold(14.0)));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = ui.add(ds::button::Button::new(i18n::tr("Fechar")).variant(ds::button::Variant::Ghost).size(ds::button::Size::Sm)).clicked());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            close = ui.add(ds::button::Button::new(i18n::tr("Fechar")).variant(ds::button::Variant::Ghost).size(ds::button::Size::Sm)).clicked();
+                            // "Expandir" from its card: the app takes the room; this (or Esc) gives the chat back
+                            let (icon, tip) = if self.nav.full { (Icon::Shrink, i18n::tr("Sair da tela cheia")) } else { (Icon::Expand, i18n::tr("Expandir")) };
+                            let r = icon_button(ui, icon, p, tip);
+                            self.hits.insert("app_full".into(), r.rect);
+                            if r.clicked() {
+                                self.nav.full = !self.nav.full;
+                            }
+                        });
                     });
                 });
                 ui.separator();
+                if self.nav.full && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.nav.full = false;
+                }
                 if close {
                     self.app = None; // dropping the WebView removes it from the window
                     return;
@@ -4296,7 +4315,7 @@ impl App {
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = Vec2::splat(ds::sp(2.0)); // gap-2
                                 for f in &m.files {
-                                    self.message_file(ui, f, p);
+                                    self.message_file(ui, room, f, p);
                                 }
                             });
                         }
