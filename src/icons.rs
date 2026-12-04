@@ -80,7 +80,7 @@ pub enum Icon {
     /// Untitled UI clock and eye: a thread's Fazendo and Requer ação (web room-sidebar/model.ts epicStatusLooks).
     Clock,
     Eye,
-    /// untitled-ui globe-02 (a pinned site).
+    /// untitled-ui globe-02 (a pinned site; the agent browser's live view).
     Globe,
     /// untitled-ui file-02 (a pinned file).
     File,
