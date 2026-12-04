@@ -2614,6 +2614,7 @@ impl App {
         let p = palette(&ctx);
         apply_visuals(&ctx, &p);
         if ds::gallery::enabled() {
+            self.nav.viewer.drop_webs();
             ds::gallery::show(ui, &p, ctx.theme() == egui::Theme::Dark);
             self.maybe_screenshot(&ctx);
             return;
@@ -2622,6 +2623,8 @@ impl App {
         // `DECO_LOGIN_SCREEN=1`: show it in a scripted run too (screenshots of the screen itself).
         let gate = cache_on() || std::env::var_os("DECO_LOGIN_SCREEN").is_some();
         if gate && !self.live && (self.login.checked || self.rooms.is_empty()) {
+            // the session ended: the login takes the window, and no file page or PDF stays on top of its form
+            self.nav.viewer.drop_webs();
             if login::screen(ui, &p, &mut self.login) {
                 self.login.waiting = true;
                 self.login.error = None;

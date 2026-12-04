@@ -19,7 +19,7 @@ use crate::App;
 use crate::ds::tooltip::DsTooltip;
 use egui::{Align2, Area, Color32, FontId, Id, LayerId, Order, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -45,7 +45,8 @@ pub struct FileWeb {
     pub shown: bool,
     pub snap: Option<Arc<Mutex<Option<Vec<u8>>>>>,
     pub since: Instant,
-    esc: (Sender<String>, Receiver<String>),
+    /// Esc from inside the page: one slot (a page posting it in a loop fills nothing, wakes nothing more).
+    esc: Receiver<String>,
 }
 
 /// Asked while drawing, placed by `place_file_webs` once the frame has its layers (main.rs, with the window).
@@ -63,19 +64,27 @@ pub struct Viewer {
     pub big: Option<Value>,
     /// Markdown as its source (web sourceMode: the last choice, for the session).
     pub code: bool,
-    pub csv_page: usize,
-    /// The image stage's zoom, for that file id; a drag in progress.
+    /// The CSV's page, for that file id (fileview `csv_page`).
+    pub csv_page: Option<(String, usize)>,
+    /// The image stage's zoom, for that file id.
     zoom: Option<(String, Zoom)>,
-    drag: Option<egui::Pos2>,
     pub wants: [Option<WebWant>; 2],
     pub webs: [Option<FileWeb>; 2],
+}
+
+impl Viewer {
+    /// Off the window: a screen that isn't the room (the login, the gallery) draws no file, and a webview left there
+    /// would float over it and take its clicks.
+    pub fn drop_webs(&mut self) {
+        self.wants = Default::default();
+        self.webs = Default::default();
+    }
 }
 
 impl App {
     /// The web's openFile: the large viewer (an image: its dark stage).
     pub(crate) fn open_viewer(&mut self, f: &Value) {
         self.nav.viewer.big = Some(f.clone());
-        self.nav.viewer.csv_page = 0;
     }
 
     fn file_url(&self, f: &Value) -> Option<String> {
@@ -148,7 +157,7 @@ impl App {
         let body = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max).shrink(16.0);
         let mut b = ui.new_child(egui::UiBuilder::new().id_salt(("file_side", f["id"].as_str())).max_rect(body));
         b.set_clip_rect(body.expand(16.0).intersect(full));
-        self.file_body(&mut b, f, SIDE, vec![], true, p);
+        self.file_body(&mut b, f, SIDE, vec![], p);
     }
 
     /// web SourceToggle: "Renderizado | Código", a segmented pair in the title bar.
@@ -177,8 +186,8 @@ impl App {
         }
     }
 
-    /// What the file shows, by kind (web FileViewer `preview`). `fill`: beside the chat a page takes the pane's height.
-    fn file_body(&mut self, ui: &mut egui::Ui, f: &Value, slot: usize, own: Vec<LayerId>, fill: bool, p: &Palette) {
+    /// What the file shows, by kind (web FileViewer `preview`).
+    fn file_body(&mut self, ui: &mut egui::Ui, f: &Value, slot: usize, own: Vec<LayerId>, p: &Palette) {
         let kind = fileview::kind_of(f);
         let id = f["id"].as_str().unwrap_or("").to_string();
         let loading = |ui: &mut egui::Ui| ui.label(RichText::new(tr("Carregando arquivo…")).size(14.0).color(p.muted_fg));
@@ -225,7 +234,6 @@ impl App {
                 }
                 // the page fills the pane beside the chat; in the dialog, the rest of it (the web's h-[70dvh] there
                 // leaves the dialog's lower part empty: here it takes it)
-                let _ = fill;
                 let rect = ui.available_rect_before_wrap();
                 ui.painter().rect_filled(rect, 0.0, ds::colors(ui.ctx()).background);
                 ui.allocate_rect(rect, Sense::hover());
@@ -245,7 +253,7 @@ impl App {
                     ui.set_max_width(ui.available_width());
                     match kind {
                         ViewerKind::Markdown if !self.nav.viewer.code => crate::md::doc(ui, &t, p),
-                        ViewerKind::Csv => self.csv_table(ui, &t, p),
+                        ViewerKind::Csv => self.csv_table(ui, &id, &t, p),
                         _ => {
                             ui.add(egui::Label::new(RichText::new(&t).font(FontId::monospace(14.0)).line_height(Some(20.0)).color(p.foreground)).wrap());
                         }
@@ -259,13 +267,13 @@ impl App {
     }
 
     /// web: the CSV as a table (header semibold, 1 px borders, p-2 cells), 19 rows a page with "Linhas a–b / n".
-    fn csv_table(&mut self, ui: &mut egui::Ui, text: &str, p: &Palette) {
+    fn csv_table(&mut self, ui: &mut egui::Ui, id: &str, text: &str, p: &Palette) {
         let (rows, truncated) = fileview::csv_data(text, 2000, 50);
         let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
         if cols == 0 {
             return;
         }
-        let page = self.nav.viewer.csv_page;
+        let page = fileview::csv_page(&self.nav.viewer.csv_page, id, rows.len());
         let body: Vec<&Vec<String>> = rows.iter().skip(1 + page * 19).take(19).collect();
         let w = ui.available_width();
         // columns: each by its widest cell, scaled to the width (the web's table is w-full)
@@ -311,12 +319,12 @@ impl App {
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 if ui.add(Button::new(tr("Linhas anteriores")).variant(Variant::Outline).enabled(page > 0)).clicked() {
-                    self.nav.viewer.csv_page = page.saturating_sub(1);
+                    self.nav.viewer.csv_page = Some((id.to_string(), page.saturating_sub(1)));
                 }
                 let (a, b) = (page * 19 + 2, ((page + 1) * 19 + 1).min(rows.len()));
                 ui.label(RichText::new(format!("{} {a}–{b} / {}", tr("Linhas"), rows.len())).size(14.0));
                 if ui.add(Button::new(tr("Próximas linhas")).variant(Variant::Outline).enabled((page + 1) * 19 + 1 < rows.len())).clicked() {
-                    self.nav.viewer.csv_page = page + 1;
+                    self.nav.viewer.csv_page = Some((id.to_string(), page + 1));
                 }
             });
         }
@@ -347,7 +355,7 @@ impl App {
         let Some(f) = self.nav.viewer.big.clone() else { return };
         let kind = fileview::kind_of(&f);
         if kind == ViewerKind::Image {
-            return self.image_stage(ctx, &f, p);
+            return self.image_stage(ctx, &f);
         }
         let name = f["name"].as_str().unwrap_or("").to_string();
         let pinned = self.file_pin(&f).is_some();
@@ -381,7 +389,7 @@ impl App {
             let body = ui.available_rect_before_wrap();
             let mut b = ui.new_child(egui::UiBuilder::new().id_salt(("file_big", f["id"].as_str())).max_rect(body));
             b.set_clip_rect(body);
-            self.file_body(&mut b, &f, BIG, own.clone(), false, p);
+            self.file_body(&mut b, &f, BIG, own.clone(), p);
         });
         self.hits.insert("viewer_dialog".into(), shown.rect);
         if acts.0 {
@@ -409,7 +417,7 @@ impl App {
     /// web FileViewer's image: the whole window on the call's dark stage; one bar (the name; − zoom +, fit; pin, Abrir
     /// em outra aba, Baixar; ✕), the image fitted (wheel or a click zooms at the pointer, a drag pans), ‹ › through
     /// the thread's images, and under it "who · date · n de m" and the size. Keys: + − 0 ← → Esc.
-    fn image_stage(&mut self, ctx: &egui::Context, f: &Value, p: &Palette) {
+    fn image_stage(&mut self, ctx: &egui::Context, f: &Value) {
         let id = f["id"].as_str().unwrap_or("").to_string();
         self.want_file(f);
         let siblings = self.stage_siblings(f);
@@ -419,9 +427,10 @@ impl App {
         let mut close = false;
         let mut acts = (false, false, false);
         let pinned = self.file_pin(f).is_some();
-        let texture = match self.nav.files.get(&id) {
-            Some(FileData::Image(t)) => Some(t.clone()),
-            _ => None,
+        let (texture, failed) = match self.nav.files.get(&id) {
+            Some(FileData::Image(t)) => (Some(t.clone()), false),
+            Some(FileData::Failed(_)) => (None, true),
+            _ => (None, false),
         };
         let mut zoom = self.nav.viewer.zoom.clone().filter(|(z, _)| *z == id).map(|(_, z)| z);
         let layer = Id::new("image_stage");
@@ -449,7 +458,6 @@ impl App {
                 if resp.dragged() {
                     let d = resp.drag_delta();
                     z = z.pan(d.x, d.y);
-                    self.nav.viewer.drag = Some(resp.interact_pointer_pos().unwrap_or_default());
                 } else if resp.clicked() {
                     let d = from_center(resp.interact_pointer_pos().unwrap_or(stage.center()));
                     z = z.toggle(d.x, d.y);
@@ -462,10 +470,10 @@ impl App {
                 }
                 zoom = Some(z);
             } else {
-                ui.painter().text(stage.center(), Align2::CENTER_CENTER, tr("Carregando arquivo…"), FontId::proportional(14.0), STAGE_MUTED);
+                let text = if failed { tr("Esta prévia não está disponível.") } else { tr("Carregando arquivo…") };
+                ui.painter().text(stage.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), STAGE_MUTED);
             }
-            // the bar
-            ui.painter().text(pos2(bar.left() + 12.0, bar.center().y), Align2::LEFT_CENTER, f["name"].as_str().unwrap_or(""), ds::font(dialog::TITLE_SIZE, ds::weight::MEDIUM), STAGE_FG);
+            // the bar: the tools from the right, then the name in what is left of it
             let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(12.0, 8.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
             bui.spacing_mut().item_spacing.x = 4.0;
             let tool = |ui: &mut egui::Ui, icon: Icon, tip: &str, on: bool, enabled: bool| {
@@ -503,6 +511,11 @@ impl App {
                     *z = z.to(z.scale * 0.8, 0.0, 0.0);
                 }
             }
+            let name_w = (bui.min_rect().left() - 16.0 - (bar.left() + 12.0)).max(0.0);
+            let mut job = egui::text::LayoutJob::simple_singleline(f["name"].as_str().unwrap_or("").into(), ds::font(dialog::TITLE_SIZE, ds::weight::MEDIUM), STAGE_FG);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(name_w);
+            let name = ui.fonts_mut(|fo| fo.layout_job(job));
+            ui.painter().galley(pos2(bar.left() + 12.0, bar.center().y - name.size().y / 2.0), name, STAGE_FG);
             // ‹ ›: 40 px round buttons on the stage's sides
             let arrow = |ui: &mut egui::Ui, icon: Icon, tip: &str, center: egui::Pos2, hit: &str, hits: &mut crate::probe::Hits| {
                 let r = Rect::from_center_size(center, Vec2::splat(40.0));
@@ -585,7 +598,6 @@ impl App {
             self.nav.viewer.big = None;
             self.nav.viewer.zoom = None;
         }
-        let _ = p;
     }
 
     /// After the frame: each asked-for page or PDF in its webview, where it was drawn, hidden under a menu or a
@@ -604,8 +616,8 @@ impl App {
             let covered = apps::covered_by_other(ctx, w.rect, &w.own);
             if self.nav.viewer.webs[slot].is_none() {
                 let Some(FileData::Raw(bytes)) = self.nav.files.get(&w.id) else { continue };
-                let esc = channel();
-                match apps::open_file(frame, bytes.clone(), &w.mime, apps::bounds(w.rect, zoom), esc.0.clone(), ctx.clone()) {
+                let (tx, esc) = sync_channel(1);
+                match apps::open_file(frame, bytes.clone(), &w.mime, apps::bounds(w.rect, zoom), tx, ctx.clone()) {
                     Ok(v) => {
                         self.nav.viewer.webs[slot] = Some(FileWeb { id: w.id.clone(), view: Some(v), rect: w.rect, shown: true, snap: None, since: Instant::now(), esc });
                     }
@@ -626,7 +638,11 @@ impl App {
                     web.shown = !covered;
                 }
             }
-            if web.esc.1.try_recv().is_ok() {
+            let mut esc = false;
+            while web.esc.try_recv().is_ok() {
+                esc = true;
+            }
+            if esc {
                 if slot == BIG {
                     self.nav.viewer.big = None;
                 } else {

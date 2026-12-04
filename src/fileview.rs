@@ -47,11 +47,13 @@ pub fn viewer_kind(ty: &str, name: &str) -> ViewerKind {
 }
 
 /// The file's kind from its meta ({type, name}); Markdown or text sent as `application/octet-stream` reads as text
-/// (as its card already does, files.rs `is_text`).
+/// (as its card already does, files.rs `is_text`). An image only in a format decoded here (files.rs `is_image`):
+/// HEIC, TIFF, BMP… are "Baixar / abrir arquivo" (Preview opens them), never a stage that waits forever.
 pub fn kind_of(f: &serde_json::Value) -> ViewerKind {
     let name = f["name"].as_str().unwrap_or("");
     match viewer_kind(f["type"].as_str().unwrap_or(""), name) {
         ViewerKind::Download if crate::files::is_text(f) => viewer_kind("text/plain", name),
+        ViewerKind::Image if !crate::files::is_image(f) => ViewerKind::Download,
         k => k,
     }
 }
@@ -164,6 +166,13 @@ impl Zoom {
 }
 
 /// "1,5 kB" / "288,8 kB" / "1,2 MB" (web Intl unit format, pt-BR, one decimal).
+/// The CSV's page shown (19 rows each) for that file: another file starts at its first, and a page past the end
+/// (the file changed, or was shorter) comes back to its last.
+pub fn csv_page(at: &Option<(String, usize)>, id: &str, rows: usize) -> usize {
+    let last = rows.saturating_sub(2) / 19;
+    at.as_ref().filter(|(f, _)| f == id).map_or(0, |(_, n)| (*n).min(last))
+}
+
 pub fn size_label(bytes: u64, en: bool) -> String {
     if bytes == 0 {
         return String::new();
@@ -197,6 +206,11 @@ mod tests {
         assert_eq!(viewer_kind("text/plain", "e.csv"), ViewerKind::Csv);
         assert_eq!(viewer_kind("text/plain", "n.txt"), ViewerKind::Text);
         assert_eq!(viewer_kind("application/zip", "a.zip"), ViewerKind::Download);
+        let meta = |ty: &str, name: &str| serde_json::json!({"type": ty, "name": name});
+        assert_eq!(kind_of(&meta("image/png", "a.png")), ViewerKind::Image);
+        for (ty, name) in [("image/heic", "a.heic"), ("image/tiff", "a.tif"), ("image/bmp", "a.bmp")] {
+            assert_eq!(kind_of(&meta(ty, name)), ViewerKind::Download, "{name}: not decoded here");
+        }
     }
 
     #[test]
@@ -224,6 +238,16 @@ mod tests {
         assert_eq!(z.to(100.0, 0.0, 0.0).scale, MAX_ZOOM);
         assert!(z.to(0.1, 0.0, 0.0).is_fitted(), "never under fit");
         assert_eq!(z.pan(5.0, 5.0), z, "no pan at fit");
+    }
+
+    #[test]
+    fn csv_page_per_file() {
+        let at = Some(("a".to_string(), 4));
+        assert_eq!(csv_page(&at, "a", 200), 4);
+        assert_eq!(csv_page(&at, "b", 200), 0, "another file starts at its first page");
+        assert_eq!(csv_page(&at, "a", 11), 0, "past the end: its last page");
+        assert_eq!(csv_page(&at, "a", 40), 2);
+        assert_eq!(csv_page(&None, "a", 40), 0);
     }
 
     #[test]

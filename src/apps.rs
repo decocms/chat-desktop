@@ -5,7 +5,7 @@
 use crate::api::Client;
 use anyhow::{Result, anyhow, bail};
 use serde_json::json;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use winit::raw_window_handle::HasWindowHandle;
 #[cfg(target_os = "linux")]
@@ -300,20 +300,22 @@ fn file_url() -> String {
 }
 
 /// A message's HTML page or PDF in a webview, as the web's `<iframe sandbox="allow-scripts">`: its bytes from a
-/// scheme of its own (no deco.chat origin, cookies or session), scripts on, no bridge, no navigation away, no new
-/// windows, nothing kept (incognito). Its one message out is Esc (`esc`), so a focused page still closes the viewer.
+/// scheme of its own (no deco.chat origin, cookies or session), scripts on, no bridge, no navigation off its own URL
+/// (not even about:), no new windows, nothing kept (incognito), and no network: its images, styles and fonts only
+/// from itself or inline. Its one message out is Esc (`esc`, one slot), so a focused page still closes the viewer.
 #[cfg(not(target_os = "linux"))]
-pub fn open_file(parent: &impl HasWindowHandle, bytes: Arc<Vec<u8>>, mime: &str, r: Rect, esc: Sender<String>, ctx: egui::Context) -> wry::Result<WebView> {
+pub fn open_file(parent: &impl HasWindowHandle, bytes: Arc<Vec<u8>>, mime: &str, r: Rect, esc: SyncSender<String>, ctx: egui::Context) -> wry::Result<WebView> {
     let mime = mime.to_string();
     WebViewBuilder::new()
         .with_custom_protocol(FILE_SCHEME.into(), move |_, _| {
             let res = wry::http::Response::builder().header("Content-Type", mime.as_str());
-            // the page can't reach the network as a page of ours either: only itself and inline/data resources. A
-            // PDF goes without: WebKit's PDF view is a plugin document a CSP blanks, and it runs no page scripts.
+            // the page reaches no network (no beacon of who opened it, no request into the LAN): only itself and
+            // inline/data/blob resources. A PDF goes without: WebKit's PDF view is a plugin document a CSP blanks, and
+            // it runs no page scripts.
             let res = if mime == "application/pdf" {
                 res
             } else {
-                res.header("Content-Security-Policy", "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; img-src * data: blob:; style-src * 'unsafe-inline'; font-src * data:")
+                res.header("Content-Security-Policy", "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; img-src 'self' data: blob:; style-src 'self' data: blob: 'unsafe-inline'; font-src 'self' data: blob:; connect-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self' data: blob:; form-action 'none'")
             };
             res.body(std::borrow::Cow::Owned(bytes.to_vec()))
                 .unwrap_or_default()
@@ -324,17 +326,19 @@ pub fn open_file(parent: &impl HasWindowHandle, bytes: Arc<Vec<u8>>, mime: &str,
         .with_devtools(false)
         .with_initialization_script("addEventListener('keydown',e=>{if(e.key==='Escape')window.ipc.postMessage('esc')},true)")
         .with_ipc_handler(move |req| {
-            if req.body() == "esc" && esc.send("esc".into()).is_ok() {
+            // a full slot is already an Esc on its way: nothing more to wake for
+            if req.body() == "esc" && esc.try_send("esc".into()).is_ok() {
                 ctx.request_repaint();
             }
         })
-        .with_navigation_handler(|url| url.starts_with(&file_url()) || url.starts_with("about:"))
+        // its own URL, or an anchor in it (a report's table of contents)
+        .with_navigation_handler(|url| url.strip_prefix(&file_url()).is_some_and(|rest| rest.is_empty() || rest.starts_with('#')))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .build_as_child(parent)
 }
 
 #[cfg(target_os = "linux")]
-pub fn open_file(_parent: &impl HasWindowHandle, _bytes: Arc<Vec<u8>>, _mime: &str, _r: Rect, _esc: Sender<String>, _ctx: egui::Context) -> Result<WebView> {
+pub fn open_file(_parent: &impl HasWindowHandle, _bytes: Arc<Vec<u8>>, _mime: &str, _r: Rect, _esc: SyncSender<String>, _ctx: egui::Context) -> Result<WebView> {
     bail!("sem webview no Linux")
 }
 

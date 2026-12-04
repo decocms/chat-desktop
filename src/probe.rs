@@ -229,15 +229,16 @@ impl Probe {
             "file_beside" => Some([tap("beside_card"), wait(4)].concat()),
             // beside, then its Expandir, then Esc: beside again
             "file_full" => Some([tap("beside_card"), wait(20), tap("viewer_full"), wait(4), steps(key(Key::Escape, Modifiers::NONE)), wait(4)].concat()),
-            // a card's ⤢: the large viewer
-            "file_dialog" => Some([tap("file_expand"), wait(10)].concat()),
-            "file_open_other" => Some([tap("file_card"), wait(60)].concat()),
+            // a card's ⤢: the large viewer (these wait for the list to settle: a tap on the first frames lands where the
+            // card was before the list scrolled to its end)
+            "file_dialog" => Some([wait(60), tap("file_expand"), wait(10)].concat()),
+            "file_open_other" => Some([wait(60), tap("file_card"), wait(60)].concat()),
             "file_html" => Some([tap("html_card"), wait(60)].concat()),
             "file_unsafe" => Some([tap("unsafe_card"), wait(3)].concat()),
             "audio_leaves" => Some([wait(60), tap("audio_play"), wait(30), tap("rail_home"), wait(10)].concat()),
-            "file_download" => Some([tap("file_download"), wait(3)].concat()),
+            "file_download" => Some([wait(60), tap("file_download"), wait(3)].concat()),
             // Baixar for real (a local bench; HOME elsewhere keeps it out of your Downloads): its "Salvo em Downloads"
-            "write_file_download" => Some([tap("file_download"), wait(60)].concat()),
+            "write_file_download" => Some([wait(60), tap("file_download"), wait(10)].concat()),
             "audio_play" => Some([wait(60), tap("audio_play"), wait(60)].concat()),
             "app_card" => Some([tap("app_expand"), wait(10)].concat()),
             // the home is a place back and forward go through (history.rs): the room, the home, ⌘[ back to the room, ⌘] home again

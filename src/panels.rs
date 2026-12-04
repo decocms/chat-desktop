@@ -65,6 +65,12 @@ pub enum FileData {
     Failed(String),
 }
 
+/// What a file job decoded on its own thread, picked up by `file_data` (no base64 or image decoding on the UI's).
+pub(crate) enum Landed {
+    Raw(std::sync::Arc<Vec<u8>>),
+    Image(egui::ColorImage),
+}
+
 pub struct Nav {
     pub jobs: Jobs,
     pub search: Search,
@@ -96,6 +102,8 @@ pub struct Nav {
     pin_url: String,
     pin_title: String,
     pub(crate) files: HashMap<String, FileData>,
+    /// A file job's bytes or decoded image, by file id, until `file_data` takes them.
+    pub(crate) landed: std::sync::Arc<std::sync::Mutex<HashMap<String, Landed>>>,
     /// The large viewer, the image stage, the webviews (viewer.rs).
     pub(crate) viewer: crate::viewer::Viewer,
     /// Message files' local copies (a player's source, what the system's app opens), by file id.
@@ -146,6 +154,7 @@ impl Nav {
             pin_url: String::new(),
             pin_title: String::new(),
             files: HashMap::new(),
+            landed: Default::default(),
             viewer: Default::default(),
             local: HashMap::new(),
             open_when_local: HashSet::new(),
@@ -248,7 +257,7 @@ impl App {
                 Job::Search(q) => self.nav.search.answered(&q, r),
                 Job::File(id) => {
                     let data = match r {
-                        Ok(v) => file_data(ctx, &id, &v),
+                        Ok(v) => file_data(ctx, &id, &v, &self.nav.landed),
                         Err(e) => FileData::Failed(e),
                     };
                     self.nav.files.insert(id, data);
@@ -1384,21 +1393,40 @@ impl App {
         self.nav.files.insert(id.into(), FileData::Loading);
         let fid = id.to_string();
         // As the person over HTTP (the web's /api/books/<id>/files/<fid>); the /mcp get_file only answers in rooms where
-        // the CLI agent is switched on, so it is the fallback. The answer takes get_file's shape for file_data.
+        // the CLI agent is switched on, so it is the fallback, for every kind. Decoded here, off the UI thread: a page or
+        // a PDF as its bytes, an image as its pixels (`landed`); text in get_file's shape for file_data.
+        let landed = self.nav.landed.clone();
         self.nav.jobs.run(Job::File(fid.clone()), move || {
             let path = format!("/api/books/{room}/files/{fid}");
-            match crate::person::get_bytes(&crate::jobs::origin(), &path) {
-                // a page or a PDF goes to its webview as it is
-                Ok(b) if raw => Ok(json!([{"type": "raw", "data": base64::engine::general_purpose::STANDARD.encode(&b)}])),
-                Ok(_) | Err(_) if raw => anyhow::bail!("não deu para ler o arquivo"),
-                Ok(b) if image::guess_format(&b).is_ok() => {
-                    Ok(json!([{"type": "image", "data": base64::engine::general_purpose::STANDARD.encode(&b)}]))
+            let bytes = match crate::person::get_bytes(&crate::jobs::origin(), &path) {
+                Ok(b) => b,
+                Err(e) => {
+                    let content = crate::api::Client::from_cli_session()
+                        .and_then(|c| c.call_content("get_file", json!({"room_id": room, "file_id": fid})))
+                        .map_err(|e2| anyhow::anyhow!("{e:#} (get_file: {e2:#})"))?;
+                    if !raw && !image {
+                        return Ok(content);
+                    }
+                    content_bytes(&content, raw).ok_or_else(|| anyhow::anyhow!("{e:#}"))?
                 }
-                // a picture that isn't one (or in a format not decoded here) is no wall of text
-                Ok(_) if image => anyhow::bail!("imagem ilegível"),
-                Ok(b) => Ok(json!([{"type": "text", "text": String::from_utf8_lossy(&b)}])),
-                Err(_) => crate::api::Client::from_cli_session()?.call_content("get_file", json!({"room_id": room, "file_id": fid})),
+            };
+            let land = |l: Landed| landed.lock().map(|mut m| m.insert(fid.clone(), l)).map(|_| json!({"landed": true})).map_err(|_| anyhow::anyhow!("lock"));
+            if raw {
+                // a page or a PDF goes to its webview as it is
+                return land(Landed::Raw(std::sync::Arc::new(bytes)));
             }
+            if ::image::guess_format(&bytes).is_ok() {
+                // ponytail: one texture for the thumbnail and the viewer, capped at 1600 px
+                return match emoji::decode_max(&bytes, 1600) {
+                    Some(i) => land(Landed::Image(i)),
+                    None => anyhow::bail!("imagem ilegível"),
+                };
+            }
+            // a picture that isn't one (or in a format not decoded here) is no wall of text
+            if image {
+                anyhow::bail!("imagem ilegível");
+            }
+            Ok(json!([{"type": "text", "text": String::from_utf8_lossy(&bytes)}]))
         });
     }
 
@@ -2043,24 +2071,36 @@ fn notice_line(ui: &mut egui::Ui, text: &str, p: &Palette) {
 }
 
 /// get_file's content → an image texture or the text.
-fn file_data(ctx: &egui::Context, id: &str, content: &Value) -> FileData {
-    let parts = content.as_array().cloned().unwrap_or_default();
-    if let Some(raw) = parts.iter().find(|c| c["type"] == "raw") {
-        let bytes = base64::engine::general_purpose::STANDARD.decode(raw["data"].as_str().unwrap_or("")).unwrap_or_default();
-        return FileData::Raw(std::sync::Arc::new(bytes));
-    }
-    if let Some(img) = parts.iter().find(|c| c["type"] == "image") {
-        let bytes = base64::engine::general_purpose::STANDARD.decode(img["data"].as_str().unwrap_or("")).unwrap_or_default();
-        // ponytail: one texture for the thumbnail and the viewer, capped at 1600 px; full size only if the viewer needs it
-        return match emoji::decode_max(&bytes, 1600) {
-            Some(i) => FileData::Image(ctx.load_texture(format!("file-{id}"), i, egui::TextureOptions::LINEAR)),
-            None => FileData::Failed("imagem ilegível".into()),
+/// A file job's answer: what it decoded (`landed`), or get_file's text.
+fn file_data(ctx: &egui::Context, id: &str, content: &Value, landed: &std::sync::Mutex<HashMap<String, Landed>>) -> FileData {
+    if content["landed"] == true {
+        return match landed.lock().ok().and_then(|mut m| m.remove(id)) {
+            Some(Landed::Raw(bytes)) => FileData::Raw(bytes),
+            Some(Landed::Image(i)) => FileData::Image(ctx.load_texture(format!("file-{id}"), i, egui::TextureOptions::LINEAR)),
+            None => FileData::Failed("não deu para ler o arquivo".into()),
         };
     }
+    let parts = content.as_array().cloned().unwrap_or_default();
     let text = parts.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
     // get_file answers text as JSON {text, next_offset?}; an untrusted fence around it is stripped like messages'
     let t = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["text"].as_str().map(String::from)).unwrap_or(text);
     FileData::Text(display_text(&t))
+}
+
+/// get_file's answer as the file's bytes (its job's thread): a base64 part (an image, a blob), or, for a page
+/// (`text_ok`), its text.
+fn content_bytes(content: &Value, text_ok: bool) -> Option<Vec<u8>> {
+    let parts = content.as_array()?;
+    let b64 = parts.iter().find_map(|c| c["data"].as_str().or(c["resource"]["blob"].as_str()));
+    if let Some(d) = b64 {
+        return base64::engine::general_purpose::STANDARD.decode(d).ok();
+    }
+    if !text_ok {
+        return None;
+    }
+    let text = parts.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
+    let t = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["text"].as_str().map(String::from)).unwrap_or(text);
+    (!t.is_empty()).then(|| t.into_bytes())
 }
 
 /// Paints the texture over `r`, cropped to fill it (object-cover).
