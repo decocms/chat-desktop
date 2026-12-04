@@ -19,6 +19,13 @@ use egui::{FontFamily, FontId, Galley, Pos2, pos2};
 
 pub use tokens::{SPACING, radius, text, weight};
 
+/// The letter spacing in px of text of `size`: the tracking of the type scale's step nearest it (each web `text-*`
+/// sets its own: text-sm −0.005em, text-lg −0.01em, text-xl −0.015em…).
+pub fn tracking_px(size: f32) -> f32 {
+    let step = text::SCALE.iter().map(|(_, t)| *t).min_by(|a, b| (a.size - size).abs().total_cmp(&(b.size - size).abs())).unwrap_or(text::SM);
+    step.tracking_em * size
+}
+
 /// The egui family for a weight. Inter is embedded at 400, 500 and 600 (the only weights the web uses: its
 /// `font-medium` and `font-semibold` are both 500, `font-bold` is 600); anything else snaps to the nearest one.
 pub fn family(w: u16) -> FontFamily {
@@ -120,6 +127,14 @@ mod tests {
         assert_eq!(hex(format!("{body}\n").as_bytes()), want, "tokens.rs was edited by hand: run `bun scripts/gen-tokens.ts`");
         let css = std::str::from_utf8(inputs[1].1).unwrap();
         assert!(css.contains(&format!("Studio source digest: {}", tokens::STUDIO_SHA256)));
+    }
+
+    #[test]
+    fn tracking_is_each_sizes_own() {
+        assert_eq!(tracking_px(14.0), -0.005 * 14.0);
+        assert_eq!(tracking_px(17.0), -0.01 * 17.0);
+        assert_eq!(tracking_px(20.0), -0.015 * 20.0);
+        assert_eq!(tracking_px(15.2), -0.005 * 15.2);
     }
 
     /// The web's redefinitions this module exists for (web/styles/tailwind.css @theme inline).

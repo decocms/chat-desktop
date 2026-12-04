@@ -1,28 +1,100 @@
 // The decocms/chat reference the benches run on (bench.ts, mem.ts): an export of a chat checkout served by a local
 // Worker on loopback (DEV_EMAIL test identity, fresh state each start), and the helpers that seed it.
 // Test data only: no real token, no Keychain, nothing leaves 127.0.0.1.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { $ } from "bun";
 
-export type Ref = { base: string; started: boolean; ensureUp(): Promise<void>; stop(): Promise<void> };
+/** A bench's default port, its own per checkout and tool (9100…9890, step 10: the inspector takes +1000, the judge
+ *  +2000), so benches in other worktrees run their own reference. `DECO_BENCH_PORT` overrides it (a port number; empty
+ *  means unset). */
+export function benchPort(root: string, tool: string): number {
+  const set = process.env.DECO_BENCH_PORT?.trim();
+  if (!set) return 9100 + 10 * Number(Bun.hash(`${resolve(root)}\0${tool}`) % 80n);
+  const port = Number(set);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535 - 2000) throw new Error(`DECO_BENCH_PORT=${set}: a port in 1024…63535 (the bench also takes +1000 and +2000)`);
+  return port;
+}
 
-/** Exports `src` at `gitRef` into `dir` once (node_modules linked), then runs it on `port` unless something answers there. */
+/** A tool's own export of the chat checkout at `gitRef` (`bench/out/web-ref-<tool>-<ref>`): tools never share one, so
+ *  one's run never rewrites another's wrangler.jsonc or .dev.vars, wipes its state, or takes its Worker for its own. */
+export function refDir(root: string, tool: string, gitRef: string): string {
+  return join(resolve(root), `bench/out/web-ref-${tool}-${gitRef.replace(/\W/g, "_")}`);
+}
+
+/** The listeners on `port`: pid, command and working directory. */
+async function listeners(port: number) {
+  const pids = (await $`lsof -tiTCP:${port} -sTCP:LISTEN`.nothrow().quiet().text()).split(/\s+/).filter(Boolean);
+  return Promise.all(pids.map(async (pid) => ({ pid, port, cmd: (await $`ps -o command= -p ${pid}`.nothrow().quiet().text()).trim(), cwd: await cwdOf(pid) })));
+}
+async function cwdOf(pid: string) {
+  return (await $`lsof -a -p ${pid} -d cwd -Fn`.nothrow().quiet().text()).split("\n").find((l) => l.startsWith("n"))?.slice(1) ?? "";
+}
+const inside = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`);
+
+export type Ref = {
+  base: string;
+  started: boolean;
+  ensureUp(): Promise<void>;
+  /** Stops the Worker this run started or reused. */
+  stop(): Promise<void>;
+  /** Leaves it running for this tool's next run to reuse (`--keep`): only then is the owner file written. */
+  keep(): Promise<void>;
+};
+
+/** Exports `src` at `gitRef` into `dir` once (node_modules linked), then runs it on `port`.
+ *
+ *  It never uses a Worker it did not start: a port (`port`, +1000, +2000) held by anything but this checkout's own
+ *  export (`dir`, by the process's working directory) fails the run, loudly. Its own Worker is reused only when this
+ *  same tool kept it on purpose (`keep()`, `--keep`: the owner file `dir/.bench-owner-<port>` names this tool's log,
+ *  and a reuse consumes it); a Worker left by a run that crashed or was killed has no owner file, so it is stopped and
+ *  started fresh (state wiped). One run per export at a time: `dir/.bench-lock` holds the running bench's pid. */
 export async function startRef(o: { port: number; dir: string; src?: string; gitRef?: string; log: string; base?: string }): Promise<Ref> {
-  const { port, dir, log } = o;
+  const { port, log } = o;
+  const dir = resolve(o.dir);
   const base = o.base ?? `http://127.0.0.1:${port}`;
   const up = () => fetch(`${base}/api/me`).then((r) => r.ok, () => false);
+  const owner = join(dir, `.bench-owner-${port}`);
   let worker: ReturnType<typeof Bun.spawn> | null = null;
-  /** wrangler leaves workerd behind when its parent dies: free our two ports before (re)starting. */
+  // one run per export: another live run of this tool in this checkout would share its Worker, state and ports
+  const lock = join(dir, ".bench-lock");
+  const holder = existsSync(lock) ? Number(readFileSync(lock, "utf8")) : 0;
+  const alive = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
+  if (holder && holder !== process.pid && alive(holder)) throw new Error(`${dir} is in use by another bench run (pid ${holder}): wait for it, or stop it`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(lock, String(process.pid));
+  const unlock = () => { try { if (readFileSync(lock, "utf8") === String(process.pid)) rmSync(lock, { force: true }); } catch {} };
+  process.on("exit", unlock);
+  /** wrangler leaves workerd behind when its parent dies: stop ours (this export's, by working directory) before
+   *  (re)starting. Nothing outside `dir` is touched. */
   async function freePorts() {
     // an orphaned wrangler from an earlier run restarts its workerd as soon as it is killed: stop wrangler first
-    await $`pkill -f ${`wrangler dev --local --ip 127.0.0.1 --port ${port}`}`.nothrow().quiet();
+    const wr = (await $`pgrep -f ${`wrangler dev --local --ip 127.0.0.1 --port ${port} `}`.nothrow().quiet().text()).split(/\s+/).filter(Boolean);
+    for (const pid of wr) if (inside(await cwdOf(pid), dir)) await $`kill ${pid}`.nothrow().quiet();
     for (let i = 0; i < 40; i++) {
-      const pids = (await $`lsof -tiTCP:${port} -sTCP:LISTEN; lsof -tiTCP:${port + 1000} -sTCP:LISTEN`.nothrow().quiet().text()).trim();
-      if (!pids) return;
-      await $`kill ${i < 6 ? "-TERM" : "-KILL"} ${pids.split(/\s+/)}`.nothrow().quiet(); // workerd may ignore TERM
+      const held = [...(await listeners(port)), ...(await listeners(port + 1000))];
+      if (!held.length) return;
+      const foreign = held.filter((l) => !inside(l.cwd, dir));
+      if (foreign.length) throw taken(foreign);
+      await $`kill ${i < 6 ? "-TERM" : "-KILL"} ${held.map((l) => l.pid)}`.nothrow().quiet(); // workerd may ignore TERM
       await Bun.sleep(500);
     }
+  }
+  const taken = (ls: Awaited<ReturnType<typeof listeners>>) =>
+    new Error(
+      `port ${ls.map((l) => l.port).join(", ")} is taken by something this bench did not start:\n` +
+        ls.map((l) => `  pid ${l.pid} (${l.cmd.slice(0, 120)}) in ${l.cwd || "?"}`).join("\n") +
+        `\nIt is not reused (another checkout's Worker would get this run's rooms). Set DECO_BENCH_PORT to a free port.`,
+    );
+  // Before anything listens: whose are the ports? (o.base: an origin given by hand, used as it is)
+  let reuse = false;
+  if (!o.base) {
+    const held = [...(await listeners(port)), ...(await listeners(port + 1000)), ...(await listeners(port + 2000))];
+    const foreign = held.filter((l) => !inside(l.cwd, dir));
+    if (foreign.length) throw taken(foreign);
+    reuse = held.some((l) => l.port === port) && existsSync(owner) && readFileSync(owner, "utf8") === log && (await up());
+    rmSync(owner, { force: true }); // consumed: if this run dies, its Worker is a leftover, not a kept one
+    if (!reuse) await freePorts();
   }
   // A stand-in for Jev's yes/no decisions, on loopback: room apps (`apps/*.html`) pass checkEmbed's review only when
   // it answers, so it says "no" to its three deception questions; anything else fails as the real API does without a
@@ -54,9 +126,13 @@ export async function startRef(o: { port: number; dir: string; src?: string; git
     });
     for (let i = 0; i < 600 && !(await up()); i++) await Bun.sleep(500); // a cold start builds the UI: minutes
     if (!(await up())) throw new Error(`reference Worker did not start: see ${log}`);
+    // the one answering must be ours: something may have taken the port between the check and wrangler's start
+    const foreign = (await listeners(port)).filter((l) => !inside(l.cwd, dir));
+    if (foreign.length) (worker?.kill(), await freePorts().catch(() => {}));
+    if (foreign.length) throw taken(foreign);
   }
   let started = false;
-  if (!(await up())) {
+  if (!reuse && !(o.base && (await up()))) {
     started = true;
     if (!o.src && !existsSync(join(dir, "package.json"))) throw new Error(`nothing at ${base}: set DECO_BENCH_WEB to a decocms/chat checkout with node_modules`);
     if (!existsSync(join(dir, "package.json"))) {
@@ -73,13 +149,18 @@ export async function startRef(o: { port: number; dir: string; src?: string; git
     base, started,
     /** Something else on the machine may kill our workerd mid-run: start it again on the same state (seeded rooms stay). */
     async ensureUp() {
-      if (!worker) return;
+      if (!started && !reuse) return; // an origin given by hand (o.base): not ours to restart
       for (let i = 0; i < 30; i++) if (await up()) return; else await Bun.sleep(1000); // a reload comes back by itself
       console.log("reference Worker went away: restarting it");
       await startWorker();
     },
     async stop() {
-      if (started) (worker?.kill(), await freePorts());
+      if (started || reuse) (worker?.kill(), await freePorts(), rmSync(owner, { force: true }));
+      unlock();
+    },
+    async keep() {
+      if (started || reuse) writeFileSync(owner, log);
+      unlock();
     },
   };
 }
@@ -167,3 +248,36 @@ export function seeder(base: string, page: any) {
 }
 
 export const say = (thread: string, text: string) => ({ t: "msg", thread, text, client_id: crypto.randomUUID() });
+
+/** The desktop binary a bench captures with: `DECO_BIN` when set, else this checkout's build, copied to
+ *  `<out>/deco-chat-desktop` (a per-run path no other build overwrites mid-run).
+ *
+ *  A shared CARGO_TARGET_DIR keeps one fresh build per checkout, but `debug/deco-chat-desktop` is linked to the last
+ *  one compiled: `cargo build` here reports "up to date" and leaves another worktree's binary in place. The binary
+ *  carries the checkout it was built from (`BUILD_TREE`, src/main.rs); when it is not this one, src/main.rs is
+ *  touched (its mtime only) so cargo compiles this checkout's and links it, and the copy is checked again. */
+export async function desktopBin(root: string, out: string): Promise<string> {
+  const tree = resolve(root);
+  const builtFrom = (bin: string) => /deco-build-tree=([^;\0]*);/.exec(readFileSync(bin).toString("latin1"))?.[1];
+  if (process.env.DECO_BIN) {
+    const from = builtFrom(process.env.DECO_BIN);
+    if (from !== tree) console.log(`DECO_BIN ${process.env.DECO_BIN} was built from ${from ?? "an unknown checkout"}, not ${tree}: using it as asked`);
+    return process.env.DECO_BIN;
+  }
+  const built = join(process.env.CARGO_TARGET_DIR ?? join(tree, "target"), "debug/deco-chat-desktop");
+  const copy = join(out, "deco-chat-desktop");
+  mkdirSync(out, { recursive: true });
+  for (let i = 0; i < 3; i++) {
+    await $`cargo build`.cwd(tree).quiet();
+    // at once (another worktree's build may replace `built` any moment), to a new file renamed into place: a binary
+    // overwritten in place keeps macOS's cached code signature of the old one, and Apple Silicon kills it at launch
+    const tmp = `${copy}.${process.pid}.tmp`;
+    copyFileSync(built, tmp);
+    renameSync(tmp, copy);
+    const from = builtFrom(copy);
+    if (from === tree) return copy;
+    console.log(`${built} is ${from ?? "an unknown checkout"}'s build, not this checkout's: compiling this one`);
+    await $`touch ${join(tree, "src/main.rs")}`;
+  }
+  throw new Error(`${built} is not this checkout's build (${tree}) after 3 tries: set DECO_BIN to a copy of it`);
+}

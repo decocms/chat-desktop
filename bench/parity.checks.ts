@@ -52,14 +52,41 @@ export const CHECKS: ParityCheck[] = [
   { name: "message.author", web: "article[data-chat-message] [data-message-author]", ...TEXT },
   {
     name: "message.text", web: "article[data-chat-message] [data-rich-content]", ...TEXT,
-    known: "the desktop's line is 3–4 pt (~1 %) longer than Chromium's for the same 52 characters at 14 px: egui's glyph advances",
   },
   // the composer's round send button, off while the field is empty (a probe target: `hits`)
   { name: "composer.send", web: "[data-composer-send]", desk: "composer_send" },
+  // the placeholder "Mensagem…", its ink (the field: the web's textarea, the desktop's TextEdit, a probe hit)
+  {
+    name: "composer.placeholder", web: "[data-composer-field] textarea", desk: "composer", ...TEXT,
+    known: "the field's text is 14 px on the desktop (Rafael's rule, composer.rs) against the web's 15",
+  },
   // the composer's + (the menu: attach, mention, poll) and its emoji button
   { name: "composer.plus", web: "[data-composer-more]", desk: "composer_more" },
   { name: "composer.emoji", web: "[data-composer-emoji]", desk: "emoji_button" },
+  // the main thread's quiet title in the room's bar (RoomBarTitle, 14/500 muted)
+  { name: "thread.title", web: "[data-thread-title]", ...TEXT },
+  // the room's bar, right: Doc, Pessoas, ⋮
+  { name: "header.doc", web: "[data-room-pane-button=doc]", desk: "doc_toggle" },
+  { name: "header.people", web: "[data-room-pane-button=people]", desk: "people_button" },
+  { name: "header.more", web: "[data-desktop-more]", desk: "more" },
+  // the rail: the open room's tile, then the bottom four (company rooms, search, guide, new room)
+  { name: "rail.room", web: "[data-rail-item]", desk: "rail_room_Sala de paridade" },
+  { name: "rail.company", web: "[data-company-rooms-button]", desk: "rail_company" },
+  { name: "rail.search", web: "[data-app-navigation] [aria-label=Buscar]", desk: "rail_search" },
+  { name: "rail.guide", web: "[data-app-navigation] [aria-label='Guia do deco.chat']", desk: "rail_guide" },
+  { name: "rail.new", web: "[data-app-navigation] [aria-label='Nova sala']", desk: "rail_new" },
+  // the room's name in the sidebar's head (14/500) and your email at its foot (14/500), each its ink
+  { name: "sidebar.title", web: "[data-room-home] h2", webBox: "text", ...TEXT },
+  { name: "account.name", web: "[data-account-row] span.truncate.font-medium", webBox: "text", ...TEXT },
   // ---- surfaces ----
+  // the sidebar's head: the room's marble, its name, share (data-room-home)
+  // the desktop's share (copies the room's link, 52e34cd) has no web twin: masked
+  { name: "sidebar.home", web: "[data-room-home]", mask: { web: ["h2"], desk: ["sidebar.share", "sidebar.title"] } },
+  // you, at the sidebar's foot: photo, email, status
+  {
+    name: "account.row", web: "[data-account-row]", desk: "account_row",
+    mask: { web: ["span.truncate.font-medium"], desk: ["account.name"] },
+  },
   // the sidebar's filter chips (InboxList.svelte role=tablist) next to 🔍
   {
     name: "sidebar.chips", web: "[data-sidebar-inbox] [role=tablist]",
@@ -81,15 +108,12 @@ export const CHECKS: ParityCheck[] = [
     known: "14 px against the web's 13 px (Rafael's rule)",
   },
   // the composer's field at rest (ChatField data-composer-field): +, placeholder, emoji, mic, send
-  {
-    name: "composer", web: "[data-composer-field]",
-    known: "the field is 11 pt narrower (the chat column starts 4 pt right of the web's and ends 7 pt before it) and 1 pt taller",
-  },
+  // its text is masked: the field's text is 14 px on the desktop (Rafael's rule) against the web's 15, composer.placeholder
+  { name: "composer", web: "[data-composer-field]", desk: "composer.field", mask: { web: ["textarea"], desk: ["composer"] } },
   // the newest message, a person's with its header: the photo, the time (data) and the text (the text atoms) masked
   {
     name: "message.row",
     web: "article[data-chat-message]",
     mask: { web: ["time", "[data-avatar]", "[data-rich-content]"], desk: ["message.time", "message.avatar", "message.text"] },
-    known: "the row is 15 pt narrower (the chat column, as the composer) and 4 pt taller, its top 4 pt higher",
   },
 ];

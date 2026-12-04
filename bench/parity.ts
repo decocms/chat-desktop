@@ -1,7 +1,7 @@
 // Pixel parity, web × desktop, region by region (checks in bench/parity.checks.ts).
 //
 //   DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/parity.ts [--only a,b] [--theme light,dark]
-//       [--run <name>] [--scale 1|2] [--keep]
+//       [--run <name>] [--scale 1|2] [--keep]      (DECO_BENCH_PORT: the reference's port, default one per checkout)
 //
 // Each check, in each theme: the web (Playwright, reduced motion, pt-BR) and the desktop (DECO_SCREENSHOT with
 // DECO_PARITY=1, which also writes the rects it marked) show the same seeded room at the same window size. Both
@@ -19,8 +19,7 @@
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { $ } from "bun";
-import { startRef, seeder, say } from "./ref";
+import { benchPort, desktopBin, refDir, startRef, seeder, say } from "./ref";
 import { CHECKS, type ParityCheck } from "./parity.checks";
 import { compareInPage, type Compared } from "./parity.compare";
 // types only (erased when run): playwright itself comes from the web checkout, by createRequire below
@@ -39,24 +38,28 @@ const only = arg("--only")?.split(",");
 const checks = CHECKS.filter((c) => !only || only.includes(c.name));
 if (!checks.length) throw new Error(`no check named ${only}: ${CHECKS.map((c) => c.name).join(", ")}`);
 const W = 1360, H = 860;
-const PORT = Number(process.env.DECO_BENCH_PORT ?? 8876);
+// a port of this checkout's own (DECO_BENCH_PORT overrides it); a port held by anything this tool did not start fails
+// the run (bench/ref.ts startRef)
+const PORT = benchPort(ROOT, "parity");
 const GIT_REF = process.env.DECO_BENCH_REF ?? "origin/main";
 mkdirSync(OUT, { recursive: true });
 
 // ---------- reference Worker and its seed ----------
-const webDir = join(ROOT, `bench/out/web-ref-${GIT_REF.replace(/\W/g, "_")}`);
+const webDir = refDir(ROOT, "parity", GIT_REF);
 const ref = await startRef({ port: PORT, dir: webDir, src: process.env.DECO_BENCH_WEB, gitRef: GIT_REF, log: join(ROOT, "bench/out/parity-worker.log") });
 const { base } = ref;
 const { chromium } = createRequire(join(webDir, "package.json"))("playwright") as typeof Playwright;
 const browser = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
 const PT = { locale: "pt-BR", timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone };
 
-// a room of its own: an agent's message, then ana's (the newest row: a person's, with its header); a --keep'd Worker
-// keeps it between runs
+// a room of its own: an agent's message, three threads for the sidebar, bia's message, then ana's (the newest row: a
+// person's, with its header); a --keep'd Worker keeps it between runs. SEED_V: raise it when the seed changes, so a
+// kept Worker is seeded again.
+const SEED_V = 5;
 const seedFile = join(ROOT, "bench/out/parity-seed.json");
-let seed: { room: string; home: string; personFile: string; threads?: string[] } | null = existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, "utf8")) : null;
+let seed: { v?: number; room: string; home: string; personFile: string; threads?: string[] } | null = existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, "utf8")) : null;
 const rooms = async () => ((await (await fetch(`${base}/api/me`)).json()) as any).books ?? [];
-if (!seed || !seed.threads || !(await rooms()).some((b: any) => b.id === seed!.room)) {
+if (!seed || seed.v !== SEED_V || !(await rooms()).some((b: any) => b.id === seed!.room)) {
   const ctx0 = await browser.newContext(PT);
   await ctx0.addCookies([{ name: "vb_lang", value: "pt", url: base }]);
   const page0 = await ctx0.newPage();
@@ -70,12 +73,27 @@ if (!seed || !seed.threads || !(await rooms()).some((b: any) => b.id === seed!.r
   await commands(room, [{ t: "epic", id: threads[0], title: "Ideias soltas" }]);
   await commands(room, [{ t: "epic", id: threads[1], title: "Revisão do layout" }, say(threads[1], "Subi os ajustes do espaçamento.")]);
   await commands(room, [{ t: "epic", id: threads[2], title: "Plano da semana" }]);
+  // the threads' notices are ana's lines in main: bia (a member, through the local Worker's dev_as cookie) says one
+  // between them and ana's message, which gives hers its header
+  const BIA = "bia@example.test";
+  const as = (email?: string) => ({ origin: base, "content-type": "application/json", ...(email ? { cookie: `dev_as=${email}` } : {}) });
+  // a failed step throws before the seed file is written, so the next run seeds again
+  const must = async (what: string, r: Promise<Response>) => {
+    const res = await r;
+    if (!res.ok) throw new Error(`parity seed: ${what}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+  };
+  await must("add bia", fetch(`${base}/api/books/${room}/members`, { method: "POST", headers: as(), body: JSON.stringify({ email: BIA }) }));
+  await must("bia accepts", fetch(`${base}/api/books/${room}/invite`, { method: "POST", headers: as(BIA), body: JSON.stringify({ yes: true }) }));
+  const ctxB = await browser.newContext(PT);
+  await ctxB.addCookies([{ name: "dev_as", value: BIA, url: base }]);
+  await seeder(base, await ctxB.newPage()).commands(room, [say("main", "Pode mandar.")]);
+  await ctxB.close();
   await commands(room, [say("main", "Tudo certo por aqui. Mando o resumo da paridade agora.")]);
   const person = (await agentToken("person offline_access").catch(() => null)) ?? { access_token: token };
   const home = join(ROOT, "bench/out/parity-home");
   const personFile = writeHome(home, token, person);
   await ctx0.close();
-  seed = { room, home, personFile, threads };
+  seed = { v: SEED_V, room, home, personFile, threads };
   writeFileSync(seedFile, JSON.stringify(seed));
 }
 const S = seed!;
@@ -113,8 +131,8 @@ async function webShot(c: ParityCheck, theme: string): Promise<Shot> {
   return { png, ppp: 2, region, masks };
 }
 
-// DECO_BIN: a copy of this branch's build (a shared CARGO_TARGET_DIR's binary may be another branch's by now)
-const BIN = process.env.DECO_BIN ?? join(process.env.CARGO_TARGET_DIR ?? join(ROOT, "target"), "debug/deco-chat-desktop");
+// this checkout's build, checked and copied for the run (DECO_BIN: a binary of your own); see bench/ref.ts desktopBin
+const BIN = await desktopBin(ROOT, join(ROOT, "bench/out/parity-bin"));
 async function deskShot(c: ParityCheck, theme: string, dir: string): Promise<Shot | null> {
   const file = join(dir, "desk-full.png");
   rmSync(file, { force: true });
@@ -154,7 +172,6 @@ async function compare(c: ParityCheck, web: Shot, desk: Shot | null): Promise<Co
 }
 
 // ---------- run ----------
-if (!process.env.DECO_BIN) await $`cargo build`.cwd(ROOT).quiet();
 type Row = { check: string; theme: string; web: string; desk: string; dSize: string; at: string; mismatch: string; pass: boolean; why: string; known?: string };
 const rows: Row[] = [];
 const fmt = (s: [number, number] | null) => (s ? `${+s[0].toFixed(1)}×${+s[1].toFixed(1)}` : "–");
@@ -186,7 +203,7 @@ for (const c of checks)
     console.log(`${row.pass ? "pass" : row.known ? "known" : "FAIL"}  ${c.name} ${theme}  web ${row.web}  desk ${row.desk}  Δ ${row.dSize}  at ${row.at}  ${row.mismatch}  ${why}`);
   }
 await browser.close();
-if (!process.argv.includes("--keep")) await ref.stop();
+await (process.argv.includes("--keep") ? ref.keep() : ref.stop());
 
 const failed = rows.filter((r) => !r.pass && !r.known).length;
 const known = rows.filter((r) => !r.pass && r.known).length;

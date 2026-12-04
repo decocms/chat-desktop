@@ -9,18 +9,18 @@
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { startRef, seeder, say } from "./ref";
+import { benchPort, desktopBin, refDir, startRef, seeder, say } from "./ref";
 // types only (erased when run): playwright itself is loaded at runtime from the web checkout, by createRequire below
 import type * as Playwright from "playwright";
 import type { Page } from "playwright";
 
 const ROOT = resolve(import.meta.dir, "..");
 const OUT = join(ROOT, "shots");
-const PORT = Number(process.env.DECO_BENCH_PORT ?? 8811);
+const PORT = benchPort(ROOT, "nav");
 const GIT_REF = process.env.DECO_BENCH_REF ?? "origin/main";
 const arg = (k: string) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : undefined; };
 mkdirSync(OUT, { recursive: true });
-const webDir = join(ROOT, `bench/out/web-ref-${GIT_REF.replace(/\W/g, "_")}`);
+const webDir = refDir(ROOT, "nav", GIT_REF);
 const ref = await startRef({ port: PORT, dir: webDir, src: process.env.DECO_BENCH_WEB, gitRef: GIT_REF, log: join(ROOT, "bench/out/nav-worker.log") });
 const { base } = ref;
 const { chromium } = createRequire(join(webDir, "package.json"))("playwright") as typeof Playwright;
@@ -170,8 +170,8 @@ async function web(name: string, theme: string) {
   await ctx.close();
   return file;
 }
-// DECO_BIN: a copy of this branch's build (a shared CARGO_TARGET_DIR's binary may be another branch's by now)
-const BIN = process.env.DECO_BIN ?? join(process.env.CARGO_TARGET_DIR ?? join(ROOT, "target"), "debug/deco-chat-desktop");
+// this checkout's build, copied under bench/out (DECO_BIN: a binary of your own); see bench/ref.ts desktopBin
+const BIN = await desktopBin(ROOT, join(ROOT, "bench/out/nav-bin"));
 async function desk(name: string, theme: string) {
   const file = join(OUT, `desk-${name}-${theme}.png`);
   rmSync(file, { force: true });
@@ -213,5 +213,5 @@ for (const name of only)
     await pair(`${name}-${theme}`, w, await desk(name, theme));
   }
 await browser.close();
-if (!process.argv.includes("--keep")) await ref.stop();
+await (process.argv.includes("--keep") ? ref.keep() : ref.stop());
 process.exit(0);
