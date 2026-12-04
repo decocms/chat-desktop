@@ -1207,7 +1207,7 @@ impl<F: Fn(Out)> Worker<F> {
             In::Forget => {
                 (self.room, self.work) = (None, None);
                 self.peeks.clear();
-                (self.books, self.waits) = (vec![], vec![]);
+                (self.books, self.counts) = (vec![], Counts::new());
             }
             In::Work(at) if at.as_ref().is_some_and(|(id, t)| self.work.as_ref().is_some_and(|v| &v.id == id && &v.thread == t)) => self.emit_work(),
             In::Work(at) => {

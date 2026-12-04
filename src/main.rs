@@ -196,7 +196,7 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && expired
         && matches!(
             ev,
-            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_)
+            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(..)
                 | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_)
         )
 }
@@ -2890,6 +2890,7 @@ impl App {
         self.forget_account();
         self.cache = rooms::Rooms::at(None);
         (self.room_id, self.folders, self.waits, self.waiting) = (None, vec![], vec![], 0);
+        (self.counts, self.read_now, self.looked) = Default::default();
         (self.contacts, self.online, self.room_connected) = Default::default();
         (self.cards, self.stash, self.doc_apps, self.app) = Default::default();
         self.inbox.forget();
@@ -6644,6 +6645,7 @@ fn app_icon() -> egui::IconData {
 mod tests {
     use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, Lead, OUTBOX_KEY, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot};
     use serde_json::json;
+    use std::time::Instant;
 
     /// After "Sair da conta" (signed out, the session over) a read already on its way for the old account is dropped; a
     /// new login lets everything through again, and an expiry alone (Entrar de novo) keeps the account on screen.
@@ -6651,7 +6653,7 @@ mod tests {
     fn signed_out_drops_the_old_accounts_events_until_a_login() {
         let me = || Ev::Me("ana@x.test".into());
         assert!(stale_after_sign_out(&me(), true, true));
-        for ev in [Ev::Folders(vec![]), Ev::Inbox(vec![]), Ev::Waiting(vec![]), Ev::Contacts(vec![]), Ev::Name("Ana".into())] {
+        for ev in [Ev::Folders(vec![]), Ev::Inbox(vec![]), Ev::Waiting(vec![], Default::default(), Instant::now()), Ev::Contacts(vec![]), Ev::Name("Ana".into())] {
             assert!(stale_after_sign_out(&ev, true, true));
         }
         assert!(!stale_after_sign_out(&me(), true, false), "a new login: its /api/me comes through");
