@@ -56,9 +56,9 @@ pub fn take_paste() -> bool {
 /// The first launch's wake event (a HANDLE), 0 when there is none.
 static WAKE: AtomicUsize = AtomicUsize::new(0);
 
-/// Whether deco.chat already runs in this session: then it is told to show its window and this launch should quit.
-/// Otherwise this launch keeps the event and `on_wake` listens to it.
-pub fn already_running() -> bool {
+/// Whether deco.chat already runs in this session: then it is told to show its window (on `link`, this launch's
+/// `decochat://` argument) and this launch should quit. Otherwise this launch keeps the event and `on_wake` listens to it.
+pub fn already_running(link: Option<&str>) -> bool {
     let name: Vec<u16> = "Local\\deco.chat-desktop".encode_utf16().chain(Some(0)).collect();
     // SAFETY: `name` is NUL-terminated and outlives the call; null attributes are the defaults.
     let h = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
@@ -67,6 +67,10 @@ pub fn already_running() -> bool {
     }
     // SAFETY: plain Win32 calls on the handle just created.
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        // the event carries nothing: the link waits in a file of the person's own for the first launch to take
+        if let (Some(link), Some(path)) = (link, handoff()) {
+            let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path)).and_then(|_| std::fs::write(&path, link));
+        }
         unsafe { SetEvent(h) };
         return true;
     }
@@ -74,7 +78,13 @@ pub fn already_running() -> bool {
     false
 }
 
-/// Shows the window each time a later launch sets the wake event.
+/// Where a later launch leaves its `decochat://` link (%APPDATA%\deco-chat-desktop, beside the session).
+fn handoff() -> Option<PathBuf> {
+    Some(dirs::data_dir()?.join("deco-chat-desktop").join("open-link"))
+}
+
+/// Shows the window each time a later launch sets the wake event, on the link it left (`applinks::from_scheme` checks
+/// it again: the file is only the person's, but its words are still a URL from outside).
 pub fn on_wake(ctx: egui::Context) {
     let h = WAKE.load(Ordering::Relaxed);
     if h == 0 {
@@ -83,6 +93,12 @@ pub fn on_wake(ctx: egui::Context) {
     std::thread::spawn(move || {
         // SAFETY: the handle lives as long as the process (never closed).
         while unsafe { WaitForSingleObject(h as HANDLE, INFINITE) } == WAIT_OBJECT_0 {
+            let left = handoff().and_then(|p| std::fs::read_to_string(&p).ok().inspect(|_| {
+                let _ = std::fs::remove_file(&p);
+            }));
+            if let Some(link) = left.as_deref().and_then(|s| crate::applinks::from_scheme(s.trim())) {
+                crate::applinks::opened(link);
+            }
             crate::tray::show(&ctx, true);
             ctx.request_repaint();
         }

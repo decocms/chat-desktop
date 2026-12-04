@@ -1853,6 +1853,11 @@ impl eframe::App for App {
         }
         self.drain(&here);
         self.notify_frame(ctx, &here);
+        // a `decochat://` link the OS opened (this launch, a later one, an Apple Event): the window forward on it
+        if let Some(l) = applinks::take_opened() {
+            self.reveal_room(ctx, &l.room, l.thread.unwrap_or_else(|| "main".into()));
+            self.scroll_to = l.message.map(|m| (m, Instant::now()));
+        }
         self.tray_frame(ctx);
         self.panel_frame(ctx);
         self.inbox_frame(ctx);
@@ -4710,9 +4715,14 @@ fn main() -> eframe::Result {
     let scripted = !cache_on();
     // Windows: one app per person. A second launch (the Start menu while the window sits in the tray) shows the
     // first one's window and quits, as a Dock click reopens the app on macOS.
+    // `decochat://…`: the OS opened a link to a room (deco.chat.wxs, package.sh's .desktop register the scheme)
+    let link = args.iter().skip(1).map(String::as_str).find(|a| applinks::from_scheme(a).is_some());
     #[cfg(windows)]
-    if !scripted && win::already_running() {
+    if !scripted && win::already_running(link) {
         return Ok(());
+    }
+    if let Some(l) = link.and_then(applinks::from_scheme) {
+        applinks::opened(l);
     }
     let hidden = start_hidden();
     #[cfg(target_os = "macos")]
