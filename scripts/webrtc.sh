@@ -22,7 +22,8 @@ OUT="$DIR/$TAG/$NAME-release"
 if [ ! -f "$OUT/.verified" ]; then
   mkdir -p "$DIR/$TAG"
   curl -fsSL --retry 3 -o "$DIR/$TAG/$ZIP" "https://github.com/livekit/rust-sdks/releases/download/$TAG/$ZIP"
-  if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum "$DIR/$TAG/$ZIP" | cut -d' ' -f1); else got=$(shasum -a 256 "$DIR/$TAG/$ZIP" | cut -d' ' -f1); fi
+  # from stdin: given a Windows path, sha256sum escapes its output line with a leading backslash
+  if command -v sha256sum >/dev/null 2>&1; then got=$(sha256sum < "$DIR/$TAG/$ZIP" | cut -d' ' -f1); else got=$(shasum -a 256 < "$DIR/$TAG/$ZIP" | cut -d' ' -f1); fi
   if [ "$got" != "$SUM" ]; then
     echo "webrtc.sh: $ZIP has sha256 $got, pinned $SUM" >&2
     rm -f "$DIR/$TAG/$ZIP"
