@@ -519,6 +519,8 @@ mod tests {
             quiet: false,
             for_who: None,
             client_id: None,
+            sent_via: None,
+            agent_model: None,
         }
     }
 

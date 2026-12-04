@@ -5371,6 +5371,13 @@ impl App {
                                     ui.label(RichText::new(zone(&t)).size(10.0).color(p.muted_fg));
                                     r.ds_tooltip(t.format("%d/%m/%Y %H:%M").to_string());
                                 }
+                                // "14:21 · via Decochat for iOS": where its author sent it from, when they showed it; an
+                                // agent named by its @name adds its model ("via Decochat CLI · Claude Opus 5.5")
+                                if let Some(app) = api::sent_via_text(m.sent_via.as_deref(), m.agent_model.as_deref()) {
+                                    ui.add_space(-4.0);
+                                    // cut at the line's end, whole on hover (the web's truncate + title)
+                                    ui.add(egui::Label::new(RichText::new(format!("· via {app}")).size(12.0).color(p.muted_fg)).truncate());
+                                }
                             });
                             ui.add_space(-2.0);
                         }
