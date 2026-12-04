@@ -4,7 +4,7 @@
 // score 100·(…) capped at 79 while any critical check fails.
 //
 //   DECO_BENCH_WEB=<chat checkout with node_modules> bun bench/bench.ts [--label before] [--only a,b] [--no-checks]
-//   DECO_BENCH_PORT=8799 (default 8798: another run may hold it), DECO_BENCH_REF=main (default HEAD of the checkout)
+//   DECO_BENCH_PORT=<port> (default one per checkout; a port taken by another process fails the run), DECO_BENCH_REF=main (default HEAD of the checkout)
 //
 // The desktop runs live (src/live.rs) with a person token minted here into bench/out/.home/person.json (0600,
 // DECO_PERSON_FILE): never the Keychain. DECO_LIVE=0 makes it read over /mcp as before.
@@ -14,8 +14,7 @@
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { $ } from "bun";
-import { startRef, seeder, say } from "./ref";
+import { benchPort, desktopBin, startRef, seeder, say } from "./ref";
 
 const ROOT = resolve(import.meta.dir, "..");
 const args = process.argv.slice(2);
@@ -23,7 +22,7 @@ const opt = (n: string) => (args.includes(`--${n}`) ? args[args.indexOf(`--${n}`
 const label = opt("label") ?? "latest";
 const only = opt("only")?.split(",");
 const OUT = join(ROOT, "bench/out", label);
-const PORT = Number(process.env.DECO_BENCH_PORT ?? 8798);
+const PORT = benchPort(ROOT, "bench");
 const WEB_REF = process.env.DECO_BENCH_REF ?? "HEAD";
 const WEB_SRC = process.env.DECO_BENCH_WEB;
 // our own copy of the web at the checkout's HEAD (or DECO_BENCH_REF)
@@ -353,9 +352,8 @@ async function captureWeb(s: State) {
   return { png, boxes: boxes as Record<string, Box> };
 }
 
-// the build under CARGO_TARGET_DIR when set (a shared target dir), else the checkout's own target/
-// DECO_BIN: a copy of this branch's build (a shared CARGO_TARGET_DIR's binary may be another branch's by now)
-const BIN = process.env.DECO_BIN ?? join(process.env.CARGO_TARGET_DIR ?? join(ROOT, "target"), "debug/deco-chat-desktop");
+// this checkout's build, checked and copied for the run (DECO_BIN: a binary of your own); see bench/ref.ts desktopBin
+const BIN = await desktopBin(ROOT, join(ROOT, "bench/out/bench-bin"));
 function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "people" | "room" | "agents" | "app" | "wizard" | "home">, extra: Record<string, string> = {}) {
   return {
     // pt-BR like the web reference (the desktop picks its words by the locale)
@@ -1211,7 +1209,6 @@ async function desktopCheck(c: Check) {
 }
 
 // ---------- run ----------
-await $`cargo build`.cwd(ROOT).quiet();
 const states: any[] = [];
 for (const s of STATES) {
   let web: Awaited<ReturnType<typeof captureWeb>> | null = null, desk: Buffer | null = null;

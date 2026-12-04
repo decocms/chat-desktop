@@ -6407,6 +6407,12 @@ fn log_to_file() {
     }
 }
 
+/// The checkout this binary was built from (`deco-build-tree=<path>;` in its bytes), for the benches (bench/ref.ts
+/// `desktopBin`): a shared CARGO_TARGET_DIR's `debug/deco-chat-desktop` may be another worktree's build, cargo saying
+/// "up to date" all the same.
+#[used]
+static BUILD_TREE: &str = concat!("deco-build-tree=", env!("CARGO_MANIFEST_DIR"), ";");
+
 fn main() -> eframe::Result {
     #[cfg(unix)]
     log_to_file();

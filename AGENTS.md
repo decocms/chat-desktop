@@ -392,8 +392,8 @@ In this repo:
   web): the icon (click → file picker, fitted into a 128×128 transparent PNG like roomIconPng, `POST /icon` raw;
   Tirar ícone = `{}`), Cor (Sem cor + six, applied on click: `POST /tint`), Nome da sala (≤ 120) and Salvar over the
   room socket (`title`). `DECO_NAV=menu|edit|archive|leave|copied:<room>` holds a state for screenshots;
-  `bun bench/nav.ts [--only …] [--theme light,dark]` captures web | desktop pairs into `shots/` (`DECO_BIN`: a copy of
-  this branch's binary, since a shared CARGO_TARGET_DIR's may be another branch's).
+  `bun bench/nav.ts [--only …] [--theme light,dark]` captures web | desktop pairs into `shots/` (this checkout's build, checked and copied,
+  or `DECO_BIN`; see "Whose Worker, whose binary").
 - `src/skeleton.rs`: a room never seen draws the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) while its socket
   connects: thread rows, the room's mark and name over "Carregando…", three message rows, doc lines; bars pulse (2 s).
 - Sidebar inbox (main.rs `sidebar`, `inbox_lines`, `inbox_row`; web room-sidebar/InboxList + InboxRow + inbox.ts): a
@@ -804,12 +804,12 @@ tools and the /mcp fallbacks need the CLI (room files: apps, `$file` data, load 
 DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --label <name> [--only <state|check>,…] [--no-checks]
 ```
 - Exports the checkout's HEAD to `bench/out/web-ref` (the live protocol needs a `main` of Nov 29 or later: an older
-  export has no person scope, `msgEdit` or `unread`), runs it on 127.0.0.1:8798 (DEV_EMAIL test identity, fresh
+  export has no person scope, `msgEdit` or `unread`), runs it on a port of this checkout's own (DEV_EMAIL test identity, fresh
   state each run), seeds two test rooms (messages, an agent, a pinned thread with tasks, 12 more threads in each status with task
   progress so the sidebar stops at "Ver mais", docs) and mints a local agent
   token (OAuth/PKCE) into `bench/out/.home/session.json` and a person token into `bench/out/.home/person.json` (0600);
   the desktop runs live with them (`VIBEBOOK_HOME`, `DECO_PERSON_FILE`). No real token, no Keychain.
-  `DECO_BENCH_PORT` (default 8798) when another run holds the port; `DECO_BENCH_REF` exports another ref than HEAD
+  `DECO_BENCH_PORT` picks the port; `DECO_BENCH_REF` exports another ref than HEAD
   (e.g. `origin/main` while the checkout sits on an older branch: when its dependencies differ, the UI build fails;
   replace the export's `node_modules` link with `bun install` in `bench/out/web-ref-<ref>`). Chromium runs with fake media devices (no OS prompts).
 - Visual: 15 states (main/epic × light/dark, doc closed, narrow, People pane light/dark, agent picker open light/dark,
@@ -848,17 +848,30 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
   Desfazer, ✓, then the server's /api/me must no longer have it).
 - `bench/GAPS.md`: the prioritized gap list, one subagent task per item.
 - `bench/ref.ts`: the reference Worker (export, start, stop) and the seeding helpers; `bench/mem.ts` uses them too.
+- Whose Worker, whose binary (bench.ts, parity.ts, nav.ts, folders.ts; `bench/ref.ts`):
+  - Port: each tool takes a port of this checkout's own (`benchPort`: 9100–9890 by a hash of the checkout's path and
+    the tool, the inspector at +1000 and the decisions stand-in at +2000), or `DECO_BENCH_PORT`. A bench never uses a
+    Worker it did not start: when anything else holds one of the three ports (another worktree's bench, a chat
+    checkout's `wrangler dev`), the run fails at once, naming the process and its directory; set `DECO_BENCH_PORT` to a
+    free port. Its own leftovers (processes whose working directory is this checkout's export) are stopped and
+    restarted; the one it reuses is the Worker the same tool kept with `--keep` (`bench/out/web-ref-*/.bench-owner-<port>`).
+  - Binary: a shared `CARGO_TARGET_DIR` keeps a fresh build per checkout but links `debug/deco-chat-desktop` to the
+    last one compiled, so `cargo build` can report "up to date" and leave another worktree's binary there. The binary
+    embeds the checkout it was built from (`BUILD_TREE` in src/main.rs, `deco-build-tree=<path>;`); the benches build,
+    copy it for the run (`bench/out/<tool>-bin/deco-chat-desktop`, one per tool: no other build overwrites it mid-run) and check that copy, and when it is
+    another checkout's they touch src/main.rs so cargo compiles this one (`desktopBin`). `DECO_BIN` names a binary of
+    your own instead (a warning when it is another checkout's).
 
 ## Pixel parity check (does the desktop look like the web, region by region)
 ```bash
 DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/parity.ts [--only <check>,…] [--theme light,dark] [--run <name>] [--keep]
 ```
-- One command: it seeds its own room on a local reference Worker (`origin/main` export, port 8876, DEV_EMAIL test
-  identity), captures each check's region on the web (Playwright, 1360×860, reduced motion, pt-BR) and on the desktop
+- One command: it seeds its own room on a local reference Worker (`origin/main` export, a port of this checkout's own
+  in 9100–9890 or `DECO_BENCH_PORT`, never another checkout's Worker: see "Whose Worker, whose binary" above, DEV_EMAIL test identity), captures each check's region on the web (Playwright, 1360×860, reduced motion, pt-BR) and on the desktop
   (`DECO_SCREENSHOT` + `DECO_PARITY=1`), light and dark, scales both to 1× (`--scale 2` for 2×), and compares.
   Output: `shots/parity/<run>/report.md` (region, size web/desk, Δsize, where each side has it, mismatch %, result) and
-  per check `<region>-<theme>/{web,desk,diff,side}.png`. Exits 1 when a check fails. It runs `cargo build` unless
-  `DECO_BIN` names a binary (use a copy of this branch's build: a shared target's binary may be another branch's).
+  per check `<region>-<theme>/{web,desk,diff,side}.png`. Exits 1 when a check fails. It captures with this checkout's
+  build, checked and copied to `bench/out/parity-bin/`, unless `DECO_BIN` names a binary.
 - A check (`bench/parity.checks.ts`) names a region: on the web a CSS selector (its last visible match), on the
   desktop the rect the UI marks while it draws, `parity::mark(ui, "<name>", rect)` (src/parity.rs; the last mark of a
   frame wins, so a list leaves its newest row), or any probe target in `hits`. `DECO_PARITY` unset: `mark` does

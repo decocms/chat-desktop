@@ -19,8 +19,7 @@
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { $ } from "bun";
-import { startRef, seeder, say } from "./ref";
+import { benchPort, desktopBin, startRef, seeder, say } from "./ref";
 import { CHECKS, type ParityCheck } from "./parity.checks";
 import { compareInPage, type Compared } from "./parity.compare";
 // types only (erased when run): playwright itself comes from the web checkout, by createRequire below
@@ -39,9 +38,9 @@ const only = arg("--only")?.split(",");
 const checks = CHECKS.filter((c) => !only || only.includes(c.name));
 if (!checks.length) throw new Error(`no check named ${only}: ${CHECKS.map((c) => c.name).join(", ")}`);
 const W = 1360, H = 860;
-// a port of this checkout's own (9100…9890, step 10: the judge takes +2000, the inspector +1000), so agents in other
-// worktrees each run their own reference instead of sharing one (a Worker already up on the port is reused)
-const PORT = Number(process.env.DECO_BENCH_PORT ?? 9100 + 10 * (Number(Bun.hash(ROOT) % 80n)));
+// a port of this checkout's own (DECO_BENCH_PORT overrides it); a port held by anything this tool did not start fails
+// the run (bench/ref.ts startRef)
+const PORT = benchPort(ROOT, "parity");
 const GIT_REF = process.env.DECO_BENCH_REF ?? "origin/main";
 mkdirSync(OUT, { recursive: true });
 
@@ -131,8 +130,8 @@ async function webShot(c: ParityCheck, theme: string): Promise<Shot> {
   return { png, ppp: 2, region, masks };
 }
 
-// DECO_BIN: a copy of this branch's build (a shared CARGO_TARGET_DIR's binary may be another branch's by now)
-const BIN = process.env.DECO_BIN ?? join(process.env.CARGO_TARGET_DIR ?? join(ROOT, "target"), "debug/deco-chat-desktop");
+// this checkout's build, checked and copied for the run (DECO_BIN: a binary of your own); see bench/ref.ts desktopBin
+const BIN = await desktopBin(ROOT, join(ROOT, "bench/out/parity-bin"));
 async function deskShot(c: ParityCheck, theme: string, dir: string): Promise<Shot | null> {
   const file = join(dir, "desk-full.png");
   rmSync(file, { force: true });
@@ -172,7 +171,6 @@ async function compare(c: ParityCheck, web: Shot, desk: Shot | null): Promise<Co
 }
 
 // ---------- run ----------
-if (!process.env.DECO_BIN) await $`cargo build`.cwd(ROOT).quiet();
 type Row = { check: string; theme: string; web: string; desk: string; dSize: string; at: string; mismatch: string; pass: boolean; why: string; known?: string };
 const rows: Row[] = [];
 const fmt = (s: [number, number] | null) => (s ? `${+s[0].toFixed(1)}×${+s[1].toFixed(1)}` : "–");

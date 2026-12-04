@@ -9,11 +9,11 @@
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { startRef, seeder, say } from "./ref";
+import { benchPort, desktopBin, startRef, seeder, say } from "./ref";
 
 const ROOT = resolve(import.meta.dir, "..");
 const OUT = join(ROOT, "bench/out/folders");
-const PORT = Number(process.env.DECO_BENCH_PORT ?? 8806);
+const PORT = benchPort(ROOT, "folders");
 const GIT_REF = process.env.DECO_BENCH_REF ?? "origin/main"; // folders landed on the web after the bench's usual HEAD
 mkdirSync(OUT, { recursive: true });
 const ref = await startRef({
@@ -52,7 +52,7 @@ const seeded = await me();
 console.log("folders:", JSON.stringify(seeded.folders), "rooms:", seeded.books.map((b: any) => [b.title, b.position, b.rail_folder ?? null]));
 
 // ---------- capture: the rail on both sides ----------
-const W = 1360, H = 860, BIN = join(ROOT, "target/debug/deco-chat-desktop");
+const W = 1360, H = 860, BIN = await desktopBin(ROOT, OUT); // this checkout's build, copied (bench/ref.ts)
 async function web(theme: "light" | "dark", open: boolean) {
   const ctx = await browser.newContext({ viewport: { width: W, height: H }, deviceScaleFactor: 2, colorScheme: theme, reducedMotion: "reduce", ...PT });
   await ctx.addCookies([{ name: "vb_lang", value: "pt", url: base }]);
