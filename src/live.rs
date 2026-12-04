@@ -1391,9 +1391,11 @@ impl<F: Fn(Out)> Worker<F> {
                     v.failed();
                     // not a member (-32001) says so at once, as the room's own screen; the network on the 3rd failure
                     let refused = crate::person::rpc_error(&e).is_some_and(|r| r.code == -32001);
-                    if !v.peek && refused && v.tries == 1 {
+                    // every refused read says so (an Option set again; one every 30 s at most): a first read that
+                    // failed on the network must not leave the skeleton up for good
+                    if !v.peek && refused {
                         (self.on)(Out::NoAccess(v.id.clone()));
-                    } else if !v.peek && v.tries == 3 && !refused && !offline {
+                    } else if !v.peek && v.tries == 3 && !offline {
                         (self.on)(Out::Error(match crate::person::rpc_error(&e) {
                             Some(r) => format!("sala: {}", r.message),
                             None => format!("ao vivo: {e:#} (tentando de novo)"),

@@ -1225,7 +1225,14 @@ impl App {
                     self.login.waiting = false;
                     self.login.error = Some(e);
                 }
-                Ev::NoAccess(r) => self.no_access = Some(r),
+                Ev::NoAccess(r) => {
+                    // removed from the open room: its last state goes, so the screen says so instead of a composer
+                    // that can't post; a later read that works brings the room back (Ev::Room)
+                    if self.room.as_ref().is_some_and(|o| o.room_id == r) {
+                        self.room = None;
+                    }
+                    self.no_access = Some(r);
+                }
                 Ev::Error(e) => {
                     self.sending = false;
                     if self.app.as_ref().is_some_and(|a| a.html.is_none()) {
