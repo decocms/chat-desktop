@@ -636,6 +636,7 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> RoomRef 
         position: b["position"].as_f64(),
         rail_folder: b["rail_folder"].as_str().filter(|f| !f.is_empty()).map(Into::into),
         owner: b["owner"].as_str().unwrap_or("").to_string(),
+        folder: b["folder"].as_str().unwrap_or("").to_string(),
         tint: b["tint"].as_str().filter(|t| crate::rail::TINTS.contains(t)).map(Into::into),
         room_id: id,
     }

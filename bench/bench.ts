@@ -354,7 +354,8 @@ async function captureWeb(s: State) {
 }
 
 // the build under CARGO_TARGET_DIR when set (a shared target dir), else the checkout's own target/
-const BIN = join(process.env.CARGO_TARGET_DIR ?? join(ROOT, "target"), "debug/deco-chat-desktop");
+// DECO_BIN: a copy of this branch's build (a shared CARGO_TARGET_DIR's binary may be another branch's by now)
+const BIN = process.env.DECO_BIN ?? join(process.env.CARGO_TARGET_DIR ?? join(ROOT, "target"), "debug/deco-chat-desktop");
 function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "people" | "room" | "agents" | "app" | "wizard" | "home">, extra: Record<string, string> = {}) {
   return {
     // pt-BR like the web reference (the desktop picks its words by the locale)
@@ -697,6 +698,20 @@ const CHECKS: Check[] = [
   { id: "home_view", title: "The rail's home button opens the home with your rooms", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
     await page.locator("[data-app-navigation] button[aria-label^='Caixa de entrada']").first().click(); await page.waitForTimeout(800);
+    return new URL(page.url()).pathname === "/";
+  } },
+  // the home is a history entry: back returns to the room under it, forward to the home again
+  { id: "home_back", title: "From the home, back returns to the room", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-app-navigation] button[aria-label^='Caixa de entrada']").first().click(); await page.waitForTimeout(800);
+    await page.goBack(); await page.waitForTimeout(800);
+    return new URL(page.url()).pathname.includes(room);
+  } },
+  { id: "home_forward", title: "After back from the home, forward opens the home again", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-app-navigation] button[aria-label^='Caixa de entrada']").first().click(); await page.waitForTimeout(800);
+    await page.goBack(); await page.waitForTimeout(800);
+    await page.goForward(); await page.waitForTimeout(800);
     return new URL(page.url()).pathname === "/";
   } },
   { id: "new_room_dialog", title: "The rail's + opens Nova sala; Enter creates the room", web: async (page) => {

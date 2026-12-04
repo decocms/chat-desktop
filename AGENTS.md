@@ -209,7 +209,19 @@ In this repo:
   older messages loads the page before (once you scrolled up, within 150 px, or a click) and the list keeps your place
   (`Anchor`). "Criar thread" on a main-room message offers "Thread criada · Desfazer" for 5 s (`epic.del`, then back to
   the message). Probes: `quote_jump`, `message_link_jump` (DECO_PROBE_MSG), `older_keeps_place`, `write_thread_undo`.
-- `src/palette.rs`: ⌘K (rooms from the inbox at once; threads and messages from the `search` tool, 250 ms debounce).
+- `src/palette.rs`: ⌘K and the rail's 🔍, the web's SearchPalette: Salas and Mensagens diretas from /api/me at once (the
+  folded query inside a title or folder, 12 at most, rooms in rail order then "Você" and your DMs with their faces),
+  Threads (· feita) and Nas conversas (the snippet in two lines, room › topic) from `GET /api/search?q=` as the person
+  (the CLI's `search` tool without a person session), 250 ms after typing stops, 2+ characters; the query marked in
+  brand/30; a spinner in the field while it searches; the web's empty lines, partial-results and error rows with
+  Tentar novamente; ↑↓ (the row kept in view), ↵, Esc. A message opens its thread at it (a jump).
+- `src/links.rs`: deco.chat links read like the web's router (`applicationRoute`): a link to the person's server opens
+  in the app, `/b/<id>` with `?t=`/`#e<id>` (thread), `#m<id>` (a jump, `src/jump.rs`), `#f<id>` (the file in the viewer once a loaded message shows it), `#doc[:thread]`,
+  `#app:<conn>[/<tool>]`; `/` and `/?inbox` the home; `/settings`, `/archived` and other servers in the browser. A bare
+  hash in a message is the open room's and keeps its thread. `DECO_LINK=<link>` opens at one on launch. A link to this app
+  (its chip, or the plain URL on chat.decocms.com or this server) is `src/applinks.rs`'s first, as is `decochat://`.
+  `src/history.rs`: back/forward (⌘[ ⌘], the mouse's buttons, a two-finger swipe) over rooms, threads and the home,
+  like the browser's; a room + thread opened together is one step.
 - `src/inbox.rs`: the web's Inbox (application/homeInboxLists.ts + roomInboxModel.ts, shared/threadWait.ts), no egui:
   `GET /api/inbox` read leniently (`#[serde(default)]`, unknown fields ignored, a row that doesn't read is dropped) with
   the /api/me it came after (`Who`: names, DMs, your handles), made into the home's tabs. Pra você: asks (m), your
@@ -591,7 +603,7 @@ In this repo:
   Doc-embedded apps: only `room/` markers (a connection's `[[app:<cid>/<tool>]]` is plain text), no "Carregando…" /
   "Tentar de novo" states inside the frame (a failure falls back to the button), the webview is rebuilt (page state
   lost) after another room/thread or a closed pane (scrolling out only hides it), and the size select is egui's ComboBox, not the web's Select.
-- Not yet: forward, copy link, message history (owner), task delete and due
+- Not yet: message history (owner), task delete and due
   date, the emoji picker's search (a fixed grid of 32), a pending/unconfirmed state on interactive answers.
 - Uploads, new rooms, DMs, invites and pins need the person session on the server (decocms/chat#656), like posts.
 - Arquivos lists the files of the messages read_room gives (newest 40), not the room's whole file list; People without

@@ -225,6 +225,9 @@ impl Probe {
             // at (with DECO_SCREENSHOT: its picture), as the web's side of the same screen
             "steps" | "write_steps" => Some(script_steps(&std::env::var("DECO_PROBE_STEPS").unwrap_or_default())),
             "home_view" => Some([tap("rail_home"), wait(4)].concat()),
+            // the home is a place back and forward go through (history.rs): the room, the home, ⌘[ back to the room, ⌘] home again
+            "home_back" => Some([tap("rail_home"), wait(4), cmd(Key::OpenBracket), wait(4)].concat()),
+            "home_forward" => Some([tap("rail_home"), wait(4), cmd(Key::OpenBracket), wait(4), cmd(Key::CloseBracket), wait(4)].concat()),
             // the home open (DECO_HOME / DECO_INBOX_DEMO): ✓ Ciente on the open item, Desfazer, ✓ again, then the window
             // closes by itself (5 s); the verdict waits for the send
             "home_inbox_resolve" | "write_inbox_resolve" => Some([tap("home_ack"), wait(3), tap("inbox_undo"), wait(3), tap("home_ack"), wait(3)].concat()),

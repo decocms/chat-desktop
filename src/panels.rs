@@ -273,7 +273,6 @@ impl App {
                                     self.tx.send(Cmd::Inbox).ok();
                                     match v["id"].as_str() {
                                         Some(id) => {
-                                            self.nav.home = false;
                                             self.open_room(id);
                                         }
                                         None => self.nav.notice = Some(tr("Pedido enviado. Se a pessoa aceitar, a conversa aparece aqui.").into()),
@@ -1003,6 +1002,11 @@ impl App {
             }
             if !matches!(c.kind, Kind::Task | Kind::Thread) {
                 crate::md::chat(ui, c.said(), p);
+                // a link in it: a bare hash (`#e…`, `#doc`, `#app:room/…`) is this row's room and thread
+                if let Some(href) = crate::md::take_click() {
+                    let (room, thread) = c.target();
+                    self.card_link_in(&href, Some((room, Some(thread))));
+                }
                 ui.add_space(16.0);
             }
             self.item_actions(ui, c, true);
@@ -1642,6 +1646,11 @@ impl App {
                 out(ok, format!("expired: {}, waiting: {}, error: {:?}, offline: {}, name: {:?}", self.expired, self.login.waiting, self.login.error, self.offline, self.my_name))
             }
             "home_view" => out(self.nav.home && (self.hits.contains_key("home_room") || self.hits.contains_key("home_list")), format!("home: {}", self.nav.home)),
+            "home_back" => {
+                let room = std::env::var("DECO_ROOM").ok();
+                out(!self.nav.home && self.room_id.is_some() && (room.is_none() || self.room_id == room), format!("home: {}, room {:?} (launched on {room:?})", self.nav.home, self.room_id))
+            }
+            "home_forward" => out(self.nav.home, format!("home: {}, room under it {:?}", self.nav.home, self.room_id)),
             "new_room_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("room ")), format!("write: {:?}", self.nav.swallowed)),
             "new_dm_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("dm ")), format!("write: {:?}", self.nav.swallowed)),
             "people_copy_invite" => {
