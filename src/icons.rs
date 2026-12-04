@@ -21,6 +21,7 @@ pub enum Icon {
     Doc,
     MoreV,
     Plus,
+    Minus,
     Smile,
     Mic,
     ArrowUp,
@@ -99,6 +100,12 @@ pub enum Icon {
     Globe,
     /// untitled-ui file-02 (a pinned file).
     File,
+    /// A page with its corner folded and lines (Untitled UI file-06): text you read.
+    FileText,
+    /// A box with its right third split off (layout-right): open beside.
+    LayoutRight,
+    Play,
+    Pause,
     /// Lucide triangle-alert, rocket and phone: a notice row's issue and deploy, a call line.
     AlertTriangle,
     Rocket,
@@ -208,6 +215,9 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::Plus => {
             line(&[(5.0, 12.0), (19.0, 12.0)]);
             line(&[(12.0, 5.0), (12.0, 19.0)]);
+        }
+        Icon::Minus => {
+            line(&[(5.0, 12.0), (19.0, 12.0)]);
         }
         Icon::Smile => {
             circle(12.0, 12.0, 10.0);
@@ -481,6 +491,25 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::File => {
             line(&[(14.0, 2.0), (6.0, 2.0), (4.0, 4.0), (4.0, 20.0), (6.0, 22.0), (18.0, 22.0), (20.0, 20.0), (20.0, 8.0), (14.0, 2.0)]);
             line(&[(14.0, 2.0), (14.0, 8.0), (20.0, 8.0)]);
+        }
+        Icon::FileText => {
+            line(&[(14.0, 2.0), (8.8, 2.0), (6.0, 2.4), (4.4, 4.0), (4.0, 6.8), (4.0, 17.2), (4.4, 20.0), (6.0, 21.6), (8.8, 22.0), (15.2, 22.0), (18.0, 21.6), (19.6, 20.0), (20.0, 17.2), (20.0, 8.0), (14.0, 2.0)]);
+            line(&[(14.0, 2.3), (14.0, 6.4), (14.1, 7.5), (14.6, 7.9), (15.6, 8.0), (19.7, 8.0)]);
+            line(&[(16.0, 13.0), (8.0, 13.0)]);
+            line(&[(16.0, 17.0), (8.0, 17.0)]);
+            line(&[(10.0, 9.0), (8.0, 9.0)]);
+        }
+        Icon::LayoutRight => {
+            p.rect_stroke(Rect::from_min_max(at(3.0, 3.0), at(21.0, 21.0)), 4.5 * s, st, egui::StrokeKind::Middle);
+            line(&[(15.0, 3.0), (15.0, 21.0)]);
+        }
+        Icon::Play => {
+            // Untitled UI play: a rounded triangle, filled
+            p.add(Shape::convex_polygon(vec![at(7.0, 4.5), at(19.5, 12.0), at(7.0, 19.5)], color, Stroke::new(1.5 * s, color)));
+        }
+        Icon::Pause => {
+            p.rect_filled(Rect::from_min_max(at(6.0, 4.0), at(10.0, 20.0)), 1.0 * s, color);
+            p.rect_filled(Rect::from_min_max(at(14.0, 4.0), at(18.0, 20.0)), 1.0 * s, color);
         }
         Icon::Inbox => {
             line(&[(9.0, 4.0), (15.0, 4.0), (17.4, 4.5), (18.6, 6.6), (21.6, 12.2), (22.0, 13.4), (22.0, 16.5), (21.4, 18.8), (19.6, 19.7), (17.0, 20.0), (7.0, 20.0), (4.4, 19.7), (2.6, 18.8), (2.0, 16.5), (2.0, 13.4), (2.4, 12.2), (5.4, 6.6), (6.6, 4.5), (9.0, 4.0)]);

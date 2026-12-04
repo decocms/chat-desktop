@@ -53,6 +53,8 @@ pub struct Dialog {
     width: f32,
     close_label: String,
     preview: Option<egui::Pos2>,
+    /// `inset-2`-style: the card takes the window but this much on each side (the file viewer's large dialog).
+    fill: Option<f32>,
 }
 
 pub struct Shown<R> {
@@ -71,7 +73,7 @@ struct State {
 
 impl Dialog {
     pub fn new(id: impl std::hash::Hash + std::fmt::Debug) -> Self {
-        Dialog { id: Id::new(id), title: None, description: None, alert: false, busy: false, width: WIDTH, close_label: crate::i18n::tr("Fechar").to_string(), preview: None }
+        Dialog { id: Id::new(id), title: None, description: None, alert: false, busy: false, width: WIDTH, close_label: crate::i18n::tr("Fechar").to_string(), preview: None, fill: None }
     }
 
     pub fn title(mut self, t: impl Into<String>) -> Self {
@@ -103,6 +105,18 @@ impl Dialog {
         self
     }
 
+    /// The window less `inset` on each side, whatever its content (web FileViewer: `inset-2 … max-w-none`).
+    pub fn fill(mut self, inset: f32) -> Self {
+        self.fill = Some(inset);
+        self
+    }
+
+    /// The ✕'s label (`closeLabel`).
+    pub fn close_label(mut self, l: impl Into<String>) -> Self {
+        self.close_label = l.into();
+        self
+    }
+
     /// Drawn at `center` with no overlay and no modal (the gallery paints its own scrim).
     pub fn preview(mut self, center: egui::Pos2) -> Self {
         self.preview = Some(center);
@@ -129,7 +143,11 @@ impl Dialog {
             ctx.request_repaint();
         }
         let screen = ctx.content_rect();
-        let w = width(screen.width(), self.width);
+        let w = match self.fill {
+            Some(inset) => screen.width() - 2.0 * inset,
+            None => width(screen.width(), self.width),
+        };
+        let fill_h = self.fill.map(|inset| screen.height() - 2.0 * inset - 2.0 * PAD);
         let center = self.preview.unwrap_or(screen.center());
         let card_layer = LayerId::new(Order::Foreground, self.id);
         let scrim_id = self.id.with("scrim");
@@ -169,6 +187,9 @@ impl Dialog {
                 let bg = ui.painter().add(Shape::Noop);
                 let content = egui::Frame::NONE.inner_margin(PAD).show(ui, |ui| {
                     ui.set_width(w - 2.0 * PAD);
+                    if let Some(h) = fill_h {
+                        ui.set_height(h);
+                    }
                     ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
                     let has_header = self.title.is_some() || self.description.is_some();
                     if let Some(t) = &self.title {

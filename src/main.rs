@@ -8,6 +8,7 @@ mod app_update;
 mod applinks;
 mod arrive;
 mod apps;
+mod audio;
 mod avatar;
 mod board;
 mod chart;
@@ -17,6 +18,8 @@ mod composer;
 mod doc_edit;
 mod ds;
 mod emoji;
+mod files;
+mod fileview;
 mod folders;
 mod i18n;
 mod icons;
@@ -60,6 +63,7 @@ mod skeleton;
 mod theme;
 mod tray;
 mod tray_menu;
+mod viewer;
 mod workspace;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
@@ -1092,7 +1096,7 @@ impl App {
 
     /// Whether a key belongs to something else this frame: a focused text field, a dialog or confirm, a menu or popover
     /// (ds::float), an egui popup or modal, ⌘K's search, the room switcher or the home over the room.
-    fn keys_elsewhere(&self, ctx: &egui::Context) -> bool {
+    pub(crate) fn keys_elsewhere(&self, ctx: &egui::Context) -> bool {
         ctx.egui_wants_keyboard_input()
             || self.nav.dialog.is_some()
             || self.acts.confirm.is_some()
@@ -1113,6 +1117,7 @@ impl App {
         self.inbox_query.clear();
         self.inbox_search = false;
         self.forget_room_messages();
+        self.forget_room_files();
         // and a jump or its highlight: ids restart in each room, so either would land on another message there
         (self.jump, self.flash, self.anchor) = (None, None, None);
         if let Some(old) = self.room.take() {
@@ -2124,6 +2129,29 @@ fn tab_button(ui: &mut egui::Ui, icon: Icon, label: &str, count: Option<String>,
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// web data-header-pane-chip: h-8 rounded-lg bg-accent pl-2.5 pr-0.5, the name (14/500, at most 160 wide) and an
+/// icon-xs × (24, hover bg-background). Whether the × was clicked.
+fn pane_chip(ui: &mut egui::Ui, label: &str, hits: &mut Hits, p: &Palette) -> bool {
+    let c = ds::colors(ui.ctx());
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), ds::body(ds::weight::MEDIUM), p.foreground);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(160.0);
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    let w = 10.0 + g.size().x + 4.0 + 24.0 + 2.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
+    ui.painter().rect_filled(rect, radius::LG, c.accent);
+    ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
+    let x = egui::Rect::from_min_size(pos2(rect.right() - 26.0, rect.center().y - 12.0), Vec2::splat(24.0));
+    let close = ui.interact(x, ui.id().with(("pane_chip", label)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if close.hovered() {
+        ui.painter().rect_filled(x, radius::MD, c.background);
+    }
+    icons::paint(ui.painter(), x, Icon::X, 14.0, if close.hovered() { p.foreground } else { p.muted_fg });
+    let close = close.ds_tooltip(i18n::tr("Fechar {pane}").replace("{pane}", label));
+    hits.insert("pane_chip".into(), rect);
+    hits.insert("pane_chip_close".into(), x);
+    close.clicked()
+}
+
 /// A pin's tile in the sidebar (web PinnedItems `data-pin-icon`).
 #[derive(Debug, PartialEq)]
 enum PinTile {
@@ -2838,6 +2866,7 @@ impl App {
         let p = palette(&ctx);
         apply_visuals(&ctx, &p);
         if ds::gallery::enabled() {
+            self.nav.viewer.drop_webs();
             ds::gallery::show(ui, &p, ctx.theme() == egui::Theme::Dark);
             self.maybe_screenshot(&ctx);
             return;
@@ -2846,6 +2875,8 @@ impl App {
         // `DECO_LOGIN_SCREEN=1`: show it in a scripted run too (screenshots of the screen itself).
         let gate = cache_on() || std::env::var_os("DECO_LOGIN_SCREEN").is_some();
         if gate && !self.live && (self.login.checked || self.rooms.is_empty()) {
+            // the session ended: the login takes the window, and no file page or PDF stays on top of its form
+            self.nav.viewer.drop_webs();
             if login::screen(ui, &p, &mut self.login) {
                 self.login.waiting = true;
                 self.login.error = None;
@@ -2864,8 +2895,12 @@ impl App {
         ui.painter().rect_filled(full, 0.0, p.sidebar); // nothing else paints the window's corners
         ui.painter().rect_filled(surface, radius::SURFACE, p.background);
         let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("room").max_rect(surface.shrink(1.0)));
-        self.sidebar(ui, &p);
-        self.top_bar(ui, &p);
+        // a file expanded (web paneFocus) takes the whole room, its sidebar and bar too
+        let file_full = self.nav.full && self.show_doc && matches!(self.nav.side, Some(panels::Side::File(_))) && !self.nav.home;
+        if !file_full {
+            self.sidebar(ui, &p);
+            self.top_bar(ui, &p);
+        }
         let mut rest = ui.available_rect_before_wrap();
         let mut handle = None;
         // a DM has no doc (web RoomHeader: no Doc or Pessoas there): its pane shows only what ⋮ opens
@@ -2879,12 +2914,27 @@ impl App {
             }
             let max = (rest.width() - CHAT_MIN).max(DOC_MIN);
             // ⤢ (doc_edit.rs): the doc takes the room, the chat waits behind it
-            let mut w = if self.doc.expanded && self.nav.side.is_none() { rest.width() } else { self.doc_w.clamp(DOC_MIN, max) };
+            // a file viewer or an app opened full screen (panels.rs `full`) too
+            let full = self.nav.full && (matches!(self.nav.side, Some(panels::Side::File(_))) || (self.nav.side.is_none() && self.app.is_some()));
+            if self.nav.full && !full {
+                self.nav.full = false; // what was full closed: the next viewer opens beside again
+            }
+            let mut w = if (self.doc.expanded && self.nav.side.is_none()) || full { rest.width() } else { self.doc_w.clamp(DOC_MIN, max) };
             if self.nav.side == Some(panels::Side::People) {
                 w = w.min(330.0); // a member list never needs more, whatever the doc was dragged to (web max-w-[330px])
             }
-            let doc = egui::Rect::from_min_max(egui::pos2(rest.max.x - w, rest.min.y), rest.max);
+            let mut doc = egui::Rect::from_min_max(egui::pos2(rest.max.x - w, rest.min.y), rest.max);
             rest.max.x = doc.min.x;
+            // a file expanded keeps the conversation's composer in a band under it, centered (web paneFocus: max-w-3xl),
+            // the file ending at a hairline above the band (never under the composer)
+            if file_full && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
+                let cw = (doc.width() - 64.0).min(768.0);
+                let slot = egui::Rect::from_min_max(pos2(doc.center().x - cw / 2.0, doc.min.y), pos2(doc.center().x + cw / 2.0, doc.max.y));
+                let mut under = ui.new_child(egui::UiBuilder::new().id_salt("full_composer").max_rect(slot));
+                self.composer(&mut under, &p);
+                doc.max.y = under.available_rect_before_wrap().max.y - 8.0;
+                ui.painter().hline(doc.x_range(), doc.max.y + 0.5, Stroke::new(1.0, p.border));
+            }
             self.hits.insert("doc".into(), doc);
             let mut doc_ui = ui.new_child(egui::UiBuilder::new().id_salt("doc_ui").max_rect(doc));
             doc_ui.set_clip_rect(doc);
@@ -2927,6 +2977,9 @@ impl App {
         self.history_dialog(&ctx, &p);
         self.home_over(&ctx, surface, &p);
         self.overlays(&ctx, &p);
+        // the large file viewer / image stage, then every file webview where this frame drew it
+        self.file_dialog(&ctx, &p);
+        self.place_file_webs(&ctx, frame);
         // a link in a message, the inbox or a doc: `#e<id>` goes to that thread, a URL to the browser
         if let Some(href) = md::take_click() {
             self.card_link(&href);
@@ -3383,6 +3436,15 @@ impl App {
                     return;
                 }
                 (undone && self.error.is_none(), format!("sent {:?}, writes {}, view main: {}, error {:?}", p.sent, self.acts.done, self.view == View::Main, self.error))
+            }
+            // Baixar for real: the file landed and its "Salvo em Downloads: name" notice is up
+            "write_file_download" => {
+                let notice = self.notice.as_ref().map(|n| n.0.clone()).unwrap_or_default();
+                let saved = notice.starts_with(i18n::tr("Salvo em Downloads: {name}").trim_end_matches("{name}"));
+                if !saved && self.frames_loaded <= 1500 {
+                    return;
+                }
+                (saved, notice)
             }
             w if w.starts_with("write_people_") => match people::people_verdict(&self.nav, &w["write_people_".len()..], self.frames_loaded > 1500) {
                 None => return,
@@ -4200,6 +4262,22 @@ impl App {
                             self.nav.more = !self.nav.more;
                         }
                         self.more_menu(ui, more.rect, p);
+                        // web data-header-pane-chip: the open pane that has no button in the bar (a ⋮ pane or the
+                        // file beside), its name and a × that closes it
+                        let chip = match self.nav.side.as_ref().filter(|_| self.show_doc && !self.nav.home) {
+                            Some(panels::Side::Files) => Some(i18n::tr("Arquivos").to_string()),
+                            Some(panels::Side::Pins) => Some(i18n::tr("Fixados").to_string()),
+                            Some(panels::Side::Decisions) => Some(i18n::tr("Decisões").to_string()),
+                            Some(panels::Side::Reminders) => Some(i18n::tr("Lembretes").to_string()),
+                            Some(panels::Side::File(f)) => Some(f["name"].as_str().unwrap_or("").to_string()),
+                            Some(panels::Side::People | panels::Side::Browser) | None => None,
+                        };
+                        if let Some(label) = chip
+                            && pane_chip(ui, &label, &mut self.hits, p)
+                        {
+                            self.nav.side = None;
+                            self.nav.full = false;
+                        }
                         if peer.is_some() {
                             return;
                         }
@@ -4530,10 +4608,22 @@ impl App {
                     ui.horizontal(|ui| {
                         let name = self.app.as_ref().map(|a| a.name.clone()).unwrap_or_default();
                         ui.label(RichText::new(name).font(semibold(14.0)));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = ui.add(ds::button::Button::new(i18n::tr("Fechar")).variant(ds::button::Variant::Ghost).size(ds::button::Size::Sm)).clicked());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            close = ui.add(ds::button::Button::new(i18n::tr("Fechar")).variant(ds::button::Variant::Ghost).size(ds::button::Size::Sm)).clicked();
+                            // "Expandir" from its card: the app takes the room; this (or Esc) gives the chat back
+                            let (icon, tip) = if self.nav.full { (Icon::Shrink, i18n::tr("Sair da tela cheia")) } else { (Icon::Expand, i18n::tr("Expandir")) };
+                            let r = icon_button(ui, icon, p, tip);
+                            self.hits.insert("app_full".into(), r.rect);
+                            if r.clicked() {
+                                self.nav.full = !self.nav.full;
+                            }
+                        });
                     });
                 });
                 ui.separator();
+                if self.nav.full && !self.keys_elsewhere(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.nav.full = false;
+                }
                 if close {
                     self.app = None; // dropping the WebView removes it from the window
                     return;
@@ -5330,7 +5420,7 @@ impl App {
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = Vec2::splat(ds::sp(2.0)); // gap-2
                                 for f in &m.files {
-                                    self.message_file(ui, f, p);
+                                    self.message_file(ui, room, f, p);
                                 }
                             });
                         }
@@ -5585,9 +5675,20 @@ impl App {
             _ => None,
         });
         let mut webs: Vec<&mut OpenApp> = self.app.iter_mut().chain(docs).filter(|a| a.view.is_some() && a.visible.is_positive()).collect();
+        // a file's page or PDF (viewer.rs): its snapshot once drawn
+        let files = viewer::screenshot_webs(&mut self.nav.viewer);
+        if files.iter().any(|(_, png)| png.is_none()) {
+            ctx.request_repaint_after(Duration::from_millis(200));
+            return;
+        }
         for ev in ctx.input(|i| i.raw.events.clone()) {
             if let egui::Event::Screenshot { image, .. } = ev {
                 let mut image = (*image).clone();
+                for (rect, png) in &files {
+                    if let Some(png) = png {
+                        paste_png(&mut image, png, *rect * ctx.pixels_per_point(), *rect * ctx.pixels_per_point());
+                    }
+                }
                 // egui's pixels have a hole where a webview is: paste its own snapshot there, cut to what shows
                 for a in &webs {
                     if let Some(png) = a.snap.as_ref().and_then(|s| s.lock().ok()?.clone()) {
@@ -6370,7 +6471,8 @@ pub(crate) const MOD_KEY: &str = if cfg!(target_os = "macos") { "⌘" } else { "
 
 /// A URL in the default browser: `open` (macOS), `xdg-open` (Linux), Windows' URL handler (not `cmd /c start`,
 /// which would read a `&` in the URL as its own).
-pub(crate) fn open_url(url: &str) -> std::io::Result<std::process::ExitStatus> {
+/// Hands `url` (or a local path) to the system, without waiting on it on this thread (the opener is reaped on its own).
+pub(crate) fn open_url(url: &str) -> std::io::Result<()> {
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("open");
     #[cfg(windows)]
@@ -6379,7 +6481,9 @@ pub(crate) fn open_url(url: &str) -> std::io::Result<std::process::ExitStatus> {
     cmd.arg("url.dll,FileProtocolHandler");
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut cmd = std::process::Command::new("xdg-open");
-    cmd.arg(url).status()
+    let mut child = cmd.arg(url).spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// `--menu-bar` or DECO_START_HIDDEN=1: start in the menu bar only (the login LaunchAgent). Any other launch shows

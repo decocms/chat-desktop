@@ -17,6 +17,10 @@ pub enum Job {
     Search(String),
     /// A room file's content (get_file) for the viewer or a thumbnail, by file id.
     File(String),
+    /// A message file's local copy (to play it, or open it in the system's app), by file id: `{path}`.
+    Local(String),
+    /// A message file saved into Downloads ("Baixar"), by file id: `{path}`.
+    Save(String),
     /// A write as the person: create a room, write to someone, invite, pin.
     Write(&'static str),
     /// A read as the person, live only (People's "org" and "agents"): `{room, v}`.

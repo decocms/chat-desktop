@@ -940,10 +940,6 @@ fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32
     }
 }
 
-pub fn render(ui: &mut Ui, text: &str, p: &Palette) {
-    render_with(ui, text, p, false, false);
-}
-
 /// A doc's Markdown (web DocumentPreview → RichNodes): the chat's metrics, headings as the web's h1/h2/h3
 /// (20/18/16 px on 28/24/24 px lines, 12 px above and below).
 pub fn doc(ui: &mut Ui, text: &str, p: &Palette) {

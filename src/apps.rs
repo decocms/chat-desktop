@@ -5,7 +5,7 @@
 use crate::api::Client;
 use anyhow::{Result, anyhow, bail};
 use serde_json::json;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use winit::raw_window_handle::HasWindowHandle;
 #[cfg(target_os = "linux")]
@@ -287,6 +287,80 @@ pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<St
         .with_navigation_handler(|url| url.starts_with("about:"))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .build_as_child(parent)
+}
+
+/// The scheme a message file is served from in its webview (`open_file`): its own origin, never deco.chat's.
+#[cfg(not(target_os = "linux"))]
+const FILE_SCHEME: &str = "decofile";
+
+/// The file's URL in its webview: wry serves custom schemes as `decofile://localhost/…` on macOS and as
+/// `http://decofile.localhost/…` on Windows (WebView2).
+#[cfg(not(target_os = "linux"))]
+fn file_url() -> String {
+    if cfg!(windows) { format!("http://{FILE_SCHEME}.localhost/file") } else { format!("{FILE_SCHEME}://localhost/file") }
+}
+
+/// A message's HTML page or PDF in a webview, as the web's `<iframe sandbox="allow-scripts">`: its bytes from a
+/// scheme of its own (no deco.chat origin, cookies or session), scripts on, no bridge, no navigation off its own URL
+/// (not even about:), no new windows, nothing kept (incognito), and no network: its images, styles and fonts only
+/// from itself or inline. Its one message out is Esc (`esc`, one slot), so a focused page still closes the viewer.
+#[cfg(not(target_os = "linux"))]
+pub fn open_file(parent: &impl HasWindowHandle, bytes: Arc<Vec<u8>>, mime: &str, r: Rect, esc: SyncSender<String>, ctx: egui::Context) -> wry::Result<WebView> {
+    let mime = mime.to_string();
+    WebViewBuilder::new()
+        .with_custom_protocol(FILE_SCHEME.into(), move |_, _| {
+            let res = wry::http::Response::builder().header("Content-Type", mime.as_str());
+            // the page reaches no network (no beacon of who opened it, no request into the LAN): only itself and
+            // inline/data/blob resources. A PDF goes without: WebKit's PDF view is a plugin document a CSP blanks, and
+            // it runs no page scripts.
+            let res = if mime == "application/pdf" {
+                res
+            } else {
+                res.header("Content-Security-Policy", "default-src 'self' data: blob: 'unsafe-inline' 'unsafe-eval'; img-src 'self' data: blob:; style-src 'self' data: blob: 'unsafe-inline'; font-src 'self' data: blob:; connect-src 'self' data: blob:; media-src 'self' data: blob:; frame-src 'self' data: blob:; form-action 'none'")
+            };
+            res.body(std::borrow::Cow::Owned(bytes.to_vec()))
+                .unwrap_or_default()
+        })
+        .with_url(file_url())
+        .with_bounds(r)
+        .with_incognito(true)
+        .with_devtools(false)
+        .with_initialization_script("addEventListener('keydown',e=>{if(e.key==='Escape')window.ipc.postMessage('esc')},true)")
+        .with_ipc_handler(move |req| {
+            // a full slot is already an Esc on its way: nothing more to wake for
+            if req.body() == "esc" && esc.try_send("esc".into()).is_ok() {
+                ctx.request_repaint();
+            }
+        })
+        // its own URL, or an anchor in it (a report's table of contents)
+        .with_navigation_handler(|url| url.strip_prefix(&file_url()).is_some_and(|rest| rest.is_empty() || rest.starts_with('#')))
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .build_as_child(parent)
+}
+
+#[cfg(target_os = "linux")]
+pub fn open_file(_parent: &impl HasWindowHandle, _bytes: Arc<Vec<u8>>, _mime: &str, _r: Rect, _esc: SyncSender<String>, _ctx: egui::Context) -> Result<WebView> {
+    bail!("sem webview no Linux")
+}
+
+/// `covered`, leaving out the layers the webview itself sits in (a viewer dialog and its overlay).
+/// With layers of its own (a full-window dialog), only what is on top of them counts: everything under the dialog
+/// overlaps it too. The top layer is sampled at the rect's corners and center.
+pub fn covered_by_other(ctx: &egui::Context, r: egui::Rect, own: &[egui::LayerId]) -> bool {
+    if !own.is_empty() {
+        let inner = r.shrink(2.0);
+        return [inner.left_top(), inner.right_top(), inner.left_bottom(), inner.right_bottom(), inner.center()]
+            .into_iter()
+            .any(|at| ctx.layer_id_at(at).is_some_and(|l| !own.contains(&l) && l.order >= egui::Order::Foreground));
+    }
+    ctx.memory(|m| {
+        m.areas()
+            .visible_layer_ids()
+            .into_iter()
+            .filter(|l| !own.contains(l) && matches!(l.order, egui::Order::Middle | egui::Order::Foreground))
+            .filter_map(|l| m.area_rect(l.id))
+            .any(|a| a.intersects(r))
+    })
 }
 
 #[cfg(target_os = "linux")]
