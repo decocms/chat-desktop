@@ -1,9 +1,9 @@
 #!/bin/sh
 # The deco.chat app for Windows and Linux (scripts/bundle.sh is macOS): a release build with the deco-chat CLI and
-# herdr-core (hc) beside the executable (tray.rs runs that deco-chat as the menu bar core), versioned as the tray-v
-# release (DECO_CHAT_APP_VERSION, the version the core compares; no Info.plist here). decocms/chat's
-# release-tray.yml runs it on its Windows and Linux runners, with the files of its scripts/tray-bins.ts:
-#   APP_VERSION=1.10.14 APP_TARGET=<triple> APP_CLI=<deco-chat[.exe]> APP_HC=<hc[.exe]> \
+# herdr-core (hc) beside the executable (tray.rs runs that deco-chat as the menu bar core), versioned as the release
+# (DECO_CHAT_APP_VERSION, the version the core compares; no Info.plist here). .github/workflows/release.yml runs it
+# on its Windows and Linux runners, with the files of scripts/bins.ts:
+#   APP_VERSION=1.11.0 APP_TARGET=<triple> APP_CLI=<deco-chat[.exe]> APP_HC=<hc[.exe]> \
 #     APP_LICENSES=<herdr-core's LICENSE, THIRD-PARTY-NOTICES> [APP_CONPTY=<hc's conpty/, Windows>] scripts/package.sh
 # Out, in target/:
 #   Windows: deco.chat.msi (WiX 4+ `wix` on PATH; per machine in Program Files\deco.chat, a Start menu shortcut, and the

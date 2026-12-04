@@ -34,6 +34,8 @@ pub enum Side {
     Reminders,
     /// The file viewer, with the file's meta ({id, name, type, size}).
     File(Value),
+    /// The agent browser's live view (agent_browser.rs).
+    Browser,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -951,6 +953,7 @@ impl App {
             Side::Decisions => self.decisions_pane(ui, p),
             Side::Reminders => self.reminders_pane(ui, p),
             Side::File(f) => self.file_viewer(ui, &f, p),
+            Side::Browser => self.browser_pane(ui, p),
         });
         true
     }

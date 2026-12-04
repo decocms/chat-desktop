@@ -115,12 +115,17 @@ const TABLE: &[(&str, &str)] = &[
     ("Sair", "Quit"),
     ("Nova versão", "New version"),
     ("Clique pra atualizar", "Click to update"),
-    // this app's own update (selfupdate.rs), in the same row
-    ("Atualizando", "Updating"),
-    ("Baixando… {n}%", "Downloading… {n}%"),
-    ("Instalando…", "Installing…"),
-    ("Reabrindo…", "Reopening…"),
-    ("Não deu pra atualizar", "The update failed"),
+    // the menu built here (tray_menu.rs: the CLI's menuCore words, trayWords)
+    ("Entrar no deco.chat…", "Sign in to deco.chat…"),
+    ("Procurar atualizações", "Check for updates"),
+    ("Procurando atualizações…", "Checking for updates…"),
+    ("Atualizado", "Up to date"),
+    ("Instalar atualização", "Install update"),
+    ("Instalando atualização…", "Installing update…"),
+    ("Não deu para ler a versão nova", "Could not read the newest version"),
+    ("A instalação do app parou", "The app install stopped"),
+    ("Reabrir para concluir a atualização", "Reopen to finish the update"),
+    ("Sair da conta", "Sign out"),
     // shell
     ("Carregando…", "Loading…"),
     // going to a message (web room-scope/controller.ts notices, chat/Chat.svelte thread undo)
@@ -218,6 +223,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Mais reações", "More reactions"),
     ("Reagir com {emoji}", "React with {emoji}"),
     ("Sala privada", "Private room"),
+    // a room that refused you (main.rs no_access_ui, the web's auth/copy.ts access page)
+    ("Você não está nesta sala", "You're not in this room"),
+    ("Ela é fechada, ou o link está errado. Peça acesso no navegador: quem está nela libera.", "It's closed, or the link is wrong. Ask to join in the browser: someone in it lets you in."),
+    ("Pedir acesso no navegador", "Ask to join in the browser"),
     ("Nenhum emoji encontrado", "No emoji found"),
     ("Chat da call", "Call chat"),
     ("em", "in"),
@@ -523,6 +532,19 @@ const TABLE: &[(&str, &str)] = &[
         "Você deixa de ver a sala e de receber avisos dela. Pra voltar, alguém precisa te convidar de novo.",
         "You stop seeing the room and getting its notifications. To come back, someone has to invite you again.",
     ),
+    // the agent browser's live view (agent_browser.rs)
+    ("Browser do agent", "Agent's browser"),
+    ("Browser", "Browser"),
+    ("agent controlando", "agent in control"),
+    ("agent parado {when}", "agent idle {when}"),
+    ("há {n} s", "{n} s ago"),
+    ("há {n} min", "{n} min ago"),
+    ("há {n} h", "{n} h ago"),
+    ("em {room}", "in {room}"),
+    ("Conectando ao browser…", "Connecting to the browser…"),
+    ("Nenhuma aba aberta.", "No tab is open."),
+    ("Só visualização: a janela do Chrome continua neste computador.", "View only: the Chrome window stays on this computer."),
+    ("Ver o browser do agent", "See the agent's browser"),
 ];
 
 pub fn english() -> bool {

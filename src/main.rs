@@ -1,8 +1,10 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod actions;
+mod agent_browser;
 mod agents;
 mod api;
+mod app_update;
 mod applinks;
 mod apps;
 mod avatar;
@@ -19,8 +21,6 @@ mod icons;
 mod inbox;
 mod jobs;
 mod jump;
-mod update;
-mod selfupdate;
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))] // notify.rs leaves its outputs out of tests
 mod mac;
@@ -52,6 +52,7 @@ mod rooms;
 mod skeleton;
 mod theme;
 mod tray;
+mod tray_menu;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
 use chrono::{DateTime, Local};
@@ -134,6 +135,8 @@ enum Ev {
     Spec { name: String, key: Option<String>, r: Result<serde_json::Value, String> },
     File { key: Option<String>, r: Result<String, String> },
     Error(String),
+    /// The open room refused you (live.rs `Out::NoAccess`): the room's screen says so instead of its skeleton.
+    NoAccess(String),
     /// A command the live room took (its method).
     Done(String),
     /// A room's agents changed ("*" = any): People reads them again.
@@ -223,6 +226,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Presence { people, all } => Ev::Presence(people, all),
                     live::Out::Folders(f) => Ev::Folders(f),
                     live::Out::Error(e) => Ev::Error(e),
+                    live::Out::NoAccess(r) => Ev::NoAccess(r),
                     live::Out::Done(m) => Ev::Done(m),
                     live::Out::Agents(b) => Ev::Agents(b),
                     live::Out::Online(on) => Ev::Online(on),
@@ -480,6 +484,8 @@ struct App {
     inbox_query: String,
     show_doc: bool,
     error: Option<String>,
+    /// The room that refused you (`Ev::NoAccess`), until it opens or another room does.
+    no_access: Option<String>,
     sending: bool,
     screenshot: Option<(String, Instant)>,
     /// The room app open over the doc pane; its webview lives only while this is Some.
@@ -522,6 +528,8 @@ struct App {
     room_views: HashMap<String, String>,
     /// A room just opened: its message list goes to the bottom once drawn.
     to_bottom: bool,
+    /// A room was just opened: the composer takes the keyboard once it is drawn, so you can type right away.
+    focus_composer: bool,
     /// The message list ended last frame at its newest line: a line that comes in keeps it there.
     msg_at_bottom: bool,
     /// Horizontal travel of the current trackpad scroll gesture (NaN once it turned vertical).
@@ -577,14 +585,18 @@ struct App {
     /// DECO_TRAY_CLICK (tray_test): steps done, and a click on the update row to inject.
     tray_steps: usize,
     tray_row_click: bool,
-    /// This app's own update (selfupdate.rs): None when off (the deco.chat app, `cargo run`, scripted runs).
-    selfupdate: Option<selfupdate::Updater>,
     /// The menu bar icon's panel (panel.rs): a left click on the icon.
     panel: panel::Panel,
     /// The home's Inbox: the last /api/inbox, its tab, the open item, ✓'s Undo window (inbox.rs, drawn in panels.rs).
     inbox: inbox::Inbox,
     /// Whether the live worker was last told the home is open (it reads the Inbox while it is).
     home_told: bool,
+    /// The agent browser's live view (agent_browser.rs): the hub's state and frames, the pane "Browser do agent".
+    browser: agent_browser::Live,
+    /// The pane opened itself when an agent started to drive the browser in this room (it closes itself again).
+    browser_auto: Option<bool>,
+    /// The hub said "active" on the last frame: an agent drives the browser.
+    browser_was_active: bool,
 }
 
 enum DocApp {
@@ -740,6 +752,7 @@ impl App {
             inbox_query: String::new(),
             show_doc: std::env::var("DECO_DOC").as_deref() != Ok("0"),
             error: None,
+            no_access: None,
             sending: false,
             screenshot: std::env::var("DECO_SCREENSHOT").ok().map(|p| (p, Instant::now())),
             app: None,
@@ -762,6 +775,7 @@ impl App {
             msg_offset: None,
             room_views: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             to_bottom: true,
+            focus_composer: false,
             msg_at_bottom: true,
             swipe: f32::NAN,
             doc_w: DOC_DEFAULT,
@@ -801,10 +815,12 @@ impl App {
             start_hidden: start_hidden(),
             tray_steps: 0,
             tray_row_click: false,
-            selfupdate: selfupdate::Updater::start(&cc.egui_ctx, !cache_on()),
             panel: panel::Panel::new(),
             inbox: Default::default(),
             home_told: false,
+            browser: agent_browser::Live::new(&cc.egui_ctx),
+            browser_auto: None,
+            browser_was_active: false,
         };
         #[cfg(target_os = "macos")]
         mac::watch_reopen(&cc.egui_ctx);
@@ -824,6 +840,9 @@ impl App {
         }
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
+        }
+        if std::env::var("DECO_SIDE").as_deref() == Ok("browser") {
+            app.nav.side = Some(panels::Side::Browser); // the agent browser's pane, for screenshots
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("people") {
             app.nav.side = Some(panels::Side::People); // the web's remembered pane (vb.restingPane), for the bench
@@ -894,6 +913,7 @@ impl App {
             self.app = None;
             (self.doc_apps, self.cards) = self.stash.remove(id).unwrap_or_default();
         }
+        self.focus_composer = true;
         self.tx.send(Cmd::Room(id.to_string())).ok();
     }
 
@@ -947,8 +967,9 @@ impl App {
     /// an http(s) URL opens in the browser (the web's safeOpenLink).
     /// `#m<id>` and a link to this app's rooms (`/b/<room>?t=…#m<id>`) go to that message (jump.rs).
     fn card_link(&mut self, url: &str) {
-        // an app link's chip: its room, thread or message here, not the browser (a message is a jump: found, centred, lit)
-        if let Some(place) = url.strip_prefix(applinks::HREF).and_then(applinks::parse) {
+        // a link to this app (its chip, or the plain URL while the chip's answer is on its way or failed): its room,
+        // thread or message here (a message is a jump: found, centred, lit), not the browser; a room that refuses you says so here (no_access_ui)
+        if let Some(place) = applinks::parse(url.strip_prefix(applinks::HREF).unwrap_or(url)) {
             self.open_room(&place.room);
             match place.message {
                 Some(id) => self.jump_to(id, place.thread.clone()),
@@ -1204,7 +1225,7 @@ impl App {
                 Ev::Room(r) if self.room_id.as_deref() != Some(&r.room_id) => self.cache.put(r, true), // a warm room
                 Ev::Room(r) => {
                     self.room = Some(r);
-                    self.error = None;
+                    (self.error, self.no_access) = (None, None);
                     if let Some(name) = self.auto_app.take() {
                         self.open_app(&name);
                     }
@@ -1284,6 +1305,14 @@ impl App {
                 Ev::Error(e) if self.login.waiting => {
                     self.login.waiting = false;
                     self.login.error = Some(e);
+                }
+                Ev::NoAccess(r) => {
+                    // removed from the open room: its last state goes, so the screen says so instead of a composer
+                    // that can't post; a later read that works brings the room back (Ev::Room)
+                    if self.room.as_ref().is_some_and(|o| o.room_id == r) {
+                        self.room = None;
+                    }
+                    self.no_access = Some(r);
                 }
                 Ev::Error(e) => {
                     self.sending = false;
@@ -1921,19 +1950,30 @@ impl eframe::App for App {
         }
         self.drain(&here);
         self.notify_frame(ctx, &here);
+        // a `decochat://` link the OS opened (this launch, a later one, an Apple Event): the window forward on it
+        if let Some(l) = applinks::take_opened() {
+            self.reveal_room(ctx, &l.room, l.thread.clone().unwrap_or_else(|| "main".into()));
+            // a message: a jump (found, centred, lit), as the other links (jump.rs)
+            if let Some(m) = l.message {
+                self.jump_to(m, l.thread);
+            }
+        }
         self.tray_frame(ctx);
         self.panel_frame(ctx);
         self.inbox_frame(ctx);
-        // in `logic`, which eframe calls even while the window is minimized or covered (`ui` is skipped then): an
-        // update that finishes then still reopens on the new app
-        if let Some(u) = &self.selfupdate {
-            u.frame(ctx);
+        // The live stream of the agent browser stops while the window is minimized, covered or hidden: `ui`, which keeps
+        // it on while its pane is drawn, is not called then.
+        #[cfg(target_os = "macos")]
+        let hidden = !mac::main_visible();
+        #[cfg(not(target_os = "macos"))]
+        let hidden = false;
+        if hidden || ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.browser.watch(false);
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let t0 = Instant::now();
-        update::tick(ui.ctx(), cache_on());
         // the menu bar panel's window, registered on every pass (hidden until a click): only with a menu bar icon whose
         // left click is ours (not Linux: there it opens the menu)
         if (cfg!(not(target_os = "linux")) && self.tray.as_ref().is_some_and(|t| t.has_icon())) || self.panel.lock().pinned {
@@ -2049,7 +2089,14 @@ impl App {
             tray::show(ctx, focus);
         }
         self.tray_test(ctx);
+        // the menu built here (the default) shows the person signed in in this window (DECO_TRAY_PANEL=demo: a sample)
+        let person = if std::env::var("DECO_TRAY_PANEL").is_ok_and(|v| v == "demo") {
+            Some("ana@example.test".to_string())
+        } else {
+            (self.live && !self.expired).then(|| self.me.clone())
+        };
         let Some(t) = self.tray.as_mut() else { return };
+        t.set_person(person);
         match t.tick() {
             Some(tray::Act::Show) => tray::show(ctx, focus),
             Some(tray::Act::Quit) => tray::quit(ctx),
@@ -2147,6 +2194,7 @@ impl App {
             }
             return;
         }
+        self.browser_frame();
         #[cfg(target_os = "macos")]
         mac::place_traffic_lights();
         self.rail(ui, &p);
@@ -2197,13 +2245,20 @@ impl App {
         if rest.width() > 1.0 {
             let mut chat = ui.new_child(egui::UiBuilder::new().id_salt("chat_ui").max_rect(rest));
             chat.set_clip_rect(rest);
-            self.composer(&mut chat, &p);
+            // a room that refuses you takes no messages: no_access_ui instead of a composer that can't post; an expired
+            // session still gets its "Entrar de novo" bar, which the composer draws
+            if self.expired || !(self.no_access.is_some() && self.no_access == self.room_id) {
+                self.composer(&mut chat, &p);
+            }
             self.messages(&mut chat, &p);
             self.switch_bench(&ctx);
         }
         if let Some((doc, max)) = handle {
             self.doc_handle(ui, doc, max, &p);
         }
+        // the live stream runs only while its pane is on screen
+        let watching = self.show_doc && self.nav.side == Some(panels::Side::Browser) && !self.nav.home;
+        self.browser.watch(watching);
         // Square corners of the panels inside, covered by the chrome colour, then the card's outline.
         ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(8.0, p.sidebar), egui::StrokeKind::Outside);
         ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
@@ -3222,9 +3277,10 @@ impl App {
     /// The sidebar's foot (web UserCenter: room-sidebar/Sidebar.svelte): a card with your agent (agents/AgentFoot.svelte:
     /// its mark and status dot, "Seu agent" over how it is, ⌃⌄ lists your agents) and you (app-navigation/AccountRow:
     /// photo, full name, Online; the web's row opens Settings, here the Tema control).
-    /// The foot's update row is up: the core's update line, or this app's own update (selfupdate.rs).
+    /// The foot's update row is up: the core's menu has an update line a click acts on (the app's only updates are the
+    /// core's: this repo's release, .github/workflows/release.yml).
     fn update_row_shown(&self) -> bool {
-        self.tray.as_ref().and_then(|t| tray::update_item(&t.menu)).is_some() || self.selfupdate.as_ref().is_some_and(|u| u.row().is_some())
+        self.tray.as_ref().and_then(|t| tray::update_item(&t.menu)).is_some()
     }
 
     fn sidebar_foot(&mut self, ui: &mut egui::Ui, foot: egui::Rect, room: &Room, p: &Palette) {
@@ -3235,42 +3291,28 @@ impl App {
         let me = self.me.clone();
         let data = self.nav.agents.as_ref().filter(|(r, _)| Some(r) == self.room_id.as_ref()).map(|(_, v)| v.clone());
         let rows = data.as_ref().map(|v| people::agent_rows(v, &me, &me)).unwrap_or_default();
-        // 0: a new version (web UpdateRow, first in the user center): the core's update line (a click goes to the core),
-        // else this app's own update (selfupdate.rs: a click installs it; progress and errors in the row)
+        // 0: a new version (web UpdateRow, first in the user center): the core's update line (a click goes to the core)
         let mut top = foot.top();
         let core_line = self.tray.as_ref().and_then(|t| tray::update_item(&t.menu)).map(|i| i.id.clone());
-        let row_text = match &core_line {
-            Some(_) => Some(selfupdate::Row { title: i18n::tr("Nova versão").into(), sub: i18n::tr("Clique pra atualizar").into(), clickable: true, hover: String::new() }),
-            None => self.selfupdate.as_ref().and_then(|u| u.row()),
-        };
-        if let Some(text) = row_text {
+        if let Some(id) = core_line {
             let row = egui::Rect::from_min_max(pos2(foot.left() + 4.0, top + 4.0), pos2(foot.right() - 4.0, top + 52.0));
             top += 50.0;
-            let sense = if text.clickable { Sense::click() } else { Sense::hover() };
-            let mut resp = ui.interact(row, egui::Id::new("update_row"), sense);
-            if text.clickable {
-                resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            }
-            if !text.hover.is_empty() {
-                resp = resp.ds_tooltip(&text.hover);
-            }
+            let resp = ui.interact(row, egui::Id::new("update_row"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             self.hits.insert("update_row".into(), row);
             let fg = Color32::from_rgb(0x07, 0x40, 0x1a); // --vb-brand-foreground
             let b = p.brand;
             let dim = |c: u8| (c as f32 * 0.95) as u8; // hover:brightness-95
-            let bg = if resp.hovered() && text.clickable { Color32::from_rgb(dim(b.r()), dim(b.g()), dim(b.b())) } else { b };
+            let bg = if resp.hovered() { Color32::from_rgb(dim(b.r()), dim(b.g()), dim(b.b())) } else { b };
             ui.painter().rect_filled(row, radius::MD, bg);
             let tile = egui::Rect::from_center_size(pos2(row.left() + 10.0 + 14.0, row.center().y), Vec2::splat(28.0));
             ui.painter().rect_filled(tile, radius::MD, fg);
             icons::paint(ui.painter(), tile, Icon::Refresh, 16.0, p.brand);
             let tx = tile.right() + 10.0;
-            ui.painter().text(pos2(tx, row.center().y - 8.0), egui::Align2::LEFT_CENTER, &text.title, ds::body(ds::weight::SEMIBOLD), fg);
-            ui.painter().text(pos2(tx, row.center().y + 9.0), egui::Align2::LEFT_CENTER, &text.sub, ds::meta(), fg);
+            ui.painter().text(pos2(tx, row.center().y - 8.0), egui::Align2::LEFT_CENTER, i18n::tr("Nova versão"), ds::body(ds::weight::SEMIBOLD), fg);
+            ui.painter().text(pos2(tx, row.center().y + 9.0), egui::Align2::LEFT_CENTER, i18n::tr("Clique pra atualizar"), ds::meta(), fg);
             if resp.clicked() {
-                match (&core_line, self.tray.as_mut(), &self.selfupdate) {
-                    (Some(id), Some(t), _) => t.click(id),
-                    (None, _, Some(u)) => u.click(ui.ctx()),
-                    _ => {}
+                if let Some(t) = self.tray.as_mut() {
+                    t.click(&id);
                 }
             }
         }
@@ -3411,7 +3453,9 @@ impl App {
                 ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, p.border));
                 window_drag(ui, bar, "top_drag");
                 let bar_w = ui.available_width();
-                let title_max = (bar_w - 290.0 - 240.0).max(40.0);
+                // the Browser tab (only while the agent browser is open) takes its width from the title
+                let browser_w = if self.browser.state().is_some_and(|s| s.open) { 104.0 } else { 0.0 };
+                let title_max = (bar_w - 290.0 - 240.0 - browser_w).max(40.0);
                 ui.horizontal_centered(|ui| {
                     // gap-1 between the bar's pieces, gap-2 inside the title
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -3474,6 +3518,26 @@ impl App {
                             // with People or Arquivos open, Doc brings the doc back; otherwise it opens or closes the pane
                             if self.nav.side.take().is_none() || !self.show_doc {
                                 self.show_doc = !self.show_doc;
+                            }
+                        }
+                        // Browser: only while the agent browser is open on this computer (agent_browser.rs), a green dot
+                        // on its globe while an agent drives it.
+                        if let Some(st) = self.browser.state().filter(|st| st.open) {
+                            let on = self.show_doc && self.nav.side == Some(panels::Side::Browser);
+                            let b = tab_button(ui, Icon::Globe, i18n::tr("Browser"), None, on, p);
+                            if st.active {
+                                let dot = pos2(b.rect.left() + 12.0 + 15.0, b.rect.center().y - 6.0);
+                                ui.painter().circle(dot, 3.5, p.success, Stroke::new(1.5, p.card));
+                            }
+                            self.hits.insert("browser_toggle".into(), b.rect);
+                            if b.ds_tooltip(i18n::tr("Ver o browser do agent")).clicked() {
+                                self.browser_auto = None;
+                                if on {
+                                    self.nav.side = None;
+                                } else {
+                                    self.nav.side = Some(panels::Side::Browser);
+                                    self.show_doc = true;
+                                }
                             }
                         }
                     });
@@ -3813,8 +3877,10 @@ impl App {
         let Some(room) = self.room.clone() else {
             let title = self.room_id.as_ref().and_then(|id| self.rooms.iter().find(|r| &r.room_id == id)).map(|r| r.title.clone()).unwrap_or_default();
             egui::CentralPanel::default().frame(Frame::new().fill(p.background).inner_margin(Margin::symmetric(24, 0))).show(ui, |ui| {
-                if self.room_id.is_some() {
-                    skeleton::messages(ui.painter(), ui.max_rect(), &title, skeleton::ink(ui.ctx(), p), p);
+                match &self.room_id {
+                    Some(id) if self.no_access.as_ref() == Some(id) => no_access_ui(ui, id, p),
+                    Some(_) => skeleton::messages(ui.painter(), ui.max_rect(), &title, skeleton::ink(ui.ctx(), p), p),
+                    None => {}
                 }
             });
             return;
@@ -4941,6 +5007,24 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
     resp
 }
 
+/// A room that refused you (a link to a closed room, or to none): the web's access page in short. Asking to join stays
+/// on the web (its page has the invite and request flows), so the button opens the room there.
+fn no_access_ui(ui: &mut egui::Ui, room: &str, p: &Palette) {
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() / 2.0 - 90.0).max(24.0));
+        let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+        icons::paint(ui.painter(), r, Icon::Lock, 28.0, p.muted_fg);
+        ui.add_space(12.0);
+        ui.label(RichText::new(i18n::tr("Você não está nesta sala")).size(16.0).color(p.foreground).strong());
+        ui.add_space(4.0);
+        ui.label(RichText::new(i18n::tr("Ela é fechada, ou o link está errado. Peça acesso no navegador: quem está nela libera.")).color(p.muted_fg));
+        ui.add_space(16.0);
+        if ui.add(ds::button::Button::new(i18n::tr("Pedir acesso no navegador"))).clicked() {
+            let _ = open_url(&format!("{}/b/{room}", jobs::origin()));
+        }
+    });
+}
+
 /// `png` scaled into `r` (pixels) of `img`, only its part inside `clip`.
 fn paste_png(img: &mut egui::ColorImage, png: &[u8], r: egui::Rect, clip: egui::Rect) {
     let Ok(snap) = image::load_from_memory(png) else { return };
@@ -5028,10 +5112,17 @@ fn main() -> eframe::Result {
     let scripted = !cache_on();
     // Windows: one app per person. A second launch (the Start menu while the window sits in the tray) shows the
     // first one's window and quits, as a Dock click reopens the app on macOS.
+    // `decochat://…`: the OS opened a link to a room (the installers register the scheme: deco.chat.wxs)
+    let link = args.iter().skip(1).map(String::as_str).find(|a| applinks::from_scheme(a).is_some());
     #[cfg(windows)]
-    if !scripted && win::already_running() {
+    if !scripted && win::already_running(link) {
         return Ok(());
     }
+    if let Some(l) = link.and_then(applinks::from_scheme) {
+        applinks::opened(l);
+    }
+    #[cfg(target_os = "macos")]
+    mac::url_events_start();
     let hidden = start_hidden();
     #[cfg(target_os = "macos")]
     let dock = std::env::var_os("DECO_NOTIFY_DEMO").is_some();
