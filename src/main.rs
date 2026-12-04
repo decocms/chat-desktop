@@ -876,7 +876,6 @@ impl App {
     fn open_room(&mut self, id: &str) {
         self.nav.home = false;
         if self.room_id.as_deref() != Some(id) {
-            self.jump = None;
             if let Some(old) = self.room_id.take() {
                 self.room_views.insert(old.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
                 self.history.push((old.clone(), self.view.clone()));
@@ -917,6 +916,9 @@ impl App {
         // the inbox's search is this room's: another room or a DM starts without it
         self.inbox_query.clear();
         self.inbox_search = false;
+        self.forget_room_messages();
+        // and a jump or its highlight: ids restart in each room, so either would land on another message there
+        (self.jump, self.flash, self.anchor) = (None, None, None);
         if let Some(old) = self.room.take() {
             self.cache.put(old, true);
         }
@@ -4266,7 +4268,14 @@ impl App {
         if self.editing(m.id) && !origin {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
         }
-        if (ui.rect_contains_pointer(r.rect) || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) {
+        let over_row = ui.rect_contains_pointer(r.rect);
+        if !origin && !self.editing(m.id) {
+            self.pin_toolbar(ui, m.id, over_row, in_bar);
+        }
+        // one bar at a time: while a click pins another message's, hovering this one brings up none
+        let hovered = over_row && !self.pinned_elsewhere(ui.ctx(), m.id);
+        if (hovered || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) {
+            // the jump's highlight wins over the hover's grey while it shows
             if flash.is_none_or(|a| a < 0.05) {
                 ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
             }
