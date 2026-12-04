@@ -892,6 +892,7 @@ impl App {
         // the inbox's search is this room's: another room or a DM starts without it
         self.inbox_query.clear();
         self.inbox_search = false;
+        self.forget_room_messages();
         if let Some(old) = self.room.take() {
             self.cache.put(old, true);
         }
@@ -4291,7 +4292,13 @@ impl App {
         if self.editing(m.id) && !origin {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
         }
-        if (ui.rect_contains_pointer(r.rect) || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) {
+        let over_row = ui.rect_contains_pointer(r.rect);
+        if !origin && !self.editing(m.id) {
+            self.pin_toolbar(ui, m.id, over_row, in_bar);
+        }
+        // one bar at a time: while a click pins another message's, hovering this one brings up none
+        let hovered = over_row && !self.pinned_elsewhere(ui.ctx(), m.id);
+        if (hovered || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
             if cont {
                 let col = egui::Rect::from_min_size(r.rect.left_top() + vec2(0.0, pad), vec2(64.0, 24.0));
