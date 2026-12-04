@@ -215,7 +215,7 @@ pub fn banner(b: Banner) {
         if ok.as_bool() {
             queued.iter().for_each(post);
         } else {
-            eprintln!("notify: banners not allowed (System Settings → Notifications → deco.chat Desktop)");
+            eprintln!("notify: banners not allowed (System Settings → Notifications → deco.chat)");
         }
     });
     let options = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge;
