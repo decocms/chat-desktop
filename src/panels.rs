@@ -2227,8 +2227,8 @@ mod tests {
         );
         assert!(drawn, "the core has an update line: the home draws the card");
         let at = |s: &str| texts.iter().find(|(t, _)| t == s).map(|(_, p)| *p).unwrap_or_else(|| panic!("{s} not drawn: {texts:?}"));
-        let (card, you) = (at("Nova versão"), at("ana@x.test"));
-        assert!(at("Clique pra atualizar").y > card.y);
+        let (card, you) = (at(tr("Nova versão")), at("ana@x.test"));
+        assert!(at(tr("Clique pra atualizar")).y > card.y);
         assert_eq!(foot.height(), 110.0, "60 for you + 50 for the card, as a room's foot");
         assert!(foot.contains(card) && foot.contains(you), "both in the foot card");
         assert!(card.y < you.y - 40.0, "the card sits over you, first in the foot");
@@ -2241,7 +2241,7 @@ mod tests {
         for line in [r#"{"id":"check","label":"Procurar atualizações"}"#, r#"{"id":"update","label":"Instalando atualização…","enabled":false}"#] {
             let (foot, texts, drawn) = home_with(&format!("[{line}]"));
             assert!(!drawn && foot.height() == 60.0, "{line}");
-            assert!(!texts.iter().any(|(t, _)| t == "Nova versão"));
+            assert!(!texts.iter().any(|(t, _)| t == tr("Nova versão")));
         }
     }
 
