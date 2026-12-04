@@ -82,8 +82,8 @@ impl App {
         self.work.asking = false;
         self.work.drawn = ui.ctx().cumulative_pass_nr();
         if self.work.at.as_ref() != Some(&at) || self.work.key != c.key {
-            let same_room = self.work.ctx.room_id.as_deref() == Some(at.0.as_str());
-            let room = self.work.ctx.room.take().filter(|_| same_room); // another item in the same room: no skeleton
+            // another item at the same room and thread: no skeleton (another thread waits for its own read)
+            let room = self.work.ctx.room.take().filter(|r| r.room_id == at.0 && r.live.as_ref().is_some_and(|l| l.thread == at.1));
             self.work.ctx = RoomCtx::at(&at.0, &at.1, c.message_id);
             self.work.ctx.room = room;
             self.work.key = c.key.clone();
@@ -236,7 +236,12 @@ impl App {
         });
         match chose {
             Some(n) if n < options.len() => self.answer_card(c, &inbox::Act::Choose(options[n].clone())),
-            Some(_) => self.work.type_answer(question(c).map(|q| q.0)),
+            // drawn with the item's conversation swapped in (`App::workspace`): its composer and reply are `self`'s now
+            Some(_) => {
+                (self.work.typing, self.work.asking) = (true, false);
+                self.focus_composer = true;
+                self.acts.reply = question(c).map(|q| q.0);
+            }
             None => {}
         }
     }

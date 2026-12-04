@@ -71,6 +71,7 @@ use person::Person;
 use probe::{Hits, Probe};
 use serde_json::json;
 use std::collections::HashMap;
+use std::mem::swap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -486,7 +487,6 @@ pub(crate) struct RoomCtx {
     toolbar: Option<(i64, egui::Rect)>,
     pub(crate) acts: actions::Acts,
     sending: bool,
-    unsent: Option<String>,
     pub(crate) focus_msg: Option<i64>,
 }
 
@@ -502,6 +502,12 @@ impl RoomCtx {
             ..Default::default()
         }
     }
+}
+
+/// A message card's key (`m:<room>:<id>`, App::card_ui): its room and message id.
+fn card_key(key: &str) -> Option<(&str, i64)> {
+    let (room, id) = key.strip_prefix("m:")?.rsplit_once(':')?;
+    Some((room, id.parse().ok()?))
 }
 
 /// The view of a thread id ("main" is the main room).
@@ -552,8 +558,9 @@ struct App {
     /// The person's session can't be renewed (person::expired): the composer's bar offers "Entrar de novo", the rest
     /// is the cache. Not the network (`offline`).
     expired: bool,
-    /// The text of the message on its way (`sending`): back in the composer if the session expires before it lands.
-    unsent: Option<String>,
+    /// The posts on their way (room, the composer's room:thread key, text), oldest first, from any conversation (the
+    /// open room's, the home's item's): each goes back to its own composer if the session expires before it lands.
+    unsent: Vec<(String, String, String)>,
     /// What waits on you in all rooms (live): the red number on the rail's cube.
     waiting: u32,
     /// Those waits (/api/me): the menu bar panel's "Esperando você".
@@ -836,7 +843,7 @@ impl App {
             cache: rooms_cache,
             offline: false,
             expired: false,
-            unsent: None,
+            unsent: vec![],
             waiting: 0,
             waits: vec![],
             contacts: vec![],
@@ -981,7 +988,18 @@ impl App {
     fn app_for(&mut self, key: &Option<String>) -> Option<&mut NativeApp> {
         match key {
             None => self.native.as_mut(),
-            Some(k) if k.starts_with("m:") => self.cards.get_mut(&k[2..].parse::<i64>().ok()?).map(|(_, a)| a),
+            // a message card: `m:<room>:<id>` (ids restart in each room), the open room's or the home's item's
+            Some(k) if k.starts_with("m:") => {
+                let (room, id) = card_key(k)?;
+                let cards = if self.room_id.as_deref() == Some(room) {
+                    &mut self.cards
+                } else if self.work.ctx.room_id.as_deref() == Some(room) {
+                    &mut self.work.ctx.cards
+                } else {
+                    return None;
+                };
+                cards.get_mut(&id).map(|(_, a)| a)
+            }
             Some(k) => match self.doc_apps.get_mut(k) {
                 Some(DocApp::App(a)) => Some(a),
                 _ => None,
@@ -1034,6 +1052,8 @@ impl App {
 
     /// The open room goes to the cache and `id` comes out of it as it was last seen (None: never seen, the skeleton).
     fn swap_room(&mut self, id: &str) {
+        // a post on its way belongs to the room left (its answer lands there, `in_room`): this room's composer is free
+        self.sending = false;
         // the inbox's search is this room's: another room or a DM starts without it
         self.inbox_query.clear();
         self.inbox_search = false;
@@ -1056,7 +1076,8 @@ impl App {
         if self.cards.get(&id).is_none_or(|(c, _)| c != card) {
             let a = NativeApp::from_card(card);
             if let (Some(file), Some(room)) = (a.file_request(), self.room_id.clone()) {
-                self.tx.send(Cmd::File { room, file: file.into(), key: Some(format!("m:{id}")) }).ok();
+                let key = Some(format!("m:{room}:{id}"));
+                self.tx.send(Cmd::File { room, file: file.into(), key }).ok();
             }
             self.cards.insert(id, (card.clone(), a));
         }
@@ -1124,7 +1145,6 @@ impl App {
 
     /// The open room's conversation and composer state for `c`'s, and back (workspace.rs, around its drawing).
     pub(crate) fn swap_room_ctx(&mut self, c: &mut RoomCtx) {
-        use std::mem::swap;
         swap(&mut self.room_id, &mut c.room_id);
         swap(&mut self.room, &mut c.room);
         swap(&mut self.view, &mut c.view);
@@ -1145,23 +1165,25 @@ impl App {
         swap(&mut self.toolbar, &mut c.toolbar);
         swap(&mut self.acts, &mut c.acts);
         swap(&mut self.sending, &mut c.sending);
-        swap(&mut self.unsent, &mut c.unsent);
         swap(&mut self.focus_msg, &mut c.focus_msg);
         self.elsewhere = !self.elsewhere;
     }
 
-    /// `f` on each conversation of `room` (the open room's, the home's item's): an answer about a post or a command
-    /// goes to the conversation that sent it.
-    fn in_room(&mut self, room: &str, f: impl Fn(&mut Self)) {
-        if self.room_id.as_deref() == Some(room) {
-            f(self);
-        }
-        if self.work.ctx.room_id.as_deref() == Some(room) {
+    /// `f` on the conversation of `room` an answer is about: the open room's or the home's item's, and when both
+    /// show that room, the one with a post on its way if `post` (an answer to a `msg`), else the open room's. Never
+    /// both: one answer is one write.
+    fn in_room(&mut self, room: &str, post: bool, f: impl FnOnce(&mut Self)) {
+        let open = self.room_id.as_deref() == Some(room);
+        let work = self.work.ctx.room_id.as_deref() == Some(room);
+        let to_work = work && (!open || (post && self.work.ctx.sending && !self.sending));
+        if to_work {
             let mut c = std::mem::take(&mut self.work.ctx);
             self.swap_room_ctx(&mut c);
             f(self);
             self.swap_room_ctx(&mut c);
             self.work.ctx = c;
+        } else if open {
+            f(self);
         }
     }
 
@@ -1343,7 +1365,7 @@ impl App {
                     self.me = e;
                 }
                 Ev::Online(on) => self.offline = !on,
-                Ev::Expired(true) => self.unsent_back(),
+                Ev::Expired(true) => self.unsent_back(None),
                 Ev::Expired(false) => (self.login.waiting, self.login.error) = (false, None),
                 Ev::LoginFailed(e) => (self.login.waiting, self.login.error) = (false, Some(e)),
                 Ev::Waiting(w) => {
@@ -1406,7 +1428,9 @@ impl App {
                 // `DECO_SKELETON=1`: never take the room (screenshots of the skeleton)
                 Ev::Room(_) if std::env::var_os("DECO_SKELETON").is_some() => {}
                 Ev::Work(r) => {
-                    if self.work.ctx.room_id.as_deref() == Some(r.room_id.as_str()) {
+                    // the item's room at the item's thread (an answer for the thread asked before is not it)
+                    let asked = self.work.at.as_ref().is_some_and(|(b, t)| *b == r.room_id && r.live.as_ref().is_some_and(|l| l.thread == *t));
+                    if asked && self.work.ctx.room_id.as_deref() == Some(r.room_id.as_str()) {
                         self.work.ctx.room = Some(r);
                     }
                 }
@@ -1419,7 +1443,8 @@ impl App {
                     }
                 }
                 Ev::Posted(room) => {
-                    self.in_room(&room, |a| (a.sending, a.unsent) = (false, None));
+                    self.landed(&room);
+                    self.in_room(&room, true, |a| a.sending = false);
                     self.tx.send(Cmd::Room(room)).ok();
                 }
                 Ev::App { name, html, tool } => {
@@ -1473,11 +1498,11 @@ impl App {
                     }
                 }
                 Ev::Done(room, method) => {
-                    self.in_room(&room, |a| {
+                    if method == "msg" {
+                        self.landed(&room); // the post landed (other commands' answers say nothing about it)
+                    }
+                    self.in_room(&room, method == "msg", |a| {
                         a.sending = false;
-                        if method == "msg" {
-                            a.unsent = None; // the post landed (other commands' answers say nothing about it)
-                        }
                         // the room writes' answers (the doc side's doc/doc.versions… answers are not theirs)
                         if actions::WRITES.contains(&method.as_str()) {
                             a.acts.done += 1;
@@ -1496,14 +1521,16 @@ impl App {
                 }
                 // the session is over: that conversation's text comes back, the composer's bar says so
                 Ev::Failed(room, e) if person::expired() && e.ends_with(&person::Expired.to_string()) => {
-                    self.in_room(&room, |a| a.unsent_back());
+                    self.in_room(&room, true, |a| a.sending = false);
+                    self.unsent_back(Some(&room));
                 }
                 Ev::Failed(room, e) => {
-                    self.in_room(&room, |a| a.sending = false);
+                    self.landed(&room); // refused: not on its way any more (its text is not put back: the error says why)
+                    self.in_room(&room, true, |a| a.sending = false);
                     self.error = Some(e);
                 }
                 // the session is over: the composer's bar says so, not the error of each call that met it
-                Ev::Error(e) if person::expired() && e.ends_with(&person::Expired.to_string()) => self.unsent_back(),
+                Ev::Error(e) if person::expired() && e.ends_with(&person::Expired.to_string()) => self.unsent_back(None),
                 Ev::Error(e) if self.login.waiting => {
                     self.login.waiting = false;
                     self.login.error = Some(e);
@@ -1548,7 +1575,7 @@ impl App {
             View::Epic(id) => id.clone(),
         };
         self.sending = true;
-        self.unsent = Some(text.clone());
+        self.unsent.push((room.clone(), self.thread_key(), text.clone()));
         self.draft.clear();
         self.comp.files.clear();
         if self.send_reply(&thread, &text, &files) {
@@ -1559,10 +1586,23 @@ impl App {
 
     /// The session expired with a message on its way: not sending any more, and its text back in an empty composer, so
     /// it goes after "Entrar de novo" (its uploaded files are not: they show again as the message's chips only if sent).
-    fn unsent_back(&mut self) {
+    /// `room` given: its oldest post on the way; None: all of them. Each into its own composer (comp's draft for its
+    /// room:thread, the one on screen included), when that one is empty.
+    fn unsent_back(&mut self, room: Option<&str>) {
         self.sending = false;
-        if let Some(t) = self.unsent.take().filter(|_| self.draft.trim().is_empty()) {
-            self.draft = t;
+        let back: Vec<_> = match room {
+            Some(r) => self.unsent.iter().position(|u| u.0 == r).map(|i| self.unsent.remove(i)).into_iter().collect(),
+            None => std::mem::take(&mut self.unsent),
+        };
+        for (_, key, text) in back {
+            self.comp.restore(&key, text, &mut self.draft);
+        }
+    }
+
+    /// `room`'s oldest post on its way landed (or was refused): it is not put back any more.
+    fn landed(&mut self, room: &str) {
+        if let Some(i) = self.unsent.iter().position(|u| u.0 == room) {
+            self.unsent.remove(i);
         }
     }
 
@@ -5435,8 +5475,15 @@ fn app_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lead, PinTile, PinView, TASKS_SLOT, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, pin_view, tasks_slot};
+    use super::{Lead, PinTile, PinView, TASKS_SLOT, card_key, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, pin_view, tasks_slot};
     use serde_json::json;
+
+    #[test]
+    fn a_cards_file_key_names_its_room_as_ids_restart_in_each() {
+        assert_eq!(card_key("m:e61f221dd30e:42"), Some(("e61f221dd30e", 42)));
+        assert_eq!(card_key("m:42"), None, "no room: no card of any room");
+        assert_eq!(card_key("doc-app"), None);
+    }
 
     #[test]
     fn short_ago_reads_like_the_webs_dm_rows() {
