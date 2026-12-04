@@ -2144,8 +2144,9 @@ impl App {
         if rest.width() > 1.0 {
             let mut chat = ui.new_child(egui::UiBuilder::new().id_salt("chat_ui").max_rect(rest));
             chat.set_clip_rect(rest);
-            // a room that refuses you takes no messages: no_access_ui instead of a composer that can't post
-            if !(self.no_access.is_some() && self.no_access == self.room_id) {
+            // a room that refuses you takes no messages: no_access_ui instead of a composer that can't post; an expired
+            // session still gets its "Entrar de novo" bar, which the composer draws
+            if self.expired || !(self.no_access.is_some() && self.no_access == self.room_id) {
                 self.composer(&mut chat, &p);
             }
             self.messages(&mut chat, &p);
