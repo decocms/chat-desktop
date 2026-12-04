@@ -714,10 +714,8 @@ pub enum Out {
     Failed(String, String),
     /// `/realtime` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
     Agents(String),
-    /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`) is how many; notify.rs banners
-    /// the new ones.
-    /// /api/me's waits and its red numbers (`counts`).
-    Waiting(Vec<crate::api::Wait>, Counts),
+    /// /api/me's waits (notify.rs banners the new ones) and its red numbers (`counts`), with when that read began.
+    Waiting(Vec<crate::api::Wait>, Counts, Instant),
     /// `/realtime` `alert {book}`: something in a room you don't have open is for you (a mention, a DM, your agent
     /// asks; sent with the web push, src/book.ts notify). The room's title (DMs too, which the rail leaves out).
     Alert { book: String, title: String },
@@ -1628,7 +1626,7 @@ impl<F: Fn(Out)> Worker<F> {
                     self.books = me["books"].as_array().cloned().unwrap_or_default();
                     self.counts = counts_of(&me);
                     let waits = me["waits"].as_array().into_iter().flatten().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect();
-                    (self.on)(Out::Waiting(waits, self.counts.clone()));
+                    (self.on)(Out::Waiting(waits, self.counts.clone(), t));
                     (self.on)(Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()));
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.counts)));
                     (self.on)(Out::Contacts(contacts(&me)));

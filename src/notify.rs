@@ -226,13 +226,13 @@ impl Notifier {
         let key = |w: &Wait| format!("{} {}", w.book_id, w.r#ref);
         let Some(seen) = self.waits.replace(list.iter().map(key).collect()) else { return };
         let new: Vec<&Wait> = list.iter().filter(|w| !seen.contains(&key(w))).collect();
-        // your agent's question or block says so; the unread conversation it makes is the same news
-        let asked: HashSet<(&str, &str)> = new.iter().filter(|w| w.r#ref.starts_with(['a', 'b'])).map(|w| (w.book_id.as_str(), w.thread.as_str())).collect();
+        // your agent's question or block says so (now or before); the unread conversation it makes is the same news
+        let asked: HashSet<(&str, &str)> = list.iter().filter(|w| w.r#ref.starts_with(['a', 'b'])).map(|w| (w.book_id.as_str(), w.thread.as_str())).collect();
         for w in new {
             let told = w.r#ref.starts_with('u') && asked.contains(&(w.book_id.as_str(), w.thread.as_str()));
             // the open room's lines are told as they come (`room`): its unread conversation is not news twice
             let open = w.r#ref.starts_with('u') && here.room.as_deref() == Some(w.book_id.as_str());
-            // the web pushes only these (src/book.ts): mentions, answers and tasks are in the list, not a banner
+            // the web pushes only these (src/book.ts): mentions, answers and tasks are the Home's, not a banner
             let pushed = w.r#ref.starts_with(['u', 'a', 'b']);
             if let Some(line) = wait_line(w).filter(|_| pushed && !told && !open) {
                 self.for_you(&w.book_id, line, here);
@@ -624,11 +624,14 @@ mod tests {
         n.waits(&[w("ue2", "e2")], &away);
         n.waits(&[w("ue2", "e2"), w("a8", "e5"), w("ue5", "e5")], &away);
         assert_eq!(banners(&n)[1..], [format!("{} · Vendas", tr("Seu agent espera você"))], "your agent's ask, not again as its unread");
+        n.waits(&[w("a12", "e6")], &away);
+        n.waits(&[w("a12", "e6"), w("ue6", "e6")], &away);
+        assert_eq!(banners(&n).len(), 3, "the agent's ask, then its unread in the next /api/me: once");
         n.waits(&[], &away);
         n.waits(&[Wait { ts: 9, ..w("ue2", "e2") }], &away);
-        assert_eq!(banners(&n).len(), 3, "unread again later: news again");
+        assert_eq!(banners(&n).len(), 4, "unread again later: news again");
         n.waits(&[Wait { ts: 9, ..w("ue2", "e2") }, w("ue7", "e7")], &here(true, "r2", "main"));
-        assert_eq!(banners(&n).len(), 3, "the open room tells its own lines");
+        assert_eq!(banners(&n).len(), 4, "the open room tells its own lines");
         n.waits(&[w("umain", "main"), w("a11", "main")], &here(true, "r2", "main"));
         assert_eq!(n.sent.last(), Some(&Sent::Chime), "you look at that thread: the chime only");
     }

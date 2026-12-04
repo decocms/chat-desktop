@@ -191,7 +191,7 @@ impl App {
         }
         self.waits.retain(|w| w.book_id != id || !w.r#ref.starts_with(['u', 'm']));
         let threads: Vec<String> = self.counts.get(id).map(|t| t.keys().cloned().collect()).unwrap_or_default();
-        self.read_now.extend(threads.into_iter().map(|t| (id.to_string(), t)));
+        self.read_now.extend(threads.into_iter().map(|t| ((id.to_string(), t), Instant::now())));
         self.apply_counts();
         let id = id.to_string();
         self.person_write("room_read", id.clone(), move |pe| pe.api_post(&format!("/api/books/{id}/read"), json!({})));

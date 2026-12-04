@@ -173,7 +173,8 @@ enum Ev {
     /// "Entrar de novo" did not log in (why).
     LoginFailed(String),
     /// What waits on you in all rooms (/api/me waits) and the red numbers (/api/me counts).
-    Waiting(Vec<api::Wait>, api::Counts),
+    /// /api/me's waits and counts, and when that read began.
+    Waiting(Vec<api::Wait>, api::Counts, Instant),
     /// Something in a room you don't have open is for you (`/realtime` alert): notify.rs.
     Alert { book: String, title: String },
     /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
@@ -256,7 +257,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Agents(b) => Ev::Agents(b),
                     live::Out::Online(on) => Ev::Online(on),
                     live::Out::Expired(on) => Ev::Expired(on),
-                    live::Out::Waiting(w, c) => Ev::Waiting(w, c),
+                    live::Out::Waiting(w, c, at) => Ev::Waiting(w, c, at),
                     live::Out::Alert { book, title } => Ev::Alert { book, title },
                     live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
                     live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
@@ -429,6 +430,8 @@ fn live_person(origin: &str) -> Option<Person> {
 
 // ---- app state ----
 
+/// How long a conversation read a moment ago stays off the numbers without an /api/me to confirm it (web CONFIRM_MS).
+const READ_NOW_FOR: Duration = Duration::from_secs(10);
 const CACHE_KEY: &str = "cache";
 /// eframe storage: the unsent messages (outbox.rs), as the web's localStorage `vb:outbox:*`.
 const OUTBOX_KEY: &str = "outbox";
@@ -594,9 +597,11 @@ struct App {
     waits: Vec<api::Wait>,
     /// The red numbers per room and thread (/api/me counts, web shared/needsYou.ts): every number is drawn from them.
     counts: api::Counts,
-    /// Conversations (room, thread) read a moment ago: off the numbers at once, until /api/me comes back without them
-    /// (web waits/optimistic.ts hideUnread).
-    read_now: std::collections::HashSet<(String, String)>,
+    /// Conversations (room, thread) read a moment ago, with when: off the numbers at once, until an /api/me read begun
+    /// after it answers, or READ_NOW_FOR (web waits/optimistic.ts hideUnread, an overlay entry's CONFIRM_MS).
+    read_now: HashMap<(String, String), Instant>,
+    /// The conversation last opened in a focused window (room, thread): opening another one hides its number once.
+    looked: Option<(String, String)>,
     /// Who you can DM at once, from all your rooms and connections (/api/me): the new-message search.
     contacts: Vec<(String, String)>,
     /// The rail cube's turn (while an agent works in one of your rooms).
@@ -889,6 +894,7 @@ impl App {
             waiting: 0,
             counts: api::Counts::new(),
             read_now: Default::default(),
+            looked: None,
             waits: vec![],
             contacts: vec![],
             spin: Default::default(),
@@ -1314,7 +1320,7 @@ impl App {
     /// The numbers as drawn: /api/me's counts less the conversations read a moment ago (web optimistic applyCounts).
     fn drawn_counts(&self) -> api::Counts {
         let mut c = self.counts.clone();
-        for (room, thread) in &self.read_now {
+        for (room, thread) in self.read_now.keys() {
             if let Some(t) = c.get_mut(room) {
                 t.remove(thread);
             }
@@ -1331,16 +1337,26 @@ impl App {
         }
     }
 
-    /// The conversation on screen (the open room at its thread, the home closed) is read: its number goes now, as the
-    /// web's thread.open (the room reads it on the server, and /api/me says so a moment later).
-    fn read_looked_at(&mut self) {
-        let (Some(room), false) = (self.room_id.clone(), self.nav.home) else { return };
-        let thread = match &self.view {
-            View::Main => "main".to_string(),
-            View::Epic(e) => e.clone(),
-        };
-        if api::thread_count(&self.counts, &room, &thread) > 0 && self.read_now.insert((room, thread)) {
+    /// A conversation opened in a focused window (the open room at its thread, the home closed) is read: its number
+    /// goes now, once, as the web's selectThread (thread.open; the room reads it on the server, /api/me says so a
+    /// moment later). A minimized or unfocused window reads nothing; an entry older than READ_NOW_FOR goes.
+    fn read_looked_at(&mut self, ctx: &egui::Context, here: &notify::Here) {
+        let before = self.read_now.len();
+        self.read_now.retain(|_, at| at.elapsed() < READ_NOW_FOR);
+        let mut changed = self.read_now.len() != before;
+        let open = here.room.clone().filter(|_| here.focused && here.looking).map(|r| (r, here.thread.clone()));
+        if open != self.looked {
+            self.looked = open.clone();
+            if let Some(k) = open.filter(|(r, t)| api::thread_count(&self.counts, r, t) > 0) {
+                self.read_now.insert(k, Instant::now());
+                changed = true;
+            }
+        }
+        if changed {
             self.apply_counts();
+        }
+        if let Some(first) = self.read_now.values().min() {
+            ctx.request_repaint_after(READ_NOW_FOR.saturating_sub(first.elapsed()));
         }
     }
 
@@ -1578,9 +1594,10 @@ impl App {
                 Ev::Expired(true) => self.outbox.offline(),
                 Ev::Expired(false) => (self.login.waiting, self.login.error) = (false, None),
                 Ev::LoginFailed(e) => (self.login.waiting, self.login.error) = (false, Some(e)),
-                Ev::Waiting(w, counts) => {
-                    // a conversation read a moment ago stays off until /api/me comes back without it
-                    self.read_now.retain(|(r, t)| api::thread_count(&counts, r, t) > 0);
+                Ev::Waiting(w, counts, asked) => {
+                    // a conversation read a moment ago stays off until an /api/me read begun after it answers: a new
+                    // line there since is unread again (web overlay sync(mark))
+                    self.read_now.retain(|(r, t), at| *at > asked && api::thread_count(&counts, r, t) > 0);
                     self.counts = counts;
                     self.apply_counts();
                     self.notify.waits(&w, here);
@@ -2624,7 +2641,7 @@ impl eframe::App for App {
         if self.outbox.waiting() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
-        self.read_looked_at();
+        self.read_looked_at(ctx, &here);
         self.notify_frame(ctx, &here);
         // a `decochat://` link the OS opened (this launch, a later one, an Apple Event): the window forward on it
         if let Some(l) = applinks::take_opened() {

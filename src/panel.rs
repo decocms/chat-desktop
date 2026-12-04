@@ -100,7 +100,8 @@ impl Model {
             ts: now - min * 60_000,
             ..Default::default()
         };
-        self.waits = vec![w("m1", "Bia", "Vendas", "Pode revisar a proposta antes das 15h?", 4), w("m2", "Davi", "Produto", "Fechamos o escopo de dezembro?", 26)];
+        self.waits = vec![w("umain", "Bia", "Vendas", "Pode revisar a proposta antes das 15h?", 4), w("umain", "Davi", "Produto", "Fechamos o escopo de dezembro?", 26)];
+        self.count = 2;
         let r = |id: &str, by: &str, text: &str, min: i64, unread: bool| RoomRef {
             room_id: id.to_lowercase(),
             title: id.into(),
@@ -296,9 +297,12 @@ impl Block {
 
 fn blocks(m: &Model) -> Vec<Block> {
     let mut b = vec![Block::Header, Block::Sep];
+    // the red number and its rows count the same thing: the conversations unread for you (/api/me `counts`, its `u`
+    // waits; web shared/needsYou.ts); mentions, answers and tasks are the Home's
     let n = m.count;
     b.push(Block::Title(tr("Esperando você").into(), if n > 0 { n.to_string() } else { String::new() }));
-    let waits = top_waits(&m.waits, 3);
+    let unread: Vec<Wait> = m.waits.iter().filter(|w| w.r#ref.starts_with('u')).cloned().collect();
+    let waits = top_waits(&unread, 3);
     if waits.is_empty() {
         b.push(Block::Empty("Nada esperando você"));
     }
