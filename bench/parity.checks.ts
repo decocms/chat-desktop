@@ -67,6 +67,21 @@ export const CHECKS: ParityCheck[] = [
     name: "sidebar.chips", web: "[data-sidebar-inbox] [role=tablist]",
     known: "the desktop's chip labels are 13 px (Rafael's call, #70) against the web's 11 px: chips 30 tall and wider",
   },
+  // a thread's row in the sidebar (InboxRow), the last one listed (the oldest: the seed's thread with no messages): its
+  // box, padding, the face's place and the progress bar; the face, the time and both lines' text masked (the text atom)
+  {
+    name: "sidebar.row", web: "[data-inbox-row]",
+    mask: {
+      web: [":scope > span:first-child", "[data-inbox-title-line]", "[data-inbox-preview-line]"],
+      desk: ["sidebar.row.face", "sidebar.row.title", "sidebar.row.time", "sidebar.row.preview"],
+    },
+    known: "rows are 14 px text (Rafael's rule, the web's 13/12 read small): 70 pt tall against the web's 68, so the progress bar (the only ink left unmasked) sits 2 pt lower",
+  },
+  // its title (13 px medium on the web), the ink
+  {
+    name: "sidebar.row.title", web: "[data-inbox-row] [data-inbox-title-line] > span:first-child", webBox: "text", ...TEXT,
+    known: "14 px against the web's 13 px (Rafael's rule)",
+  },
   // the composer's field at rest (ChatField data-composer-field): +, placeholder, emoji, mic, send
   {
     name: "composer", web: "[data-composer-field]",
