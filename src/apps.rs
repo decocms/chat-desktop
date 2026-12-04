@@ -290,6 +290,7 @@ pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<St
 }
 
 /// The scheme a message file is served from in its webview (`open_file`): its own origin, never deco.chat's.
+#[cfg(not(target_os = "linux"))]
 const FILE_SCHEME: &str = "decofile";
 
 /// The file's URL in its webview: wry serves custom schemes as `decofile://localhost/…` on macOS and as
