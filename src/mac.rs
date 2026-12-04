@@ -486,3 +486,66 @@ pub fn place_traffic_lights() {
         }
     }
 }
+/// `decochat://` links (Info.plist's CFBundleURLTypes): LaunchServices sends them as a GetURL Apple Event, at launch
+/// and to the running app. winit 0.30 has no event for it, so this handler takes them. It is registered before the
+/// event loop runs, or the link that launched the app would arrive before anyone listens.
+pub fn url_events_start() {
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::{msg_send, sel};
+    // kInternetEventClass and kAEGetURL are both 'GURL'
+    const GURL: u32 = u32::from_be_bytes(*b"GURL");
+    let Some(cls) = AnyClass::get(c"NSAppleEventManager") else { return };
+    let handler = url_handler::Handler::new();
+    // SAFETY: sharedAppleEventManager is a class method returning the shared instance; the selector names a method
+    // of `handler` with the (event, reply) signature AppKit calls; FourCharCodes are unsigned ints, as u32.
+    unsafe {
+        let manager: *mut AnyObject = msg_send![cls, sharedAppleEventManager];
+        if let Some(manager) = manager.as_ref() {
+            let () = msg_send![manager, setEventHandler: &*handler, andSelector: sel!(handleGetURLEvent:withReplyEvent:), forEventClass: GURL, andEventID: GURL];
+        }
+    }
+    std::mem::forget(handler); // the manager doesn't retain its handler: this one lives as long as the app
+}
+
+mod url_handler {
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObject};
+    use objc2::{AllocAnyThread, define_class, msg_send};
+    use objc2_foundation::{NSObjectProtocol, NSString};
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements and this class has no Drop.
+        #[unsafe(super(NSObject))]
+        #[name = "DecoChatURLHandler"]
+        pub struct Handler;
+
+        unsafe impl NSObjectProtocol for Handler {}
+
+        impl Handler {
+            /// The link (the event's direct object) goes to the next frame (applinks::opened, which checks it).
+            #[unsafe(method(handleGetURLEvent:withReplyEvent:))]
+            fn handle(&self, event: &AnyObject, _reply: &AnyObject) {
+                const DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
+                // SAFETY: NSAppleEventDescriptor's paramDescriptorForKeyword: (AEKeyword) and stringValue.
+                let url: Option<Retained<NSString>> = unsafe {
+                    let d: Option<Retained<AnyObject>> = msg_send![event, paramDescriptorForKeyword: DIRECT_OBJECT];
+                    d.and_then(|d| msg_send![&*d, stringValue])
+                };
+                if let Some(link) = url.and_then(|u| crate::applinks::from_scheme(&u.to_string())) {
+                    crate::applinks::opened(link);
+                    if let Some(ctx) = super::REOPEN_WAKE.get() {
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        }
+    );
+
+    impl Handler {
+        pub fn new() -> Retained<Self> {
+            let this = Self::alloc().set_ivars(());
+            // SAFETY: NSObject's init on a freshly allocated object.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+}

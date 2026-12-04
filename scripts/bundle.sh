@@ -56,6 +56,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.social-networking</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>com.decocms.chat.link</string>
+    <key>CFBundleURLSchemes</key><array><string>decochat</string></array>
+  </dict></array>
 </dict>
 </plist>
 PLIST
