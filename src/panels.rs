@@ -24,7 +24,7 @@ use crate::ds::tooltip::{self, DsTooltip};
 use egui::{Align2, Color32, FontId, Frame, Margin, RichText, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use crate::audio;
-use crate::files::{self, Kind};
+use crate::files;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -1435,7 +1435,7 @@ impl App {
         let file_icon = if files::text_icon(f) { Icon::FileText } else { Icon::Doc };
         let (download, expand) = ((Icon::Download, tr("Baixar"), "file_download"), (Icon::Expand, tr("Abrir em tela cheia"), "file_expand"));
         match files::kind(f) {
-            Kind::App(tool) => {
+            files::Kind::App(tool) => {
                 // the shared card: its body and "Abrir ao lado" open the app beside the chat, "Expandir" in the room
                 let author = f["author"].as_str().unwrap_or("");
                 let who = names(room).get(author).cloned().unwrap_or_else(|| author.split('@').next().unwrap_or(author).to_string());
@@ -1447,7 +1447,7 @@ impl App {
                     self.nav.full = act == Some(1);
                 }
             }
-            Kind::Beside => {
+            files::Kind::Beside => {
                 // read beside the chat by default, so you keep chatting while you read
                 let open = matches!(&self.nav.side, Some(Side::File(o)) if o["id"] == f["id"]) && self.show_doc;
                 let meta = if open { tr("aberto ao lado").to_string() } else { files::meta(f) };
@@ -1459,9 +1459,9 @@ impl App {
                     None => {}
                 }
             }
-            Kind::Audio if audio::SUPPORTED => self.audio_player(ui, f, p),
-            Kind::Image if self.image_preview(ui, f, p) => {}
-            Kind::Audio | Kind::Image | Kind::Embed | Kind::Other => {
+            files::Kind::Audio if audio::SUPPORTED => self.audio_player(ui, f, p),
+            files::Kind::Image if self.image_preview(ui, f, p) => {}
+            files::Kind::Audio | files::Kind::Image | files::Kind::Embed | files::Kind::Other => {
                 // the body opens it: the viewer for what it shows (an image, text), the system's app for the rest
                 let (body, act) = self.file_card(ui, ("file_card", &id), file_icon, &name, &files::meta(f), &[download, expand], p);
                 match act {
