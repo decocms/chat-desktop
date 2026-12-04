@@ -74,6 +74,11 @@ fn click(at: Pos2) -> Vec<Vec<Event>> {
     vec![vec![Event::PointerMoved(at)], vec![b(true)], vec![b(false)]]
 }
 
+/// ⌘ on a Mac, Ctrl elsewhere, as egui-winit reports it (`command` and the platform's own bit).
+fn command_mods() -> Modifiers {
+    (if cfg!(target_os = "macos") { Modifiers::MAC_CMD } else { Modifiers::CTRL }) | Modifiers::COMMAND
+}
+
 pub fn key(k: Key, m: Modifiers) -> Vec<Vec<Event>> {
     let e = |pressed| Event::Key { key: k, physical_key: None, pressed, repeat: false, modifiers: m };
     vec![vec![e(true)], vec![e(false)]]
@@ -214,6 +219,19 @@ impl Probe {
             // a poll on screen (seeded on the server): its first option hovered; once voted (on the server), the other hovered
             "shot_poll_hover" => Some([wait(30), vec![Step::Hover("vote_0")], wait(30)].concat()),
             "shot_poll_vote" => Some([wait(30), vec![Step::Hover("vote_1")], wait(30)].concat()),
+            // the format hints over a selection, ⌘B on it
+            "shot_format_hints" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(4)].concat()),
+            // the bar's first button hovered: its tooltip with the shortcut's keys
+            "shot_format_tip" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(6), vec![Step::Hover("format_negrito")], wait(10)].concat()),
+            "shot_format_bold" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(2), steps(key(Key::B, command_mods())), wait(4)].concat()),
+            // the markdown shortcuts on a selection (mdkeys.rs), checked on the draft: ⌘B; ⌘⇧X, which egui-winit hands
+            // over as a Cut with ⌘⇧ held; a URL pasted over the selection
+            "composer_md_bold" => Some([tap("composer"), text("negrito"), wait(2), steps(key(Key::A, command_mods())), wait(2), steps(key(Key::B, command_mods())), wait(4)].concat()),
+            "composer_md_strike" => Some(
+                [tap("composer"), text("riscado"), wait(2), steps(key(Key::A, command_mods())), wait(2), vec![Step::Mods(command_mods() | Modifiers::SHIFT)], steps(vec![vec![Event::Cut]]), vec![Step::Mods(Modifiers::NONE)], wait(4)].concat(),
+            ),
+            "composer_format_click" => Some([tap("composer"), text("negrito"), wait(2), steps(key(Key::A, command_mods())), wait(6), tap("format_negrito"), wait(4)].concat()),
+            "composer_paste_link" => Some([tap("composer"), text("veja"), wait(2), steps(key(Key::A, command_mods())), wait(2), steps(vec![vec![Event::Paste("https://deco.chat".into())]]), wait(4)].concat()),
             "shot_poll" => Some([wait(30), tap("composer_more"), wait(3), tap("composer_poll"), wait(6)].concat()),
             "composer_mention" => Some([tap("composer"), text("@ro"), wait(3), enter(), wait(2)].concat()),
             "composer_draft_per_thread" => Some(
@@ -293,7 +311,7 @@ impl Probe {
             "write_app_post" => hits.contains_key("app_ready").then(|| [tap("app_allow"), wait(30)].concat()),
             "app_pin_opens" => hits.contains_key("pin_app").then(|| [tap("pin_app"), wait(30)].concat()),
             "write_rail_folder" => script.clone().map(|s| [steps(s), wait(10)].concat()),
-            w if w.starts_with("write_") => Some(crate::actions::probe_script(w)),
+            w if w.starts_with("write_") || w == "message_history" => Some(crate::actions::probe_script(w)),
             // the doc side (doc_edit.rs, board.rs): these write to the bench's local room, as the web's checks do
             "doc_edit_saves" => Some([tap("doc_edit"), wait(5), tap("doc_editor"), text(" Editado pelo desktop"), wait(40), tap("doc_edit"), wait(10)].concat()),
             "doc_versions" => Some([tap("doc_versions"), wait(5), tap("doc_version_1"), wait(10)].concat()),

@@ -580,7 +580,7 @@ mod tests {
         let msg = |id, epic: Option<&str>, from: &str, text: &str| Message {
             id, at: "2026-11-30T12:00:00Z".into(), epic_id: epic.map(String::from), from: from.into(), by_agent: false, from_agent: None, text: text.into(),
             reply_to: None, reply_quote: None, choices: None, files: vec![], card: None, reactions: None, via: None, tag: None, edited: false, deleted: false, poll: None,
-            quiet: false, for_who: None,
+            quiet: false, for_who: None, client_id: None,
         };
         Room {
             room_id: "r1".into(),

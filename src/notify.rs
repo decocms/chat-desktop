@@ -518,6 +518,7 @@ mod tests {
             poll: None,
             quiet: false,
             for_who: None,
+            client_id: None,
         }
     }
 

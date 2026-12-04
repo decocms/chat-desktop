@@ -6,6 +6,39 @@ use std::sync::OnceLock;
 
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
+    // composer: unsent messages, errors, drafts (web composer/model.ts composerError, Message.svelte, OrphanDrafts)
+    // composer: the formatting shortcuts' hints (markdownShortcuts.ts shortcutHints) and an upload's retry
+    ("Negrito", "Bold"),
+    ("Itálico", "Italic"),
+    ("Sublinhado", "Underline"),
+    ("Riscado", "Strikethrough"),
+    ("Código", "Code"),
+    ("Citação", "Quote"),
+    ("Bloco de código", "Code block"),
+    ("Link", "Link"),
+    ("O upload não foi confirmado. Confira os arquivos antes de tentar novamente.", "The upload was not confirmed. Check the files before trying again."),
+    ("O upload falhou. Tente novamente.", "The upload failed. Try again."),
+    ("enviando…", "sending…"),
+    ("Não enviada", "Not sent"),
+    ("A sala não confirmou o envio.", "The room didn't confirm the message."),
+    ("Você não tem acesso a esta sala.", "You don't have access to this room."),
+    ("Sem conexão. Seu rascunho foi mantido.", "No connection. Your draft was kept."),
+    ("A mensagem pode ter no máximo 4000 caracteres.", "A message can have at most 4000 characters."),
+    ("Anexe no máximo 10 arquivos por mensagem.", "Attach at most 10 files per message."),
+    ("Espere os anexos terminarem ou remova-os.", "Wait for the attachments to finish or remove them."),
+    ("A mensagem não está mais disponível. Cancele a resposta para continuar.", "The message is no longer available. Cancel the reply to continue."),
+    ("A sala recusou esta mensagem. Seu rascunho foi mantido.", "The room refused this message. Your draft was kept."),
+    ("A mensagem está vazia.", "The message is empty."),
+    ("O tópico não está mais disponível. Seu rascunho foi mantido.", "The thread is no longer available. Your draft was kept."),
+    ("Não enviei: parece {reason}. Segredo não entra na sala, nem pra você nem pros agents. Manda por um canal seguro.", "Not sent: it looks like {reason}. Secrets don't go in the room, not for you nor for the agents. Send it through a safe channel."),
+    ("só imagens (png, jpg, webp, gif), PDF, HTML, Markdown, .txt, .csv e áudio.", "only images (png, jpg, webp, gif), PDF, HTML, Markdown, .txt, .csv and audio."),
+    ("Arquivo maior que o limite: 10MB, ou 50MB para áudio.", "File over the limit: 10MB, or 50MB for audio."),
+    ("Arquivo vazio.", "Empty file."),
+    ("Rascunhos de conversas removidas", "Drafts of removed conversations"),
+    ("Revisar rascunho", "Review draft"),
+    ("A conversa original não está disponível. Copie ou descarte este rascunho local. Nada será enviado ou movido. Descartar não desfaz um upload ou uma mensagem já enviada.", "The original conversation is not available. Copy or discard this local draft. Nothing will be sent or moved. Discarding does not undo an upload or a message already sent."),
+    ("Copiar", "Copy"),
+    ("Descartar rascunho", "Discard draft"),
     // rail folders (web app-navigation/RailFolder, FolderMenu, FolderSettings, RoomMenu's Mover)
     ("Pasta", "Folder"),
     ("{n} sala", "{n} room"),
@@ -128,6 +161,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Sair da conta", "Sign out"),
     // shell
     ("Carregando…", "Loading…"),
+    ("Não deu para carregar o histórico.", "Could not load the history."),
     // going to a message (web room-scope/controller.ts notices, chat/Chat.svelte thread undo)
     ("Buscando a mensagem…", "Finding the message…"),
     ("Não achei essa mensagem nesta sala.", "Couldn't find that message in this room."),
@@ -214,7 +248,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Prévia reduzida. Abra o arquivo original para ler o restante.", "Shortened preview. Open the original file to read the rest."),
     ("Fechar arquivo", "Close file"),
     ("Abrir em outra aba", "Open in a new tab"),
-    ("Código", "Code"),
     ("Renderizado", "Rendered"),
     ("Carregando arquivo…", "Loading file…"),
     ("Baixar / abrir arquivo", "Download / open file"),
@@ -368,6 +401,11 @@ const TABLE: &[(&str, &str)] = &[
     ("Salvo em Downloads: {name}", "Saved to Downloads: {name}"),
     ("Não deu para baixar: {e}", "Could not download: {e}"),
     ("Não deu para abrir: {e}", "Could not open: {e}"),
+    // a message's history (web MessageActions, the room owner's)
+    ("Ver histórico da mensagem", "See the message's history"),
+    ("Histórico da mensagem", "Message history"),
+    ("Antes da edição de {who}", "Before {who}'s edit"),
+    ("Apagada por {who}", "Deleted by {who}"),
     ("Enviar", "Send"),
     ("Enviando…", "Sending…"),
     ("Remover anexo", "Remove attachment"),

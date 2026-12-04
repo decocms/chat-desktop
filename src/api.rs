@@ -247,7 +247,7 @@ pub struct Prod {
     pub at: Option<f64>,
 }
 
-#[derive(Deserialize, Serialize, Clone, Debug)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct Message {
     pub id: i64,
     pub at: String,
@@ -293,6 +293,9 @@ pub struct Message {
     pub quiet: bool,
     #[serde(default)]
     pub for_who: Option<String>,
+    /// Live only: the send's id (yours: the composer's unsent row it replaces, outbox.rs).
+    #[serde(default)]
+    pub client_id: Option<String>,
 }
 
 /// Live (/api/me `waits`, shared/schemas.ts MeWait): something that waits on you. `ref`: m<msg> a message that asks

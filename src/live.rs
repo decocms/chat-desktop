@@ -52,6 +52,14 @@ fn trace(since: Option<Instant>, what: impl FnOnce() -> String) {
     }
 }
 
+/// Numbers each `history` answer, so a dialog opened after one shows only a newer one (live.rs `history`).
+static HISTORY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The last `history` answer's number: a dialog opened now waits for one above it.
+pub fn history_seq() -> u64 {
+    HISTORY_SEQ.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// What the room socket knows beyond read_room.
 #[derive(Clone, Debug, Default)]
 pub struct Extra {
@@ -74,6 +82,8 @@ pub struct Extra {
     pub origins: Vec<Message>,
     /// The room is live: read from the server, and `/realtime` is up (false while it reconnects).
     pub connected: bool,
+    /// The room's thread list came from the socket (not a cache): drafts of the threads not in it are orphans.
+    pub threads_known: bool,
     /// Bumped by every `room.get` read (a reconnect, a resync): older pages asked before it are asked again.
     pub state_no: u32,
     /// The room's polls by id (state `polls`, `poll` events): {id, question, options, multi, closed, author, votes}.
@@ -88,6 +98,9 @@ pub struct Extra {
     /// The last `docVersions` ({epic, versions: [{id, by, msg_id, ts, size}]}) and `docVersion` ({id, epic, text, by, ts}) answers.
     pub doc_versions: Option<Value>,
     pub doc_version: Option<Value>,
+    /// Messages' earlier versions the room owner asked for (`msg.history` → `history`), by message id: the answer's
+    /// number (`history_seq`) and [{kind ("edit" | "delete"), text, files (names), by, ts}], oldest first.
+    pub history: HashMap<i64, (u64, Vec<Value>)>,
     /// People's "Convidados" (web people/model.ts `invited`): members never signed in or still pending, then invites
     /// waiting for a yes, then the ones who said no. `declined` marks the last.
     pub invited: Vec<String>,
@@ -169,6 +182,10 @@ struct Wire {
     origins: Vec<WMsg>,
     #[serde(default)]
     epics: Vec<WEpic>,
+    /// The thread list came from the room (a state with `epics`, an `epics` frame): drafts of threads not in it are
+    /// orphans only then.
+    #[serde(skip)]
+    epics_live: bool,
     #[serde(default)]
     doc: String,
     #[serde(default)]
@@ -205,6 +222,8 @@ struct Wire {
     doc_versions: Option<Value>,
     #[serde(skip)]
     doc_version: Option<Value>,
+    #[serde(skip)]
+    history: HashMap<i64, (u64, Vec<Value>)>,
     #[serde(default)]
     full: Vec<String>,
     /// Each thread's message count (state `counts`): an inbox row with none loaded says "N respostas".
@@ -265,6 +284,8 @@ struct WMsg {
     for_who: Option<String>,
     #[serde(default)]
     poll: Option<String>,
+    #[serde(default)]
+    client_id: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -343,6 +364,7 @@ impl Wire {
             poll: m.poll.clone(),
             quiet: m.quiet == Some(true),
             for_who: m.for_who.clone(),
+            client_id: m.client_id.clone(),
         }
     }
 
@@ -401,6 +423,7 @@ impl Wire {
                 counts: self.counts.iter().map(|(k, v)| (k.clone(), *v as u64)).collect(),
                 origins: self.origins.iter().filter(|o| !self.messages.iter().any(|m| m.id == o.id)).map(|m| self.message(m, &by_id)).collect(),
                 connected,
+                threads_known: self.epics_live,
                 state_no: self.state_no,
                 polls: self.polls.clone(),
                 members: self.members.clone(),
@@ -409,6 +432,7 @@ impl Wire {
                 reminders: self.reminders.clone(),
                 doc_versions: self.doc_versions.clone(),
                 doc_version: self.doc_version.clone(),
+                history: self.history.clone(),
                 invited: {
                     let out = |e: &String| self.pending.contains(e) || self.declined.contains(e);
                     let mut v: Vec<String> = self.members.iter().filter(|e| out(e)).cloned().collect();
@@ -451,7 +475,7 @@ impl Wire {
             "closed" => msg(self, id).for_each(|m| m.choices = p["choices"].as_str().map(Into::into)),
             "delta" => msg(self, id).for_each(|m| m.text = p["text"].as_str().unwrap_or("").into()),
             "reactions" => msg(self, id).for_each(|m| m.reactions = p["reactions"].as_object().cloned()),
-            "epics" => self.epics = get(&p["epics"]).unwrap_or_default(),
+            "epics" => (self.epics, self.epics_live) = (get(&p["epics"]).unwrap_or_default(), true),
             "epicsPatch" => {
                 let mut have: HashMap<String, WEpic> = self.epics.drain(..).map(|e| (e.id.clone(), e)).collect();
                 for e in get::<Vec<WEpic>>(&p["changed"]).unwrap_or_default() {
@@ -502,6 +526,13 @@ impl Wire {
             "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
             "reminders" => self.reminders = get(&p["reminders"]).unwrap_or_default(),
             "docVersions" => self.doc_versions = Some(p.clone()),
+            // an answer names its message: one without an id is dropped, never kept under a made-up one
+            "history" => {
+                if let Some(id) = p["id"].as_i64().or_else(|| p["id"].as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64)) {
+                    let seq = HISTORY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    self.history.insert(id, (seq, p["versions"].as_array().cloned().unwrap_or_default()));
+                }
+            }
             "docVersion" => self.doc_version = Some(p.clone()),
             "receipts" => self.receipts = get(&p["receipts"]).unwrap_or_default(),
             "acks" => self.acks = get(&p["acks"]).unwrap_or_default(),
@@ -562,6 +593,9 @@ impl Wire {
         }
         self.doc_versions = self.doc_versions.or(old.doc_versions);
         self.doc_version = self.doc_version.or(old.doc_version);
+        for (k, v) in old.history {
+            self.history.entry(k).or_insert(v);
+        }
         self
     }
 }
@@ -662,6 +696,8 @@ pub enum Out {
     /// The person's full name (/api/me): the sidebar foot's.
     Name(String),
     Error(String),
+    /// The room's answer to a composer send (`msg` with a client_id): ok, or the room's error ("offline": never left).
+    Sent(String, Result<(), String>),
     /// The open room refused you (`room.get` FORBIDDEN: not a member, or no such room). Its reads go on (backoff to
     /// 30 s), so a room that lets you in later opens by itself, as the web's access page does.
     NoAccess(String),
@@ -791,6 +827,8 @@ struct Answer {
     room: String,
     method: String,
     report: bool,
+    /// A composer send (`msg` with a client_id, outbox.rs): the UI hears its answer as `Out::Sent`.
+    client_id: Option<String>,
     out: anyhow::Result<Vec<Value>>,
 }
 
@@ -838,8 +876,9 @@ fn sender(person: Person) -> (Jobs, Receiver<Answer>) {
         for job in rx {
             let Job::Command { room, cmd, report } = job else { continue };
             let method = cmd["t"].as_str().unwrap_or("").to_string();
+            let client_id = (method == "msg").then(|| cmd["client_id"].as_str().map(String::from)).flatten();
             let out = p.command(&room, cmd);
-            if tx.send(Answer { room, method, report, out }).is_err() {
+            if tx.send(Answer { room, method, report, client_id, out }).is_err() {
                 return;
             }
         }
@@ -981,7 +1020,9 @@ impl View {
 
     /// `room.get`'s answer: the room's `state`, merged with what only this app had when it is a read again.
     fn read(&mut self, state: Value) -> anyhow::Result<()> {
-        let w: Wire = serde_json::from_value(state)?;
+        let epics = state.get("epics").is_some();
+        let mut w: Wire = serde_json::from_value(state)?;
+        w.epics_live = epics;
         self.complete.extend(w.full.iter().cloned());
         if self.wire.is_none() {
             self.complete = w.full.iter().cloned().collect();
@@ -1125,6 +1166,10 @@ impl<F: Fn(Out)> Worker<F> {
             In::Send(room, cmd) => match self.room.iter().chain(self.work.iter()).find(|v| v.id == room && v.wire.is_some()) {
                 Some(v) => self.job(Job::Command { room: v.id.clone(), cmd, report: true }),
                 None if self.person.expired() => (self.on)(Out::Expired(true)), // the composer's bar asks to log in
+                // a composer send that never left: the unsent row says "Não enviada" (the web's "offline")
+                None if cmd["t"] == "msg" && cmd["client_id"].is_string() => {
+                    (self.on)(Out::Sent(cmd["client_id"].as_str().unwrap_or_default().into(), Err("offline".into())))
+                }
                 // ponytail: no queue while the room is not read yet (the web's also refuses); say so and let the person retry.
                 None => (self.on)(Out::Failed(room, "sem conexão com a sala agora: tente de novo".into())),
             },
@@ -1234,6 +1279,17 @@ impl<F: Fn(Out)> Worker<F> {
     fn answers(&mut self) -> bool {
         let mut changed = false;
         while let Ok(a) = self.answers.try_recv() {
+            // a composer send: ok, the room's refusal (its message), or "offline" (it never left: the session is over)
+            // / "network" (the answer was lost: it may have landed), as the web's outbox codes
+            if let Some(c) = a.client_id.clone() {
+                let r = match &a.out {
+                    Ok(_) => Ok(()),
+                    Err(e) if crate::person::is_expired(e) => Err("offline".to_string()),
+                    Err(e) => Err(crate::person::rpc_error(e).map_or_else(|| "network".to_string(), |r| r.message.clone())),
+                };
+                (self.on)(Out::Sent(c, r));
+            }
+            let a = Answer { report: a.report && a.client_id.is_none(), ..a };
             match a.out {
                 Ok(events) => {
                     for e in events {
@@ -1667,6 +1723,16 @@ mod tests {
     }
 
     #[test]
+    fn the_thread_list_is_known_once_the_room_sent_it() {
+        let known = |w: &Wire| w.room("r1", &HashSet::new(), true, "main").live.unwrap().threads_known;
+        let mut w = wire();
+        assert!(!known(&w), "set where the state is read, not by serde");
+        let mut done = HashSet::new();
+        w.apply("epics", &json!({"epics": []}), &mut done);
+        assert!(known(&w));
+    }
+
+    #[test]
     fn state_maps_to_read_room_shape() {
         let w = wire();
         let r = w.room("r1", &w.full.iter().cloned().collect(), true, "main");
@@ -1709,6 +1775,26 @@ mod tests {
         assert!(done.contains("main"));
         w.apply("epicsPatch", &json!({"changed": [{"id": "e2", "title": "Novo", "tasks": []}], "order": ["e2", "e1"]}), &mut done);
         assert_eq!(w.epics.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e2", "e1"]);
+    }
+
+    /// `msg.history`'s answer (the owner's dialog): the versions by message id, each answer numbered after the last
+    /// (a dialog opened later shows only an answer newer than itself), none kept without an id.
+    #[test]
+    fn history_lands_by_message() {
+        let mut w = wire();
+        let mut done = HashSet::new();
+        let asked = history_seq();
+        let v = json!({"id": 4, "versions": [{"kind": "edit", "text": "antes", "files": [], "by": "ana@x.test", "ts": 1}]});
+        w.apply("history", &v, &mut done);
+        assert_eq!(w.history[&4].1[0]["text"], "antes");
+        assert!(w.history[&4].0 > asked, "an answer after the ask is newer than it");
+        w.apply("history", &json!({"id": 5}), &mut done);
+        assert!(w.history[&5].1.is_empty(), "no versions yet is an empty list, not Carregando…");
+        assert!(w.history[&5].0 > w.history[&4].0);
+        w.apply("history", &json!({"id": 6.0, "versions": []}), &mut done);
+        assert!(w.history.contains_key(&6), "a float id still names its message");
+        w.apply("history", &json!({"versions": []}), &mut done);
+        assert!(!w.history.contains_key(&-1), "no id: dropped");
     }
 
     #[test]

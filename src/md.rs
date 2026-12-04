@@ -36,6 +36,9 @@ thread_local! {
     /// App link chips laid out in the job being built: (the chip's byte range, its mark's range, the mark, private),
     /// taken by `label`, which draws the mark and the hover fill.
     static MARKS: std::cell::RefCell<Vec<AppChip>> = Default::default();
+    /// A person's `__underline__` spans in the job being built (byte range, colour), painted by `label`: egui puts a
+    /// text underline at the foot of the 24 px line, the web's is `underline-offset-2`.
+    static UNDERLINES: std::cell::RefCell<Vec<(std::ops::Range<usize>, Color32)>> = Default::default();
     /// A link clicked this frame (`#e<id>`, a URL): main.rs takes it (`take_click`) and goes there.
     static CLICKED: std::cell::RefCell<Option<String>> = Default::default();
 }
@@ -76,7 +79,8 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
     let links = LINKS.with(|l| std::mem::take(&mut *l.borrow_mut()));
     let chips = CHIPS.with(|c| std::mem::take(&mut *c.borrow_mut()));
     let marks = MARKS.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    if links.is_empty() && chips.is_empty() {
+    let underlines = UNDERLINES.with(|u| std::mem::take(&mut *u.borrow_mut()));
+    if links.is_empty() && chips.is_empty() && underlines.is_empty() {
         return ui.add(egui::Label::new(job).wrap());
     }
     // the chips go under the text: a slot taken before the label draws, filled once its galley is known
@@ -110,6 +114,13 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
             }
         }
         ui.painter().set(slot, egui::Shape::Vec(shapes));
+    }
+    // underline decoration-1 underline-offset-2, in the text's colour
+    for (range, color) in &underlines {
+        for (rect, baseline) in link_runs(&galley, range.clone(), r.rect.min) {
+            let y = ui.painter().round_to_pixel_center(baseline + 3.0);
+            ui.painter().hline(rect.x_range(), y, egui::Stroke::new(1.0, *color));
+        }
     }
     for m in &marks {
         if let Some(rect) = chip_rects(&galley, m.slot.clone(), r.rect.min).first() {
@@ -524,22 +535,61 @@ pub fn person_text(text: &str, p: &Palette) -> LayoutJob {
     job
 }
 
-/// A mark of a person's line that the web renders (shared/inlineMarks.ts INLINE_MARK, the ones that bear on links).
+/// A mark of a person's line that the web renders (shared/inlineMarks.ts INLINE_MARK).
 enum Mark<'a> {
-    /// `` `code` ``: as typed, never linked.
-    Code,
+    /// `` `code` ``: monospace on muted, as typed, never linked.
+    Code(&'a str),
     /// `[label](https://…)`.
     Link { label: &'a str, href: &'a str },
+    /// `**bold**`, `__underline__`, `~~strikethrough~~`, `_italic_` / `*italic*`: its text, marks inside it too.
+    Wrap(Style, &'a str),
 }
 
-/// The first `code` span or `[label](http(s)://…)` (no space or paren in the URL, as INLINE_MARK) in `line`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Style {
+    Strong,
+    Underline,
+    Strike,
+    Em,
+}
+
+/// A word char for the marks' edges (`[\p{L}\p{N}_]`, `*` too for `*italic*`).
+fn wordish(c: Option<char>, star: bool) -> bool {
+    c.is_some_and(|c| c.is_alphanumeric() || c == '_' || (star && c == '*'))
+}
+
+/// `open`…`close` at byte `i` of `line` (INLINE_MARK's lazy `(?=X)[^\n]*?X`): the content's first and last chars
+/// pass `edge`, no newline, and with `bound` no word char just outside (`snake_case` and `2*3*4` stay text).
+fn wrapped<'a>(line: &'a str, i: usize, mark: &str, edge: impl Fn(char) -> bool, bound: Option<bool>) -> Option<(usize, &'a str)> {
+    if !line[i..].starts_with(mark) || bound.is_some_and(|star| wordish(line[..i].chars().next_back(), star)) {
+        return None;
+    }
+    let cs = i + mark.len();
+    let first = line[cs..].chars().next().filter(|c| *c != '\n' && edge(*c))?;
+    let mut j = cs + first.len_utf8();
+    loop {
+        let last = line[..j].chars().next_back()?;
+        if line[j..].starts_with(mark) && edge(last) && !bound.is_some_and(|star| wordish(line[j + mark.len()..].chars().next(), star)) {
+            return Some((j + mark.len(), &line[cs..j]));
+        }
+        let c = line[j..].chars().next()?;
+        if c == '\n' {
+            return None;
+        }
+        j += c.len_utf8();
+    }
+}
+
+/// The first mark in `line`: the leftmost, and at one place INLINE_MARK's order (code, link, bold, underline,
+/// strikethrough, `_`, `*`).
 fn person_mark(line: &str) -> Option<(std::ops::Range<usize>, Mark<'_>)> {
+    let solid = |c: char| !c.is_whitespace();
     for (i, c) in line.char_indices() {
         let rest = &line[i + c.len_utf8()..];
         match c {
             '`' => {
                 if let Some(j) = rest.find(['`', '\n']).filter(|&j| j > 0 && rest[j..].starts_with('`')) {
-                    return Some((i..i + j + 2, Mark::Code));
+                    return Some((i..i + j + 2, Mark::Code(&rest[..j])));
                 }
             }
             '[' => {
@@ -552,23 +602,219 @@ fn person_mark(line: &str) -> Option<(std::ops::Range<usize>, Mark<'_>)> {
                     return Some((i..i + 1 + close + 2 + end + 1, Mark::Link { label: &rest[..close], href }));
                 }
             }
+            '*' | '_' | '~' => {
+                // (mark, style, word bound and whether `*` counts as a word char there, a one-char mark)
+                let tries: &[(&str, Style, Option<bool>, bool)] = match c {
+                    '*' => &[("**", Style::Strong, None, false), ("*", Style::Em, Some(true), true)],
+                    '_' => &[("__", Style::Underline, Some(false), false), ("_", Style::Em, Some(false), true)],
+                    _ => &[("~~", Style::Strike, None, false)],
+                };
+                for &(mark, style, bound, single) in tries {
+                    let edge = |ch: char| solid(ch) && !(single && ch == c);
+                    if let Some((end, inner)) = wrapped(line, i, mark, edge, bound) {
+                        return Some((i..end, Mark::Wrap(style, inner)));
+                    }
+                }
+            }
             _ => {}
         }
     }
     None
 }
 
+/// A person's line with its marks (project.ts humanText): what is between them as `plain`.
 fn person_line(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
     let mut rest = line;
     while let Some((range, mark)) = person_mark(rest) {
         plain(job, &rest[..range.start], fmt, p, false);
         match mark {
-            Mark::Code => job.append(&rest[range.clone()], 0.0, fmt.clone()),
+            // rounded-sm bg-muted px-1 font-mono, at the app's 14 px (the web's text-xs)
+            Mark::Code(code) => {
+                let mono = TextFormat { font_id: FontId::monospace(14.0), ..fmt.clone() };
+                chip(job, code, &mono, fmt, p.muted, false);
+            }
             Mark::Link { label, href } => link(job, label, href, fmt, p),
+            Mark::Wrap(style, inner) => {
+                let mut f = fmt.clone();
+                match style {
+                    Style::Strong => f.font_id = self::bold(fmt.font_id.size),
+                    Style::Em => f.font_id = ds::italic(fmt.font_id.size),
+                    // underline decoration-1 (painted by `label`), line-through: the text's colour
+                    Style::Underline => {}
+                    Style::Strike => f.strikethrough = egui::Stroke::new(1.0, fmt.color),
+                }
+                let start = job.text.len();
+                person_line(job, inner, &f, p);
+                if style == Style::Underline {
+                    UNDERLINES.with(|u| u.borrow_mut().push((start..job.text.len(), fmt.color)));
+                }
+            }
         }
         rest = &rest[range.end..];
     }
     plain(job, rest, fmt, p, false);
+}
+
+/// How the composer's field shows a piece of its text while you write (the marks as `**…**` muted, the text they
+/// hold styled): `md::field_marks`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldMark {
+    /// The typed marks themselves (`**`, `_`, `` ` ``, `[`, `](url)`, `> `, a ``` line): muted.
+    Marker,
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    Code,
+    Link,
+    /// A quote's text (`> `): muted, as the message shows it.
+    Quote,
+}
+
+/// The pieces of the composer's text to style (byte ranges), read as a sent message reads them (person_mark, the
+/// quote and ``` blocks of `person`), so what the field shows is what goes.
+pub fn field_marks(text: &str) -> Vec<(std::ops::Range<usize>, FieldMark)> {
+    let mut out = vec![];
+    let mut at = 0;
+    let mut fence = false;
+    for line in text.split('\n') {
+        let end = at + line.len();
+        if line.starts_with("```") {
+            out.push((at..end, FieldMark::Marker));
+            fence = !fence;
+        } else if fence {
+            out.push((at..end, FieldMark::Code));
+        } else if let Some(rest) = line.strip_prefix("> ").or_else(|| (line == ">").then_some("")) {
+            let m = line.len() - rest.len();
+            out.push((at..at + m, FieldMark::Marker));
+            out.push((at + m..end, FieldMark::Quote));
+            field_line(rest, at + m, &mut out);
+        } else {
+            field_line(line, at, &mut out);
+        }
+        at = end + 1;
+    }
+    out
+}
+
+fn field_line(line: &str, base: usize, out: &mut Vec<(std::ops::Range<usize>, FieldMark)>) {
+    let offset = |inner: &str| inner.as_ptr() as usize - line.as_ptr() as usize;
+    let mut from = 0;
+    while let Some((range, mark)) = person_mark(&line[from..]) {
+        let (a, b) = (base + from + range.start, base + from + range.end);
+        match mark {
+            Mark::Code(_) => {
+                out.push((a..a + 1, FieldMark::Marker));
+                out.push((a + 1..b - 1, FieldMark::Code));
+                out.push((b - 1..b, FieldMark::Marker));
+            }
+            Mark::Link { label, .. } => {
+                let (l0, l1) = (base + offset(label), base + offset(label) + label.len());
+                out.push((a..l0, FieldMark::Marker));
+                out.push((l0..l1, FieldMark::Link));
+                out.push((l1..b, FieldMark::Marker));
+            }
+            Mark::Wrap(style, inner) => {
+                let (i0, i1) = (base + offset(inner), base + offset(inner) + inner.len());
+                let kind = match style {
+                    Style::Strong => FieldMark::Bold,
+                    Style::Em => FieldMark::Italic,
+                    Style::Underline => FieldMark::Underline,
+                    Style::Strike => FieldMark::Strike,
+                };
+                out.push((a..i0, FieldMark::Marker));
+                out.push((i0..i1, kind));
+                out.push((i1..b, FieldMark::Marker));
+                field_line(inner, i0, out);
+            }
+        }
+        from += range.end;
+    }
+}
+
+/// A person's message as the web's `human` blocks: its text (person_text), a ``` block up to a ``` line
+/// (`rounded-control bg-muted p-3 font-mono leading-5`, at the app's 14 px), and lines that start with `> ` as a quote
+/// (`my-3 border-l-2 border-border pl-3 text-muted-foreground`). Blank lines around a block are dropped.
+pub fn person(ui: &mut Ui, text: &str, p: &Palette) {
+    // its blocks touch (the gaps are added here); the caller's spacing stays as it was
+    ui.scope(|ui| person_blocks(ui, text, p));
+}
+
+fn person_blocks(ui: &mut Ui, text: &str, p: &Palette) {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let quote = |l: &str| l.strip_prefix('>').is_some_and(|r| r.is_empty() || r.starts_with(' '));
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let mut plain_lines: Vec<&str> = vec![];
+    let mut gap = 0.0;
+    let mut started = false;
+    let flush = |ui: &mut Ui, plain_lines: &mut Vec<&str>, gap: &mut f32, started: &mut bool| {
+        if plain_lines.iter().any(|l| !l.trim().is_empty()) {
+            if *started {
+                ui.add_space(*gap);
+            }
+            label(ui, person_text(&plain_lines.join("\n"), p));
+            *started = true;
+            *gap = 0.0;
+        }
+        plain_lines.clear();
+    };
+    let mut at = 0;
+    while at < lines.len() {
+        let close = lines[at].starts_with("```").then(|| (at + 1..lines.len()).find(|&k| lines[k].strip_prefix("```").is_some_and(|r| r.trim().is_empty()))).flatten();
+        let block = close.is_some() || quote(lines[at]);
+        if !block {
+            plain_lines.push(lines[at]);
+            at += 1;
+            continue;
+        }
+        while plain_lines.last().is_some_and(|l| l.trim().is_empty()) {
+            plain_lines.pop();
+        }
+        flush(ui, &mut plain_lines, &mut gap, &mut started);
+        if started {
+            ui.add_space(gap.max(12.0));
+        }
+        if let Some(close) = close {
+            let code = lines[at + 1..close].join("\n");
+            egui::Frame::new().fill(p.muted).corner_radius(radius::CONTROL).inner_margin(12.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                egui::ScrollArea::horizontal().id_salt(ui.next_auto_id()).show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(&code).monospace().size(14.0).line_height(Some(20.0)).color(p.foreground)).extend());
+                });
+            });
+            at = close + 1;
+        } else {
+            let mut quoted = vec![];
+            while at < lines.len() && quote(lines[at]) {
+                let l = &lines[at][1..];
+                quoted.push(l.strip_prefix(' ').unwrap_or(l));
+                at += 1;
+            }
+            let mut job = person_text(&quoted.join("\n"), p);
+            // text-muted-foreground: the strokes too (line-through, the underline label paints)
+            for s in &mut job.sections {
+                if s.format.color == p.foreground {
+                    s.format.color = p.muted_fg;
+                }
+                if s.format.strikethrough.color == p.foreground {
+                    s.format.strikethrough.color = p.muted_fg;
+                }
+            }
+            UNDERLINES.with(|u| u.borrow_mut().iter_mut().filter(|(_, c)| *c == p.foreground).for_each(|(_, c)| *c = p.muted_fg));
+            let r = ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                label(ui, job);
+            });
+            let bar = r.response.rect;
+            ui.painter().vline(bar.left() + 1.0, bar.y_range(), egui::Stroke::new(2.0, p.border));
+        }
+        started = true;
+        gap = 12.0;
+        while at < lines.len() && lines[at].trim().is_empty() {
+            at += 1;
+        }
+    }
+    flush(ui, &mut plain_lines, &mut gap, &mut started);
 }
 
 /// An inline mark of an agent's Markdown (marked's, as the web renders it).
@@ -1200,13 +1446,50 @@ mod link_style_tests {
     fn person_markdown_links_and_code_spans() {
         set_mentions(&["g@x @gimenes".into()], &HashMap::new(), "");
         let p = crate::theme::LIGHT;
+        CHIPS.with(|c| c.borrow_mut().clear());
         let job = person_text("olhá [o site](https://deco.chat/a) é `https://code.test/y` @gimenes https://x.test/b", &p);
+        let chips = CHIPS.with(|c| std::mem::take(&mut *c.borrow_mut()));
         assert_eq!(links(&job), vec![pair("o site", "https://deco.chat/a"), pair("https://x.test/b", "https://x.test/b")]);
-        assert!(job.text.contains("`https://code.test/y`") && !job.text.contains("[o site]"));
+        // inline code is the web's <code>: its text in mono on a muted chip, the backticks gone
+        assert!(job.text.contains("\u{a0}https://code.test/y\u{a0}") && !job.text.contains('`') && !job.text.contains("[o site]"));
+        assert!(chips.iter().any(|(r, fill, _)| *fill == p.muted && job.text[r.clone()].contains("https://code.test/y")));
         assert!(job.sections.iter().any(|s| s.format.color == p.purple_text && &job.text[s.byte_range.start.0..s.byte_range.end.0] == "@gimenes"));
         // not a web link: the text as typed
         let job = person_text("[x](javascript:alert(1))", &p);
         assert!(links(&job).is_empty());
+    }
+
+    #[test]
+    fn the_field_shows_the_marks_muted_and_their_text_styled() {
+        let shown = |t: &str| field_marks(t).into_iter().map(|(r, m)| (t[r].to_string(), m)).collect::<Vec<_>>();
+        use FieldMark::*;
+        assert_eq!(shown("a **b** c"), vec![("**".into(), Marker), ("b".into(), Bold), ("**".into(), Marker)]);
+        assert_eq!(shown("[teste](https://x.test)"), vec![("[".into(), Marker), ("teste".into(), Link), ("](https://x.test)".into(), Marker)]);
+        assert_eq!(shown("`x` ~~y~~"), vec![("`".into(), Marker), ("x".into(), Code), ("`".into(), Marker), ("~~".into(), Marker), ("y".into(), Strike), ("~~".into(), Marker)]);
+        assert_eq!(shown("**a _b_**")[3..], [("_".to_string(), Marker), ("b".to_string(), Italic), ("_".to_string(), Marker)]);
+        assert_eq!(shown("> oi\n```\nx\n```"), vec![("> ".into(), Marker), ("oi".into(), Quote), ("```".into(), Marker), ("x".into(), Code), ("```".into(), Marker)]);
+        assert!(shown("**solto").is_empty(), "an unclosed mark is text");
+    }
+
+    #[test]
+    fn person_marks_as_the_web() {
+        let p = crate::theme::LIGHT;
+        let style = |job: &LayoutJob, t: &str| job.sections.iter().find(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == t).map(|s| s.format.clone());
+        UNDERLINES.with(|u| u.borrow_mut().clear());
+        let job = person_text("a **b** __c__ ~~d~~ _e_ *f* **g _h_**", &p);
+        let under = UNDERLINES.with(|u| std::mem::take(&mut *u.borrow_mut()));
+        assert_eq!(job.text, "a b c d e f g h");
+        assert_eq!(style(&job, "b").unwrap().font_id, bold(14.0));
+        assert!(under.iter().any(|(r, c)| *c == p.foreground && &job.text[r.clone()] == "c"), "underline-offset-2, painted by label");
+        assert_eq!(style(&job, "d").unwrap().strikethrough, egui::Stroke::new(1.0, p.foreground));
+        assert_eq!(style(&job, "e").unwrap().font_id, ds::italic(14.0));
+        assert_eq!(style(&job, "f").unwrap().font_id, ds::italic(14.0));
+        assert_eq!(style(&job, "h").unwrap().font_id, ds::italic(14.0), "marks inside marks");
+        // only between words: snake_case, 2*3*4, a lone ** and marks over a space stay text
+        for t in ["snake_case_name", "2*3*4", "a ** b", "_ x_", "**x\ny**"] {
+            assert_eq!(person_text(t, &p).text, t, "{t}");
+        }
+        assert_eq!(person_text("__init__", &p).text, "init", "underline is Discord's");
     }
 
     #[test]

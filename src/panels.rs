@@ -358,7 +358,9 @@ impl App {
                 }
             }
         }
-        let k = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
+        // ⌘⇧K in the composer is its link shortcut (mdkeys.rs), not the search
+        let in_composer = ctx.memory(|m| m.has_focus(egui::Id::from("composer")));
+        let k = ctx.input_mut(|i| !(i.modifiers.shift && in_composer) && i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
         if k {
             if self.nav.search.open {
                 self.nav.search.open = false;
@@ -1949,12 +1951,16 @@ impl App {
         let out = |ok: bool, d: String| if ok || waited { Some((ok, d)) } else { None };
         match name {
             "composer_attach" => {
-                let states: Vec<String> = self.comp.files.iter().map(|f| format!("{} {}", f.name, match &f.state { crate::composer::Up::Uploading => "uploading".to_string(), crate::composer::Up::Ready(id) => format!("ready {id}"), crate::composer::Up::Failed(e) => format!("failed: {e}") })).collect();
+                let states: Vec<String> = self.comp.files.iter().map(|f| format!("{} {}", f.name, match &f.state { crate::composer::Up::Uploading => "uploading".to_string(), crate::composer::Up::Ready(m) => format!("ready {}", m["id"].as_str().unwrap_or("")), crate::composer::Up::Failed(e) => format!("failed: {e}") })).collect();
                 let ok = self.comp.files.iter().any(|f| matches!(f.state, crate::composer::Up::Ready(_))) && self.hits.contains_key("attachment");
                 out(ok, format!("chips: {states:?}"))
             }
             "composer_emoji_picker" => out(self.draft.contains('💯') || emoji::png(self.draft.trim()).is_some(), format!("draft: {:?}", self.draft)),
             "composer_mention" => out(self.draft == "@room ", format!("draft: {:?}", self.draft)),
+            "composer_md_bold" => out(self.draft == "**negrito**", format!("draft: {:?}", self.draft)),
+            "composer_format_click" => out(self.draft == "**negrito**", format!("draft: {:?}", self.draft)),
+            "composer_md_strike" => out(self.draft == "~~riscado~~", format!("draft: {:?}", self.draft)),
+            "composer_paste_link" => out(self.draft == "[veja](https://deco.chat)", format!("draft: {:?}", self.draft)),
             "composer_draft_per_thread" => out(self.draft == "rascunho do bench" && self.view == View::Main, format!("draft back in main: {:?}", self.draft)),
             "search_palette" => out(self.view != View::Main, format!("view: {:?}, results: {}", self.view, self.palette_rows().len())),
             // the sidebar's search filters the inbox and leaves the chat whole (its own state, not the messages')

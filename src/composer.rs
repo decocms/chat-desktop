@@ -12,6 +12,7 @@ use crate::emoji;
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::jobs::{self, Job};
+use crate::mdkeys;
 use crate::theme::Palette;
 use crate::{App, View};
 use crate::applinks::{self, Mark};
@@ -19,20 +20,43 @@ use crate::ds::tooltip::DsTooltip;
 use egui::{Align2, Color32, FontId, Frame, Key, Margin, RichText, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 
-const DRAFTS_KEY: &str = "drafts";
+/// eframe storage: the drafts (text and reply) of every room and thread, as the web's localStorage `vb:draft:*`.
+const DRAFTS_KEY: &str = "composer_drafts";
+/// The text-only drafts of an earlier version.
+const OLD_DRAFTS_KEY: &str = "drafts";
+/// draftStore.ts MAX_STORED: at most this many drafts are kept, the oldest go first.
+pub const MAX_DRAFTS: usize = 64;
+
+/// One room's or thread's draft (draftStore.ts StoredDraft): its text and the message it replies to. Files stay in
+/// memory (`parked`), as the web's.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Draft {
+    pub text: String,
+    #[serde(default)]
+    pub reply: Option<i64>,
+    /// When it was last written (ms): the oldest go first past MAX_DRAFTS.
+    #[serde(default)]
+    pub at: i64,
+}
+
+impl Draft {
+    fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.reply.is_none()
+    }
+}
 const FILE_LIMIT: usize = 10; // MESSAGE_FILE_LIMIT
 const MAX_BYTES: usize = 10 * 1024 * 1024;
 const MAX_AUDIO_BYTES: usize = 50 * 1024 * 1024;
 
 pub enum Up {
     Uploading,
-    /// The server's file id.
-    Ready(String),
+    /// The server's file metadata (`id`, `name`, `type`, `size`…).
+    Ready(Value),
     Failed(String),
 }
 
@@ -41,6 +65,8 @@ pub struct Attachment {
     pub name: String,
     pub state: Up,
     thumb: Option<TextureHandle>,
+    /// What "Tentar novamente" uploads again (room, type, bytes), until the room has the file.
+    source: Option<(String, &'static str, bytes::Bytes)>,
 }
 
 /// A suggestion under `@par` or `:sho`: what replaces the typed text from `start` to the caret.
@@ -89,8 +115,12 @@ const POLL_OPTION_LIMIT: usize = 200;
 #[derive(Default)]
 pub struct Composer {
     pub files: Vec<Attachment>,
-    /// Drafts of the other rooms/threads (the open one is App::draft), and their files.
-    drafts: HashMap<String, String>,
+    /// The formatting bar: the selection it stands over (screen rect), kept while the pointer is on the bar (a press
+    /// there takes the field's focus before the click lands).
+    format_at: Option<egui::Rect>,
+    format_hover: bool,
+    /// Drafts of the other rooms/threads (the open one is App::draft + the reply), and their files.
+    drafts: HashMap<String, Draft>,
     parked: HashMap<String, Vec<Attachment>>,
     key: String,
     next: u64,
@@ -109,6 +139,8 @@ pub struct Composer {
     /// answer turning it into its chip) puts the caret back where it was in the draft.
     last_draft: String,
     last_view: String,
+    /// "Revisar rascunho" open on this orphan draft's key, and the line under its text ("Copiado").
+    pub review: Option<(String, String)>,
 }
 
 /// The web's accepted types (shared/composition.ts FILE_TYPES), from the extension like normalizeFile.
@@ -133,6 +165,19 @@ pub fn mime_for(name: &str) -> Option<&'static str> {
         "flac" => "audio/flac",
         _ => return None,
     })
+}
+
+/// model.ts fileIssue: "type" (not an accepted type), "size" (over 10 MB, 50 MB for audio) or "empty".
+pub fn file_issue(name: &str, len: usize) -> Option<&'static str> {
+    let Some(mime) = mime_for(name) else { return Some("type") };
+    let max = if mime.starts_with("audio/") { MAX_AUDIO_BYTES } else { MAX_BYTES };
+    if len > max {
+        Some("size")
+    } else if len == 0 {
+        Some("empty")
+    } else {
+        None
+    }
 }
 
 /// Lower case, accents off, only [a-z0-9._-] (the web's `fold`).
@@ -283,50 +328,127 @@ pub fn splice(s: &mut String, from: usize, to: usize, with: &str) -> usize {
 
 impl Composer {
     pub fn load(storage: Option<&dyn eframe::Storage>) -> Self {
-        let drafts = storage.filter(|_| crate::cache_on()).and_then(|s| eframe::get_value(s, DRAFTS_KEY)).unwrap_or_default();
+        let Some(s) = storage.filter(|_| crate::cache_on()) else { return Self::default() };
+        let drafts = eframe::get_value::<HashMap<String, Draft>>(s, DRAFTS_KEY).unwrap_or_else(|| {
+            let old: HashMap<String, String> = eframe::get_value(s, OLD_DRAFTS_KEY).unwrap_or_default();
+            old.into_iter().map(|(k, text)| (k, Draft { text, ..Default::default() })).collect()
+        });
         Self { drafts, ..Default::default() }
     }
 
-    pub fn save(&self, storage: &mut dyn eframe::Storage, open: &str) {
+    pub fn save(&mut self, storage: &mut dyn eframe::Storage, open: &str, reply: Option<i64>) {
         if crate::cache_on() {
             let mut all = self.drafts.clone();
-            all.insert(self.key.clone(), open.to_string());
-            all.retain(|_, v| !v.trim().is_empty());
-            eframe::set_value(storage, DRAFTS_KEY, &all);
+            all.insert(self.key.clone(), Draft { text: open.to_string(), reply, at: now_ms() });
+            eframe::set_value(storage, DRAFTS_KEY, &kept(all));
         }
     }
 
-    /// The ids of the uploaded files, or None while one is still uploading.
-    pub fn ready_files(&self) -> Option<Vec<String>> {
-        let mut ids = vec![];
+    /// This room's drafts whose thread is gone (drafts.ts `orphans`): not main, not one of `threads`, not empty.
+    /// Sorted by thread id.
+    pub fn orphans(&self, room: &str, threads: &[&str]) -> Vec<(String, Draft)> {
+        // the text drafts and the parked files: a draft of files only is one too
+        let keys: BTreeSet<&String> = self.drafts.keys().chain(self.parked.keys()).collect();
+        let out: Vec<(String, Draft)> = keys
+            .into_iter()
+            .filter_map(|k| {
+                let (r, t) = k.rsplit_once(':')?;
+                (r == room && t != "main" && !threads.contains(&t) && !self.draft_empty(k)).then(|| (t.to_string(), self.drafts.get(k).cloned().unwrap_or_default()))
+            })
+            .collect();
+        out
+    }
+
+    /// What "Revisar rascunho" shows of an orphan draft (OrphanDrafts.svelte reviewText).
+    pub fn review_text(&self, room: &str, thread: &str) -> String {
+        let key = format!("{room}:{thread}");
+        let d = self.drafts.get(&key).cloned().unwrap_or_default();
+        let mut parts = vec![format!("Thread: {thread}"), d.text.clone()];
+        if let Some(r) = d.reply {
+            parts.push(format!("Reply: {r}"));
+        }
+        for f in self.parked.get(&key).into_iter().flatten() {
+            let (ty, size, phase) = match &f.state {
+                Up::Ready(m) => (m["type"].as_str().unwrap_or("").to_string(), m["size"].as_u64().unwrap_or(0), "ready"),
+                Up::Uploading => (mime_for(&f.name).unwrap_or("").to_string(), 0, "uploading"),
+                Up::Failed(_) => (mime_for(&f.name).unwrap_or("").to_string(), 0, "error"),
+            };
+            parts.push(format!("{} ({ty}, {size} bytes; {phase})", f.name));
+        }
+        parts.retain(|p| !p.is_empty());
+        parts.join("\n\n")
+    }
+
+    /// The open room/thread's key ("room:thread").
+    pub fn open_key(&self) -> &str {
+        &self.key
+    }
+
+    /// Whether another thread's kept draft holds nothing (text, reply or files).
+    pub fn draft_empty(&self, key: &str) -> bool {
+        self.drafts.get(key).is_none_or(Draft::is_empty) && self.parked.get(key).is_none_or(Vec::is_empty)
+    }
+
+    /// A refused send back as another thread's draft (it shows when that thread opens).
+    pub fn keep_draft(&mut self, key: &str, text: String, reply: Option<i64>, files: &[Value]) {
+        self.drafts.insert(key.into(), Draft { text, reply, at: now_ms() });
+        let open = std::mem::replace(&mut self.files, self.parked.remove(key).unwrap_or_default());
+        self.restore(files);
+        let back = std::mem::replace(&mut self.files, open);
+        self.parked.insert(key.into(), back);
+    }
+
+    /// A stored draft (scripted runs: `DECO_COMPOSER_DEMO=orphan`).
+    pub fn seed(&mut self, key: &str, text: &str) {
+        self.drafts.insert(key.into(), Draft { text: text.into(), reply: None, at: now_ms() });
+    }
+
+    /// "Descartar rascunho": the orphan draft and its files go.
+    pub fn discard(&mut self, room: &str, thread: &str) {
+        let key = format!("{room}:{thread}");
+        self.drafts.remove(&key);
+        self.parked.remove(&key);
+    }
+
+    /// The uploaded files' metadata, or None while one is still uploading.
+    pub fn ready_files(&self) -> Option<Vec<Value>> {
+        let mut metas = vec![];
         for f in &self.files {
             match &f.state {
                 Up::Uploading => return None,
-                Up::Ready(id) => ids.push(id.clone()),
+                Up::Ready(meta) => metas.push(meta.clone()),
                 Up::Failed(_) => {}
             }
         }
-        Some(ids)
+        Some(metas)
     }
 
-    /// `text` back into the composer of `key` (room:thread) when it is empty: `draft` if that one is on screen, else
-    /// its parked draft.
-    pub fn restore(&mut self, key: &str, text: String, draft: &mut String) {
-        let d = if self.key == key { draft } else { self.drafts.entry(key.to_string()).or_default() };
-        if d.trim().is_empty() {
-            *d = text;
+    /// A send the room refused comes back to the box: its files as ready cards again (the web's putBack).
+    pub fn restore(&mut self, metas: &[Value]) {
+        for meta in metas {
+            self.next += 1;
+            let name = meta["name"].as_str().unwrap_or("arquivo").to_string();
+            self.files.push(Attachment { id: self.next, name, state: Up::Ready(meta.clone()), thumb: None, source: None });
         }
     }
 
-    /// Another room or thread opened: park this one's draft and files, bring back that one's.
-    pub fn switch(&mut self, key: &str, draft: &mut String) {
+    /// Another room or thread opened: park this one's draft (text, reply) and files, bring back that one's.
+    pub fn switch(&mut self, key: &str, draft: &mut String, reply: &mut Option<i64>) {
         if self.key == key {
             return;
         }
         let old = std::mem::replace(&mut self.key, key.to_string());
-        self.drafts.insert(old.clone(), std::mem::take(draft));
+        let parked = Draft { text: std::mem::take(draft), reply: reply.take(), at: now_ms() };
+        if !parked.is_empty() {
+            self.drafts.insert(old.clone(), parked);
+        } else {
+            self.drafts.remove(&old);
+        }
+        self.drafts = kept(std::mem::take(&mut self.drafts));
         self.parked.insert(old, std::mem::take(&mut self.files));
-        *draft = self.drafts.remove(key).unwrap_or_default();
+        let back = self.drafts.remove(key).unwrap_or_default();
+        (*draft, *reply) = (back.text, back.reply);
+        self.error = None;
         self.files = self.parked.remove(key).unwrap_or_default();
         self.picker = None;
         self.menu = false;
@@ -334,15 +456,16 @@ impl Composer {
 
     /// A file to attach: checked like the web (type, size), then uploaded as the person.
     pub fn add(&mut self, jobs: &jobs::Jobs, ctx: &egui::Context, room: &str, name: String, bytes: Vec<u8>) {
-        let Some(mime) = mime_for(&name) else {
-            self.error = Some(format!("{name}: {}", tr("Tipo de arquivo não aceito.")));
-            return;
-        };
-        let max = if mime.starts_with("audio/") { MAX_AUDIO_BYTES } else { MAX_BYTES };
-        if bytes.is_empty() || bytes.len() > max || self.files.len() >= FILE_LIMIT {
-            self.error = Some(format!("{name}: {}", tr("Arquivo grande demais.")));
+        // drafts.ts addFiles: the count first, then the file's own issue (model.ts fileIssue), each in the web's words
+        if self.files.len() >= FILE_LIMIT {
+            self.error = Some(crate::outbox::error_text("attachments-limit"));
             return;
         }
+        if let Some(issue) = file_issue(&name, bytes.len()) {
+            self.error = Some(crate::outbox::error_text(&format!("file-{issue}: {name}")));
+            return;
+        }
+        let Some(mime) = mime_for(&name) else { return };
         self.error = None;
         self.next += 1;
         let id = self.next;
@@ -351,9 +474,24 @@ impl Composer {
             .then(|| emoji::decode(&bytes))
             .flatten()
             .map(|img| ctx.load_texture(format!("attach-{id}"), img, egui::TextureOptions::LINEAR));
-        self.files.push(Attachment { id, name: name.clone(), state: Up::Uploading, thumb });
-        let room = room.to_string();
-        jobs.write(Job::Upload(id), jobs::origin(), move |p| p.upload(&room, &name, mime, bytes));
+        let bytes = bytes::Bytes::from(bytes);
+        self.files.push(Attachment { id, name: name.clone(), state: Up::Uploading, thumb, source: Some((room.to_string(), mime, bytes.clone())) });
+        upload(jobs, id, room, name, mime, bytes);
+    }
+
+    /// A card whose upload failed (scripted runs: `DECO_COMPOSER_DEMO=attach-failed`).
+    pub fn seed_failed(&mut self, room: &str, name: &str, error: &str) {
+        self.next += 1;
+        let source = Some((room.to_string(), mime_for(name).unwrap_or("text/plain"), bytes::Bytes::from_static(b"oi")));
+        self.files.push(Attachment { id: self.next, name: name.into(), state: Up::Failed(error.into()), thumb: None, source });
+    }
+
+    /// "Tentar novamente" on a card whose upload failed (drafts.ts retryUpload): the same file, again.
+    pub fn retry_upload(&mut self, jobs: &jobs::Jobs, id: u64) {
+        let Some(f) = self.files.iter_mut().find(|f| f.id == id && matches!(f.state, Up::Failed(_))) else { return };
+        let Some((room, mime, bytes)) = f.source.clone() else { return };
+        f.state = Up::Uploading;
+        upload(jobs, id, &room, f.name.clone(), mime, bytes);
     }
 
     pub fn add_path(&mut self, jobs: &jobs::Jobs, ctx: &egui::Context, room: &str, path: &Path) {
@@ -369,9 +507,16 @@ impl Composer {
         let found = self.files.iter_mut().chain(self.parked.values_mut().flatten()).find(|f| f.id == id);
         if let Some(f) = found {
             f.state = match r {
-                Ok(meta) => meta["id"].as_str().map_or_else(|| Up::Failed("sem id".into()), |i| Up::Ready(i.into())),
+                Ok(meta) if meta["id"].is_string() => Up::Ready(meta),
+                // an answer without the file's id: the room did not take it (shown as the web's generic failure)
+                Ok(_) => Up::Failed("network".into()),
+                // an upload that ran out of time may have reached the room: the web's "timeout"
+                Err(e) if e.contains("timed out") || e.contains("timeout") => Up::Failed("timeout".into()),
                 Err(e) => Up::Failed(e),
             };
+            if matches!(f.state, Up::Ready(_)) {
+                f.source = None; // the room has it: no retry, no copy kept
+            }
         }
     }
 
@@ -386,6 +531,18 @@ impl Composer {
             })
         })
     }
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// The non-empty drafts, the newest MAX_DRAFTS of them (draftStore.ts: the oldest go first).
+fn kept(all: HashMap<String, Draft>) -> HashMap<String, Draft> {
+    let mut v: Vec<(String, Draft)> = all.into_iter().filter(|(_, d)| !d.is_empty()).collect();
+    v.sort_by(|a, b| b.1.at.cmp(&a.1.at).then_with(|| a.0.cmp(&b.0)));
+    v.truncate(MAX_DRAFTS);
+    v.into_iter().collect()
 }
 
 /// Puts the caret at char `at` and keeps the focus in the field.
@@ -553,6 +710,15 @@ fn set_caret(ctx: &egui::Context, id: egui::Id, at: usize) {
     ctx.memory_mut(|m| m.request_focus(id));
 }
 
+/// Selects view chars `a..b` of the field (the caret at `b`) and keeps the focus there.
+fn select(ctx: &egui::Context, id: egui::Id, a: usize, b: usize) {
+    if let Some(mut st) = egui::TextEdit::load_state(ctx, id) {
+        st.cursor.set_char_range(Some(egui::text::CCursorRange { primary: egui::text::CCursor::new(b), secondary: egui::text::CCursor::new(a), h_pos: None }));
+        st.store(ctx, id);
+    }
+    ctx.memory_mut(|m| m.request_focus(id));
+}
+
 impl App {
     pub(crate) fn thread_key(&self) -> String {
         let t = match &self.view {
@@ -566,17 +732,33 @@ impl App {
     fn composer_input(&mut self, ctx: &egui::Context, focused: bool) {
         let Some(room) = self.room_id.clone() else { return };
         let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.clone());
-        for f in dropped {
+        for f in &dropped {
             self.comp.add_path(&self.nav.jobs, ctx, &room, f.path());
         }
+        if !dropped.is_empty() {
+            ctx.memory_mut(|m| m.request_focus(egui::Id::from("composer")));
+        }
+        // ⌘V: files copied in Finder attach (their names are not pasted as text); else an image (a print)
         #[cfg(any(target_os = "macos", windows))]
-        if crate::os::take_paste() && focused {
-            if let Some(png) = clipboard_png() {
-                let name = format!("print-{}.png", chrono::Local::now().format("%Y-%m-%d-%H-%M"));
-                self.comp.add(&self.nav.jobs, ctx, &room, name, png);
+        let key = crate::os::take_paste();
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let key = false;
+        let text = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
+        if focused && (key || text) {
+            let files = clipboard_files();
+            if !files.is_empty() {
+                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+                for f in &files {
+                    self.comp.add_path(&self.nav.jobs, ctx, &room, f);
+                }
+            } else if key && !text {
+                #[cfg(any(target_os = "macos", windows))]
+                if let Some(png) = clipboard_png() {
+                    let name = format!("print-{}.png", chrono::Local::now().format("%Y-%m-%d-%H-%M"));
+                    self.comp.add(&self.nav.jobs, ctx, &room, name, png);
+                }
             }
         }
-        let _ = focused;
     }
 
     /// The web's composer (ComposerForm + ChatField, shape.ts): a muted rounded-xl box (an inset `input` ring while
@@ -584,7 +766,7 @@ impl App {
     /// emoji, mic and a round send, bottom-aligned with 2 px between.
     pub(crate) fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let key = self.thread_key();
-        self.comp.switch(&key, &mut self.draft);
+        self.comp.switch(&key, &mut self.draft, &mut self.acts.reply);
         let id = egui::Id::from("composer");
         let ctx = ui.ctx().clone();
         let c = crate::ds::colors(&ctx);
@@ -667,6 +849,10 @@ impl App {
                 {
                     ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp));
                 }
+                // ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧E/⌘⇧9/⌘⇧K write Markdown marks; a URL pasted over a selection makes a link
+                if focused {
+                    self.markdown_keys(ui.ctx(), id);
+                }
                 // Enter sends, Shift+Enter breaks the line (as in the web composer).
                 // Exact match: egui's consume_key ignores Shift, which made Shift+Enter send.
                 if focused && ui.input_mut(|i| {
@@ -738,23 +924,37 @@ impl App {
                                     let byte = |ci: usize| text.char_indices().nth(ci).map_or(text.len(), |(b, _)| b);
                                     let mut marks: Vec<(usize, usize, bool)> = mention_spans(text, &known).into_iter().map(|(a, b)| (a, b, false)).collect();
                                     marks.extend(layout_tokens.borrow().iter().map(|t| (t.from, t.to, t.private)));
-                                    marks.sort_by_key(|m| m.0);
-                                    let mut at = 0;
-                                    for (a, b, private) in marks {
-                                        let (a, b) = (byte(a).max(at), byte(b));
-                                        if b <= a {
+                                    let marks: Vec<(usize, usize, bool)> = marks.into_iter().map(|(a, b, private)| (byte(a), byte(b), private)).collect();
+                                    // the Markdown as you write it (md::field_marks): the marks muted, their text styled
+                                    let md = crate::md::field_marks(text);
+                                    let mut cuts: Vec<usize> = vec![0, text.len()];
+                                    cuts.extend(marks.iter().flat_map(|m| [m.0, m.1]));
+                                    cuts.extend(md.iter().flat_map(|(r, _)| [r.start, r.end]));
+                                    cuts.sort_unstable();
+                                    cuts.dedup();
+                                    for w in cuts.windows(2) {
+                                        let (a, b) = (w[0], w[1]);
+                                        if b <= a || !text.is_char_boundary(a) || !text.is_char_boundary(b) {
                                             continue;
                                         }
-                                        job.append(&text[at..a], 0.0, plain.clone());
-                                        job.append(&text[a..b], 0.0, if private { muted.clone() } else { marked.clone() });
-                                        at = b;
+                                        // a chip or a mention keeps its own look
+                                        if let Some(&(_, _, private)) = marks.iter().find(|m| m.0 <= a && b <= m.1) {
+                                            job.append(&text[a..b], 0.0, if private { muted.clone() } else { marked.clone() });
+                                            continue;
+                                        }
+                                        job.append(&text[a..b], 0.0, field_format(&md, a..b, &plain, &field_font, &p));
                                     }
-                                    job.append(&text[at..], 0.0, plain);
                                     job.wrap.max_width = wrap;
                                     ui.fonts_mut(|f| f.layout_job(job))
                                 };
-                                let pills = ui.painter().add(egui::Shape::Noop);
                                 let mut buf = ViewBuf { draft: &mut self.draft, view, tokens: tokens.clone(), fix: None };
+                                // FIELD: max-h-64 (256 px) on a computer, then it scrolls inside
+                                // (the scroll area takes the field's height of the last frame, up to 256: egui's own
+                                // minimum would hold an empty field at 64)
+                                let last_h = ctx.data(|d| d.get_temp::<f32>(egui::Id::new("composer_field_h"))).unwrap_or(32.0);
+                                let scroll = egui::ScrollArea::vertical().id_salt("composer_field").max_height(256.0).min_scrolled_height(last_h.min(256.0)).auto_shrink([true, true]).show(ui, |ui| {
+                                // the chips' and mentions' pills, under the text and clipped to the field
+                                let pills = ui.painter().add(egui::Shape::Noop);
                                 let out = egui::TextEdit::multiline(&mut buf)
                                     .id(id)
                                     .hint_text(RichText::new(tr("Mensagem…")).font(field_font.clone()))
@@ -766,6 +966,15 @@ impl App {
                                     .desired_width(w)
                                     .layouter(&mut layouter)
                                     .show(ui);
+                                (out, pills)
+                                });
+                                let clip = scroll.inner_rect;
+                                let (out, pills) = scroll.inner;
+                                let field_h = out.response.rect.height();
+                                if (field_h - last_h).abs() > 0.5 {
+                                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("composer_field_h"), field_h));
+                                    ctx.request_repaint();
+                                }
                                 let (view, fix) = (std::mem::take(&mut buf.view), buf.fix);
                                 let tokens = tokens.borrow().clone();
                                 if let Some((draft, before, r)) = before {
@@ -809,12 +1018,36 @@ impl App {
                                         marks.push((pos2(r.left() + 2.0 + 8.0, r.center().y), t.mark.clone(), t.private));
                                     }
                                 }
-                                ui.painter().set(pills, egui::Shape::Vec(shapes));
-                                for (at, mark, private) in marks {
+                                ui.painter().with_clip_rect(clip).set(pills, egui::Shape::Vec(shapes));
+                                for (at, mark, private) in marks.into_iter().filter(|m| clip.contains(m.0)) {
                                     crate::md::paint_mark(ui, at, &mark, if private { p.muted_fg } else { Color32::PLACEHOLDER });
                                 }
                                 if let Some(at) = caret {
                                     self.comp.caret = to_stored(&tokens, at);
+                                }
+                                // the formatting bar over the selection (its buttons are the shortcuts, nobody found them
+                                // with no hint)
+                                match out.cursor_range.filter(|c| focused && c.primary.index != c.secondary.index) {
+                                    Some(c) => {
+                                        let (lo, hi) = (c.primary.index.0.min(c.secondary.index.0), c.primary.index.0.max(c.secondary.index.0));
+                                        let (ra, rb) = (out.galley.pos_from_cursor(egui::text::CCursor::new(lo)), out.galley.pos_from_cursor(egui::text::CCursor::new(hi)));
+                                        // its first line: from the selection's start to its end, or to the line's end
+                                        let right = if (ra.center().y - rb.center().y).abs() < 1.0 { rb.right() } else { out.galley.rect.right() };
+                                        let r = egui::Rect::from_min_max(ra.left_top(), pos2(right.max(ra.right()), ra.bottom())).translate(out.galley_pos.to_vec2());
+                                        self.comp.format_at = Some(r.intersect(clip));
+                                    }
+                                    None if !self.comp.format_hover => self.comp.format_at = None,
+                                    None => {}
+                                }
+                                if let Some(at) = self.comp.format_at {
+                                    let (pick, hover) = format_bar(&ctx, at, &mut self.hits);
+                                    self.comp.format_hover = hover;
+                                    if let Some(s) = pick {
+                                        self.format(&ctx, id, s);
+                                        ctx.memory_mut(|m| m.request_focus(id));
+                                    }
+                                } else {
+                                    self.comp.format_hover = false;
                                 }
                                 self.comp.last_view = view;
                                 self.comp.last_draft = self.draft.clone();
@@ -836,7 +1069,8 @@ impl App {
                                 }
                                 field_icon(ui, Icon::Mic, tr("Ditar (em breve)"), false);
                                 // variant default, rounded-full; disabled (40 %) until there is something to send
-                                let ready = (!self.draft.trim().is_empty() || !self.comp.files.is_empty()) && !self.sending && self.comp.ready_files().is_some();
+                                let files = self.comp.files.iter().any(|f| !matches!(f.state, Up::Failed(_)));
+                                let ready = (!self.draft.trim().is_empty() || files) && self.comp.ready_files().is_some();
                                 let send = ui.add(crate::ds::button::Button::icon(Icon::ArrowUp, tr("Enviar")).variant(crate::ds::button::Variant::Default).size(crate::ds::button::Size::Icon).enabled(ready));
                                 self.hits.insert("composer_send".into(), send.rect);
                                 if send.clicked() {
@@ -845,11 +1079,12 @@ impl App {
                             });
                         });
                     });
-                // under the box: the error lines (text-xs text-destructive), gap-2
+                // under the box: the error lines (text-destructive at the app's 14 px; the web's are text-xs), gap-2
                 for err in [self.error.as_ref(), self.comp.error.as_ref()].into_iter().flatten() {
                     ui.add_space(8.0);
-                    ui.label(RichText::new(err).size(12.0).color(p.destructive));
+                    ui.label(RichText::new(err).size(14.0).color(p.destructive));
                 }
+                self.orphan_strip(ui, p);
                 let top = card.response.rect.left_top();
                 // the + menu (ComposerMenuItems): above its trigger, mb-2, min-w-56
                 if self.comp.menu {
@@ -1013,6 +1248,7 @@ impl App {
             });
         self.emoji_picker(&ctx, id, emoji_rect, p);
         self.poll_dialog(&ctx, p);
+        self.orphan_review(&ctx, p);
     }
 
     /// "Criar votação" (the web's PollCreateDialog): "Nova votação", the question, the options (2 to 10, ✕ removes one,
@@ -1132,11 +1368,85 @@ impl App {
         self.comp.poll = Some(form);
     }
 
+    /// OrphanDrafts.svelte: under the composer, when drafts of this room's removed threads are kept —
+    /// `border-t p-2 text-sm text-muted-foreground`, "Rascunhos de conversas removidas: N" and one outline sm button
+    /// "Revisar rascunho: <thread>" each, gap-2, wrapping.
+    fn orphan_strip(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        // only against the room's own thread list: a cached or /mcp one may not have a new thread yet
+        let Some(room) = self.room.as_ref().filter(|r| r.live.as_ref().is_some_and(|l| l.threads_known)) else { return };
+        let threads: Vec<&str> = room.epics.iter().map(|e| e.id.as_str()).collect();
+        let orphans = self.comp.orphans(&room.room_id, &threads);
+        if orphans.is_empty() {
+            return;
+        }
+        ui.add_space(8.0);
+        let top = ui.cursor().top();
+        ui.painter().hline(ui.max_rect().x_range(), top, Stroke::new(1.0, p.border));
+        Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                ui.label(RichText::new(format!("{}: {}", tr("Rascunhos de conversas removidas"), orphans.len())).size(14.0).color(p.muted_fg));
+                for (thread, _) in &orphans {
+                    let b = ui.add(crate::ds::button::Button::new(format!("{}: {thread}", tr("Revisar rascunho"))).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Sm));
+                    self.hits.entry("orphan_review".into()).or_insert(b.rect);
+                    if b.clicked() {
+                        self.comp.review = Some((thread.clone(), String::new()));
+                    }
+                }
+            });
+        });
+    }
+
+    /// "Revisar rascunho" (OrphanDrafts.svelte's Dialog): what the draft held, read-only (8 rows, "Rascunho original"),
+    /// a line for the copy's outcome, then Copiar (outline) and Descartar rascunho (destructive). Nothing is sent.
+    fn orphan_review(&mut self, ctx: &egui::Context, _p: &Palette) {
+        let Some((thread, notice)) = self.comp.review.clone() else { return };
+        let Some(room) = self.room_id.clone() else { return };
+        // the room's threads not read yet: every draft would look orphaned (it waits)
+        if !self.room.as_ref().and_then(|r| r.live.as_ref()).is_some_and(|l| l.threads_known) {
+            return;
+        }
+        // the draft went (discarded elsewhere, or its thread came back): the dialog closes
+        let threads: Vec<String> = self.room.as_ref().map(|r| r.epics.iter().map(|e| e.id.clone()).collect()).unwrap_or_default();
+        let threads: Vec<&str> = threads.iter().map(String::as_str).collect();
+        if !self.comp.orphans(&room, &threads).iter().any(|(t, _)| *t == thread) {
+            self.comp.review = None;
+            return;
+        }
+        let mut text = self.comp.review_text(&room, &thread);
+        let (mut copy, mut discard) = (false, false);
+        let shown = crate::ds::dialog::Dialog::new("orphan_review")
+            .title(tr("Revisar rascunho"))
+            .description(tr("A conversa original não está disponível. Copie ou descarte este rascunho local. Nada será enviado ou movido. Descartar não desfaz um upload ou uma mensagem já enviada."))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 20.0;
+                // read-only: what is typed into it is thrown away each frame
+                crate::ds::input::Input::area(&mut text).id(egui::Id::new("orphan_text")).rows(8).width(ui.available_width()).show(ui);
+                if !notice.is_empty() {
+                    ui.label(RichText::new(&notice).size(14.0).color(crate::ds::colors(ui.ctx()).muted_foreground));
+                }
+                crate::ds::dialog::footer(ui, |ui| {
+                    discard = ui.add(crate::ds::button::Button::new(tr("Descartar rascunho")).variant(crate::ds::button::Variant::Destructive)).clicked();
+                    copy = ui.add(crate::ds::button::Button::new(tr("Copiar")).variant(crate::ds::button::Variant::Outline)).clicked();
+                });
+            });
+        if copy {
+            ctx.copy_text(self.comp.review_text(&room, &thread));
+            self.comp.review = Some((thread.clone(), tr("Copiado").into()));
+        }
+        if discard {
+            self.comp.discard(&room, &thread);
+            self.comp.review = None;
+        } else if shown.close {
+            self.comp.review = None;
+        }
+    }
+
     /// The attachments (AttachmentCards.svelte): `px-2 pt-2 gap-2` above the row, one 128 px card each (rounded-control
     /// bg-card p-2 shadow-edge, gap-1): an image's 80 px preview (rounded-sm, cover) or a file icon, the name (text-xs,
     /// wrapping), its status (muted), and a 24 px round × at the top right (bg-card shadow-edge).
     fn chips(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let mut remove = None;
+        let (mut remove, mut retry) = (None, None);
         let (c, dark) = (crate::ds::colors(ui.ctx()), crate::ds::is_dark(ui.ctx()));
         Frame::new().inner_margin(Margin { left: 8, right: 8, top: 8, bottom: 0 }).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -1144,14 +1454,19 @@ impl App {
                 for f in &self.comp.files {
                     let text_w = 112.0;
                     let name = ui.painter().layout(f.name.clone(), FontId::proportional(14.0), p.foreground, text_w);
-                    let (status, sc) = match &f.state {
-                        Up::Uploading => (tr("Enviando…").to_string(), p.muted_fg),
-                        Up::Ready(_) => (tr("Pronto").to_string(), p.muted_fg),
-                        Up::Failed(e) => (e.clone(), p.destructive),
+                    // role=status text-muted-foreground, an error's words too (composerError); the app's 14 px
+                    let status = match &f.state {
+                        Up::Uploading => tr("Enviando…").to_string(),
+                        Up::Ready(_) => tr("Pronto").to_string(),
+                        Up::Failed(e) => crate::outbox::upload_error_text(e),
                     };
-                    let status = ui.painter().layout(status, FontId::proportional(12.0), sc, text_w);
+                    let sc = p.muted_fg;
+                    let status = ui.painter().layout(status, FontId::proportional(14.0), sc, text_w);
                     let lead = if f.thumb.is_some() { 80.0 } else { 16.0 };
-                    let h = 8.0 + lead + 4.0 + name.size().y + 4.0 + status.size().y + 8.0;
+                    // after an error, Button sm outline "Tentar novamente" (gap-1, the card's width)
+                    let can_retry = matches!(f.state, Up::Failed(_)) && f.source.is_some();
+                    let again_h = if can_retry { 4.0 + crate::ds::button::Size::Sm.height() } else { 0.0 };
+                    let h = 8.0 + lead + 4.0 + name.size().y + 4.0 + status.size().y + again_h + 8.0;
                     let (r, _) = ui.allocate_exact_size(vec2(128.0, h), Sense::hover());
                     crate::ds::elevation::paint_outer(ui.painter(), r, radius::CONTROL, &crate::ds::elevation::edge(dark, c));
                     ui.painter().rect_filled(r, radius::CONTROL, p.card);
@@ -1170,7 +1485,20 @@ impl App {
                     y += lead + 4.0;
                     let nh = name.size().y;
                     ui.painter().galley(pos2(r.left() + 8.0, y), name, p.foreground);
+                    let sh = status.size().y;
                     ui.painter().galley(pos2(r.left() + 8.0, y + nh + 4.0), status, sc);
+                    if can_retry {
+                        // Button sm outline, rounded-full, the card's inner width (112 px): its label is wider and
+                        // spills past it centred, as the web's does (an egui Button would grow to the label)
+                        let at = egui::Rect::from_min_size(pos2(r.left() + 8.0, y + nh + 4.0 + sh + 4.0), vec2(112.0, crate::ds::button::Size::Sm.height()));
+                        let b = ui.interact(at, egui::Id::new(("attach_retry", f.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        ui.painter().rect(at, radius::FULL, if b.hovered() { p.accent } else { p.card }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                        ui.painter().text(at.center(), Align2::CENTER_CENTER, tr("Tentar novamente"), crate::ds::font(14.0, crate::ds::weight::MEDIUM), p.foreground);
+                        self.hits.entry("attachment_retry".into()).or_insert(at);
+                        if b.clicked() {
+                            retry = Some(f.id);
+                        }
+                    }
                     // IconButton icon-xs: absolute right-1 top-1, rounded-full bg-card shadow-edge
                     let x = egui::Rect::from_min_size(pos2(r.right() - 4.0 - 24.0, r.top() + 4.0), Vec2::splat(24.0));
                     let xr = ui.interact(x, egui::Id::new(("unattach", f.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Remover anexo"));
@@ -1187,6 +1515,75 @@ impl App {
         if let Some(id) = remove {
             self.comp.files.retain(|f| f.id != id);
         }
+        if let Some(id) = retry {
+            self.comp.retry_upload(&self.nav.jobs, id);
+        }
+    }
+
+    /// A Markdown shortcut or a URL pasted over the selection (mdkeys.rs), before the field reads the events: the
+    /// text changes and the selection lands where the web's does. The field shows a view of the draft (a link to this
+    /// app as its chip): the selection is mapped to the draft and back.
+    fn markdown_keys(&mut self, ctx: &egui::Context, id: egui::Id) {
+        let Some(st) = egui::TextEdit::load_state(ctx, id) else { return };
+        let Some(r) = st.cursor.char_range() else { return };
+        let (_, tokens) = view_of(&self.draft, &field_links(&self.draft));
+        let (a, b) = (to_stored(&tokens, r.secondary.index.0), to_stored(&tokens, r.primary.index.0));
+        let mut edit: Option<Option<mdkeys::MarkEdit>> = None;
+        let draft = &self.draft;
+        ctx.input_mut(|i| {
+            let mods = i.modifiers;
+            i.events.retain(|e| {
+                if edit.is_some() {
+                    return true;
+                }
+                match e {
+                    // egui-winit turns ⌘X into Cut before any key event, Shift or not: ⌘⇧X is the strikethrough
+                    egui::Event::Cut if mods.command && mods.shift && !mods.alt => {
+                        edit = Some(mdkeys::apply(mdkeys::Shortcut::Mark("~~"), draft, a, b));
+                        false
+                    }
+                    egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => match mdkeys::shortcut_for(*key, *physical_key, *modifiers) {
+                        Some(s) => {
+                            edit = Some(mdkeys::apply(s, draft, a, b));
+                            false
+                        }
+                        None => true,
+                    },
+                    egui::Event::Paste(text) if a != b => match mdkeys::link_edit(draft, a, b, text) {
+                        Some(e) => {
+                            edit = Some(Some(e));
+                            false
+                        }
+                        None => true,
+                    },
+                    _ => true,
+                }
+            })
+        });
+        let Some(Some(e)) = edit else { return };
+        self.format_edit(ctx, id, e);
+    }
+
+    /// A button of the formatting bar: its shortcut on the field's selection (kept while the press took the focus).
+    fn format(&mut self, ctx: &egui::Context, id: egui::Id, s: mdkeys::Shortcut) {
+        let Some(r) = egui::TextEdit::load_state(ctx, id).and_then(|st| st.cursor.char_range()) else { return };
+        let (_, tokens) = view_of(&self.draft, &field_links(&self.draft));
+        let (a, b) = (to_stored(&tokens, r.secondary.index.0), to_stored(&tokens, r.primary.index.0));
+        if let Some(e) = mdkeys::apply(s, &self.draft, a, b) {
+            self.format_edit(ctx, id, e);
+        }
+    }
+
+    /// `e` made on the draft; the selection where it says, through the field's view.
+    fn format_edit(&mut self, ctx: &egui::Context, id: egui::Id, e: mdkeys::MarkEdit) {
+        self.draft = mdkeys::edited(&self.draft, &e);
+        let (s0, s1) = e.selection;
+        let (view, tokens) = view_of(&self.draft, &field_links(&self.draft));
+        select(ctx, id, to_view(&tokens, s0), to_view(&tokens, s1));
+        // the field's "changed from outside" check would put the caret back: this edit placed it
+        (self.comp.last_draft, self.comp.last_view) = (self.draft.clone(), view);
+        self.comp.caret = s1;
+        self.comp.closed_for = None;
     }
 
     /// The composer's emoji picker (`emoji_popover` over the 🙂); a pick goes in at the caret.
@@ -1268,6 +1665,102 @@ pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, 
     (pick, shown.dismissed)
 }
 
+/// Sends a file to the room as the person; the answer comes back as `Ev::Uploaded(id, …)`. `bytes` is shared with
+/// the card's copy for "Tentar novamente", not copied.
+fn upload(jobs: &jobs::Jobs, id: u64, room: &str, name: String, mime: &'static str, bytes: bytes::Bytes) {
+    let room = room.to_string();
+    jobs.write(Job::Upload(id), jobs::origin(), move |p| p.upload(&room, &name, mime, bytes));
+}
+
+/// The files copied in Finder / Explorer (a paste of them attaches them, as the web's clipboardData.files).
+fn clipboard_files() -> Vec<std::path::PathBuf> {
+    arboard::Clipboard::new().ok().and_then(|mut c| c.get().file_list().ok()).unwrap_or_default()
+}
+
+/// The formatting bar over the selection (no such bar on the web, whose field only lists the shortcuts: Rafael's
+/// design): the DS popover, compact (`p-1`, the content's width), 8 above the selection's first line, with the DS
+/// IconButtons (ghost, icon-sm) in two groups split by a 1 px `border` rule; each one's tooltip is its label and its
+/// shortcut's keys. Returns the button clicked and whether the pointer is on the bar.
+fn format_bar(ctx: &egui::Context, at: egui::Rect, hits: &mut crate::Hits) -> (Option<mdkeys::Shortcut>, bool) {
+    let c = crate::ds::colors(ctx);
+    let mut pick = None;
+    let shown = crate::ds::popover::Popover::new(egui::Id::new("format_bar"), at)
+        .side(crate::ds::float::Side::Top, 8.0)
+        .width(None)
+        .pad(vec2(4.0, 4.0))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (g, group) in mdkeys::toolbar().into_iter().enumerate() {
+                    if g > 0 {
+                        // shrink-0 w-px h-4 bg-border, mx-1
+                        let (r, _) = ui.allocate_exact_size(vec2(9.0, 28.0), Sense::hover());
+                        ui.painter().vline(r.center().x, egui::Rangef::new(r.center().y - 8.0, r.center().y + 8.0), Stroke::new(1.0, c.border));
+                    }
+                    for (s, label, keys) in group {
+                        let icon = match s {
+                            mdkeys::Shortcut::Mark("**") => Icon::Bold,
+                            mdkeys::Shortcut::Mark("_") => Icon::Italic,
+                            mdkeys::Shortcut::Mark("__") => Icon::Underline,
+                            mdkeys::Shortcut::Mark("~~") => Icon::Strikethrough,
+                            mdkeys::Shortcut::Mark(_) => Icon::Code,
+                            mdkeys::Shortcut::Quote => Icon::TextQuote,
+                            mdkeys::Shortcut::CodeBlock => Icon::SquareCode,
+                            mdkeys::Shortcut::Link => Icon::Link,
+                        };
+                        let b = crate::ds::button::Button::icon(icon, tr(label)).tip(crate::ds::tooltip::Tip::new(tr(label)).keys(keys)).show(ui);
+                        hits.insert(format!("format_{}", label.to_lowercase()), b.rect);
+                        if b.clicked() {
+                            pick = Some(s);
+                        }
+                    }
+                }
+            });
+        });
+    hits.insert("format_bar".into(), shown.rect);
+    let hover = ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| shown.rect.contains(p)) || (i.pointer.any_down() && i.pointer.press_origin().is_some_and(|p| shown.rect.contains(p))));
+    (pick, hover)
+}
+
+/// The field's look of `range` under the Markdown pieces that hold it (md::field_marks): a typed mark muted, its text
+/// bold, italic, underlined, struck, monospace on muted, a link's label in the link colour, a quote muted.
+fn field_format(md: &[(Range<usize>, crate::md::FieldMark)], range: Range<usize>, plain: &egui::TextFormat, font: &FontId, p: &Palette) -> egui::TextFormat {
+    use crate::md::FieldMark;
+    let mut f = plain.clone();
+    let size = font.size;
+    let (mut bold, mut italic) = (false, false);
+    for (_, m) in md.iter().filter(|(r, _)| r.start <= range.start && range.end <= r.end) {
+        match m {
+            FieldMark::Marker => f.color = p.muted_fg,
+            FieldMark::Bold => bold = true,
+            FieldMark::Italic => italic = true,
+            FieldMark::Underline => f.underline = Stroke::new(1.0, f.color),
+            FieldMark::Strike => f.strikethrough = Stroke::new(1.0, f.color),
+            // monospace; no chip: the field is already bg-muted
+            FieldMark::Code => f.font_id = FontId::monospace(size),
+            FieldMark::Link => f.color = p.link,
+            FieldMark::Quote => f.color = p.muted_fg,
+        }
+    }
+    // a mark's own characters stay muted over whatever holds them
+    if md.iter().any(|(r, m)| *m == FieldMark::Marker && r.start <= range.start && range.end <= r.end) {
+        f.color = p.muted_fg;
+    }
+    if f.font_id.family != egui::FontFamily::Monospace {
+        if italic {
+            f.font_id = crate::ds::italic(size);
+        } else if bold {
+            f.font_id = crate::md::bold(size);
+        }
+    }
+    for s in [&mut f.underline, &mut f.strikethrough] {
+        if s.width > 0.0 {
+            s.color = f.color;
+        }
+    }
+    f
+}
+
 /// The clipboard's image as PNG, when it holds an image and no text (text pastes into the field as usual).
 #[cfg(any(target_os = "macos", windows))]
 fn clipboard_png() -> Option<Vec<u8>> {
@@ -1286,22 +1779,7 @@ fn clipboard_png() -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::applinks::FoundThread;
-
-    #[test]
-    fn a_post_that_did_not_go_comes_back_to_its_own_composer_only_when_empty() {
-        let mut c = Composer::default();
-        let mut draft = String::new();
-        c.switch("r1:main", &mut draft);
-        // the item's composer (another room) on screen: the open room's text goes to its parked draft
-        c.restore("r2:e7", "do item".into(), &mut draft);
-        assert_eq!(draft, "");
-        c.restore("r1:main", "da sala".into(), &mut draft);
-        assert_eq!(draft, "da sala");
-        c.restore("r1:main", "outra".into(), &mut draft);
-        assert_eq!(draft, "da sala", "a composer with text keeps it");
-        c.switch("r2:e7", &mut draft);
-        assert_eq!(draft, "do item");
-    }
+    use serde_json::json;
 
     #[test]
     fn hash_lists_rooms_then_threads_of_all_rooms() {
@@ -1339,6 +1817,97 @@ mod tests {
         assert_eq!(mime_for("Print 1.PNG"), Some("image/png"));
         assert_eq!(mime_for("x.exe"), None);
         assert_eq!(fold("João"), "joao");
+        assert_eq!(file_issue("a.exe", 3), Some("type"));
+        assert_eq!(file_issue("a.png", 0), Some("empty"));
+        assert_eq!(file_issue("a.png", MAX_BYTES + 1), Some("size"));
+        assert_eq!(file_issue("a.mp3", MAX_BYTES + 1), None);
+        assert_eq!(crate::outbox::error_text("file-size: a.png"), format!("a.png: {}", tr("Arquivo maior que o limite: 10MB, ou 50MB para áudio.")));
+    }
+
+    #[test]
+    fn each_thread_keeps_its_draft_and_reply() {
+        let mut c = Composer::default();
+        let (mut text, mut reply) = (String::new(), None);
+        c.switch("r:main", &mut text, &mut reply);
+        (text, reply) = ("na sala".into(), Some(7));
+        c.switch("r:e1", &mut text, &mut reply);
+        assert_eq!((text.as_str(), reply), ("", None), "a new thread starts empty");
+        text = "na thread".into();
+        c.switch("r:main", &mut text, &mut reply);
+        assert_eq!((text.as_str(), reply), ("na sala", Some(7)));
+        c.switch("r:e1", &mut text, &mut reply);
+        assert_eq!((text.as_str(), reply), ("na thread", None));
+        // an emptied draft is forgotten
+        text.clear();
+        c.switch("r:main", &mut text, &mut reply);
+        assert!(!c.drafts.contains_key("r:e1"));
+    }
+
+    #[test]
+    fn drafts_of_removed_threads_are_orphans() {
+        let mut c = Composer::default();
+        let (mut text, mut reply) = (String::new(), None);
+        for (k, t) in [("r:gone", "perdido"), ("r:e1", "vivo"), ("r:main", "sala"), ("x:gone2", "outra sala")] {
+            c.switch(k, &mut text, &mut reply);
+            text = t.into();
+        }
+        c.switch("r:main", &mut text, &mut reply);
+        let o = c.orphans("r", &["e1"]);
+        assert_eq!(o.iter().map(|(t, d)| (t.as_str(), d.text.as_str())).collect::<Vec<_>>(), [("gone", "perdido")]);
+        assert_eq!(c.review_text("r", "gone"), "Thread: gone\n\nperdido");
+        c.discard("r", "gone");
+        assert!(c.orphans("r", &["e1"]).is_empty());
+    }
+
+    #[test]
+    fn a_draft_of_files_only_is_kept_and_can_be_an_orphan() {
+        let mut c = Composer::default();
+        let (mut text, mut reply) = (String::new(), None);
+        c.switch("r:gone", &mut text, &mut reply);
+        c.restore(&[json!({"id": "f1", "name": "a.png", "type": "image/png", "size": 3})]);
+        c.switch("r:main", &mut text, &mut reply);
+        assert!(!c.draft_empty("r:gone"));
+        assert_eq!(c.orphans("r", &[]).len(), 1);
+        c.switch("r:gone", &mut text, &mut reply);
+        assert_eq!(c.files.len(), 1);
+    }
+
+    #[test]
+    fn a_refusal_for_another_thread_becomes_its_draft() {
+        let mut c = Composer::default();
+        let (mut text, mut reply) = (String::new(), None);
+        c.switch("r:main", &mut text, &mut reply);
+        text = "aberto".into();
+        assert!(c.draft_empty("r:e1"));
+        c.keep_draft("r:e1", "recusada".into(), Some(7), &[json!({"id": "f1", "name": "a.pdf"})]);
+        assert!(!c.draft_empty("r:e1"));
+        assert_eq!((text.as_str(), c.files.len()), ("aberto", 0), "the open composer stays as it was");
+        c.switch("r:e1", &mut text, &mut reply);
+        assert_eq!((text.as_str(), reply, c.files.len()), ("recusada", Some(7), 1));
+    }
+
+    #[test]
+    fn a_failed_upload_keeps_its_file_to_try_again() {
+        let mut c = Composer::default();
+        let bytes = bytes::Bytes::from_static(&[1, 2, 3]);
+        c.files.push(Attachment { id: 1, name: "a.png".into(), state: Up::Uploading, thumb: None, source: Some(("r".into(), "image/png", bytes)) });
+        c.uploaded(1, Err("error sending request: operation timed out".into()));
+        assert!(matches!(&c.files[0].state, Up::Failed(e) if e == "timeout"));
+        assert!(c.files[0].source.is_some(), "kept for Tentar novamente");
+        assert_eq!(crate::outbox::upload_error_text("timeout"), tr("O upload não foi confirmado. Confira os arquivos antes de tentar novamente."));
+        c.uploaded(1, Ok(json!({"id": "f1", "name": "a.png"})));
+        assert!(matches!(c.files[0].state, Up::Ready(_)) && c.files[0].source.is_none(), "the room has it: no copy kept");
+        c.files[0].state = Up::Uploading;
+        c.uploaded(1, Ok(json!({})));
+        assert!(matches!(&c.files[0].state, Up::Failed(e) if crate::outbox::upload_error_text(e) == tr("O upload falhou. Tente novamente.")), "no raw \"failed\"");
+    }
+
+    #[test]
+    fn at_most_64_drafts_the_oldest_go() {
+        let all: HashMap<String, Draft> = (0..70).map(|i| (format!("r:{i}"), Draft { text: "x".into(), reply: None, at: i })).collect();
+        let k = kept(all);
+        assert_eq!(k.len(), MAX_DRAFTS);
+        assert!(!k.contains_key("r:5") && k.contains_key("r:6") && k.contains_key("r:69"));
     }
 
     #[test]
