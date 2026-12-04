@@ -190,7 +190,7 @@ impl Probe {
             "thread_card_opens" => at("thread_card").map(click),
             "message_hover_toolbar" => at("message").map(|m| vec![vec![Event::PointerMoved(m)], vec![], vec![]]),
             // the app checks wait for their targets in `flow` (None here keeps the probe waiting)
-            "write_app_post" | "app_pin_opens" => None,
+            "write_app_post" | "app_pin_opens" | "embed_ask" | "write_embed_allow" => None,
             // folders.rs: the first room alone on the rail dragged onto the middle of the first folder (joins it)
             "write_rail_folder" => at("rail_loose").zip(at("rail_folder")).map(|(a, b)| drag_to(a, b)),
             _ => Some(vec![]),
@@ -309,6 +309,11 @@ impl Probe {
             // MCP Apps bridge (bridge.rs): once the room app shows the room (it pressed its post button), allow the
             // question; a pinned app's row in the sidebar opens it
             "write_app_post" => hits.contains_key("app_ready").then(|| [tap("app_allow"), wait(30)].concat()),
+            // a message's embed (embeds.rs): laid out and sized; its button pressed (`#ok`, by script): its question;
+            // Permitir: the post goes, as the person
+            "embed_inline" => Some(wait(120)),
+            "embed_ask" => hits.contains_key("embed_allow").then(|| wait(10)),
+            "write_embed_allow" => hits.contains_key("embed_allow").then(|| [wait(40), tap("embed_allow"), wait(60)].concat()),
             "app_pin_opens" => hits.contains_key("pin_app").then(|| [tap("pin_app"), wait(30)].concat()),
             "write_rail_folder" => script.clone().map(|s| [steps(s), wait(10)].concat()),
             w if w.starts_with("write_") || w == "message_history" => Some(crate::actions::probe_script(w)),

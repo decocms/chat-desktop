@@ -1494,6 +1494,8 @@ impl App {
                     None => {}
                 }
             }
+            // an embed runs inline with the room tools (main.rs lays it out on its own line, embeds.rs); where it can't
+            // (no inline webview here), its card
             files::Kind::Image | files::Kind::Embed | files::Kind::Other => {
                 // any other file (web data-file-card): the body and ⤢ open the large viewer, which shows what it can
                 // (a PDF, a CSV, an image) and offers the rest as "Baixar / abrir arquivo"
