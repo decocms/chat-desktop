@@ -268,6 +268,8 @@ impl Probe {
             "write_app_post" => hits.contains_key("app_ready").then(|| [tap("app_allow"), wait(30)].concat()),
             "app_pin_opens" => hits.contains_key("pin_app").then(|| [tap("pin_app"), wait(30)].concat()),
             "write_rail_folder" => script.clone().map(|s| [steps(s), wait(10)].concat()),
+            // call_ui.rs: the sidebar's "Entrar na call" once the web is in the call; the rest is the call's own driver
+            "write_call_audio" => hits.contains_key("call_join").then(|| [tap("call_join"), wait(3)].concat()),
             w if w.starts_with("write_") => Some(crate::actions::probe_script(w)),
             // the doc side (doc_edit.rs, board.rs): these write to the bench's local room, as the web's checks do
             "doc_edit_saves" => Some([tap("doc_edit"), wait(5), tap("doc_editor"), text(" Editado pelo desktop"), wait(40), tap("doc_edit"), wait(10)].concat()),

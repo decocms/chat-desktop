@@ -564,14 +564,40 @@ In this repo:
   changed, pane closed, editing, an app in the pane) drops the webview and keeps the HTML (`sweep_doc_apps`, `park`).
   "▶ Abrir" stays only when fetching or building the embed fails. Bench states `docapp-light`/`docapp-dark`. A doc with
   dashboards or embedded apps gets half the window (up to 720 pt). Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
-- Calls (spike, cargo feature `calls`, off by default: normal and release builds don't have it): LiveKit's `libwebrtc`
-  crate (Google libwebrtc) as the WebRTC engine, for the Cloudflare Realtime SFU (no LiveKit server). `src/call.rs` is
-  only `deco-chat-desktop call-engine` (builds an SFU-shaped PeerConnection, prints its offer); `examples/call_loopback.rs`
-  connects two PeerConnections in one process and checks that audio flows (synthetic tone or `--wav`; the real mic only
-  with `--mic`) and that the APM cancels echo (`--apm`). `build.rs` adds `-ObjC` on macOS for it; Windows needs
-  `RUSTFLAGS=-C target-feature=+crt-static`; Linux needs clang ≥ 21 (`CC`/`CXX`) and glib headers. The build downloads
-  the prebuilt libwebrtc (110–280 MB zip from livekit/rust-sdks releases) into the target dir. `.github/workflows/calls.yml`
-  runs it on the three systems.
+- Calls (phase 1: join and leave a room's call, two-way audio, mute), as the web's web/features/call against the same
+  server: decocms/chat's `/api/books/<id>/call/{join,tracks,answer,close,leave}` as the person (src/calls.ts: the Worker
+  holds the Cloudflare Realtime SFU's secret), the room's `call` event (`/realtime` live, for the rooms shown and the
+  call you are in), `call.get` (every 30 s and after a reconnect/resync while in a call) and the commands `call.mute`,
+  `call.beat` (every 30 s: the room drops a session silent for 150 s), `call.usage`, `call.leave`. Who: /api/me
+  `flags.calls` (decocms/chat `NATIVE_CALLS`, off by default; missing = off), or `DECO_CALLS=1` in a scripted run.
+  `src/call/mod.rs` (always built): the event read leniently, the view, session.ts's `planTracks` and `withDtx`.
+  `src/call/api.rs`: the routes (`Api` trait; `Http` over person.rs). `src/call/hub.rs`: the app's one call (it outlives
+  the room on screen; joining another room's call leaves the first) and session.ts's state machine (join: mic, room
+  session, PeerConnection, push the mic with DTX asked and 32 kbps, then in: mute + beat said, sync pulls the others'
+  `mic` and `screenaudio`; a pulled track the SFU didn't give is asked again in 3 s; the room no longer listing your
+  session = dropped; an epoch drops late steps; leave = the route, else `call.leave`), on a thread of its own, with
+  the commands on an ordered sender thread; libwebrtc's callbacks only send it a message. Its tests run it against a
+  loopback stand-in of the routes in every CI build. `src/call/media.rs` (cargo feature `calls`): LiveKit's `libwebrtc`
+  crate (Google libwebrtc; no LiveKit server): STUN `stun.cloudflare.com:3478`, the default microphone and output
+  through the platform ADM with AEC/NS/AGC on; macOS asks the microphone permission (AVCaptureDevice; Info.plist's
+  NSMicrophoneUsageDescription in bundle.sh), refused or no input device = the "Não consegui usar o microfone." card with
+  "Libere o acesso em Ajustes do Sistema" (Windows: Configurações). Scripted runs never open a device: the voice is
+  `DECO_CALL_AUDIO=<16-bit WAV>` (looped) or silence, nothing is played. `src/call_ui.rs`: the top bar's phone
+  ("Iniciar chamada" / "Ligar para {name}" after the tabs while the call is empty; the green phone with the count before
+  them, "Entrar na call: …" / "Voltar para a call"), the sidebar's "Na call · n" row with faces and "Entrar na call"
+  above the threads (not in a DM), and the panel over the foot (Na call / Conectando… / Reconectando…, where, Sair da
+  call, the microphone, who is in it), or what ended the call. Built without the feature, a join opens the room in the
+  browser. Quitting hangs up (3 s at most). `DECO_CALL_DEMO=joining|in|muted|reconnecting|mic|failed|dropped` draws a
+  call with no call (screenshots). `deco-chat-desktop call-engine` builds an SFU-shaped PeerConnection and prints its
+  offer; `examples/call_loopback.rs` connects two in one process (tone or `--wav`; the real mic only with `--mic`; `--apm`).
+  Build: `scripts/webrtc.sh <target>` fetches the prebuilt libwebrtc of the locked crate (livekit/rust-sdks
+  `webrtc-a545de4`) and checks its pinned SHA-256; give its path as `LK_CUSTOM_WEBRTC` (else webrtc-sys downloads it
+  unchecked). `build.rs` adds `-ObjC` on macOS; Windows needs `RUSTFLAGS=-C target-feature=+crt-static`; Linux clang ≥ 21
+  (`CC`/`CXX`) and glib headers. `.github/workflows/calls.yml` tests and builds it on the three systems; release.yml
+  has the same steps behind `CALLS: "false"` (releases ship without it until it is done; `APP_FEATURES=calls` for
+  bundle.sh / package.sh). `bun bench/call.ts` (needs `DECO_BENCH_SFU_APP_ID` / `DECO_BENCH_SFU_TOKEN`, else it says
+  SKIP): the web (ana, a WAV for a mic) and this app (bia, `DECO_PROBE=write_call_audio`) in one call, each must hear the
+  other; mute and Sair checked on `call.get`.
 
 ## Known limits (v0.1)
 - Without a person session reads go through `/mcp` with the CLI session (40 newest messages, no receipts/acks/presence).
@@ -615,6 +641,11 @@ In this repo:
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
   is not there, and the web's foot is an accordion now (the desktop keeps its popover).
 - Dates ("Hoje", weekdays) stay Portuguese.
+- Calls (phase 1, feature `calls`, off in releases): audio only (no camera, screen, stage, recording consent, ringing,
+  hold music, transcript or the call lines' "Entrar": PR #57 draws the call lines); default devices only (no picker, no
+  device change mid-call); "Voltar para a call" opens the call's room (no stage); a call always starts recorded where the
+  room records (no "Call sem gravar"); libwebrtc giving up on the connection ends the call (the web keeps it until the
+  room drops it); the bench needs an SFU app's credentials, so CI checks the engine and the state machine, not a real call.
 - Emoji in text: a sequence the font draws as several glyphs (👨‍👩‍👧, 🇧🇷) is drawn one emoji wide and the rest of its
   line slides left, but wrapping, the caret and selection keep the font's wider spacing after it; emoji in code
   spans are sized from Inter's metrics (a few % off).
@@ -718,6 +749,10 @@ DECO_ORIGIN=http://127.0.0.1:8797 DECO_NO_BROWSER=1 cargo run -- post-me …  # 
 DECO_PERSON_FILE=/tmp/p.json DECO_ORIGIN=… cargo run   # live as the person from that file session
 DECO_LIVE=0 cargo run                                  # force /mcp polling
 cargo run --release --features calls --example call_loopback -- --secs 15 --apm   # calls spike: two peers, audio + APM
+DECO_CALL_DEMO=in DECO_THEME=dark HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 \
+  DECO_ROOM=x DECO_SKELETON=1 DECO_SCREENSHOT=/tmp/call.png cargo run     # the call panel with no call (joining|in|muted|mic…)
+LK_CUSTOM_WEBRTC=$(scripts/webrtc.sh aarch64-apple-darwin) cargo run --features calls   # with the call engine
+cargo test --features calls                           # + the engine's own tests (two PeerConnections, a file's voice)
 cargo test
 ```
 Keep `cargo build` warning-free and `cargo test` green.

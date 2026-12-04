@@ -7,8 +7,9 @@ import { $ } from "bun";
 
 export type Ref = { base: string; started: boolean; ensureUp(): Promise<void>; stop(): Promise<void> };
 
-/** Exports `src` at `gitRef` into `dir` once (node_modules linked), then runs it on `port` unless something answers there. */
-export async function startRef(o: { port: number; dir: string; src?: string; gitRef?: string; log: string; base?: string }): Promise<Ref> {
+/** Exports `src` at `gitRef` into `dir` once (node_modules linked), then runs it on `port` unless something answers there.
+ *  `vars`: more of the Worker's .dev.vars for this run (bench/call.ts: the SFU app's), never kept for the next. */
+export async function startRef(o: { port: number; dir: string; src?: string; gitRef?: string; log: string; base?: string; vars?: Record<string, string> }): Promise<Ref> {
   const { port, dir, log } = o;
   const base = o.base ?? `http://127.0.0.1:${port}`;
   const up = () => fetch(`${base}/api/me`).then((r) => r.ok, () => false);
@@ -42,7 +43,8 @@ export async function startRef(o: { port: number; dir: string; src?: string; git
     await freePorts();
     const vars = join(dir, ".dev.vars");
     const keep = readFileSync(vars, "utf8").split("\n").filter((l) => /^(DEV_EMAIL|SESSION_SECRET)=/.test(l));
-    writeFileSync(vars, [...keep, "MODEL_JUDGE=fixture/embed-review", `DECISION_API=http://127.0.0.1:${port + 2000}/api/alpha/decisions`, ""].join("\n"));
+    const extra = Object.entries(o.vars ?? {}).map(([k, v]) => `${k}=${v}`);
+    writeFileSync(vars, [...keep, "MODEL_JUDGE=fixture/embed-review", `DECISION_API=http://127.0.0.1:${port + 2000}/api/alpha/decisions`, ...extra, ""].join("\n"), { mode: 0o600 });
     // the export's dev host must be this port (OAuth and the socket check it)
     const wr = join(dir, "wrangler.jsonc");
     writeFileSync(wr, readFileSync(wr, "utf8").replace(/("port": )\d+/, `$1${port}`).replace(/127\.0\.0\.1:\d+/g, `127.0.0.1:${port}`));
