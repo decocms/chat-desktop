@@ -8,7 +8,7 @@
 //! server's `state` shape and handed to the UI as the same `api::Room` that read_room fills, plus `Room::live`
 //! (receipts, acks, presence, paging).
 
-use crate::api::{Epic, Message, Room, RoomRef, Task};
+use crate::api::{Epic, Message, Prod, Room, RoomRef, Task};
 use crate::person::{Person, Socket};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -292,6 +292,8 @@ struct WEpic {
     /// When its thread last spoke (ms).
     #[serde(default)]
     last: Option<f64>,
+    #[serde(default)]
+    prod: Option<Prod>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -369,6 +371,8 @@ impl Wire {
                     pinned: e.pinned.unwrap_or(false),
                     created: e.created,
                     last: e.last,
+                    done: e.done.unwrap_or(false),
+                    prod: e.prod.clone(),
                 })
                 .collect(),
             messages: self.messages.iter().filter(shown).map(|m| self.message(m, &by_id)).collect(),

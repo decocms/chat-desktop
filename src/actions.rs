@@ -266,7 +266,8 @@ impl App {
             return rect;
         }
         let mut act = None;
-        egui::Area::new(egui::Id::new(("toolbar", m.id))).order(egui::Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), |ui| {
+        // Middle: over the list, under every popover and menu (Foreground: "Visto por", the picker, ⋯, cards)
+        egui::Area::new(egui::Id::new(("toolbar", m.id))).order(egui::Order::Middle).fixed_pos(rect.min).show(ui.ctx(), |ui| {
             ui.set_min_size(rect.size()); // the layer takes the pointer only over what it holds
             let painter = ui.painter();
             painter.add(egui::epaint::RectShape::filled(rect.translate(vec2(0.0, 2.0)), 99.0, Color32::from_black_alpha(14)).with_blur_width(8.0));

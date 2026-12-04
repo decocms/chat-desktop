@@ -1678,6 +1678,7 @@ impl App {
             }
             "agent_hover_card" => out(self.hits.contains_key("agent_card"), format!("hover card drawn: {}", self.hits.contains_key("agent_card"))),
             "people_panel" => out(self.nav.side == Some(Side::People) && self.hits.contains_key("member"), format!("side: {:?}", self.nav.side)),
+            "notices_open" => out(self.open_notices.len() >= 2, format!("notices open: {}", self.open_notices.len())),
             "pins_open" => out(self.hits.contains_key("pins_add"), format!("Fixados open: {}", self.hits.contains_key("pins_add"))),
             "inbox_search_open" => out(self.inbox_search, format!("search open: {}", self.inbox_search)),
             "new_room_open" => out(matches!(self.nav.dialog, Some(Dialog::NewRoom { .. })), format!("dialog: {}", self.nav.dialog.is_some())),
