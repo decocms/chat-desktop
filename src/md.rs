@@ -57,6 +57,11 @@ pub fn set_epics(epics: impl Iterator<Item = (String, String)>) {
     EPICS.with(|e| *e.borrow_mut() = epics.collect());
 }
 
+/// A link clicked elsewhere (a card's button): taken like a message's (`take_click`).
+pub fn click(href: String) {
+    CLICKED.with(|c| *c.borrow_mut() = Some(href));
+}
+
 /// The link clicked in a message since the last call.
 pub fn take_click() -> Option<String> {
     CLICKED.with(|c| c.borrow_mut().take())

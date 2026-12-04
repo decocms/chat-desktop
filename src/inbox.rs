@@ -1075,6 +1075,11 @@ pub struct Inbox {
     pub at: usize,
     /// ✕ / Esc closed the right side until an item is picked.
     pub closed: bool,
+    /// The item shown last: when it leaves the list (answered, cleared) it stays open, with what you just sent,
+    /// until another is picked or it is closed (web HomeDesk `kept`, PO #5569).
+    pub kept: Option<Card>,
+    /// The open item is the kept one, gone from the list: it shows, with nothing left to act on (web `gone`).
+    pub gone: bool,
     /// Resolved here and not gone from the server's answer yet: `${book_id}/${ref}`.
     pub hidden: HashSet<String>,
     /// The Undo window: what ✓ took, and when it goes to the server.
@@ -1220,11 +1225,26 @@ impl Inbox {
     }
 
     /// The item open on the right: the chosen one; when it left the list, the one now at its place; else the first.
-    pub fn open<'a>(&self, order: &'a [Card]) -> Option<&'a Card> {
+    pub fn open<'a>(&'a self, order: &'a [Card]) -> Option<&'a Card> {
         if self.closed {
             return None;
         }
-        self.chosen.as_ref().and_then(|k| order.iter().find(|c| &c.key == k)).or_else(|| order.get(self.at.min(order.len().saturating_sub(1))))
+        let found = self.chosen.as_ref().and_then(|k| order.iter().find(|c| &c.key == k));
+        let kept = self.kept.as_ref().filter(|c| self.chosen.as_ref() == Some(&c.key));
+        found.or(kept).or_else(|| order.get(self.at.min(order.len().saturating_sub(1))))
+    }
+
+    /// Once a frame with the item open: a listed one is the one kept (and the chosen one, as the web's effect).
+    pub fn keep(&mut self, open: Option<&Card>, order: &[Card]) {
+        self.gone = open.is_some_and(|c| !order.iter().any(|o| o.key == c.key));
+        if let Some(c) = open.filter(|_| !self.gone) {
+            if self.kept.as_ref().is_none_or(|k| k != c) {
+                self.kept = Some(c.clone());
+            }
+            if self.chosen.as_deref() != Some(c.key.as_str()) {
+                self.chosen = Some(c.key.clone());
+            }
+        }
     }
     /// The asks picked with x, in the list's order (web `picked`).
     pub fn picked(&self, order: &[Card]) -> Vec<Card> {
@@ -1335,12 +1355,14 @@ impl Inbox {
     pub fn acted(&mut self, cmd: &Command, ok: bool, now: Instant) {
         self.acting.remove(&cmd.card);
         self.leaving.remove(&cmd.card);
-        if ok {
+        if ok && !cmd.hide.is_empty() {
             self.hidden.insert(cmd.hide.clone());
             self.sent.push((cmd.hide.clone(), now));
         }
         self.trace.push(format!("{} {}", if ok { "acted" } else { "refused" }, cmd.hide));
-        self.say(if ok { tr(cmd.notice) } else { tr("Não deu pra enviar. Tente de novo.") }, now);
+        if !ok || !cmd.notice.is_empty() {
+            self.say(if ok { tr(cmd.notice) } else { tr("Não deu pra enviar. Tente de novo.") }, now);
+        }
     }
 
     pub fn say(&mut self, text: &str, now: Instant) {
@@ -1413,7 +1435,7 @@ pub fn demo(now: f64) -> InboxResult {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -1616,7 +1638,7 @@ mod tests {
     }
 
     /// Every card of the demo, across the tabs and what Pra você folds.
-    fn demo_cards() -> Vec<Card> {
+    pub(crate) fn demo_cards() -> Vec<Card> {
         let l = lists(&demo(1e12), &HashSet::new());
         let all: Vec<Card> = l.foryou.iter().chain(&l.mentions).chain(&l.tasks).cloned().collect();
         all.iter().cloned().chain(all.iter().flat_map(|c| c.folded.clone())).collect()
@@ -1809,10 +1831,18 @@ mod tests {
         assert_eq!(inbox.open(&l.foryou).map(|c| &c.key), Some(&l.foryou[0].key), "the tab's first item");
         inbox.choose(&l.foryou, &l.foryou[2].key);
         assert_eq!(inbox.open(&l.foryou).map(|c| &c.key), Some(&l.foryou[2].key));
-        // resolved: the one under it opens
+        // resolved: it stays open (kept), with nothing to act on, until another is picked
+        let open = inbox.open(&l.foryou).cloned();
+        inbox.keep(open.as_ref(), &l.foryou);
+        assert!(!inbox.gone);
         inbox.resolve(&l.foryou[2], Instant::now());
         let after = inbox.lists();
-        assert_eq!(inbox.open(&after.foryou).map(|c| &c.key), Some(&l.foryou[3].key));
+        assert_eq!(inbox.open(&after.foryou).map(|c| &c.key), Some(&l.foryou[2].key));
+        let open = inbox.open(&after.foryou).cloned();
+        inbox.keep(open.as_ref(), &after.foryou);
+        assert!(inbox.gone);
+        inbox.choose(&after.foryou, &after.foryou[0].key);
+        assert_eq!(inbox.open(&after.foryou).map(|c| &c.key), Some(&after.foryou[0].key));
         inbox.pick(Tab::Tasks);
         let after = inbox.lists();
         assert_eq!(inbox.open(after.get(Tab::Tasks)).map(|c| c.kind), Some(Kind::Thread));

@@ -17,7 +17,7 @@ use crate::jobs::{self, Job, Jobs};
 use crate::md::semibold;
 use crate::palette::Search;
 use crate::theme::Palette;
-use crate::inbox;
+use crate::inbox::{self, Kind};
 use crate::{App, Cmd, View, icon_button};
 use base64::Engine;
 use crate::ds::tooltip::{self, DsTooltip};
@@ -535,12 +535,13 @@ impl App {
         let keys = !self.nav.search.open && self.nav.dialog.is_none() && ui.ctx().memory(|m| m.focused().is_none());
         if keys {
             let k = |i: &mut egui::InputState, key| i.consume_key(egui::Modifiers::NONE, key);
-            let (down, up, enter, e, x, esc, hint) = ui.input_mut(|i| {
+            let (down, up, enter, reply, e, x, esc, hint) = ui.input_mut(|i| {
                 let hint = i.events.iter().any(|ev| matches!(ev, egui::Event::Text(t) if t == "?"));
                 (
                     k(i, egui::Key::J) || k(i, egui::Key::ArrowDown),
                     k(i, egui::Key::K) || k(i, egui::Key::ArrowUp),
-                    k(i, egui::Key::Enter) || k(i, egui::Key::O) || k(i, egui::Key::R),
+                    k(i, egui::Key::Enter) || k(i, egui::Key::O),
+                    k(i, egui::Key::R),
                     k(i, egui::Key::E),
                     k(i, egui::Key::X),
                     k(i, egui::Key::Escape),
@@ -551,6 +552,9 @@ impl App {
                 self.inbox.hints = !self.inbox.hints;
             } else if esc && self.inbox.hints {
                 self.inbox.hints = false;
+            } else if esc && self.work.asking {
+                let q = self.inbox.current(&order).and_then(crate::workspace::question).map(|q| q.0);
+                self.work.type_answer(q); // web ComposerAsk: Esc writes
             } else if esc {
                 self.inbox.closed = true;
             }
@@ -558,9 +562,13 @@ impl App {
                 self.inbox.step(&order, down);
             }
             if let Some(c) = self.inbox.current(&order).cloned() {
-                if enter {
+                if enter || reply {
                     self.inbox.choose(&order, &c.key);
                     self.inbox.ring = true;
+                }
+                // r: its thread's composer takes the keyboard (web focusComposer)
+                if reply {
+                    self.work.focus();
                 }
                 if e {
                     let picked = self.inbox.picked(&order);
@@ -572,6 +580,7 @@ impl App {
             }
         }
         let open = self.inbox.open(&order).cloned();
+        self.inbox.keep(open.as_ref(), &order);
         let who = self.inbox.data.as_ref().map(|d| d.who.clone()).unwrap_or_default();
         let now = crate::live_ui::now_ms() as f64;
         let tnow = std::time::Instant::now();
@@ -641,6 +650,7 @@ impl App {
         // the right: the item open, else the tab's empty state
         if right.width() > 200.0 {
             match (&open, self.inbox.data.is_some()) {
+                (Some(c), _) if self.live && !self.inbox.demo => self.workspace(ui, right, c, p),
                 (Some(c), _) => self.inbox_detail(ui, right, c, &who, now, p),
                 (None, true) => {
                     let (title, detail) = if order.is_empty() {
@@ -710,7 +720,6 @@ impl App {
     /// second; ✓ on hover. A click opens it on the right; a double click goes to its room.
     #[allow(clippy::too_many_arguments)]
     fn inbox_card(&mut self, ui: &mut egui::Ui, i: usize, c: &inbox::Card, selected: bool, height: f32, who: &inbox::Who, now: f64, p: &Palette) -> CardHit {
-        use inbox::Kind;
         let fresh = self.inbox.last_visit.is_some_and(|v| c.ts > v);
         // a row folding away (height < 62) takes no pointer (web pointer-events-none)
         let leaving = height < 62.0;
@@ -888,7 +897,6 @@ impl App {
     /// and ✕ on top; who said what, in full; ✓ Ciente under it.
     #[allow(clippy::too_many_arguments)]
     fn inbox_detail(&mut self, ui: &mut egui::Ui, right: egui::Rect, c: &inbox::Card, who: &inbox::Who, now: f64, p: &Palette) {
-        use inbox::Kind;
         let painter = ui.painter().clone();
         let (x, end) = (right.left() + 24.0, right.right() - 20.0);
         // header (92 pt, as high as the ask box): the room's mark and name over the thread; Abrir na sala, ✕
@@ -930,8 +938,6 @@ impl App {
         let body = egui::Rect::from_min_max(pos2(x, right.top() + 136.0 + 20.0), pos2(end, right.bottom() - 16.0));
         let mut bui = ui.new_child(egui::UiBuilder::new().id_salt(("home_detail", &c.key)).max_rect(body));
         bui.set_clip_rect(body);
-        let mut ack = false;
-        let mut act: Option<inbox::Act> = None;
         egui::ScrollArea::vertical().id_salt(("home_detail_scroll", &c.key)).auto_shrink(false).show(&mut bui, |ui| {
             let w = ui.available_width();
             // who and when, as a chat message's head
@@ -999,52 +1005,70 @@ impl App {
                 crate::md::chat(ui, c.said(), p);
                 ui.add_space(16.0);
             }
-            // what the item asks of you (web itemActions): your task in review is approved or sent back, your
-            // Claude's question answered with its buttons; ✓ (Ciente / Concluir) on anything
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                let busy = self.inbox.acting.contains(&c.key);
-                let small = |b: Button| b.size(ButtonSize::Sm);
-                if c.kind == Kind::Review && c.wait.is_some() {
-                    let b = ui.add(small(Button::new(tr("Aprovar")).leading(Icon::Check)).enabled(!busy));
-                    self.hits.insert("home_approve".into(), b.rect);
-                    if b.clicked() {
-                        act = Some(inbox::Act::Approve);
-                    }
-                    let b = ui.add(small(Button::new(tr("Reprovar")).variant(Variant::Outline)).enabled(!busy));
-                    self.hits.insert("home_reject".into(), b.rect);
-                    if b.clicked() {
-                        act = Some(inbox::Act::Reject);
-                    }
+            self.item_actions(ui, c, true);
+        });
+        if orr.clicked() {
+            self.open_card(c);
+        }
+    }
+
+    /// What the open item asks of you (web itemActions), on one wrapping row: your task in review is approved or sent
+    /// back, your Claude's question answered with its buttons (`choices`: off where the question has the composer's
+    /// place); ✓ (Ciente / Concluir) where it does something, off while its row leaves. Nothing to do: no row.
+    pub(crate) fn item_actions(&mut self, ui: &mut egui::Ui, c: &inbox::Card, choices: bool) {
+        let review = c.kind == Kind::Review && c.wait.is_some();
+        let options = c.choices.as_ref().filter(|ch| choices && !ch.multi && !ch.closed).map(|ch| ch.options.clone()).unwrap_or_default();
+        let check = matches!(c.kind, Kind::Task | Kind::Thread) || !c.clears().is_empty();
+        if self.inbox.gone || !review && options.is_empty() && !check {
+            return;
+        }
+        let mut ack = false;
+        let mut act: Option<inbox::Act> = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            let busy = self.inbox.acting.contains(&c.key);
+            let small = |b: Button| b.size(ButtonSize::Sm);
+            if review {
+                let b = ui.add(small(Button::new(tr("Aprovar")).leading(Icon::Check)).enabled(!busy));
+                self.hits.insert("home_approve".into(), b.rect);
+                if b.clicked() {
+                    act = Some(inbox::Act::Approve);
                 }
-                let options = c.choices.as_ref().filter(|ch| !ch.multi && !ch.closed).map(|ch| ch.options.clone()).unwrap_or_default();
-                for (n, o) in options.iter().enumerate() {
-                    let b = ui.add(small(Button::new(o.clone()).variant(if n > 0 { Variant::Outline } else { Variant::Default })).enabled(!busy));
-                    self.hits.insert(format!("home_choice_{n}"), b.rect);
-                    if b.clicked() {
-                        act = Some(inbox::Act::Choose(o.clone()));
-                    }
+                let b = ui.add(small(Button::new(tr("Reprovar")).variant(Variant::Outline)).enabled(!busy));
+                self.hits.insert("home_reject".into(), b.rect);
+                if b.clicked() {
+                    act = Some(inbox::Act::Reject);
                 }
-                // only where ✓ does something (a task / thread is Concluir; else what it clears), off while it leaves
-                if matches!(c.kind, Kind::Task | Kind::Thread) || !c.clears().is_empty() {
-                    let b = ui.add(small(Button::new(c.done_label()).variant(Variant::Outline).leading(Icon::Check)).enabled(!self.inbox.leaving.contains_key(&c.key)));
-                    self.hits.insert("home_ack".into(), b.rect);
-                    ack = b.clicked();
+            }
+            for (n, o) in options.iter().enumerate() {
+                let b = ui.add(small(Button::new(o.clone()).variant(if n > 0 { Variant::Outline } else { Variant::Default })).enabled(!busy));
+                self.hits.insert(format!("home_choice_{n}"), b.rect);
+                if b.clicked() {
+                    act = Some(inbox::Act::Choose(o.clone()));
                 }
-            });
+            }
+            // only where ✓ does something (a task / thread is Concluir; else what it clears), off while it leaves
+            if check {
+                let b = ui.add(small(Button::new(c.done_label()).variant(Variant::Outline).leading(Icon::Check)).enabled(!self.inbox.leaving.contains_key(&c.key)));
+                self.hits.insert("home_ack".into(), b.rect);
+                ack = b.clicked();
+            }
         });
         if ack {
             let order = self.inbox.lists().get(self.inbox.tab).to_vec();
             self.done(vec![c.clone()], &order);
         }
-        if let Some(a) = act
-            && let Some(cmd) = inbox::command(c, &a, &crate::actions::client_id())
+        if let Some(a) = act {
+            self.answer_card(c, &a);
+        }
+    }
+
+    /// Aprovar / Reprovar / a choice on `c`: its room command, once while on its way.
+    pub(crate) fn answer_card(&mut self, c: &inbox::Card, a: &inbox::Act) {
+        if let Some(cmd) = inbox::command(c, a, &crate::actions::client_id())
             && self.inbox.act(&c.key)
         {
             self.send_command(cmd);
-        }
-        if orr.clicked() {
-            self.open_card(c);
         }
     }
 
@@ -1058,7 +1082,7 @@ impl App {
 
     /// An item's room command as the person, on the room's socket (the web's `room.command`). The demo and the
     /// bench's probes (but its `write_` ones) take it as done.
-    fn send_command(&mut self, cmd: inbox::Command) {
+    pub(crate) fn send_command(&mut self, cmd: inbox::Command) {
         let probe = self.probe.as_ref().map(|p| p.name.clone());
         if self.inbox.demo || probe.is_some() {
             self.nav.swallowed = Some(format!("{} {}", cmd.cmd["t"].as_str().unwrap_or(""), cmd.hide));
@@ -1076,16 +1100,13 @@ impl App {
     /// "Abrir na sala": the item's room, at its thread (the home closes as you leave, web homeInboxLeave).
     pub(crate) fn open_card(&mut self, c: &inbox::Card) {
         let (room, thread) = c.target();
-        self.open_room(&room);
-        if thread != "main" {
-            self.go(View::Epic(thread.clone()));
-            self.tx.send(Cmd::Thread(thread)).ok();
-        }
+        self.open_room_at(&room, &thread);
     }
 
     /// Once a frame, also minimized (App::logic): the live worker reads the Inbox while the home is open; what ✓'s
     /// Undo window let go goes to the server (all of it when the home closes, as the web's Inbox flushes on close).
     pub(crate) fn inbox_frame(&mut self, ctx: &egui::Context) {
+        self.work_frame(ctx);
         if self.nav.home != self.home_told {
             self.home_told = self.nav.home;
             self.tx.send(Cmd::Home(self.nav.home)).ok();
