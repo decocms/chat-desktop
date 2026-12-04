@@ -3589,6 +3589,16 @@ impl App {
                     let title = self.rooms.iter().find(|r| r.room_id == id).map(|r| r.title.clone()).unwrap_or_default();
                     Some(Room { room_id: id, title, ..Default::default() })
                 }) else {
+                    // no room open: the home's foot with the update card when it is up, where a room's foot has it
+                    if let Some(id) = self.foot_update() {
+                        let foot = panels::home_foot_rect(l, r, full.bottom(), true);
+                        if let Some(row) = panels::home_foot(ui, foot, "update_row", &self.me, true, p) {
+                            self.hits.insert("update_row".into(), row.rect);
+                            if row.clicked() {
+                                self.foot_update_click(&id);
+                            }
+                        }
+                    }
                     return;
                 };
                 // A DM: the sidebar is the home's (web Sidebar with a DM and appNavigation → DmNav), you at its foot.
