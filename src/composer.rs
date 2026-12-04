@@ -813,6 +813,10 @@ impl App {
                                     self.comp.closed_for = None;
                                 }
                                 self.hits.insert("composer".into(), out.response.rect);
+                                // after the field is shown, so the sidebar click that opened the room can't take it back
+                                if std::mem::take(&mut self.focus_composer) {
+                                    out.response.request_focus();
+                                }
                                 let em = field_icon(ui, Icon::Smile, tr("Emoji"), self.comp.picker.is_some());
                                 emoji_rect = em.rect;
                                 self.hits.insert("emoji_button".into(), em.rect);
