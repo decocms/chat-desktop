@@ -1434,7 +1434,7 @@ impl App {
 
     /// A file under a message (web chat/Attachments.svelte), by kind (files.rs): a room app's card, a file read beside
     /// the chat, the audio's player, the image, or the plain card.
-    pub(crate) fn message_file(&mut self, ui: &mut egui::Ui, room: &Room, f: &Value, p: &Palette) {
+    pub(crate) fn message_file(&mut self, ui: &mut egui::Ui, room: &Room, f: &Value, thread: &str, p: &Palette) {
         let id = f["id"].as_str().unwrap_or("").to_string();
         let name = f["name"].as_str().unwrap_or("").to_string();
         let file_icon = if files::text_icon(f) { Icon::FileText } else { Icon::Doc };
@@ -1476,6 +1476,9 @@ impl App {
                     None => {}
                 }
             }
+            // an embed runs inline with the room tools (main.rs lays it out on its own line, embeds.rs); where it can't
+            // (no inline webview here), its card
+            files::Kind::Embed if crate::embeds::INLINE => self.embed(ui, f, thread, p),
             files::Kind::Image | files::Kind::Embed | files::Kind::Other => {
                 // any other file (web data-file-card): the body and ⤢ open the large viewer, which shows what it can
                 // (a PDF, a CSV, an image) and offers the rest as "Baixar / abrir arquivo"

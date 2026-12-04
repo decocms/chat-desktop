@@ -17,6 +17,7 @@ mod cube;
 mod composer;
 mod doc_edit;
 mod ds;
+mod embeds;
 mod emoji;
 mod files;
 mod fileview;
@@ -617,6 +618,10 @@ struct App {
     bench: (u32, Duration),
     /// The doc's inline apps (`[[app:room/<name>]]` with an `apps/<name>.json`), by name, for the open room.
     doc_apps: HashMap<String, DocApp>,
+    /// Messages' embeds (web Embed.svelte: HTML an agent posted, run inline with the room tools), by file id.
+    embeds: HashMap<String, DocApp>,
+    /// This frame's embeds on screen (file id, opening, frame rect, the list's visible part): placed after the frame.
+    embed_webs: Vec<(String, u64, egui::Rect, egui::Rect)>,
     /// Message cards by message id, with the card they were built from (a rewritten card starts over): each keeps
     /// this viewer's own state (inputs, setState), like the web's CardView. Key `m:<id>` for their `$file` read.
     cards: HashMap<i64, (serde_json::Value, NativeApp)>,
@@ -736,23 +741,61 @@ impl DocApp {
     /// Out of sight (another room, the pane closed): its webview goes, the HTML stays for the next time it shows.
     fn park(self) -> Self {
         match self {
-            DocApp::Web(a, html) if a.view.is_some() => {
-                let tool = a.tool.clone();
-                DocApp::Web(Box::new(OpenApp::new(None, &a.name).inline(html.clone(), tool)), html)
-            }
+            DocApp::Web(a, html) if a.view.is_some() => match &a.embed {
+                Some(thread) => DocApp::Web(Box::new(embeds::embed_app(&a.name, html.clone(), thread)), html),
+                None => {
+                    let tool = a.tool.clone();
+                    DocApp::Web(Box::new(OpenApp::new(None, &a.name).inline(html.clone(), tool)), html)
+                }
+            },
             d => d,
         }
     }
 }
 
-/// The pane's app or a doc's inline one, by its opening (generation).
-fn web_app<'a>(pane: &'a mut Option<OpenApp>, docs: &'a mut HashMap<String, DocApp>, g: u64) -> Option<&'a mut OpenApp> {
+/// The pane's app, a doc's inline one or a message's embed, by its opening (generation).
+fn web_app<'a>(pane: &'a mut Option<OpenApp>, docs: &'a mut HashMap<String, DocApp>, embeds: &'a mut HashMap<String, DocApp>, g: u64) -> Option<&'a mut OpenApp> {
     pane.as_mut().filter(|a| a.generation == g).or_else(|| {
-        docs.values_mut().find_map(|d| match d {
+        docs.values_mut().chain(embeds.values_mut()).find_map(|d| match d {
             DocApp::Web(a, _) if a.generation == g => Some(&mut **a),
             _ => None,
         })
     })
+}
+
+/// An inline app's webview (a doc's or a message's embed, in `apps` by `key`) over `rect`, cut to the visible part
+/// `clip`, hidden while scrolled out or under an egui popup/modal. Built the first frame it shows; a failure leaves it
+/// `Missing` (the doc's "▶ Abrir" button, the embed's "couldn't start").
+fn place_web(apps: &mut HashMap<String, DocApp>, ctx: &egui::Context, frame: &eframe::Frame, key: &str, rect: egui::Rect, clip: egui::Rect) {
+    let zoom = ctx.zoom_factor();
+    let vis = rect.intersect(clip);
+    let show = (vis.height() >= 1.0 && vis.width() >= 1.0 && !apps::covered(ctx, vis)).then_some(vis);
+    let Some(DocApp::Web(a, _)) = apps.get_mut(key) else { return };
+    a.shown = ctx.cumulative_frame_nr();
+    let want = show.unwrap_or(egui::Rect::NOTHING);
+    if let (Some(v), Some(c)) = (&a.view, &a.clip) {
+        if (a.rect, a.visible) != (rect, want) {
+            c.place(v, rect, show, zoom);
+            (a.rect, a.visible) = (rect, want);
+        }
+        return;
+    }
+    let (Some(vis), Some(html)) = (show, a.html.take()) else { return };
+    let built = apps::Clip::new(frame).ok_or_else(|| "no window".to_string()).and_then(|c| {
+        c.place_frame(vis, zoom);
+        let ipc = a.ipc.take().expect("one view per opening");
+        let v = apps::open(&c, html, apps::bounds(rect.translate(-vis.min.to_vec2()), zoom), ipc, ctx.clone(), a.embed.is_some()).map_err(|e| e.to_string())?;
+        Ok((v, c))
+    });
+    match built {
+        Ok((v, c)) => {
+            (a.view, a.clip, a.rect, a.visible, a.since) = (Some(v), Some(c), rect, vis, Instant::now());
+        }
+        Err(e) => {
+            eprintln!("inline app {key}: {e}");
+            apps.insert(key.into(), DocApp::Missing);
+        }
+    }
 }
 
 const DOC_MIN: f32 = 260.0;
@@ -786,6 +829,8 @@ struct OpenApp {
     clip: Option<apps::Clip>,
     /// The frame that last laid it out in the doc: one that wasn't is torn down (App::sweep_doc_apps).
     shown: u64,
+    /// A message's embed: the thread its message is in (where its posts go).
+    embed: Option<String>,
 }
 
 impl OpenApp {
@@ -810,6 +855,7 @@ impl OpenApp {
             visible: egui::Rect::NOTHING,
             clip: None,
             shown: 0,
+            embed: None,
         }
     }
 
@@ -898,6 +944,8 @@ impl App {
             native: None,
             bench: (0, Duration::ZERO),
             doc_apps: HashMap::new(),
+            embeds: HashMap::new(),
+            embed_webs: Vec::new(),
             cards: HashMap::new(),
             stash: HashMap::new(),
             doc_bench: (0, Duration::ZERO),
@@ -2640,6 +2688,7 @@ impl eframe::App for App {
         }
         ds::elevation::track_keyboard_focus(ui.ctx()); // :focus-visible, read by every DS button this pass
         self.frame(ui, frame);
+        self.place_embeds(ui.ctx(), frame);
         ds::motion::paint_exits(ui.ctx()); // menus, popovers and dialogs closed this pass leave in their own time
         self.sweep_doc_apps(ui.ctx().cumulative_frame_nr());
         self.time_frames(ui.ctx(), t0.elapsed());
@@ -3438,6 +3487,31 @@ impl App {
                 (undone && self.error.is_none(), format!("sent {:?}, writes {}, view main: {}, error {:?}", p.sent, self.acts.done, self.view == View::Main, self.error))
             }
             // Baixar for real: the file landed and its "Salvo em Downloads: name" notice is up
+            // embeds.rs: the bench's embeds run inline, sized by their pages; a press asks; Permitir posts it as you
+            "embed_inline" => {
+                let (on, height, _) = embeds::state(&self.embeds);
+                if (on == 0 || height.is_none()) && self.frames_loaded <= 1500 {
+                    return;
+                }
+                (on > 0 && height.is_some(), format!("embeds on screen {on}, page height {height:?}"))
+            }
+            "embed_ask" => {
+                let (on, _, asked) = embeds::state(&self.embeds);
+                if !asked && self.frames_loaded <= 1500 {
+                    return;
+                }
+                (asked && self.hits.contains_key("embed_allow"), format!("embeds on screen {on}, asked {asked}"))
+            }
+            "write_embed_allow" => {
+                let posted = self.room.as_ref().is_some_and(|r| r.messages.iter().any(|m| m.text == "Aprovado o relatório da semana" && m.from == self.me));
+                let (_, _, asked) = embeds::state(&self.embeds);
+                if !posted && self.frames_loaded <= 1500 {
+                    return;
+                }
+                let any: Vec<String> = self.room.as_ref().map(|r| r.messages.iter().filter(|m| m.text.contains("Aprovado")).map(|m| m.from.clone()).collect()).unwrap_or_default();
+                let asks: usize = self.embeds.values().map(|d| if let DocApp::Web(a, _) = d { a.bridge.asks.len() } else { 0 }).sum();
+                (posted && !asked, format!("posted {posted}, still asking {asked} ({asks} asks), sent by {any:?}, error {:?}", self.error))
+            }
             "write_file_download" => {
                 let notice = self.notice.as_ref().map(|n| n.0.clone()).unwrap_or_default();
                 let saved = notice.starts_with(i18n::tr("Salvo em Downloads: {name}").trim_end_matches("{name}"));
@@ -4518,40 +4592,12 @@ impl App {
     /// The doc app's webview over `rect`, cut to the doc's visible part `clip`, hidden while scrolled out or under an
     /// egui popup/modal. Built the first frame it shows; a failure leaves the "▶ Abrir" button.
     fn place_doc_web(&mut self, ctx: &egui::Context, frame: &eframe::Frame, name: &str, rect: egui::Rect, clip: egui::Rect) {
-        let zoom = ctx.zoom_factor();
-        let vis = rect.intersect(clip);
-        let show = (vis.height() >= 1.0 && vis.width() >= 1.0 && !apps::covered(ctx, vis)).then_some(vis);
-        let Some(DocApp::Web(a, _)) = self.doc_apps.get_mut(name) else { return };
-        a.shown = ctx.cumulative_frame_nr();
-        let want = show.unwrap_or(egui::Rect::NOTHING);
-        if let (Some(v), Some(c)) = (&a.view, &a.clip) {
-            if (a.rect, a.visible) != (rect, want) {
-                c.place(v, rect, show, zoom);
-                (a.rect, a.visible) = (rect, want);
-            }
-            return;
-        }
-        let (Some(vis), Some(html)) = (show, a.html.take()) else { return };
-        let built = apps::Clip::new(frame).ok_or_else(|| "no window".to_string()).and_then(|c| {
-            c.place_frame(vis, zoom);
-            let ipc = a.ipc.take().expect("one view per opening");
-            let v = apps::open(&c, html, apps::bounds(rect.translate(-vis.min.to_vec2()), zoom), ipc, ctx.clone()).map_err(|e| e.to_string())?;
-            Ok((v, c))
-        });
-        match built {
-            Ok((v, c)) => {
-                (a.view, a.clip, a.rect, a.visible, a.since) = (Some(v), Some(c), rect, vis, Instant::now());
-            }
-            Err(e) => {
-                eprintln!("doc app {name}: {e}");
-                self.doc_apps.insert(name.into(), DocApp::Missing);
-            }
-        }
+        place_web(&mut self.doc_apps, ctx, frame, name, rect, clip);
     }
 
     /// A doc app's webview that no frame laid out (the pane closed or changed, another doc, editing) goes.
     fn sweep_doc_apps(&mut self, frame: u64) {
-        for d in self.doc_apps.values_mut() {
+        for d in self.doc_apps.values_mut().chain(self.embeds.values_mut()) {
             if matches!(d, DocApp::Web(a, _) if a.view.is_some() && a.shown != frame) {
                 *d = std::mem::replace(d, DocApp::Loading).park();
             }
@@ -4640,7 +4686,7 @@ impl App {
                     let _ = v.set_visible(!covered); // an egui menu or modal over it stays on top
                 }
                 match (&a.view, a.html.take()) {
-                    (None, Some(html)) => match apps::open(frame, html, apps::bounds(rect, zoom), a.ipc.take().expect("one view per opening"), ui.ctx().clone()) {
+                    (None, Some(html)) => match apps::open(frame, html, apps::bounds(rect, zoom), a.ipc.take().expect("one view per opening"), ui.ctx().clone(), false) {
                         Ok(v) => {
                             a.view = Some(v);
                             (a.rect, a.visible) = (rect, rect);
@@ -5418,12 +5464,24 @@ impl App {
                         }
                         if !m.files.is_empty() {
                             ui.add_space(ds::sp(2.0) - 4.0); // mt-2 (the body's 4 px spacing is in it)
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::splat(ds::sp(2.0)); // gap-2
-                                for f in &m.files {
-                                    self.message_file(ui, room, f, p);
+                            // in order, gap-2: files wrap in rows; an embed (w-full) takes a line of its own
+                            let thread = m.epic_id.as_deref().unwrap_or("main");
+                            let inline = |f: &serde_json::Value| embeds::INLINE && files::kind(f) == files::Kind::Embed;
+                            for (i, run) in m.files.chunk_by(|a, b| !inline(a) && !inline(b)).enumerate() {
+                                if i > 0 {
+                                    ui.add_space(ds::sp(2.0) - ui.spacing().item_spacing.y);
                                 }
-                            });
+                                if run.len() == 1 && inline(&run[0]) {
+                                    self.embed(ui, &run[0], thread, p);
+                                    continue;
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::splat(ds::sp(2.0)); // gap-2
+                                    for f in run {
+                                        self.message_file(ui, room, f, thread, p);
+                                    }
+                                });
+                            }
                         }
                         let mut under_card = false;
                         if self.view == View::Main && !origin {
@@ -5669,9 +5727,9 @@ impl App {
         if Self::resizing(ctx) {
             return;
         }
-        let loading = self.app.is_some() || self.doc_apps.values().any(|d| matches!(d, DocApp::Loading));
-        // the webviews on screen: the pane's app and the doc's
-        let docs = self.doc_apps.values_mut().filter_map(|d| match d {
+        let loading = self.app.is_some() || self.doc_apps.values().chain(self.embeds.values()).any(|d| matches!(d, DocApp::Loading));
+        // the webviews on screen: the pane's app, the doc's and the messages' embeds
+        let docs = self.doc_apps.values_mut().chain(self.embeds.values_mut()).filter_map(|d| match d {
             DocApp::Web(a, _) => Some(&mut **a),
             _ => None,
         });
@@ -6335,8 +6393,12 @@ fn paste_png(img: &mut egui::ColorImage, png: &[u8], r: egui::Rect, clip: egui::
     for (x, y, px) in snap.enumerate_pixels() {
         let at = pos2(r.min.x.round() + x as f32, r.min.y.round() + y as f32);
         if clip.contains(at) && (at.x as usize) < img.size[0] && (at.y as usize) < img.size[1] {
+            // over what egui drew there: a transparent page (an embed) shows the message under it
             let [r, g, b, a] = px.0;
-            img.pixels[at.y as usize * img.size[0] + at.x as usize] = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+            let i = at.y as usize * img.size[0] + at.x as usize;
+            let under = img.pixels[i];
+            let mix = |s: u8, d: u8| ((s as u32 * a as u32 + d as u32 * (255 - a as u32)) / 255) as u8;
+            img.pixels[i] = egui::Color32::from_rgb(mix(r, under.r()), mix(g, under.g()), mix(b, under.b()));
         }
     }
 }

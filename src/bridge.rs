@@ -113,6 +113,10 @@ pub struct Bridge {
     pub inflight: usize,
     /// The host context the app has (sent at initialize and on each change).
     sent: Value,
+    /// A message's embed (web Embed.svelte): inline only, its frame as tall as it asks.
+    pub embed: bool,
+    /// The height the page last asked for (`ui/notifications/size-changed`, an old embed's `{vbEmbed, height}`).
+    pub height: Option<f32>,
 }
 
 pub fn rpc_ok(id: Value, result: Value) -> Value {
@@ -217,7 +221,7 @@ pub fn time_zone() -> String {
 impl Bridge {
     pub fn new(conn: Option<String>, tool: String) -> (Self, Sender<String>) {
         let (tx, rx) = channel();
-        (Self { conn, tool, rx, legacy: 0, initialized: false, asks: VecDeque::new(), inflight: 0, sent: Value::Null }, tx)
+        (Self { conn, tool, rx, legacy: 0, initialized: false, asks: VecDeque::new(), inflight: 0, sent: Value::Null, embed: false, height: None }, tx)
     }
 
     /// The page's messages since the last frame, answered.
@@ -240,7 +244,11 @@ impl Bridge {
     pub fn handle(&mut self, raw: &str, h: &Host) -> Vec<Do> {
         let Ok(v) = serde_json::from_str::<Value>(raw) else { return vec![] };
         if v["vbEmbed"] == 1 {
-            // an old embed's send(text): a post, asked like any other (its height means nothing in the pane)
+            // an old embed: its height (an embed's frame follows it), or send(text): a post, asked like any other
+            if let Some(height) = v["height"].as_f64().filter(|x| x.is_finite()) {
+                self.height = Some(height as f32);
+                return vec![];
+            }
             return v["send"].as_str().map(|t| self.post(Value::Null, t, h.thread, h, Shape::Message)).unwrap_or_default();
         }
         let Some(method) = v["method"].as_str().filter(|_| v["jsonrpc"] == "2.0") else { return vec![] };
@@ -297,8 +305,15 @@ impl Bridge {
                     _ => reply(json!({})),
                 }
             }
-            ("ui/request-display-mode", Some(_)) => reply(json!({"mode": "fullscreen"})),
-            (_, None) => vec![], // size-changed, logging, …: nothing to do in a pane
+            ("ui/request-display-mode", Some(_)) => reply(json!({"mode": if self.embed { "inline" } else { "fullscreen" }})),
+            ("ui/notifications/size-changed", None) => {
+                // the web's onsizechange: an embed's frame follows it (a pane ignores it)
+                if let Some(height) = p["height"].as_f64().filter(|x| x.is_finite()) {
+                    self.height = Some(height as f32);
+                }
+                vec![]
+            }
+            (_, None) => vec![], // logging, …: nothing to do
             (m, Some(id)) => vec![Do::Reply(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("Method not found: {m}")}}))],
         }
     }
@@ -449,12 +464,27 @@ impl crate::App {
             crate::View::Main => "main".to_string(),
             crate::View::Epic(id) => id.clone(),
         };
-        let (Some(a), Some(room)) = (crate::web_app(&mut self.app, &mut self.doc_apps, g), self.room.as_ref()) else { return };
+        let (Some(a), Some(room)) = (crate::web_app(&mut self.app, &mut self.doc_apps, &mut self.embeds, g), self.room.as_ref()) else { return };
         let Some(view) = a.view.as_ref() else { return };
         let name = if self.my_name.is_empty() { room.live.as_ref().map(|x| x.name(&self.me)).unwrap_or_default() } else { self.my_name.clone() };
+        // an embed posts in its message's thread, whatever thread is on screen (web embed.ts `controls.thread`)
+        let thread = a.embed.clone().unwrap_or(thread);
         // the web's AppFrame: inline in a doc, fullscreen in the Apps panel
         let mode = if a.inline { "inline" } else { "fullscreen" };
-        let context = json!({
+        let context = if a.embed.is_some() {
+            // web apps/embed.ts `context`: no toolInfo, no compose; up to 420 tall
+            json!({
+                "theme": if ctx.global_style().visuals.dark_mode { "dark" } else { "light" },
+                "displayMode": "inline",
+                "availableDisplayModes": ["inline"],
+                "containerDimensions": {"maxHeight": 420, "width": rect.width().round()},
+                "locale": if crate::i18n::english() { "en-US" } else { "pt-BR" },
+                "timeZone": time_zone(),
+                "platform": "desktop",
+                "user": {"email": self.me, "name": name},
+                "room": {"id": room.room_id, "title": room.title},
+            })
+        } else { json!({
             "theme": if ctx.global_style().visuals.dark_mode { "dark" } else { "light" },
             "displayMode": mode,
             "availableDisplayModes": [mode],
@@ -467,7 +497,7 @@ impl crate::App {
             "toolInfo": {"tool": a.tool},
             "deco-chat/compose": true,
             "vibebook/compose": true,
-        });
+        }) };
         let h = Host { room, me: &self.me, my_name: &name, thread: &thread, context };
         let mut todo = a.bridge.drain(&h);
         if let Some(n) = a.bridge.context_changed(&h.context) {
@@ -493,7 +523,7 @@ impl crate::App {
         for d in todo {
             match d {
                 Do::Reply(v) => self.app_send(g, &v),
-                Do::Ask(q) => match crate::web_app(&mut self.app, &mut self.doc_apps, g) {
+                Do::Ask(q) => match crate::web_app(&mut self.app, &mut self.doc_apps, &mut self.embeds, g) {
                     Some(a) if a.bridge.asks.len() < MAX => a.bridge.asks.push_back(q),
                     _ => self.app_send(g, &q.cancel),
                 },
@@ -504,14 +534,14 @@ impl crate::App {
     }
 
     fn app_send(&mut self, g: u64, v: &Value) {
-        if let Some(view) = crate::web_app(&mut self.app, &mut self.doc_apps, g).and_then(|a| a.view.as_ref()).filter(|_| !v.is_null()) {
+        if let Some(view) = crate::web_app(&mut self.app, &mut self.doc_apps, &mut self.embeds, g).and_then(|a| a.view.as_ref()).filter(|_| !v.is_null()) {
             crate::apps::reply(view, v);
         }
     }
 
     /// A job as the person on its own thread; its answer comes back as `Job::App` (app_answered).
     fn app_run(&mut self, g: u64, job: Job) {
-        let Some(a) = crate::web_app(&mut self.app, &mut self.doc_apps, g) else { return };
+        let Some(a) = crate::web_app(&mut self.app, &mut self.doc_apps, &mut self.embeds, g) else { return };
         let room = self.room_id.clone().unwrap_or_default();
         // probes don't write, except the bench's write_* checks against its local server
         let swallowed = self.probe.as_ref().is_some_and(|p| !crate::actions::probe_writes(&p.name));
@@ -526,7 +556,7 @@ impl crate::App {
     }
 
     pub(crate) fn app_answered(&mut self, g: u64, r: Result<Value, String>) {
-        let Some(a) = crate::web_app(&mut self.app, &mut self.doc_apps, g) else { return };
+        let Some(a) = crate::web_app(&mut self.app, &mut self.doc_apps, &mut self.embeds, g) else { return };
         a.bridge.inflight = a.bridge.inflight.saturating_sub(1);
         if let Ok(v) = r {
             self.app_send(g, &v);
@@ -535,7 +565,7 @@ impl crate::App {
 
     /// The web's "Permissão do app": "Este app quer {what}, como você:", the detail, Cancelar / Permitir.
     pub(crate) fn app_question(&mut self, ui: &mut egui::Ui, g: u64, p: &crate::theme::Palette) {
-        let Some(q) = crate::web_app(&mut self.app, &mut self.doc_apps, g).and_then(|a| a.bridge.asks.front()) else { return };
+        let Some(q) = crate::web_app(&mut self.app, &mut self.doc_apps, &mut self.embeds, g).and_then(|a| a.bridge.asks.front()) else { return };
         let (what, detail) = (q.what.clone(), q.detail.clone());
         let (mut allow, mut cancel) = (false, false);
         egui::Frame::new().inner_margin(12).show(ui, |ui| {
@@ -556,10 +586,14 @@ impl crate::App {
                 });
             });
         });
-        if !(allow || cancel) {
-            return;
+        if allow || cancel {
+            self.app_answer(g, allow);
         }
-        let Some(q) = crate::web_app(&mut self.app, &mut self.doc_apps, g).and_then(|a| a.bridge.asks.pop_front()) else { return };
+    }
+
+    /// The person's answer to the app's first question: Permitir runs it (or opens the link), Cancelar answers no.
+    pub(crate) fn app_answer(&mut self, g: u64, allow: bool) {
+        let Some(q) = crate::web_app(&mut self.app, &mut self.doc_apps, &mut self.embeds, g).and_then(|a| a.bridge.asks.pop_front()) else { return };
         match (allow, q.then) {
             (true, Then::Run(job)) => self.app_run(g, job),
             (true, Then::Open { id, url }) => {

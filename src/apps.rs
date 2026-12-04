@@ -270,9 +270,11 @@ impl Drop for Clip {
 /// the host's answers come back as `message` events (`reply`).
 /// Windows: WebView2 (the Edge runtime Windows 10/11 ship). Linux: none (`nowebview`).
 #[cfg(not(target_os = "linux"))]
-pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<String>, ctx: egui::Context) -> wry::Result<WebView> {
+/// `transparent`: no page background of its own (a message's embed, as the web's iframe: the message shows through).
+pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<String>, ctx: egui::Context, transparent: bool) -> wry::Result<WebView> {
     WebViewBuilder::new()
         .with_html(html)
+        .with_transparent(transparent)
         .with_bounds(r)
         .with_incognito(true)
         .with_devtools(false)
@@ -364,7 +366,7 @@ pub fn covered_by_other(ctx: &egui::Context, r: egui::Rect, own: &[egui::LayerId
 }
 
 #[cfg(target_os = "linux")]
-pub fn open(_parent: &impl HasWindowHandle, _html: String, _r: Rect, _ipc: Sender<String>, _ctx: egui::Context) -> Result<WebView> {
+pub fn open(_parent: &impl HasWindowHandle, _html: String, _r: Rect, _ipc: Sender<String>, _ctx: egui::Context, _transparent: bool) -> Result<WebView> {
     bail!("apps HTML ainda não abrem no Linux (use o navegador)")
 }
 

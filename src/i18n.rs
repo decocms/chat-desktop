@@ -394,6 +394,10 @@ const TABLE: &[(&str, &str)] = &[
     // message files (web chat/Attachments.svelte; the audio's player, a download saved into Downloads)
     ("Abrir ao lado", "Open beside"),
     ("aberto ao lado", "open beside"),
+    // a message's embed (web chat/Embed.svelte)
+    ("Abrir", "Open"),
+    ("Não foi possível iniciar o app. Abra o arquivo para tentar de novo.", "Could not start the app. Open the file to try again."),
+    ("Abrir app de novo", "Reopen app"),
     ("App · {who}", "App · {who}"),
     ("Tocar", "Play"),
     ("Pausar", "Pause"),
