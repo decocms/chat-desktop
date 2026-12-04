@@ -4390,7 +4390,9 @@ impl App {
             });
         });
         let rect = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().left() + row_w, ui.cursor().top()));
-        if ui.rect_contains_pointer(rect) {
+        // the jump's highlight on this row (row_flash) wins over the hover's grey while it shows, as on a message
+        let lit = self.flash.filter(|f| row.holds(f.id)).and_then(|f| f.level(Instant::now(), ds::motion::reduce_motion()));
+        if ui.rect_contains_pointer(rect) && lit.is_none_or(|a| a < 0.05) {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(rect, radius::CONTROL, theme::mix(p.background, p.accent, 0.55)));
         }
         if toggle && !self.open_notices.remove(&key) {
