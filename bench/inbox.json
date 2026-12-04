@@ -415,7 +415,7 @@
    "web": {
     "foryou": [
      {
-      "key": "w:r1:m17",
+      "key": "th:r1:main",
       "kind": "ask",
       "room": "Lançamento",
       "where": "",
@@ -425,10 +425,17 @@
       "ts": 1000,
       "who": "Bia",
       "said": "@ana pode revisar o texto da página antes das 15h?",
-      "choices": null
+      "choices": null,
+      "count": 3,
+      "folded": [],
+      "cleared": [
+       "r1/m17",
+       "r1/m18",
+       "r1/m0"
+      ]
      },
      {
-      "key": "m:r2:120",
+      "key": "th:r2:main",
       "kind": "mention",
       "room": "Vendas",
       "where": "",
@@ -438,23 +445,19 @@
       "ts": 995,
       "who": "Carla",
       "said": "Valeu @ana, ficou ótimo!\n\n- item 1\n- item 2",
-      "choices": null
+      "choices": null,
+      "count": 5,
+      "folded": [],
+      "cleared": [
+       "r2/m20",
+       "r2/m21",
+       "r2/m22",
+       "r2/r53",
+       "r2/d120"
+      ]
      },
      {
-      "key": "w:r1:m18",
-      "kind": "ask",
-      "room": "Lançamento",
-      "where": "",
-      "author": "caio@example.test",
-      "text": "Alguém sabe quando o relatório fecha?",
-      "about": "",
-      "ts": 990,
-      "who": "caio",
-      "said": "Alguém sabe quando o relatório fecha?",
-      "choices": null
-     },
-     {
-      "key": "m:dmbia:130",
+      "key": "th:dmbia:main",
       "kind": "mention",
       "room": "Bia",
       "where": "",
@@ -464,10 +467,16 @@
       "ts": 985,
       "who": "Bia",
       "said": "[link](http://x) para @Ana",
-      "choices": null
+      "choices": null,
+      "count": 2,
+      "folded": [],
+      "cleared": [
+       "dmbia/m5",
+       "dmbia/d130"
+      ]
      },
      {
-      "key": "w:r2:m19",
+      "key": "th:r2:e1",
       "kind": "ask",
       "room": "Vendas",
       "where": "Proposta",
@@ -477,46 +486,15 @@
       "ts": 980,
       "who": "Eva",
       "said": "oi (@Ana.Silva) tudo bem? veja **isso**",
-      "choices": null
-     },
-     {
-      "key": "w:r2:m20",
-      "kind": "ask",
-      "room": "Vendas",
-      "where": "",
-      "author": "ai",
-      "text": "@ána, uma dúvida",
-      "about": "",
-      "ts": 980,
-      "who": "@vibe",
-      "said": "@ána, uma dúvida",
-      "choices": null
-     },
-     {
-      "key": "w:r2:m21",
-      "kind": "ask",
-      "room": "Vendas",
-      "where": "",
-      "author": "bia@example.test",
-      "text": "fala com @bia e com ana@example.test",
-      "about": "",
-      "ts": 970,
-      "who": "Bia",
-      "said": "fala com @bia e com ana@example.test",
-      "choices": null
-     },
-     {
-      "key": "w:r2:m22",
-      "kind": "ask",
-      "room": "Vendas",
-      "where": "",
-      "author": "bia@example.test",
-      "text": "@ana. ok",
-      "about": "",
-      "ts": 960,
-      "who": "Bia",
-      "said": "@ana. ok",
-      "choices": null
+      "choices": null,
+      "count": 2,
+      "folded": [
+       "w:r2:tt1"
+      ],
+      "cleared": [
+       "r2/m19",
+       "r2/tt1"
+      ]
      },
      {
       "key": "w:r1:a41",
@@ -532,6 +510,11 @@
       "choices": [
        "Permitir",
        "Negar"
+      ],
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "r1/a41"
       ]
      },
      {
@@ -545,7 +528,12 @@
       "ts": 940,
       "who": "Seu Claude",
       "said": "uma pergunta no terminal",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "r1/b42"
+      ]
      },
      {
       "key": "w:r1:a43",
@@ -558,10 +546,15 @@
       "ts": 935,
       "who": "Seu Claude",
       "said": "qual ambiente?",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "r1/a43"
+      ]
      },
      {
-      "key": "w:dmself:r52",
+      "key": "th:dmself:main",
       "kind": "reply",
       "room": "Você",
       "where": "",
@@ -571,49 +564,15 @@
       "ts": 930,
       "who": "@vibe",
       "said": "Pronto: a sala Vendas tem 3 pedidos.",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "dmself/r52"
+      ]
      },
      {
-      "key": "w:r2:r53",
-      "kind": "reply",
-      "room": "Vendas",
-      "where": "",
-      "author": "ana.silva@example.test",
-      "text": "Fiz o resumo pedido.",
-      "about": "Resuma a semana",
-      "ts": 925,
-      "who": "Seu Claude",
-      "said": "Fiz o resumo pedido.",
-      "choices": null
-     },
-     {
-      "key": "w:r2:tt1",
-      "kind": "review",
-      "room": "Vendas",
-      "where": "Proposta",
-      "author": "bia@example.test",
-      "text": "Revisar a proposta",
-      "about": "",
-      "ts": 920,
-      "who": "Sua tarefa",
-      "said": "Revisar a proposta",
-      "choices": null
-     },
-     {
-      "key": "w:dmbia:m5",
-      "kind": "ask",
-      "room": "Bia",
-      "where": "",
-      "author": "bia@example.test",
-      "text": "Pode me ligar?",
-      "about": "",
-      "ts": 915,
-      "who": "Bia",
-      "said": "Pode me ligar?",
-      "choices": null
-     },
-     {
-      "key": "w:dmdavi:m6",
+      "key": "th:dmdavi:main",
       "kind": "ask",
       "room": "davi@example.test",
       "where": "",
@@ -623,7 +582,12 @@
       "ts": 915,
       "who": "davi",
       "said": "Olá",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "dmdavi/m6"
+      ]
      },
      {
       "key": "w:r1:x7",
@@ -636,20 +600,12 @@
       "ts": 910,
       "who": "Seu Claude",
       "said": "ref desconhecida",
-      "choices": null
-     },
-     {
-      "key": "w:r1:m0",
-      "kind": "ask",
-      "room": "Lançamento",
-      "where": "",
-      "author": "bia@example.test",
-      "text": "sem id de mensagem",
-      "about": "",
-      "ts": 905,
-      "who": "Bia",
-      "said": "sem id de mensagem",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "r1/x7"
+      ]
      },
      {
       "key": "e:r1:e1t",
@@ -662,7 +618,10 @@
       "ts": 900,
       "who": "",
       "said": "Checklist",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "e:r2:e2t",
@@ -675,12 +634,15 @@
       "ts": 10,
       "who": "@vibe",
       "said": "Metas",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      }
     ],
     "mentions": [
      {
-      "key": "w:r1:m17",
+      "key": "th:r1:main",
       "kind": "ask",
       "room": "Lançamento",
       "where": "",
@@ -690,10 +652,17 @@
       "ts": 1000,
       "who": "Bia",
       "said": "@ana pode revisar o texto da página antes das 15h?",
-      "choices": null
+      "choices": null,
+      "count": 3,
+      "folded": [],
+      "cleared": [
+       "r1/m17",
+       "r1/m18",
+       "r1/m0"
+      ]
      },
      {
-      "key": "m:r2:120",
+      "key": "th:r2:main",
       "kind": "mention",
       "room": "Vendas",
       "where": "",
@@ -703,10 +672,19 @@
       "ts": 995,
       "who": "Carla",
       "said": "Valeu @ana, ficou ótimo!\n\n- item 1\n- item 2",
-      "choices": null
+      "choices": null,
+      "count": 5,
+      "folded": [],
+      "cleared": [
+       "r2/m20",
+       "r2/m21",
+       "r2/m22",
+       "r2/r53",
+       "r2/d120"
+      ]
      },
      {
-      "key": "m:dmbia:130",
+      "key": "th:dmbia:main",
       "kind": "mention",
       "room": "Bia",
       "where": "",
@@ -716,10 +694,16 @@
       "ts": 985,
       "who": "Bia",
       "said": "[link](http://x) para @Ana",
-      "choices": null
+      "choices": null,
+      "count": 2,
+      "folded": [],
+      "cleared": [
+       "dmbia/m5",
+       "dmbia/d130"
+      ]
      },
      {
-      "key": "w:r2:m19",
+      "key": "th:r2:e1",
       "kind": "ask",
       "room": "Vendas",
       "where": "Proposta",
@@ -729,20 +713,12 @@
       "ts": 980,
       "who": "Eva",
       "said": "oi (@Ana.Silva) tudo bem? veja **isso**",
-      "choices": null
-     },
-     {
-      "key": "w:r2:m20",
-      "kind": "ask",
-      "room": "Vendas",
-      "where": "",
-      "author": "ai",
-      "text": "@ána, uma dúvida",
-      "about": "",
-      "ts": 980,
-      "who": "@vibe",
-      "said": "@ána, uma dúvida",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "r2/m19"
+      ]
      }
     ],
     "tasks": [
@@ -757,7 +733,10 @@
       "ts": 900,
       "who": "",
       "said": "Checklist",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "e:r2:e2t",
@@ -770,7 +749,10 @@
       "ts": 10,
       "who": "@vibe",
       "said": "Metas",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "e:r1:e4t",
@@ -783,7 +765,10 @@
       "ts": 700,
       "who": "",
       "said": "Quieta",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "e:r2:e5t",
@@ -796,7 +781,10 @@
       "ts": 600,
       "who": "",
       "said": "",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "e:r2:e5t",
@@ -809,7 +797,10 @@
       "ts": 650,
       "who": "",
       "said": "Duplicada",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "t:r2:t2",
@@ -822,7 +813,10 @@
       "ts": 0,
       "who": "",
       "said": "Atualizar a meta",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "t:r2:t4",
@@ -835,7 +829,10 @@
       "ts": 0,
       "who": "",
       "said": "Conferir fórmulas",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "t:r1:t3",
@@ -848,7 +845,10 @@
       "ts": 0,
       "who": "",
       "said": "Capturar web e desktop",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "t:r1:t5",
@@ -861,8 +861,23 @@
       "ts": 0,
       "who": "",
       "said": "Pontuar por região",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      }
+    ],
+    "count": 13,
+    "asks": [
+     "dmdavi/m6",
+     "r2/m19",
+     "dmbia/m5",
+     "r2/m20",
+     "r2/m21",
+     "r2/m22",
+     "r1/m17",
+     "r1/m18",
+     "r1/m0"
     ]
    }
   },
@@ -1288,7 +1303,7 @@
    "web": {
     "foryou": [
      {
-      "key": "w:r1:m18",
+      "key": "th:r1:main",
       "kind": "ask",
       "room": "Lançamento",
       "where": "",
@@ -1298,23 +1313,16 @@
       "ts": 990,
       "who": "caio",
       "said": "Alguém sabe quando o relatório fecha?",
-      "choices": null
+      "choices": null,
+      "count": 2,
+      "folded": [],
+      "cleared": [
+       "r1/m18",
+       "r1/m0"
+      ]
      },
      {
-      "key": "w:r2:m19",
-      "kind": "ask",
-      "room": "Vendas",
-      "where": "Proposta",
-      "author": "eva@example.test",
-      "text": "oi (@Ana.Silva) tudo bem? veja **isso**",
-      "about": "",
-      "ts": 980,
-      "who": "Eva",
-      "said": "oi (@Ana.Silva) tudo bem? veja **isso**",
-      "choices": null
-     },
-     {
-      "key": "w:r2:m20",
+      "key": "th:r2:main",
       "kind": "ask",
       "room": "Vendas",
       "where": "",
@@ -1324,33 +1332,33 @@
       "ts": 980,
       "who": "@vibe",
       "said": "@ána, uma dúvida",
-      "choices": null
+      "choices": null,
+      "count": 4,
+      "folded": [],
+      "cleared": [
+       "r2/m20",
+       "r2/m21",
+       "r2/m22",
+       "r2/r53"
+      ]
      },
      {
-      "key": "w:r2:m21",
+      "key": "th:r2:e1",
       "kind": "ask",
       "room": "Vendas",
-      "where": "",
-      "author": "bia@example.test",
-      "text": "fala com @bia e com ana@example.test",
+      "where": "Proposta",
+      "author": "eva@example.test",
+      "text": "oi (@Ana.Silva) tudo bem? veja **isso**",
       "about": "",
-      "ts": 970,
-      "who": "Bia",
-      "said": "fala com @bia e com ana@example.test",
-      "choices": null
-     },
-     {
-      "key": "w:r2:m22",
-      "kind": "ask",
-      "room": "Vendas",
-      "where": "",
-      "author": "bia@example.test",
-      "text": "@ana. ok",
-      "about": "",
-      "ts": 960,
-      "who": "Bia",
-      "said": "@ana. ok",
-      "choices": null
+      "ts": 980,
+      "who": "Eva",
+      "said": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "r2/m19"
+      ]
      },
      {
       "key": "w:r1:a41",
@@ -1366,6 +1374,11 @@
       "choices": [
        "Permitir",
        "Negar"
+      ],
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "r1/a41"
       ]
      },
      {
@@ -1379,7 +1392,12 @@
       "ts": 940,
       "who": "Seu Claude",
       "said": "uma pergunta no terminal",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "r1/b42"
+      ]
      },
      {
       "key": "w:r1:a43",
@@ -1392,10 +1410,15 @@
       "ts": 935,
       "who": "Seu Claude",
       "said": "qual ambiente?",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "r1/a43"
+      ]
      },
      {
-      "key": "w:dmself:r52",
+      "key": "th:dmself:main",
       "kind": "reply",
       "room": "Você",
       "where": "",
@@ -1405,23 +1428,15 @@
       "ts": 930,
       "who": "@vibe",
       "said": "Pronto: a sala Vendas tem 3 pedidos.",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "dmself/r52"
+      ]
      },
      {
-      "key": "w:r2:r53",
-      "kind": "reply",
-      "room": "Vendas",
-      "where": "",
-      "author": "ana.silva@example.test",
-      "text": "Fiz o resumo pedido.",
-      "about": "Resuma a semana",
-      "ts": 925,
-      "who": "Seu Claude",
-      "said": "Fiz o resumo pedido.",
-      "choices": null
-     },
-     {
-      "key": "w:dmbia:m5",
+      "key": "th:dmbia:main",
       "kind": "ask",
       "room": "Bia",
       "where": "",
@@ -1431,10 +1446,15 @@
       "ts": 915,
       "who": "Bia",
       "said": "Pode me ligar?",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "dmbia/m5"
+      ]
      },
      {
-      "key": "w:dmdavi:m6",
+      "key": "th:dmdavi:main",
       "kind": "ask",
       "room": "davi@example.test",
       "where": "",
@@ -1444,7 +1464,12 @@
       "ts": 915,
       "who": "davi",
       "said": "Olá",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "dmdavi/m6"
+      ]
      },
      {
       "key": "w:r1:x7",
@@ -1457,20 +1482,12 @@
       "ts": 910,
       "who": "Seu Claude",
       "said": "ref desconhecida",
-      "choices": null
-     },
-     {
-      "key": "w:r1:m0",
-      "kind": "ask",
-      "room": "Lançamento",
-      "where": "",
-      "author": "bia@example.test",
-      "text": "sem id de mensagem",
-      "about": "",
-      "ts": 905,
-      "who": "Bia",
-      "said": "sem id de mensagem",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "r1/x7"
+      ]
      },
      {
       "key": "e:r2:e2t",
@@ -1483,25 +1500,15 @@
       "ts": 10,
       "who": "@vibe",
       "said": "Metas",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      }
     ],
     "mentions": [
      {
-      "key": "w:r2:m19",
-      "kind": "ask",
-      "room": "Vendas",
-      "where": "Proposta",
-      "author": "eva@example.test",
-      "text": "oi (@Ana.Silva) tudo bem? veja **isso**",
-      "about": "",
-      "ts": 980,
-      "who": "Eva",
-      "said": "oi (@Ana.Silva) tudo bem? veja **isso**",
-      "choices": null
-     },
-     {
-      "key": "w:r2:m20",
+      "key": "th:r2:main",
       "kind": "ask",
       "room": "Vendas",
       "where": "",
@@ -1511,7 +1518,33 @@
       "ts": 980,
       "who": "@vibe",
       "said": "@ána, uma dúvida",
-      "choices": null
+      "choices": null,
+      "count": 4,
+      "folded": [],
+      "cleared": [
+       "r2/m20",
+       "r2/m21",
+       "r2/m22",
+       "r2/r53"
+      ]
+     },
+     {
+      "key": "th:r2:e1",
+      "kind": "ask",
+      "room": "Vendas",
+      "where": "Proposta",
+      "author": "eva@example.test",
+      "text": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "about": "",
+      "ts": 980,
+      "who": "Eva",
+      "said": "oi (@Ana.Silva) tudo bem? veja **isso**",
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "r2/m19"
+      ]
      }
     ],
     "tasks": [
@@ -1526,7 +1559,10 @@
       "ts": 10,
       "who": "@vibe",
       "said": "Metas",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "e:r1:e4t",
@@ -1539,7 +1575,10 @@
       "ts": 700,
       "who": "",
       "said": "Quieta",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "e:r2:e5t",
@@ -1552,7 +1591,10 @@
       "ts": 600,
       "who": "",
       "said": "",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "e:r2:e5t",
@@ -1565,7 +1607,10 @@
       "ts": 650,
       "who": "",
       "said": "Duplicada",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "t:r2:t4",
@@ -1578,7 +1623,10 @@
       "ts": 0,
       "who": "",
       "said": "Conferir fórmulas",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "t:r1:t3",
@@ -1591,7 +1639,10 @@
       "ts": 0,
       "who": "",
       "said": "Capturar web e desktop",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "t:r1:t5",
@@ -1604,8 +1655,22 @@
       "ts": 0,
       "who": "",
       "said": "Pontuar por região",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      }
+    ],
+    "count": 13,
+    "asks": [
+     "dmbia/m5",
+     "dmdavi/m6",
+     "r2/m20",
+     "r2/m21",
+     "r2/m22",
+     "r2/m19",
+     "r1/m18",
+     "r1/m0"
     ]
    }
   },
@@ -1769,7 +1834,7 @@
    "web": {
     "foryou": [
      {
-      "key": "w:r1:m17",
+      "key": "th:r1:main",
       "kind": "ask",
       "room": "Lançamento",
       "where": "",
@@ -1779,10 +1844,16 @@
       "ts": 1000,
       "who": "Bia",
       "said": "@ana pode revisar o texto da página antes das 15h?",
-      "choices": null
+      "choices": null,
+      "count": 2,
+      "folded": [],
+      "cleared": [
+       "r1/m17",
+       "r1/m18"
+      ]
      },
      {
-      "key": "m:r2:120",
+      "key": "th:r2:main",
       "kind": "mention",
       "room": "Vendas",
       "where": "",
@@ -1792,23 +1863,18 @@
       "ts": 995,
       "who": "Carla",
       "said": "Valeu @ana, ficou ótimo!\n\n- item 1\n- item 2",
-      "choices": null
+      "choices": null,
+      "count": 4,
+      "folded": [],
+      "cleared": [
+       "r2/m20",
+       "r2/m21",
+       "r2/m22",
+       "r2/d120"
+      ]
      },
      {
-      "key": "w:r1:m18",
-      "kind": "ask",
-      "room": "Lançamento",
-      "where": "",
-      "author": "caio@example.test",
-      "text": "Alguém sabe quando o relatório fecha?",
-      "about": "",
-      "ts": 990,
-      "who": "caio",
-      "said": "Alguém sabe quando o relatório fecha?",
-      "choices": null
-     },
-     {
-      "key": "m:dmbia:130",
+      "key": "th:dmbia:main",
       "kind": "mention",
       "room": "Ana Silva & Bia",
       "where": "",
@@ -1818,10 +1884,15 @@
       "ts": 985,
       "who": "bia",
       "said": "[link](http://x) para @Ana",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "dmbia/d130"
+      ]
      },
      {
-      "key": "w:r2:m19",
+      "key": "th:r2:e1",
       "kind": "ask",
       "room": "Vendas",
       "where": "Proposta",
@@ -1831,51 +1902,17 @@
       "ts": 980,
       "who": "eva",
       "said": "oi (@Ana.Silva) tudo bem? veja **isso**",
-      "choices": null
-     },
-     {
-      "key": "w:r2:m20",
-      "kind": "ask",
-      "room": "Vendas",
-      "where": "",
-      "author": "ai",
-      "text": "@ána, uma dúvida",
-      "about": "",
-      "ts": 980,
-      "who": "@vibe",
-      "said": "@ána, uma dúvida",
-      "choices": null
-     },
-     {
-      "key": "w:r2:m21",
-      "kind": "ask",
-      "room": "Vendas",
-      "where": "",
-      "author": "bia@example.test",
-      "text": "fala com @bia e com ana@example.test",
-      "about": "",
-      "ts": 970,
-      "who": "Bia",
-      "said": "fala com @bia e com ana@example.test",
-      "choices": null
-     },
-     {
-      "key": "w:r2:m22",
-      "kind": "ask",
-      "room": "Vendas",
-      "where": "",
-      "author": "bia@example.test",
-      "text": "@ana. ok",
-      "about": "",
-      "ts": 960,
-      "who": "Bia",
-      "said": "@ana. ok",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "r2/m19"
+      ]
      }
     ],
     "mentions": [
      {
-      "key": "m:r2:120",
+      "key": "th:r2:main",
       "kind": "mention",
       "room": "Vendas",
       "where": "",
@@ -1885,10 +1922,18 @@
       "ts": 995,
       "who": "Carla",
       "said": "Valeu @ana, ficou ótimo!\n\n- item 1\n- item 2",
-      "choices": null
+      "choices": null,
+      "count": 4,
+      "folded": [],
+      "cleared": [
+       "r2/m20",
+       "r2/m21",
+       "r2/m22",
+       "r2/d120"
+      ]
      },
      {
-      "key": "m:dmbia:130",
+      "key": "th:dmbia:main",
       "kind": "mention",
       "room": "Ana Silva & Bia",
       "where": "",
@@ -1898,7 +1943,12 @@
       "ts": 985,
       "who": "bia",
       "said": "[link](http://x) para @Ana",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "dmbia/d130"
+      ]
      }
     ],
     "tasks": [
@@ -1913,7 +1963,10 @@
       "ts": 0,
       "who": "",
       "said": "Revisar a proposta",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "t:r2:t2",
@@ -1926,7 +1979,10 @@
       "ts": 0,
       "who": "",
       "said": "Atualizar a meta",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "t:r2:t4",
@@ -1939,7 +1995,10 @@
       "ts": 0,
       "who": "",
       "said": "Conferir fórmulas",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "t:r1:t3",
@@ -1952,7 +2011,10 @@
       "ts": 0,
       "who": "",
       "said": "Capturar web e desktop",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      },
      {
       "key": "t:r1:t5",
@@ -1965,8 +2027,20 @@
       "ts": 0,
       "who": "",
       "said": "Pontuar por região",
-      "choices": null
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
      }
+    ],
+    "count": 3,
+    "asks": [
+     "r2/m19",
+     "r2/m20",
+     "r2/m21",
+     "r2/m22",
+     "r1/m17",
+     "r1/m18"
     ]
    }
   },
@@ -2042,7 +2116,9 @@
    "web": {
     "foryou": [],
     "mentions": [],
-    "tasks": []
+    "tasks": [],
+    "count": 0,
+    "asks": []
    }
   }
  ]

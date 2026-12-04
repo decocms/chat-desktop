@@ -56,6 +56,13 @@ pub struct Company {
     focused: bool,
 }
 
+impl Company {
+    /// DECO_PROBE `company_open`: the list is up and read (its rooms, or why not).
+    pub fn probe(&self) -> (bool, String) {
+        (self.open && self.read_at.is_some() && self.failed.is_none(), format!("open {}, rooms {}, read {}, failed {:?}", self.open, self.rooms.len(), self.read_at.is_some(), self.failed))
+    }
+}
+
 /// shared/dm.ts PUBLIC_DOMAINS: free providers, no company.
 const PUBLIC_DOMAINS: &[&str] = &[
     "gmail.com", "googlemail.com", "hotmail.com", "hotmail.com.br", "outlook.com", "outlook.com.br", "live.com", "msn.com",
