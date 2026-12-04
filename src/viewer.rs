@@ -1,12 +1,13 @@
 //! The file viewer, as the web's (web/features/file-viewer): the panel beside the chat (SideFilePanel), the large
 //! viewer over the window (FileViewer's dialog: a card's ⤢, a PDF's or a CSV's body) and the dark image stage
-//! (full screen, zoom, ← → through the thread's images). What each kind shows (fileview.rs `ViewerKind`): Markdown
+//! (a modal over the dimmed room, zoom, ← → through the thread's images). What each kind shows (fileview.rs `ViewerKind`): Markdown
 //! formatted or its source, text in mono, a CSV as a table, an HTML page or a PDF in a sandboxed webview
 //! (apps.rs `open_file`: no app access), an image, the audio's player, anything else a "Baixar / abrir arquivo".
 
 use crate::apps;
 use crate::ds::button::{Button, Size, Variant};
 use crate::ds::dialog::{self, Dialog};
+use crate::ds::motion::{self, DIALOG_SECS, EASE, EASE_DIALOG, FLOAT_SECS, Leave};
 use crate::ds::tooltip::Side as TipSide;
 use crate::ds;
 use crate::fileview::{self, ViewerKind, Zoom};
@@ -29,6 +30,9 @@ const STAGE_FG: Color32 = Color32::from_rgb(0xf5, 0xf5, 0xf5);
 const STAGE_MUTED: Color32 = Color32::from_rgb(0xab, 0xae, 0xb4);
 const STAGE_BUTTON: Color32 = Color32::from_rgb(0x2a, 0x2b, 0x2f);
 const STAGE_HOVER: Color32 = Color32::from_rgb(0x39, 0x3a, 0x3f);
+
+/// The image stage's share of the window (a modal over the dimmed room, clear of the window's controls).
+const STAGE_SHARE: f32 = 0.88;
 
 /// The large viewer's egui id (its card's layer and its overlay's, which its webview sits in).
 const DIALOG_ID: &str = "file_viewer";
@@ -154,9 +158,11 @@ impl App {
         if self.nav.full && !self.keys_elsewhere(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.nav.full = false;
         }
-        let body = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max).shrink(16.0);
+        // a page or a PDF fills the pane edge to edge (under the bar's hairline); the rest reads 16 in
+        let under = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
+        let body = if matches!(kind, ViewerKind::Html | ViewerKind::Pdf) { under } else { under.shrink(16.0) };
         let mut b = ui.new_child(egui::UiBuilder::new().id_salt(("file_side", f["id"].as_str())).max_rect(body));
-        b.set_clip_rect(body.expand(16.0).intersect(full));
+        b.set_clip_rect(under);
         self.file_body(&mut b, f, SIDE, vec![], p);
     }
 
@@ -414,7 +420,8 @@ impl App {
             .collect()
     }
 
-    /// web FileViewer's image: the whole window on the call's dark stage; one bar (the name; − zoom +, fit; pin, Abrir
+    /// web FileViewer's image: the call's dark stage, a modal at 88% of the window over the dimmed room (enters and
+    /// leaves as a dialog; a click on the dim closes it); one bar (the name; − zoom +, fit; pin, Abrir
     /// em outra aba, Baixar; ✕), the image fitted (wheel or a click zooms at the pointer, a drag pans), ‹ › through
     /// the thread's images, and under it "who · date · n de m" and the size. Keys: + − 0 ← → Esc.
     fn image_stage(&mut self, ctx: &egui::Context, f: &Value) {
@@ -434,12 +441,38 @@ impl App {
         };
         let mut zoom = self.nav.viewer.zoom.clone().filter(|(z, _)| *z == id).map(|(_, z)| z);
         let layer = Id::new("image_stage");
-        let area = Area::new(layer).order(Order::Foreground).fixed_pos(screen.min).constrain(false).interactable(true).show(ctx, |ui| {
+        let scrim_id = layer.with("scrim");
+        // the dialog's motion: opened (not drawn last pass) restarts it; ‹ › to another image keeps it
+        let (now, pass) = (ctx.input(|i| i.time), ctx.cumulative_pass_nr());
+        let (mut since, last) = ctx.data(|d| d.get_temp::<(f64, u64)>(layer.with("since"))).unwrap_or((now, 0));
+        if last == 0 || last + 1 < pass {
+            since = now;
+            motion::forget(ctx, layer);
+            motion::forget(ctx, scrim_id);
+        }
+        ctx.data_mut(|d| d.insert_temp(layer.with("since"), (since, pass)));
+        let animate = !motion::reduce_motion();
+        let veil = motion::enter(now - since, FLOAT_SECS, EASE, 1.0, Vec2::ZERO, animate);
+        let enter = motion::enter(now - since, DIALOG_SECS, EASE_DIALOG, dialog::ENTER_SCALE, Vec2::ZERO, animate);
+        if animate && now - since < DIALOG_SECS {
+            ctx.request_repaint();
+        }
+        let panel = Rect::from_center_size(screen.center(), screen.size() * STAGE_SHARE);
+        let scrim = Area::new(scrim_id).order(Order::Foreground).fixed_pos(screen.min).constrain(false).interactable(true).sense(Sense::click()).show(ctx, |ui| {
             ui.set_min_size(screen.size());
-            ui.painter().rect_filled(screen, 0.0, STAGE);
-            let bar = Rect::from_min_size(screen.min, vec2(screen.width(), 48.0));
-            let foot = Rect::from_min_max(pos2(screen.left(), screen.bottom() - 32.0), screen.max);
-            let stage = Rect::from_min_max(pos2(screen.left() + 56.0, bar.bottom()), pos2(screen.right() - 56.0, foot.top()));
+            ui.painter().rect_filled(screen, 0.0, ds::colors(ctx).scrim.gamma_multiply(veil.opacity));
+        });
+        let area = Area::new(layer).order(Order::Foreground).fixed_pos(panel.min).constrain(false).interactable(true).show(ctx, |ui| {
+            ui.set_min_size(panel.size());
+            ui.multiply_opacity(enter.opacity);
+            ui.painter().rect_filled(panel, dialog::RADIUS, STAGE);
+            // its edge, for the dark theme's room around it
+            ui.painter().rect_stroke(panel, dialog::RADIUS, Stroke::new(1.0, STAGE_BUTTON), egui::StrokeKind::Inside);
+            let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(panel));
+            ui.set_clip_rect(panel);
+            let bar = Rect::from_min_size(panel.min, vec2(panel.width(), 48.0));
+            let foot = Rect::from_min_max(pos2(panel.left(), panel.bottom() - 32.0), panel.max);
+            let stage = Rect::from_min_max(pos2(panel.left() + 56.0, bar.bottom()), pos2(panel.right() - 56.0, foot.top()));
             // the image, zoomed
             if let Some(t) = &texture {
                 let s = t.size_vec2();
@@ -504,15 +537,16 @@ impl App {
                 let label = z.label().unwrap_or_else(|| tr("Ajustar").to_string());
                 let mid = bui.add(Button::new(label).variant(Variant::Ghost).size(Size::Sm).min_width(56.0).color(STAGE_MUTED).hover(STAGE_HOVER, STAGE_FG).tooltip(tr("Ajustar à tela (0)")));
                 self.hits.insert("stage_zoom_label".into(), mid.rect);
+                // the label fits the whole image in the stage (at fit it stays there; a click on the image zooms)
                 if mid.clicked() {
-                    *z = if z.is_fitted() { z.to((z.fit * 2.0).max(1.0), 0.0, 0.0) } else { Zoom::fitted(z.fit) };
+                    *z = Zoom::fitted(z.fit);
                 }
                 if tool(&mut bui, Icon::Minus, tr("Diminuir zoom (−)"), false, !fitted).clicked() {
                     *z = z.to(z.scale * 0.8, 0.0, 0.0);
                 }
             }
             let name_w = (bui.min_rect().left() - 16.0 - (bar.left() + 12.0)).max(0.0);
-            let mut job = egui::text::LayoutJob::simple_singleline(f["name"].as_str().unwrap_or("").into(), ds::font(dialog::TITLE_SIZE, ds::weight::MEDIUM), STAGE_FG);
+            let mut job = egui::text::LayoutJob::simple_singleline(f["name"].as_str().unwrap_or("").into(), ds::font(14.0, ds::weight::MEDIUM), STAGE_FG);
             job.wrap = egui::text::TextWrapping::truncate_at_width(name_w);
             let name = ui.fonts_mut(|fo| fo.layout_job(job));
             ui.painter().galley(pos2(bar.left() + 12.0, bar.center().y - name.size().y / 2.0), name, STAGE_FG);
@@ -527,10 +561,10 @@ impl App {
             };
             let mid_y = stage.center().y;
             if let Some(i) = at {
-                if i > 0 && arrow(ui, Icon::ChevronLeft, tr("Imagem anterior (←)"), pos2(screen.left() + 32.0, mid_y), "stage_prev", &mut self.hits) {
+                if i > 0 && arrow(ui, Icon::ChevronLeft, tr("Imagem anterior (←)"), pos2(panel.left() + 32.0, mid_y), "stage_prev", &mut self.hits) {
                     go = siblings.get(i - 1).cloned();
                 }
-                if i + 1 < siblings.len() && arrow(ui, Icon::ChevronRight, tr("Próxima imagem (→)"), pos2(screen.right() - 32.0, mid_y), "stage_next", &mut self.hits) {
+                if i + 1 < siblings.len() && arrow(ui, Icon::ChevronRight, tr("Próxima imagem (→)"), pos2(panel.right() - 32.0, mid_y), "stage_next", &mut self.hits) {
                     go = siblings.get(i + 1).cloned();
                 }
             }
@@ -547,8 +581,14 @@ impl App {
             let size = fileview::size_label(f["size"].as_u64().unwrap_or(0), crate::i18n::english());
             ui.painter().text(pos2(foot.right() - 12.0, foot.center().y), Align2::RIGHT_CENTER, size, small, STAGE_MUTED);
         });
-        ctx.memory_mut(|m| m.set_modal_layer(area.response.layer_id));
-        self.hits.insert("image_stage".into(), screen);
+        let stage_layer = area.response.layer_id;
+        ctx.memory_mut(|m| m.set_modal_layer(scrim.response.layer_id));
+        ctx.set_sublayer(scrim.response.layer_id, stage_layer);
+        ctx.set_transform_layer(stage_layer, enter.transform(panel.center()));
+        motion::record(ctx, scrim_id, scrim.response.layer_id, Leave { secs: FLOAT_SECS, curve: EASE, scale: 1.0, origin: screen.center() });
+        motion::record(ctx, layer, stage_layer, Leave { secs: DIALOG_SECS, curve: EASE_DIALOG, scale: dialog::ENTER_SCALE, origin: panel.center() });
+        close |= scrim.response.clicked() && !ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| panel.contains(p)));
+        self.hits.insert("image_stage".into(), panel);
         // keys (web `keys`): + − 0 ← → and Esc
         let (plus, minus, zero, left, right, esc) = ctx.input_mut(|i| {
             let n = egui::Modifiers::NONE;

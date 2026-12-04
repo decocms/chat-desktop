@@ -2677,13 +2677,15 @@ impl App {
             }
             let mut doc = egui::Rect::from_min_max(egui::pos2(rest.max.x - w, rest.min.y), rest.max);
             rest.max.x = doc.min.x;
-            // a file expanded keeps the conversation's composer under it, centered (web paneFocus: max-w-3xl)
+            // a file expanded keeps the conversation's composer in a band under it, centered (web paneFocus: max-w-3xl),
+            // the file ending at a hairline above the band (never under the composer)
             if file_full && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
                 let cw = (doc.width() - 64.0).min(768.0);
                 let slot = egui::Rect::from_min_max(pos2(doc.center().x - cw / 2.0, doc.min.y), pos2(doc.center().x + cw / 2.0, doc.max.y));
                 let mut under = ui.new_child(egui::UiBuilder::new().id_salt("full_composer").max_rect(slot));
                 self.composer(&mut under, &p);
-                doc.max.y = under.available_rect_before_wrap().max.y;
+                doc.max.y = under.available_rect_before_wrap().max.y - 8.0;
+                ui.painter().hline(doc.x_range(), doc.max.y + 0.5, Stroke::new(1.0, p.border));
             }
             self.hits.insert("doc".into(), doc);
             let mut doc_ui = ui.new_child(egui::UiBuilder::new().id_salt("doc_ui").max_rect(doc));
