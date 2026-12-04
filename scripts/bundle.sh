@@ -2,17 +2,19 @@
 # A release build wrapped in a macOS bundle by hand (Info.plist, and the icon of decocms/chat's own tray app,
 # tray/icons/icon.icns, copied to assets/AppIcon.icns). No bun, no cargo-bundle.
 # Not signed with a certificate and not notarized (only an ad hoc signature over the bundle).
-#   scripts/bundle.sh          → target/deco.chat Desktop.app (this repo's own release and dev-install.sh)
-#   open "target/deco.chat Desktop.app"
-# The deco.chat app (decocms/chat's release-tray.yml builds its macOS app with this): the same binary as the app's
-# executable, with the deco-chat CLI and herdr-core (hc) beside it in Contents/MacOS (tray.rs runs that deco-chat as
-# the menu bar core), named deco.chat.app, versioned as the tray-v release (the core compares that version):
-#   APP_NAME=deco.chat APP_VERSION=1.10.14 APP_TARGET=aarch64-apple-darwin APP_CLI=<deco-chat> APP_HC=<hc> \
+# The only app is deco.chat, which this repo's .github/workflows/release.yml builds with this script (AGENTS.md,
+# "Release / deploy"): the same binary as the app's executable, with the deco-chat CLI and herdr-core (hc) beside it in
+# Contents/MacOS (tray.rs runs that deco-chat as the menu bar core; scripts/bins.ts makes both), named deco.chat.app,
+# versioned as the release (Cargo.toml's version; the core compares it):
+#   APP_NAME=deco.chat APP_VERSION=1.11.0 APP_TARGET=aarch64-apple-darwin APP_CLI=<deco-chat> APP_HC=<hc> \
 #     APP_LICENSES=<dir with herdr-core's LICENSE, THIRD-PARTY-NOTICES> scripts/bundle.sh   → target/deco.chat.app
+# Locally, without APP_*: target/deco.chat.app too, versioned as Cargo.toml, with no CLI inside (so no menu bar icon):
+#   scripts/bundle.sh && open target/deco.chat.app
+# (scripts/dev-install.sh puts a local build into the installed deco.chat.app instead.)
 # No LSUIElement: the window shows with its Dock icon; in the menu bar only, tray.rs switches the activation policy.
 set -eu
 cd "$(dirname "$0")/.."
-NAME="${APP_NAME:-deco.chat Desktop}"
+NAME="${APP_NAME:-deco.chat}"
 VERSION="${APP_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)}"
 case "$VERSION" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "bundle.sh: version '$VERSION' is not x.y.z" >&2; exit 1 ;; esac
 if [ -n "${APP_TARGET:-}" ]; then
@@ -56,6 +58,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.social-networking</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>CFBundleURLTypes</key><array><dict>
+    <key>CFBundleURLName</key><string>com.decocms.chat.link</string>
+    <key>CFBundleURLSchemes</key><array><string>decochat</string></array>
+  </dict></array>
 </dict>
 </plist>
 PLIST

@@ -17,7 +17,7 @@
 use super::elevation::{SHADOW_LG, SHADOW_MD};
 use super::float::{self, Align, Anchor, Side, Surface};
 use super::tokens::Colors;
-use super::{colors, font, is_dark, text, weight};
+use super::{colors, font, is_dark, text, text_pos, weight};
 use crate::icons::{self, Icon};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Context, CursorIcon, Galley, Id, Key, Rect, Response, Sense, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
@@ -78,6 +78,7 @@ pub struct Item {
     label: String,
     icon: Option<Icon>,
     shortcut: Option<String>,
+    detail: Option<String>,
     destructive: bool,
     checked: Option<bool>,
     disabled: bool,
@@ -87,6 +88,7 @@ pub struct Item {
     trailing_check: bool,
     pin_hl: bool,
     icon_color: Option<egui::Color32>,
+    solid: bool,
 }
 
 impl Item {
@@ -111,9 +113,22 @@ impl Item {
         self
     }
 
+    /// A muted note right after the label (the composer's `<small>ou Cmd+V</small>`): 12 px, 8 after it.
+    pub fn detail(mut self, s: impl Into<String>) -> Self {
+        self.detail = Some(s.into());
+        self
+    }
+
     /// `variant="destructive"`.
     pub fn destructive(mut self) -> Self {
         self.destructive = true;
+        self
+    }
+
+    /// A destructive row highlighted solid (`bg-destructive text-destructive-foreground`: the room menu's Arquivar
+    /// and Sair).
+    pub fn solid(mut self) -> Self {
+        self.solid = true;
         self
     }
 
@@ -225,9 +240,10 @@ impl MenuUi<'_> {
         let sm = text::SM;
         let galley: Arc<Galley> = self.ui.painter().layout_job(job(&item.label, sm.size, sm.line_height, weight::REGULAR, sm.tracking_em, self.c.popover_foreground));
         let short: Option<Arc<Galley>> = item.shortcut.as_ref().map(|s| self.ui.painter().layout_job(job(s, text::XS.size, text::XS.line_height, weight::REGULAR, 0.1, self.c.muted_foreground)));
+        let detail: Option<Arc<Galley>> = item.detail.as_ref().map(|s| self.ui.painter().layout_job(job(s, text::XS.size, text::XS.line_height, weight::REGULAR, text::XS.tracking_em, self.c.muted_foreground)));
         let lead = if item.checked.is_some() || item.inset { 32.0 } else if item.icon.is_some() { 8.0 + 16.0 + 8.0 } else { 8.0 };
         let tail = short.as_ref().map_or(0.0, |g| g.size().x + 8.0) + if item.sub || item.trailing_check { 16.0 + 8.0 } else { 0.0 };
-        let want = lead + galley.size().x + 8.0 + tail;
+        let want = lead + galley.size().x + detail.as_ref().map_or(0.0, |g| 8.0 + g.size().x) + 8.0 + tail;
         let w = want.max(self.st.width).max(MIN_WIDTH - 2.0 * PAD);
         let sense = if item.disabled { Sense::hover() } else { Sense::click() };
         let (rect, resp) = self.ui.allocate_exact_size(vec2(w, ITEM_H), sense);
@@ -248,7 +264,14 @@ impl MenuUi<'_> {
             painter.multiply_opacity(0.5);
         }
         let open_sub = item.sub && self.st.sub == Some(i);
-        let (fill, fg, icon_c) = item_colors(item.destructive, hl || open_sub, self.c, self.dark);
+        // the highlight comes and goes in 150 ms (COLOR_SECS, ease); a solid destructive item is the destructive fill
+        let t = super::motion::tween(self.ui.ctx(), self.ui.id().with(("menu_row_hl", i)), if hl || open_sub { 1.0 } else { 0.0 }, super::motion::COLOR_SECS, super::motion::EASE);
+        let (fill, fg, icon_c) = if item.solid && item.destructive && (hl || open_sub) {
+            (self.c.destructive, self.c.destructive_foreground, self.c.destructive_foreground)
+        } else {
+            let (rest, on) = (item_colors(item.destructive, false, self.c, self.dark), item_colors(item.destructive, true, self.c, self.dark));
+            (rest.0.lerp_to_gamma(on.0, t), rest.1.lerp_to_gamma(on.1, t), rest.2.lerp_to_gamma(on.2, t))
+        };
         painter.rect_filled(rect, self.kind.item_radius(), fill);
         let cy = rect.center().y;
         if let Some(on) = item.checked {
@@ -258,7 +281,12 @@ impl MenuUi<'_> {
         } else if let Some(ic) = item.icon {
             icons::paint(&painter, Rect::from_center_size(pos2(rect.left() + 16.0, cy), Vec2::splat(16.0)), ic, 16.0, item.icon_color.unwrap_or(icon_c));
         }
-        painter.galley_with_override_text_color(pos2(rect.left() + lead, cy - galley.size().y / 2.0), galley, fg);
+        let label_w = galley.size().x;
+        painter.galley_with_override_text_color(text_pos(rect.left() + lead, cy, &galley), galley, fg);
+        if let Some(g) = detail {
+            let at = text_pos(rect.left() + lead + label_w + 8.0, cy, &g);
+            painter.galley(at, g, self.c.muted_foreground);
+        }
         let mut right = rect.right() - 8.0;
         if item.sub {
             icons::paint(&painter, Rect::from_center_size(pos2(right - 8.0, cy), Vec2::splat(16.0)), Icon::ChevronRight, 16.0, icon_c);
@@ -269,7 +297,7 @@ impl MenuUi<'_> {
             right -= 24.0;
         }
         if let Some(g) = short {
-            painter.galley(pos2(right - g.size().x, cy - g.size().y / 2.0), g, self.c.muted_foreground);
+            painter.galley(text_pos(right - g.size().x, cy, &g), g, self.c.muted_foreground);
         }
         let resp = if item.disabled { resp } else { resp.on_hover_cursor(if self.kind == Kind::Context { CursorIcon::Default } else { CursorIcon::PointingHand }) };
         (rect, resp, hl)
@@ -304,11 +332,16 @@ impl MenuUi<'_> {
         let g = self.ui.painter().layout_job(job(text, sm.size, sm.line_height, weight::MEDIUM, sm.tracking_em, self.c.popover_foreground));
         let w = (g.size().x + 16.0).max(self.st.width).max(MIN_WIDTH - 2.0 * PAD);
         let (r, _) = self.ui.allocate_exact_size(vec2(w, ITEM_H), Sense::hover());
-        self.ui.painter().galley(pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0), g, self.c.popover_foreground);
+        self.ui.painter().galley(text_pos(r.left() + 8.0, r.center().y, &g), g, self.c.popover_foreground);
     }
 
     /// `DropdownMenuSub`: a row with › that opens `add` beside it (hover, →, Enter). Returns what `add` returned
     /// while open.
+    /// Opens the next submenu as if hovered (DECO_NAV holds one open for a screenshot).
+    pub fn open_submenu(&mut self) {
+        self.st.sub = Some(self.n);
+    }
+
     pub fn submenu<R>(&mut self, item: Item, add: impl FnOnce(&mut MenuUi) -> R) -> Option<R> {
         let i = self.n;
         let item = Item { sub: true, ..item };
@@ -541,11 +574,25 @@ impl Dropdown {
 pub struct ContextMenu {
     target: Response,
     kind: Kind,
+    width: Option<f32>,
+    held: Option<egui::Pos2>,
 }
 
 impl ContextMenu {
     pub fn new(target: &Response) -> Self {
-        ContextMenu { target: target.clone(), kind: Kind::Context }
+        ContextMenu { target: target.clone(), kind: Kind::Context, width: None, held: None }
+    }
+
+    /// `w-*` (outer).
+    pub fn width(mut self, w: f32) -> Self {
+        self.width = Some(w);
+        self
+    }
+
+    /// Held open at `at` (screenshots).
+    pub fn held(mut self, at: Option<egui::Pos2>) -> Self {
+        self.held = at;
+        self
     }
 
     /// A DropdownMenu's look opened at the pointer (the rail's room and folder menus: roomMenuTrigger.ts).
@@ -562,8 +609,12 @@ impl ContextMenu {
             at = ctx.input(|i| i.pointer.interact_pos());
             ctx.data_mut(|d| d.remove::<State>(self.target.id.with("ds_context").with("ds_menu")));
         }
-        let pos = at?;
-        let shown = Menu::new(self.target.id.with("ds_context"), Rect::from_min_size(pos, Vec2::ZERO)).kind(self.kind).side(Side::Bottom, 2.0).show(&ctx, add);
+        let pos = at.or(self.held)?;
+        let mut menu = Menu::new(self.target.id.with("ds_context"), Rect::from_min_size(pos, Vec2::ZERO)).kind(self.kind).side(Side::Bottom, 2.0);
+        if let Some(w) = self.width {
+            menu = menu.width(w);
+        }
+        let shown = menu.show(&ctx, add);
         let still = !shown.close || self.target.secondary_clicked();
         ctx.data_mut(|d| d.insert_temp(key, still.then_some(pos)));
         Some(shown.inner)

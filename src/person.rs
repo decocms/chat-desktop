@@ -369,6 +369,24 @@ impl Store {
         }
     }
 
+    /// Person::logout: tokens dropped from memory, file deleted, expired; the live thread sees `logins` move and closes
+    /// its sockets.
+    fn logout(&self, origin: &str) {
+        let mut g = self.lock();
+        if let Some(s) = g.as_mut().filter(|s| s.origin == origin) {
+            s.access_token.clear();
+            s.refresh_token.clear();
+            s.expires_at = 0;
+        }
+        self.expired.store(true, Ordering::SeqCst);
+        self.logins.fetch_add(1, Ordering::SeqCst);
+        // under the file's lock: another process's refresh (post-me, a second app) can't save its pair back over it
+        let _held = self.file_lock(origin);
+        if let Some(f) = (self.file_of)(origin) {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
     /// A new login's session: the one in use from now on.
     fn install(&self, s: Session) {
         *self.lock() = Some(s);
@@ -441,6 +459,14 @@ impl Person {
         if let Some(f) = (STORE.file_of)(origin) {
             let _ = std::fs::remove_file(f);
         }
+    }
+
+    /// "Sair da conta" (the menu bar's, tray_menu.rs) in a running app: the file deleted (as `forget`, `cargo run --
+    /// logout`) and the session over in this process the way an expired one is: its tokens dropped, every live socket
+    /// closed (`logins` moves) and nothing connects again; the window shows "Entrar de novo" (login.rs), and that login
+    /// brings it back without a relaunch.
+    pub fn logout(origin: &str) {
+        STORE.logout(origin);
     }
 
     /// The session can't be renewed: only a new login (`Person::login`) brings it back.
@@ -526,6 +552,12 @@ impl Person {
     /// A JSON POST to the web's API as the person (`/api/books/start`, `/api/friends`, `/api/books/<id>/members`).
     pub fn api_post(&mut self, path: &str, body: Value) -> Result<Value> {
         self.store.call(&self.origin, |token| api_answer(http()?.post(format!("{}{path}", self.origin)).bearer_auth(token).json(&body).send()?))
+    }
+
+    /// A raw-body POST as the person (`/api/books/<id>/icon` with a PNG).
+    pub fn api_post_bytes(&mut self, path: &str, mime: &str, bytes: Vec<u8>) -> Result<Value> {
+        let body = bytes::Bytes::from(bytes);
+        self.store.call(&self.origin, |token| api_answer(http()?.post(format!("{}{path}", self.origin)).bearer_auth(token).header("content-type", mime).body(body.clone()).send()?))
     }
 
     pub fn api_delete(&mut self, path: &str) -> Result<Value> {
@@ -833,6 +865,29 @@ mod session_tests {
         st.install(session(O, "b0", "s0", now() + 3600));
         assert!(!st.expired.load(Ordering::SeqCst));
         assert_eq!(st.logins.load(Ordering::SeqCst), before + 1);
+        assert_eq!(st.token(O).unwrap(), "b0");
+        cleanup(&f);
+    }
+
+    /// The menu bar's "Sair da conta": file gone, every call Expired at once (no refresh spent, no login popping up),
+    /// `logins` moved (the live sockets close); "Entrar de novo" brings it back.
+    #[test]
+    fn logout_ends_the_session_like_an_expiry() {
+        let f = temp_file("logout");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let st = store(&f, counting(&calls));
+        st.save(&session(O, "a0", "r0", now() + 3600)).unwrap();
+        assert_eq!(st.token(O).unwrap(), "a0");
+        let before = st.logins.load(Ordering::SeqCst);
+        st.logout(O);
+        assert!(!f.exists(), "the session file is deleted");
+        assert!(st.expired.load(Ordering::SeqCst));
+        assert_eq!(st.logins.load(Ordering::SeqCst), before + 1, "the live sockets close");
+        assert!(is_expired(&st.token(O).unwrap_err()));
+        assert!(is_expired(&st.call(O, |t| Ok(t.to_string())).unwrap_err()));
+        assert!(is_expired(&st.renew(O, "a0").unwrap_err()));
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "no refresh token spent after a logout");
+        st.install(session(O, "b0", "s0", now() + 3600));
         assert_eq!(st.token(O).unwrap(), "b0");
         cleanup(&f);
     }
