@@ -209,21 +209,61 @@ In this repo:
   older messages loads the page before (once you scrolled up, within 150 px, or a click) and the list keeps your place
   (`Anchor`). "Criar thread" on a main-room message offers "Thread criada · Desfazer" for 5 s (`epic.del`, then back to
   the message). Probes: `quote_jump`, `message_link_jump` (DECO_PROBE_MSG), `older_keeps_place`, `write_thread_undo`.
-- `src/palette.rs`: ⌘K (rooms from the inbox at once; threads and messages from the `search` tool, 250 ms debounce).
+- `src/palette.rs`: ⌘K and the rail's 🔍, the web's SearchPalette: Salas and Mensagens diretas from /api/me at once (the
+  folded query inside a title or folder, 12 at most, rooms in rail order then "Você" and your DMs with their faces),
+  Threads (· feita) and Nas conversas (the snippet in two lines, room › topic) from `GET /api/search?q=` as the person
+  (the CLI's `search` tool without a person session), 250 ms after typing stops, 2+ characters; the query marked in
+  brand/30; a spinner in the field while it searches; the web's empty lines, partial-results and error rows with
+  Tentar novamente; ↑↓ (the row kept in view), ↵, Esc. A message opens its thread at it (a jump).
+- `src/links.rs`: deco.chat links read like the web's router (`applicationRoute`): a link to the person's server opens
+  in the app, `/b/<id>` with `?t=`/`#e<id>` (thread), `#m<id>` (a jump, `src/jump.rs`), `#f<id>` (the file in the viewer once a loaded message shows it), `#doc[:thread]`,
+  `#app:<conn>[/<tool>]`; `/` and `/?inbox` the home; `/settings`, `/archived` and other servers in the browser. A bare
+  hash in a message is the open room's and keeps its thread. `DECO_LINK=<link>` opens at one on launch. A link to this app
+  (its chip, or the plain URL on chat.decocms.com or this server) is `src/applinks.rs`'s first, as is `decochat://`.
+  `src/history.rs`: back/forward (⌘[ ⌘], the mouse's buttons, a two-finger swipe) over rooms, threads and the home,
+  like the browser's; a room + thread opened together is one step.
 - `src/inbox.rs`: the web's Inbox (application/homeInboxLists.ts + roomInboxModel.ts, shared/threadWait.ts), no egui:
   `GET /api/inbox` read leniently (`#[serde(default)]`, unknown fields ignored, a row that doesn't read is dropped) with
   the /api/me it came after (`Who`: names, DMs, your handles), made into the home's tabs. Pra você: asks (m), your
   Claude (a/b), answers to your home asks (r), tasks in review (t), held @mentions and your threads ready to close or
-  that @vibe called you about, newest first. Menções: the held mentions and the asks that @ your first name or email
+  that @vibe called you about, newest first, one row per thread (web homeInboxThreadRows: a thread's asks, mentions and
+  answers are one row, "· N mensagens"; its task in review and the thread itself fold under it, "· N itens"; your
+  Claude's questions stay one row each). Menções: the held mentions and the asks that @ your first name or email
   handle (folded). Tarefas: every open thread of yours, then your open tasks. `Inbox` holds the answer, the tab, the
-  open item and ✓'s Undo window: ✓ hides the card at once, `UNDO` (5 s) later `POST /api/waits/resolve` (several:
+  open item and ✓'s Undo window: ✓ hides the card (every wait and held mention it stands for, `Card::clears`, each ask
+  with its thread so the server sweeps the thread's older ones) at once, `UNDO` (5 s) later `POST /api/waits/resolve` (several:
   `resolve-many`) as the person (panels.rs `resolve_send`, Job::Resolve); Desfazer in the window sends nothing; a
-  refusal puts it back; closing the home or quitting sends what the window held. Tests port the web's room-inbox
+  refusal puts it back; an accepted one prunes the answer as the server does (`prune`, web pruneResolved); closing the
+  home or quitting sends what the window held. `Inbox::done` is HomeDesk's `done`: the cursor moves past, the rows fold
+  away (`LEAVE` 200 ms, `fold`) and then leave with Undo (`tick`); a task's ✓ (its face) and an open thread's are
+  Concluir, a room command (`command`/`Act`: `task.status done`, `epic.done`), as are the open item's Aprovar
+  (`task.status done`), Reprovar (`doing`) and your Claude's choice buttons (`msg` reply_to the question): panels.rs
+  `send_command` sends it as the person (`room.command` over /api/rpc, Job::Command), `acted` hides the item and says "Tarefa
+  aprovada"… (`NOTICE` 2.4 s, not over the Undo toast). On a live session the right side is the item's thread
+  (workspace.rs, web TaskWorkspace): `Cmd::Work` keeps a peek of its own (live.rs `Worker::work`: `room.here` with `peek`, `room.get` on
+  the item's thread; live events and `messages.getMany` as the warm rooms; no read, no presence), `Ev::Work` brings its Room
+  into `Work::ctx`, a `RoomCtx` (main.rs: room id, Room, thread, cards, scroll, toolbar, `acts`, the post on its way).
+  The pane swaps it in (`swap_room_ctx`, `elsewhere` set) and draws the room's own `composer` + `messages`: the same
+  rows, reactions, hover/pinned toolbar, quote, edit, delete, cards, polls, attachments, @ / # / emoji, the whole
+  thread, scrolled to the asked message on a muted fill (`focus_msg`). Every write goes to the ctx's room: `Cmd::Post` /
+  `Cmd::RoomCmd` carry it and live.rs `In::Send(room, cmd)` sends on the open room's or the work view's connection;
+  `Ev::Done(room, m)` / `Ev::Failed(room, e)` land on that room's ctx (`in_room`). Under `elsewhere`, navigation
+  (`go`, `open_room`, `open_room_at`: a thread card, ↩, a DM) is queued in `later` and runs after the swap back, and a
+  link goes to `link_in` for the item's room. While the home is open the room's own chat is not drawn (one composer).
+  Over the composer the item's actions (`item_actions`); your Claude's open question takes the composer's place
+  (`question`: 1–9 pick, "Outra coisa…" / Esc hand over to the composer, as a reply to the question; web ComposerAsk).
+  `Inbox::keep`: the item shown last stays open when it leaves the list (web `kept`), `gone` with no actions. The keys (panels.rs `inbox_home`): j/k ↓/↑ move a cursor apart
+  from the open item (the hover fill), Enter/o open it, r opens it with its composer focused, e resolves the x-picked asks (else the cursor's), x picks an
+  ask (the bar at its left; "{n} selecionados · Resolver selecionados"), ? the hints bar, Esc hides it, then closes
+  the item. `inbox_count` is the web's inboxCount (one per thread): the cube, the
+  Dock badge and the Caixa de entrada row. Tests port the web's room-inbox
   cases and check every card against `bench/inbox.json` (what the chat checkout's own homeInboxLists gives on
-  synthetic cases: `DECO_BENCH_WEB=<chat> bun bench/inbox-ref.ts` regenerates it when the web's model changes).
+  synthetic cases, with each row's count, folded items and what ✓ clears, the Inbox number and "Resolver todos":
+  `DECO_BENCH_WEB=<chat> bun bench/inbox-ref.ts` regenerates it when the web's model changes).
 - `src/panels.rs`: home (cube or grid on the rail; the web's HomeDesk: Caixa de entrada selected in the sidebar with
   /api/me's wait count, the ask box over Pra você / Menções / Tarefas with their counts, one card per item in the web's
-  look (face, who, where, when; the text in one line with @mentions; ✓ on hover), the item open on the right with
+  look (face, who, where, "· N mensagens", the red "new since your last visit" dot (eframe storage `home_visit`), when;
+  the text in one line with @mentions; ✓ on hover), ⋯ Mais ações with "Resolver todos os pedidos (n)", the item open on the right with
   "Abrir na sala" (open_room + its thread) and ✓ Ciente, the Undo toast; a click opens a card on the right, a double
   click or Enter goes to its room; j/k move, e resolves. Without a person session: the rooms with news and "Entrar
   para ver sua Inbox"), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
@@ -390,8 +430,10 @@ In this repo:
   sends that id to the core. Hide/show go through the app's hide/unhide, not the window's order: for an app that is not
   active, ordering the window alone did not match the window server's list (mac.rs).
   By default (`DECO_TRAY_MENU=0`: the core's menu, as described above) the menu is built here (`Tray::own`, tray_menu.rs + app_update.rs) and the core is only the
-  agents' supervisor: it still runs as `watch --menu` (it ends when our stdin closes), its menu lines are read and
-  ignored, its end still quits the app (so the agents' supervisor never stops unseen), and the clicks are ours: open shows the window, "Abrir no
+  agents' supervisor: it runs as `watch --app` (decocms/chat#909: no menu, nothing on stdout, it ends when our stdin
+  closes or on `{"click":"quit"}`) when the bundled CLI's `deco-chat help watch` names `--app` on watch's usage line
+  (exit 0, 3 s at most, once at start: `supports_app`), else as `watch --menu` (an older CLI) with its menu lines read
+  and ignored; `DECO_TRAY_MENU=0` always runs `--menu` and probes nothing. Either way its end still quits the app (so the agents' supervisor never stops unseen), and the clicks are ours: open shows the window, "Abrir no
   navegador" opens the origin, `check`/`update`/`relaunch` are app_update.rs's, `login` runs the CLI's `login` (the
   bundled `deco-chat login`, or `DECO_CHAT_TRAY_CORE`'s words + `login`), `logout` is the person's
   (`Person::logout`, on a thread), `quit` tells the core and quits (`route`, unit-tested, maps an id to its action in
@@ -422,7 +464,7 @@ In this repo:
   `relaunch` (macOS Reabrir: `open <bundle>` once this pid ended, 30 s at most, detached), `link_cli`, `cli_home` (DECO_CHAT_HOME, VIBEBOOK_HOME,
   ~/.deco-chat or an old ~/.vibebook) and `cli_account` (the CLI session's email, read locally). Unit tests run setup.sh
   from a loopback fake origin (temp homes; checks the PATH, DECO_CHAT_APP, the log, the exit code and its own process
-  group). `bench/tray-menu.sh` runs it all end to end with bench/fake-core.sh and the panel PNGs.
+  group). `bench/tray-menu.sh` runs it all end to end with bench/fake-core.sh (also as the bundled CLI: `watch --app` / `--menu`) and the panel PNGs.
 - Herdr look (`herdr/`, `tray.rs` `install_herdr_look`): `scripts/bundle.sh` ships `herdr/` in Contents/Resources/herdr (Inter in
   Resources/assets); at launch (not scripted runs) its `install.sh` runs in the background into `~/.config/herdr-app` (or
   `$HERDR_APP_HOME`) when that folder exists (checked every 5 minutes until it does: Herdr installed later) and
@@ -561,17 +603,17 @@ In this repo:
   Doc-embedded apps: only `room/` markers (a connection's `[[app:<cid>/<tool>]]` is plain text), no "Carregando…" /
   "Tentar de novo" states inside the frame (a failure falls back to the button), the webview is rebuilt (page state
   lost) after another room/thread or a closed pane (scrolling out only hides it), and the size select is egui's ComboBox, not the web's Select.
-- Not yet: forward, copy link, message history (owner), task delete and due
+- Not yet: message history (owner), task delete and due
   date, the emoji picker's search (a fixed grid of 32), a pending/unconfirmed state on interactive answers.
 - Uploads, new rooms, DMs, invites and pins need the person session on the server (decocms/chat#656), like posts.
 - Arquivos lists the files of the messages read_room gives (newest 40), not the room's whole file list; People without
   a person session has no presence, org switch, agents or row actions (read_room has none). People's writes have no
   "Aguardando confirmação…" / unconfirmed state (the web's 20 s/10 s session timers): an error shows, success is the
   room's next members event.
-- Home Inbox: the right side is the item (who, what, Ciente, Abrir na sala), not the web's TaskWorkspace (its thread's
-  conversation, doc and composer); no reply, Aprovar/Reprovar, your Claude's choice buttons or 👍 from the home (open
-  the room for those), no ✓ Concluir on an open task or thread (done in its room), no "Resolver todos os pedidos" or
-  x-select, no "new since your last visit" dot, and the ask box still opens Nova sala.
+- Home Inbox workspace: the question picker is one question (no multi-select, slider, Revisar, plan or permission
+  bodies) and only 1–9 / Esc (no ↑/↓ / Enter on its options); no doc, task or file pane (the web's artifacts); a thread
+  card, ↩ or a place link inside it opens that room (the home closes) instead of moving the pane; the ask box still
+  opens Nova sala. The demo (no server) shows the item card (`inbox_detail`).
 - Agent picker: no rename/remove of an agent on hover (the web's ✎ and 🗑), no "deco-chat herdr" fix line for an offline
   computer, and a machine with two agents is one row (the web adds a line per agent). Adicionar agent: no step
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
@@ -583,6 +625,9 @@ In this repo:
 - Menu bar panel: no server endpoint for message stats (the chart counts the rooms cached on this computer, newest 400
   messages a room, 30 rooms); "online" is only the rooms shown live (open or warm); waits aren't cached, so offline it shows none;
   focus-loss close and the icon's real click rect are unverified by scripts (they can't click the menu bar).
+- `watch --app` probe: `deco-chat help watch` runs on the main thread before the first frame (3 s at most; the log
+  line has its time). The first launch of a new binary can be slower (macOS checks it); past 3 s that launch runs
+  `--menu` (works the same, its menu lines ignored).
 - Menu built in Rust: "Sair da conta" forgets the window's person session on this computer (no server revoke; the CLI's
   agent session stays, so the icon stays lit), and a session file another process writes later (`post-me`) signs it in
   again; an app run from outside /Applications and ~/Applications has no `DECO_CHAT_APP`, so setup.sh installs the
@@ -643,6 +688,10 @@ DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab pa
 DECO_HOME=1 <live env> cargo run                                # opens on the home (its Inbox read live)
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 cargo run  # the home with sample Inbox data, no account
 #   + DECO_PROBE=home_inbox_resolve (✓, Desfazer, ✓, sent once after 5 s) | home_inbox_toast | home_inbox_open, + DECO_SCREENSHOT=…
+#   DECO_HOME_VISIT=<minutes ago> (the "new" dots), DECO_HOME_MENU=1 (⋯ held open)
+# DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|Escape…>,text:<s>,wait:<n>
+#   + DECO_SCREENSHOT=…: the state as the last step leaves it (taken then: a 2.4 s notice is still up), to compare with the web's (targets are `hits` names, e.g. home_tab_tasks, home_card_0,
+#   rail_room_<title>); DECO_PROBE=write_steps does the same and its writes go out (local DECO_ORIGIN only)
 DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
 DECO_DS_GALLERY=1 DECO_THEME=dark DECO_SCREENSHOT=/tmp/ds.png cargo run  # the design system: tokens, radius, type, spacing, tooltip (1440×900)
 DECO_DS_GALLERY=components DECO_SCREENSHOT=/tmp/c.png cargo run  # the primitives: button, icon button, menu, context menu, popover, input, textarea, dialog
@@ -666,6 +715,7 @@ HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO
   DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo DECO_THEME=light DECO_SCREENSHOT=/tmp/p.png cargo run   # the panel with sample data, no server
 DECO_TRAY_CLICK=close,right,panel:check,wait,right,left,panel:open,close,right,panel:quit <fake-core env> cargo run  # right click = the panel
 DECO_TRAY_MENU=0 <fake-core env> cargo run              # the CLI's menu (the escape hatch); by default the one built in Rust
+DECO_CHAT_TRAY_CLI=<wrapper running bench/fake-core.sh> <scripted env> cargo run  # a fake as the bundled CLI: probed, run as watch --app/--menu
 bench/tray-menu.sh                                     # the Rust menu end to end: loopback origin, fake setup.sh, fake core, panel PNGs
 LANG=en_US.UTF-8 cargo run                            # English UI (pt-BR when the locale is Portuguese or unset)
 DECO_ORIGIN=http://127.0.0.1:8797 DECO_NO_BROWSER=1 cargo run -- post-me …  # against a local chat Worker

@@ -26,6 +26,8 @@ pub enum Job {
     App(u64),
     /// The home's ✓ once its Undo window closed: these waits / held mentions, `POST /api/waits/resolve(-many)`.
     Resolve(Vec<crate::inbox::Clear>),
+    /// An item's room command from the home (Aprovar, Reprovar, a choice, Concluir).
+    Command(crate::inbox::Command),
 }
 
 pub struct Jobs {

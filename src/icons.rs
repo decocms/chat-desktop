@@ -77,6 +77,8 @@ pub enum Icon {
     LogOut,
     SwitchVertical,
     Camera,
+    /// untitled-ui target-04 (a thread in ⌘K).
+    Target,
     /// Untitled UI clock and eye: a thread's Fazendo and Requer ação (web room-sidebar/model.ts epicStatusLooks).
     Clock,
     Eye,
@@ -451,6 +453,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::Camera => {
             line(&[(2.0, 8.4), (2.6, 7.0), (4.0, 6.4), (6.4, 6.4), (8.0, 5.0), (9.0, 3.0), (15.0, 3.0), (16.0, 5.0), (17.6, 6.4), (20.0, 6.4), (21.4, 7.0), (22.0, 8.4), (22.0, 19.0), (21.4, 20.4), (20.0, 21.0), (4.0, 21.0), (2.6, 20.4), (2.0, 19.0), (2.0, 8.4)]);
             circle(12.0, 13.5, 4.5);
+        }
+        Icon::Target => {
+            line(&[(16.0, 8.0), (16.0, 5.0), (19.0, 2.0), (20.0, 4.0), (22.0, 5.0), (19.0, 8.0), (16.0, 8.0), (12.0, 12.0)]);
+            arc(12.0, 12.0, 10.0, 0.0, 270.0);
+            arc(12.0, 12.0, 5.0, 0.0, 270.0);
         }
         Icon::Branch => {
             line(&[(6.0, 3.0), (6.0, 15.0)]);

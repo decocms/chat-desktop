@@ -36,7 +36,7 @@ pub struct RoomMenuUi {
     notice: Option<(String, Instant)>,
     /// "Editar sala…" on a room that wasn't open: its dialog opens once the room is.
     edit_after_open: Option<String>,
-    /// DECO_NAV (screenshots): a state held open, `menu:<id>`, `edit:<id>`, `archive:<id>`, `leave:<id>`, `copied:<id>`.
+    /// DECO_NAV (screenshots): a state held open, `search:<query>`, `menu:<id>`, `edit:<id>`, `archive:<id>`, `leave:<id>`, `copied:<id>`.
     pub hold: Option<(String, String)>,
 }
 
@@ -66,10 +66,10 @@ impl RoomMenuUi {
     }
 }
 
-/// DECO_NAV kinds: a rail menu held open (no wait once its room is listed), a dialog or notice it opens (waits until
-/// room_overlays opens it and drops the hold).
+/// DECO_NAV kinds: a rail menu held open (no wait once its room is listed), a dialog, notice or ⌘K it opens (waits
+/// until room_overlays opens it and drops the hold).
 const HELD_MENUS: [&str; 2] = ["menu", "menu-move"];
-const HELD_DIALOGS: [&str; 4] = ["edit", "archive", "leave", "copied"];
+const HELD_DIALOGS: [&str; 5] = ["edit", "archive", "leave", "copied", "search"];
 
 pub enum RoomDialog {
     /// `tint_was`: the rail's tint before the last pick, put back if the server refuses it. `focus`: the name field
@@ -180,11 +180,14 @@ impl App {
         }
     }
 
-    /// "Marcar como lido": the dot goes now (the local `seen`); the server keeps it for your other devices.
+    /// "Marcar como lido": the dot and what waits on you there go now (web rooms.read: the cube's count too); the
+    /// server keeps it for your other devices.
     fn room_menu_mark_read(&mut self, id: &str) {
         for r in self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.own_dm_ref.iter_mut()).filter(|r| r.room_id == id) {
-            (r.unread, r.fresh, r.new_messages) = (None, 0, 0);
+            (r.unread, r.fresh, r.new_messages, r.waits) = (None, 0, 0, 0);
         }
+        self.waits.retain(|w| w.book_id != id);
+        self.waiting = crate::inbox::inbox_count(&self.waits) as u32;
         let id = id.to_string();
         self.person_write("room_read", id.clone(), move |pe| pe.api_post(&format!("/api/books/{id}/read"), json!({})));
     }
@@ -193,7 +196,6 @@ impl App {
     pub(crate) fn ask_edit(&mut self, id: &str) {
         if self.room_id.as_deref() != Some(id) || self.nav.home {
             self.room_menu.edit_after_open = Some(id.into());
-            self.nav.home = false;
             self.open_room(id);
             return;
         }
@@ -244,10 +246,10 @@ impl App {
                     // archived or left: off the rail now; the open room archived or left goes home
                     self.rooms.retain(|r| r.room_id != id);
                     self.dms.retain(|(r, _)| r.room_id != id);
-                    if self.room_id.as_deref() == Some(id.as_str()) && matches!(kind, "room_leave" | "room_archive") {
-                        self.nav.home = true;
-                        self.tx.send(Cmd::Home(true)).ok();
+                    if self.room_id.as_deref() == Some(id.as_str()) {
+                        self.go_home(None);
                     }
+                    self.forget_room(&id);
                 }
             }
             self.tx.send(Cmd::Me).ok();
@@ -256,6 +258,13 @@ impl App {
 
     /// Once a frame: DECO_NAV's held state, "Editar sala…" after its room opened, the dialogs and the foot's pill.
     pub(crate) fn room_overlays(&mut self, ctx: &egui::Context, p: &Palette) {
+        // DECO_NAV=search:<query>: ⌘K open on that query, once /api/me's rooms are here
+        if let Some((_, q)) = self.room_menu.hold.clone().filter(|(k, _)| k == "search" && !self.rooms.is_empty()) {
+            self.room_menu.hold = None;
+            self.nav.search.open();
+            self.nav.search.query = q;
+            self.nav.search.edited();
+        }
         if let Some((k, id)) = self.room_menu.hold.clone().filter(|_| self.rooms.iter().any(|r| self.room_menu.hold.as_ref().is_some_and(|(_, h)| *h == r.room_id))) {
             match k.as_str() {
                 "edit" => {
@@ -508,8 +517,8 @@ mod tests {
         assert!(!ui("menu-move", "r1").pending(&listed));
         assert!(ui("menu-move", "r1").held_menu("r1"));
         assert!(ui("archive", "r1").pending(&listed), "until room_overlays opens the dialog");
-        assert!(!ui("search", "bia").pending(&listed), "a kind this file doesn't hold");
-        assert!(!ui("search", "").pending(&[]));
+        assert!(ui("search", "bia").pending(&listed), "until ⌘K opens on it");
+        assert!(!ui("zzz", "r1").pending(&listed), "a kind this file doesn't hold");
     }
 
     fn room(owner: &str, unread: Option<&str>, waits: u32) -> RoomRef {

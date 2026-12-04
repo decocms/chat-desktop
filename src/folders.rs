@@ -204,6 +204,7 @@ impl App {
         let tile = Rect::from_center_size(row.center(), Vec2::splat(36.0));
         let selected = !self.nav.home && self.room_id.as_deref() == Some(&r.room_id);
         let resp = ui.interact(row, Id::new(("rail_room", &r.room_id)), Sense::click_and_drag());
+        self.hits.insert(format!("rail_room_{}", r.title), tile);
         let painter = ui.painter();
         if avatar::paint_room(ui.ctx(), painter, tile, &r.title, 11.0, r.icon.map(|v| (r.room_id.as_str(), v))) {
             self.hits.insert("rail_icon".into(), tile);
@@ -443,6 +444,10 @@ impl App {
                 if let Some(s) = self.rail_ui.settings.as_mut() {
                     (s.busy, s.error) = (false, Some(trf("Não deu pra salvar a pasta: {e}", &[("e", &e)])));
                 }
+            }
+            ("rail_read", Err(e)) => {
+                eprintln!("error: {kind}: {e}");
+                self.tx.send(crate::Cmd::Me).ok();
             }
             (_, Err(e)) => {
                 eprintln!("error: {kind}: {e}");

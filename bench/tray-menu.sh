@@ -8,7 +8,7 @@
 # update → Instalando… → setup.sh ran with the full PATH and logged → "A instalação do app parou. Tentar de novo";
 # "Entrar no deco.chat…" runs the CLI's `login` (the icon lights); quit stops the core. Then an update's
 # app-updated.json: "Atualizado" (read before the core starts), back to "Procurar atualizações" after 30 s.
-# Then DECO_TRAY_MENU=0 (the core's menu, clicks to the core) and the panel's PNG, light and dark, in bench/out/tray-menu/
+# Then the fake as the bundled CLI (`watch --app` when its help names it, else `--menu`), DECO_TRAY_MENU=0 (the core's menu, clicks to the core) and the panel's PNG, light and dark, in bench/out/tray-menu/
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
@@ -40,7 +40,9 @@ ORIGIN=http://127.0.0.1:$(cat "$OUT/port")
 # run <name> <steps> [extra env…]: the app with the fake core, until its last step quits it (90 s at most)
 run() {
   local NAME=$1 STEPS=$2; shift 2
-  env DECO_CHAT_TRAY_CORE="sh $ROOT/bench/fake-core.sh" FAKE_CORE_LOG="$OUT/$NAME.core.log" FAKE_CORE_UPDATE=0 \
+  local CORE="DECO_CHAT_TRAY_CORE=sh $ROOT/bench/fake-core.sh"
+  [ -n "${CLI:-}" ] && CORE="DECO_CHAT_TRAY_CLI=$CLI" # the fake as the bundled CLI: probed, run as `watch --app|--menu`
+  env "$CORE" FAKE_CORE_LOG="$OUT/$NAME.core.log" FAKE_CORE_UPDATE=0 \
     HOME="$OUT/home" VIBEBOOK_HOME="$OUT/cli" DECO_ORIGIN="$ORIGIN" DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_CLICK="$STEPS" "$@" \
     "$APP" > "$OUT/$NAME.log" 2>&1 &
   local PID=$! end=$((SECONDS+90))
@@ -75,6 +77,25 @@ check "$L" "| Procurar atualizações |" "30 s later: Procurar atualizações"
 check "$L" "| Procurando atualizações… |" "check: Procurando…"
 if grep -q "app-updated.json was still there" "$OUT/updated.core.log"; then echo "FAIL: the core saw app-updated.json"; FAIL=1; else echo "ok: app-updated.json read before the core started"; fi
 [ -e "$OUT/cli/app-updated.json" ] && { echo "FAIL: app-updated.json not deleted"; FAIL=1; }
+
+# the fake as the bundled CLI (decocms/chat#909): `watch --app` when its help names it, else `watch --menu`
+mkdir -p "$OUT/bin"
+printf '#!/bin/sh\nexec sh "%s/bench/fake-core.sh" "$@"\n' "$ROOT" > "$OUT/bin/deco-chat"
+chmod +x "$OUT/bin/deco-chat"
+CLI=$OUT/bin/deco-chat
+run app wait,quit
+check "$OUT/app.core.log" "help help watch" "the bundled CLI's help is probed"
+check "$OUT/app.log" "tray: deco-chat watch --app" "a CLI with --app: watch --app"
+check "$OUT/app.core.log" "args: watch --app" "the CLI ran as watch --app"
+check "$OUT/app.core.log" '{"click":"quit"}' "Sair tells watch --app to quit"
+check "$OUT/app.log" "| Abrir o deco.chat |" "watch --app: the menu built here is drawn"
+run old wait,quit FAKE_CORE_APP=0
+check "$OUT/old.log" "has no --app" "a CLI without --app: probed"
+check "$OUT/old.core.log" "args: watch --menu" "a CLI without --app: watch --menu"
+run hatch wait,quit DECO_TRAY_MENU=0
+check "$OUT/hatch.core.log" "args: watch --menu" "DECO_TRAY_MENU=0: watch --menu"
+if grep -q "help watch" "$OUT/hatch.core.log"; then echo "FAIL: DECO_TRAY_MENU=0 probed the CLI"; FAIL=1; else echo "ok: DECO_TRAY_MENU=0: no probe"; fi
+unset CLI
 
 # the escape hatch: DECO_TRAY_MENU=0 draws the core's menu and sends it every click, as before
 run off desktop:browser,row,quit DECO_TRAY_MENU=0 FAKE_CORE_UPDATE=1
