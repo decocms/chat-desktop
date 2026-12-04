@@ -1644,6 +1644,7 @@ impl App {
             "composer_emoji_picker" => out(self.draft.contains('💯') || emoji::png(self.draft.trim()).is_some(), format!("draft: {:?}", self.draft)),
             "composer_mention" => out(self.draft == "@room ", format!("draft: {:?}", self.draft)),
             "composer_md_bold" => out(self.draft == "**negrito**", format!("draft: {:?}", self.draft)),
+            "composer_format_click" => out(self.draft == "**negrito**", format!("draft: {:?}", self.draft)),
             "composer_md_strike" => out(self.draft == "~~riscado~~", format!("draft: {:?}", self.draft)),
             "composer_paste_link" => out(self.draft == "[veja](https://deco.chat)", format!("draft: {:?}", self.draft)),
             "composer_draft_per_thread" => out(self.draft == "rascunho do bench" && self.view == View::Main, format!("draft back in main: {:?}", self.draft)),

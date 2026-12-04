@@ -230,6 +230,7 @@ impl Probe {
             "composer_md_strike" => Some(
                 [tap("composer"), text("riscado"), wait(2), steps(key(Key::A, command_mods())), wait(2), vec![Step::Mods(command_mods() | Modifiers::SHIFT)], steps(vec![vec![Event::Cut]]), vec![Step::Mods(Modifiers::NONE)], wait(4)].concat(),
             ),
+            "composer_format_click" => Some([tap("composer"), text("negrito"), wait(2), steps(key(Key::A, command_mods())), wait(6), tap("format_negrito"), wait(4)].concat()),
             "composer_paste_link" => Some([tap("composer"), text("veja"), wait(2), steps(key(Key::A, command_mods())), wait(2), steps(vec![vec![Event::Paste("https://deco.chat".into())]]), wait(4)].concat()),
             "shot_poll" => Some([wait(30), tap("composer_more"), wait(3), tap("composer_poll"), wait(6)].concat()),
             "composer_mention" => Some([tap("composer"), text("@ro"), wait(3), enter(), wait(2)].concat()),
