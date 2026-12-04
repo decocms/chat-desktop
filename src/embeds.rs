@@ -28,27 +28,49 @@ const START: f32 = 320.0;
 /// 55% of the window; and whether the page was cut (its name shows under the link then).
 pub fn frame_height(asked: Option<f32>, window_h: f32) -> (f32, bool) {
     let Some(h) = asked.filter(|h| h.is_finite()) else { return (START, false) };
-    let cap = 420f32.min((window_h * 0.55).round());
+    let cap = cap(window_h);
     let next = (h.ceil() + 2.0).max(40.0);
     (next.min(cap), next > cap)
+}
+
+/// How long an embed's webview stays alive off screen before it goes (its page starts over when it shows again).
+const PARK_AFTER: Duration = Duration::from_secs(30);
+/// At most this many embed webviews alive: past it, the ones off screen go at once.
+const LIVE: usize = 6;
+
+/// An embed's key in `App::embeds`: its message and its file (the same file in two messages: two pages).
+fn key(msg: i64, f: &Value) -> String {
+    format!("m{msg}:{}", f["id"].as_str().unwrap_or(""))
+}
+
+/// The frame's cap (web Embed.svelte): 420, or 55% of a shorter window.
+pub fn cap(window_h: f32) -> f32 {
+    420f32.min((window_h * 0.55).round())
+}
+
+/// Whether an embed's webview goes now: off screen past `PARK_AFTER` (or at once past `LIVE` alive), unless a question
+/// or a request of it is pending.
+fn parks(hidden: Duration, live: usize, pending: bool) -> bool {
+    !pending && (hidden >= PARK_AFTER || live > LIVE)
 }
 
 /// The DECO_PROBE=embed_ask press: the bench's embed button (`#ok`), once the page has had time to load.
 const PRESS_JS: &str = "document.getElementById('ok')&&document.getElementById('ok').click()";
 
 impl App {
-    /// The embed of a message in `thread`, on a line of its own under the message, the list's whole width.
-    pub(crate) fn embed(&mut self, ui: &mut egui::Ui, f: &Value, thread: &str, p: &Palette) {
+    /// The embed of message `msg` in `thread`, on a line of its own under the message, the list's whole width. Its
+    /// webview is the message's (`key`): the same file in two messages runs twice, each with its own thread.
+    pub(crate) fn embed(&mut self, ui: &mut egui::Ui, f: &Value, msg: i64, thread: &str, p: &Palette) {
         let w = ui.available_width();
         ui.vertical(|ui| {
             ui.set_width(w);
             ui.spacing_mut().item_spacing.y = 8.0; // space-y-2
-            self.embed_body(ui, f, thread, p);
+            self.embed_body(ui, f, msg, thread, p);
         });
     }
 
-    fn embed_body(&mut self, ui: &mut egui::Ui, f: &Value, thread: &str, p: &Palette) {
-        let id = f["id"].as_str().unwrap_or("").to_string();
+    fn embed_body(&mut self, ui: &mut egui::Ui, f: &Value, msg: i64, thread: &str, p: &Palette) {
+        let id = key(msg, f);
         let name = f["name"].as_str().unwrap_or("").to_string();
         let w = ui.available_width();
         // read beside the chat (web: actions.sideFileName === file.name): the frame and its question hide here
@@ -99,13 +121,14 @@ impl App {
     /// Returns whether the page is taller than the frame.
     #[allow(clippy::too_many_arguments)]
     fn embed_frame(&mut self, ui: &mut egui::Ui, f: &Value, id: &str, name: &str, thread: &str, w: f32, p: &Palette) -> bool {
+        let file = f["id"].as_str().unwrap_or("");
         if !self.embeds.contains_key(id) || matches!(self.embeds.get(id), Some(DocApp::Loading)) {
-            let state = match self.nav.files.get(id) {
-                Some(FileData::Raw(bytes)) => {
-                    let html = String::from_utf8_lossy(bytes).into_owned();
-                    DocApp::Web(Box::new(embed_app(name, html.clone(), thread)), html)
-                }
-                Some(FileData::Failed(_)) => DocApp::Missing,
+            let page = |html: String| DocApp::Web(Box::new(embed_app(name, html.clone(), thread)), html);
+            let state = match self.nav.files.get(file) {
+                Some(FileData::Raw(bytes)) => page(String::from_utf8_lossy(bytes).into_owned()),
+                // an HTML file decoded as text (files.rs reads text/* as text): the same page
+                Some(FileData::Text(html)) => page(html.clone()),
+                Some(FileData::Image(_) | FileData::Failed(_)) => DocApp::Missing,
                 _ => {
                     self.want_file(f);
                     DocApp::Loading
@@ -121,7 +144,7 @@ impl App {
                 let again = ui.add(Button::new(tr("Abrir app de novo")).variant(Variant::Outline));
                 if again.clicked() {
                     self.embeds.remove(id);
-                    self.nav.files.remove(id);
+                    self.nav.files.remove(file);
                 }
                 return false;
             }
@@ -190,6 +213,29 @@ impl App {
                 }
             }
         }
+        self.park_hidden();
+    }
+
+    /// Embed webviews off screen (scrolled out, under a menu) go after a while, or at once when too many are alive;
+    /// one not laid out at all goes the next frame (sweep_doc_apps).
+    fn park_hidden(&mut self) {
+        let now = Instant::now();
+        let mut live = self.embeds.values().filter(|d| matches!(d, DocApp::Web(a, _) if a.view.is_some())).count();
+        for d in self.embeds.values_mut() {
+            let DocApp::Web(a, _) = d else { continue };
+            if a.view.is_none() {
+                continue;
+            }
+            if a.visible != egui::Rect::NOTHING {
+                a.hidden = None;
+                continue;
+            }
+            let since = *a.hidden.get_or_insert(now);
+            if parks(now - since, live, !a.bridge.asks.is_empty() || a.bridge.inflight > 0) {
+                *d = std::mem::replace(d, DocApp::Loading).park();
+                live -= 1;
+            }
+        }
     }
 }
 
@@ -202,12 +248,14 @@ pub(crate) fn state(embeds: &HashMap<String, DocApp>) -> (usize, Option<f32>, bo
 }
 
 /// The web's policy for an uploaded page (src/fileHeaders.ts HTML_CSP) without what a meta can't carry (sandbox,
-/// frame-ancestors): its own inline scripts and styles, Google Fonts, images inline; no fetch, no forms, no base.
+/// frame-ancestors) and without `frame-src https:` (a frame in it would reach the bridge's IPC, which a webview gives
+/// every frame): its own inline scripts and styles, Google Fonts, images inline; no fetch, no forms, no base.
 const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; \
-font-src https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'none'; frame-src https:; form-action 'none'; base-uri 'none'";
+font-src https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 
 /// The page with the policy first thing after its doctype (before it: quirks mode), so nothing in it runs before.
 pub fn with_csp(html: &str) -> String {
+    let html = html.strip_prefix('\u{feff}').unwrap_or(html);
     let lower = html.trim_start().to_ascii_lowercase();
     let lead = html.len() - html.trim_start().len();
     let dt = if lower.starts_with("<!doctype") { html[lead..].find('>').map_or(0, |e| lead + e + 1) } else { 0 };
@@ -235,6 +283,8 @@ mod tests {
         assert!(p.contains("connect-src 'none'") && p.ends_with("<html><script>x()</script></html>"));
         assert!(with_csp("<p>oi</p>").starts_with("<meta http-equiv="));
         assert!(with_csp("  <!DOCTYPE html>\n<p>").starts_with("  <!DOCTYPE html><meta"));
+        assert!(with_csp("\u{feff}<!doctype html><p>").starts_with("<!doctype html><meta"));
+        assert!(!p.contains("frame-src"));
     }
 
     /// web Embed.svelte: 320 until the page says, then its height + 2 within 40…min(420, 55% of the window).
@@ -246,5 +296,22 @@ mod tests {
         assert_eq!(frame_height(Some(900.0), 860.0), (420.0, true));
         assert_eq!(frame_height(Some(500.0), 600.0), (330.0, true));
         assert_eq!(frame_height(Some(f32::NAN), 860.0), (320.0, false));
+        assert_eq!(cap(600.0), 330.0);
+    }
+
+    /// Off screen: kept 30 s (or until too many are alive), never while it waits on the person or a request.
+    #[test]
+    fn parks_off_screen() {
+        assert!(!parks(Duration::from_secs(5), 2, false));
+        assert!(parks(Duration::from_secs(30), 2, false));
+        assert!(parks(Duration::ZERO, LIVE + 1, false));
+        assert!(!parks(Duration::from_secs(60), LIVE + 1, true));
+    }
+
+    /// The same file in two messages: two keys, two pages.
+    #[test]
+    fn keyed_by_message() {
+        let f = serde_json::json!({"id": "f1"});
+        assert_ne!(key(1, &f), key(2, &f));
     }
 }

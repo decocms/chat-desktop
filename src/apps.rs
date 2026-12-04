@@ -5,7 +5,7 @@
 use crate::api::Client;
 use anyhow::{Result, anyhow, bail};
 use serde_json::json;
-use std::sync::mpsc::{Sender, SyncSender};
+use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use winit::raw_window_handle::HasWindowHandle;
 #[cfg(target_os = "linux")]
@@ -271,7 +271,7 @@ impl Drop for Clip {
 /// Windows: WebView2 (the Edge runtime Windows 10/11 ship). Linux: none (`nowebview`).
 #[cfg(not(target_os = "linux"))]
 /// `transparent`: no page background of its own (a message's embed, as the web's iframe: the message shows through).
-pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<String>, ctx: egui::Context, transparent: bool) -> wry::Result<WebView> {
+pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: SyncSender<String>, ctx: egui::Context, transparent: bool) -> wry::Result<WebView> {
     WebViewBuilder::new()
         .with_html(html)
         .with_transparent(transparent)
@@ -280,8 +280,9 @@ pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<St
         .with_devtools(false)
         .with_initialization_script(crate::bridge::INIT_JS)
         .with_ipc_handler(move |req| {
-            // ponytail: 1 MB per message; the host checks everything else (bridge.rs)
-            if req.body().len() <= 1_000_000 && ipc.send(req.into_body()).is_ok() {
+            // 1 MB per message into a bounded queue (bridge::QUEUE): a page that floods it loses messages, not the
+            // app's memory; a full queue asks for no frame. The host checks everything else (bridge.rs)
+            if req.body().len() <= 1_000_000 && ipc.try_send(req.into_body()).is_ok() {
                 ctx.request_repaint();
             }
         })
@@ -366,7 +367,7 @@ pub fn covered_by_other(ctx: &egui::Context, r: egui::Rect, own: &[egui::LayerId
 }
 
 #[cfg(target_os = "linux")]
-pub fn open(_parent: &impl HasWindowHandle, _html: String, _r: Rect, _ipc: Sender<String>, _ctx: egui::Context, _transparent: bool) -> Result<WebView> {
+pub fn open(_parent: &impl HasWindowHandle, _html: String, _r: Rect, _ipc: SyncSender<String>, _ctx: egui::Context, _transparent: bool) -> Result<WebView> {
     bail!("apps HTML ainda não abrem no Linux (use o navegador)")
 }
 

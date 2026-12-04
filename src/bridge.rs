@@ -16,7 +16,8 @@ use crate::ds::radius;
 use crate::i18n::{tr, trf};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::time::{Duration, Instant};
 
 pub const PROTOCOL: &str = "2026-01-26";
 
@@ -117,7 +118,13 @@ pub struct Bridge {
     pub embed: bool,
     /// The height the page last asked for (`ui/notifications/size-changed`, an old embed's `{vbEmbed, height}`).
     pub height: Option<f32>,
+    /// When the person last answered a question: a click within `SETTLE` of it (a double click) is not an answer to
+    /// the next one.
+    answered: Option<Instant>,
 }
+
+/// How long after an answer the next question takes no click.
+const SETTLE: Duration = Duration::from_millis(300);
 
 pub fn rpc_ok(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
@@ -218,15 +225,18 @@ pub fn time_zone() -> String {
         .unwrap_or_else(|| "UTC".into())
 }
 
+/// The page's messages waiting for a frame at most (apps.rs drops the rest), all handled in that frame.
+pub const QUEUE: usize = 32;
+
 impl Bridge {
-    pub fn new(conn: Option<String>, tool: String) -> (Self, Sender<String>) {
-        let (tx, rx) = channel();
-        (Self { conn, tool, rx, legacy: 0, initialized: false, asks: VecDeque::new(), inflight: 0, sent: Value::Null, embed: false, height: None }, tx)
+    pub fn new(conn: Option<String>, tool: String) -> (Self, SyncSender<String>) {
+        let (tx, rx) = sync_channel(QUEUE);
+        (Self { conn, tool, rx, legacy: 0, initialized: false, asks: VecDeque::new(), inflight: 0, sent: Value::Null, embed: false, height: None, answered: None }, tx)
     }
 
     /// The page's messages since the last frame, answered.
     pub fn drain(&mut self, h: &Host) -> Vec<Do> {
-        let msgs: Vec<String> = self.rx.try_iter().take(64).collect();
+        let msgs: Vec<String> = self.rx.try_iter().take(QUEUE).collect();
         msgs.iter().flat_map(|m| self.handle(m, h)).collect()
     }
 
@@ -247,7 +257,7 @@ impl Bridge {
             // an old embed: its height (an embed's frame follows it), or send(text): a post, asked like any other
             if let Some(height) = v["height"].as_f64().filter(|x| x.is_finite()) {
                 self.height = Some(height as f32);
-                return vec![];
+                return vec![]; // web OpaqueAppTransport: a message with a height is only that
             }
             return v["send"].as_str().map(|t| self.post(Value::Null, t, h.thread, h, Shape::Message)).unwrap_or_default();
         }
@@ -272,6 +282,10 @@ impl Bridge {
             }
             ("ui/notifications/initialized", None) if !self.initialized => {
                 self.initialized = true;
+                // web embed.ts passes no `first`: an embed gets no tool-input and no room read it didn't ask for
+                if self.embed {
+                    return vec![];
+                }
                 let input = Do::Reply(notify("ui/notifications/tool-input", json!({"arguments": {}})));
                 let first = match &self.conn {
                     None => Do::Reply(notify("ui/notifications/tool-result", tool_output(room_read(h.room, &json!({}), h.me, h.my_name)))),
@@ -322,7 +336,8 @@ impl Bridge {
     fn message(&mut self, id: Value, p: &Value, h: &Host) -> Vec<Do> {
         let blocks: Vec<&Value> = p["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "text").collect();
         let compose = |b: &&Value| b["_meta"]["deco-chat/compose"] == true || b["_meta"]["vibebook/compose"] == true;
-        if !blocks.is_empty() && blocks.iter().all(compose) {
+        // web embed.ts passes no `compose`: an embed's draft is a post, asked like any other
+        if !self.embed && !blocks.is_empty() && blocks.iter().all(compose) {
             // ponytail: a reference block (`deco-chat/reference {label}`) goes in as "label: text"; the web draws a chip
             let lines: Vec<String> = blocks
                 .iter()
@@ -374,7 +389,14 @@ impl Bridge {
             vec![Do::Ask(Ask { what, detail, then: Then::Run(Job { id: id.clone(), work, shape: Shape::Tool }), cancel: rpc_ok(id.clone(), tool_error(cancel)) })]
         };
         match name.as_str() {
+            // an embed reads and posts only in its own message's thread, whatever it asks for
+            "deco_chat_read" if self.embed => {
+                let mut args = args.clone();
+                args["thread"] = json!(h.thread);
+                answer(tool_output(room_read(h.room, &args, h.me, h.my_name)))
+            }
             "deco_chat_read" => answer(tool_output(room_read(h.room, args, h.me, h.my_name))),
+            "deco_chat_post" if self.embed => self.post(id, args["text"].as_str().unwrap_or(""), h.thread, h, Shape::Tool),
             "deco_chat_ai_spend" => run(Work::Get(format!("/api/metrics/ai-spend?room={room}"))),
             "deco_chat_router_stats" => run(Work::Get(if args["room"] == true { format!("/api/router/stats?room={room}") } else { "/api/router/stats".into() })),
             "deco_chat_infra" | "deco_chat_growth" | "deco_chat_costs" => {
@@ -472,12 +494,12 @@ impl crate::App {
         // the web's AppFrame: inline in a doc, fullscreen in the Apps panel
         let mode = if a.inline { "inline" } else { "fullscreen" };
         let context = if a.embed.is_some() {
-            // web apps/embed.ts `context`: no toolInfo, no compose; up to 420 tall
+            // web apps/embed.ts `context`: no toolInfo, no compose; as tall as the frame can be (embeds::cap)
             json!({
                 "theme": if ctx.global_style().visuals.dark_mode { "dark" } else { "light" },
                 "displayMode": "inline",
                 "availableDisplayModes": ["inline"],
-                "containerDimensions": {"maxHeight": 420, "width": rect.width().round()},
+                "containerDimensions": {"maxHeight": crate::embeds::cap(ctx.content_rect().height()), "width": rect.width().round()},
                 "locale": if crate::i18n::english() { "en-US" } else { "pt-BR" },
                 "timeZone": time_zone(),
                 "platform": "desktop",
@@ -593,7 +615,12 @@ impl crate::App {
 
     /// The person's answer to the app's first question: Permitir runs it (or opens the link), Cancelar answers no.
     pub(crate) fn app_answer(&mut self, g: u64, allow: bool) {
-        let Some(q) = crate::web_app(&mut self.app, &mut self.doc_apps, &mut self.embeds, g).and_then(|a| a.bridge.asks.pop_front()) else { return };
+        let Some(a) = crate::web_app(&mut self.app, &mut self.doc_apps, &mut self.embeds, g) else { return };
+        if a.bridge.answered.is_some_and(|t| t.elapsed() < SETTLE) {
+            return;
+        }
+        let Some(q) = a.bridge.asks.pop_front() else { return };
+        a.bridge.answered = Some(Instant::now());
         match (allow, q.then) {
             (true, Then::Run(job)) => self.app_run(g, job),
             (true, Then::Open { id, url }) => {
@@ -691,6 +718,32 @@ mod tests {
         let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 8, "method": "sampling/createMessage"}));
         assert!(matches!(&d[..], [Do::Reply(v)] if v["error"]["code"] == -32601));
         assert!(b.handle("not json", &host(&r)).is_empty());
+    }
+
+    /// A message's embed (web embed.ts: no `compose`, no `first`): no draft without a question, no room read it didn't
+    /// ask for, and its reads and posts stay in its own message's thread.
+    #[test]
+    fn embeds_stay_in_their_thread() {
+        let r = room();
+        let (mut b, _tx) = Bridge::new(None, "painel".into());
+        b.embed = true;
+        let h = Host { room: &r, me: "ana@x.test", my_name: "Ana", thread: "e1", context: json!({}) };
+        let mut one = |msg: Value| b.handle(&msg.to_string(), &h);
+        one(json!({"jsonrpc": "2.0", "id": 1, "method": "ui/initialize", "params": {}}));
+        assert!(one(json!({"jsonrpc": "2.0", "method": "ui/notifications/initialized"})).is_empty());
+        // a draft is a post, asked, to the embed's thread
+        let d = one(json!({"jsonrpc": "2.0", "id": 2, "method": "ui/message", "params": {"content": [{"type": "text", "text": "rascunho", "_meta": {"deco-chat/compose": true}}]}}));
+        let [Do::Ask(Ask { then: Then::Run(j), .. })] = &d[..] else { panic!("{}", d.len()) };
+        assert!(matches!(&j.work, Work::Cmd { cmd, .. } if cmd["thread"] == "e1"));
+        // a post to another thread goes to the embed's
+        let d = one(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "deco_chat_post", "arguments": {"text": "x", "thread": "main"}}}));
+        let [Do::Ask(Ask { then: Then::Run(j), .. })] = &d[..] else { panic!() };
+        assert!(matches!(&j.work, Work::Cmd { cmd, .. } if cmd["thread"] == "e1"));
+        // a read of another thread reads the embed's
+        let d = one(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "deco_chat_read", "arguments": {"thread": "main"}}}));
+        let [Do::Reply(v)] = &d[..] else { panic!() };
+        let texts: Vec<&str> = v["result"]["structuredContent"]["messages"].as_array().unwrap().iter().filter_map(|m| m["text"].as_str()).collect();
+        assert_eq!(texts, ["no épico"]);
     }
 
     #[test]

@@ -85,7 +85,7 @@ use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::mem::swap;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel};
 use std::time::{Duration, Instant};
 use theme::{DARK, LIGHT, Palette};
 
@@ -812,7 +812,7 @@ struct OpenApp {
     since: Instant,
     /// The MCP Apps host (bridge.rs) and the sender its webview's IPC writes to (taken when the view is built).
     bridge: bridge::Bridge,
-    ipc: Option<Sender<String>>,
+    ipc: Option<SyncSender<String>>,
     /// Which opening this is: answers of an app closed since are dropped (Job::App).
     generation: u64,
     /// DECO_SCREENSHOT: the webview's own pixels (apps::snapshot), pasted into egui's screenshot.
@@ -831,6 +831,8 @@ struct OpenApp {
     shown: u64,
     /// A message's embed: the thread its message is in (where its posts go).
     embed: Option<String>,
+    /// Since when its webview has been off screen (embeds::park_hidden).
+    hidden: Option<Instant>,
 }
 
 impl OpenApp {
@@ -856,6 +858,7 @@ impl OpenApp {
             clip: None,
             shown: 0,
             embed: None,
+            hidden: None,
         }
     }
 
@@ -1164,6 +1167,8 @@ impl App {
         // the inbox's search is this room's: another room or a DM starts without it
         self.inbox_query.clear();
         self.inbox_search = false;
+        // the room left's embeds (their webviews, questions and requests) go with it
+        self.embeds.clear();
         self.forget_room_messages();
         self.forget_room_files();
         // and a jump or its highlight: ids restart in each room, so either would land on another message there
@@ -5472,13 +5477,13 @@ impl App {
                                     ui.add_space(ds::sp(2.0) - ui.spacing().item_spacing.y);
                                 }
                                 if run.len() == 1 && inline(&run[0]) {
-                                    self.embed(ui, &run[0], thread, p);
+                                    self.embed(ui, &run[0], m.id, thread, p);
                                     continue;
                                 }
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing = Vec2::splat(ds::sp(2.0)); // gap-2
                                     for f in run {
-                                        self.message_file(ui, room, f, thread, p);
+                                        self.message_file(ui, room, f, p);
                                     }
                                 });
                             }
