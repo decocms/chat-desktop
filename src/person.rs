@@ -536,7 +536,7 @@ impl Person {
     /// Post as the person: the room command `msg`, with the ids of files uploaded first (and a `client_id`: a retry
     /// gets the first message back, docs/content-rpc.md).
     pub fn post(&mut self, room: &str, thread: &str, text: &str, files: &[String]) -> Result<()> {
-        self.command(room, json!({"t": "msg", "thread": thread, "text": text, "files": files, "client_id": crate::actions::client_id()})).map(|_| ())
+        self.command(room, json!({"t": "msg", "thread": thread, "text": text, "files": files, "client_id": crate::actions::client_id(), "sent_via": crate::actions::SENT_VIA})).map(|_| ())
     }
 
     /// One room command as the person (`msg`, `pin.add`, `react`, `files.get`… shared/commands.ts): `room.command` over

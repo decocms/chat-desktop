@@ -636,6 +636,14 @@ In this repo:
   dragging near the rail's ends, menus are egui's (not the web's DropdownMenu look), and rooms' own tints (the web's
   tinted runs of same-colour neighbours) are still not drawn.
 - Posting as the person needs decocms/chat#656 deployed; until then the login says the server has no `person` scope.
+- "Sent via": every `msg` this app sends as the person carries `sent_via` (`actions::SENT_VIA`: mac / windows / linux:
+  the composer's outbox, replies, card / choice / permission answers, the home Inbox's answers, an app's
+  `deco_chat_post`, `post-me`) and a message with a stored one shows "· via Decochat for Mac" after its time
+  (`api::sent_via_text`, decocms/chat shared/sentVia.ts `sentViaText`: an agent shown by its own @name adds its model,
+  "via Decochat CLI · Claude Opus 5.5", minus parts naming deco.chat; unknown values show nothing). The per-person switch
+  ("Mostrar de onde envio minhas mensagens", /api/me `show_message_via`) is only in the web's settings: this app has no
+  account settings. A follow-up line (its time only on hover) doesn't show it; a long label is cut at the line's end,
+  whole on hover (the web's truncate + title).
 - `read_room` (not live) returns the newest 40 messages of the room; epics show the ones among them.
 - Apps in the pane: no app bar (the web's back / pin / put in doc / reload / expand), no "Apps" tab or apps list, no
   opening question for a connection app from a doc marker (pins and links open without one, as on the web), and

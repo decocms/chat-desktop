@@ -1034,7 +1034,7 @@ pub fn command(card: &Card, act: &Act, client_id: &str) -> Option<Command> {
             let w = card.wait.as_ref().filter(|_| card.kind == Kind::Claude)?;
             let id: i64 = w.r#ref.strip_prefix('a').filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()?;
             card.choices.as_ref().filter(|c| !c.multi && !c.closed && c.options.contains(value))?;
-            let cmd = serde_json::json!({"t": "msg", "thread": thread_of(w), "text": value, "files": [], "reply_to": id, "client_id": client_id});
+            let cmd = serde_json::json!({"t": "msg", "thread": thread_of(w), "text": value, "files": [], "reply_to": id, "client_id": client_id, "sent_via": crate::actions::SENT_VIA});
             Some(out(w, cmd, "Resposta enviada"))
         }
         Act::CompleteTask => {
@@ -1667,7 +1667,7 @@ pub(crate) mod tests {
         assert_eq!((r.cmd["status"].as_str(), r.notice), (Some("doing"), "Tarefa devolvida"));
         let claude = by(Kind::Claude);
         let c = command(&claude, &Act::Choose("Permitir".into()), "cid").unwrap();
-        assert_eq!(c.cmd, serde_json::json!({"t": "msg", "thread": "be7c4b3e", "text": "Permitir", "files": [], "reply_to": 41, "client_id": "cid"}));
+        assert_eq!(c.cmd, serde_json::json!({"t": "msg", "thread": "be7c4b3e", "text": "Permitir", "files": [], "reply_to": 41, "client_id": "cid", "sent_via": crate::actions::SENT_VIA}));
         assert_eq!((c.hide.as_str(), c.notice), ("r1/a41", "Resposta enviada"));
         assert_eq!(command(&claude, &Act::Choose("Talvez".into()), "cid"), None, "only one of its buttons");
         assert_eq!(command(&claude, &Act::Approve, "x"), None, "Aprovar is a review's");
