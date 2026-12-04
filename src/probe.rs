@@ -269,6 +269,15 @@ impl Probe {
             "home_inbox_resolve" | "write_inbox_resolve" => Some([tap("home_ack"), wait(3), tap("inbox_undo"), wait(3), tap("home_ack"), wait(3)].concat()),
             "home_inbox_toast" => Some([tap("home_ack"), wait(3)].concat()),
             "home_inbox_counts" => Some(wait(5)),
+            // the waits bar (waitbar.rs, bench/waitbar.ts): the pill opens the bar, then one of its actions; a t wait's
+            // Aprovar, Devolver, Outra coisa…, Esc; a b wait's Feito then Desfazer, Feito alone, Feito then out of the thread
+            "write_waitbar_approve" => Some([tap("wait_pill"), wait(3), tap("wait_action_0"), wait(3)].concat()),
+            "write_waitbar_return" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3)].concat()),
+            "waitbar_other" => Some([tap("wait_pill"), wait(3), tap("wait_action_2"), wait(3)].concat()),
+            "waitbar_esc" => Some([tap("wait_pill"), wait(3), steps(key(Key::Escape, Modifiers::NONE)), wait(3)].concat()),
+            "write_waitbar_undo" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3), tap("wait_undo"), wait(3)].concat()),
+            "write_waitbar_feito" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3)].concat()),
+            "write_waitbar_leave" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3), tap("thread_back"), wait(3)].concat()),
             // an expired session (person.rs Expired): "Entrar de novo" over the composer runs the login (DECO_NO_BROWSER:
             // the test answers the loopback callback) and the room goes live again without a relaunch
             "session_relogin" => Some([tap("session_relogin"), wait(3)].concat()),

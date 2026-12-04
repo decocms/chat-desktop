@@ -65,6 +65,7 @@ mod theme;
 mod tray;
 mod tray_menu;
 mod viewer;
+mod waitbar;
 mod workspace;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
@@ -616,6 +617,8 @@ struct App {
     waiting: u32,
     /// Those waits (/api/me): the menu bar panel's "Esperando você".
     waits: Vec<api::Wait>,
+    /// The open thread's wait over the composer (waitbar.rs): folded, open, done here, ✓ Feito's Desfazer.
+    wbar: waitbar::WaitBar,
     /// Who you can DM at once, from all your rooms and connections (/api/me): the new-message search.
     contacts: Vec<(String, String)>,
     /// The rail cube's turn (while an agent works in one of your rooms).
@@ -907,6 +910,7 @@ impl App {
             outbox: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<outbox::Outbox>(s, OUTBOX_KEY)).unwrap_or_default().loaded(),
             waiting: 0,
             waits: vec![],
+            wbar: Default::default(),
             contacts: vec![],
             spin: Default::default(),
             theme,
@@ -1565,6 +1569,7 @@ impl App {
                 Ev::Waiting(w) => {
                     self.waiting = inbox::inbox_count(&w) as u32; // the web's inboxCount: one per thread
                     self.notify.waits(&w, here);
+                    self.wbar.keep_listed(&w);
                     self.waits = w;
                 }
                 Ev::Alert { book, title } => self.notify.alert(book, title, here),
@@ -2669,6 +2674,7 @@ impl eframe::App for App {
         if self.outbox.waiting() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
+        self.wait_frame(ctx);
         self.notify_frame(ctx, &here);
         // a `decochat://` link the OS opened (this launch, a later one, an Apple Event): the window forward on it
         if let Some(l) = applinks::take_opened() {
@@ -3315,6 +3321,10 @@ impl App {
         // composer and navigation checks (panels.rs): judged once the script is over, waiting for async state
         let nav_check = self.probe.as_ref().filter(|p| p.started() && p.left == 0).map(|p| p.name.clone());
         let nav = nav_check.map(|n| self.nav_verdict(&n, ctx));
+        // the waits bar's checks (waitbar.rs): judged the same way, None while a write or Desfazer's window is open
+        let late = self.frames_loaded > 1500;
+        let wait_check = self.probe.as_ref().filter(|p| p.started() && p.left == 0 && p.name.contains("waitbar")).map(|p| p.name.clone());
+        let waited = wait_check.map(|n| self.wait_verdict(&n, late));
         let thread = match &self.view {
             View::Main => "main".to_string(),
             View::Epic(id) => id.clone(),
@@ -3445,6 +3455,10 @@ impl App {
                 let pass = first.starts_with("hide ") && inbox_trace == want && sent == 1;
                 (pass, format!("trace {inbox_trace:?}, write {:?}", self.nav.swallowed))
             }
+            n if n.contains("waitbar") => match waited.flatten() {
+                Some(v) => v,
+                None => return,
+            },
             "message_hover_toolbar" => { let t = self.hits.contains_key("msg_toolbar"); (t, if t { "toolbar drawn over the hovered message" } else { "no hover toolbar drawn" }.to_string()) }
             "write_open_org" => match people::org_verdict(&self.nav, self.frames_loaded > 1500) {
                 None => return,

@@ -342,6 +342,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Não foi possível abrir esta conversa.", "Couldn't open this conversation."),
     ("Seu Claude pergunta", "Your Claude asks"),
     ("Outra coisa…", "Something else…"),
+    ("1–9 escolhe · Enter confirma · Esc escreve", "1–9 picks · Enter confirms · Esc types"),
     ("1–9 escolhe · Esc escreve", "1–9 picks · Esc types"),
     ("j/k mover · Enter abrir a tarefa · Esc fechar · r responder · e resolver · x selecionar", "j/k move · Enter open the task · Esc close · r reply · e resolve · x select"),
     ("Apagar mensagem", "Delete message"),

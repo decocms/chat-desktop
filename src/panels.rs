@@ -275,6 +275,7 @@ impl App {
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
                 Job::Write(kind @ ("room_read" | "room_tint" | "room_icon" | "room_title" | "room_archive" | "room_leave")) => self.room_wrote(kind, r),
                 Job::App(generation) => self.app_answered(generation, r),
+                Job::Write("wait_resolve" | "wait_command") => self.wait_wrote(r),
                 Job::Resolve(items) => {
                     if let Err(e) = &r {
                         eprintln!("error: resolve: {e}");
@@ -1262,6 +1263,13 @@ impl App {
     /// Quitting inside ✓'s Undo window: what it held goes to the server now, before the process ends (the web's
     /// Inbox sends it as it closes).
     pub(crate) fn resolve_on_exit(&mut self) {
+        // the room bar's ✓ Feito still in its Desfazer window (waitbar.rs) goes too
+        if let Some(u) = self.wbar.undo.take().filter(|_| self.probe.is_none()) {
+            let body = json!({"book_id": u.book_id, "ref": u.r#ref, "thread": u.thread});
+            if let Err(e) = crate::person::saved(&jobs::origin(), |pe| pe.api_post("/api/waits/resolve", body)) {
+                eprintln!("error: resolve on quit: {e:#}");
+            }
+        }
         let Some(items) = self.inbox.flush() else { return };
         if self.inbox.demo || self.probe.is_some() {
             return;
