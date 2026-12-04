@@ -196,7 +196,13 @@ In this repo:
   64 at most, the oldest go: the web's draftStore) in eframe storage `composer_drafts`; a draft whose thread is gone
   shows under the composer as "Rascunhos de conversas removidas: N" → "Revisar rascunho" (Copiar / Descartar rascunho).
   Checks before a send as the web's submit: uploads done, the reply still there, ≤ 4000 characters; errors in the web's
-  words (`outbox::error_text` = composer/model.ts composerError).
+  words (`outbox::error_text` = composer/model.ts composerError). A failed upload's card has "Tentar novamente" (the
+  bytes are kept until the room has the file); ⌘V of files copied in Finder attaches them (arboard `file_list`).
+- `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧E/⌘⇧9/⌘⇧K in the composer, a URL pasted over a
+  selection makes a link, a formatting bar (DS popover + icon buttons, each tip shows its keys) over the selection
+  while text is selected (the selection is mapped through the field's chip view; the web has only a hints strip). The
+  field styles the marks as you type (`md::field_marks`: markers muted, the text bold/italic/…; not on the web). A person's message renders the marks (`md::person`: inlineMarks.ts + project.ts `human`: bold, italic,
+  `__underline__`, strikethrough, `code`, quotes and ``` blocks).
 - `src/outbox.rs`: the web's optimistic send (composer/outbox.ts + drafts.ts deliver). Enter empties the box and the
   message pops in at once at the end of its thread (arrive.rs, the web's `row-arrive`: 360 ms ease-out-quint, height
   from 0, fade, 96 % → 100 %), faded to 55 % while it goes (no words), until the room's copy with the same `client_id`
@@ -205,7 +211,7 @@ In this repo:
   "Não enviada · Tentar de novo · Apagar" (retry = same client_id: never a duplicate; a new one after an idempotency
   conflict), retried once by itself when the room is live again; a refusal for good (blocked, invalid) goes back to an
   empty composer with its reason. Kept across launches (eframe storage `outbox`). `DECO_COMPOSER_DEMO=sending|failed|
-  limit|orphan|orphan-review` seeds those states for screenshots; `DECO_PROBE=write_composer_send` /
+  limit|orphan|orphan-review|attach-failed` seeds those states for screenshots; `DECO_PROBE=write_composer_send` /
   `write_composer_retry` (with `DECO_COMPOSER_DEMO=failed`) send for real to a loopback bench and check one copy.
 - `src/emoji.rs`: every emoji in colour, as Twemoji 72×72 PNGs (CC-BY 4.0, `assets/emoji/LICENSE.txt`): all 4009 of
   Twemoji 17.0.3 unmodified in `assets/emoji/twemoji.bin` (4.3 MB; `scripts/twemoji.sh [tag]` repacks it), decoded on

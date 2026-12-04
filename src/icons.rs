@@ -6,6 +6,15 @@ use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, vec2};
 
 #[derive(Clone, Copy)]
 pub enum Icon {
+    /// Lucide bold / italic / underline / strikethrough / text-quote / code / square-code: the composer's
+    /// formatting bar.
+    Bold,
+    Italic,
+    Underline,
+    Strikethrough,
+    TextQuote,
+    Code,
+    SquareCode,
     Search,
     UserPlus,
     Users,
@@ -407,6 +416,45 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::Clock => {
             circle(12.0, 12.0, 10.0);
             line(&[(12.0, 6.0), (12.0, 12.0), (16.0, 14.0)]);
+        }
+        Icon::Bold => {
+            line(&[(6.0, 12.0), (15.0, 12.0)]);
+            arc(15.0, 16.0, 4.0, 270.0, 450.0);
+            line(&[(15.0, 20.0), (7.0, 20.0), (6.0, 19.0), (6.0, 5.0), (7.0, 4.0), (14.0, 4.0)]);
+            arc(14.0, 8.0, 4.0, 270.0, 450.0);
+        }
+        Icon::Italic => {
+            line(&[(19.0, 4.0), (10.0, 4.0)]);
+            line(&[(14.0, 20.0), (5.0, 20.0)]);
+            line(&[(15.0, 4.0), (9.0, 20.0)]);
+        }
+        Icon::Underline => {
+            line(&[(6.0, 4.0), (6.0, 10.0)]);
+            arc(12.0, 10.0, 6.0, 180.0, 0.0);
+            line(&[(18.0, 10.0), (18.0, 4.0)]);
+            line(&[(4.0, 20.0), (20.0, 20.0)]);
+        }
+        Icon::Strikethrough => {
+            line(&[(16.0, 4.0), (9.0, 4.0)]);
+            arc(9.0, 7.0, 3.0, 270.0, 160.5);
+            arc(14.0, 16.0, 4.0, 270.0, 450.0);
+            line(&[(14.0, 20.0), (6.0, 20.0)]);
+            line(&[(4.0, 12.0), (20.0, 12.0)]);
+        }
+        Icon::TextQuote => {
+            line(&[(17.0, 6.0), (3.0, 6.0)]);
+            line(&[(21.0, 12.0), (8.0, 12.0)]);
+            line(&[(21.0, 18.0), (8.0, 18.0)]);
+            line(&[(3.0, 12.0), (3.0, 18.0)]);
+        }
+        Icon::Code => {
+            line(&[(16.0, 18.0), (22.0, 12.0), (16.0, 6.0)]);
+            line(&[(8.0, 6.0), (2.0, 12.0), (8.0, 18.0)]);
+        }
+        Icon::SquareCode => {
+            p.rect_stroke(Rect::from_min_max(at(3.0, 3.0), at(21.0, 21.0)), 2.0 * s, st, egui::StrokeKind::Middle);
+            line(&[(10.0, 9.0), (7.0, 12.0), (10.0, 15.0)]);
+            line(&[(14.0, 9.0), (17.0, 12.0), (14.0, 15.0)]);
         }
         Icon::Eye => {
             // the almond from (2, 12) to (22, 12), 7 units up and down

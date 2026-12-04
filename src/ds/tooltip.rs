@@ -80,6 +80,8 @@ struct Line {
 pub struct Tip {
     lines: Vec<Line>,
     lead: Option<String>,
+    /// A shortcut after the label, one `kbd` per key (SidebarTrigger's tooltip).
+    keys: Vec<String>,
     side: Side,
     offset: f32,
     max_width: Option<f32>,
@@ -98,6 +100,7 @@ impl Tip {
         Tip {
             lines: vec![Line { text: text.into(), weight: weight::MEDIUM, alpha: 1.0 }],
             lead: None,
+            keys: vec![],
             side: Side::Top,
             offset: 0.0,
             max_width: None,
@@ -121,6 +124,14 @@ impl Tip {
             tip = tip.meta(l);
         }
         tip
+    }
+
+    /// The shortcut after the label (web SidebarTrigger: `flex items-center gap-1.5`, then the keys `gap-0.5`, each a
+    /// `kbd` min-w-5 h-5 px-1 rounded-sm, border and fill of the text's colour at 20 % / 10 %, text at 70 %, text-xs
+    /// mono).
+    pub fn keys<S: Into<String>>(mut self, keys: impl IntoIterator<Item = S>) -> Self {
+        self.keys = keys.into_iter().map(Into::into).collect();
+        self
     }
 
     /// A line at `font-normal opacity-80` (RailRoom's summary).
@@ -349,7 +360,12 @@ pub fn diamond(c: Pos2, size: f32, r: f32) -> Vec<Pos2> {
 struct Laid {
     size: Vec2,
     pieces: Vec<(Vec2, Arc<Galley>)>,
+    /// The shortcut's `kbd`s: each box (relative to the tooltip) and its key.
+    kbds: Vec<(Rect, Arc<Galley>)>,
 }
+
+/// `min-w-5 h-5 px-1`.
+const KBD: Vec2 = vec2(20.0, 20.0);
 
 fn job(text: &str, size: f32, line_height: f32, w: u16, color: Color32, wrap: f32) -> LayoutJob {
     let mut job = LayoutJob::single_section(
@@ -381,7 +397,10 @@ fn lay_out(painter: &Painter, tip: &Tip, p: &Palette, bounds: Rect) -> Laid {
     }
     let text_w = lines.iter().map(|g| g.size().x).fold(0.0, f32::max);
     let text_h = lines.iter().map(|g| g.size().y).sum::<f32>() + tip.gap * lines.len().saturating_sub(1) as f32;
-    let inner_h = text_h.max(lead.as_ref().map_or(0.0, |g| g.size().y));
+    let keys: Vec<Arc<Galley>> = tip.keys.iter().map(|k| painter.layout_no_wrap(k.clone(), egui::FontId::monospace(text::XS.size), theme::mix(p.foreground, p.background, 0.7))).collect();
+    let key_w = |g: &Arc<Galley>| (g.size().x + 8.0).max(KBD.x);
+    let keys_w = if keys.is_empty() { 0.0 } else { 6.0 + keys.iter().map(key_w).sum::<f32>() + 2.0 * (keys.len() - 1) as f32 };
+    let inner_h = text_h.max(lead.as_ref().map_or(0.0, |g| g.size().y)).max(if keys.is_empty() { 0.0 } else { KBD.y });
     let mut pieces = vec![];
     let mut x = PAD.x;
     if let Some(g) = lead {
@@ -394,7 +413,14 @@ fn lay_out(painter: &Painter, tip: &Tip, p: &Palette, bounds: Rect) -> Laid {
         pieces.push((vec2(x, y), g));
         y += h + tip.gap;
     }
-    Laid { size: vec2((x + text_w + PAD.x).ceil(), (inner_h + 2.0 * tip.pad_y).ceil()), pieces }
+    let mut kbds = vec![];
+    let mut kx = x + text_w + 6.0;
+    for g in keys {
+        let r = Rect::from_min_size(pos2(kx, tip.pad_y + (inner_h - KBD.y) / 2.0), vec2(key_w(&g), KBD.y));
+        kx = r.right() + 2.0;
+        kbds.push((r, g));
+    }
+    Laid { size: vec2((x + text_w + keys_w + PAD.x).ceil(), (inner_h + 2.0 * tip.pad_y).ceil()), pieces, kbds }
 }
 
 fn paint_laid(painter: &Painter, pl: &Placement, laid: &Laid, p: &Palette) {
@@ -402,6 +428,12 @@ fn paint_laid(painter: &Painter, pl: &Placement, laid: &Laid, p: &Palette) {
     painter.rect_filled(pl.rect, radius::LG, p.foreground);
     for (at, g) in &laid.pieces {
         painter.galley(pl.rect.min + *at + vec2(0.0, half_leading(g)), g.clone(), p.background);
+    }
+    // rounded-sm border-[#fff]/20 bg-[#fff]/10: the box's text colour over the inverted box
+    for (r, g) in &laid.kbds {
+        let r = r.translate(pl.rect.min.to_vec2());
+        painter.rect(r, radius::SM, theme::mix(p.foreground, p.background, 0.1), Stroke::new(1.0, theme::mix(p.foreground, p.background, 0.2)), egui::StrokeKind::Inside);
+        painter.galley(r.center() - g.size() / 2.0, g.clone(), p.background);
     }
 }
 
@@ -654,6 +686,24 @@ mod tests {
         assert!((max_y - (5.0 * 2f32.sqrt() - 2.0 * (2f32.sqrt() - 1.0))).abs() < 0.05, "{max_y}");
         let max_x = pts.iter().map(|p| p.x).fold(f32::MIN, f32::max);
         assert!((max_x - max_y).abs() < 1e-3);
+    }
+
+    #[test]
+    fn keys_follow_the_label() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut frame = ctx.run_ui(Default::default(), |ui| {
+            let painter = ui.ctx().layer_painter(layer());
+            let plain = lay_out(&painter, &Tip::new("Negrito"), &theme::LIGHT, SCREEN);
+            let tip = Tip::new("Negrito").keys(["⌘", "B"]);
+            let laid = lay_out(&painter, &tip, &theme::LIGHT, SCREEN);
+            assert_eq!(laid.kbds.len(), 2);
+            // h-5 kbds in a py-1 box: 28 tall; 6 after the label, 2 between, each at least 20 wide
+            assert_eq!(laid.size.y, 28.0);
+            assert!(laid.kbds[0].0.width() >= 20.0 && laid.kbds[1].0.left() - laid.kbds[0].0.right() == 2.0);
+            assert!(laid.size.x >= plain.size.x + 6.0 + 20.0 + 2.0 + 20.0);
+        });
+        frame.textures_delta.clear();
     }
 
     #[test]

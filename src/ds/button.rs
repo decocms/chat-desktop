@@ -251,6 +251,12 @@ impl Button {
         self
     }
 
+    /// A richer tooltip than the label (a shortcut's keys: `Tip::keys`).
+    pub fn tip(mut self, tip: Tip) -> Self {
+        self.tip = Some(tip);
+        self
+    }
+
     /// The IconButton's `tooltipSide`.
     pub fn tooltip_side(mut self, side: Side, offset: f32) -> Self {
         self.tip = self.tip.map(|t| t.side(side, offset));
