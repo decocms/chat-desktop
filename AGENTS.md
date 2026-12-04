@@ -222,12 +222,18 @@ In this repo:
   `send_command` sends it as the person (`room.command` over /api/rpc, Job::Command), `acted` hides the item and says "Tarefa
   aprovada"… (`NOTICE` 2.4 s, not over the Undo toast). On a live session the right side is the item's thread
   (workspace.rs, web TaskWorkspace): `Cmd::Work` keeps a peek of its own (live.rs `Worker::work`: `room.here` with `peek`, `room.get` on
-  the item's thread; live events and `messages.getMany` as the warm rooms; no read, no presence), `Ev::Work` brings its Room; `conversation` (main.rs, the room's own rows)
-  draws `excerpt` (`EXCERPT` 10 on each side of the asked message, on a muted fill, scrolled to once) with `elsewhere`
-  set so the rows link out instead of acting in the open room; under it the item's actions and the thread's composer
-  (`message`: `msg`, as the person, Job::Command with no hide/notice; a refusal puts the text back), or your Claude's
-  open question in its place (`question`: 1–9 pick, "Outra coisa…" / Esc hand over to the composer, whose text replies
-  to it). `Inbox::keep`: the item shown last stays open when it leaves the list (web `kept`), `gone` with no actions. The keys (panels.rs `inbox_home`): j/k ↓/↑ move a cursor apart
+  the item's thread; live events and `messages.getMany` as the warm rooms; no read, no presence), `Ev::Work` brings its Room
+  into `Work::ctx`, a `RoomCtx` (main.rs: room id, Room, thread, cards, scroll, toolbar, `acts`, the post on its way).
+  The pane swaps it in (`swap_room_ctx`, `elsewhere` set) and draws the room's own `composer` + `messages`: the same
+  rows, reactions, hover/pinned toolbar, quote, edit, delete, cards, polls, attachments, @ / # / emoji, the whole
+  thread, scrolled to the asked message on a muted fill (`focus_msg`). Every write goes to the ctx's room: `Cmd::Post` /
+  `Cmd::RoomCmd` carry it and live.rs `In::Send(room, cmd)` sends on the open room's or the work view's connection;
+  `Ev::Done(room, m)` / `Ev::Failed(room, e)` land on that room's ctx (`in_room`). Under `elsewhere`, navigation
+  (`go`, `open_room`, `open_room_at`: a thread card, ↩, a DM) is queued in `later` and runs after the swap back, and a
+  link goes to `link_in` for the item's room. While the home is open the room's own chat is not drawn (one composer).
+  Over the composer the item's actions (`item_actions`); your Claude's open question takes the composer's place
+  (`question`: 1–9 pick, "Outra coisa…" / Esc hand over to the composer, as a reply to the question; web ComposerAsk).
+  `Inbox::keep`: the item shown last stays open when it leaves the list (web `kept`), `gone` with no actions. The keys (panels.rs `inbox_home`): j/k ↓/↑ move a cursor apart
   from the open item (the hover fill), Enter/o open it, r opens it with its composer focused, e resolves the x-picked asks (else the cursor's), x picks an
   ask (the bar at its left; "{n} selecionados · Resolver selecionados"), ? the hints bar, Esc hides it, then closes
   the item. `inbox_count` is the web's inboxCount (one per thread): the cube, the
@@ -583,11 +589,10 @@ In this repo:
   a person session has no presence, org switch, agents or row actions (read_room has none). People's writes have no
   "Aguardando confirmação…" / unconfirmed state (the web's 20 s/10 s session timers): an error shows, success is the
   room's next members event.
-- Home Inbox workspace: the thread's conversation is read-only for what acts in a room (reactions, the hover toolbar,
-  card/poll buttons; a thread card or "ver na sala principal" opens the room); the composer has no attachments, emoji,
-  mentions or dictation; the question picker is one question (no multi-select, slider, Revisar, plan or permission
-  bodies) and only 1–9 / Esc (no ↑/↓ / Enter on its options); no doc, task or file pane (the web's artifacts); the ask
-  box still opens Nova sala. The demo (no server) shows the item card (`inbox_detail`).
+- Home Inbox workspace: the question picker is one question (no multi-select, slider, Revisar, plan or permission
+  bodies) and only 1–9 / Esc (no ↑/↓ / Enter on its options); no doc, task or file pane (the web's artifacts); a thread
+  card, ↩ or a place link inside it opens that room (the home closes) instead of moving the pane; the ask box still
+  opens Nova sala. The demo (no server) shows the item card (`inbox_detail`).
 - Agent picker: no rename/remove of an agent on hover (the web's ✎ and 🗑), no "deco-chat herdr" fix line for an offline
   computer, and a machine with two agents is one row (the web adds a line per agent). Adicionar agent: no step
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row

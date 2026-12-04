@@ -653,8 +653,10 @@ pub enum Out {
     /// The open room refused you (`room.get` FORBIDDEN: not a member, or no such room). Its reads go on (backoff to
     /// 30 s), so a room that lets you in later opens by itself, as the web's access page does.
     NoAccess(String),
-    /// A command (`Live::send`) the room took, by its method.
-    Done(String),
+    /// A command (`Live::send`) the room took: its room and method.
+    Done(String, String),
+    /// A command (`Live::send`) that didn't go: its room and why (the session over, a refusal, the network).
+    Failed(String, String),
     /// `/realtime` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
     Agents(String),
     /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`) is how many; notify.rs banners
@@ -680,8 +682,11 @@ enum In {
     /// The thread on screen: `thread.open` (the server reads it for you; it leaves the unread ones).
     Thread(String),
     Older { thread: String, before: Option<i64> },
-    /// A command for the open room (`{"t": method, …params}`): a refusal comes back as an error.
-    Send(Value),
+    /// A command for a shown room, the open one or the home's item (`{"t": method, …params}`): `Out::Done`, or
+    /// `Out::Failed` with why.
+    Send(String, Value),
+    /// The page of the home's item's thread before `before` (its `older`).
+    WorkOlder { thread: String, before: Option<i64> },
     /// Keep these rooms warm, the first one newest.
     Warm(Vec<String>),
     /// Read /api/me again now.
@@ -712,8 +717,8 @@ impl Live {
     }
 
     /// A room command for the open room (`msg`, `doc`, `doc.versions`, `decision.del`, `reminder.*`…).
-    pub fn send(&self, cmd: Value) {
-        let _ = self.tx.send(In::Send(cmd));
+    pub fn send(&self, room: &str, cmd: Value) {
+        let _ = self.tx.send(In::Send(room.into(), cmd));
     }
 
     pub fn warm(&self, rooms: Vec<String>) {
@@ -734,6 +739,11 @@ impl Live {
     /// events, not online, reads nothing); None lets it go.
     pub fn work(&self, at: Option<(String, String)>) {
         let _ = self.tx.send(In::Work(at));
+    }
+
+    /// The page of the home's item's thread before message `before` (None = its newest).
+    pub fn work_older(&self, thread: &str, before: Option<i64>) {
+        let _ = self.tx.send(In::WorkOlder { thread: thread.into(), before });
     }
 }
 
@@ -1094,12 +1104,22 @@ impl<F: Fn(Out)> Worker<F> {
                 }
                 self.emit_room();
             }
-            In::Send(cmd) => match self.room.as_ref().filter(|v| v.wire.is_some()) {
+            // the open room, or the home's item (its own view: the same room may be both)
+            In::Send(room, cmd) => match self.room.iter().chain(self.work.iter()).find(|v| v.id == room && v.wire.is_some()) {
                 Some(v) => self.job(Job::Command { room: v.id.clone(), cmd, report: true }),
                 None if self.person.expired() => (self.on)(Out::Expired(true)), // the composer's bar asks to log in
                 // ponytail: no queue while the room is not read yet (the web's also refuses); say so and let the person retry.
-                None => (self.on)(Out::Error("sem conexão com a sala agora: tente de novo".into())),
+                None => (self.on)(Out::Failed(room, "sem conexão com a sala agora: tente de novo".into())),
             },
+            In::WorkOlder { thread, before } => {
+                if let Some(v) = self.work.as_ref().filter(|v| v.thread == thread && !v.complete.contains(&thread)) {
+                    let mut cmd = json!({"t": "older", "thread": thread});
+                    if let Some(b) = before {
+                        cmd["before"] = json!(b);
+                    }
+                    self.job(Job::Command { room: v.id.clone(), cmd, report: false });
+                }
+            }
             In::Warm(ids) => self.warm(ids),
             In::Work(at) if at.as_ref().is_some_and(|(id, t)| self.work.as_ref().is_some_and(|v| &v.id == id && &v.thread == t)) => self.emit_work(),
             In::Work(at) => {
@@ -1203,14 +1223,14 @@ impl<F: Fn(Out)> Worker<F> {
                         changed |= self.event(&a.room, &e, false);
                     }
                     if a.report {
-                        (self.on)(Out::Done(a.method));
+                        (self.on)(Out::Done(a.room.clone(), a.method));
                     }
                 }
                 // the session is over: the composer's bar says so (next tick); a post on its way comes back to the
                 // composer (main.rs takes this error as that, not as a banner)
                 Err(e) if crate::person::is_expired(&e) => {
                     if a.report {
-                        (self.on)(Out::Error(format!("{e:#}")));
+                        (self.on)(Out::Failed(a.room.clone(), format!("{e:#}")));
                     }
                 }
                 Err(e) => {
@@ -1221,7 +1241,7 @@ impl<F: Fn(Out)> Worker<F> {
                     if !a.report {
                         trace(None, || format!("{} {}: {e:#}", a.method, a.room));
                     } else {
-                        (self.on)(Out::Error(match crate::person::rpc_error(&e) {
+                        (self.on)(Out::Failed(a.room.clone(), match crate::person::rpc_error(&e) {
                             Some(r) => format!("sala: {}", r.message),
                             None => "sem conexão com a sala agora: tente de novo".into(),
                         }));

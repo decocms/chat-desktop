@@ -225,11 +225,6 @@ impl App {
                         eprintln!("error: {}: {e}", cmd.cmd["t"].as_str().unwrap_or("command"));
                     }
                     self.inbox.acted(&cmd, r.is_ok(), std::time::Instant::now());
-                    // the workspace's message that did not go: its text comes back to the composer, when that composer is
-                    // still the one it left (the same item, at the same room and thread)
-                    if r.is_err() && cmd.hide.is_empty() && self.work.draft.is_empty() && self.work.holds(&cmd) {
-                        self.work.draft = cmd.cmd["text"].as_str().unwrap_or("").to_string();
-                    }
                     if r.is_ok() && self.nav.home {
                         self.tx.send(Cmd::Home(true)).ok();
                     }
@@ -558,7 +553,8 @@ impl App {
             } else if esc && self.inbox.hints {
                 self.inbox.hints = false;
             } else if esc && self.work.asking {
-                self.work.type_answer(); // web ComposerAsk: Esc writes
+                let q = self.inbox.current(&order).and_then(crate::workspace::question).map(|q| q.0);
+                self.work.type_answer(q); // web ComposerAsk: Esc writes
             } else if esc {
                 self.inbox.closed = true;
             }
@@ -572,7 +568,7 @@ impl App {
                 }
                 // r: its thread's composer takes the keyboard (web focusComposer)
                 if reply {
-                    self.work.focus = true;
+                    self.work.focus();
                 }
                 if e {
                     let picked = self.inbox.picked(&order);
