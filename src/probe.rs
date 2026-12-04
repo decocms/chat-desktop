@@ -227,6 +227,8 @@ impl Probe {
             "home_view" => Some([tap("rail_home"), wait(4)].concat()),
             // the home is a place back and forward go through (history.rs): the room, the home, ⌘[ back to the room, ⌘] home again
             "home_back" => Some([tap("rail_home"), wait(4), cmd(Key::OpenBracket), wait(4)].concat()),
+            // the rail's ⊞ (a company email): the popover with the rooms open to your domain (company.rs)
+            "company_open" => Some([tap("rail_company"), wait(30)].concat()),
             "home_forward" => Some([tap("rail_home"), wait(4), cmd(Key::OpenBracket), wait(4), cmd(Key::CloseBracket), wait(4)].concat()),
             // the home open (DECO_HOME / DECO_INBOX_DEMO): ✓ Ciente on the open item, Desfazer, ✓ again, then the window
             // closes by itself (5 s); the verdict waits for the send

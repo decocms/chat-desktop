@@ -10,6 +10,7 @@ mod apps;
 mod avatar;
 mod board;
 mod chart;
+mod company;
 mod cube;
 mod composer;
 mod doc_edit;
@@ -553,6 +554,10 @@ struct App {
     folders: Vec<rail::Folder>,
     /// The rail's folders on screen: open ones, a drag, a change not yet saved (folders.rs).
     rail_ui: folders::RailUi,
+    /// `logout` ran (rooms::signed_out): nothing of the rail or rooms is written until an account comes back (/api/me).
+    signed_out: bool,
+    /// The rail's Salas da empresa (company.rs).
+    company: company::Company,
     room_menu: room_menu::RoomMenuUi,
     room_id: Option<String>,
     room: Option<Room>,
@@ -805,7 +810,10 @@ impl App {
         let (tx, rx) = spawn_worker(cc.egui_ctx.clone());
         tx.send(Cmd::Inbox).ok();
         // The last rail and room, drawn on the first frame while the network refreshes them (herdr's snapshot).
-        let cache: Cache = cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, CACHE_KEY)).unwrap_or_default();
+        // `logout` ran: the signed-out account's rail, room and order are not read (the first save removes them)
+        let signed_out = rooms::signed_out().is_some();
+        let kept = || cc.storage.filter(|_| cache_on() && !signed_out);
+        let cache: Cache = kept().and_then(|s| eframe::get_value(s, CACHE_KEY)).unwrap_or_default();
         let saved = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(THEME_KEY)).unwrap_or_else(|| "auto".into());
         // the home's last visit (its "new" dots); `DECO_HOME_VISIT=<minutes ago>` sets it for a scripted run
         let home_visit = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(HOME_VISIT_KEY)).and_then(|v| v.parse::<f64>().ok()).or_else(|| {
@@ -819,7 +827,7 @@ impl App {
         }
         let mut rooms_cache = rooms::Rooms::new(&cache.me, cache_on());
         let room = room_id.as_deref().and_then(|id| rooms_cache.take(id));
-        let warm: Vec<String> = cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<Vec<String>>(s, switcher::MRU_KEY)).unwrap_or_default();
+        let warm: Vec<String> = kept().and_then(|s| eframe::get_value::<Vec<String>>(s, switcher::MRU_KEY)).unwrap_or_default();
         let warm: Vec<String> = warm.into_iter().filter(|r| Some(r) != room_id.as_ref()).take(live::PEEKS).collect();
         if !warm.is_empty() {
             tx.send(Cmd::Warm(warm)).ok();
@@ -843,7 +851,9 @@ impl App {
             online: Default::default(),
             folders: cache.folders,
             room_menu: room_menu::RoomMenuUi::new(),
-            rail_ui: folders::RailUi::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default()),
+            company: Default::default(),
+            signed_out,
+            rail_ui: folders::RailUi::new(kept().and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default()),
             room_id,
             room,
             cache: rooms_cache,
@@ -882,7 +892,7 @@ impl App {
             older_armed: false,
             msg_offset: None,
             focus_msg: None,
-            room_views: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
+            room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             to_bottom: true,
             focus_composer: false,
             msg_at_bottom: true,
@@ -908,7 +918,7 @@ impl App {
             doc: Default::default(),
             board: Default::default(),
             switcher: switcher::Switcher {
-                mru: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, switcher::MRU_KEY)).unwrap_or_default(),
+                mru: kept().and_then(|s| eframe::get_value(s, switcher::MRU_KEY)).unwrap_or_default(),
                 pinned: std::env::var_os("DECO_SWITCHER").is_some(),
                 ..Default::default()
             },
@@ -1474,6 +1484,10 @@ impl App {
                     }
                 }
                 Ev::Me(e) => {
+                    // signed in again (/api/me answered a session): the cache is this account's again
+                    if std::mem::take(&mut self.signed_out) && self.me == e {
+                        self.cache = rooms::Rooms::new(&e, cache_on());
+                    }
                     if self.me != e {
                         if !self.me.is_empty() {
                             // another account than the cached one: drop its rooms (its disk cache stays under its email)
@@ -2359,6 +2373,26 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // `logout` ran (now, or before this launch): its account's rail, order and rooms go and aren't written back
+        if let Some(who) = rooms::signed_out() {
+            for k in [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY] {
+                storage.remove_string(k);
+            }
+            rooms::signed_out_done(&[who.as_str(), self.me.as_str()]);
+            self.cache = rooms::Rooms::at(None);
+            // this process's own copy of the session goes too: the app is signed out, not only the command
+            Person::forget(&jobs::origin());
+            self.signed_out = true;
+        }
+        if self.signed_out {
+            // what isn't the account's still saves: the theme, drafts, notification state
+            if cache_on() && std::env::var_os("DECO_THEME").is_none() {
+                storage.set_string(THEME_KEY, self.theme.clone());
+            }
+            self.comp.save(storage, &self.draft);
+            self.notify.save(storage);
+            return;
+        }
         if cache_on() && !self.me.is_empty() {
             let room_id = self.room_id.clone();
             eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room_id, name: self.my_name.clone(), folders: self.folders.clone() });
@@ -3148,19 +3182,29 @@ impl App {
                 // bottom: home (grid), search (⌘K), new room
                 let mut y = full.bottom() - 28.0;
                 let search = format!("{} ({MOD_KEY}K)", i18n::tr("Buscar")); // RailButton: `${label} (${hint})`
-                for (icon, tip) in [(Icon::Plus, i18n::tr("Nova sala")), (Icon::Search, search.as_str()), (Icon::Grid, i18n::tr("Início"))] {
+                // bottom up, the web's order top down: … search, guide (book-open-01 → /guide), new
+                // the grid is Salas da empresa (company.rs), above search, for a company email only; the cube is the home
+                for (icon, tip) in [(Icon::Plus, i18n::tr("Nova sala")), (Icon::BookOpen, i18n::tr("Guia do deco.chat")), (Icon::Search, search.as_str()), (Icon::Grid, "")] {
                     let r = egui::Rect::from_center_size(pos2(full.center().x, y), Vec2::splat(32.0));
+                    if matches!(icon, Icon::Grid) {
+                        if company::corporate_domain(&self.me).is_some() {
+                            self.company_button(ui, r, p);
+                            y -= 36.0;
+                        }
+                        continue;
+                    }
                     let resp = ui.interact(r, egui::Id::new(("rail_btn", y as i32)), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0);
                     if resp.hovered() {
                         ui.painter().rect_filled(r, radius::MD, p.sidebar_accent);
                     }
                     icons::paint(ui.painter(), r, icon, 18.0, if resp.hovered() { p.foreground } else { p.muted_fg });
-                    self.hits.insert(format!("rail_{}", ["new", "search", "grid"][((full.bottom() - 28.0 - y) / 36.0) as usize]), r);
+                    self.hits.insert(format!("rail_{}", ["new", "guide", "search", "grid"][((full.bottom() - 28.0 - y) / 36.0) as usize]), r);
                     if resp.clicked() {
                         match icon {
                             Icon::Plus => self.nav.dialog = Some(panels::Dialog::NewRoom { text: String::new() }),
                             Icon::Search => self.nav.search.open(),
-                            _ => self.toggle_home(),
+                            Icon::BookOpen => self.open_guide(),
+                            _ => {}
                         }
                     }
                     y -= 36.0;
@@ -5492,7 +5536,12 @@ fn main() -> eframe::Result {
     // `deco-chat-desktop logout`: forget the person session of this server (its file).
     if args.len() == 2 && args[1] == "logout" {
         let origin = person_origin(&Client::from_cli_session().map(|c| c.origin).unwrap_or_else(|_| "https://chat.decocms.com".into()));
+        // whose rooms these are, asked before the session goes (offline: the app clears the account it shows)
+        let me = person::with(&origin, |pe| pe.get("/api/me")).ok().and_then(|v| v["email"].as_str().map(String::from));
         Person::forget(&origin);
+        // that account's rooms leave this device (web replica: one per account, cleared on sign-out); the app, open now
+        // or started later, drops its rail and doesn't write them back (rooms::signed_out)
+        rooms::sign_out(me.as_deref());
         println!("ok");
         return Ok(());
     }

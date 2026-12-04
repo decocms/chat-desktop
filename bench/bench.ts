@@ -714,6 +714,12 @@ const CHECKS: Check[] = [
     await page.goForward(); await page.waitForTimeout(800);
     return new URL(page.url()).pathname === "/";
   } },
+  { id: "company_open", title: "The rail's ⊞ (a company email) lists the rooms open to your company", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-company-rooms-button]").first().click();
+    await page.locator("[data-company-rooms]").waitFor({ timeout: 5000 });
+    return true;
+  } },
   { id: "new_room_dialog", title: "The rail's + opens Nova sala; Enter creates the room", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
     await page.locator("[data-app-navigation] button[aria-label='Nova sala']").first().click();
