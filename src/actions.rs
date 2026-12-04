@@ -444,6 +444,11 @@ impl App {
         self.acts.pinned.is_some_and(|x| x.0 == id) || self.acts.picker.is_some_and(|x| x.0 == id) || self.acts.more.is_some_and(|x| x.0 == id)
     }
 
+    /// Lets go of the pinned toolbar and closes its popups (another room: ids are per room).
+    pub fn close_message_toolbar(&mut self) {
+        (self.acts.pinned, self.acts.picker, self.acts.more) = (None, None, None);
+    }
+
     /// Whether another message's toolbar is pinned: then a hover elsewhere brings up no second bar.
     pub fn pinned_elsewhere(&self, ctx: &egui::Context, id: i64) -> bool {
         self.acts.pinned.is_some_and(|(x, pass)| x != id && pass + 1 >= ctx.cumulative_pass_nr())
