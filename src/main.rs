@@ -40,6 +40,8 @@ mod notify;
 mod palette;
 mod blur;
 mod bridge;
+#[cfg(feature = "calls")]
+mod call;
 mod switcher;
 mod panel;
 mod panels;
@@ -5371,6 +5373,15 @@ fn main() -> eframe::Result {
         let origin = person_origin(&Client::from_cli_session().map(|c| c.origin).unwrap_or_else(|_| "https://chat.decocms.com".into()));
         Person::forget(&origin);
         println!("ok");
+        return Ok(());
+    }
+    // `deco-chat-desktop call-engine` (cargo feature `calls` only): builds an SFU-shaped PeerConnection, prints its offer.
+    #[cfg(feature = "calls")]
+    if args.len() == 2 && args[1] == "call-engine" {
+        if let Err(e) = call::engine_check() {
+            println!("erro: {e:#}");
+            std::process::exit(1);
+        }
         return Ok(());
     }
     if args.len() == 5 && args[1] == "post" {
