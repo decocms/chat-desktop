@@ -1,6 +1,7 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod actions;
+mod agent_browser;
 mod agents;
 mod api;
 mod applinks;
@@ -571,6 +572,12 @@ struct App {
     inbox: inbox::Inbox,
     /// Whether the live worker was last told the home is open (it reads the Inbox while it is).
     home_told: bool,
+    /// The agent browser's live view (agent_browser.rs): the hub's state and frames, the pane "Browser do agent".
+    browser: agent_browser::Live,
+    /// The pane opened itself when an agent started to drive the browser in this room (it closes itself again).
+    browser_auto: Option<bool>,
+    /// The hub said "active" on the last frame: an agent drives the browser.
+    browser_was_active: bool,
 }
 
 enum DocApp {
@@ -786,6 +793,9 @@ impl App {
             panel: panel::Panel::new(),
             inbox: Default::default(),
             home_told: false,
+            browser: agent_browser::Live::new(&cc.egui_ctx),
+            browser_auto: None,
+            browser_was_active: false,
         };
         #[cfg(target_os = "macos")]
         mac::watch_reopen(&cc.egui_ctx);
@@ -805,6 +815,9 @@ impl App {
         }
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
+        }
+        if std::env::var("DECO_SIDE").as_deref() == Ok("browser") {
+            app.nav.side = Some(panels::Side::Browser); // the agent browser's pane, for screenshots
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("people") {
             app.nav.side = Some(panels::Side::People); // the web's remembered pane (vb.restingPane), for the bench
@@ -1881,6 +1894,15 @@ impl eframe::App for App {
         self.tray_frame(ctx);
         self.panel_frame(ctx);
         self.inbox_frame(ctx);
+        // The live stream of the agent browser stops while the window is minimized, covered or hidden: `ui`, which keeps
+        // it on while its pane is drawn, is not called then.
+        #[cfg(target_os = "macos")]
+        let hidden = !mac::main_visible();
+        #[cfg(not(target_os = "macos"))]
+        let hidden = false;
+        if hidden || ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.browser.watch(false);
+        }
         // in `logic`, which eframe calls even while the window is minimized or covered (`ui` is skipped then): an
         // update that finishes then still reopens on the new app
         if let Some(u) = &self.selfupdate {
@@ -2104,6 +2126,7 @@ impl App {
             }
             return;
         }
+        self.browser_frame();
         #[cfg(target_os = "macos")]
         mac::place_traffic_lights();
         self.rail(ui, &p);
@@ -2165,6 +2188,9 @@ impl App {
         if let Some((doc, max)) = handle {
             self.doc_handle(ui, doc, max, &p);
         }
+        // the live stream runs only while its pane is on screen
+        let watching = self.show_doc && self.nav.side == Some(panels::Side::Browser) && !self.nav.home;
+        self.browser.watch(watching);
         // Square corners of the panels inside, covered by the chrome colour, then the card's outline.
         ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(8.0, p.sidebar), egui::StrokeKind::Outside);
         ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
@@ -3327,7 +3353,9 @@ impl App {
                 ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, p.border));
                 window_drag(ui, bar, "top_drag");
                 let bar_w = ui.available_width();
-                let title_max = (bar_w - 290.0 - 240.0).max(40.0);
+                // the Browser tab (only while the agent browser is open) takes its width from the title
+                let browser_w = if self.browser.state().is_some_and(|s| s.open) { 104.0 } else { 0.0 };
+                let title_max = (bar_w - 290.0 - 240.0 - browser_w).max(40.0);
                 ui.horizontal_centered(|ui| {
                     // gap-1 between the bar's pieces, gap-2 inside the title
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -3390,6 +3418,26 @@ impl App {
                             // with People or Arquivos open, Doc brings the doc back; otherwise it opens or closes the pane
                             if self.nav.side.take().is_none() || !self.show_doc {
                                 self.show_doc = !self.show_doc;
+                            }
+                        }
+                        // Browser: only while the agent browser is open on this computer (agent_browser.rs), a green dot
+                        // on its globe while an agent drives it.
+                        if let Some(st) = self.browser.state().filter(|st| st.open) {
+                            let on = self.show_doc && self.nav.side == Some(panels::Side::Browser);
+                            let b = tab_button(ui, Icon::Globe, i18n::tr("Browser"), None, on, p);
+                            if st.active {
+                                let dot = pos2(b.rect.left() + 12.0 + 15.0, b.rect.center().y - 6.0);
+                                ui.painter().circle(dot, 3.5, p.success, Stroke::new(1.5, p.card));
+                            }
+                            self.hits.insert("browser_toggle".into(), b.rect);
+                            if b.ds_tooltip(i18n::tr("Ver o browser do agent")).clicked() {
+                                self.browser_auto = None;
+                                if on {
+                                    self.nav.side = None;
+                                } else {
+                                    self.nav.side = Some(panels::Side::Browser);
+                                    self.show_doc = true;
+                                }
                             }
                         }
                     });
