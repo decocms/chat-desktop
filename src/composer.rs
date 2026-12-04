@@ -716,7 +716,7 @@ fn select(ctx: &egui::Context, id: egui::Id, a: usize, b: usize) {
 }
 
 impl App {
-    fn thread_key(&self) -> String {
+    pub(crate) fn thread_key(&self) -> String {
         let t = match &self.view {
             View::Main => "main",
             View::Epic(e) => e,
@@ -1023,6 +1023,12 @@ impl App {
                                     self.comp.closed_for = None;
                                 }
                                 self.hits.insert("composer".into(), out.response.rect);
+                                // after the field is shown, so the sidebar click that opened the room can't take it back;
+                                // at the draft's end: the one field id keeps the last room's caret otherwise
+                                if std::mem::take(&mut self.focus_composer) {
+                                    set_caret(&ctx, id, self.comp.last_view.chars().count());
+                                    self.comp.caret = self.draft.chars().count();
+                                }
                                 let em = field_icon(ui, Icon::Smile, tr("Emoji"), self.comp.picker.is_some());
                                 emoji_rect = em.rect;
                                 self.hits.insert("emoji_button".into(), em.rect);

@@ -98,7 +98,9 @@ pub fn reduce_motion() -> bool {
     match *cache {
         Some((at, on)) if at.elapsed() < Duration::from_secs(1) => on,
         _ => {
-            let on = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some() || system_reduce_motion();
+            // DECO_MOTION=1: a scripted run that moves (a picture of a frame of an animation)
+            let scripted = (std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some()) && std::env::var_os("DECO_MOTION").is_none();
+            let on = scripted || system_reduce_motion();
             *cache = Some((Instant::now(), on));
             on
         }

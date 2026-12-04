@@ -36,8 +36,10 @@ pub struct RoomMenuUi {
     notice: Option<(String, Instant)>,
     /// "Editar sala…" on a room that wasn't open: its dialog opens once the room is.
     edit_after_open: Option<String>,
-    /// DECO_NAV (screenshots): a state held open, `menu:<id>`, `edit:<id>`, `archive:<id>`, `leave:<id>`, `copied:<id>`.
+    /// DECO_NAV (screenshots): a state held open, `search:<query>`, `menu:<id>`, `edit:<id>`, `archive:<id>`, `leave:<id>`, `copied:<id>`, `guide:`, `company:`.
     pub hold: Option<(String, String)>,
+    /// The rail's 📖 asked `/guide`, not answered yet.
+    guide_wait: bool,
 }
 
 impl RoomMenuUi {
@@ -52,7 +54,7 @@ impl RoomMenuUi {
         match &self.hold {
             Some((k, id)) if HELD_MENUS.contains(&k.as_str()) => !rooms.iter().any(|r| r.room_id == *id),
             Some((k, _)) if HELD_DIALOGS.contains(&k.as_str()) => true,
-            _ => self.edit_after_open.is_some(),
+            _ => self.edit_after_open.is_some() || self.guide_wait,
         }
     }
 
@@ -66,10 +68,10 @@ impl RoomMenuUi {
     }
 }
 
-/// DECO_NAV kinds: a rail menu held open (no wait once its room is listed), a dialog or notice it opens (waits until
-/// room_overlays opens it and drops the hold).
+/// DECO_NAV kinds: a rail menu held open (no wait once its room is listed), a dialog, notice or ⌘K it opens (waits
+/// until room_overlays opens it and drops the hold).
 const HELD_MENUS: [&str; 2] = ["menu", "menu-move"];
-const HELD_DIALOGS: [&str; 4] = ["edit", "archive", "leave", "copied"];
+const HELD_DIALOGS: [&str; 7] = ["edit", "archive", "leave", "copied", "search", "guide", "company"];
 
 pub enum RoomDialog {
     /// `tint_was`: the rail's tint before the last pick, put back if the server refuses it. `focus`: the name field
@@ -180,11 +182,14 @@ impl App {
         }
     }
 
-    /// "Marcar como lido": the dot goes now (the local `seen`); the server keeps it for your other devices.
+    /// "Marcar como lido": the dot and what waits on you there go now (web rooms.read: the cube's count too); the
+    /// server keeps it for your other devices.
     fn room_menu_mark_read(&mut self, id: &str) {
         for r in self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.own_dm_ref.iter_mut()).filter(|r| r.room_id == id) {
-            (r.unread, r.fresh, r.new_messages) = (None, 0, 0);
+            (r.unread, r.fresh, r.new_messages, r.waits) = (None, 0, 0, 0);
         }
+        self.waits.retain(|w| w.book_id != id);
+        self.waiting = crate::inbox::inbox_count(&self.waits) as u32;
         let id = id.to_string();
         self.person_write("room_read", id.clone(), move |pe| pe.api_post(&format!("/api/books/{id}/read"), json!({})));
     }
@@ -193,7 +198,6 @@ impl App {
     pub(crate) fn ask_edit(&mut self, id: &str) {
         if self.room_id.as_deref() != Some(id) || self.nav.home {
             self.room_menu.edit_after_open = Some(id.into());
-            self.nav.home = false;
             self.open_room(id);
             return;
         }
@@ -206,6 +210,28 @@ impl App {
         self.nav.copied = Some(link.clone());
         let ok = arboard::Clipboard::new().and_then(|mut c| c.set_text(link)).is_ok();
         self.say(tr(if ok { "Copiado" } else { "Não consegui copiar o link." }));
+    }
+
+    /// The rail's 📖 (web RailButton book-open-01 → `/guide`): your "deco.chat docs" room, made or brought up to this
+    /// version by the server, which redirects to it.
+    pub(crate) fn open_guide(&mut self) {
+        if self.room_menu.guide_wait {
+            return; // asked already: one GET /guide at a time
+        }
+        self.room_menu.guide_wait = self.person_write("guide", String::new(), |pe| Ok(json!({ "url": pe.landing("/guide")? })));
+    }
+
+    /// `/guide` answered: open the room it went to (and read /api/me, where a new guide room shows up).
+    pub(crate) fn guide_opened(&mut self, r: Result<Value, String>) {
+        (self.nav.busy, self.room_menu.guide_wait) = (false, false);
+        let url = r.as_ref().ok().and_then(|v| v["url"].as_str()).unwrap_or("").to_string();
+        match crate::links::route(&url, &crate::jobs::origin(), None) {
+            Some(crate::links::Route::Room(t)) => {
+                self.follow(t);
+                self.tx.send(Cmd::Me).ok();
+            }
+            _ => self.say(r.err().map(|e| issue(&e)).unwrap_or_else(|| tr("Não deu pra abrir o guia.").into())),
+        }
     }
 
     fn say(&mut self, text: impl Into<String>) {
@@ -244,10 +270,10 @@ impl App {
                     // archived or left: off the rail now; the open room archived or left goes home
                     self.rooms.retain(|r| r.room_id != id);
                     self.dms.retain(|(r, _)| r.room_id != id);
-                    if self.room_id.as_deref() == Some(id.as_str()) && matches!(kind, "room_leave" | "room_archive") {
-                        self.nav.home = true;
-                        self.tx.send(Cmd::Home(true)).ok();
+                    if self.room_id.as_deref() == Some(id.as_str()) {
+                        self.go_home(None);
                     }
+                    self.forget_room(&id);
                 }
             }
             self.tx.send(Cmd::Me).ok();
@@ -256,6 +282,22 @@ impl App {
 
     /// Once a frame: DECO_NAV's held state, "Editar sala…" after its room opened, the dialogs and the foot's pill.
     pub(crate) fn room_overlays(&mut self, ctx: &egui::Context, p: &Palette) {
+        // DECO_NAV=search:<query>: ⌘K open on that query, once /api/me's rooms are here
+        // DECO_NAV=company: Salas da empresa open, once /api/me is here
+        if self.room_menu.hold.as_ref().is_some_and(|(k, _)| k == "company") && self.company_hold() {
+            self.room_menu.hold = None;
+        }
+        // DECO_NAV=guide: the rail's 📖, once /api/me is here
+        if self.room_menu.hold.as_ref().is_some_and(|(k, _)| k == "guide") && !self.rooms.is_empty() {
+            self.room_menu.hold = None;
+            self.open_guide();
+        }
+        if let Some((_, q)) = self.room_menu.hold.clone().filter(|(k, _)| k == "search" && !self.rooms.is_empty()) {
+            self.room_menu.hold = None;
+            self.nav.search.open();
+            self.nav.search.query = q;
+            self.nav.search.edited();
+        }
         if let Some((k, id)) = self.room_menu.hold.clone().filter(|_| self.rooms.iter().any(|r| self.room_menu.hold.as_ref().is_some_and(|(_, h)| *h == r.room_id))) {
             match k.as_str() {
                 "edit" => {
@@ -508,8 +550,8 @@ mod tests {
         assert!(!ui("menu-move", "r1").pending(&listed));
         assert!(ui("menu-move", "r1").held_menu("r1"));
         assert!(ui("archive", "r1").pending(&listed), "until room_overlays opens the dialog");
-        assert!(!ui("search", "bia").pending(&listed), "a kind this file doesn't hold");
-        assert!(!ui("search", "").pending(&[]));
+        assert!(ui("search", "bia").pending(&listed), "until ⌘K opens on it");
+        assert!(!ui("zzz", "r1").pending(&listed), "a kind this file doesn't hold");
     }
 
     fn room(owner: &str, unread: Option<&str>, waits: u32) -> RoomRef {

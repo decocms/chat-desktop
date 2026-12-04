@@ -23,6 +23,8 @@ pub struct Probe {
     pub missing: Option<&'static str>,
     /// What the check expects to find (the room the switcher should open).
     pub want: Option<String>,
+    /// Where the last Hover left the pointer (a Secondary clicks there).
+    pointer: Pos2,
     /// The last Hover's target: a Click waiting for what that hover brings up (a message's toolbar) moves the pointer
     /// onto it again, wherever it is now (the list moves when the room is read once more after it loads, and a
     /// message posted just before the app opened comes in a beat later: the pointer was left where the row had been).
@@ -49,6 +51,8 @@ pub enum Step {
     Click(&'static str),
     /// Moves the pointer onto a target (a message, to bring up its hover toolbar).
     Hover(&'static str),
+    /// A right click where the pointer is.
+    Secondary,
     /// Modifiers held from now on (Ctrl down, then up), as egui-winit reports them: no key event, a ModifiersChanged.
     Mods(Modifiers),
 }
@@ -111,6 +115,26 @@ fn wheel(at: Pos2, delta: Vec2) -> Vec<Vec<Event>> {
     f
 }
 
+/// `DECO_PROBE_STEPS`, as steps (target names live as long as the run: leaked once).
+fn script_steps(spec: &str) -> Vec<Step> {
+    let name = |s: &str| -> &'static str { Box::leak(s.to_string().into_boxed_str()) };
+    spec.split(',')
+        .filter(|s| !s.is_empty())
+        .flat_map(|s| {
+            let (k, v) = s.split_once(':').unwrap_or((s, ""));
+            match k {
+                "tap" => vec![Step::Click(name(v))],
+                "hover" => vec![Step::Hover(name(v)), Step::Frame(vec![]), Step::Frame(vec![])],
+                "rclick" => vec![Step::Hover(name(v)), Step::Secondary],
+                "key" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), Modifiers::NONE)),
+                "text" => text(v),
+                "wait" => wait(v.parse().unwrap_or(3)),
+                _ => vec![],
+            }
+        })
+        .collect()
+}
+
 impl Probe {
     /// Steps still to feed (or not started): a screenshot waits for the script.
     pub fn running(&self) -> bool {
@@ -119,7 +143,7 @@ impl Probe {
 
     pub fn from_env() -> Option<Self> {
         let name = std::env::var("DECO_PROBE").ok()?;
-        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None, hovered: None })
+        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None, pointer: Pos2::ZERO, hovered: None })
     }
 
     pub fn started(&self) -> bool {
@@ -205,7 +229,15 @@ impl Probe {
             ),
             "search_palette" => Some([cmd(Key::K), wait(3), text("paridade"), wait(150), enter(), wait(4)].concat()),
             "room_search" => Some([tap("room_search"), text("aquecendo"), wait(4)].concat()),
+            // `DECO_PROBE_STEPS=tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|…>,text:<s>,wait:<frames>`: a state to look
+            // at (with DECO_SCREENSHOT: its picture), as the web's side of the same screen
+            "steps" | "write_steps" => Some(script_steps(&std::env::var("DECO_PROBE_STEPS").unwrap_or_default())),
             "home_view" => Some([tap("rail_home"), wait(4)].concat()),
+            // the home is a place back and forward go through (history.rs): the room, the home, ⌘[ back to the room, ⌘] home again
+            "home_back" => Some([tap("rail_home"), wait(4), cmd(Key::OpenBracket), wait(4)].concat()),
+            // the rail's ⊞ (a company email): the popover with the rooms open to your domain (company.rs)
+            "company_open" => Some([tap("rail_company"), wait(30)].concat()),
+            "home_forward" => Some([tap("rail_home"), wait(4), cmd(Key::OpenBracket), wait(4), cmd(Key::CloseBracket), wait(4)].concat()),
             // the home open (DECO_HOME / DECO_INBOX_DEMO): ✓ Ciente on the open item, Desfazer, ✓ again, then the window
             // closes by itself (5 s); the verdict waits for the send
             "home_inbox_resolve" | "write_inbox_resolve" => Some([tap("home_ack"), wait(3), tap("inbox_undo"), wait(3), tap("home_ack"), wait(3)].concat()),
@@ -221,11 +253,21 @@ impl Probe {
             "people_copy_invite" => Some([tap("people_button"), wait(3), tap("target_copy"), wait(3)].concat()),
             // the rail's search button hovered: its tooltip (ds/tooltip.rs: right, 8, "Buscar (⌘K)")
             "rail_search_tooltip" => Some([vec![Step::Hover("rail_search")], wait(4)].concat()),
+            // the last message's seen faces hovered: "Visto por" (live_ui.rs seen_popover)
+            "seen_popover" => Some([vec![Step::Hover("receipt")], wait(6)].concat()),
             "agent_hover_card" => Some([tap("people_button"), wait(3), vec![Step::Hover("agent_presence")], wait(6)].concat()),
             "card_set_state" => Some([tap("card_set"), wait(4)].concat()),
+            // jump.rs: a reply's quote goes to the message it answers; a `#m<id>` link (DECO_PROBE_MSG, set at the
+            // start) to its message, paging back for it; both end with it highlighted
+            "quote_jump" => Some([tap("quote_line"), wait(10)].concat()),
+            "message_link_jump" => Some(wait(10)),
+            // up to the "Carregando…" line: the page above comes in and what you read stays where it was
+            "older_keeps_place" => messages.map(|m| [steps(wheel(m, vec2(0.0, 30000.0))), wait(30)].concat()),
             // the room inbox's states, for screenshots (DECO_PROBE + DECO_SCREENSHOT): Fixados open, the search open,
             // a thread's status menu (with DECO_EPIC)
             "pins_open" => Some([tap("pins_toggle"), wait(2)].concat()),
+            // the chat's notice rows (notices.rs), the deploy's and the issues' opened by a click
+            "notices_open" => Some([tap("notice_deploy"), wait(3), tap("notice_issue"), wait(3)].concat()),
             "inbox_search_open" => Some([tap("room_search"), wait(2)].concat()),
             "status_menu" => Some([tap("status_pill"), wait(2)].concat()),
             // the DS dialog with its description (ds/dialog.rs), left open for the picture
@@ -274,10 +316,16 @@ impl Probe {
         let name = match step.clone() {
             Step::Frame(e) => return Some(e),
             Step::Mods(m) => return Some(vec![Event::ModifiersChanged(m)]),
+            Step::Secondary => {
+                let at = self.pointer;
+                let b = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+                return Some(vec![b(true), b(false)]);
+            }
             Step::Click(name) | Step::Hover(name) => name,
         };
         match hits.get(name).filter(|r| r.is_positive()) {
             Some(r) if matches!(step, Step::Hover(_)) => {
+                self.pointer = r.center();
                 self.hovered = Some(name);
                 frames.push_front(Step::Frame(vec![]));
                 frames.push_front(Step::Frame(vec![]));

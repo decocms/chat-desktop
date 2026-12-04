@@ -329,6 +329,30 @@ pub fn links_in(text: &str) -> Vec<(usize, usize, AppLink)> {
 /// The href main.rs gets for a clicked chip: the place, not the browser.
 pub const HREF: &str = "\u{1}app:";
 
+/// The app's own URL scheme, registered by the installers (deco.chat.wxs; macOS's Info.plist in its own PR; not Linux yet): the web's path after
+/// it, `decochat://b/<room>?t=<thread>#m<id>`. The web's room page sends a link here to open it in this app.
+pub const SCHEME: &str = "decochat://";
+
+/// A link the OS handed this app as a place. Only what `parse` takes on the web's own host: anything else is None,
+/// so a crafted link can't point the app anywhere but a room of chat.decocms.com.
+pub fn from_scheme(url: &str) -> Option<AppLink> {
+    let rest = url.get(..SCHEME.len()).filter(|s| s.eq_ignore_ascii_case(SCHEME)).map(|_| &url[SCHEME.len()..])?;
+    // Windows may hand it with a trailing slash ("…?t=x/")
+    parse_at(&format!("{}/{}", APP_ORIGINS[0], rest.trim_end_matches('/')), APP_ORIGINS[0])
+}
+
+static OPENED: Mutex<Option<AppLink>> = Mutex::new(None);
+
+/// The OS opened a `decochat://` link (this launch's argument, a later launch's, a macOS Apple Event): main.rs's next
+/// frame goes there. ponytail: one slot, the newest link wins; a queue if two links ever arrive within a frame.
+pub fn opened(link: AppLink) {
+    *OPENED.lock().unwrap_or_else(|e| e.into_inner()) = Some(link);
+}
+
+pub fn take_opened() -> Option<AppLink> {
+    OPENED.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,6 +389,19 @@ mod tests {
         assert_eq!(chip(&m).parts[2].0, "Sala");
         let p: Resolution = serde_json::from_str(r#"{"kind":"private"}"#).unwrap();
         assert!(chip(&p).private && chip(&p).mark == Mark::Lock);
+    }
+
+    #[test]
+    fn the_scheme_opens_rooms_and_nothing_else() {
+        let l = from_scheme("decochat://b/ce4397b5caf8?t=c57c5bfc").unwrap();
+        assert_eq!((l.room.as_str(), l.thread.as_deref(), l.message), ("ce4397b5caf8", Some("c57c5bfc"), None));
+        assert_eq!(from_scheme("DecoChat://b/ce4397b5caf8/").unwrap().room, "ce4397b5caf8");
+        assert_eq!(from_scheme("decochat://b/ce4397b5caf8?t=c57c5bfc/").unwrap().thread.as_deref(), Some("c57c5bfc"));
+        assert_eq!(from_scheme("decochat://b/ce4397b5caf8#m42").unwrap().message, Some(42));
+        assert!(from_scheme("decochat://evil.test/b/ce4397b5caf8").is_none());
+        assert!(from_scheme("decochat://settings").is_none());
+        assert!(from_scheme("https://chat.decocms.com/b/ce4397b5caf8").is_none());
+        assert!(from_scheme("--menu-bar").is_none());
     }
 
     #[test]
