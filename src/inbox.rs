@@ -1115,6 +1115,17 @@ pub struct Inbox {
 }
 
 impl Inbox {
+    /// The account signed out: its answer, open item and pending ✓s go (a ✓ still in its Undo window is not sent: the
+    /// session that would send it is over).
+    pub fn forget(&mut self) {
+        (self.data, self.error, self.chosen, self.kept, self.later) = (None, None, None, None, None);
+        (self.at, self.closed, self.gone, self.failed) = (0, false, false, false);
+        self.hidden.clear();
+        self.sent.clear();
+    }
+}
+
+impl Inbox {
     pub fn lists(&self) -> Lists {
         self.data.as_ref().map(|d| lists(d, &self.hidden)).unwrap_or_default()
     }

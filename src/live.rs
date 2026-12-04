@@ -743,6 +743,9 @@ enum In {
     Home(bool),
     /// The home's open item: look at this room on this thread (None: stop).
     Work(Option<(String, String)>),
+    /// "Sair da conta": the open, warm and home rooms go (the session is over: nothing to tell the server), so a next
+    /// login doesn't read the last account's rooms.
+    Forget,
 }
 
 pub struct Live {
@@ -771,6 +774,11 @@ impl Live {
 
     pub fn warm(&self, rooms: Vec<String>) {
         let _ = self.tx.send(In::Warm(rooms));
+    }
+
+    /// The account signed out: let every shown room go.
+    pub fn forget(&self) {
+        let _ = self.tx.send(In::Forget);
     }
 
     /// Read /api/me again (the rail), as the web does when its tab comes back.
@@ -1183,6 +1191,11 @@ impl<F: Fn(Out)> Worker<F> {
                 }
             }
             In::Warm(ids) => self.warm(ids),
+            In::Forget => {
+                (self.room, self.work) = (None, None);
+                self.peeks.clear();
+                (self.books, self.waits) = (vec![], vec![]);
+            }
             In::Work(at) if at.as_ref().is_some_and(|(id, t)| self.work.as_ref().is_some_and(|v| &v.id == id && &v.thread == t)) => self.emit_work(),
             In::Work(at) => {
                 if let Some(old) = self.work.take() {

@@ -202,6 +202,20 @@ fn refresh_http(s: &Session) -> Refresh {
     if status == 400 || status == 401 { Refresh::Refused(why) } else { Refresh::Failed(anyhow!("renovar a sessão: {why}")) }
 }
 
+/// Revokes `s`'s refresh token at the token endpoint (RFC 7009, workers-oauth-provider: a POST with `token` and no
+/// `grant_type`; a public client sends its `client_id`). Revoking the refresh token revokes its grant.
+fn revoke_http(s: &Session) -> Result<()> {
+    let res = http()?
+        .post(format!("{}/oauth/token", s.origin))
+        .form(&[("token", s.refresh_token.as_str()), ("token_type_hint", "refresh_token"), ("client_id", &s.client_id)])
+        .timeout(Duration::from_secs(10))
+        .send()?;
+    if !res.status().is_success() {
+        bail!("revogar a sessão: {}", res.status());
+    }
+    Ok(())
+}
+
 type FileOf = Box<dyn Fn(&str) -> Option<std::path::PathBuf> + Send + Sync>;
 type Refresher = Box<dyn Fn(&Session) -> Refresh + Send + Sync>;
 
@@ -370,9 +384,10 @@ impl Store {
     }
 
     /// Person::logout: tokens dropped from memory, file deleted, expired; the live thread sees `logins` move and closes
-    /// its sockets.
-    fn logout(&self, origin: &str) {
+    /// its sockets. Answers the pairs it dropped (memory's and the file's, when they differ), for `sign_out` to revoke.
+    fn logout(&self, origin: &str) -> Vec<Session> {
         let mut g = self.lock();
+        let mut dropped: Vec<Session> = g.as_ref().filter(|s| s.origin == origin && !s.refresh_token.is_empty()).cloned().into_iter().collect();
         if let Some(s) = g.as_mut().filter(|s| s.origin == origin) {
             s.access_token.clear();
             s.refresh_token.clear();
@@ -382,8 +397,25 @@ impl Store {
         self.logins.fetch_add(1, Ordering::SeqCst);
         // under the file's lock: another process's refresh (post-me, a second app) can't save its pair back over it
         let _held = self.file_lock(origin);
+        // the file's pair may be newer (another process renewed it): that one is revoked too
+        if let Some(f) = self.from_file(origin).filter(|f| !f.refresh_token.is_empty() && dropped.iter().all(|d| d.refresh_token != f.refresh_token)) {
+            dropped.push(f);
+        }
         if let Some(f) = (self.file_of)(origin) {
             let _ = std::fs::remove_file(f);
+        }
+        dropped
+    }
+
+    /// "Sair da conta": `logout` here, then the server is told (RFC 7009 revocation of the refresh token, which
+    /// workers-oauth-provider answers by revoking the whole grant: this app's access token stops working too). Best
+    /// effort: offline, the session is still over here, and the grant ends on its own (30 days idle).
+    fn sign_out(&self, origin: &str) {
+        for s in self.logout(origin) {
+            match revoke_http(&s) {
+                Ok(()) => eprintln!("person: signed out, the session revoked on the server"),
+                Err(e) => eprintln!("person: signed out here; the server's revocation failed: {e:#}"),
+            }
         }
     }
 
@@ -461,12 +493,19 @@ impl Person {
         }
     }
 
-    /// "Sair da conta" (the menu bar's, tray_menu.rs) in a running app: the file deleted (as `forget`, `cargo run --
+    /// "Sair da conta" (the menu bar's, tray_menu.rs) in a running app, and `cargo run -- logout`: the file deleted (as `forget`, `cargo run --
     /// logout`) and the session over in this process the way an expired one is: its tokens dropped, every live socket
     /// closed (`logins` moves) and nothing connects again; the window shows "Entrar de novo" (login.rs), and that login
     /// brings it back without a relaunch.
+    /// "Sair da conta" was clicked: the session counts as over at once (no lock: the UI thread), so the window drops
+    /// what was on its way for this account; `logout`, on its thread, does the rest.
+    pub fn end_now() {
+        STORE.expired.store(true, Ordering::SeqCst);
+    }
+
+    /// The refresh token is revoked on the server too (`Store::sign_out`): call it off the UI thread.
     pub fn logout(origin: &str) {
-        STORE.logout(origin);
+        STORE.sign_out(origin);
     }
 
     /// The session can't be renewed: only a new login (`Person::login`) brings it back.
@@ -897,6 +936,40 @@ mod session_tests {
         cleanup(&f);
     }
 
+    /// "Sair da conta" revokes on the server: the refresh token in memory and a newer one another process saved in the
+    /// file, each as an RFC 7009 request (token, hint, client_id; no grant_type); the session is over here either way.
+    #[test]
+    fn logout_revokes_the_refresh_token_on_the_server() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let base = serve_body(move |m, p, _, body| {
+            tx.lock().unwrap().send(format!("{m} {p} {body}")).ok();
+            (200, String::new())
+        });
+        let f = temp_file("revoke");
+        let st = store(&f, |_| Refresh::Failed(anyhow!("no refresh in this test")));
+        st.save(&session(&base, "a0", "r0", now() + 3600)).unwrap();
+        assert_eq!(st.token(&base).unwrap(), "a0", "in memory");
+        st.save(&session(&base, "a1", "r1", now() + 3600)).unwrap(); // another process renewed it since
+        st.sign_out(&base);
+        let mut asked: Vec<String> = (0..2).map(|_| rx.recv_timeout(Duration::from_secs(5)).expect("the server was asked to revoke")).collect();
+        asked.sort();
+        for (req, token) in asked.iter().zip(["r0", "r1"]) {
+            assert!(req.starts_with("POST /oauth/token "), "{req}");
+            assert!(req.contains(&format!("token={token}&")) && req.contains("token_type_hint=refresh_token") && req.contains("client_id=c"), "{req}");
+            assert!(!req.contains("grant_type"), "a revocation, not a refresh: {req}");
+        }
+        assert!(!f.exists(), "the session file is deleted");
+        assert!(is_expired(&st.token(&base).unwrap_err()));
+        // offline: no server to tell, the session is still over here
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let dead = format!("http://127.0.0.1:{port}");
+        st.install(session(&dead, "b0", "s0", now() + 3600));
+        st.sign_out(&dead);
+        assert!(is_expired(&st.token(&dead).unwrap_err()));
+        cleanup(&f);
+    }
+
     #[test]
     fn a_network_failure_is_not_expired() {
         let f = temp_file("offline");
@@ -1036,6 +1109,11 @@ mod session_tests {
 
     /// A loopback HTTP stand-in: one answer per connection from `answer(method, path, authorization)`.
     fn serve(answer: impl Fn(&str, &str, &str) -> (u16, String) + Send + 'static) -> String {
+        serve_body(move |m, p, a, _| answer(m, p, a))
+    }
+
+    /// `serve`, whose answer also gets the request's body.
+    fn serve_body(answer: impl Fn(&str, &str, &str, &str) -> (u16, String) + Send + 'static) -> String {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
         std::thread::spawn(move || {
@@ -1060,7 +1138,7 @@ mod session_tests {
                 }
                 let mut body = vec![0; len];
                 let _ = r.read_exact(&mut body);
-                let (status, out) = answer(&method, &path, &auth);
+                let (status, out) = answer(&method, &path, &auth, &String::from_utf8_lossy(&body));
                 let _ = write!(s, "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{out}", out.len());
             }
         });

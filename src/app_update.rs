@@ -316,6 +316,32 @@ impl Setup {
     }
 }
 
+/// How long setup.sh may run. It replaces this app (and quits it) well within this on any network; still running by
+/// then, it hangs (a stuck download of the app, a prompt nobody sees): killed, and the line offers "Tentar de novo".
+pub const SETUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// Waits for setup.sh (`child`, from `Setup::start`) at most `limit`: its exit status, or None when it was still
+/// running by then. Then it is killed by its pid: the whole process group it leads (setsid made its pid the group's,
+/// so curl and sh's children go with it), and reaped.
+pub fn wait_setup(child: &mut Child, limit: std::time::Duration) -> Option<std::process::ExitStatus> {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(250)),
+            _ => break,
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(pid) = libc::pid_t::try_from(child.id()) {
+        // SAFETY: a signal to the group this child leads (its own pid, captured at spawn and not reaped yet)
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
 /// macOS "Reabrir para concluir": the app on disk opens once this one has quit (detached, it outlives us). It waits
 /// for this pid to end (a quit that saves the cache or sends an Undo's resolve takes more than a second, and an `open`
 /// that reaches the old app only brings it forward), 30 s at most, then opens it anyway.
@@ -559,6 +585,42 @@ mod tests {
         let ours = std::process::Command::new("ps").args(["-o", "pgid=", "-p", &std::process::id().to_string()]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
         assert!(!pgid.is_empty() && !ours.is_empty(), "ps gave the groups: {pgid:?} {ours:?}");
         assert_ne!(pgid, ours, "setup.sh runs in a session (and group) of its own");
+        std::fs::remove_dir_all(&d).ok();
+    }
+
+    /// A setup.sh that hangs doesn't leave "Instalando atualização…" forever: past the limit it is killed by its pid,
+    /// with what it started (its process group), and the wait says so (the menu then offers "Tentar de novo").
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_setup_is_killed_at_the_limit() {
+        let d = temp("hung");
+        let pids = d.join("pids.txt");
+        // sh runs setup.sh, which starts a child of its own and waits forever
+        let script = format!("sleep 60 &\necho \"$$ $!\" > '{}'\nwait\n", pids.display());
+        let origin = serve(vec![("/setup.sh", script)], 1);
+        let s = Setup { origin, home: d.join("cli"), user_home: d.join("home"), app: None, path: "/usr/bin:/bin".into() };
+        let mut child = s.start("1.11.0", "9.9.9", 1).expect("setup.sh starts");
+        let pid = child.id();
+        // running: downloaded, started and its child up (10 s at most), then a short limit
+        assert!((0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::fs::read_to_string(&pids).is_ok_and(|s| s.split_whitespace().count() == 2)
+        }), "the fake setup.sh started");
+        let t = std::time::Instant::now();
+        assert_eq!(wait_setup(&mut child, std::time::Duration::from_millis(500)), None, "still running at the limit");
+        assert!(t.elapsed() < std::time::Duration::from_secs(10), "not waited out: {:?}", t.elapsed());
+        let alive = |p: &str| std::process::Command::new("kill").args(["-0", p]).status().is_ok_and(|s| s.success());
+        assert!(!alive(&pid.to_string()), "setup.sh's sh is gone");
+        let started = std::fs::read_to_string(&pids).expect("the fake setup.sh ran");
+        let sleeper = started.split_whitespace().nth(1).expect("its child's pid").to_string();
+        let gone = (0..20).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            !alive(&sleeper)
+        });
+        assert!(gone, "what setup.sh started went with it (its process group)");
+        // one that ends in time gives its status back
+        let mut quick = std::process::Command::new("/bin/sh").args(["-c", "exit 4"]).spawn().unwrap();
+        assert_eq!(wait_setup(&mut quick, std::time::Duration::from_secs(10)).and_then(|s| s.code()), Some(4));
         std::fs::remove_dir_all(&d).ok();
     }
 
