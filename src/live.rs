@@ -52,6 +52,14 @@ fn trace(since: Option<Instant>, what: impl FnOnce() -> String) {
     }
 }
 
+/// Numbers each `history` answer, so a dialog opened after one shows only a newer one (live.rs `history`).
+static HISTORY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The last `history` answer's number: a dialog opened now waits for one above it.
+pub fn history_seq() -> u64 {
+    HISTORY_SEQ.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// What the room socket knows beyond read_room.
 #[derive(Clone, Debug, Default)]
 pub struct Extra {
@@ -88,6 +96,9 @@ pub struct Extra {
     /// The last `docVersions` ({epic, versions: [{id, by, msg_id, ts, size}]}) and `docVersion` ({id, epic, text, by, ts}) answers.
     pub doc_versions: Option<Value>,
     pub doc_version: Option<Value>,
+    /// Messages' earlier versions the room owner asked for (`msg.history` → `history`), by message id: the answer's
+    /// number (`history_seq`) and [{kind ("edit" | "delete"), text, files (names), by, ts}], oldest first.
+    pub history: HashMap<i64, (u64, Vec<Value>)>,
     /// People's "Convidados" (web people/model.ts `invited`): members never signed in or still pending, then invites
     /// waiting for a yes, then the ones who said no. `declined` marks the last.
     pub invited: Vec<String>,
@@ -205,6 +216,8 @@ struct Wire {
     doc_versions: Option<Value>,
     #[serde(skip)]
     doc_version: Option<Value>,
+    #[serde(skip)]
+    history: HashMap<i64, (u64, Vec<Value>)>,
     #[serde(default)]
     full: Vec<String>,
     /// Each thread's message count (state `counts`): an inbox row with none loaded says "N respostas".
@@ -409,6 +422,7 @@ impl Wire {
                 reminders: self.reminders.clone(),
                 doc_versions: self.doc_versions.clone(),
                 doc_version: self.doc_version.clone(),
+                history: self.history.clone(),
                 invited: {
                     let out = |e: &String| self.pending.contains(e) || self.declined.contains(e);
                     let mut v: Vec<String> = self.members.iter().filter(|e| out(e)).cloned().collect();
@@ -502,6 +516,13 @@ impl Wire {
             "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
             "reminders" => self.reminders = get(&p["reminders"]).unwrap_or_default(),
             "docVersions" => self.doc_versions = Some(p.clone()),
+            // an answer names its message: one without an id is dropped, never kept under a made-up one
+            "history" => {
+                if let Some(id) = p["id"].as_i64().or_else(|| p["id"].as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64)) {
+                    let seq = HISTORY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    self.history.insert(id, (seq, p["versions"].as_array().cloned().unwrap_or_default()));
+                }
+            }
             "docVersion" => self.doc_version = Some(p.clone()),
             "receipts" => self.receipts = get(&p["receipts"]).unwrap_or_default(),
             "acks" => self.acks = get(&p["acks"]).unwrap_or_default(),
@@ -562,6 +583,9 @@ impl Wire {
         }
         self.doc_versions = self.doc_versions.or(old.doc_versions);
         self.doc_version = self.doc_version.or(old.doc_version);
+        for (k, v) in old.history {
+            self.history.entry(k).or_insert(v);
+        }
         self
     }
 }
@@ -1709,6 +1733,26 @@ mod tests {
         assert!(done.contains("main"));
         w.apply("epicsPatch", &json!({"changed": [{"id": "e2", "title": "Novo", "tasks": []}], "order": ["e2", "e1"]}), &mut done);
         assert_eq!(w.epics.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e2", "e1"]);
+    }
+
+    /// `msg.history`'s answer (the owner's dialog): the versions by message id, each answer numbered after the last
+    /// (a dialog opened later shows only an answer newer than itself), none kept without an id.
+    #[test]
+    fn history_lands_by_message() {
+        let mut w = wire();
+        let mut done = HashSet::new();
+        let asked = history_seq();
+        let v = json!({"id": 4, "versions": [{"kind": "edit", "text": "antes", "files": [], "by": "ana@x.test", "ts": 1}]});
+        w.apply("history", &v, &mut done);
+        assert_eq!(w.history[&4].1[0]["text"], "antes");
+        assert!(w.history[&4].0 > asked, "an answer after the ask is newer than it");
+        w.apply("history", &json!({"id": 5}), &mut done);
+        assert!(w.history[&5].1.is_empty(), "no versions yet is an empty list, not Carregando…");
+        assert!(w.history[&5].0 > w.history[&4].0);
+        w.apply("history", &json!({"id": 6.0, "versions": []}), &mut done);
+        assert!(w.history.contains_key(&6), "a float id still names its message");
+        w.apply("history", &json!({"versions": []}), &mut done);
+        assert!(!w.history.contains_key(&-1), "no id: dropped");
     }
 
     #[test]

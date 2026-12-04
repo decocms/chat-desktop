@@ -128,6 +128,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Sair da conta", "Sign out"),
     // shell
     ("Carregando…", "Loading…"),
+    ("Não deu para carregar o histórico.", "Could not load the history."),
     // going to a message (web room-scope/controller.ts notices, chat/Chat.svelte thread undo)
     ("Buscando a mensagem…", "Finding the message…"),
     ("Não achei essa mensagem nesta sala.", "Couldn't find that message in this room."),
@@ -336,6 +337,11 @@ const TABLE: &[(&str, &str)] = &[
     ("ou Ctrl+V", "or Ctrl+V"),
     ("Baixar", "Download"),
     ("Abrir em tela cheia", "Open full screen"),
+    // a message's history (web MessageActions, the room owner's)
+    ("Ver histórico da mensagem", "See the message's history"),
+    ("Histórico da mensagem", "Message history"),
+    ("Antes da edição de {who}", "Before {who}'s edit"),
+    ("Apagada por {who}", "Deleted by {who}"),
     ("Enviar", "Send"),
     ("Enviando…", "Sending…"),
     ("Remover anexo", "Remove attachment"),

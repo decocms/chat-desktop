@@ -1083,6 +1083,7 @@ impl App {
         ctx.egui_wants_keyboard_input()
             || self.nav.dialog.is_some()
             || self.acts.confirm.is_some()
+            || self.acts.history.is_some()
             || self.nav.search.open
             || self.nav.home
             || !self.switcher.items.is_empty()
@@ -2676,6 +2677,7 @@ impl App {
         ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(8.0, p.sidebar), egui::StrokeKind::Outside);
         ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
         self.confirms(&ctx, &p);
+        self.history_dialog(&ctx, &p);
         self.home_over(&ctx, surface, &p);
         self.overlays(&ctx, &p);
         // a link in a message, the inbox or a doc: `#e<id>` goes to that thread, a URL to the browser
@@ -3092,6 +3094,19 @@ impl App {
                     return;
                 }
                 (lit.is_some() && lit == p.want, format!("highlighted {lit:?}, want {:?}, notice {:?}", p.want, self.notice.as_ref().map(|n| &n.0)))
+            }
+            // actions.rs: the owner's ⋯ "Ver histórico": the dialog is up and the room sent that message's versions
+            "message_history" => {
+                let id = actions::probe_msg();
+                // only an answer to this ask counts, never one cached from an earlier open
+                let after = self.acts.history.map_or(u64::MAX, |a| a.after);
+                let n = id.and_then(|id| self.room.as_ref()?.live.as_ref()?.history.get(&id).filter(|(seq, _)| *seq > after).map(|(_, v)| v.len()));
+                let open = self.hits.contains_key("history_dialog");
+                // and its list laid out (a scroll area learns its height on the frame after it first shows)
+                if (n.is_none() || p.running()) && self.frames_loaded <= 1500 {
+                    return;
+                }
+                (open && n.is_some_and(|n| n > 0), format!("message {id:?}: dialog {open}, versions {n:?}"))
             }
             "older_keeps_place" => {
                 let n = self.room.as_ref().map_or(0, |r| r.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == thread).count());
