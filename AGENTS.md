@@ -468,13 +468,16 @@ In this repo:
   The probe never holds the start (`bundled_mode`): its answer is kept per binary (path, size, mtime) in
   `<cache dir>/deco-chat-desktop/watch-app.txt`; a binary not seen yet (the first launch after an update) starts
   `--menu` at once (every CLI has it; from decocms/chat#911 on it is `--app`'s old name) while the probe runs on a
-  thread for the next launch (a scripted run without `DECO_CACHE_DIR` probes at start, as before); `DECO_TRAY_MENU=0` always runs `--menu` and probes nothing. Either way its end still quits the app (so the agents' supervisor never stops unseen), and the clicks are ours: open shows the window, "Abrir no
+  thread for the next launch (only an answer is kept: a probe that timed out probes again next time; a scripted run
+  without `DECO_CACHE_DIR` probes at start, as before); `DECO_TRAY_MENU=0` always runs `--menu` and probes nothing. Either way its end still quits the app (so the agents' supervisor never stops unseen), and the clicks are ours: open shows the window, "Abrir no
   navegador" opens the origin, `check`/`update`/`relaunch` are app_update.rs's, `login` runs the CLI's `login` (the
   bundled `deco-chat login`, or `DECO_CHAT_TRAY_CORE`'s words + `login`), `logout` is the person's
-  (`Person::logout`, on a thread: the session file goes and the refresh token is revoked on the server, RFC 7009 at
-  `/oauth/token`, which revokes the grant; offline it ends here only) and `Act::SignedOut`: the window drops the
-  account as for another one (main.rs `signed_out_here`: rail, DMs, open and cached rooms in memory and on disk, folders,
-  waits, the home's Inbox; nothing written back until an account signs in), `quit` tells the core and quits (`route`, unit-tested, maps an id to its action in
+  (`Person::end_now` at once, then `Person::logout` on a thread: the session file goes and the refresh token is revoked
+  on the server, RFC 7009 at `/oauth/token`, which revokes the grant; offline it ends here only) and `Act::SignedOut`:
+  the window drops the account as for another one (main.rs `signed_out_here`: rail, DMs, open and cached rooms in memory
+  and on disk (`rooms::forget_rooms`), folders, waits, the home's Inbox, the outbox, Ctrl+Tab order, views, history; the
+  live thread lets its rooms go (`In::Forget`); events still on their way for it are dropped (`stale_after_sign_out`)
+  and save() removes the account's storage keys (`ACCOUNT_KEYS`) until an account signs in), `quit` tells the core and quits (`route`, unit-tested, maps an id to its action in
   each mode). Before the core starts it reads (and deletes) `app-updated.json`
   (an older core deletes it first) and on macOS links `~/.local/bin/deco-chat` and `vibebook` to the installed app's
   CLI (the CLI's linkCli, owner apps only). The menu is redrawn when it changes (a frame every 15 s while hidden, as the

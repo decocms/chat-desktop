@@ -601,8 +601,13 @@ mod tests {
         let s = Setup { origin, home: d.join("cli"), user_home: d.join("home"), app: None, path: "/usr/bin:/bin".into() };
         let mut child = s.start("1.11.0", "9.9.9", 1).expect("setup.sh starts");
         let pid = child.id();
+        // running: downloaded, started and its child up (10 s at most), then a short limit
+        assert!((0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::fs::read_to_string(&pids).is_ok_and(|s| s.split_whitespace().count() == 2)
+        }), "the fake setup.sh started");
         let t = std::time::Instant::now();
-        assert_eq!(wait_setup(&mut child, std::time::Duration::from_millis(1500)), None, "still running at the limit");
+        assert_eq!(wait_setup(&mut child, std::time::Duration::from_millis(500)), None, "still running at the limit");
         assert!(t.elapsed() < std::time::Duration::from_secs(10), "not waited out: {:?}", t.elapsed());
         let alive = |p: &str| std::process::Command::new("kill").args(["-0", p]).status().is_ok_and(|s| s.success());
         assert!(!alive(&pid.to_string()), "setup.sh's sh is gone");

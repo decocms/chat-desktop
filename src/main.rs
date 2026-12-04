@@ -133,6 +133,8 @@ enum Cmd {
     Work(Option<(String, String)>),
     /// Live only: the home's item's page of `thread` before message `before` (its conversation scrolled to the top).
     WorkOlder { thread: String, before: Option<i64> },
+    /// "Sair da conta": the live thread drops its open, warm and home rooms (live.rs `In::Forget`).
+    Forget,
 }
 
 enum Ev {
@@ -183,6 +185,19 @@ enum Ev {
     Contacts(Vec<(String, String)>),
     /// Your folders on the rail (/api/me `folders`), just before its rooms (`Inbox`).
     Folders(Vec<rail::Folder>),
+}
+
+/// An event about the account that was on screen when "Sair da conta" ran (signed out, the session over): dropped, so a
+/// read already on its way (/api/me, a room, the Inbox) doesn't draw the old account again. A new login (the session
+/// live again) lets them through.
+fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
+    signed_out
+        && expired
+        && matches!(
+            ev,
+            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_)
+                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_)
+        )
 }
 
 fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
@@ -309,6 +324,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::Forget, l) => {
+                    if let Some(l) = l {
+                        l.forget();
+                    }
+                    continue;
+                }
                 (Cmd::Me, l) => {
                     if let Some(l) = l {
                         l.me();
@@ -382,7 +403,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     Err(e) => Ev::Failed(room, format!("{e:#}")),
                 }),
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -436,6 +457,9 @@ const OUTBOX_KEY: &str = "outbox";
 const DEMO_TEXT: &str = "Mensagem de teste do envio";
 /// eframe storage: the thread last open per room (`App::room_views`).
 const ROOM_VIEWS_KEY: &str = "room_views";
+/// What eframe storage keeps of one account: its rail, folders open, Ctrl+Tab order, rooms' views and unsent messages
+/// (removed on a sign-out).
+const ACCOUNT_KEYS: [&str; 5] = [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY];
 
 /// What the next launch draws before the network answers: the rail and which room was open, for the account they
 /// belong to (the rooms themselves are in rooms.rs's disk cache).
@@ -1488,6 +1512,10 @@ impl App {
         // any call as the person may be the one that found the session over (live, a write, an avatar)
         self.expired = person::expired();
         while let Ok(ev) = self.rx.try_recv() {
+            // after "Sair da conta", until a login: what was on its way for the old account doesn't bring it back
+            if stale_after_sign_out(&ev, self.signed_out, person::expired()) {
+                continue;
+            }
             if let Ev::Error(e) = &ev {
                 eprintln!("error: {e}");
             }
@@ -2648,7 +2676,7 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         // `logout` ran (now, or before this launch): its account's rail, order and rooms go and aren't written back
         if let Some(who) = rooms::signed_out() {
-            for k in [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY] {
+            for k in ACCOUNT_KEYS {
                 storage.remove_string(k);
             }
             rooms::signed_out_done(&[who.as_str(), self.me.as_str()]);
@@ -2658,7 +2686,11 @@ impl eframe::App for App {
             self.signed_out = true;
         }
         if self.signed_out {
-            // what isn't the account's still saves: the theme, drafts, notification state
+            // the account's rail, order, views and unsent messages go (a next launch must not read them); what isn't the
+            // account's still saves: the theme, drafts, notification state
+            for k in ACCOUNT_KEYS {
+                storage.remove_string(k);
+            }
             if cache_on() && std::env::var_os("DECO_THEME").is_none() {
                 storage.set_string(THEME_KEY, self.theme.clone());
             }
@@ -2806,6 +2838,11 @@ impl App {
         self.room = None;
         self.my_name.clear();
         self.notify.forget();
+        // its unsent messages never go as the next account (a live room would resend them), nor its composer's reply,
+        // its Ctrl+Tab order, rooms' last views, back/forward
+        self.outbox = Default::default();
+        (self.draft, self.acts.reply) = (String::new(), None);
+        (self.switcher.mru, self.room_views, self.history) = Default::default();
     }
 
     /// The menu bar's "Sair da conta" (person.rs `Person::logout` ends the session and revokes it on the server): the
@@ -2814,7 +2851,8 @@ impl App {
     /// folders, waits, contacts and the home's Inbox. Nothing is written back until an account signs in (/api/me).
     fn signed_out_here(&mut self) {
         eprintln!("signed out: the account's rooms leave the window");
-        rooms::sign_out(Some(&self.me), cache_on());
+        rooms::forget_rooms(&self.me, cache_on());
+        self.tx.send(Cmd::Forget).ok(); // the live thread lets its open and warm rooms go (no read for the next login)
         self.forget_account();
         self.cache = rooms::Rooms::at(None);
         (self.room_id, self.folders, self.waits, self.waiting) = (None, vec![], vec![], 0);
@@ -6428,7 +6466,7 @@ fn main() -> eframe::Result {
         Person::logout(&origin);
         // that account's rooms leave this device (web replica: one per account, cleared on sign-out); the app, open now
         // or started later, drops its rail and doesn't write them back (rooms::signed_out)
-        rooms::sign_out(me.as_deref(), true);
+        rooms::sign_out(me.as_deref());
         println!("ok");
         return Ok(());
     }
@@ -6537,8 +6575,25 @@ fn app_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lead, PinTile, PinView, TASKS_SLOT, card_key, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot};
+    use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, Lead, OUTBOX_KEY, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot};
     use serde_json::json;
+
+    /// After "Sair da conta" (signed out, the session over) a read already on its way for the old account is dropped; a
+    /// new login lets everything through again, and an expiry alone (Entrar de novo) keeps the account on screen.
+    #[test]
+    fn signed_out_drops_the_old_accounts_events_until_a_login() {
+        let me = || Ev::Me("ana@x.test".into());
+        assert!(stale_after_sign_out(&me(), true, true));
+        for ev in [Ev::Folders(vec![]), Ev::Inbox(vec![]), Ev::Waiting(vec![]), Ev::Contacts(vec![]), Ev::Name("Ana".into())] {
+            assert!(stale_after_sign_out(&ev, true, true));
+        }
+        assert!(!stale_after_sign_out(&me(), true, false), "a new login: its /api/me comes through");
+        assert!(!stale_after_sign_out(&me(), false, true), "only expired: the account stays");
+        assert!(!stale_after_sign_out(&Ev::Expired(false), true, true), "the login's own events pass");
+        assert!(!stale_after_sign_out(&Ev::LoginFailed("x".into()), true, true));
+        // what storage keeps of the account goes with it, unsent messages included (never sent as the next one)
+        assert!(ACCOUNT_KEYS.contains(&OUTBOX_KEY) && ACCOUNT_KEYS.contains(&CACHE_KEY) && ACCOUNT_KEYS.contains(&switcher::MRU_KEY));
+    }
 
     #[test]
     fn a_cards_file_key_names_its_room_as_ids_restart_in_each() {

@@ -148,9 +148,9 @@ fn cli_key(bin: &std::path::Path) -> Option<String> {
 /// binary (`cache`: `<key>\t<1|0>`), else `--menu` now (every CLI has it; from decocms/chat#911 on it is `--app`'s old
 /// name, and before #909 the core's menu, whose lines the menu built here ignores) while `probe` runs on a thread and
 /// keeps its answer for the next launch. No cache file (a scripted run): the probe at start, as before (bounded).
-fn bundled_mode(bin: &std::path::Path, cache: Option<std::path::PathBuf>, probe: fn(&std::path::Path) -> bool) -> &'static str {
+fn bundled_mode(bin: &std::path::Path, cache: Option<std::path::PathBuf>, probe: fn(&std::path::Path) -> Option<bool>) -> &'static str {
     let mode = |yes: bool| if yes { "--app" } else { "--menu" };
-    let Some(file) = cache else { return mode(probe(bin)) };
+    let Some(file) = cache else { return mode(probe(bin).unwrap_or(false)) };
     let Some(key) = cli_key(bin) else { return "--menu" };
     let kept = std::fs::read_to_string(&file).ok().and_then(|s| s.trim_end().rsplit_once('\t').filter(|(k, _)| *k == key).map(|(_, v)| v == "1"));
     if let Some(yes) = kept {
@@ -158,21 +158,32 @@ fn bundled_mode(bin: &std::path::Path, cache: Option<std::path::PathBuf>, probe:
     }
     let bin = bin.to_path_buf();
     std::thread::spawn(move || {
-        let yes = probe(&bin);
+        // only an answer is kept: a probe that timed out or failed to start (a busy first run) probes again next time
+        let Some(yes) = probe(&bin) else { return };
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(&file, format!("{key}\t{}\n", if yes { 1 } else { 0 }));
+        // whole or not at all (a second app writing too, a crash): a temp file of this process, then a rename
+        let tmp = file.with_extension(format!("tmp{}", std::process::id()));
+        if std::fs::write(&tmp, format!("{key}\t{}\n", if yes { 1 } else { 0 })).is_ok() {
+            let _ = std::fs::rename(&tmp, &file);
+        }
     });
     "--menu"
 }
 
-/// Whether the bundled CLI has `watch --app`: its `help watch` names it. The help prints and exits; it starts no
-/// runner and installs nothing (the CLI's start-up bookkeeping is the same as any command's).
-fn supports_app(bin: &std::path::Path) -> bool {
+/// Whether the bundled CLI has `watch --app`: its `help watch` names it; None when the help gave no answer (it didn't
+/// start, failed or timed out). The help prints and exits; it starts no runner and installs nothing (the CLI's start-up
+/// bookkeeping is the same as any command's).
+fn supports_app(bin: &std::path::Path) -> Option<bool> {
     let started = Instant::now();
-    let yes = probe_help(Command::new(bin), PROBE_WAIT).is_some_and(|help| names_app(&help));
-    eprintln!("tray: deco-chat help watch {} in {} ms", if yes { "names --app" } else { "has no --app" }, started.elapsed().as_millis());
+    let yes = probe_help(Command::new(bin), PROBE_WAIT).map(|help| names_app(&help));
+    let said = match yes {
+        Some(true) => "names --app",
+        Some(false) => "has no --app",
+        None => "gave no answer",
+    };
+    eprintln!("tray: deco-chat help watch {said} in {} ms", started.elapsed().as_millis());
     yes
 }
 
@@ -766,6 +777,7 @@ impl Tray {
                 // off the UI thread: a refresh in flight holds the session's lock for its HTTP call, and the server is
                 // told (the refresh token revoked)
                 let origin = crate::jobs::origin();
+                crate::person::Person::end_now();
                 std::thread::spawn(move || crate::person::Person::logout(&origin));
             }
             Route::Unknown => eprintln!("tray: no such item: {id}"),
@@ -1009,45 +1021,54 @@ mod tests {
     fn the_probe_is_off_the_start_and_kept_per_binary() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static PROBES: AtomicUsize = AtomicUsize::new(0);
-        fn slow_yes(_: &std::path::Path) -> bool {
+        fn slow_yes(_: &std::path::Path) -> Option<bool> {
             std::thread::sleep(Duration::from_millis(1500));
             PROBES.fetch_add(1, Ordering::SeqCst);
-            true
+            Some(true)
         }
-        fn no(_: &std::path::Path) -> bool {
-            false
+        fn no(_: &std::path::Path) -> Option<bool> {
+            Some(false)
+        }
+        fn no_answer(_: &std::path::Path) -> Option<bool> {
+            None
         }
         let dir = std::env::temp_dir().join(format!("deco-probe-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let (bin, file) = (dir.join("deco-chat"), dir.join("cache/watch-app.txt"));
         std::fs::write(&bin, "cli 1").unwrap();
-        let probed = |n: usize| (0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(50));
-            PROBES.load(Ordering::SeqCst) >= n && file.exists()
-        });
+        // the kept line for the binary as it is now, once the probe's thread wrote it (10 s at most)
+        let kept = |answer: &str| {
+            let want = format!("{}\t{answer}", cli_key(&bin).unwrap());
+            (0..200).any(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                std::fs::read_to_string(&file).is_ok_and(|s| s.trim_end() == want)
+            })
+        };
         let t = Instant::now();
         assert_eq!(bundled_mode(&bin, Some(file.clone()), slow_yes), "--menu", "not known yet: --menu, every CLI has it");
         assert!(t.elapsed() < Duration::from_millis(500), "the start didn't wait for the probe: {:?}", t.elapsed());
-        assert!(probed(1), "the probe ran on its thread and kept its answer");
-        std::thread::sleep(Duration::from_millis(100)); // the write after the count
+        assert!(kept("1"), "the probe ran on its thread and kept its answer");
         assert_eq!(bundled_mode(&bin, Some(file.clone()), slow_yes), "--app", "the next launch takes the kept answer");
         assert_eq!(PROBES.load(Ordering::SeqCst), 1, "without probing again");
         std::fs::write(&bin, "cli 2, updated").unwrap();
         assert_eq!(bundled_mode(&bin, Some(file.clone()), slow_yes), "--menu", "another binary: not known yet");
-        assert!(probed(2));
-        std::thread::sleep(Duration::from_millis(100));
+        assert!(kept("1"));
         assert_eq!(bundled_mode(&bin, Some(file.clone()), slow_yes), "--app");
+        assert_eq!(PROBES.load(Ordering::SeqCst), 2);
         // an older CLI (no --app) is kept as such
         std::fs::write(&bin, "cli 0").unwrap();
         bundled_mode(&bin, Some(file.clone()), no);
-        assert!((0..100).any(|_| {
-            std::thread::sleep(Duration::from_millis(50));
-            std::fs::read_to_string(&file).is_ok_and(|s| s.trim_end().ends_with("\t0"))
-        }));
+        assert!(kept("0"));
         assert_eq!(bundled_mode(&bin, Some(file.clone()), slow_yes), "--menu");
+        // no answer (timed out, didn't start) is not kept: the next launch probes again
+        std::fs::write(&bin, "cli 3, slow first run").unwrap();
+        bundled_mode(&bin, Some(file.clone()), no_answer);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!std::fs::read_to_string(&file).unwrap_or_default().starts_with(&cli_key(&bin).unwrap()), "nothing kept for it");
         // a scripted run without a cache file: the probe at start
         assert_eq!(bundled_mode(&bin, None, no), "--menu");
+        assert_eq!(bundled_mode(&bin, None, no_answer), "--menu");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

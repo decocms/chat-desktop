@@ -497,6 +497,12 @@ impl Person {
     /// logout`) and the session over in this process the way an expired one is: its tokens dropped, every live socket
     /// closed (`logins` moves) and nothing connects again; the window shows "Entrar de novo" (login.rs), and that login
     /// brings it back without a relaunch.
+    /// "Sair da conta" was clicked: the session counts as over at once (no lock: the UI thread), so the window drops
+    /// what was on its way for this account; `logout`, on its thread, does the rest.
+    pub fn end_now() {
+        STORE.expired.store(true, Ordering::SeqCst);
+    }
+
     /// The refresh token is revoked on the server too (`Store::sign_out`): call it off the UI thread.
     pub fn logout(origin: &str) {
         STORE.sign_out(origin);

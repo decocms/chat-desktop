@@ -33,16 +33,23 @@ fn marker() -> Option<PathBuf> {
     base(true).map(|b| b.join("signed_out"))
 }
 
-/// Sign-out (`deco-chat-desktop logout`, the menu bar's "Sair da conta"): `me`'s rooms leave this device (the replica's
-/// `clear`, that account only) and the app is told (`signed_out`), so a running one doesn't write them back and the next
-/// one doesn't read its rail. `disk`: the OS cache dir (the command, a normal run); scripted runs only `DECO_CACHE_DIR`.
-pub fn sign_out(me: Option<&str>, disk: bool) {
-    let Some(b) = base(disk) else { return };
+/// Sign-out (`deco-chat-desktop logout`): `me`'s rooms leave this device (the replica's `clear`, that account only) and
+/// the app is told (`signed_out`), so a running one doesn't write them back and the next one doesn't read its rail.
+pub fn sign_out(me: Option<&str>) {
+    let Some(b) = base(true) else { return };
     if let Some(me) = me.filter(|m| !m.is_empty()) {
         let _ = std::fs::remove_dir_all(account_dir(&b, me));
     }
     let _ = std::fs::create_dir_all(&b);
     let _ = std::fs::write(b.join("signed_out"), me.unwrap_or(""));
+}
+
+/// The menu bar's "Sair da conta" in the running app: `me`'s rooms leave this device; no marker (the app clears
+/// itself, main.rs `signed_out_here`). `disk`: the OS cache dir in a normal run; a scripted one only `DECO_CACHE_DIR`.
+pub fn forget_rooms(me: &str, disk: bool) {
+    if let Some(b) = base(disk).filter(|_| !me.is_empty()) {
+        let _ = std::fs::remove_dir_all(account_dir(&b, me));
+    }
 }
 
 /// `logout` ran since: the account it named (maybe "").
@@ -246,13 +253,20 @@ mod tests {
         }
         // SAFETY: tests touching DECO_CACHE_DIR run in this one test only
         unsafe { std::env::set_var("DECO_CACHE_DIR", &base) };
-        sign_out(Some("ana@x.test"), false); // a scripted run: DECO_CACHE_DIR only
+        sign_out(Some("ana@x.test"));
         assert!(!account_dir(&base, "ana@x.test").exists());
         assert!(account_dir(&base, "bia@x.test").join("r.json").exists(), "another account's rooms stay");
         assert_eq!(signed_out().as_deref(), Some("ana@x.test"));
         signed_out_done(&["bia@x.test"]);
         assert_eq!(signed_out(), None);
         assert!(!account_dir(&base, "bia@x.test").exists(), "the app clears the account it showed");
+        // the app's own "Sair da conta": that account's rooms go, no marker (a scripted run: DECO_CACHE_DIR only)
+        std::fs::create_dir_all(account_dir(&base, "bia@x.test")).unwrap();
+        forget_rooms("bia@x.test", false);
+        assert!(!account_dir(&base, "bia@x.test").exists());
+        assert_eq!(signed_out(), None, "no marker: a login right after it must not be signed out by the next save");
+        forget_rooms("", false); // no account: nothing (not the whole rooms folder)
+        assert!(base.join("rooms").exists());
         unsafe { std::env::remove_var("DECO_CACHE_DIR") };
         let _ = std::fs::remove_dir_all(&base);
     }
