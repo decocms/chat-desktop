@@ -4715,7 +4715,7 @@ fn main() -> eframe::Result {
     let scripted = !cache_on();
     // Windows: one app per person. A second launch (the Start menu while the window sits in the tray) shows the
     // first one's window and quits, as a Dock click reopens the app on macOS.
-    // `decochat://…`: the OS opened a link to a room (deco.chat.wxs, package.sh's .desktop register the scheme)
+    // `decochat://…`: the OS opened a link to a room (the installers register the scheme: deco.chat.wxs)
     let link = args.iter().skip(1).map(String::as_str).find(|a| applinks::from_scheme(a).is_some());
     #[cfg(windows)]
     if !scripted && win::already_running(link) {

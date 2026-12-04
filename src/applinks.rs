@@ -329,7 +329,7 @@ pub fn links_in(text: &str) -> Vec<(usize, usize, AppLink)> {
 /// The href main.rs gets for a clicked chip: the place, not the browser.
 pub const HREF: &str = "\u{1}app:";
 
-/// The app's own URL scheme, registered by the installers (deco.chat.wxs, package.sh's .desktop): the web's path after
+/// The app's own URL scheme, registered by the installers (deco.chat.wxs; macOS's Info.plist in its own PR; not Linux yet): the web's path after
 /// it, `decochat://b/<room>?t=<thread>#m<id>`. The web's room page sends a link here to open it in this app.
 pub const SCHEME: &str = "decochat://";
 

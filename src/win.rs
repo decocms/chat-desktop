@@ -75,6 +75,8 @@ pub fn already_running(link: Option<&str>) -> bool {
         return true;
     }
     WAKE.store(h as usize, Ordering::Relaxed);
+    // a link left for an app that was quitting: never read, it would open on the next plain launch's wake
+    let _ = handoff().map(std::fs::remove_file);
     false
 }
 
@@ -93,9 +95,14 @@ pub fn on_wake(ctx: egui::Context) {
     std::thread::spawn(move || {
         // SAFETY: the handle lives as long as the process (never closed).
         while unsafe { WaitForSingleObject(h as HANDLE, INFINITE) } == WAIT_OBJECT_0 {
-            let left = handoff().and_then(|p| std::fs::read_to_string(&p).ok().inspect(|_| {
-                let _ = std::fs::remove_file(&p);
-            }));
+            // moved aside before it is read, so a link written meanwhile waits for its own wake instead of being deleted
+            let left = handoff().and_then(|p| {
+                let taken = p.with_extension("taken");
+                std::fs::rename(&p, &taken).ok()?;
+                let s = std::fs::read_to_string(&taken).ok();
+                let _ = std::fs::remove_file(&taken);
+                s
+            });
             if let Some(link) = left.as_deref().and_then(|s| crate::applinks::from_scheme(s.trim())) {
                 crate::applinks::opened(link);
             }
