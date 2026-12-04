@@ -7,6 +7,8 @@
 // To add one: mark the rect on the desktop where it is drawn, add an entry here with the web's selector, and run
 // `bun bench/parity.ts --only <name>`. Mask what differs by nature (times, photos, a caret, live counts, scrollbars).
 import type { Page } from "playwright";
+import { join } from "node:path";
+import { say, type seeder } from "./ref";
 
 export type ParityCheck = {
   /** The region's name: the desktop's mark, and the folder of its pictures. */
@@ -40,6 +42,40 @@ export type ParityCheck = {
   /** Brings the web page to the state (after it loaded the room); the desktop's env for the same state. */
   webState?: (page: Page) => Promise<void>;
   deskEnv?: Record<string, string>;
+  /** A room of its own (a key of ROOMS) instead of the shared one: for a surface the shared room doesn't show. */
+  room?: string;
+};
+
+/** What a room's seed gets: the bench's seeder (bench/ref.ts) on its new room, an agent token, the web export. */
+export type RoomSeed = ReturnType<typeof seeder> & { room: string; base: string; token: string; webDir: string };
+
+/** The embed's page presses its own button (decoChat.send): the web asks under the embed. */
+async function ask(page: Page) {
+  await page.frameLocator("[data-chat-embed] iframe").locator("#ok").click();
+  await page.locator("[data-chat-embed] [role=group]").waitFor({ timeout: 10000 });
+}
+
+/** Rooms of their own, seeded once each (kept in bench/out/parity-seed.json while the Worker keeps them). */
+export const ROOMS: Record<string, { title: string; seed(s: RoomSeed): Promise<void> }> = {
+  // an agent's embed (a short page: header, frame, "Abrir em tela cheia ↗") under ana's line
+  embeds: {
+    title: "Sala de paridade: embeds",
+    async seed(s) {
+      // an agent posts with html only once it is on (decocms/chat scripts/test-mcp.ts switchOn)
+      const { switchOn } = await import(join(s.webDir, "scripts/test-mcp.ts"));
+      const http = {
+        get: async (p: string) => (await fetch(s.base + p, { headers: { origin: s.base } })).json(),
+        post: async (p: string, data: unknown) =>
+          void (await fetch(s.base + p, { method: "POST", headers: { origin: s.base, "content-type": "application/json" }, body: JSON.stringify(data) })),
+      };
+      await switchOn(s.room, () => s.agent(s.token, "open_doc", { room_id: s.room }), http);
+      await s.commands(s.room, [say("main", "Manda o relatório da semana?")]);
+      const page = `<!doctype html><html><body style="font:14px system-ui;margin:0;padding:16px">
+<h3 style="margin:0 0 12px;font-size:16px">Vendas da semana</h3><p style="margin:4px 0">Seg 12 · Ter 18 · Qua 9</p>
+<button id="ok" onclick="decoChat.send('Aprovado o relatório da semana')">Aprovar relatório</button></body></html>`;
+      await s.agent(s.token, "post", { room_id: s.room, text: "Relatório da semana:", html: page });
+    },
+  },
 };
 
 // Text: each renderer rasters and advances glyphs its own way (egui lays a line ~1 % longer than Chromium), so a
@@ -77,4 +113,28 @@ export const CHECKS: ParityCheck[] = [
     mask: { web: ["time", "[data-avatar]", "[data-rich-content]"], desk: ["message.time", "message.avatar", "message.text"] },
     known: "the row is 15 pt narrower (the chat column, as the composer) and 4 pt taller, its top 4 pt higher",
   },
+  // a message's embed (Embed.svelte data-chat-embed), its own room: the header, the frame (the page itself masked:
+  // WebKit and Chromium draw it), "Abrir em tela cheia ↗", and the block's height and spacing
+  {
+    name: "embed", web: "[data-chat-embed]", room: "embeds",
+    mask: { web: ["iframe", "header b", "header button", ":scope > a"], desk: ["embed.page", "embed.name", "embed_open", "embed.full"] },
+    known: "the block is 15 pt narrower: the chat column, as the composer and message.row",
+  },
+  // its Abrir (a ghost button, 32 tall) and the name's and link's text
+  { name: "embed.open", web: "[data-chat-embed] header button", desk: "embed_open", room: "embeds" },
+  // the page asked to post (its button pressed): the card under the link, "Este app quer postar, como você:", the
+  // text in quotes, Permitir / Cancelar (desktop: DECO_PROBE=embed_ask presses it and waits for the card)
+  ...[
+    // its buttons' labels land up to half a pixel apart (a button 83.3 wide on the web, 84 here): text's 1 px shift
+    {
+      name: "embed.question", web: "[data-chat-embed] [role=group]", mask: { web: ["p", "q"], desk: ["embed.ask", "embed.quote"] }, shift: 1,
+      known: "the card is 15 pt narrower: the chat column, as the composer and message.row",
+    },
+    { name: "embed.ask", web: "[data-chat-embed] [role=group] p", ...TEXT },
+    { name: "embed.quote", web: "[data-chat-embed] [role=group] q", ...TEXT },
+    { name: "embed.allow", web: "[data-chat-embed] [role=group] button:first-child", desk: "embed_allow", shift: 1 },
+    { name: "embed.cancel", web: "[data-chat-embed] [role=group] button:last-child", desk: "embed_cancel", shift: 1 },
+  ].map((c) => ({ ...c, room: "embeds", webState: ask, deskEnv: { DECO_PROBE: "embed_ask" } })),
+  { name: "embed.name", web: "[data-chat-embed] header b", room: "embeds", ...TEXT },
+  { name: "embed.full", web: "[data-chat-embed] > a", room: "embeds", ...TEXT },
 ];

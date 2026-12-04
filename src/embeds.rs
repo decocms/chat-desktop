@@ -9,7 +9,7 @@
 use crate::ds::button::{Button, Size, Variant};
 use crate::ds::radius;
 use crate::i18n::{tr, trf};
-use crate::md::semibold;
+use crate::md::bold;
 use crate::panels::{FileData, Side};
 use crate::theme::Palette;
 use crate::{App, DocApp, OpenApp};
@@ -62,11 +62,12 @@ impl App {
     /// webview is the message's (`key`): the same file in two messages runs twice, each with its own thread.
     pub(crate) fn embed(&mut self, ui: &mut egui::Ui, f: &Value, msg: i64, thread: &str, p: &Palette) {
         let w = ui.available_width();
-        ui.vertical(|ui| {
+        let block = ui.vertical(|ui| {
             ui.set_width(w);
             ui.spacing_mut().item_spacing.y = 8.0; // space-y-2
             self.embed_body(ui, f, msg, thread, p);
         });
+        crate::parity::mark(ui, "embed", block.response.rect); // web [data-chat-embed]
     }
 
     fn embed_body(&mut self, ui: &mut egui::Ui, f: &Value, msg: i64, thread: &str, p: &Palette) {
@@ -75,45 +76,53 @@ impl App {
         let w = ui.available_width();
         // read beside the chat (web: actions.sideFileName === file.name): the frame and its question hide here
         let compact = self.show_doc && matches!(&self.nav.side, Some(Side::File(o)) if o["name"] == f["name"]);
-        // the header: the name (14, semibold, truncated), then Abrir or "aberto ao lado"
+        // the header: the name (14, bold, truncated), then Abrir or "aberto ao lado"
         let (row, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
         let mut right = ui.new_child(UiBuilder::new().max_rect(row).layout(Layout::right_to_left(Align::Center)));
         if compact {
             right.label(RichText::new(tr("aberto ao lado")).size(12.0).color(p.primary));
         } else {
-            let open = right.add(Button::new(tr("Abrir")).variant(Variant::Ghost).size(Size::Sm));
+            let open = right.add(Button::new(tr("Abrir")).variant(Variant::Ghost)); // web: the default size, 32 tall
             self.hits.insert("embed_open".into(), open.rect);
             if open.clicked() {
                 self.view_file(f, false);
             }
         }
         let name_w = (right.min_rect().left() - 8.0 - row.left()).max(24.0);
-        let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), semibold(14.0), p.foreground);
+        // web `<b>`: bolder, 700; Inter 600 is the heaviest here (md::bold)
+        let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), bold(14.0), p.foreground);
         job.wrap = egui::text::TextWrapping::truncate_at_width(name_w);
         let g = ui.fonts_mut(|fo| fo.layout_job(job));
-        ui.painter().galley(pos2(row.left(), row.center().y - g.size().y / 2.0), g, p.foreground);
+        let at = pos2(row.left(), row.center().y - g.size().y / 2.0);
+        crate::parity::mark(ui, "embed.name", egui::Rect::from_min_size(at, g.size())); // web header b
+        ui.painter().galley(at, g, p.foreground);
         let mut clipped = false;
         if !compact {
             clipped = self.embed_frame(ui, f, &id, &name, thread, w, p);
         }
-        // "Abrir em tela cheia ↗": the large viewer (12, underlined at 35%, full on hover)
+        // "Abrir em tela cheia ↗": the large viewer (12, underlined at 35%, full on hover); web: an inline-flex <a>, 16
+        // tall, 3 down in the block's 19 pt line
         let text = format!("{} ↗", tr("Abrir em tela cheia"));
         let font = egui::FontId::proportional(12.0);
         let g = ui.fonts_mut(|fo| fo.layout_no_wrap(text, font, p.foreground));
-        let (r, link) = ui.allocate_exact_size(g.size(), Sense::click());
-        let link = link.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let (row, _) = ui.allocate_exact_size(vec2(w, 19.0), Sense::hover());
+        let r = egui::Rect::from_min_size(pos2(row.left(), row.top() + 3.0), vec2(g.size().x, 16.0));
+        let link = ui.interact(r, ui.id().with(("embed_full", &id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let line = if link.hovered() { p.foreground } else { p.foreground.gamma_multiply(0.35) };
-        ui.painter().galley(r.min, g, p.foreground);
-        ui.painter().hline(r.x_range(), r.bottom() + 1.0, Stroke::new(1.0, line));
+        let text_r = egui::Rect::from_min_size(pos2(r.left(), r.center().y - g.size().y / 2.0), g.size());
+        ui.painter().galley(text_r.min, g, p.foreground);
+        ui.painter().hline(text_r.x_range(), text_r.bottom() + 1.0, Stroke::new(1.0, line));
         self.hits.insert("embed_full".into(), r);
+        crate::parity::mark(ui, "embed.full", r); // web [data-chat-embed] > a
         if link.clicked() {
             self.open_viewer(f);
         }
         if clipped {
             ui.label(RichText::new(&name).size(12.0).color(p.muted_fg));
         }
-        if !compact {
-            self.embed_question(ui, &id, p);
+        if !compact && !self.embed_question(ui, &id, p) {
+            // web: the question's div is there empty, its space-y-2 margin under the link
+            ui.allocate_exact_size(vec2(0.0, 0.0), Sense::hover());
         }
     }
 
@@ -155,6 +164,7 @@ impl App {
         // no fill: the page is transparent, as the web's iframe (the message's own background shows through)
         ui.painter().rect_stroke(rect, radius::CONTROL, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
         self.hits.insert("embed_frame".into(), rect);
+        crate::parity::mark(ui, "embed.page", rect); // web iframe
         if let Some(g) = g {
             // inside the border; the page's corners are cut by the clipping view, its square edge stays in the border
             self.embed_webs.push((id.to_string(), g, rect.shrink(1.0), ui.clip_rect()));
@@ -164,18 +174,21 @@ impl App {
 
     /// The embed's question (web Embed.svelte `$question`): a card, "Este app quer {what}, como você:", the detail
     /// under it (12, muted, in quotes), then Permitir / Cancelar.
-    fn embed_question(&mut self, ui: &mut egui::Ui, id: &str, p: &Palette) {
-        let Some(DocApp::Web(a, _)) = self.embeds.get(id) else { return };
-        let Some(q) = a.bridge.asks.front() else { return };
+    /// Whether a question is shown.
+    fn embed_question(&mut self, ui: &mut egui::Ui, id: &str, p: &Palette) -> bool {
+        let Some(DocApp::Web(a, _)) = self.embeds.get(id) else { return false };
+        let Some(q) = a.bridge.asks.front() else { return false };
         let (g, what, detail) = (a.generation, q.what.clone(), q.detail.clone());
         let c = crate::ds::colors(ui.ctx());
         let mut answer = None;
-        egui::Frame::new().fill(c.card).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::SURFACE).inner_margin(12).show(ui, |ui| {
+        let card = egui::Frame::new().fill(c.card).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::SURFACE).inner_margin(12).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.add(egui::Label::new(RichText::new(trf("Este app quer {what}, como você:", &[("what", &what)])).size(14.0).color(p.foreground)).wrap());
+            let ask = ui.add(egui::Label::new(RichText::new(trf("Este app quer {what}, como você:", &[("what", &what)])).size(14.0).color(p.foreground)).wrap());
+            crate::parity::mark(ui, "embed.ask", ask.rect); // web [role=group] p
             ui.add_space(4.0); // the quote sits under the line (web: the q's leading)
-            ui.add(egui::Label::new(RichText::new(format!("“{detail}”")).size(12.0).color(p.muted_fg)).wrap());
+            let quote = ui.add(egui::Label::new(RichText::new(format!("“{detail}”")).size(12.0).color(p.muted_fg)).wrap());
+            crate::parity::mark(ui, "embed.quote", quote.rect); // web [role=group] q
             ui.add_space(12.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0; // gap-2
@@ -190,9 +203,11 @@ impl App {
                 }
             });
         });
+        crate::parity::mark(ui, "embed.question", card.response.rect); // web [data-chat-embed] [role=group]
         if let Some(allow) = answer {
             self.app_answer(g, allow);
         }
+        true
     }
 
     /// After the frame: each embed laid out this frame gets its bridge's messages answered and its webview put where it

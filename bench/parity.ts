@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join, resolve } from "node:path";
 import { $ } from "bun";
 import { startRef, seeder, say } from "./ref";
-import { CHECKS, type ParityCheck } from "./parity.checks";
+import { CHECKS, ROOMS, type ParityCheck } from "./parity.checks";
 import { compareInPage, type Compared } from "./parity.compare";
 // types only (erased when run): playwright itself comes from the web checkout, by createRequire below
 import type * as Playwright from "playwright";
@@ -54,7 +54,7 @@ const PT = { locale: "pt-BR", timezoneId: Intl.DateTimeFormat().resolvedOptions(
 // a room of its own: an agent's message, then ana's (the newest row: a person's, with its header); a --keep'd Worker
 // keeps it between runs
 const seedFile = join(ROOT, "bench/out/parity-seed.json");
-let seed: { room: string; home: string; personFile: string } | null = existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, "utf8")) : null;
+let seed: { room: string; home: string; personFile: string; rooms?: Record<string, string> } | null = existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, "utf8")) : null;
 const rooms = async () => ((await (await fetch(`${base}/api/me`)).json()) as any).books ?? [];
 if (!seed || !(await rooms()).some((b: any) => b.id === seed!.room)) {
   const ctx0 = await browser.newContext(PT);
@@ -74,6 +74,27 @@ if (!seed || !(await rooms()).some((b: any) => b.id === seed!.room)) {
 }
 const S = seed!;
 
+// the rooms of their own some checks need (ROOMS in parity.checks.ts), seeded once each by the same person
+S.rooms ??= {};
+const live = new Set((await rooms()).map((b: any) => b.id));
+for (const key of new Set(checks.flatMap((c) => (c.room ? [c.room] : [])))) {
+  if (S.rooms[key] && live.has(S.rooms[key])) continue;
+  const def = ROOMS[key];
+  if (!def) throw new Error(`no room named ${key} in ROOMS`);
+  const ctx0 = await browser.newContext(PT);
+  await ctx0.addCookies([{ name: "vb_lang", value: "pt", url: base }]);
+  const page0 = await ctx0.newPage();
+  const sd = seeder(base, page0);
+  const room = await sd.newRoom(def.title);
+  // the desktop's own agent (its session in the home): a member of every room it seeds, so the desktop reads them
+  const token = JSON.parse(readFileSync(join(S.home, "session.json"), "utf8")).access_token as string;
+  await def.seed({ ...sd, room, base, token, webDir });
+  await ctx0.close();
+  S.rooms[key] = room;
+  writeFileSync(seedFile, JSON.stringify(S));
+}
+const roomOf = (c: ParityCheck) => (c.room ? S.rooms![c.room] : S.room);
+
 // ---------- capture ----------
 type Box = { x: number; y: number; w: number; h: number };
 type Shot = { png: Buffer; ppp: number; region: Box | null; masks: Box[] };
@@ -84,7 +105,7 @@ async function webShot(c: ParityCheck, theme: string): Promise<Shot> {
   // the doc pane closed on both sides (desktop: DECO_DOC=0)
   await ctx.addInitScript(() => { try { localStorage.setItem("vb.docClosed", "1"); } catch {} });
   const page = await ctx.newPage();
-  await page.goto(`${base}/b/${S.room}`, { waitUntil: "networkidle" });
+  await page.goto(`${base}/b/${roomOf(c)}`, { waitUntil: "networkidle" });
   await page.locator("[data-chat-message]").first().waitFor({ timeout: 20000 });
   await c.webState?.(page);
   // at rest: nothing hovered, nothing focused (no caret, no focus ring), fonts loaded
@@ -116,7 +137,7 @@ async function deskShot(c: ParityCheck, theme: string, dir: string): Promise<Sho
   const p = Bun.spawn([BIN], {
     env: {
       ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: S.home, DECO_PERSON_FILE: S.personFile, DECO_ORIGIN: base,
-      DECO_ROOM: S.room, DECO_SIZE: `${W}x${H}`, DECO_THEME: theme, DECO_DOC: "0", DECO_SCREENSHOT: file, DECO_PARITY: "1", ...c.deskEnv,
+      DECO_ROOM: roomOf(c), DECO_SIZE: `${W}x${H}`, DECO_THEME: theme, DECO_DOC: "0", DECO_SCREENSHOT: file, DECO_PARITY: "1", ...c.deskEnv,
     },
     stdout: "pipe", stderr: "pipe",
   });

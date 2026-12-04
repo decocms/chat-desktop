@@ -891,6 +891,10 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/parity.ts [--
 - `mask: { web: [selectors], desk: [marks] }`: painted out on both pictures (times, photos and avatars, a caret, live
   counts, scrollbars). `known: "<why>"`: a gap written down, reported ⚠️ and not failing; drop it when the check passes
   (the report says so).
+- `room: "<key>"`: the check runs in a room of its own, seeded once by `ROOMS[key].seed` (bench/parity.checks.ts) and
+  kept in `bench/out/parity-seed.json`, for a surface the shared room doesn't show (an embed, …). The seed posts as the
+  desktop's own agent, so the desktop can read the room. Another worktree's bench may hold port 8876: the runner
+  reuses whatever answers there, so give yours its own with `DECO_BENCH_PORT`.
 - To add a check: mark the rect where the desktop draws it (`parity::mark`, beside the web's selector in a comment),
   add `{ name, web, desk?, mask?, … }` to `bench/parity.checks.ts`, run `bun bench/parity.ts --only <name>` and look at
   `side.png` (web | desktop | diff: red differs, yellow is anti-aliasing or within the shift, grey masked).
