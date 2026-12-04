@@ -48,15 +48,18 @@ const webDir = join(ROOT, `bench/out/web-ref-${GIT_REF.replace(/\W/g, "_")}`);
 const ref = await startRef({ port: PORT, dir: webDir, src: process.env.DECO_BENCH_WEB, gitRef: GIT_REF, log: join(ROOT, "bench/out/parity-worker.log") });
 const { base } = ref;
 const { chromium } = createRequire(join(webDir, "package.json"))("playwright") as typeof Playwright;
+
 const browser = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
 const PT = { locale: "pt-BR", timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone };
 
 // a room of its own: an agent's message, then ana's (the newest row: a person's, with its header); a --keep'd Worker
 // keeps it between runs
 const seedFile = join(ROOT, "bench/out/parity-seed.json");
-let seed: { room: string; home: string; personFile: string } | null = existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, "utf8")) : null;
+/** The waits room's thread (a fixed id, as the bench's epics). */
+const WAITS_THREAD = "5a175e00";
+let seed: { room: string; waits?: string; home: string; personFile: string } | null = existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, "utf8")) : null;
 const rooms = async () => ((await (await fetch(`${base}/api/me`)).json()) as any).books ?? [];
-if (!seed || !(await rooms()).some((b: any) => b.id === seed!.room)) {
+if (!seed || !seed.waits || !(await rooms()).some((b: any) => b.id === seed!.room)) {
   const ctx0 = await browser.newContext(PT);
   await ctx0.addCookies([{ name: "vb_lang", value: "pt", url: base }]);
   const page0 = await ctx0.newPage();
@@ -65,11 +68,22 @@ if (!seed || !(await rooms()).some((b: any) => b.id === seed!.room)) {
   const token = await agentToken();
   await agent(token, "post", { room_id: room, thread: "main", text: "Bom dia! A revisão está pronta." });
   await commands(room, [say("main", "Tudo certo por aqui. Mando o resumo da paridade agora.")]);
+  // the waits bar's room (waits.*): a thread with ana's task in review, a t<task> wait for her (src/book.ts
+  // epicsChanged, src/reviewWaits.ts), made by the room itself (a mention's m needs the LLM pass the local Worker has not)
+  const waits = await newRoom("Sala da espera");
+  await commands(waits, [{ t: "epic", id: WAITS_THREAD, title: "Resumo pro time" }, { t: "task.add", epic: WAITS_THREAD, title: "Revisar o resumo antes de enviar pro time" }]);
+  const me = (await (await fetch(`${base}/api/me`)).json()) as any;
+  const got = await page0.evaluate(async ({ room, thread }) => {
+    const r = await fetch("/api/rpc", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "room.get", params: { room, thread } }) });
+    return ((await r.json()) as any).result;
+  }, { room: waits, thread: WAITS_THREAD });
+  const task = got.epics.find((e: any) => e.id === WAITS_THREAD).tasks[0].id;
+  await commands(waits, [{ t: "task.assign", id: task, owner: me.email }, { t: "task.status", id: task, status: "review" }]);
   const person = (await agentToken("person offline_access").catch(() => null)) ?? { access_token: token };
   const home = join(ROOT, "bench/out/parity-home");
   const personFile = writeHome(home, token, person);
   await ctx0.close();
-  seed = { room, home, personFile };
+  seed = { room, waits, home, personFile };
   writeFileSync(seedFile, JSON.stringify(seed));
 }
 const S = seed!;
@@ -84,8 +98,9 @@ async function webShot(c: ParityCheck, theme: string): Promise<Shot> {
   // the doc pane closed on both sides (desktop: DECO_DOC=0)
   await ctx.addInitScript(() => { try { localStorage.setItem("vb.docClosed", "1"); } catch {} });
   const page = await ctx.newPage();
-  await page.goto(`${base}/b/${S.room}`, { waitUntil: "networkidle" });
-  await page.locator("[data-chat-message]").first().waitFor({ timeout: 20000 });
+  await page.goto(c.room === "waits" ? `${base}/b/${S.waits}?t=${WAITS_THREAD}` : `${base}/b/${S.room}`, { waitUntil: "networkidle" });
+  // the waits room's thread has no message: its pill says it loaded
+  await page.locator(c.room === "waits" ? "[data-ask-pill]" : "[data-chat-message]").first().waitFor({ timeout: 20000 });
   await c.webState?.(page);
   // at rest: nothing hovered, nothing focused (no caret, no focus ring), fonts loaded
   await page.mouse.move(1, H - 1);
@@ -116,7 +131,7 @@ async function deskShot(c: ParityCheck, theme: string, dir: string): Promise<Sho
   const p = Bun.spawn([BIN], {
     env: {
       ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: S.home, DECO_PERSON_FILE: S.personFile, DECO_ORIGIN: base,
-      DECO_ROOM: S.room, DECO_SIZE: `${W}x${H}`, DECO_THEME: theme, DECO_DOC: "0", DECO_SCREENSHOT: file, DECO_PARITY: "1", ...c.deskEnv,
+      DECO_ROOM: c.room === "waits" ? S.waits! : S.room, ...(c.room === "waits" ? { DECO_EPIC: WAITS_THREAD } : {}), DECO_SIZE: `${W}x${H}`, DECO_THEME: theme, DECO_DOC: "0", DECO_SCREENSHOT: file, DECO_PARITY: "1", ...c.deskEnv,
     },
     stdout: "pipe", stderr: "pipe",
   });

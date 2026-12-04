@@ -65,6 +65,7 @@ mod theme;
 mod tray;
 mod tray_menu;
 mod viewer;
+mod waitbar;
 mod workspace;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
@@ -616,6 +617,8 @@ struct App {
     waiting: u32,
     /// Those waits (/api/me): the menu bar panel's "Esperando você".
     waits: Vec<api::Wait>,
+    /// The open thread's wait over the composer (waitbar.rs): folded, open, done here, ✓ Feito's Desfazer.
+    wbar: waitbar::WaitBar,
     /// Who you can DM at once, from all your rooms and connections (/api/me): the new-message search.
     contacts: Vec<(String, String)>,
     /// The rail cube's turn (while an agent works in one of your rooms).
@@ -907,6 +910,7 @@ impl App {
             outbox: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<outbox::Outbox>(s, OUTBOX_KEY)).unwrap_or_default().loaded(),
             waiting: 0,
             waits: vec![],
+            wbar: Default::default(),
             contacts: vec![],
             spin: Default::default(),
             theme,
@@ -1565,6 +1569,7 @@ impl App {
                 Ev::Waiting(w) => {
                     self.waiting = inbox::inbox_count(&w) as u32; // the web's inboxCount: one per thread
                     self.notify.waits(&w, here);
+                    self.wbar.keep_listed(&w);
                     self.waits = w;
                 }
                 Ev::Alert { book, title } => self.notify.alert(book, title, here),
@@ -2636,6 +2641,7 @@ impl eframe::App for App {
         if self.outbox.waiting() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
+        self.wait_frame(ctx);
         self.notify_frame(ctx, &here);
         // a `decochat://` link the OS opened (this launch, a later one, an Apple Event): the window forward on it
         if let Some(l) = applinks::take_opened() {

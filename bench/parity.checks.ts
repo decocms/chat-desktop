@@ -39,6 +39,8 @@ export type ParityCheck = {
   known?: string;
   /** Brings the web page to the state (after it loaded the room); the desktop's env for the same state. */
   webState?: (page: Page) => Promise<void>;
+  /** The seeded room it is in: the parity room (default), or "waits" (a thread with ana's task in review: a t wait). */
+  room?: "waits";
   deskEnv?: Record<string, string>;
 };
 
@@ -76,5 +78,31 @@ export const CHECKS: ParityCheck[] = [
     web: "article[data-chat-message]",
     mask: { web: ["time", "[data-avatar]", "[data-rich-content]"], desk: ["message.time", "message.avatar", "message.text"] },
     known: "the row is 15 pt narrower (the chat column, as the composer) and 4 pt taller, its top 4 pt higher",
+  },
+  // ---- the waits bar over the composer (web Composer.svelte data-ask-pill, ComposerAsk; desktop waitbar.rs) ----
+  // folded: the pill (icon, title, "Responder"); its text masked, the title its own atom
+  {
+    name: "waits.pill", web: "[data-ask-pill]", room: "waits",
+    // the 12 px icon is the only ink left: it lands half a pixel apart (the web's pill sits on a fractional y)
+    shift: 1,
+    mask: { web: ["span"], desk: ["waits.pill.title", "waits.pill.more"] },
+  },
+  { name: "waits.pill.title", web: "[data-ask-pill] > span.truncate", room: "waits", ...TEXT },
+  // open: the bar in the composer's place (COMPOSER_BOX): icon box, title, the wait's text, Aprovar / Devolver /
+  // Outra coisa…, the keys' hint; its text masked, the title its own atom
+  {
+    name: "waits.bar", web: "[data-composer-ask] > div", room: "waits",
+    known: "11 pt narrower: the chat column, as the composer's (see composer)",
+    webState: async (page) => { await page.locator("[data-ask-pill]").click(); await page.locator("[data-ask-wait]").waitFor(); },
+    deskEnv: { DECO_WAITBAR: "open" },
+    mask: {
+      web: ["p", "[data-ask-option] > span", "small"],
+      desk: ["waits.bar.title", "waits.bar.text", "waits.bar.hint", "waits.bar.label0", "waits.bar.label1", "waits.bar.label2", "waits.bar.num0", "waits.bar.num1", "waits.bar.num2"],
+    },
+  },
+  {
+    name: "waits.bar.title", web: "[data-ask-wait] p[id]", room: "waits", ...TEXT,
+    webState: async (page) => { await page.locator("[data-ask-pill]").click(); await page.locator("[data-ask-wait]").waitFor(); },
+    deskEnv: { DECO_WAITBAR: "open" },
   },
 ];

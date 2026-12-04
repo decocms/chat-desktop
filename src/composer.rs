@@ -765,6 +765,18 @@ impl App {
     /// focused) holding the reply bar and the attachment cards on top, then the 56 px row: `+`, the field (15 px),
     /// emoji, mic and a round send, bottom-aligned with 2 px between.
     pub(crate) fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        // the thread's wait on you (waitbar.rs): opened, its bar takes the composer's place (web ComposerAsk)
+        let wait = self.wait_show();
+        if let crate::waitbar::Show::Bar(w) = &wait {
+            egui::Panel::bottom("composer")
+                .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 24, top: 4, bottom: 8 }))
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    self.wait_bar(ui, w, p);
+                    self.wait_undo_line(ui, p);
+                });
+            return;
+        }
         let key = self.thread_key();
         self.comp.switch(&key, &mut self.draft, &mut self.acts.reply);
         let id = egui::Id::from("composer");
@@ -817,6 +829,15 @@ impl App {
                     crate::dashed_round_rect(ui.painter(), r, radius::CONTROL, Stroke::new(2.0, p.primary));
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Anexar arquivo"), FontId::proportional(14.0), p.foreground);
                     ui.add_space(8.0);
+                }
+                // folded: the wait's pill over the field (web data-ask-pill), and ✓ Feito's Desfazer
+                if let crate::waitbar::Show::Pill(w) = &wait {
+                    self.wait_pill(ui, w, p);
+                    ui.add_space(4.0);
+                }
+                if self.wbar.undo.is_some() {
+                    self.wait_undo_line(ui, p);
+                    ui.add_space(4.0);
                 }
                 let has_picks = picks.as_ref().is_some_and(|(_, items)| !items.is_empty());
                 // the suggestions' keys come before Enter-sends: Enter/Tab pick, ↑↓ move, Esc closes
