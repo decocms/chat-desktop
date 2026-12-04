@@ -400,7 +400,7 @@ impl App {
                 crate::avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), Vec2::splat(32.0)), &room.title, 9.0, room.icon.map(|v| (room.room_id.as_str(), v)));
                 ui.painter().text(pos2(row.left() + 50.0, row.center().y), Align2::LEFT_CENTER, &room.title, semibold(14.0), p.foreground);
                 let label = trf("{n} novas", &[("n", &room.new_messages.to_string())]);
-                ui.painter().text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, label, FontId::proportional(13.0), p.muted_fg);
+                ui.painter().text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, label, FontId::proportional(12.0), p.muted_fg);
                 self.hits.entry("home_room".into()).or_insert(row);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.open_room(&room.room_id);
@@ -415,7 +415,7 @@ impl App {
             painter.galley(pos2(right.center().x, right.center().y - 24.0), g, p.muted_fg);
             // the Inbox (asks, mentions, tasks) is read as the person: sign in to see it
             let label = if self.login.waiting { tr("Continue no navegador para entrar…") } else { tr("Entrar para ver sua Inbox") };
-            let g = painter.layout_no_wrap(label.into(), semibold(13.0), p.primary_fg);
+            let g = painter.layout_no_wrap(label.into(), semibold(14.0), p.primary_fg);
             let b = egui::Rect::from_center_size(right.center() + vec2(0.0, 40.0), vec2(g.size().x + 32.0, 36.0));
             let br = ui.interact(b, egui::Id::new("home_login"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             painter.rect_filled(b, radius::MD, if br.hovered() { crate::theme::mix(p.primary, p.background, 0.15) } else { p.primary });
@@ -468,6 +468,28 @@ impl App {
                 self.inbox.pick(tab);
             }
             x = hit.right() - 12.0 + 12.0;
+        }
+        // ⋯ "Mais ações" at the row's end (web data-home-reply-menu): "Resolver todos os pedidos (n)"
+        let more = egui::Rect::from_center_size(pos2(tabs.right() - 16.0 - 16.0, tabs.center().y), Vec2::splat(32.0));
+        let mr = ui.interact(more, egui::Id::new("home_more"), Sense::click()).ds_tooltip(tr("Mais ações")).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let held = crate::ds::menu::is_open(ui.ctx(), mr.id) || std::env::var_os("DECO_HOME_MENU").is_some();
+        if mr.hovered() || held {
+            painter.rect_filled(more, radius::MD, p.accent);
+        }
+        icons::paint(&painter, more, Icon::MoreH, 15.0, if mr.hovered() || held { p.foreground } else { p.muted_fg });
+        self.hits.insert("home_more".into(), more);
+        let asks = self.inbox.data.as_ref().map(|d| inbox::asks(d, &self.inbox.hidden)).unwrap_or_default();
+        let all = crate::ds::menu::Dropdown::new(&mr)
+            .align(crate::ds::float::Align::End)
+            .width(224.0)
+            .open(std::env::var_os("DECO_HOME_MENU").is_some())
+            .show(|m| {
+                let label = if asks.is_empty() { tr("Resolver todos os pedidos").to_string() } else { trf("Resolver todos os pedidos ({n})", &[("n", &asks.len().to_string())]) };
+                m.item(Item::new(label).icon(Icon::CircleCheck).enabled(!asks.is_empty())).clicked()
+            })
+            .unwrap_or(false);
+        if all && let Some(items) = self.inbox.resolve_later(asks, std::time::Instant::now()) {
+            self.resolve_send(items);
         }
         let order = lists.get(self.inbox.tab).to_vec();
         let open = self.inbox.open(&order).cloned();
@@ -574,7 +596,7 @@ impl App {
             let full = ui.max_rect();
             let text = if n == 1 { tr("1 pedido resolvido").to_string() } else { trf("{n} pedidos resolvidos", &[("n", &n.to_string())]) };
             let g = painter.layout_no_wrap(text, FontId::proportional(14.0), p.background);
-            let u = painter.layout_no_wrap(tr("Desfazer").into(), semibold(13.0), p.background);
+            let u = painter.layout_no_wrap(tr("Desfazer").into(), semibold(14.0), p.background);
             let w = 16.0 + 14.0 + 8.0 + g.size().x + 12.0 + u.size().x + 20.0 + 8.0;
             let toast = egui::Rect::from_center_size(pos2(full.center().x, full.bottom() - 40.0 - 22.0), vec2(w, 44.0));
             painter.rect_filled(toast.translate(vec2(0.0, 4.0)), radius::CONTROL, Color32::from_black_alpha(40));
@@ -599,13 +621,14 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn inbox_card(&mut self, ui: &mut egui::Ui, i: usize, c: &inbox::Card, selected: bool, who: &inbox::Who, now: f64, p: &Palette) -> CardHit {
         use inbox::Kind;
+        let fresh = self.inbox.last_visit.is_some_and(|v| c.ts > v);
         let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
         if i < 8 {
             self.hits.insert(format!("home_card_{i}"), row);
         }
         let painter = ui.painter();
         let check = egui::Rect::from_min_size(pos2(row.right() - 32.0, row.top() + 8.0), Vec2::splat(24.0));
-        let can_check = c.clear().is_some();
+        let can_check = !c.clears().is_empty();
         let hovered = resp.hovered() || ui.rect_contains_pointer(row);
         if selected {
             painter.rect_filled(row, radius::MD, if ui.visuals().dark_mode { Color32::from_gray(46) } else { p.sidebar_accent });
@@ -613,21 +636,22 @@ impl App {
             painter.rect_filled(row, radius::MD, p.muted);
         }
         let (l1, l2) = (row.top() + 20.0, row.top() + 42.0);
-        let face = egui::Rect::from_center_size(pos2(row.left() + 26.0, l1), Vec2::splat(20.0));
+        let face = egui::Rect::from_center_size(pos2(row.left() + 26.0, l1), Vec2::splat(24.0));
         match c.kind {
             Kind::Thread => icons::paint(painter, face, Icon::MessageCircle, 16.0, p.muted_fg),
             Kind::Task => icons::paint(painter, face, Icon::Circle, 18.0, p.muted_fg),
             Kind::Review => {
-                painter.circle_filled(face.center(), 12.0, p.muted);
+                painter.circle_filled(face.center(), 14.0, p.muted);
                 icons::paint(painter, face, Icon::CircleCheck, 14.0, p.muted_fg);
             }
             _ if c.your_claude(who) => {
-                let (glyph, bg, fg) = crate::theme::agent_glyph("claude");
-                painter.rect_filled(face, 5.0, bg);
-                painter.text(face.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(12.0), fg);
+                // web AgentMark (size sm, muted, untinted): a 32 pt muted square, radius 10, the ✻ at 12
+                let mark = egui::Rect::from_min_size(pos2(row.left() + 12.0, l1 - 16.0), Vec2::splat(32.0));
+                painter.rect_filled(mark, 10.0, p.muted);
+                painter.text(mark.center(), Align2::CENTER_CENTER, crate::theme::agent_glyph("claude").0, FontId::proportional(12.0), p.muted_fg);
             }
             _ if c.author == "ai" => {
-                painter.rect_filled(face, 5.0, p.foreground);
+                painter.rect_filled(face, 8.0, p.foreground);
                 painter.text(face.center(), Align2::CENTER_CENTER, "◆", FontId::proportional(11.0), p.background);
             }
             _ if !c.author.is_empty() => {
@@ -642,7 +666,8 @@ impl App {
             job.wrap = egui::text::TextWrapping::truncate_at_width(w.max(8.0));
             ui.fonts_mut(|f| f.layout_job(job))
         };
-        // first line: the time (or a task's / thread's state) at the end, hidden on hover where ✓ shows
+        // first line: the time (or a task's / thread's state) at the end, hidden on hover where ✓ shows; before it
+        // the "new since your last visit" dot (web data-home-fresh)
         let when = match (c.kind, &c.task, &c.open) {
             (Kind::Task, Some(t), _) => match t.status.as_str() {
                 "review" => tr("revisar").to_string(),
@@ -654,19 +679,36 @@ impl App {
             _ => String::new(),
         };
         let tg = line(when, FontId::proportional(12.0), p.muted_fg, 120.0);
-        let tw = if tg.size().x > 0.0 { tg.size().x + 8.0 } else { 0.0 };
+        let fresh = fresh && c.kind != Kind::Task && c.ts > 0.0;
+        let tw = if tg.size().x > 0.0 { tg.size().x + 8.0 } else { 0.0 } + if fresh { 12.0 } else { 0.0 };
         if !(hovered && can_check) {
-            painter.galley(pos2(right - tg.size().x, l1 - tg.size().y / 2.0 + 1.0), tg, p.muted_fg);
+            painter.galley(pos2(right - tg.size().x, l1 - tg.size().y / 2.0 + 1.0), tg.clone(), p.muted_fg);
+            if fresh {
+                let gap = if tg.size().x > 0.0 { 6.0 } else { 0.0 };
+                painter.circle_filled(pos2(right - tg.size().x - gap - 3.0, l1 + 1.0), 3.0, p.destructive);
+            }
         }
         let titled = matches!(c.kind, Kind::Task | Kind::Thread);
         let name = if titled { c.text.clone() } else { c.who(who) };
-        let ng = line(name, semibold(14.0), p.foreground, right - x - tw);
+        // "· 2 mensagens" (a thread's messages as one row), "· 3 itens" (with what it folds)
+        let count = (c.count > 1).then(|| {
+            let n = c.count.to_string();
+            let words = if c.folded.is_empty() { trf("{n} mensagens", &[("n", &n)]) } else { trf("{n} itens", &[("n", &n)]) };
+            line(format!("· {words}"), FontId::proportional(12.0), p.muted_fg, 200.0)
+        });
+        let cw = count.as_ref().map_or(0.0, |g| g.size().x + 6.0);
+        let ng = line(name, semibold(14.0), p.foreground, right - x - tw - cw);
         let nw = ng.size().x;
         painter.galley(pos2(x, l1 - ng.size().y / 2.0), ng, p.foreground);
+        let mut after = x + nw;
         if !titled {
             let place = if c.place.is_empty() { c.room.clone() } else { c.place.clone() };
-            let pg = line(place, FontId::proportional(12.0), p.muted_fg, right - x - nw - 6.0 - tw);
-            painter.galley(pos2(x + nw + 6.0, l1 - pg.size().y / 2.0 + 1.0), pg, p.muted_fg);
+            let pg = line(place, FontId::proportional(12.0), p.muted_fg, right - after - 6.0 - tw - cw);
+            painter.galley(pos2(after + 6.0, l1 - pg.size().y / 2.0 + 1.0), pg.clone(), p.muted_fg);
+            after += 6.0 + pg.size().x;
+        }
+        if let Some(g) = count {
+            painter.galley(pos2(after + 6.0, l1 - g.size().y / 2.0 + 1.0), g, p.muted_fg);
         }
         // second line: what (as the chat writes it: one line, @mentions in purple, yours bold); a task's room › thread
         let mut job = egui::text::LayoutJob { wrap: egui::text::TextWrapping::truncate_at_width((right - x).max(8.0)), ..Default::default() };
@@ -744,7 +786,7 @@ impl App {
         if xr.clicked() {
             self.inbox.closed = true;
         }
-        let og = painter.layout_no_wrap(tr("Abrir na sala").into(), semibold(13.0), p.primary_fg);
+        let og = painter.layout_no_wrap(tr("Abrir na sala").into(), semibold(14.0), p.primary_fg);
         let ob = egui::Rect::from_min_max(pos2(close.left() - 8.0 - og.size().x - 24.0, head_c - 16.0), pos2(close.left() - 8.0, head_c + 16.0));
         let orr = ui.interact(ob, egui::Id::new("home_open"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         painter.rect_filled(ob, radius::MD, if orr.hovered() { crate::theme::mix(p.primary, p.background, 0.15) } else { p.primary });
@@ -763,7 +805,7 @@ impl App {
         };
         let tg = one(&c.room, semibold(16.0), p.foreground);
         painter.galley(pos2(x + 44.0, head_c - 2.0 - tg.size().y), tg, p.foreground);
-        let sg = one(&thread, FontId::proportional(13.0), p.muted_fg);
+        let sg = one(&thread, FontId::proportional(14.0), p.muted_fg);
         painter.galley(pos2(x + 44.0, head_c + 2.0), sg, p.muted_fg);
         painter.hline(right.x_range(), right.top() + 136.0, Stroke::new(1.0, p.border));
         // the item
@@ -803,7 +845,7 @@ impl App {
                 Kind::Task | Kind::Thread => c.text.clone(),
                 _ => c.who(who),
             };
-            let ng = painter.layout_no_wrap(name, semibold(15.0), p.foreground);
+            let ng = painter.layout_no_wrap(name, semibold(14.0), p.foreground);
             let nw = ng.size().x;
             painter.galley(pos2(face.right() + 12.0, head.top() + 2.0), ng, p.foreground);
             let when = match (&c.open, &c.task) {
@@ -831,7 +873,7 @@ impl App {
             if c.kind == Kind::Reply && !c.about.is_empty() {
                 Frame::new().fill(p.muted).corner_radius(radius::MD).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.set_width(w - 24.0);
-                    ui.label(RichText::new(format!("{}: {}", tr("Você pediu"), inbox::preview(&c.about))).size(13.0).color(p.muted_fg));
+                    ui.label(RichText::new(format!("{}: {}", tr("Você pediu"), inbox::preview(&c.about))).size(14.0).color(p.muted_fg));
                 });
                 ui.add_space(8.0);
             }
@@ -840,7 +882,7 @@ impl App {
                 ui.add_space(16.0);
             }
             ui.horizontal(|ui| {
-                if c.clear().is_some() {
+                if !c.clears().is_empty() {
                     let b = ui.add(Button::new(c.done_label()).variant(Variant::Outline).leading(Icon::Check));
                     self.hits.insert("home_ack".into(), b.rect);
                     ack = b.clicked();
@@ -881,6 +923,12 @@ impl App {
         if self.nav.home != self.home_told {
             self.home_told = self.nav.home;
             self.tx.send(Cmd::Home(self.nav.home)).ok();
+            // the "new" dots: what came after the visit before this one; this one starts now (and ends as it closes)
+            let now = crate::live_ui::now_ms() as f64;
+            if self.nav.home {
+                self.inbox.last_visit = self.inbox.this_visit;
+            }
+            self.inbox.this_visit = Some(now);
             if self.nav.home {
                 // the room's composer stays under the home: keys are the home's now (j/k, Enter, e), not its text
                 ctx.memory_mut(|m| {
@@ -1432,9 +1480,18 @@ impl App {
 /// ✓'s request: one wait (`/api/waits/resolve {book_id, ref}`) or several (`/api/waits/resolve-many {items}`).
 fn resolve_request(items: &[inbox::Clear]) -> (&'static str, Value) {
     match items {
-        [one] => ("/api/waits/resolve", json!({"book_id": one.book_id, "ref": one.r#ref})),
-        many => ("/api/waits/resolve-many", json!({"items": many.iter().map(|c| json!({"book_id": c.book_id, "ref": c.r#ref})).collect::<Vec<_>>()})),
+        [one] => ("/api/waits/resolve", clear_json(one)),
+        many => ("/api/waits/resolve-many", json!({"items": many.iter().map(clear_json).collect::<Vec<_>>()})),
     }
+}
+
+/// One item as the server reads it: `{book_id, ref}`, with `thread` for an ask, an answer or a mention.
+fn clear_json(c: &inbox::Clear) -> Value {
+    let mut v = json!({"book_id": c.book_id, "ref": c.r#ref});
+    if let Some(t) = &c.thread {
+        v["thread"] = json!(t);
+    }
+    v
 }
 
 /// What a click on a home card asked for.
@@ -1451,7 +1508,7 @@ enum CardHit {
 /// A quiet line at the top of the home's list (web ErrorState compact).
 fn notice_line(ui: &mut egui::Ui, text: &str, p: &Palette) {
     ui.add_space(4.0);
-    ui.label(RichText::new(text).size(13.0).color(p.muted_fg));
+    ui.label(RichText::new(text).size(14.0).color(p.muted_fg));
     ui.add_space(8.0);
 }
 

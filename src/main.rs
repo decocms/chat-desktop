@@ -405,6 +405,8 @@ struct Cache {
 }
 
 const THEME_KEY: &str = "theme";
+/// The home's last visit, ms (web `vb:home-visit`).
+const HOME_VISIT_KEY: &str = "home_visit";
 
 /// "auto" (the system's), "light" or "dark": the web's Tema (Settings → Dispositivo).
 fn set_theme(ctx: &egui::Context, theme: &str) {
@@ -706,6 +708,10 @@ impl App {
         // The last rail and room, drawn on the first frame while the network refreshes them (herdr's snapshot).
         let cache: Cache = cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, CACHE_KEY)).unwrap_or_default();
         let saved = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(THEME_KEY)).unwrap_or_else(|| "auto".into());
+        // the home's last visit (its "new" dots); `DECO_HOME_VISIT=<minutes ago>` sets it for a scripted run
+        let home_visit = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(HOME_VISIT_KEY)).and_then(|v| v.parse::<f64>().ok()).or_else(|| {
+            std::env::var("DECO_HOME_VISIT").ok().and_then(|m| m.parse::<f64>().ok()).map(|m| live_ui::now_ms() as f64 - m * 60_000.0)
+        });
         let theme = std::env::var("DECO_THEME").ok().filter(|t| t == "light" || t == "dark").unwrap_or(saved);
         set_theme(&cc.egui_ctx, &theme);
         let room_id = std::env::var("DECO_ROOM").ok().or(cache.room_id);
@@ -831,6 +837,7 @@ impl App {
         }
         // `DECO_HOME=1`: open on the home (the bench's home states); `DECO_INBOX_DEMO=1`: with sample Inbox data and no
         // account (screenshots, the ✓/Desfazer probe): nothing is read or sent.
+        app.inbox.this_visit = home_visit;
         if std::env::var_os("DECO_HOME").is_some() || std::env::var_os("DECO_INBOX_DEMO").is_some() {
             app.nav.home = true;
         }
@@ -1164,7 +1171,7 @@ impl App {
                 Ev::Expired(false) => (self.login.waiting, self.login.error) = (false, None),
                 Ev::LoginFailed(e) => (self.login.waiting, self.login.error) = (false, Some(e)),
                 Ev::Waiting(w) => {
-                    self.waiting = w.len() as u32;
+                    self.waiting = inbox::inbox_count(&w) as u32; // the web's inboxCount: one per thread
                     self.notify.waits(&w, here);
                     self.waits = w;
                 }
@@ -1999,6 +2006,11 @@ impl eframe::App for App {
         if cache_on() && std::env::var_os("DECO_THEME").is_none() {
             storage.set_string(THEME_KEY, self.theme.clone());
         }
+        if cache_on()
+            && let Some(v) = self.inbox.this_visit
+        {
+            storage.set_string(HOME_VISIT_KEY, format!("{v}"));
+        }
         self.cache.save(self.room.as_ref());
         self.comp.save(storage, &self.draft);
         if cache_on() {
@@ -2305,7 +2317,7 @@ impl App {
     /// The Dock badge and the alerts waiting for their words; a clicked banner opens its room and thread.
     fn notify_frame(&mut self, ctx: &egui::Context, here: &notify::Here) {
         if let Some(w) = self.notify.demo_waits() {
-            self.waiting = w.len() as u32;
+            self.waiting = inbox::inbox_count(&w) as u32; // the web's inboxCount: one per thread
             self.notify.waits(&w, here);
             self.waits = w;
         }

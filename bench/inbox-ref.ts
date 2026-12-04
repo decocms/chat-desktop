@@ -9,6 +9,8 @@ import { join, resolve } from "node:path";
 const ROOT = resolve(import.meta.dir, "..");
 const WEB = process.env.DECO_BENCH_WEB ?? join(process.env.HOME ?? "", "Projects/chat");
 const lib = await import(join(WEB, "web/features/application/homeInboxLists.ts"));
+const { inboxCount } = await import(join(WEB, "web/features/waits/model.ts"));
+const { inboxAsks, roomInboxModel } = await import(join(WEB, "web/features/application/roomInboxModel.ts"));
 const { createApplicationCopy } = await import(join(WEB, "web/features/application/copy.ts"));
 const t = createApplicationCopy("pt");
 const file = join(ROOT, "bench/inbox.json");
@@ -18,8 +20,11 @@ for (const c of fixture.cases) {
   const row = (card: any) => ({
     key: card.key, kind: card.kind, room: card.room, where: card.where, author: card.author, text: card.text, about: card.about,
     ts: card.ts, who: lib.homeInboxWho(card, c.me, t), said: lib.homeInboxSaid(card), choices: card.choices?.options ?? null,
+    count: card.count ?? 1, folded: (card.folded ?? []).map((f: any) => f.key),
+    cleared: (() => { const c = lib.homeInboxCleared([card]); return [...c.waits.map((w: any) => `${w.book_id}/${w.ref}`), ...c.mentions.map((m: any) => `${m.book_id}/d${m.msg_id}`)]; })(),
   });
-  c.web = { foryou: lists.foryou.map(row), mentions: lists.mentions.map(row), tasks: lists.tasks.map(row) };
+  const asks = inboxAsks(roomInboxModel(c.inbox, "", true, c.hidden ?? []).messages, c.hidden ?? []).map((w: any) => `${w.book_id}/${w.ref}`);
+  c.web = { foryou: lists.foryou.map(row), mentions: lists.mentions.map(row), tasks: lists.tasks.map(row), count: inboxCount(c.inbox.waits ?? []), asks };
   console.log(`${c.name}: Pra você ${lists.foryou.length}, Menções ${lists.mentions.length}, Tarefas ${lists.tasks.length}`);
 }
 writeFileSync(file, JSON.stringify(fixture, null, 1) + "\n");

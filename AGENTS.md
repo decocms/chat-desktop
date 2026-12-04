@@ -214,16 +214,23 @@ In this repo:
   `GET /api/inbox` read leniently (`#[serde(default)]`, unknown fields ignored, a row that doesn't read is dropped) with
   the /api/me it came after (`Who`: names, DMs, your handles), made into the home's tabs. Pra você: asks (m), your
   Claude (a/b), answers to your home asks (r), tasks in review (t), held @mentions and your threads ready to close or
-  that @vibe called you about, newest first. Menções: the held mentions and the asks that @ your first name or email
+  that @vibe called you about, newest first, one row per thread (web homeInboxThreadRows: a thread's asks, mentions and
+  answers are one row, "· N mensagens"; its task in review and the thread itself fold under it, "· N itens"; your
+  Claude's questions stay one row each). Menções: the held mentions and the asks that @ your first name or email
   handle (folded). Tarefas: every open thread of yours, then your open tasks. `Inbox` holds the answer, the tab, the
-  open item and ✓'s Undo window: ✓ hides the card at once, `UNDO` (5 s) later `POST /api/waits/resolve` (several:
+  open item and ✓'s Undo window: ✓ hides the card (every wait and held mention it stands for, `Card::clears`, each ask
+  with its thread so the server sweeps the thread's older ones) at once, `UNDO` (5 s) later `POST /api/waits/resolve` (several:
   `resolve-many`) as the person (panels.rs `resolve_send`, Job::Resolve); Desfazer in the window sends nothing; a
-  refusal puts it back; closing the home or quitting sends what the window held. Tests port the web's room-inbox
+  refusal puts it back; an accepted one prunes the answer as the server does (`prune`, web pruneResolved); closing the
+  home or quitting sends what the window held. `inbox_count` is the web's inboxCount (one per thread): the cube, the
+  Dock badge and the Caixa de entrada row. Tests port the web's room-inbox
   cases and check every card against `bench/inbox.json` (what the chat checkout's own homeInboxLists gives on
-  synthetic cases: `DECO_BENCH_WEB=<chat> bun bench/inbox-ref.ts` regenerates it when the web's model changes).
+  synthetic cases, with each row's count, folded items and what ✓ clears, the Inbox number and "Resolver todos":
+  `DECO_BENCH_WEB=<chat> bun bench/inbox-ref.ts` regenerates it when the web's model changes).
 - `src/panels.rs`: home (cube or grid on the rail; the web's HomeDesk: Caixa de entrada selected in the sidebar with
   /api/me's wait count, the ask box over Pra você / Menções / Tarefas with their counts, one card per item in the web's
-  look (face, who, where, when; the text in one line with @mentions; ✓ on hover), the item open on the right with
+  look (face, who, where, "· N mensagens", the red "new since your last visit" dot (eframe storage `home_visit`), when;
+  the text in one line with @mentions; ✓ on hover), ⋯ Mais ações with "Resolver todos os pedidos (n)", the item open on the right with
   "Abrir na sala" (open_room + its thread) and ✓ Ciente, the Undo toast; a click opens a card on the right, a double
   click or Enter goes to its room; j/k move, e resolves. Without a person session: the rooms with news and "Entrar
   para ver sua Inbox"), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
@@ -570,8 +577,8 @@ In this repo:
   room's next members event.
 - Home Inbox: the right side is the item (who, what, Ciente, Abrir na sala), not the web's TaskWorkspace (its thread's
   conversation, doc and composer); no reply, Aprovar/Reprovar, your Claude's choice buttons or 👍 from the home (open
-  the room for those), no ✓ Concluir on an open task or thread (done in its room), no "Resolver todos os pedidos" or
-  x-select, no "new since your last visit" dot, and the ask box still opens Nova sala.
+  the room for those), no ✓ Concluir on an open task or thread (done in its room), no x-select, and the ask box
+  still opens Nova sala.
 - Agent picker: no rename/remove of an agent on hover (the web's ✎ and 🗑), no "deco-chat herdr" fix line for an offline
   computer, and a machine with two agents is one row (the web adds a line per agent). Adicionar agent: no step
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
@@ -643,6 +650,10 @@ DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab pa
 DECO_HOME=1 <live env> cargo run                                # opens on the home (its Inbox read live)
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 cargo run  # the home with sample Inbox data, no account
 #   + DECO_PROBE=home_inbox_resolve (✓, Desfazer, ✓, sent once after 5 s) | home_inbox_toast | home_inbox_open, + DECO_SCREENSHOT=…
+#   DECO_HOME_VISIT=<minutes ago> (the "new" dots), DECO_HOME_MENU=1 (⋯ held open)
+# DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|Escape…>,text:<s>,wait:<n>
+#   + DECO_SCREENSHOT=…: any state to compare with the web's (targets are `hits` names, e.g. home_tab_tasks, home_card_0,
+#   rail_room_<title>)
 DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
 DECO_DS_GALLERY=1 DECO_THEME=dark DECO_SCREENSHOT=/tmp/ds.png cargo run  # the design system: tokens, radius, type, spacing, tooltip (1440×900)
 DECO_DS_GALLERY=components DECO_SCREENSHOT=/tmp/c.png cargo run  # the primitives: button, icon button, menu, context menu, popover, input, textarea, dialog
