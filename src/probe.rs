@@ -221,6 +221,8 @@ impl Probe {
             "shot_poll_vote" => Some([wait(30), vec![Step::Hover("vote_1")], wait(30)].concat()),
             // the format hints over a selection, ⌘B on it
             "shot_format_hints" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(4)].concat()),
+            // the bar's first button hovered: its tooltip with the shortcut's keys
+            "shot_format_tip" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(6), vec![Step::Hover("format_negrito")], wait(10)].concat()),
             "shot_format_bold" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(2), steps(key(Key::B, command_mods())), wait(4)].concat()),
             // the markdown shortcuts on a selection (mdkeys.rs), checked on the draft: ⌘B; ⌘⇧X, which egui-winit hands
             // over as a Cut with ⌘⇧ held; a URL pasted over the selection

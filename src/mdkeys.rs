@@ -331,17 +331,23 @@ pub fn apply(shortcut: Shortcut, text: &str, start: usize, end: usize) -> Option
     }
 }
 
-/// The shortcuts the field shows while you select text, as this computer writes the keys (the label is the pt key
-/// for `tr`).
-pub fn hints() -> [(String, &'static str); 6] {
-    let (m, s) = if cfg!(target_os = "macos") { ("⌘", "⇧") } else { ("Ctrl+", "Shift+") };
+/// The formatting bar over a selection (composer.rs `format_bar`), in its two groups: what each button does, its
+/// label (the pt key for `tr`) and its shortcut's keys as this computer writes them.
+pub fn toolbar() -> [Vec<(Shortcut, &'static str, Vec<&'static str>)>; 2] {
+    let (m, s) = if cfg!(target_os = "macos") { ("⌘", "⇧") } else { ("Ctrl", "Shift") };
     [
-        (format!("{m}B"), "Negrito"),
-        (format!("{m}I"), "Itálico"),
-        (format!("{m}U"), "Sublinhado"),
-        (format!("{m}{s}X"), "Riscado"),
-        (format!("{m}E"), "Código"),
-        (format!("{m}{s}K"), "Link"),
+        vec![
+            (Shortcut::Mark("**"), "Negrito", vec![m, "B"]),
+            (Shortcut::Mark("_"), "Itálico", vec![m, "I"]),
+            (Shortcut::Mark("__"), "Sublinhado", vec![m, "U"]),
+            (Shortcut::Mark("~~"), "Riscado", vec![m, s, "X"]),
+        ],
+        vec![
+            (Shortcut::Quote, "Citação", vec![m, s, "9"]),
+            (Shortcut::Mark("`"), "Código", vec![m, "E"]),
+            (Shortcut::CodeBlock, "Bloco de código", vec![m, s, "E"]),
+            (Shortcut::Link, "Link", vec![m, s, "K"]),
+        ],
     ]
 }
 

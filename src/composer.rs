@@ -115,6 +115,10 @@ const POLL_OPTION_LIMIT: usize = 200;
 #[derive(Default)]
 pub struct Composer {
     pub files: Vec<Attachment>,
+    /// The formatting bar: the selection it stands over (screen rect), kept while the pointer is on the bar (a press
+    /// there takes the field's focus before the click lands).
+    format_at: Option<egui::Rect>,
+    format_hover: bool,
     /// Drafts of the other rooms/threads (the open one is App::draft + the reply), and their files.
     drafts: HashMap<String, Draft>,
     parked: HashMap<String, Vec<Attachment>>,
@@ -920,18 +924,26 @@ impl App {
                                     let byte = |ci: usize| text.char_indices().nth(ci).map_or(text.len(), |(b, _)| b);
                                     let mut marks: Vec<(usize, usize, bool)> = mention_spans(text, &known).into_iter().map(|(a, b)| (a, b, false)).collect();
                                     marks.extend(layout_tokens.borrow().iter().map(|t| (t.from, t.to, t.private)));
-                                    marks.sort_by_key(|m| m.0);
-                                    let mut at = 0;
-                                    for (a, b, private) in marks {
-                                        let (a, b) = (byte(a).max(at), byte(b));
-                                        if b <= a {
+                                    let marks: Vec<(usize, usize, bool)> = marks.into_iter().map(|(a, b, private)| (byte(a), byte(b), private)).collect();
+                                    // the Markdown as you write it (md::field_marks): the marks muted, their text styled
+                                    let md = crate::md::field_marks(text);
+                                    let mut cuts: Vec<usize> = vec![0, text.len()];
+                                    cuts.extend(marks.iter().flat_map(|m| [m.0, m.1]));
+                                    cuts.extend(md.iter().flat_map(|(r, _)| [r.start, r.end]));
+                                    cuts.sort_unstable();
+                                    cuts.dedup();
+                                    for w in cuts.windows(2) {
+                                        let (a, b) = (w[0], w[1]);
+                                        if b <= a || !text.is_char_boundary(a) || !text.is_char_boundary(b) {
                                             continue;
                                         }
-                                        job.append(&text[at..a], 0.0, plain.clone());
-                                        job.append(&text[a..b], 0.0, if private { muted.clone() } else { marked.clone() });
-                                        at = b;
+                                        // a chip or a mention keeps its own look
+                                        if let Some(&(_, _, private)) = marks.iter().find(|m| m.0 <= a && b <= m.1) {
+                                            job.append(&text[a..b], 0.0, if private { muted.clone() } else { marked.clone() });
+                                            continue;
+                                        }
+                                        job.append(&text[a..b], 0.0, field_format(&md, a..b, &plain, &field_font, &p));
                                     }
-                                    job.append(&text[at..], 0.0, plain);
                                     job.wrap.max_width = wrap;
                                     ui.fonts_mut(|f| f.layout_job(job))
                                 };
@@ -1013,9 +1025,29 @@ impl App {
                                 if let Some(at) = caret {
                                     self.comp.caret = to_stored(&tokens, at);
                                 }
-                                // the formatting shortcuts, while you select text (nobody found them with no hint)
-                                if focused && out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index) {
-                                    format_hints(&ctx, out.response.rect, p);
+                                // the formatting bar over the selection (its buttons are the shortcuts, nobody found them
+                                // with no hint)
+                                match out.cursor_range.filter(|c| focused && c.primary.index != c.secondary.index) {
+                                    Some(c) => {
+                                        let (lo, hi) = (c.primary.index.0.min(c.secondary.index.0), c.primary.index.0.max(c.secondary.index.0));
+                                        let (ra, rb) = (out.galley.pos_from_cursor(egui::text::CCursor::new(lo)), out.galley.pos_from_cursor(egui::text::CCursor::new(hi)));
+                                        // its first line: from the selection's start to its end, or to the line's end
+                                        let right = if (ra.center().y - rb.center().y).abs() < 1.0 { rb.right() } else { out.galley.rect.right() };
+                                        let r = egui::Rect::from_min_max(ra.left_top(), pos2(right.max(ra.right()), ra.bottom())).translate(out.galley_pos.to_vec2());
+                                        self.comp.format_at = Some(r.intersect(clip));
+                                    }
+                                    None if !self.comp.format_hover => self.comp.format_at = None,
+                                    None => {}
+                                }
+                                if let Some(at) = self.comp.format_at {
+                                    let (pick, hover) = format_bar(&ctx, at, &mut self.hits);
+                                    self.comp.format_hover = hover;
+                                    if let Some(s) = pick {
+                                        self.format(&ctx, id, s);
+                                        ctx.memory_mut(|m| m.request_focus(id));
+                                    }
+                                } else {
+                                    self.comp.format_hover = false;
                                 }
                                 self.comp.last_view = view;
                                 self.comp.last_draft = self.draft.clone();
@@ -1529,6 +1561,21 @@ impl App {
             })
         });
         let Some(Some(e)) = edit else { return };
+        self.format_edit(ctx, id, e);
+    }
+
+    /// A button of the formatting bar: its shortcut on the field's selection (kept while the press took the focus).
+    fn format(&mut self, ctx: &egui::Context, id: egui::Id, s: mdkeys::Shortcut) {
+        let Some(r) = egui::TextEdit::load_state(ctx, id).and_then(|st| st.cursor.char_range()) else { return };
+        let (_, tokens) = view_of(&self.draft, &field_links(&self.draft));
+        let (a, b) = (to_stored(&tokens, r.secondary.index.0), to_stored(&tokens, r.primary.index.0));
+        if let Some(e) = mdkeys::apply(s, &self.draft, a, b) {
+            self.format_edit(ctx, id, e);
+        }
+    }
+
+    /// `e` made on the draft; the selection where it says, through the field's view.
+    fn format_edit(&mut self, ctx: &egui::Context, id: egui::Id, e: mdkeys::MarkEdit) {
         self.draft = mdkeys::edited(&self.draft, &e);
         let (s0, s1) = e.selection;
         let (view, tokens) = view_of(&self.draft, &field_links(&self.draft));
@@ -1630,27 +1677,88 @@ fn clipboard_files() -> Vec<std::path::PathBuf> {
     arboard::Clipboard::new().ok().and_then(|mut c| c.get().file_list().ok()).unwrap_or_default()
 }
 
-/// ChatField's format hints: over the field's left edge (`bottom-full left-0 mb-2`), `rounded-lg border bg-popover
-/// px-2 py-1 shadow-sm`, gap-3 between "⌘B Negrito"…, the keys `font-medium text-foreground`, the words muted; at the
-/// app's 14 px (the web's is text-xs).
-fn format_hints(ctx: &egui::Context, field: egui::Rect, p: &Palette) {
+/// The formatting bar over the selection (no such bar on the web, whose field only lists the shortcuts: Rafael's
+/// design): the DS popover, compact (`p-1`, the content's width), 8 above the selection's first line, with the DS
+/// IconButtons (ghost, icon-sm) in two groups split by a 1 px `border` rule; each one's tooltip is its label and its
+/// shortcut's keys. Returns the button clicked and whether the pointer is on the bar.
+fn format_bar(ctx: &egui::Context, at: egui::Rect, hits: &mut crate::Hits) -> (Option<mdkeys::Shortcut>, bool) {
     let c = crate::ds::colors(ctx);
-    let dark = crate::ds::is_dark(ctx);
-    let font = FontId::proportional(14.0);
-    let mut job = egui::text::LayoutJob::default();
-    for (n, (keys, label)) in mdkeys::hints().iter().enumerate() {
-        let gap = if n == 0 { 0.0 } else { 12.0 };
-        job.append(keys, gap, egui::TextFormat::simple(crate::ds::font(14.0, crate::ds::weight::MEDIUM), c.foreground));
-        job.append(&format!(" {}", tr(label)), 0.0, egui::TextFormat::simple(font.clone(), p.muted_fg));
+    let mut pick = None;
+    let shown = crate::ds::popover::Popover::new(egui::Id::new("format_bar"), at)
+        .side(crate::ds::float::Side::Top, 8.0)
+        .width(None)
+        .pad(vec2(4.0, 4.0))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (g, group) in mdkeys::toolbar().into_iter().enumerate() {
+                    if g > 0 {
+                        // shrink-0 w-px h-4 bg-border, mx-1
+                        let (r, _) = ui.allocate_exact_size(vec2(9.0, 28.0), Sense::hover());
+                        ui.painter().vline(r.center().x, egui::Rangef::new(r.center().y - 8.0, r.center().y + 8.0), Stroke::new(1.0, c.border));
+                    }
+                    for (s, label, keys) in group {
+                        let icon = match s {
+                            mdkeys::Shortcut::Mark("**") => Icon::Bold,
+                            mdkeys::Shortcut::Mark("_") => Icon::Italic,
+                            mdkeys::Shortcut::Mark("__") => Icon::Underline,
+                            mdkeys::Shortcut::Mark("~~") => Icon::Strikethrough,
+                            mdkeys::Shortcut::Mark(_) => Icon::Code,
+                            mdkeys::Shortcut::Quote => Icon::TextQuote,
+                            mdkeys::Shortcut::CodeBlock => Icon::SquareCode,
+                            mdkeys::Shortcut::Link => Icon::Link,
+                        };
+                        let b = crate::ds::button::Button::icon(icon, tr(label)).tip(crate::ds::tooltip::Tip::new(tr(label)).keys(keys)).show(ui);
+                        hits.insert(format!("format_{}", label.to_lowercase()), b.rect);
+                        if b.clicked() {
+                            pick = Some(s);
+                        }
+                    }
+                }
+            });
+        });
+    hits.insert("format_bar".into(), shown.rect);
+    let hover = ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| shown.rect.contains(p)) || (i.pointer.any_down() && i.pointer.press_origin().is_some_and(|p| shown.rect.contains(p))));
+    (pick, hover)
+}
+
+/// The field's look of `range` under the Markdown pieces that hold it (md::field_marks): a typed mark muted, its text
+/// bold, italic, underlined, struck, monospace on muted, a link's label in the link colour, a quote muted.
+fn field_format(md: &[(Range<usize>, crate::md::FieldMark)], range: Range<usize>, plain: &egui::TextFormat, font: &FontId, p: &Palette) -> egui::TextFormat {
+    use crate::md::FieldMark;
+    let mut f = plain.clone();
+    let size = font.size;
+    let (mut bold, mut italic) = (false, false);
+    for (_, m) in md.iter().filter(|(r, _)| r.start <= range.start && range.end <= r.end) {
+        match m {
+            FieldMark::Marker => f.color = p.muted_fg,
+            FieldMark::Bold => bold = true,
+            FieldMark::Italic => italic = true,
+            FieldMark::Underline => f.underline = Stroke::new(1.0, f.color),
+            FieldMark::Strike => f.strikethrough = Stroke::new(1.0, f.color),
+            // monospace; no chip: the field is already bg-muted
+            FieldMark::Code => f.font_id = FontId::monospace(size),
+            FieldMark::Link => f.color = p.link,
+            FieldMark::Quote => f.color = p.muted_fg,
+        }
     }
-    let g = ctx.fonts_mut(|f| f.layout_job(job));
-    let size = g.size() + vec2(16.0, 8.0);
-    let rect = egui::Rect::from_min_size(pos2(field.left(), field.top() - 8.0 - size.y), size);
-    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::new("format_hints"));
-    let painter = ctx.layer_painter(layer);
-    crate::ds::elevation::paint_outer(&painter, rect, radius::LG, &crate::ds::elevation::edge(dark, &c));
-    painter.rect(rect, radius::LG, c.popover, Stroke::new(1.0, c.border), egui::StrokeKind::Inside);
-    painter.galley(rect.min + vec2(8.0, 4.0), g, c.foreground);
+    // a mark's own characters stay muted over whatever holds them
+    if md.iter().any(|(r, m)| *m == FieldMark::Marker && r.start <= range.start && range.end <= r.end) {
+        f.color = p.muted_fg;
+    }
+    if f.font_id.family != egui::FontFamily::Monospace {
+        if italic {
+            f.font_id = crate::ds::italic(size);
+        } else if bold {
+            f.font_id = crate::md::bold(size);
+        }
+    }
+    for s in [&mut f.underline, &mut f.strikethrough] {
+        if s.width > 0.0 {
+            s.color = f.color;
+        }
+    }
+    f
 }
 
 /// The clipboard's image as PNG, when it holds an image and no text (text pastes into the field as usual).

@@ -13,6 +13,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Sublinhado", "Underline"),
     ("Riscado", "Strikethrough"),
     ("Código", "Code"),
+    ("Citação", "Quote"),
+    ("Bloco de código", "Code block"),
     ("Link", "Link"),
     ("O upload não foi confirmado. Confira os arquivos antes de tentar novamente.", "The upload was not confirmed. Check the files before trying again."),
     ("O upload falhou. Tente novamente.", "The upload failed. Try again."),

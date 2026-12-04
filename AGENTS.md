@@ -199,8 +199,9 @@ In this repo:
   words (`outbox::error_text` = composer/model.ts composerError). A failed upload's card has "Tentar novamente" (the
   bytes are kept until the room has the file); ⌘V of files copied in Finder attaches them (arboard `file_list`).
 - `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧E/⌘⇧9/⌘⇧K in the composer, a URL pasted over a
-  selection makes a link, hints over the field while text is selected (the selection is mapped through the field's
-  chip view). A person's message renders the marks (`md::person`: inlineMarks.ts + project.ts `human`: bold, italic,
+  selection makes a link, a formatting bar (DS popover + icon buttons, each tip shows its keys) over the selection
+  while text is selected (the selection is mapped through the field's chip view; the web has only a hints strip). The
+  field styles the marks as you type (`md::field_marks`: markers muted, the text bold/italic/…; not on the web). A person's message renders the marks (`md::person`: inlineMarks.ts + project.ts `human`: bold, italic,
   `__underline__`, strikethrough, `code`, quotes and ``` blocks).
 - `src/outbox.rs`: the web's optimistic send (composer/outbox.ts + drafts.ts deliver). Enter empties the box and the
   message pops in at once at the end of its thread (arrive.rs, the web's `row-arrive`: 360 ms ease-out-quint, height

@@ -655,6 +655,83 @@ fn person_line(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
     plain(job, rest, fmt, p, false);
 }
 
+/// How the composer's field shows a piece of its text while you write (the marks as `**…**` muted, the text they
+/// hold styled): `md::field_marks`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldMark {
+    /// The typed marks themselves (`**`, `_`, `` ` ``, `[`, `](url)`, `> `, a ``` line): muted.
+    Marker,
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    Code,
+    Link,
+    /// A quote's text (`> `): muted, as the message shows it.
+    Quote,
+}
+
+/// The pieces of the composer's text to style (byte ranges), read as a sent message reads them (person_mark, the
+/// quote and ``` blocks of `person`), so what the field shows is what goes.
+pub fn field_marks(text: &str) -> Vec<(std::ops::Range<usize>, FieldMark)> {
+    let mut out = vec![];
+    let mut at = 0;
+    let mut fence = false;
+    for line in text.split('\n') {
+        let end = at + line.len();
+        if line.starts_with("```") {
+            out.push((at..end, FieldMark::Marker));
+            fence = !fence;
+        } else if fence {
+            out.push((at..end, FieldMark::Code));
+        } else if let Some(rest) = line.strip_prefix("> ").or_else(|| (line == ">").then_some("")) {
+            let m = line.len() - rest.len();
+            out.push((at..at + m, FieldMark::Marker));
+            out.push((at + m..end, FieldMark::Quote));
+            field_line(rest, at + m, &mut out);
+        } else {
+            field_line(line, at, &mut out);
+        }
+        at = end + 1;
+    }
+    out
+}
+
+fn field_line(line: &str, base: usize, out: &mut Vec<(std::ops::Range<usize>, FieldMark)>) {
+    let offset = |inner: &str| inner.as_ptr() as usize - line.as_ptr() as usize;
+    let mut from = 0;
+    while let Some((range, mark)) = person_mark(&line[from..]) {
+        let (a, b) = (base + from + range.start, base + from + range.end);
+        match mark {
+            Mark::Code(_) => {
+                out.push((a..a + 1, FieldMark::Marker));
+                out.push((a + 1..b - 1, FieldMark::Code));
+                out.push((b - 1..b, FieldMark::Marker));
+            }
+            Mark::Link { label, .. } => {
+                let (l0, l1) = (base + offset(label), base + offset(label) + label.len());
+                out.push((a..l0, FieldMark::Marker));
+                out.push((l0..l1, FieldMark::Link));
+                out.push((l1..b, FieldMark::Marker));
+            }
+            Mark::Wrap(style, inner) => {
+                let (i0, i1) = (base + offset(inner), base + offset(inner) + inner.len());
+                let kind = match style {
+                    Style::Strong => FieldMark::Bold,
+                    Style::Em => FieldMark::Italic,
+                    Style::Underline => FieldMark::Underline,
+                    Style::Strike => FieldMark::Strike,
+                };
+                out.push((a..i0, FieldMark::Marker));
+                out.push((i0..i1, kind));
+                out.push((i1..b, FieldMark::Marker));
+                field_line(inner, i0, out);
+            }
+        }
+        from += range.end;
+    }
+}
+
 /// A person's message as the web's `human` blocks: its text (person_text), a ``` block up to a ``` line
 /// (`rounded-control bg-muted p-3 font-mono leading-5`, at the app's 14 px), and lines that start with `> ` as a quote
 /// (`my-3 border-l-2 border-border pl-3 text-muted-foreground`). Blank lines around a block are dropped.
@@ -1384,6 +1461,18 @@ mod link_style_tests {
         // not a web link: the text as typed
         let job = person_text("[x](javascript:alert(1))", &p);
         assert!(links(&job).is_empty());
+    }
+
+    #[test]
+    fn the_field_shows_the_marks_muted_and_their_text_styled() {
+        let shown = |t: &str| field_marks(t).into_iter().map(|(r, m)| (t[r].to_string(), m)).collect::<Vec<_>>();
+        use FieldMark::*;
+        assert_eq!(shown("a **b** c"), vec![("**".into(), Marker), ("b".into(), Bold), ("**".into(), Marker)]);
+        assert_eq!(shown("[teste](https://x.test)"), vec![("[".into(), Marker), ("teste".into(), Link), ("](https://x.test)".into(), Marker)]);
+        assert_eq!(shown("`x` ~~y~~"), vec![("`".into(), Marker), ("x".into(), Code), ("`".into(), Marker), ("~~".into(), Marker), ("y".into(), Strike), ("~~".into(), Marker)]);
+        assert_eq!(shown("**a _b_**")[3..], [("_".to_string(), Marker), ("b".to_string(), Italic), ("_".to_string(), Marker)]);
+        assert_eq!(shown("> oi\n```\nx\n```"), vec![("> ".into(), Marker), ("oi".into(), Quote), ("```".into(), Marker), ("x".into(), Code), ("```".into(), Marker)]);
+        assert!(shown("**solto").is_empty(), "an unclosed mark is text");
     }
 
     #[test]
