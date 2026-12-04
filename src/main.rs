@@ -2257,7 +2257,34 @@ fn msg_ms(m: &Message) -> i64 {
     chrono::DateTime::parse_from_rfc3339(&m.at).map_or(0, |t| t.timestamp_millis())
 }
 
-fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collections::HashSet<&str>) -> Vec<InboxLine> {
+/// A thread row's time: the newest of its last loaded message, the server's `last`, when it was made and your send the
+/// room has not echoed yet (`sending`, outbox.rs), as the web's inboxRows `at` (#961): the loaded messages can be an
+/// older window than the server's `last`, and your own send moves the row on Enter.
+fn row_at(last_loaded: Option<i64>, last: Option<f64>, created: Option<f64>, sending: Option<i64>) -> i64 {
+    // ms: `created` / `last` may come in seconds from an older server
+    let ms = |c: f64| if c < 1e12 { (c * 1000.0) as i64 } else { c as i64 };
+    [last_loaded, last.map(ms), created.map(ms), sending].into_iter().flatten().max().unwrap_or(0)
+}
+
+/// inboxOrder (#961): the latest interaction first, like a messenger; nothing pins a row (what waits on you shows in
+/// its badge). Stable: equal times keep the room's order.
+fn inbox_order(a: &InboxLine, b: &InboxLine) -> std::cmp::Ordering {
+    b.at.cmp(&a.at)
+}
+
+/// When you last sent in each of `room`'s threads, from the sends it has not echoed yet (the web's
+/// ComposerDrafts.sending): thread → ms.
+fn sending_at(outbox: &outbox::Outbox, room: &str) -> HashMap<String, i64> {
+    let mut at = HashMap::new();
+    for i in outbox.items(room) {
+        let t = chrono::DateTime::parse_from_rfc3339(&i.at).map_or(0, |t| t.timestamp_millis());
+        let e = at.entry(i.thread.clone()).or_insert(0);
+        *e = (*e).max(t);
+    }
+    at
+}
+
+fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collections::HashSet<&str>, sending: &HashMap<String, i64>) -> Vec<InboxLine> {
     let unread = room.live.as_ref().map(|l| &l.unread);
     room.epics
         .iter()
@@ -2307,8 +2334,7 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 mention: mentioned && is_unread,
                 unread: is_unread,
                 for_you: !done && (wrote || mentioned || agent_wrote || need),
-                // ms: `created` may come in seconds from an older server
-                at: msgs.last().map(|m| msg_ms(m)).or(e.last.or(e.created).map(|c| if c < 1e12 { (c * 1000.0) as i64 } else { c as i64 })).unwrap_or(0),
+                at: row_at(msgs.last().map(|m| msg_ms(m)), e.last, e.created, sending.get(&e.id).copied()),
                 unloaded: if last.is_some() { 0 } else { room.live.as_ref().and_then(|l| l.counts.get(&e.id).copied()).unwrap_or(0) },
                 last,
                 progress,
@@ -2360,6 +2386,9 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
         ui.painter().rect_filled(row.shrink2(vec2(4.0, 2.0)), radius::LG, p.sidebar_accent.gamma_multiply(0.7));
     }
     let (x0, x1, top) = (row.left() + 12.0, row.right() - 12.0, row.top() + 10.0);
+    // the parity check's regions (bench/parity.checks.ts): the row (web [data-inbox-row]), its face, time, title, preview
+    parity::mark(ui, "sidebar.row", row);
+    parity::mark(ui, "sidebar.row.face", egui::Rect::from_min_size(pos2(x0, top), Vec2::splat(32.0)));
     face(ui.painter(), egui::Rect::from_min_size(pos2(x0, top), Vec2::splat(32.0)));
     let tx = x0 + 42.0;
     // the title line: h-5, the time at its end
@@ -2367,13 +2396,16 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
     if let Some(time) = &it.time {
         let t = ui.painter().layout_no_wrap(time.clone(), ds::meta(), if it.strong { p.foreground } else { p.muted_fg });
         tend = x1 - t.size().x - 6.0;
-        ui.painter().galley(pos2(x1 - t.size().x, top + 10.0 - t.size().y / 2.0), t, p.foreground);
+        let at = pos2(x1 - t.size().x, top + 10.0 - t.size().y / 2.0);
+        parity::mark(ui, "sidebar.row.time", egui::Rect::from_min_size(at, t.size()));
+        ui.painter().galley(at, t, p.foreground);
     }
     let ink = if it.muted { p.muted_fg } else { p.foreground };
     let font = ds::body(if it.strong { ds::weight::BOLD } else { ds::weight::MEDIUM });
     let mut job = egui::text::LayoutJob::simple_singleline(it.title.to_string(), font, ink);
     job.wrap = egui::text::TextWrapping::truncate_at_width(tend - tx);
     let g = ui.painter().layout_job(job);
+    parity::mark(ui, "sidebar.row.title", egui::Rect::from_min_size(pos2(tx, top + 10.0 - g.size().y / 2.0), g.size()));
     ui.painter().galley(pos2(tx, top + 10.0 - g.size().y / 2.0), g, ink);
     // the preview line: 20 pt, the signal at its end
     let cy = top + 22.0 + 10.0;
@@ -2414,6 +2446,7 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
         job.append(&text.split_whitespace().collect::<Vec<_>>().join(" "), 0.0, fmt(small, p.muted_fg));
         job.wrap = egui::text::TextWrapping::truncate_at_width(pend - tx);
         let g = ui.painter().layout_job(job);
+        parity::mark(ui, "sidebar.row.preview", egui::Rect::from_min_size(pos2(tx, cy - g.size().y / 2.0), g.size()));
         ui.painter().galley(pos2(tx, cy - g.size().y / 2.0), g, p.muted_fg);
     }
     if let Some((v, c)) = it.progress {
@@ -3722,7 +3755,7 @@ impl App {
                     .filter(|h| !h.is_empty())
                     .collect();
                 let waiting: std::collections::HashSet<&str> = self.waits.iter().filter(|w| w.book_id == room.room_id).map(|w| w.thread.as_str()).collect();
-                let lines = inbox_lines(&room, &me, &handles, &waiting);
+                let lines = inbox_lines(&room, &me, &handles, &waiting, &sending_at(&self.outbox, &room.room_id));
                 let (n_you, n_done) = (lines.iter().filter(|r| r.for_you).count(), lines.iter().filter(|r| r.done).count());
                 // inboxChips: "Pra você" and "Done" only with threads, "Todas" always; a chip gone hands over
                 let mut chips = vec![];
@@ -3791,6 +3824,7 @@ impl App {
                         row = row.union(cell);
                         let on = self.filter == *key;
                         let resp = ui.interact(cell, egui::Id::new(("inbox_chip", *key)), Sense::click()).on_hover_cursor(ptr);
+                        self.hits.insert(format!("filter_{key}"), cell); // probes: filter_you, filter_all, filter_done
                         let (fill, ink) = if on {
                             (p.foreground, p.background)
                         } else if resp.hovered() {
@@ -3957,8 +3991,9 @@ impl App {
                         }
                     })
                     .collect();
-                // inboxOrder: what needs you on top, then the latest first
-                rows.sort_by(|a, b| (b.need && !b.done).cmp(&(a.need && !a.done)).then(b.at.cmp(&a.at)));
+                // inboxOrder (#961): the latest interaction first, like a messenger; nothing pins a row (what waits on
+                // you shows in its badge)
+                rows.sort_by(|a, b| inbox_order(a, b));
                 egui::ScrollArea::vertical().id_salt("epics").auto_shrink(false).show(&mut mid_ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     if rows.is_empty() {
@@ -6666,7 +6701,7 @@ mod tests {
         }))
         .unwrap();
         let waiting: std::collections::HashSet<&str> = ["e"].into_iter().collect();
-        let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &waiting);
+        let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &waiting, &Default::default());
         let you: Vec<&str> = rows.iter().filter(|r| r.for_you).map(|r| r.id.as_str()).collect();
         assert_eq!(you, ["a", "b", "e"], "wrote, @ed or waited on; a quiet one and a done one are not for you");
         assert!(rows[3].done && rows[4].need);
@@ -6694,13 +6729,48 @@ mod tests {
         let why = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let for_you = [("a".to_string(), why(&["mentioned"])), ("b".to_string(), why(&["agent"])), ("c".to_string(), why(&["wrote"]))];
         room.live = Some(crate::live::Extra { for_you: for_you.into_iter().collect(), ..Default::default() });
-        let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &Default::default());
+        let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &Default::default(), &Default::default());
         let you: Vec<&str> = rows.iter().filter(|r| r.for_you).map(|r| r.id.as_str()).collect();
         assert_eq!(you, ["a", "b"], "the state's forYou counts; a done thread stays out");
         assert!(!rows[0].mention, "a mention read already: no @");
         room.live.as_mut().unwrap().unread.insert("a".into());
-        let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &Default::default());
+        let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &Default::default(), &Default::default());
         assert!(rows[0].mention && !rows[1].mention, "unread and mentioned (from forYou): the @, as the web's mentionedNow");
+    }
+
+    #[test]
+    fn rows_go_by_the_latest_interaction_and_waiting_pins_nothing() {
+        // web #961's scenario: an agent writes in a, someone in b, I write in c; d waits on me but is the oldest;
+        // e's loaded window is stale (the server's `last` is newer); f has my send the room has not echoed yet
+        let room: crate::api::Room = serde_json::from_value(serde_json::json!({
+            "room_id": "r", "title": "R",
+            "epics": [
+                {"id": "a", "title": "A", "status": "doing"},
+                {"id": "b", "title": "B", "status": "doing"},
+                {"id": "c", "title": "C", "status": "doing"},
+                {"id": "d", "title": "D", "status": "doing"},
+                {"id": "e", "title": "E", "status": "doing", "last": 1796127180000.0},
+                {"id": "f", "title": "F", "status": "doing", "created": 1795564800.0}
+            ],
+            "messages": [
+                {"id": 1, "at": "2026-12-01T09:00:00Z", "epic_id": "d", "from": "Bia <bia@x.test>", "text": "@ana preciso de você"},
+                {"id": 2, "at": "2026-12-01T10:00:00Z", "epic_id": "a", "from": "Ana <ana@x.test>", "by_agent": true, "text": "rodei"},
+                {"id": 3, "at": "2026-12-01T11:00:00Z", "epic_id": "b", "from": "Bia <bia@x.test>", "text": "vi"},
+                {"id": 4, "at": "2026-12-01T12:00:00Z", "epic_id": "c", "from": "Ana <ana@x.test>", "text": "fechado"},
+                {"id": 5, "at": "2026-11-20T08:00:00Z", "epic_id": "e", "from": "Bia <bia@x.test>", "text": "antigo"}
+            ]
+        }))
+        .unwrap();
+        let waiting: std::collections::HashSet<&str> = ["d"].into_iter().collect();
+        let sending: std::collections::HashMap<String, i64> = [("f".to_string(), 1796137200000)].into_iter().collect(); // 2026-12-01T15:00Z
+        let mut rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &waiting, &sending);
+        rows.sort_by(super::inbox_order);
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        // f (my un-echoed send, 15:00), e (server last, 12:13), c (12:00), b (11:00), a (10:00), d (09:00, waits on me)
+        assert_eq!(ids, ["f", "e", "c", "b", "a", "d"]);
+        assert!(rows[5].need, "what waits on you stays at its time, marked by its badge");
+        assert_eq!(super::row_at(None, None, Some(1795564800.0), None), 1795564800000, "created in seconds reads as ms");
+        assert_eq!(super::row_at(None, None, None, None), 0);
     }
 
     #[test]
@@ -6711,7 +6781,7 @@ mod tests {
         }))
         .unwrap();
         room.live = Some(crate::live::Extra { counts: [("a".to_string(), 3)].into_iter().collect(), ..Default::default() });
-        let rows = super::inbox_lines(&room, "ana@x.test", &[], &Default::default());
+        let rows = super::inbox_lines(&room, "ana@x.test", &[], &Default::default(), &Default::default());
         assert!(rows[0].last.is_none());
         assert_eq!((rows[0].unloaded, rows[0].at), (3, 1700000900000), "counts says 3, the time is epic.last");
     }

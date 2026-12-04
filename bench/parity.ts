@@ -54,9 +54,9 @@ const PT = { locale: "pt-BR", timezoneId: Intl.DateTimeFormat().resolvedOptions(
 // a room of its own: an agent's message, then ana's (the newest row: a person's, with its header); a --keep'd Worker
 // keeps it between runs
 const seedFile = join(ROOT, "bench/out/parity-seed.json");
-let seed: { room: string; home: string; personFile: string } | null = existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, "utf8")) : null;
+let seed: { room: string; home: string; personFile: string; threads?: string[] } | null = existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, "utf8")) : null;
 const rooms = async () => ((await (await fetch(`${base}/api/me`)).json()) as any).books ?? [];
-if (!seed || !(await rooms()).some((b: any) => b.id === seed!.room)) {
+if (!seed || !seed.threads || !(await rooms()).some((b: any) => b.id === seed!.room)) {
   const ctx0 = await browser.newContext(PT);
   await ctx0.addCookies([{ name: "vb_lang", value: "pt", url: base }]);
   const page0 = await ctx0.newPage();
@@ -64,12 +64,18 @@ if (!seed || !(await rooms()).some((b: any) => b.id === seed!.room)) {
   const room = await newRoom("Sala de paridade");
   const token = await agentToken();
   await agent(token, "post", { room_id: room, thread: "main", text: "Bom dia! A revisão está pronta." });
+  // the sidebar's rows (inbox): three threads, each newer than the one before — one only made, one where ana wrote,
+  // one made last — so both sides list them by the latest interaction, newest first (#961): Plano, Revisão, Ideias
+  const threads = ["c0ffee01", "c0ffee02", "c0ffee03"];
+  await commands(room, [{ t: "epic", id: threads[0], title: "Ideias soltas" }]);
+  await commands(room, [{ t: "epic", id: threads[1], title: "Revisão do layout" }, say(threads[1], "Subi os ajustes do espaçamento.")]);
+  await commands(room, [{ t: "epic", id: threads[2], title: "Plano da semana" }]);
   await commands(room, [say("main", "Tudo certo por aqui. Mando o resumo da paridade agora.")]);
   const person = (await agentToken("person offline_access").catch(() => null)) ?? { access_token: token };
   const home = join(ROOT, "bench/out/parity-home");
   const personFile = writeHome(home, token, person);
   await ctx0.close();
-  seed = { room, home, personFile };
+  seed = { room, home, personFile, threads };
   writeFileSync(seedFile, JSON.stringify(seed));
 }
 const S = seed!;
