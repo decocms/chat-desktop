@@ -487,24 +487,43 @@ pub fn place_traffic_lights() {
     }
 }
 /// `decochat://` links (Info.plist's CFBundleURLTypes): LaunchServices sends them as a GetURL Apple Event, at launch
-/// and to the running app. winit 0.30 has no event for it, so this handler takes them. It is registered before the
-/// event loop runs, or the link that launched the app would arrive before anyone listens.
+/// and to the running app. winit 0.30 has no event for it, so a handler of ours takes them. Apple's rule: install it
+/// in applicationWillFinishLaunching (AppKit's own handlers are in by then and would replace an earlier one; the launch
+/// link comes after it). winit owns the app delegate, so `main` subscribes to that notification before the event loop
+/// runs, and the handler installs itself when it comes.
 pub fn url_events_start() {
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::{msg_send, sel};
+    use objc2_foundation::NSString;
+    let Some(cls) = AnyClass::get(c"NSNotificationCenter") else { return };
+    let handler = url_handler::Handler::new();
+    let name = NSString::from_str("NSApplicationWillFinishLaunchingNotification");
+    // SAFETY: defaultCenter is a class method returning the shared center; willFinishLaunching: is a method of
+    // `handler` taking the NSNotification; a nil object means "from any sender".
+    unsafe {
+        let center: *mut AnyObject = msg_send![cls, defaultCenter];
+        if let Some(center) = center.as_ref() {
+            let () = msg_send![center, addObserver: &*handler, selector: sel!(willFinishLaunching:), name: &*name, object: None::<&AnyObject>];
+        }
+    }
+    std::mem::forget(handler); // neither the center nor the event manager retains it: it lives as long as the app
+}
+
+/// The GetURL handler on NSAppleEventManager: `handler` gets every `decochat://` link from now on.
+fn install_get_url(handler: &url_handler::Handler) {
     use objc2::runtime::{AnyClass, AnyObject};
     use objc2::{msg_send, sel};
     // kInternetEventClass and kAEGetURL are both 'GURL'
     const GURL: u32 = u32::from_be_bytes(*b"GURL");
     let Some(cls) = AnyClass::get(c"NSAppleEventManager") else { return };
-    let handler = url_handler::Handler::new();
     // SAFETY: sharedAppleEventManager is a class method returning the shared instance; the selector names a method
     // of `handler` with the (event, reply) signature AppKit calls; FourCharCodes are unsigned ints, as u32.
     unsafe {
         let manager: *mut AnyObject = msg_send![cls, sharedAppleEventManager];
         if let Some(manager) = manager.as_ref() {
-            let () = msg_send![manager, setEventHandler: &*handler, andSelector: sel!(handleGetURLEvent:withReplyEvent:), forEventClass: GURL, andEventID: GURL];
+            let () = msg_send![manager, setEventHandler: handler, andSelector: sel!(handleGetURLEvent:withReplyEvent:), forEventClass: GURL, andEventID: GURL];
         }
     }
-    std::mem::forget(handler); // the manager doesn't retain its handler: this one lives as long as the app
 }
 
 mod url_handler {
@@ -522,9 +541,15 @@ mod url_handler {
         unsafe impl NSObjectProtocol for Handler {}
 
         impl Handler {
+            /// AppKit's default event handlers are in: ours replaces its GetURL one (see url_events_start).
+            #[unsafe(method(willFinishLaunching:))]
+            fn will_finish_launching(&self, _note: &AnyObject) {
+                super::install_get_url(self);
+            }
+
             /// The link (the event's direct object) goes to the next frame (applinks::opened, which checks it).
             #[unsafe(method(handleGetURLEvent:withReplyEvent:))]
-            fn handle(&self, event: &AnyObject, _reply: &AnyObject) {
+            fn handle(&self, event: &AnyObject, _reply: Option<&AnyObject>) {
                 const DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
                 // SAFETY: NSAppleEventDescriptor's paramDescriptorForKeyword: (AEKeyword) and stringValue.
                 let url: Option<Retained<NSString>> = unsafe {
