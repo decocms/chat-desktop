@@ -23,7 +23,7 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
 - The version is `Cargo.toml`'s, and it is the deco.chat version people see (Info.plist's CFBundleShortVersionString,
   `DECO_CHAT_APP_VERSION` on Windows/Linux; the core compares it). It must be above the newest deco.chat
   (`https://chat.decocms.com/api/tray/latest`), or the run fails: installed apps would never update to it. The line
-  goes on from deco.chat 1.10.44 (the last one built by decocms/chat as `tray-v1.10.44`).
+  goes on from deco.chat 1.10.59 (the last one built by decocms/chat as `tray-v1.10.59`).
 - Beside the executable: the `deco-chat` CLI (decocms/chat's npm package `@decocms/chat`, its `cli.mjs` checked
   against the registry's sha512 and compiled with `bun build --compile` for the target) and herdr-core `hc` (pinned
   version + SHA-256), both from `scripts/bins.ts` (`bun scripts/bins.ts [<triple>] [<CLI version>]` → `target/bins/`).
@@ -60,7 +60,7 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   or chat.decocms.com/download. Those live in decocms/chat (core): changing them is a PR there.
 
 The first release from here (1.11.0) waits for decocms/chat's side (the PR that makes `/api/tray/latest` read this
-repo and `setup.sh` download from its links, and the CLI 1.10.45 it publishes): merge and deploy that first, then
+repo and `setup.sh` download from its links, and the CLI 1.10.60 it publishes): merge and deploy that first, then
 the version bump here. Published before it, the release reaches nobody (the server still reads only decocms/chat)
 and carries the older CLI.
 
@@ -544,7 +544,7 @@ In this repo:
   automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. A local
   `scripts/bundle.sh` without `APP_CLI` (and `cargo run`) has no CLI inside, so no menu bar icon: only the deco.chat app has one. The
   release (`.github/workflows/release.yml`) is checked by its dry run on pull requests (four builds, nothing published);
-  its first publish, an update from 1.10.44 to it and an automatic CLI patch (schedule → bot commit → release) were not run before the merge (the patch rules are unit tests: `scripts/plan.test.ts`).
+  its first publish, an update from 1.10.59 to it and an automatic CLI patch (schedule → bot commit → release) were not run before the merge (the patch rules are unit tests: `scripts/plan.test.ts`).
   An app opened by an update (setup.sh's `open`, "Reabrir") shows its window, as a first install does.
 - Browser do agent: view-only (no clicks or typing into the tab), one tab (the newest call's), no agent name (the hub
   knows only the agent id), and a headed Chrome renders no frames for a tab behind another or a minimized window (the

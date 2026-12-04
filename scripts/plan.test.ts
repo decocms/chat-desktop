@@ -10,19 +10,19 @@ const base: Facts = {
   cargo: "1.11.0",
   tags: new Set(["v0.4.1"]),
   latest: null,
-  npmCli: "1.10.45",
+  npmCli: "1.10.60",
   cliInput: "",
-  served: "1.10.44",
+  served: "1.10.59",
   recentFailure: false,
 };
 const f = (o: Partial<Facts>): Facts => ({ ...base, ...o });
-// The schedule, after 1.11.0 went out with CLI 1.10.45.
+// The schedule, after 1.11.0 went out with CLI 1.10.60.
 const released: Partial<Facts> = {
   event: "schedule",
   mode: "cli-patch",
   dryRun: false,
   tags: new Set(["v0.4.1", "v1.11.0"]),
-  latest: { version: "1.11.0", cli: "1.10.45" },
+  latest: { version: "1.11.0", cli: "1.10.60" },
   served: "1.11.0",
 };
 
@@ -35,7 +35,7 @@ test("versions", () => {
 
 test("a push with a new Cargo.toml version publishes it, with npm's latest CLI", () => {
   const p = decide(f({}));
-  expect(p).toMatchObject({ version: "1.11.0", cli: "1.10.45", build: true, publish: true, bump: false });
+  expect(p).toMatchObject({ version: "1.11.0", cli: "1.10.60", build: true, publish: true, bump: false });
   expect(p.error).toBeUndefined();
 });
 
@@ -54,40 +54,40 @@ test("workflow_dispatch publishes only from main, a new version, without dry_run
   expect(decide(f({ event: "workflow_dispatch" }))).toMatchObject({ build: true, publish: false });
   expect(decide(f({ event: "workflow_dispatch", dryRun: false, onMain: false })).error).toContain("main");
   expect(decide(f({ event: "workflow_dispatch", dryRun: false, tags: new Set(["v1.11.0"]) })).error).toContain("exists");
-  expect(decide(f({ event: "workflow_dispatch", dryRun: false, cliInput: "1.10.44" }))).toMatchObject({ publish: true, cli: "1.10.44" });
+  expect(decide(f({ event: "workflow_dispatch", dryRun: false, cliInput: "1.10.59" }))).toMatchObject({ publish: true, cli: "1.10.59" });
 });
 
 test("cli-patch: a newer CLI on npm releases the next patch with it, and commits the version", () => {
-  const p = decide(f({ ...released, npmCli: "1.10.46" }));
-  expect(p).toMatchObject({ version: "1.11.1", cli: "1.10.46", build: true, publish: true, bump: true });
-  expect(decide(f({ ...released, event: "repository_dispatch", npmCli: "1.10.46" }))).toMatchObject({ version: "1.11.1", publish: true });
+  const p = decide(f({ ...released, npmCli: "1.10.61" }));
+  expect(p).toMatchObject({ version: "1.11.1", cli: "1.10.61", build: true, publish: true, bump: true });
+  expect(decide(f({ ...released, event: "repository_dispatch", npmCli: "1.10.61" }))).toMatchObject({ version: "1.11.1", publish: true });
 });
 
 test("cli-patch: the same CLI, or an older one, does nothing (no release loop)", () => {
-  expect(decide(f({ ...released, npmCli: "1.10.45" }))).toMatchObject({ build: false, publish: false });
-  expect(decide(f({ ...released, npmCli: "1.10.44" }))).toMatchObject({ build: false, publish: false });
+  expect(decide(f({ ...released, npmCli: "1.10.60" }))).toMatchObject({ build: false, publish: false });
+  expect(decide(f({ ...released, npmCli: "1.10.59" }))).toMatchObject({ build: false, publish: false });
   // After the patch: its release.json has the new CLI, so the next check is quiet.
-  const after = { ...released, cargo: "1.11.1", tags: new Set(["v1.11.0", "v1.11.1"]), latest: { version: "1.11.1", cli: "1.10.46" } };
-  expect(decide(f({ ...after, npmCli: "1.10.46" })).build).toBe(false);
+  const after = { ...released, cargo: "1.11.1", tags: new Set(["v1.11.0", "v1.11.1"]), latest: { version: "1.11.1", cli: "1.10.61" } };
+  expect(decide(f({ ...after, npmCli: "1.10.61" })).build).toBe(false);
 });
 
 test("cli-patch: a next number already tagged (a race) does nothing", () => {
-  expect(decide(f({ ...released, npmCli: "1.10.46", tags: new Set(["v1.11.0", "v1.11.1"]) }))).toMatchObject({ build: false });
+  expect(decide(f({ ...released, npmCli: "1.10.61", tags: new Set(["v1.11.0", "v1.11.1"]) }))).toMatchObject({ build: false });
 });
 
 test("cli-patch: a version raised by hand and not released yet wins", () => {
-  const p = decide(f({ ...released, cargo: "1.12.0", npmCli: "1.10.46" }));
+  const p = decide(f({ ...released, cargo: "1.12.0", npmCli: "1.10.61" }));
   expect(p).toMatchObject({ build: false, publish: false });
   expect(p.why).toContain("1.12.0");
   expect(p.error).toBeUndefined();
 });
 
 test("cli-patch by hand releases an unreleased Cargo.toml version as it is (the bot's commit whose release failed)", () => {
-  const stuck = { ...released, cargo: "1.11.1", npmCli: "1.10.46" };
+  const stuck = { ...released, cargo: "1.11.1", npmCli: "1.10.61" };
   expect(decide(f(stuck)).build).toBe(false);
   expect(decide(f({ ...stuck, event: "workflow_dispatch", dryRun: false }))).toMatchObject({
     version: "1.11.1",
-    cli: "1.10.46",
+    cli: "1.10.61",
     build: true,
     publish: true,
     bump: false,
@@ -96,22 +96,22 @@ test("cli-patch by hand releases an unreleased Cargo.toml version as it is (the 
 });
 
 test("cli-patch: nothing before the first release with a release.json", () => {
-  expect(decide(f({ ...released, latest: null, npmCli: "1.10.46" })).build).toBe(false);
-  expect(decide(f({ ...released, latest: { version: "0.4.1", cli: "" }, npmCli: "1.10.46" })).build).toBe(false);
+  expect(decide(f({ ...released, latest: null, npmCli: "1.10.61" })).build).toBe(false);
+  expect(decide(f({ ...released, latest: { version: "0.4.1", cli: "" }, npmCli: "1.10.61" })).build).toBe(false);
 });
 
 test("cli-patch: after an automatic failure it waits for a person; by hand it still runs", () => {
-  const p = decide(f({ ...released, npmCli: "1.10.46", recentFailure: true }));
+  const p = decide(f({ ...released, npmCli: "1.10.61", recentFailure: true }));
   expect(p.build).toBe(false);
   expect(p.warning).toBeTruthy();
-  expect(decide(f({ ...released, event: "workflow_dispatch", dryRun: false, npmCli: "1.10.46", recentFailure: true }))).toMatchObject({
+  expect(decide(f({ ...released, event: "workflow_dispatch", dryRun: false, npmCli: "1.10.61", recentFailure: true }))).toMatchObject({
     publish: true,
     bump: true,
   });
 });
 
 test("cli-patch: a blip (npm or the site) skips without failing the run", () => {
-  for (const o of [{ npmCli: "" }, { npmCli: "1.10.46", served: "" }]) {
+  for (const o of [{ npmCli: "" }, { npmCli: "1.10.61", served: "" }]) {
     const p = decide(f({ ...released, ...o }));
     expect(p.build).toBe(false);
     expect(p.error).toBeUndefined();
@@ -119,7 +119,7 @@ test("cli-patch: a blip (npm or the site) skips without failing the run", () => 
 });
 
 test("cli-patch by hand: a dry run builds the patch and publishes nothing; publishing only from main", () => {
-  const by = { ...released, event: "workflow_dispatch", npmCli: "1.10.46" };
+  const by = { ...released, event: "workflow_dispatch", npmCli: "1.10.61" };
   expect(decide(f({ ...by, dryRun: true }))).toMatchObject({ version: "1.11.1", build: true, publish: false, bump: false });
   expect(decide(f({ ...by, dryRun: false, onMain: false })).error).toContain("main");
 });

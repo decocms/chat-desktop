@@ -25,7 +25,7 @@ The installer isn't signed yet, so SmartScreen will warn: choose "More info" →
 WebView2 runtime, which Windows 11 already includes.
 
 Then sign in with your deco account. Every system's files (and their SHA256SUMS) are on the
-[releases page](https://github.com/decocms/chat-desktop/releases) (up to 1.10.44: [decocms/chat's](https://github.com/decocms/chat/releases)). What works where: AGENTS.md, "Known limits".
+[releases page](https://github.com/decocms/chat-desktop/releases) (up to 1.10.59: [decocms/chat's](https://github.com/decocms/chat/releases)). What works where: AGENTS.md, "Known limits".
 
 ## Build from source
 ```bash
