@@ -133,6 +133,8 @@ enum Ev {
     Spec { name: String, key: Option<String>, r: Result<serde_json::Value, String> },
     File { key: Option<String>, r: Result<String, String> },
     Error(String),
+    /// The open room refused you (live.rs `Out::NoAccess`): the room's screen says so instead of its skeleton.
+    NoAccess(String),
     /// A command the live room took (its method).
     Done(String),
     /// A room's agents changed ("*" = any): People reads them again.
@@ -222,6 +224,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Presence { people, all } => Ev::Presence(people, all),
                     live::Out::Folders(f) => Ev::Folders(f),
                     live::Out::Error(e) => Ev::Error(e),
+                    live::Out::NoAccess(r) => Ev::NoAccess(r),
                     live::Out::Done(m) => Ev::Done(m),
                     live::Out::Agents(b) => Ev::Agents(b),
                     live::Out::Online(on) => Ev::Online(on),
@@ -474,6 +477,8 @@ struct App {
     inbox_query: String,
     show_doc: bool,
     error: Option<String>,
+    /// The room that refused you (`Ev::NoAccess`), until it opens or another room does.
+    no_access: Option<String>,
     sending: bool,
     screenshot: Option<(String, Instant)>,
     /// The room app open over the doc pane; its webview lives only while this is Some.
@@ -719,6 +724,7 @@ impl App {
             inbox_query: String::new(),
             show_doc: std::env::var("DECO_DOC").as_deref() != Ok("0"),
             error: None,
+            no_access: None,
             sending: false,
             screenshot: std::env::var("DECO_SCREENSHOT").ok().map(|p| (p, Instant::now())),
             app: None,
@@ -916,8 +922,9 @@ impl App {
     /// an http(s) URL opens in the browser (the web's safeOpenLink).
     /// ponytail: `#m<id>` (a message) and `#doc:<epic>` go to the thread view only; scroll-to-message when asked.
     fn card_link(&mut self, url: &str) {
-        // an app link's chip: its room, thread or message here, not the browser
-        if let Some(place) = url.strip_prefix(applinks::HREF).and_then(applinks::parse) {
+        // a link to this app (its chip, or the plain URL while the chip's answer is on its way or failed): its room,
+        // thread or message here, not the browser; a room that refuses you says so here (no_access_ui)
+        if let Some(place) = applinks::parse(url.strip_prefix(applinks::HREF).unwrap_or(url)) {
             self.open_room(&place.room);
             self.go(place.thread.map_or(View::Main, View::Epic));
             self.scroll_to = place.message.map(|m| (m, Instant::now()));
@@ -1143,7 +1150,7 @@ impl App {
                 Ev::Room(r) if self.room_id.as_deref() != Some(&r.room_id) => self.cache.put(r, true), // a warm room
                 Ev::Room(r) => {
                     self.room = Some(r);
-                    self.error = None;
+                    (self.error, self.no_access) = (None, None);
                     if let Some(name) = self.auto_app.take() {
                         self.open_app(&name);
                     }
@@ -1218,6 +1225,7 @@ impl App {
                     self.login.waiting = false;
                     self.login.error = Some(e);
                 }
+                Ev::NoAccess(r) => self.no_access = Some(r),
                 Ev::Error(e) => {
                     self.sending = false;
                     if self.app.as_ref().is_some_and(|a| a.html.is_none()) {
@@ -3700,8 +3708,10 @@ impl App {
         let Some(room) = self.room.clone() else {
             let title = self.room_id.as_ref().and_then(|id| self.rooms.iter().find(|r| &r.room_id == id)).map(|r| r.title.clone()).unwrap_or_default();
             egui::CentralPanel::default().frame(Frame::new().fill(p.background).inner_margin(Margin::symmetric(24, 0))).show(ui, |ui| {
-                if self.room_id.is_some() {
-                    skeleton::messages(ui.painter(), ui.max_rect(), &title, skeleton::ink(ui.ctx(), p), p);
+                match &self.room_id {
+                    Some(id) if self.no_access.as_ref() == Some(id) => no_access_ui(ui, id, p),
+                    Some(_) => skeleton::messages(ui.painter(), ui.max_rect(), &title, skeleton::ink(ui.ctx(), p), p),
+                    None => {}
                 }
             });
             return;
@@ -4621,6 +4631,24 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
         ui.painter().rect_filled(resp.rect, radius::XL, p.accent.gamma_multiply(0.5));
     }
     resp
+}
+
+/// A room that refused you (a link to a closed room, or to none): the web's access page in short. Asking to join stays
+/// on the web (its page has the invite and request flows), so the button opens the room there.
+fn no_access_ui(ui: &mut egui::Ui, room: &str, p: &Palette) {
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() / 2.0 - 90.0).max(24.0));
+        let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+        icons::paint(ui.painter(), r, Icon::Lock, 28.0, p.muted_fg);
+        ui.add_space(12.0);
+        ui.label(RichText::new(i18n::tr("Você não está nesta sala")).size(16.0).color(p.foreground).strong());
+        ui.add_space(4.0);
+        ui.label(RichText::new(i18n::tr("Ela é fechada, ou o link está errado. Peça acesso no navegador: quem está nela libera.")).color(p.muted_fg));
+        ui.add_space(16.0);
+        if ui.add(ds::button::Button::new(i18n::tr("Pedir acesso no navegador"))).clicked() {
+            let _ = open_url(&format!("{}/b/{room}", jobs::origin()));
+        }
+    });
 }
 
 /// `png` scaled into `r` (pixels) of `img`, only its part inside `clip`.
