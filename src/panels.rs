@@ -393,6 +393,21 @@ impl App {
         });
     }
 
+    /// The foot's update card when it is up (main.rs `update_row_shown`): its words, and the core's item id when it is
+    /// the core's update line (a click goes to the core), None for this app's own update (selfupdate.rs).
+    pub(crate) fn foot_update(&self) -> Option<(crate::selfupdate::Row, Option<String>)> {
+        foot_update_text(self.tray.as_ref().map_or(&[], |t| &t.menu[..]), || self.selfupdate.as_ref().and_then(|u| u.row()))
+    }
+
+    /// A click on the update card outside a room's foot: as main.rs `sidebar_foot`'s (the core's line, else this app's).
+    pub(crate) fn foot_update_click(&mut self, ctx: &egui::Context, core: Option<String>) {
+        match (core, self.tray.as_mut(), &self.selfupdate) {
+            (Some(id), Some(t), _) => t.click(&id),
+            (None, _, Some(u)) => u.click(ctx),
+            _ => {}
+        }
+    }
+
     /// The home (web HomeDesk, the desktop's `/`): a 272 px sidebar ("Mensagens diretas" with + for a new message, Caixa
     /// de entrada with what waits on you, Você, and you at the foot), the 52 px bar with "Buscar salas, conversas e
     /// arquivos…" (⌘K), a 420 px column with the ask box ("O que vamos resolver?") over the Inbox's tabs (Pra você,
@@ -407,13 +422,18 @@ impl App {
         painter.rect_filled(side, egui::CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 }, p.sidebar);
         painter.vline(side.right(), side.y_range(), Stroke::new(1.0, p.border));
         let (l, r) = (side.left() + 9.0, side.right() - 8.0);
-        let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 60.0), pos2(r, full.bottom() - 8.0));
+        // the foot: you, and over you in the same card the update card when there is one (the room foot's place)
+        let update = self.foot_update();
+        let foot = home_foot_rect(l, r, full.bottom(), update.is_some());
         // DmNav: the same sidebar a DM shows (main.rs `dm_nav`), the Caixa de entrada selected
         self.dm_nav(ui, egui::Rect::from_min_max(side.min, pos2(side.right(), foot.top() - 8.0)), None, p);
-        painter.rect_filled(foot, radius::SURFACE, p.muted);
-        crate::avatar::paint(ui.ctx(), &painter, egui::Rect::from_center_size(pos2(foot.left() + 28.0, foot.center().y), Vec2::splat(28.0)), &self.me);
-        painter.text(pos2(foot.left() + 52.0, foot.center().y - 8.0), Align2::LEFT_CENTER, &self.me, FontId::proportional(14.0), p.foreground);
-        painter.text(pos2(foot.left() + 52.0, foot.center().y + 9.0), Align2::LEFT_CENTER, tr("Online"), FontId::proportional(12.0), p.muted_fg);
+        let row = home_foot(ui, foot, "home_update_row", &self.me, update.as_ref().map(|u| &u.0), p);
+        if let Some(r) = row {
+            self.hits.insert("update_row".into(), r.rect);
+            if r.clicked() {
+                self.foot_update_click(ui.ctx(), update.and_then(|u| u.1));
+            }
+        }
         // the bar: the search (opens ⌘K)
         let bar = egui::Rect::from_min_max(pos2(side.right(), full.top()), pos2(full.right(), full.top() + 52.0));
         painter.hline(bar.x_range(), bar.bottom(), Stroke::new(1.0, p.border));
@@ -2042,6 +2062,57 @@ impl App {
     }
 }
 
+/// The update card's words (web UpdateRow): the core's update line when its menu has one a click acts on (tray.rs
+/// `update_item`), else this app's own update row (`own`, selfupdate.rs). With the core's item id.
+pub(crate) fn foot_update_text(menu: &[crate::tray::Item], own: impl FnOnce() -> Option<crate::selfupdate::Row>) -> Option<(crate::selfupdate::Row, Option<String>)> {
+    match crate::tray::update_item(menu) {
+        Some(i) => Some((crate::selfupdate::Row { title: tr("Nova versão").into(), sub: tr("Clique pra atualizar").into(), clickable: true, hover: String::new() }, Some(i.id.clone()))),
+        None => own().map(|r| (r, None)),
+    }
+}
+
+/// The home's foot card: 60 pt for you at the bottom, and 50 more over it when the update card is up (as a room's foot).
+pub(crate) fn home_foot_rect(l: f32, r: f32, bottom: f32, update: bool) -> egui::Rect {
+    egui::Rect::from_min_max(pos2(l, bottom - 8.0 - 60.0 - if update { 50.0 } else { 0.0 }), pos2(r, bottom - 8.0))
+}
+
+/// Draws the home's foot in `foot` (home_foot_rect): the muted card, the update card first when `update` is up (main.rs
+/// `sidebar_foot`'s look: brand lime, 4 pt in, 48 tall, the refresh tile, title over sub), then you (photo, name,
+/// Online) in the bottom 60. The update card's response, when drawn; `id` is its widget id (the home is drawn over the
+/// room's sidebar, which can draw this foot too).
+pub(crate) fn home_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, me: &str, update: Option<&crate::selfupdate::Row>, p: &Palette) -> Option<egui::Response> {
+    let painter = ui.painter().clone();
+    painter.rect_filled(foot, radius::SURFACE, p.muted);
+    let resp = update.map(|text| {
+        let row = egui::Rect::from_min_max(pos2(foot.left() + 4.0, foot.top() + 4.0), pos2(foot.right() - 4.0, foot.top() + 52.0));
+        let sense = if text.clickable { Sense::click() } else { Sense::hover() };
+        let mut resp = ui.interact(row, egui::Id::new(id), sense);
+        if text.clickable {
+            resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
+        if !text.hover.is_empty() {
+            resp = resp.ds_tooltip(&text.hover);
+        }
+        let fg = Color32::from_rgb(0x07, 0x40, 0x1a); // --vb-brand-foreground
+        let b = p.brand;
+        let dim = |c: u8| (c as f32 * 0.95) as u8; // hover:brightness-95
+        let bg = if resp.hovered() && text.clickable { Color32::from_rgb(dim(b.r()), dim(b.g()), dim(b.b())) } else { b };
+        painter.rect_filled(row, radius::MD, bg);
+        let tile = egui::Rect::from_center_size(pos2(row.left() + 10.0 + 14.0, row.center().y), Vec2::splat(28.0));
+        painter.rect_filled(tile, radius::MD, fg);
+        icons::paint(&painter, tile, Icon::Refresh, 16.0, p.brand);
+        let tx = tile.right() + 10.0;
+        painter.text(pos2(tx, row.center().y - 8.0), Align2::LEFT_CENTER, &text.title, crate::ds::body(crate::ds::weight::SEMIBOLD), fg);
+        painter.text(pos2(tx, row.center().y + 9.0), Align2::LEFT_CENTER, &text.sub, crate::ds::meta(), fg);
+        resp
+    });
+    let y = foot.bottom() - 30.0; // the middle of the bottom 60: where you sat before
+    crate::avatar::paint(ui.ctx(), &painter, egui::Rect::from_center_size(pos2(foot.left() + 28.0, y), Vec2::splat(28.0)), me);
+    painter.text(pos2(foot.left() + 52.0, y - 8.0), Align2::LEFT_CENTER, me, FontId::proportional(14.0), p.foreground);
+    painter.text(pos2(foot.left() + 52.0, y + 9.0), Align2::LEFT_CENTER, tr("Online"), FontId::proportional(12.0), p.muted_fg);
+    resp
+}
+
 /// ✓'s request: one wait (`/api/waits/resolve {book_id, ref}`) or several (`/api/waits/resolve-many {items}`).
 fn resolve_request(items: &[inbox::Clear]) -> (&'static str, Value) {
     match items {
@@ -2116,4 +2187,69 @@ fn paint_cover(ui: &egui::Ui, t: &TextureHandle, r: egui::Rect) {
     let (a, b) = (s.x / s.y, r.width() / r.height());
     let (u, v) = if a > b { (b / a, 1.0) } else { (1.0, a / b) };
     ui.painter().image(t.id(), r, egui::Rect::from_center_size(pos2(0.5, 0.5), vec2(u, v)), Color32::WHITE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The texts painted in a pass, with their centres.
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Pos2)> {
+        shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()).center())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Draws the home's foot as App::home does, from a core menu (bench/fake-core.sh's frame) and no own update.
+    fn home_with(menu: &str) -> (egui::Rect, Vec<(String, egui::Pos2)>, bool) {
+        let menu: Vec<crate::tray::Item> = serde_json::from_str(menu).unwrap();
+        let update = foot_update_text(&menu, || None);
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let foot = home_foot_rect(9.0, 264.0, 800.0, update.is_some());
+        let mut drawn = false;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            drawn = home_foot(ui, foot, "home_update_row", "ana@x.test", update.as_ref().map(|u| &u.0), &crate::theme::LIGHT).is_some();
+        });
+        out.textures_delta.clear();
+        assert_eq!(update.as_ref().and_then(|u| u.1.as_deref()), drawn.then_some("update"), "a click goes to the core's update item");
+        (foot, texts(&out.shapes), drawn)
+    }
+
+    #[test]
+    fn the_home_shows_the_update_card_over_you() {
+        let (foot, texts, drawn) = home_with(
+            r#"[{"id":"who","label":"ana@x.test","enabled":false},{"sep":true},{"id":"update","label":"Instalar atualização · deco.chat 9.9.9"},{"id":"open","label":"Abrir o deco.chat"}]"#,
+        );
+        assert!(drawn, "the core has an update line: the home draws the card");
+        let at = |s: &str| texts.iter().find(|(t, _)| t == s).map(|(_, p)| *p).unwrap_or_else(|| panic!("{s} not drawn: {texts:?}"));
+        let (card, you) = (at("Nova versão"), at("ana@x.test"));
+        assert!(at("Clique pra atualizar").y > card.y);
+        assert_eq!(foot.height(), 110.0, "60 for you + 50 for the card, as a room's foot");
+        assert!(foot.contains(card) && foot.contains(you), "both in the foot card");
+        assert!(card.y < you.y - 40.0, "the card sits over you, first in the foot");
+        assert!((foot.bottom() - 30.0 - 8.0 - you.y).abs() < 1.0, "you stay where you were: 8 over the middle of the bottom 60");
+    }
+
+    #[test]
+    fn no_update_line_no_card() {
+        // "Procurar atualizações" and "Instalando…" are not lines a click acts on (tray.rs update_item)
+        for line in [r#"{"id":"check","label":"Procurar atualizações"}"#, r#"{"id":"update","label":"Instalando atualização…","enabled":false}"#] {
+            let (foot, texts, drawn) = home_with(&format!("[{line}]"));
+            assert!(!drawn && foot.height() == 60.0, "{line}");
+            assert!(!texts.iter().any(|(t, _)| t == "Nova versão"));
+        }
+    }
+
+    #[test]
+    fn the_apps_own_update_when_the_core_has_none() {
+        let own = crate::selfupdate::Row { title: "Nova versão".into(), sub: "Baixando… 40%".into(), clickable: false, hover: String::new() };
+        let (row, core) = foot_update_text(&[], || Some(own)).unwrap();
+        assert_eq!((row.sub.as_str(), core), ("Baixando… 40%", None), "selfupdate's row, its click is the app's");
+        assert!(foot_update_text(&[], || None).is_none());
+    }
 }
