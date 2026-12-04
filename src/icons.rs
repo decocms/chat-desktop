@@ -93,7 +93,7 @@ pub enum Icon {
     Target,
     /// book-open-01 (the rail's guide).
     BookOpen,
-    /// Untitled UI clock and eye: a thread's Fazendo and Requer ação (web room-sidebar/model.ts epicStatusLooks).
+    /// Untitled UI clock and eye: a thread's Fazendo and Em revisão (web room-sidebar/model.ts epicStatusLooks).
     Clock,
     Eye,
     /// untitled-ui globe-02 (a pinned site; the agent browser's live view).
