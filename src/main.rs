@@ -2555,18 +2555,19 @@ fn status_look(status: &str, p: &Palette) -> (Icon, Color32, Color32) {
 /// The thread's status pill (web room-sidebar/model.ts epicStatusLooks); a click opens the four states, each with its
 /// icon in its color (the web's status menu). "Feito" is one of them: no separate "Marcar feito" beside it.
 fn status_pill(ui: &mut egui::Ui, e: &Epic, hits: &mut Hits, p: &Palette) -> Option<TaskAct> {
-    const STATES: [(&str, &str); 4] = [("todo", "A fazer"), ("doing", "Fazendo"), ("review", "Requer ação"), ("done", "Feito")];
+    const STATES: [(&str, &str); 4] = [("todo", "A fazer"), ("doing", "Fazendo"), ("review", "Em revisão"), ("done", "Feito")];
     let current = if e.status == "dismissed" { "done" } else { e.status.as_str() };
     let label = i18n::tr(STATES.iter().find(|s| s.0 == current).map_or("A fazer", |s| s.1));
     let (icon, fg, bg) = status_look(current, p);
     let r = pill(ui, Some(icon), label, Some(Icon::ChevronDown), fg, bg, p);
     hits.insert("status_pill".into(), r.rect);
     let mut act = None;
-    ds::menu::Dropdown::new(&r).show(|m| {
-        m.label("Status");
+    // EpicActions: align="end", w-52, the "Status" heading text-xs muted
+    ds::menu::Dropdown::new(&r).align(ds::float::Align::End).width(208.0).show(|m| {
+        m.label_muted("Status");
         for (value, name) in STATES {
             let (icon, ink, _) = status_look(value, p);
-            let b = m.item(ds::menu::Item::new(i18n::tr(name)).icon(icon).icon_color(ink).current(value == current));
+            let b = m.item(ds::menu::Item::new(i18n::tr(name)).icon(icon).icon_color(ink).current(value == current).strong(value == current));
             hits.insert(format!("status_{value}"), b.rect);
             if b.clicked() && value != current {
                 act = Some(TaskAct::Status(value));
