@@ -220,15 +220,17 @@ pub(crate) fn field(ui: &mut egui::Ui, text: &mut String, hint: &str, id: &str, 
 
 impl App {
     /// A write as the person; the bench's probe records it instead (it never writes).
-    pub(crate) fn person_write(&mut self, kind: &'static str, what: String, f: impl FnOnce(&mut crate::person::Person) -> anyhow::Result<Value> + Send + 'static) {
+    /// False: a probe that doesn't write swallowed it (nothing will answer).
+    pub(crate) fn person_write(&mut self, kind: &'static str, what: String, f: impl FnOnce(&mut crate::person::Person) -> anyhow::Result<Value> + Send + 'static) -> bool {
         if let Some(p) = &self.probe {
             self.nav.swallowed = Some(format!("{kind} {what}"));
             if !crate::actions::probe_writes(&p.name) {
-                return;
+                return false;
             }
         }
         self.nav.busy = true;
         self.nav.jobs.write(Job::Write(kind), jobs::origin(), f);
+        true
     }
 
     /// Once a frame, before drawing: job answers, ⌘K, Esc.
@@ -239,6 +241,7 @@ impl App {
                 s.stop();
             }
         }
+        self.company_frame(ctx);
         for (job, r) in self.nav.jobs.drain() {
             match job {
                 Job::Upload(id) => self.comp.uploaded(id, r),
@@ -258,6 +261,8 @@ impl App {
                     });
                 }
                 Job::Write("reminder") => self.reminder_saved(r),
+                Job::Write("guide") => self.guide_opened(r),
+                Job::Write(kind @ ("org_rooms" | "org_join" | "org_seen")) => self.company_answered(kind, r),
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
                 Job::Write(kind @ ("room_read" | "room_tint" | "room_icon" | "room_title" | "room_archive" | "room_leave")) => self.room_wrote(kind, r),
                 Job::App(generation) => self.app_answered(generation, r),
@@ -323,7 +328,6 @@ impl App {
                                     self.tx.send(Cmd::Inbox).ok();
                                     match v["id"].as_str() {
                                         Some(id) => {
-                                            self.nav.home = false;
                                             self.open_room(id);
                                         }
                                         None => self.nav.notice = Some(tr("Pedido enviado. Se a pessoa aceitar, a conversa aparece aqui.").into()),
@@ -1053,6 +1057,11 @@ impl App {
             }
             if !matches!(c.kind, Kind::Task | Kind::Thread) {
                 crate::md::chat(ui, c.said(), p);
+                // a link in it: a bare hash (`#e…`, `#doc`, `#app:room/…`) is this row's room and thread
+                if let Some(href) = crate::md::take_click() {
+                    let (room, thread) = c.target();
+                    self.card_link_in(&href, Some((room, Some(thread))));
+                }
                 ui.add_space(16.0);
             }
             self.item_actions(ui, c, true);
@@ -1953,6 +1962,15 @@ impl App {
             }
             "app_card" => out(self.app.is_some() && self.nav.full, format!("app {}, full {}", self.app.is_some(), self.nav.full)),
             "home_view" => out(self.nav.home && (self.hits.contains_key("home_room") || self.hits.contains_key("home_list")), format!("home: {}", self.nav.home)),
+            "home_back" => {
+                let room = std::env::var("DECO_ROOM").ok();
+                out(!self.nav.home && self.room_id.is_some() && (room.is_none() || self.room_id == room), format!("home: {}, room {:?} (launched on {room:?})", self.nav.home, self.room_id))
+            }
+            "company_open" => {
+                let (ok, d) = self.company.probe();
+                out(ok && self.hits.contains_key("company_rooms"), d)
+            }
+            "home_forward" => out(self.nav.home, format!("home: {}, room under it {:?}", self.nav.home, self.room_id)),
             "new_room_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("room ")), format!("write: {:?}", self.nav.swallowed)),
             "new_dm_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("dm ")), format!("write: {:?}", self.nav.swallowed)),
             "people_copy_invite" => {

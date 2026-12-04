@@ -87,11 +87,6 @@ pub fn pin_app(r: &str) -> Option<(Option<String>, String)> {
     (tool_ok && (conn == "room" || hex12)).then(|| ((conn != "room").then(|| conn.to_string()), tool.to_string()))
 }
 
-/// app_open's card button links to `#app:room/<name>`.
-pub fn card_link(url: &str) -> Option<&str> {
-    url.strip_prefix("#app:room/").filter(|n| valid_name(n))
-}
-
 /// An app's HTML and its tool (the host context's `toolInfo.tool`): a room's `apps/<name>.html` (conn None), else
 /// the MCP app `name` of connection `conn`, as the person (`GET /api/books/<id>/connections/<cid>/ui?tool=`).
 pub fn fetch_app(c: &Client, origin: &str, room: &str, conn: Option<&str>, name: &str) -> Result<(String, serde_json::Value)> {
@@ -457,9 +452,6 @@ mod tests {
         assert_eq!((doc_height("[[app:room/x|P]]"), doc_height("[[app:room/x]]"), doc_height("[[app:room/x|g]]")), (240.0, 420.0, 680.0));
         assert_eq!(doc_resized(" [[app:room/x]]", 'g'), "[[app:room/x|g]]");
         assert_eq!(doc_resized("[[app:room/x|m]]", 'p'), "[[app:room/x|p]]");
-        assert_eq!(card_link("#app:room/topbar"), Some("topbar"));
-        assert_eq!(card_link("#app:room/../x y"), None);
-        assert_eq!(card_link("https://x"), None);
         assert_eq!(pin_app("painel"), Some((None, "painel".into())));
         assert_eq!(pin_app("room/painel"), Some((None, "painel".into())));
         assert_eq!(pin_app("0123456789ab/board_v2"), Some((Some("0123456789ab".into()), "board_v2".into())));
