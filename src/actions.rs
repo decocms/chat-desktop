@@ -32,7 +32,7 @@ const MORE: [&str; 24] = [
 const PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
 
 /// The room commands this module sends (an answer to one of them counts as done).
-pub const WRITES: [&str; 13] = ["msg", "react", "msg.edit", "msg.delete", "epic", "task.toggle", "task.add", "task.rename", "task.assign", "epic.status", "vote", "poll.close", "poll.create"];
+pub const WRITES: [&str; 14] = ["msg", "react", "msg.edit", "msg.delete", "epic", "epic.del", "task.toggle", "task.add", "task.rename", "task.assign", "epic.status", "vote", "poll.close", "poll.create"];
 
 /// What the room's writes keep between frames.
 #[derive(Default)]
@@ -48,6 +48,9 @@ pub struct Acts {
     /// The emoji picker / the ⋯ menu open on this message's toolbar, and the popup's rect.
     picker: Option<(i64, Rect)>,
     more: Option<(i64, Rect)>,
+    /// The message a click pinned (its toolbar stays without the pointer, so the mouse can travel to it) and the
+    /// last pass its row was drawn in: a row no longer drawn (another room or thread) holds nothing.
+    pinned: Option<(i64, u64)>,
     /// What was just copied from a message's toolbar (message, from the bar itself rather than ⋯, when): its button
     /// says "Copiado" with a check for 1.5 s (web MessageActions `copied`).
     copied: Option<(i64, bool, f64)>,
@@ -263,7 +266,8 @@ impl App {
             return rect;
         }
         let mut act = None;
-        egui::Area::new(egui::Id::new(("toolbar", m.id))).order(egui::Order::Foreground).fixed_pos(rect.min).show(ui.ctx(), |ui| {
+        // Middle: over the list, under every popover and menu (Foreground: "Visto por", the picker, ⋯, cards)
+        egui::Area::new(egui::Id::new(("toolbar", m.id))).order(egui::Order::Middle).fixed_pos(rect.min).show(ui.ctx(), |ui| {
             ui.set_min_size(rect.size()); // the layer takes the pointer only over what it holds
             let painter = ui.painter();
             painter.add(egui::epaint::RectShape::filled(rect.translate(vec2(0.0, 2.0)), 99.0, Color32::from_black_alpha(14)).with_blur_width(8.0));
@@ -436,9 +440,38 @@ impl App {
         covered
     }
 
-    /// Whether this message keeps its toolbar up without the pointer (a popup of it is open).
+    /// Whether this message keeps its toolbar up without the pointer (a click pinned it, or a popup of it is open).
     pub fn toolbar_held(&self, id: i64) -> bool {
-        self.acts.picker.is_some_and(|x| x.0 == id) || self.acts.more.is_some_and(|x| x.0 == id)
+        self.acts.pinned.is_some_and(|x| x.0 == id) || self.acts.picker.is_some_and(|x| x.0 == id) || self.acts.more.is_some_and(|x| x.0 == id)
+    }
+
+    /// Another room: message ids restart at 1 in each, so whatever names one by id (the pinned toolbar, its popups, the
+    /// reply above the composer, an edit in place) would land on another message there. Lets go of all of it.
+    pub fn forget_room_messages(&mut self) {
+        (self.acts.pinned, self.acts.picker, self.acts.more, self.acts.reply) = (None, None, None, None);
+        (self.acts.editing, self.acts.edit_emoji, self.acts.return_to_composer) = (None, None, false);
+    }
+
+    /// Whether another message's toolbar is pinned: then a hover elsewhere brings up no second bar.
+    pub fn pinned_elsewhere(&self, ctx: &egui::Context, id: i64) -> bool {
+        self.acts.pinned.is_some_and(|(x, pass)| x != id && pass + 1 >= ctx.cumulative_pass_nr())
+    }
+
+    /// A click on the message pins its toolbar; a click outside the message and its bar (and popups), or Esc, lets it
+    /// go. `over_row` / `over_bar` are the pointer tests the caller already made (a layer on top hides the row).
+    pub fn pin_toolbar(&mut self, ui: &egui::Ui, id: i64, over_row: bool, over_bar: bool) {
+        let (clicked, esc) = ui.input(|i| (i.pointer.primary_clicked(), i.key_pressed(egui::Key::Escape)));
+        let pass = ui.ctx().cumulative_pass_nr();
+        let mine = self.acts.pinned.is_some_and(|x| x.0 == id);
+        // back to a room whose pinned row went undrawn: the pin went with it
+        let stale = self.acts.pinned.is_some_and(|x| x.0 == id && x.1 + 1 < pass);
+        if clicked && over_row && !over_bar {
+            self.acts.pinned = Some((id, pass));
+        } else if mine && (stale || esc || (clicked && !over_row && !over_bar)) {
+            self.acts.pinned = None;
+        } else if mine {
+            self.acts.pinned = Some((id, pass));
+        }
     }
 
     /// "Criar thread" (Message.svelte startThread): the thread's id picked here, its title the message's start; then
@@ -450,6 +483,8 @@ impl App {
                 let id = hex_id(8);
                 let title = Some(thread_title(&display_text(&m.text))).filter(|t| !t.is_empty()).unwrap_or_else(|| "Thread".into());
                 self.act("epic", json!({"title": title, "from": m.id, "id": id}), None);
+                // From inside a thread the server also writes a line in main, which an undo would leave: no undo there.
+                self.started = (m.epic_id.as_deref().unwrap_or("main") == "main").then(|| crate::jump::Started { id: id.clone(), at: std::time::Instant::now() });
                 id
             }
         };
@@ -527,7 +562,7 @@ impl App {
                 .map(|m| (m.id, m.text.clone()))
         });
         let Some((id, text)) = last else { return false };
-        self.scroll_to = Some((id, std::time::Instant::now()));
+        self.jump_to(id, None); // brought into view (the edit box: nearest, no highlight)
         self.acts.editing = Some((id, text, true));
         self.acts.return_to_composer = true;
         true
@@ -1035,10 +1070,16 @@ pub fn probe_script(name: &str) -> Vec<Step> {
     let all = || keys(Key::A, Modifiers::COMMAND);
     match name {
         "write_react" => [hover("target"), at("tb_react_👍"), wait(3)].concat(),
+        // a click pins the bar: the pointer leaves the message (on the composer) and the bar is still there
+        "write_react_pinned" => [at("target"), hover("composer"), wait(3), at("tb_react_👍"), wait(3)].concat(),
         "write_react_picker" => [hover("target"), at("tb_picker"), wait(3), at("pick_🎉"), wait(3)].concat(),
         "write_reaction_chip" => [at("reaction_chip"), wait(3)].concat(),
         "write_reply" => [hover("target"), at("tb_reply"), wait(3), at("composer"), text("resposta do desktop"), enter(), wait(3)].concat(),
         "write_thread_start" => [hover("target"), at("tb_thread"), wait(3)].concat(),
+        // Criar thread, then the origin card's Desfazer within its 5 s: the thread goes, back to the message in main. Both
+        // lists settle for a few frames after they show (the room's, the thread's once its page is read): the target is
+        // hovered again once the room's has, and Desfazer is waited for, then clicked 30 frames later
+        "write_thread_undo" => [hover("target"), wait(60), hover("target"), at("tb_thread"), hover("thread_undo"), wait(30), at("thread_undo"), wait(10)].concat(),
         "write_edit" => [hover("target"), at("tb_edit"), wait(3), all(), text("editada no desktop"), enter(), wait(3)].concat(),
         "write_delete" => [hover("target"), at("tb_more"), wait(3), at("menu_delete"), wait(3), at("confirm_ok"), wait(3)].concat(),
         "write_task_toggle" => [at("task_check"), wait(3)].concat(),

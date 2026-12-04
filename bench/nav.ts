@@ -67,15 +67,56 @@ if (!seed || !(await me()).books?.some((b: any) => b.id === seed!.room)) {
   seed = { room, loose, bias, dm, home, personFile };
   writeFileSync(seedFile, JSON.stringify(seed));
 }
-const S = seed!;
+// deep links: a long room (the linked message is far up the list) with a file
+if (!(seed as any).long) {
+  const ctxL = await browser.newContext(PT);
+  const pageL = await ctxL.newPage();
+  const { newRoom, commands, upload } = seeder(base, pageL);
+  const long = await newRoom("Conversa longa");
+  const file = await upload(long, "notas.txt", "text/plain", "Notas do bench\nlinha dois\n");
+  await commands(long, [say("main", "A decisão: lançar na quinta, com o link novo."), { ...say("main", "As notas da reunião"), files: [file] }]);
+  await commands(long, Array.from({ length: 36 }, (_, i) => say("main", `Mensagem ${i + 1} depois da decisão.`)));
+  await ctxL.close();
+  Object.assign(seed!, { long, file });
+  writeFileSync(seedFile, JSON.stringify(seed));
+}
+// Salas da empresa: two rooms bia opened to the company (example.test), ana not in them
+if (!(seed as any).org) {
+  const org = (await post("/api/books", { title: "Comercial" }, BIA)).id as string;
+  await post(`/api/books/${org}/org`, { open: true }, BIA);
+  const org2 = (await post("/api/books", { title: "Design da empresa" }, BIA)).id as string;
+  await post(`/api/books/${org2}/org`, { open: true }, BIA);
+  Object.assign(seed!, { org });
+  writeFileSync(seedFile, JSON.stringify(seed));
+}
+const S = seed! as typeof seed & { long: string; file: string; org: string };
 console.log("seed:", JSON.stringify(S));
+// the linked message: the long room's first (its id from the web's list)
+let MID = 0;
+const mid = async (p: Page) => {
+  if (!MID) {
+    await p.goto(`${base}/b/${S.long}`, { waitUntil: "networkidle" });
+    const el = p.locator("[data-chat-message]").first();
+    await el.waitFor();
+    MID = Number(await el.getAttribute("data-chat-message"));
+  }
+  return MID;
+};
 
 // ---------- the states ----------
 const W = 1360, H = 860;
 const railRoom = (p: Page, id: string) => p.locator(`[data-rail-item="${id}"] a`).first();
 const menu = async (p: Page, id: string) => { await railRoom(p, id).click({ button: "right" }); await p.locator(`[data-room-menu="${id}"]`).waitFor(); };
 const item = (p: Page, name: string) => p.getByRole("menuitem", { name }).first();
-const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; room?: () => string }> = {
+const palette = async (p: Page, q: string) => {
+  await p.locator("[data-rail-item]").first().click({ button: "middle" }).catch(() => {}); // the page has the keyboard
+  await p.keyboard.press("Meta+k");
+  const box = p.getByRole("combobox");
+  await box.waitFor();
+  if (q) await box.fill(q);
+  await p.waitForTimeout(1500);
+};
+const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; link?: () => string }> = {
   // the room menu of a room bia owns (with news): every item
   menu: { web: (p) => menu(p, S.bias), desk: `menu:${S.bias}` },
   // your own room's: no "Sair da sala"
@@ -85,8 +126,19 @@ const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; ro
   archive: { web: async (p) => { await menu(p, S.loose); await item(p, "Arquivar").click(); await p.getByRole("dialog").waitFor(); }, desk: `archive:${S.loose}` },
   leave: { web: async (p) => { await menu(p, S.bias); await item(p, "Sair da sala").click(); await p.getByRole("dialog").waitFor(); }, desk: `leave:${S.bias}` },
   copied: { web: async (p) => { await menu(p, S.loose); await item(p, "Copiar link da sala").click(); await p.locator("[data-room-menu-notice]").waitFor(); }, desk: `copied:${S.loose}` },
-  search: { web: async (p) => { await p.keyboard.press("Meta+k"); await p.waitForTimeout(500); }, desk: "search:" },
-  "search-q": { web: async (p) => { await p.keyboard.press("Meta+k"); await p.keyboard.type("bia"); await p.waitForTimeout(1200); }, desk: "search:bia" },
+  search: { web: (p) => palette(p, ""), desk: "search:" },
+  // rooms, a DM and what was said: "bia" is a room's title, a DM and a line
+  "search-q": { web: (p) => palette(p, "bia"), desk: "search:bia" },
+  "search-msg": { web: (p) => palette(p, "navegação"), desk: "search:navegação" },
+  "search-none": { web: (p) => palette(p, "zzzz"), desk: "search:zzzz" },
+  // the rail's grid: Salas da empresa, the rooms open to your company you're not in
+  company: { web: async (p) => { await p.locator("[data-company-rooms-button]").first().click(); await p.locator("[data-company-rooms]").waitFor(); await p.waitForTimeout(600); }, desk: "company:" },
+  // the rail's 📖: your "deco.chat docs" room (GET /guide makes it and redirects there)
+  guide: { web: async (p) => { await p.getByRole("button", { name: "Guia do deco.chat" }).first().click(); await p.waitForURL((u) => !u.pathname.includes(S.room)); await p.waitForTimeout(2500); }, desk: "guide:" },
+  // a link to a message far up a long room: the room opens there, the message lit (web: within its 1.8 s)
+  "link-msg": { web: async (p) => { await p.goto(`${base}/b/${S.long}#m${MID}`); await p.locator(`[data-chat-message="${MID}"]`).waitFor(); await p.waitForTimeout(700); }, desk: "", link: () => `${base}/b/${S.long}#m${MID}` },
+  // a link to a file: the room opens with the file in the viewer
+  "link-file": { web: async (p) => { await p.goto(`${base}/b/${S.long}#f${S.file}`); await p.waitForTimeout(2500); }, desk: "", link: () => `${base}/b/${S.long}#f${S.file}` },
 };
 
 async function web(name: string, theme: string) {
@@ -94,6 +146,7 @@ async function web(name: string, theme: string) {
   await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
   await ctx.addCookies([{ name: "vb_lang", value: "pt", url: base }]);
   const page = await ctx.newPage();
+  if (STATES[name].link) await mid(page);
   await page.goto(`${base}/b/${S.room}`, { waitUntil: "networkidle" });
   await page.locator(`[data-rail-item="${S.room}"]`).waitFor({ timeout: 20000 });
   await page.waitForTimeout(600);
@@ -114,7 +167,7 @@ async function desk(name: string, theme: string) {
   const file = join(OUT, `desk-${name}-${theme}.png`);
   rmSync(file, { force: true });
   const p = Bun.spawn([BIN], {
-    env: { ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: S.home, DECO_PERSON_FILE: S.personFile, DECO_ORIGIN: base, DECO_ROOM: S.room, DECO_SIZE: `${W}x${H}`, DECO_THEME: theme, DECO_SCREENSHOT: file, DECO_NAV: STATES[name].desk },
+    env: { ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: S.home, DECO_PERSON_FILE: S.personFile, DECO_ORIGIN: base, DECO_ROOM: S.room, DECO_SIZE: `${W}x${H}`, DECO_THEME: theme, DECO_SCREENSHOT: file, DECO_NAV: STATES[name].desk, DECO_LINK: STATES[name].link?.() ?? "" },
     stdout: "pipe", stderr: "pipe",
   });
   const t = setTimeout(() => p.kill(), 60000);

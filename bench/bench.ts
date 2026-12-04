@@ -354,7 +354,8 @@ async function captureWeb(s: State) {
 }
 
 // the build under CARGO_TARGET_DIR when set (a shared target dir), else the checkout's own target/
-const BIN = join(process.env.CARGO_TARGET_DIR ?? join(ROOT, "target"), "debug/deco-chat-desktop");
+// DECO_BIN: a copy of this branch's build (a shared CARGO_TARGET_DIR's binary may be another branch's by now)
+const BIN = process.env.DECO_BIN ?? join(process.env.CARGO_TARGET_DIR ?? join(ROOT, "target"), "debug/deco-chat-desktop");
 function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "people" | "room" | "agents" | "app" | "wizard" | "home">, extra: Record<string, string> = {}) {
   return {
     // pt-BR like the web reference (the desktop picks its words by the locale)
@@ -699,6 +700,26 @@ const CHECKS: Check[] = [
     await page.locator("[data-app-navigation] button[aria-label^='Caixa de entrada']").first().click(); await page.waitForTimeout(800);
     return new URL(page.url()).pathname === "/";
   } },
+  // the home is a history entry: back returns to the room under it, forward to the home again
+  { id: "home_back", title: "From the home, back returns to the room", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-app-navigation] button[aria-label^='Caixa de entrada']").first().click(); await page.waitForTimeout(800);
+    await page.goBack(); await page.waitForTimeout(800);
+    return new URL(page.url()).pathname.includes(room);
+  } },
+  { id: "home_forward", title: "After back from the home, forward opens the home again", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-app-navigation] button[aria-label^='Caixa de entrada']").first().click(); await page.waitForTimeout(800);
+    await page.goBack(); await page.waitForTimeout(800);
+    await page.goForward(); await page.waitForTimeout(800);
+    return new URL(page.url()).pathname === "/";
+  } },
+  { id: "company_open", title: "The rail's ⊞ (a company email) lists the rooms open to your company", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-company-rooms-button]").first().click();
+    await page.locator("[data-company-rooms]").waitFor({ timeout: 5000 });
+    return true;
+  } },
   { id: "new_room_dialog", title: "The rail's + opens Nova sala; Enter creates the room", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
     await page.locator("[data-app-navigation] button[aria-label='Nova sala']").first().click();
@@ -883,6 +904,15 @@ const answered = (want: string) => async (c: any): Promise<[boolean, string]> =>
 CHECKS.push(
   W("write_react", "Toolbar 👍 reacts to a message as you", { seed: own,
     web: async (page, c) => (await hoverMsg(page, c.id), msgEl(page, c.id).locator('[data-quick-react="👍"]').first().click()),
+    verify: async (c) => { const m = await msgOf(c.id); return [reacted(m, "👍"), `reactions ${JSON.stringify(m?.reactions ?? {})}`]; } }),
+  W("write_react_pinned", "A click on a message pins its toolbar: 👍 still reacts after the pointer leaves it", { seed: own,
+    web: async (page, c) => {
+      await msgEl(page, c.id).waitFor({ timeout: 15000 });
+      await msgEl(page, c.id).click({ position: { x: 4, y: 4 } });
+      await page.locator("[data-composer-field]").first().hover();
+      await page.waitForTimeout(300);
+      await msgEl(page, c.id).locator('[data-quick-react="👍"]').first().click();
+    },
     verify: async (c) => { const m = await msgOf(c.id); return [reacted(m, "👍"), `reactions ${JSON.stringify(m?.reactions ?? {})}`]; } }),
   W("write_react_picker", "The toolbar's emoji picker reacts with any emoji", { seed: own,
     web: async (page, c) => {

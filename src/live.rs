@@ -8,7 +8,7 @@
 //! server's `state` shape and handed to the UI as the same `api::Room` that read_room fills, plus `Room::live`
 //! (receipts, acks, presence, paging).
 
-use crate::api::{Epic, Message, Room, RoomRef, Task};
+use crate::api::{Epic, Message, Prod, Room, RoomRef, Task};
 use crate::person::{Person, Socket};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -76,6 +76,8 @@ pub struct Extra {
     pub connected: bool,
     /// The room's thread list came from the socket (not a cache): drafts of the threads not in it are orphans.
     pub threads_known: bool,
+    /// Bumped by every `room.get` read (a reconnect, a resync): older pages asked before it are asked again.
+    pub state_no: u32,
     /// The room's polls by id (state `polls`, `poll` events): {id, question, options, multi, closed, author, votes}.
     pub polls: HashMap<String, Value>,
     /// The room's members (emails) and its owner: task owners to pick, who may close a poll.
@@ -155,6 +157,10 @@ pub fn agent_of(name: &Option<String>, who: &str) -> String {
 
 #[derive(Deserialize, Clone, Default)]
 struct Wire {
+    /// Which room state this is for the open room (a reconnect's state is a new one): the UI's "older page asked"
+    /// marks are for one state, as the worker's `asked`.
+    #[serde(skip)]
+    state_no: u32,
     #[serde(default)]
     me: String,
     #[serde(default)]
@@ -297,6 +303,8 @@ struct WEpic {
     /// When its thread last spoke (ms).
     #[serde(default)]
     last: Option<f64>,
+    #[serde(default)]
+    prod: Option<Prod>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -376,6 +384,8 @@ impl Wire {
                     pinned: e.pinned.unwrap_or(false),
                     created: e.created,
                     last: e.last,
+                    done: e.done.unwrap_or(false),
+                    prod: e.prod.clone(),
                 })
                 .collect(),
             messages: self.messages.iter().filter(shown).map(|m| self.message(m, &by_id)).collect(),
@@ -405,6 +415,7 @@ impl Wire {
                 origins: self.origins.iter().filter(|o| !self.messages.iter().any(|m| m.id == o.id)).map(|m| self.message(m, &by_id)).collect(),
                 connected,
                 threads_known: self.epics_live,
+                state_no: self.state_no,
                 polls: self.polls.clone(),
                 members: self.members.clone(),
                 owner: self.book.owner.clone(),
@@ -643,6 +654,7 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> RoomRef 
         position: b["position"].as_f64(),
         rail_folder: b["rail_folder"].as_str().filter(|f| !f.is_empty()).map(Into::into),
         owner: b["owner"].as_str().unwrap_or("").to_string(),
+        folder: b["folder"].as_str().unwrap_or("").to_string(),
         tint: b["tint"].as_str().filter(|t| crate::rail::TINTS.contains(t)).map(Into::into),
         room_id: id,
     }
@@ -664,10 +676,15 @@ pub enum Out {
     /// The person's full name (/api/me): the sidebar foot's.
     Name(String),
     Error(String),
-    /// A command (`Live::send`) the room took, by its method.
-    Done(String),
     /// The room's answer to a composer send (`msg` with a client_id): ok, or the room's error ("offline": never left).
     Sent(String, Result<(), String>),
+    /// The open room refused you (`room.get` FORBIDDEN: not a member, or no such room). Its reads go on (backoff to
+    /// 30 s), so a room that lets you in later opens by itself, as the web's access page does.
+    NoAccess(String),
+    /// A command (`Live::send`) the room took: its room and method.
+    Done(String, String),
+    /// A command (`Live::send`) that didn't go: its room and why (the session over, a refusal, the network).
+    Failed(String, String),
     /// `/realtime` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
     Agents(String),
     /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`) is how many; notify.rs banners
@@ -684,6 +701,8 @@ pub enum Out {
     Contacts(Vec<(String, String)>),
     /// `/api/inbox` (the home is open), with the /api/me it was read after; or why it could not be read.
     HomeInbox(Result<crate::inbox::InboxResult, String>),
+    /// The home's open item: its room at its thread, a look of its own (`In::Work`).
+    Work(Room),
 }
 
 enum In {
@@ -691,14 +710,19 @@ enum In {
     /// The thread on screen: `thread.open` (the server reads it for you; it leaves the unread ones).
     Thread(String),
     Older { thread: String, before: Option<i64> },
-    /// A command for the open room (`{"t": method, …params}`): a refusal comes back as an error.
-    Send(Value),
+    /// A command for a shown room, the open one or the home's item (`{"t": method, …params}`): `Out::Done`, or
+    /// `Out::Failed` with why.
+    Send(String, Value),
+    /// The page of the home's item's thread before `before` (its `older`).
+    WorkOlder { thread: String, before: Option<i64> },
     /// Keep these rooms warm, the first one newest.
     Warm(Vec<String>),
     /// Read /api/me again now.
     Me,
     /// The home opened (read the Inbox now, and again on each change) or closed (stop).
     Home(bool),
+    /// The home's open item: look at this room on this thread (None: stop).
+    Work(Option<(String, String)>),
 }
 
 pub struct Live {
@@ -721,8 +745,8 @@ impl Live {
     }
 
     /// A room command for the open room (`msg`, `doc`, `doc.versions`, `decision.del`, `reminder.*`…).
-    pub fn send(&self, cmd: Value) {
-        let _ = self.tx.send(In::Send(cmd));
+    pub fn send(&self, room: &str, cmd: Value) {
+        let _ = self.tx.send(In::Send(room.into(), cmd));
     }
 
     pub fn warm(&self, rooms: Vec<String>) {
@@ -737,6 +761,17 @@ impl Live {
     /// The home opened (its Inbox is read now and on each `me` change) or closed.
     pub fn home(&self, open: bool) {
         let _ = self.tx.send(In::Home(open));
+    }
+
+    /// The home's open item (room, thread), looked at as a peek of its own (web TaskWorkspace's `peekRoom`: live
+    /// events, not online, reads nothing); None lets it go.
+    pub fn work(&self, at: Option<(String, String)>) {
+        let _ = self.tx.send(In::Work(at));
+    }
+
+    /// The page of the home's item's thread before message `before` (None = its newest).
+    pub fn work_older(&self, thread: &str, before: Option<i64>) {
+        let _ = self.tx.send(In::WorkOlder { thread: thread.into(), before });
     }
 }
 
@@ -939,13 +974,17 @@ struct View {
     tries: u32,
     /// When `room.here` is sent next.
     here_at: Instant,
+    /// The home's open item (`Worker::work`): its room goes out as `Out::Work`.
+    work: bool,
     /// The kinds of live events not yet followed by their logged `state` notice: that change is applied already.
     pending: HashSet<String>,
+    /// `room.get`s read (Wire::state_no): a read again (a reconnect, a resync) makes older pages askable again.
+    reads: u32,
 }
 
 impl View {
     fn new(id: String, peek: bool) -> Self {
-        Self { id, peek, thread: "main".into(), wire: None, complete: HashSet::new(), read_at: Some(Instant::now()), tries: 0, here_at: Instant::now(), pending: HashSet::new() }
+        Self { id, peek, thread: "main".into(), wire: None, complete: HashSet::new(), read_at: Some(Instant::now()), tries: 0, here_at: Instant::now(), work: false, pending: HashSet::new(), reads: 0 }
     }
 
     fn room(&self, online: bool) -> Option<Room> {
@@ -968,10 +1007,13 @@ impl View {
         if self.wire.is_none() {
             self.complete = w.full.iter().cloned().collect();
         }
-        self.wire = Some(match self.wire.take() {
+        let mut w = match self.wire.take() {
             Some(old) => w.merged(old),
             None => w,
-        });
+        };
+        self.reads += 1;
+        w.state_no = self.reads;
+        self.wire = Some(w);
         (self.read_at, self.tries) = (None, 0);
         Ok(())
     }
@@ -1019,16 +1061,30 @@ struct Worker<F> {
     inbox_at: Option<Instant>,
     /// When the open room was opened: warm rooms wait for its state, at most PEEK_HOLD after this.
     opened: Instant,
+    /// The home's open item, at its thread: a peek apart from the warm rooms (it may be one of them, or the open room,
+    /// on another thread).
+    work: Option<View>,
 }
 
 impl<F: Fn(Out)> Worker<F> {
     fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>) -> Self {
         let logins = person.logins();
-        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now() }
+        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None }
     }
 
     fn job(&self, j: Job) {
         let _ = self.jobs.send(j);
+    }
+
+    /// Every room this app shows: the open one, the warm ones, the home's item.
+    fn shown(&mut self) -> impl Iterator<Item = &mut View> {
+        self.room.iter_mut().chain(self.peeks.iter_mut()).chain(self.work.iter_mut())
+    }
+
+    fn emit_work(&self) {
+        if let Some(r) = self.work.as_ref().and_then(|v| v.room(self.rt.sock.is_some())) {
+            (self.on)(Out::Work(r));
+        }
     }
 
     /// A command for the open room that the UI doesn't wait on (thread.open, doc.get, older).
@@ -1086,7 +1142,8 @@ impl<F: Fn(Out)> Worker<F> {
                 }
                 self.emit_room();
             }
-            In::Send(cmd) => match self.room.as_ref().filter(|v| v.wire.is_some()) {
+            // the open room, or the home's item (its own view: the same room may be both)
+            In::Send(room, cmd) => match self.room.iter().chain(self.work.iter()).find(|v| v.id == room && v.wire.is_some()) {
                 Some(v) => self.job(Job::Command { room: v.id.clone(), cmd, report: true }),
                 None if self.person.expired() => (self.on)(Out::Expired(true)), // the composer's bar asks to log in
                 // a composer send that never left: the unsent row says "Não enviada" (the web's "offline")
@@ -1094,9 +1151,29 @@ impl<F: Fn(Out)> Worker<F> {
                     (self.on)(Out::Sent(cmd["client_id"].as_str().unwrap_or_default().into(), Err("offline".into())))
                 }
                 // ponytail: no queue while the room is not read yet (the web's also refuses); say so and let the person retry.
-                None => (self.on)(Out::Error("sem conexão com a sala agora: tente de novo".into())),
+                None => (self.on)(Out::Failed(room, "sem conexão com a sala agora: tente de novo".into())),
             },
+            In::WorkOlder { thread, before } => {
+                if let Some(v) = self.work.as_ref().filter(|v| v.thread == thread && !v.complete.contains(&thread)) {
+                    let mut cmd = json!({"t": "older", "thread": thread});
+                    if let Some(b) = before {
+                        cmd["before"] = json!(b);
+                    }
+                    self.job(Job::Command { room: v.id.clone(), cmd, report: false });
+                }
+            }
             In::Warm(ids) => self.warm(ids),
+            In::Work(at) if at.as_ref().is_some_and(|(id, t)| self.work.as_ref().is_some_and(|v| &v.id == id && &v.thread == t)) => self.emit_work(),
+            In::Work(at) => {
+                if let Some(old) = self.work.take() {
+                    self.job(Job::Here { room: old.id, thread: old.thread, here: false, peek: true });
+                }
+                if let Some((id, thread)) = at {
+                    let mut v = View::new(id, true);
+                    (v.thread, v.work) = (thread, true);
+                    self.work = Some(v);
+                }
+            }
             In::Me => self.me_due = Some(Instant::now()),
             In::Home(open) => {
                 self.home = open;
@@ -1158,7 +1235,7 @@ impl<F: Fn(Out)> Worker<F> {
             self.rt.close();
             self.rt.retry_now();
             self.seq = None;
-            for v in self.room.iter_mut().chain(self.peeks.iter_mut()) {
+            for v in self.shown() {
                 v.reread();
             }
             self.me_due = Some(Instant::now());
@@ -1199,14 +1276,14 @@ impl<F: Fn(Out)> Worker<F> {
                         changed |= self.event(&a.room, &e, false);
                     }
                     if a.report {
-                        (self.on)(Out::Done(a.method));
+                        (self.on)(Out::Done(a.room.clone(), a.method));
                     }
                 }
                 // the session is over: the composer's bar says so (next tick); a post on its way comes back to the
                 // composer (main.rs takes this error as that, not as a banner)
                 Err(e) if crate::person::is_expired(&e) => {
                     if a.report {
-                        (self.on)(Out::Error(format!("{e:#}")));
+                        (self.on)(Out::Failed(a.room.clone(), format!("{e:#}")));
                     }
                 }
                 Err(e) => {
@@ -1217,7 +1294,7 @@ impl<F: Fn(Out)> Worker<F> {
                     if !a.report {
                         trace(None, || format!("{} {}: {e:#}", a.method, a.room));
                     } else {
-                        (self.on)(Out::Error(match crate::person::rpc_error(&e) {
+                        (self.on)(Out::Failed(a.room.clone(), match crate::person::rpc_error(&e) {
                             Some(r) => format!("sala: {}", r.message),
                             None => "sem conexão com a sala agora: tente de novo".into(),
                         }));
@@ -1232,6 +1309,17 @@ impl<F: Fn(Out)> Worker<F> {
     /// True when the open room changed.
     fn event(&mut self, book: &str, e: &Value, live: bool) -> bool {
         let Some(t) = e["t"].as_str().map(String::from) else { return false };
+        // the home's item is its own copy of its room: the event goes to it too
+        if let Some(v) = self.work.as_mut().filter(|v| v.id == book) {
+            if live {
+                v.pending.insert(t.clone());
+            }
+            if let Some(w) = v.wire.as_mut()
+                && w.apply(&t, e, &mut v.complete)
+            {
+                self.emit_work();
+            }
+        }
         let open = self.room.as_ref().is_some_and(|v| v.id == book);
         if t == "older" && open {
             let thread = e["thread"].as_str().unwrap_or("main").to_string();
@@ -1272,7 +1360,22 @@ impl<F: Fn(Out)> Worker<F> {
         }
         let book = n["book"].as_str().unwrap_or("").to_string();
         let kind = n["kind"].as_str().unwrap_or("");
-        let Some(v) = self.view(&book) else { return };
+        let mut work = false;
+        if let Some(v) = self.work.as_mut().filter(|v| v.id == book) {
+            if kind == "state" {
+                if !v.pending.remove(n["what"].as_str().unwrap_or("")) && v.read_at.is_none() {
+                    v.read_at = Some(Instant::now() + REREAD_AFTER);
+                }
+            } else {
+                work = v.wire.is_some();
+            }
+        }
+        let Some(v) = self.view(&book) else {
+            if work {
+                queue_ids(ids, book, n["ids"].as_array().into_iter().flatten().filter_map(Value::as_i64), kind == "new");
+            }
+            return;
+        };
         if kind == "state" {
             let what = n["what"].as_str().unwrap_or("");
             if !v.pending.remove(what) && v.read_at.is_none() {
@@ -1280,7 +1383,7 @@ impl<F: Fn(Out)> Worker<F> {
             }
             return;
         }
-        if v.wire.is_none() {
+        if v.wire.is_none() && !work {
             return; // its first read has them
         }
         queue_ids(ids, book, n["ids"].as_array().into_iter().flatten().filter_map(Value::as_i64), kind == "new");
@@ -1293,6 +1396,26 @@ impl<F: Fn(Out)> Worker<F> {
         let want: Vec<i64> = ids.iter().map(|x| x.0).collect();
         let got = read_ids(&mut self.person, book, &want);
         trace(Some(t), || format!("messages.getMany {book} ({} ids)", want.len()));
+        if let Some(v) = self.work.as_mut().filter(|v| v.id == book) {
+            let changed = match (&got, v.wire.as_mut()) {
+                (Ok((acks, msgs)), Some(w)) => {
+                    let mut changed = !acks.is_empty() && w.apply("ackRows", &json!({"acks": acks}), &mut v.complete);
+                    for m in msgs.iter().cloned() {
+                        let add = ids.iter().any(|x| x.0 == m.id && x.1);
+                        changed |= w.upsert(m, add);
+                    }
+                    changed
+                }
+                (Err(_), _) => {
+                    v.failed();
+                    false
+                }
+                _ => false,
+            };
+            if changed {
+                self.emit_work();
+            }
+        }
         let Some(v) = self.view(book) else { return false };
         let Some(w) = v.wire.as_mut() else { return false };
         let changed = match got {
@@ -1330,7 +1453,7 @@ impl<F: Fn(Out)> Worker<F> {
         if fresh && self.rt.sock.is_some() {
             self.me_due = Some(Instant::now()); // pokes may have been missed while it was down
             // live events are not logged: what was read before this socket may have missed some
-            for v in self.room.iter_mut().chain(self.peeks.iter_mut()).filter(|v| v.wire.is_some()) {
+            for v in self.shown().filter(|v| v.wire.is_some()) {
                 v.reread();
             }
             changed = true; // connected again
@@ -1351,7 +1474,7 @@ impl<F: Fn(Out)> Worker<F> {
                 // the log no longer had our gap: read every room shown again
                 "resync" => {
                     self.seq = p["seq"].as_u64();
-                    for v in self.room.iter_mut().chain(self.peeks.iter_mut()) {
+                    for v in self.shown() {
                         v.reread();
                     }
                 }
@@ -1394,7 +1517,7 @@ impl<F: Fn(Out)> Worker<F> {
         let loading = self.room.as_ref().is_some_and(|v| v.wire.is_none()) && self.opened.elapsed() < PEEK_HOLD;
         let offline = self.online == Some(false);
         let mut changed = false;
-        let mut shown: Vec<&mut View> = self.room.iter_mut().chain(self.peeks.iter_mut()).collect();
+        let mut shown: Vec<&mut View> = self.room.iter_mut().chain(self.peeks.iter_mut()).chain(self.work.iter_mut()).collect();
         for v in shown.iter_mut() {
             // offline, no beats piling up: the socket coming back beats again (reread)
             if now >= v.here_at && !offline {
@@ -1412,7 +1535,7 @@ impl<F: Fn(Out)> Worker<F> {
                 Ok(()) => {
                     if v.peek {
                         if let Some(r) = v.room(self.rt.sock.is_some()) {
-                            (self.on)(Out::Room(r));
+                            (self.on)(if v.work { Out::Work(r) } else { Out::Room(r) });
                         }
                     } else {
                         self.asked.clear();
@@ -1422,9 +1545,15 @@ impl<F: Fn(Out)> Worker<F> {
                 Err(e) if crate::person::is_expired(&e) => v.read_at = None, // a new login reads it again
                 Err(e) => {
                     v.failed();
-                    // not a member (-32001) says so at once; the network on the 3rd failure in a row
+                    // not a member (-32001) says so at once, as the room's own screen; the network on the 3rd failure
                     let refused = crate::person::rpc_error(&e).is_some_and(|r| r.code == -32001);
-                    if !v.peek && (v.tries == 3 || refused && v.tries == 1) && !offline {
+                    // every refused read says so (an Option set again; one every 30 s at most): a first read that
+                    // failed on the network must not leave the skeleton up for good
+                    if !v.peek && refused {
+                        // its last state goes here too, or a reopen, a post or a reconnect hands the stale room back
+                        v.wire = None;
+                        (self.on)(Out::NoAccess(v.id.clone()));
+                    } else if !v.peek && v.tries == 3 && !offline {
                         (self.on)(Out::Error(match crate::person::rpc_error(&e) {
                             Some(r) => format!("sala: {}", r.message),
                             None => format!("ao vivo: {e:#} (tentando de novo)"),
