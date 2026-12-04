@@ -6,6 +6,7 @@ mod agents;
 mod api;
 mod app_update;
 mod applinks;
+mod arrive;
 mod apps;
 mod avatar;
 mod board;
@@ -579,6 +580,8 @@ struct App {
     expired: bool,
     /// Your messages the room did not echo yet, every room's (outbox.rs): drawn at the end of their thread.
     outbox: outbox::Outbox,
+    /// The chat's rows popping in (arrive.rs: a live append, your send).
+    arrivals: arrive::Arrivals,
     /// What waits on you in all rooms (live): the red number on the rail's cube.
     waiting: u32,
     /// Those waits (/api/me): the menu bar panel's "Esperando você".
@@ -870,6 +873,7 @@ impl App {
             cache: rooms_cache,
             offline: false,
             expired: false,
+            arrivals: Default::default(),
             outbox: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<outbox::Outbox>(s, OUTBOX_KEY)).unwrap_or_default().loaded(),
             waiting: 0,
             waits: vec![],
@@ -1868,11 +1872,8 @@ impl App {
     /// right-aligned (text-xs muted, no height), so the room's copy moves nothing when it takes its place; a failed one
     /// gets the line "⚠ Não enviada  Tentar de novo  Apagar" (min-h-6, text-xs, under the text column).
     fn unsent_status(&mut self, ui: &mut egui::Ui, item: &outbox::Item, row_w: f32, p: &Palette) {
-        let left = ui.max_rect().left();
-        let y = ui.cursor().top();
+        // while it goes the row is only faded (arrive::SENDING_OPACITY), no words
         if item.status == outbox::Status::Sending {
-            // 12 px: the row's meta, where its time and receipts go (the app's text is 14 px)
-            ui.painter().text(pos2(left + row_w - 12.0, y + 12.0), egui::Align2::RIGHT_CENTER, i18n::tr("enviando…"), FontId::proportional(12.0), p.muted_fg);
             return;
         }
         let (line, _) = ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
@@ -4689,6 +4690,20 @@ impl App {
                         let footers = live_ui::footers(&room, &view_epic);
                         // a jump's message: the row that holds it (a hidden notice's is the row it sits under)
                         let target = reveal.and_then(|id| rows.iter().position(|r| r.holds(id)));
+                        // your unsent messages at the end of the thread (outbox.rs, web withOutbox), until the room's copy
+                        let unsent = self.unsent_rows(&room, &view_epic);
+                        // the rows that pop in (arrive.rs): yours by client_id, so the room's copy goes on from the unsent row
+                        let row_key = |m: &Message| match &m.client_id {
+                            Some(c) if !m.by_agent && person(&m.from).1 == me => format!("c:{c}"),
+                            _ => format!("m:{}", m.id),
+                        };
+                        let keys: Vec<String> = rows.iter().map(|r| row_key(r.m())).chain(unsent.iter().map(|(m, _)| row_key(m))).collect();
+                        let newest = rows.iter().map(|r| r.group[0].id).max().unwrap_or(0) as f64;
+                        let ids = rows.iter().map(|r| r.group[0].id as f64).chain(unsent.iter().map(|_| newest + 0.5));
+                        let seen: Vec<arrive::Seen> = keys.iter().zip(ids).map(|(k, id)| arrive::Seen { key: k, id }).collect();
+                        let now = Instant::now();
+                        let live_now = room.live.as_ref().is_some_and(|l| l.connected);
+                        self.arrivals.see(&format!("{}:{view_epic}", room.room_id), &seen, live_now, !ds::motion::reduce_motion(), now);
                         let mut prev: Option<&Message> = None;
                         let mut prev_faces = false;
                         for (i, row) in rows.iter().enumerate() {
@@ -4717,24 +4732,36 @@ impl App {
                             let lit = ui.painter().add(egui::Shape::Noop);
                             // under a call's line or a notice: where a jump's highlight goes
                             let row_bg = ui.painter().add(egui::Shape::Noop);
-                            if row_kind == RowKind::Call {
-                                // a call's line (web CallLine.svelte): mt-3, mt-6 after faces
-                                ui.add_space(if prev_faces { 24.0 } else { 12.0 });
-                                self.call_row(ui, &room, m, row_w, p);
-                                prev_faces = self.row_foot(ui, m.id, foot, row_w, p);
-                            } else if row_kind == RowKind::Notice {
-                                // a reminder, an issue or a deploy: one small line (web Message.svelte `compact`)
-                                let above = if new_day { ds::sp(3.0) } else if prev_faces { ds::sp(5.0) } else { 0.0 };
-                                ui.add_space(above);
-                                self.notice_row(ui, row, notices::kind(m), row_w, p);
-                                prev_faces = self.row_foot(ui, m.id, foot, row_w, p);
-                            } else {
-                                // a call's line or a notice ends a run: the next message starts a group (web: only a
-                                // regular message continues one)
-                                let run = prev.is_some_and(|pm| continues(pm, m) && pm.tag.as_deref() != Some("call") && notices::kind(pm) == notices::Kind::Regular);
-                                let lead = lead_of(new_day, run, prev_faces);
-                                prev_faces = self.message_row(ui, &room, m, lead, foot, row_w, false, p);
-                            }
+                            let key = &keys[i];
+                            // yours, back from the room: its fade from "sending" ends here (the same tween as the unsent row's)
+                            let fade = if key.starts_with("c:") { ds::motion::tween(ui.ctx(), egui::Id::new(("outgoing", key)), 1.0, arrive::FADE_SECS, ds::motion::EASE_TW) } else { 1.0 };
+                            let (t, full) = (self.arrivals.progress(key, now), self.arrivals.height(key));
+                            let (faces, h) = arrive::row(ui, t, full, |ui| {
+                                ui.scope(|ui| {
+                                    ui.multiply_opacity(fade);
+                                    if row_kind == RowKind::Call {
+                                        // a call's line (web CallLine.svelte): mt-3, mt-6 after faces
+                                        ui.add_space(if prev_faces { 24.0 } else { 12.0 });
+                                        self.call_row(ui, &room, m, row_w, p);
+                                        self.row_foot(ui, m.id, foot, row_w, p)
+                                    } else if row_kind == RowKind::Notice {
+                                        // a reminder, an issue or a deploy: one small line (web Message.svelte `compact`)
+                                        let above = if new_day { ds::sp(3.0) } else if prev_faces { ds::sp(5.0) } else { 0.0 };
+                                        ui.add_space(above);
+                                        self.notice_row(ui, row, notices::kind(m), row_w, p);
+                                        self.row_foot(ui, m.id, foot, row_w, p)
+                                    } else {
+                                        // a call's line or a notice ends a run: the next message starts a group (web: only a
+                                        // regular message continues one)
+                                        let run = prev.is_some_and(|pm| continues(pm, m) && pm.tag.as_deref() != Some("call") && notices::kind(pm) == notices::Kind::Regular);
+                                        let lead = lead_of(new_day, run, prev_faces);
+                                        self.message_row(ui, &room, m, lead, foot, row_w, false, p)
+                                    }
+                                })
+                                .inner
+                            });
+                            prev_faces = faces;
+                            self.arrivals.set_height(key, h);
                             // the jump's highlight on the row holding its message, when message_row doesn't draw it (a
                             // call's line, a notice, a hidden notice folded under this row)
                             if let Some(f) = self.flash.filter(|f| row.holds(f.id) && (row_kind != RowKind::Message || f.id != m.id)) {
@@ -4756,12 +4783,21 @@ impl App {
                             }
                             prev = Some(m);
                         }
-                        // your unsent messages at the end of the thread (outbox.rs, web withOutbox), until the room's copy
-                        let unsent = self.unsent_rows(&room, &view_epic);
-                        for (m, item) in &unsent {
+                        for (j, (m, item)) in unsent.iter().enumerate() {
+                            let key = &keys[rows.len() + j];
                             let lead = lead_of(false, prev.is_some_and(|pm| continues(pm, m)), prev_faces);
-                            self.message_row(ui, &room, m, lead, Foot::None, row_w, false, p);
-                            self.unsent_status(ui, item, row_w, p);
+                            // Message.svelte: the row at 55 % while it goes (200 ms to and from), a failed one whole
+                            let target = if item.status == outbox::Status::Sending { arrive::SENDING_OPACITY } else { 1.0 };
+                            let fade = ds::motion::tween(ui.ctx(), egui::Id::new(("outgoing", key)), target, arrive::FADE_SECS, ds::motion::EASE_TW);
+                            let (t, full) = (self.arrivals.progress(key, now), self.arrivals.height(key));
+                            let (_, h) = arrive::row(ui, t, full, |ui| {
+                                ui.scope(|ui| {
+                                    ui.multiply_opacity(fade);
+                                    self.message_row(ui, &room, m, lead, Foot::None, row_w, false, p);
+                                });
+                                self.unsent_status(ui, item, row_w, p);
+                            });
+                            self.arrivals.set_height(key, h);
                             prev = Some(m);
                             prev_faces = false;
                         }
