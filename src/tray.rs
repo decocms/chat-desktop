@@ -6,13 +6,19 @@
 //! that "open" (the core opens its own server). The core's stdout ending (Sair, a crash) quits the app. A click on the
 //! icon, left or right, opens the panel (panel.rs), which draws the core's menu items itself; Linux (ksni) keeps the
 //! text menu.
+//! By default (tray_menu.rs; `DECO_TRAY_MENU=0` goes back to the core's menu) the menu is built here instead: the core
+//! still runs as `watch --menu` (the agents' supervisor; it ends when our stdin closes) but its menu lines are ignored,
+//! its clicks are ours (the update: app_update.rs; "Entrar": the bundled `deco-chat login`; "Sair da conta": the
+//! person's logout). Its end still quits the app.
 
 use serde::Deserialize;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{Duration, Instant};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use crate::tray_menu;
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
@@ -62,25 +68,56 @@ pub fn with_browser(menu: &[Item]) -> Vec<Item> {
     out
 }
 
-/// The core's command (tray/src/main.rs `core_command`): DECO_CHAT_TRAY_CORE (or its old name; words split by
-/// spaces); else the `deco-chat` binary next to this app's executable (or its old name; the deco.chat release,
-/// .github/workflows/release.yml, ships it there) as `watch --menu`, with DECO_CHAT_HERDR_DIR=<that dir> (its `hc`) and
-/// DECO_CHAT_TRAY_VERSION (`app_version`). Unlike the Tauri tray, never `deco-chat tray` from PATH: the app has its own
-/// CLI, and a build without one (`cargo run`, a local `scripts/bundle.sh` without `APP_CLI`) beside the installed app would be a
-/// second icon.
-fn core_command() -> Option<Command> {
-    let spec = std::env::var("DECO_CHAT_TRAY_CORE").or_else(|_| std::env::var("VIBEBOOK_TRAY_CORE")).ok();
-    if spec.is_none() {
-        let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-        let cli = ["deco-chat", "vibebook"].iter().map(|name| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))).find(|p| p.exists())?;
-        let mut cmd = Command::new(cli);
-        cmd.args(["watch", "--menu"]).env("DECO_CHAT_HERDR_DIR", &dir).env("DECO_CHAT_TRAY_VERSION", app_version(&dir));
-        return Some(no_window(cmd));
+/// The CLI the app runs: `DECO_CHAT_TRAY_CORE` (or its old name; words split by spaces, the whole core command), else
+/// the `deco-chat` binary next to this app's executable (or its old name; the release, .github/workflows/release.yml,
+/// ships it there).
+enum Cli {
+    Spec(Vec<String>),
+    Bundled(std::path::PathBuf),
+}
+
+fn cli() -> Option<Cli> {
+    if let Ok(spec) = std::env::var("DECO_CHAT_TRAY_CORE").or_else(|_| std::env::var("VIBEBOOK_TRAY_CORE")) {
+        let words: Vec<String> = spec.split_whitespace().map(String::from).collect();
+        return (!words.is_empty()).then_some(Cli::Spec(words));
     }
-    let spec = spec?;
-    let mut words = spec.split_whitespace();
-    let mut cmd = Command::new(words.next().unwrap_or("deco-chat"));
-    cmd.args(words);
+    let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let found = ["deco-chat", "vibebook"].iter().map(|name| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))).find(|p| p.exists())?;
+    Some(Cli::Bundled(found))
+}
+
+/// The core's command (tray/src/main.rs `core_command`): DECO_CHAT_TRAY_CORE's words as they are; else the bundled CLI
+/// as `watch --menu`, with DECO_CHAT_HERDR_DIR=<its dir> (its `hc`) and DECO_CHAT_TRAY_VERSION (`app_version`). Unlike
+/// the Tauri tray, never `deco-chat tray` from PATH: the app has its own CLI, and a build without one (`cargo run`, a
+/// local `scripts/bundle.sh` without `APP_CLI`) beside the installed app would be a second icon.
+fn core_command() -> Option<Command> {
+    Some(no_window(match cli()? {
+        Cli::Spec(words) => {
+            let mut cmd = Command::new(&words[0]);
+            cmd.args(&words[1..]);
+            cmd
+        }
+        Cli::Bundled(bin) => {
+            let dir = bin.parent()?.to_path_buf();
+            let mut cmd = Command::new(&bin);
+            cmd.args(["watch", "--menu"]).env("DECO_CHAT_HERDR_DIR", &dir).env("DECO_CHAT_TRAY_VERSION", app_version(&dir));
+            cmd
+        }
+    }))
+}
+
+/// The agents' login ("Entrar no deco.chat…" of the menu built here): the bundled CLI's `login` (its own loopback OAuth,
+/// `session.json`), or DECO_CHAT_TRAY_CORE's words + `login` (tests: bench/fake-core.sh writes a fake session).
+fn login_command() -> Option<Command> {
+    let mut cmd = match cli()? {
+        Cli::Spec(words) => {
+            let mut cmd = Command::new(&words[0]);
+            cmd.args(&words[1..]);
+            cmd
+        }
+        Cli::Bundled(bin) => Command::new(bin),
+    };
+    cmd.arg("login").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit());
     Some(no_window(cmd))
 }
 
@@ -99,16 +136,8 @@ fn no_window(mut cmd: Command) -> Command {
 fn app_version(exe_dir: &std::path::Path) -> String {
     std::fs::read_to_string(exe_dir.join("../Info.plist"))
         .ok()
-        .and_then(|p| plist_version(&p))
+        .and_then(|p| crate::app_update::plist_version(&p))
         .unwrap_or_else(|| option_env!("DECO_CHAT_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).into())
-}
-
-/// CFBundleShortVersionString of an Info.plist's text (XML, as scripts/bundle.sh writes it; the core reads it the
-/// same way).
-fn plist_version(plist: &str) -> Option<String> {
-    let after = plist.split("<key>CFBundleShortVersionString</key>").nth(1)?;
-    let v = after.trim_start().strip_prefix("<string>")?.split("</string>").next()?.trim();
-    (!v.is_empty()).then(|| v.to_string())
 }
 
 /// The deco look for the Herdr app (herdr.dev): `herdr/` ships in the bundle's Contents/Resources/herdr (scripts/bundle.sh),
@@ -231,9 +260,13 @@ pub struct Tray {
     /// Clicks on the icon (the panel, panel.rs): the icon's rect, physical pixels [x, y, w, h], top-left origin.
     panel: Receiver<[f32; 4]>,
     panel_tx: std::sync::mpsc::Sender<[f32; 4]>,
-    /// The core's last menu (without our item).
+    /// The menu as drawn (without our "Abrir no navegador"): the core's last one, or the one built here.
     pub menu: Vec<Item>,
     lit: Option<bool>,
+    /// The menu built here (the default); None: the core's (`DECO_TRAY_MENU=0`).
+    own: Option<Own>,
+    /// What the next tick does (a click that quits: Reabrir, Sair).
+    pending: Option<Act>,
 }
 
 /// What the frame should do after `tick`.
@@ -242,11 +275,215 @@ pub enum Act {
     Quit,
 }
 
+/// What the menu built here hears from its threads.
+enum Event {
+    /// `/api/tray/latest` answered (None: no version): for a click's check (`loud`) or the quiet one (with its count).
+    Latest { loud: bool, seen: u64, latest: Option<String> },
+    /// setup.sh ended (install `n`): it stopped before it replaced this app.
+    SetupEnded(u64),
+    /// 5 minutes after install `n` started and this app still runs: check again.
+    Recheck(u64),
+    /// The agents' login ended (`deco-chat login`): read the CLI's session again.
+    LoginEnded,
+}
+
+/// The menu built here (tray_menu.rs) and the work behind its clicks (app_update.rs).
+struct Own {
+    menu: tray_menu::Menu,
+    who: tray_menu::Who,
+    /// The CLI's folder (its session, app-update.log, app-updated.json).
+    home: std::path::PathBuf,
+    /// macOS: this app's bundle (Reabrir).
+    bundle: Option<std::path::PathBuf>,
+    tx: Sender<Event>,
+    rx: Receiver<Event>,
+    wake: egui::Context,
+    next_quiet: Instant,
+    next_read: Instant,
+    logging_in: bool,
+    /// Installs started (a Recheck of an older one is dropped).
+    installs: u64,
+    /// setup.sh still runs: no second install, no recheck over it.
+    setup_running: bool,
+}
+
+impl Own {
+    fn new(ctx: &egui::Context, app: &str, updated: Option<(String, u64)>) -> Own {
+        let (tx, rx) = channel();
+        let exe = std::env::current_exe().unwrap_or_default();
+        let mut menu = tray_menu::Menu::new(app);
+        if let Some((to, at)) = updated {
+            menu.updated(&to, at, crate::live_ui::now_ms() as u64, Instant::now());
+        }
+        let home = crate::app_update::cli_home();
+        // the menu redraws as time passes ("Atualizado" → "Procurar…", the CLI's session, a reopen waiting) also while
+        // the window is hidden: a frame every 15 s, as the core's menu line did
+        let wake = ctx.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(15));
+            wake.request_repaint();
+        });
+        Own {
+            menu,
+            who: tray_menu::Who { person: None, cli: crate::app_update::cli_account(&home) },
+            home,
+            bundle: if cfg!(target_os = "macos") { crate::app_update::bundle_of(&exe) } else { None },
+            tx,
+            rx,
+            wake: ctx.clone(),
+            next_quiet: Instant::now(),
+            next_read: Instant::now(),
+            logging_in: false,
+            installs: 0,
+            setup_running: false,
+        }
+    }
+
+    fn send_later(&self, after: Duration, e: Event) {
+        let (tx, wake) = (self.tx.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            tx.send(e).ok();
+            wake.request_repaint();
+        });
+    }
+
+    /// Reads `/api/tray/latest` on a thread.
+    fn fetch(&self, loud: bool, seen: u64) {
+        let (tx, wake, origin) = (self.tx.clone(), self.wake.clone(), crate::jobs::origin());
+        std::thread::spawn(move || {
+            let latest = crate::app_update::fetch_latest(&origin);
+            eprintln!("update: newest deco.chat {}", latest.as_deref().unwrap_or("not read"));
+            tx.send(Event::Latest { loud, seen, latest }).ok();
+            wake.request_repaint();
+        });
+    }
+
+    /// Time passes and threads answer: the menu to draw and the icon's state.
+    fn tick(&mut self) -> (Vec<Item>, bool) {
+        let now = Instant::now();
+        while let Ok(e) = self.rx.try_recv() {
+            match e {
+                Event::Latest { loud: true, latest, .. } => self.menu.checked(latest, now),
+                Event::Latest { loud: false, seen, latest } => self.menu.quiet(seen, latest, now),
+                Event::SetupEnded(n) if n == self.installs => {
+                    self.setup_running = false;
+                    self.menu.setup_ended();
+                }
+                // 5 minutes on and this app still runs: check again, unless setup.sh is still at it (its end says)
+                Event::Recheck(n) if n == self.installs && !self.setup_running => self.check(),
+                Event::SetupEnded(_) | Event::Recheck(_) => {}
+                Event::LoginEnded => {
+                    self.logging_in = false;
+                    self.next_read = now;
+                }
+            }
+        }
+        // without a click: at start and every hour; it only lights "Instalar atualização"
+        if now >= self.next_quiet {
+            self.next_quiet = now + tray_menu::QUIET_EVERY;
+            if let Some(seen) = self.menu.quiet_start() {
+                self.fetch(false, seen);
+            }
+        }
+        self.menu.tick(now);
+        if now >= self.next_read {
+            self.next_read = now + Duration::from_secs(15);
+            self.who.cli = crate::app_update::cli_account(&self.home);
+            self.menu.on_disk = self.bundle.as_deref().map(|b| crate::app_update::on_disk(b, &self.menu.app)).unwrap_or_default();
+        }
+        (self.menu.items(&self.who), tray_menu::Menu::icon_on(&self.who))
+    }
+
+    fn check(&mut self) {
+        if self.menu.click_check() {
+            self.fetch(true, 0);
+        }
+    }
+
+    /// "Instalar atualização": setup.sh (macOS; Linux's AppImage) or the download page (Windows; a .deb).
+    fn update(&mut self) {
+        if self.setup_running {
+            return;
+        }
+        let Some(to) = self.menu.click_update() else { return };
+        let origin = crate::jobs::origin();
+        if crate::app_update::how_here() == crate::app_update::How::Page {
+            eprintln!("update: opening {origin}/download");
+            let _ = crate::open_url(&format!("{origin}/download"));
+            self.menu.page_opened();
+            return;
+        }
+        // a script from the server runs here: only over https (or loopback, local dev); scripted runs (tests) only
+        // from a loopback origin (a fake setup.sh), never the real one
+        if !crate::app_update::trusted(&origin, crate::cache_on()) {
+            eprintln!("update: setup.sh not run from {origin} (https only; loopback in scripted runs)");
+            self.menu.setup_ended();
+            return;
+        }
+        self.installs += 1;
+        let n = self.installs;
+        let setup = crate::app_update::Setup::here(&origin);
+        eprintln!("update: setup.sh from {origin} ({} -> {to}), log in {}", self.menu.app, setup.log_file().display());
+        match setup.start(&self.menu.app, &to, crate::live_ui::now_ms() as u64) {
+            Ok(mut child) => {
+                self.setup_running = true;
+                let (tx, wake) = (self.tx.clone(), self.wake.clone());
+                std::thread::spawn(move || {
+                    let status = child.wait();
+                    let code = status.as_ref().ok().and_then(|s| s.code()).map_or("?".to_string(), |c| c.to_string());
+                    setup.note(&format!("exit {code}"));
+                    eprintln!("update: setup.sh ended ({code}) before it replaced this app");
+                    tx.send(Event::SetupEnded(n)).ok();
+                    wake.request_repaint();
+                });
+                self.send_later(tray_menu::RECHECK_AFTER, Event::Recheck(n));
+            }
+            Err(e) => {
+                setup.note(&format!("error: {e}"));
+                eprintln!("update: setup.sh did not start: {e}");
+                self.menu.setup_ended();
+            }
+        }
+    }
+
+    /// "Entrar no deco.chat…": the agents' login, the bundled `deco-chat login` (not the window's person login).
+    fn login(&mut self) {
+        if self.logging_in {
+            return;
+        }
+        let Some(mut cmd) = login_command() else { return };
+        match cmd.spawn() {
+            Ok(mut child) => {
+                self.logging_in = true;
+                let (tx, wake) = (self.tx.clone(), self.wake.clone());
+                std::thread::spawn(move || {
+                    let status = child.wait();
+                    eprintln!("tray: deco-chat login ended ({status:?})");
+                    tx.send(Event::LoginEnded).ok();
+                    wake.request_repaint();
+                });
+            }
+            Err(e) => eprintln!("tray: deco-chat login did not start: {e}"),
+        }
+    }
+}
+
 impl Tray {
     /// Starts the core; None (logged) when it can't run: the app works as before, without a menu bar icon.
     /// Main thread, after the event loop started (App::new).
     pub fn start(ctx: &egui::Context) -> Option<Tray> {
         let mut cmd = core_command()?;
+        // the menu built here: an update's note (app-updated.json) is read before the core starts (an older
+        // `watch --menu` deletes it first), and the app's CLI is linked on PATH (the CLI's linkCli)
+        let own = tray_menu::enabled().then(|| {
+            let updated = crate::app_update::take_updated(&crate::app_update::cli_home());
+            #[cfg(target_os = "macos")]
+            link_own_cli();
+            let exe_dir = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf())).unwrap_or_default();
+            eprintln!("tray: the menu is built here (DECO_TRAY_MENU=0: the CLI's)");
+            Own::new(ctx, &app_version(&exe_dir), updated)
+        });
         let mut child = match cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn() {
             Ok(c) => c,
             Err(e) => {
@@ -266,7 +503,7 @@ impl Tray {
                 }
             }
             let status = child.wait();
-            eprintln!("tray: the core ended ({status:?}), quitting");
+            eprintln!("tray: the core ended ({status:?})");
             tx.send(None).ok();
             wake.request_repaint();
         });
@@ -298,7 +535,19 @@ impl Tray {
             .build()
             .map_err(|e| eprintln!("tray: no menu bar icon: {e}"))
             .ok();
-        Some(Tray { stdin, frames, clicks, click_tx, icon, panel, panel_tx, menu: vec![], lit: None })
+        let mut t = Tray { stdin, frames, clicks, click_tx, icon, panel, panel_tx, menu: vec![], lit: None, own, pending: None };
+        if let Some(o) = t.own.as_mut() {
+            let (menu, on) = o.tick();
+            t.draw(menu, on);
+        }
+        Some(t)
+    }
+
+    /// The person signed in in the window (the menu's account line and "Sair da conta"), each frame.
+    pub fn set_person(&mut self, person: Option<String>) {
+        if let Some(o) = self.own.as_mut() {
+            o.who.person = person.filter(|p| !p.is_empty());
+        }
     }
 
     /// An event on the icon as the menu bar sends it (tests: DECO_TRAY_CLICK's `left` / `right`).
@@ -308,27 +557,48 @@ impl Tray {
         }
     }
 
-    /// Each frame (also while the window is hidden): redraw the menu on a new frame line, act on clicks.
-    pub fn tick(&mut self) -> Option<Act> {
-        let mut act = None;
-        while let Ok(f) = self.frames.try_recv() {
-            let Some((menu, on)) = f else { return Some(Act::Quit) };
-            if let Some(t) = &self.icon {
+    /// Draws `menu` in the menu bar's menu (only when it changed) and lights the icon.
+    fn draw(&mut self, menu: Vec<Item>, on: bool) {
+        if self.own.is_some() && menu != self.menu {
+            // what the menu says, once per change (the log, and the scripted tray steps' check)
+            let rows: Vec<&str> = menu.iter().filter(|i| !i.sep).map(|i| i.label.as_str()).collect();
+            eprintln!("tray: menu [{}] icon {}", rows.join(" | "), if on { "on" } else { "off" });
+        }
+        if let Some(t) = &self.icon {
+            if self.own.is_none() || menu != self.menu {
                 t.set_menu(Some(Box::new(menu_of(&with_browser(&menu)))));
-                if self.lit != Some(on) {
-                    t.set_icon(Some(icon(on))).ok();
-                    t.set_icon_as_template(true);
-                    self.lit = Some(on);
-                }
             }
-            self.menu = menu;
+            if self.lit != Some(on) {
+                t.set_icon(Some(icon(on))).ok();
+                t.set_icon_as_template(true);
+                self.lit = Some(on);
+            }
+        }
+        self.menu = menu;
+    }
+
+    /// Each frame (also while the window is hidden): redraw the menu on a new frame line (or as the menu built here
+    /// changes), act on clicks.
+    pub fn tick(&mut self) -> Option<Act> {
+        let mut act = self.pending.take();
+        while let Ok(f) = self.frames.try_recv() {
+            match f {
+                // the menu built here ignores the core's lines
+                Some(_) if self.own.is_some() => {}
+                Some((menu, on)) => self.draw(menu, on),
+                // the core ended (Sair, a crash): the app quits with it, as always, so the agents' supervisor never
+                // stops while the menu looks fine (the LaunchAgent / systemd unit starts both again)
+                None => return Some(Act::Quit),
+            }
         }
         while let Ok(id) = self.clicks.try_recv() {
-            match id.as_str() {
-                OPEN => act = Some(Act::Show),
-                BROWSER => self.click(OPEN),
-                _ => self.click(&id),
-            }
+            self.click(&id);
+            act = self.pending.take().or(act);
+        }
+        // after the clicks, so a click's state ("Procurando…", "Instalando…") draws on its own frame
+        if let Some(o) = self.own.as_mut() {
+            let (menu, on) = o.tick();
+            self.draw(menu, on);
         }
         act
     }
@@ -348,11 +618,106 @@ impl Tray {
         self.click_tx.send(id.to_string()).ok();
     }
 
-    /// Sends `{"click":id}` to the core.
+    /// A click on the item `id` (the menu, the panel's rows, the sidebar's Nova versão row). The core's menu: open
+    /// shows this window, our browser item sends the core its open, the rest go to the core. The menu built here acts
+    /// itself.
     pub fn click(&mut self, id: &str) {
+        let route = route(self.own.is_some(), id);
+        if self.own.is_some() {
+            eprintln!("tray: {id}");
+        }
+        match route {
+            Route::Show => self.pending = Some(Act::Show),
+            Route::Core(id) => self.send(&id),
+            Route::Browser => {
+                let _ = crate::open_url(&crate::jobs::origin());
+            }
+            // Sair: the core too (it stops the agents' runner it started), then the app
+            Route::Quit => {
+                self.send("quit");
+                self.pending = Some(Act::Quit);
+            }
+            Route::Logout => {
+                // off the UI thread: a refresh in flight holds the session's lock for its HTTP call
+                let origin = crate::jobs::origin();
+                std::thread::spawn(move || crate::person::Person::logout(&origin));
+            }
+            Route::Unknown => eprintln!("tray: no such item: {id}"),
+            r => {
+                let Some(o) = self.own.as_mut() else { return };
+                match r {
+                    Route::Check => o.check(),
+                    Route::Update => o.update(),
+                    Route::Login => o.login(),
+                    Route::Relaunch => match o.bundle.as_deref() {
+                        // the app on disk opens a second after this one quits
+                        Some(b) if !o.menu.on_disk.is_empty() => match crate::app_update::relaunch(b) {
+                            Ok(()) => self.pending = Some(Act::Quit),
+                            Err(e) => eprintln!("tray: reopen failed: {e}"),
+                        },
+                        _ => {}
+                    },
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Sends `{"click":id}` to the core.
+    fn send(&mut self, id: &str) {
         let line = format!("{}\n", serde_json::json!({ "click": id }));
         if let Err(e) = self.stdin.write_all(line.as_bytes()).and_then(|_| self.stdin.flush()) {
             eprintln!("tray: click {id} not sent: {e}");
+        }
+    }
+}
+
+/// What a click on item `id` does: with the core's menu (`own` false) open shows the window and everything else goes
+/// to the core (our browser item as its `open`); with the menu built here each item is ours.
+#[derive(Debug, PartialEq)]
+enum Route {
+    Show,
+    Core(String),
+    Browser,
+    Check,
+    Update,
+    Relaunch,
+    Login,
+    Logout,
+    Quit,
+    Unknown,
+}
+
+fn route(own: bool, id: &str) -> Route {
+    if id == OPEN {
+        return Route::Show;
+    }
+    if !own {
+        return Route::Core(if id == BROWSER { OPEN } else { id }.to_string());
+    }
+    match id {
+        BROWSER => Route::Browser,
+        "check" => Route::Check,
+        "update" => Route::Update,
+        "relaunch" => Route::Relaunch,
+        "login" => Route::Login,
+        "logout" => Route::Logout,
+        "quit" => Route::Quit,
+        _ => Route::Unknown,
+    }
+}
+
+/// macOS (the CLI's linkCli, owner apps only): ~/.local/bin/deco-chat and vibebook link to this app's own CLI, so the
+/// room Claudes and the plugin's hooks run it. Only for the installed deco.chat.app (~/Applications, /Applications).
+#[cfg(target_os = "macos")]
+fn link_own_cli() {
+    let (Ok(exe), Some(home)) = (std::env::current_exe(), dirs::home_dir()) else { return };
+    let Some(app) = crate::app_update::owner_app(&exe, &home) else { return };
+    let bin = app.join("Contents/MacOS/deco-chat");
+    if bin.exists() {
+        let changed = crate::app_update::link_cli(&bin, &home);
+        if !changed.is_empty() {
+            eprintln!("tray: linked {} to this app's deco-chat", changed.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "));
         }
     }
 }
@@ -468,8 +833,8 @@ mod tests {
     #[test]
     fn bundle_version() {
         let plist = "<dict>\n  <key>CFBundleName</key><string>deco.chat</string>\n  <key>CFBundleShortVersionString</key>\n  <string>1.10.14</string>\n</dict>";
-        assert_eq!(plist_version(plist).as_deref(), Some("1.10.14"));
-        assert_eq!(plist_version("<dict><key>CFBundleName</key><string>x</string></dict>"), None);
+        assert_eq!(crate::app_update::plist_version(plist).as_deref(), Some("1.10.14"));
+        assert_eq!(crate::app_update::plist_version("<dict><key>CFBundleName</key><string>x</string></dict>"), None);
         let dir = std::env::temp_dir().join(format!("tray-version-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("Contents/MacOS")).unwrap();
         std::fs::write(dir.join("Contents/Info.plist"), plist).unwrap();
@@ -491,6 +856,26 @@ mod tests {
         assert_eq!(up(MouseButton::Right), Some(at), "a right click opens the same panel, no text menu");
         assert_eq!(up(MouseButton::Middle), None);
         assert_eq!(panel_click(&click_event(MouseButton::Right, MouseButtonState::Down, at)), None, "once, on release");
+    }
+
+    #[test]
+    fn clicks_route_by_menu() {
+        // the core's menu: open shows the window, the rest go to the core (the browser item as its open)
+        assert_eq!(route(false, OPEN), Route::Show);
+        assert_eq!(route(false, BROWSER), Route::Core(OPEN.into()));
+        for id in ["update", "check", "relaunch", "login", "quit", "anything"] {
+            assert_eq!(route(false, id), Route::Core(id.into()), "{id}");
+        }
+        // the menu built here: every item is ours, nothing goes to the core but quit (Tray::click sends it)
+        assert_eq!(route(true, OPEN), Route::Show);
+        assert_eq!(route(true, BROWSER), Route::Browser);
+        assert_eq!(route(true, "check"), Route::Check);
+        assert_eq!(route(true, "update"), Route::Update);
+        assert_eq!(route(true, "relaunch"), Route::Relaunch);
+        assert_eq!(route(true, "login"), Route::Login);
+        assert_eq!(route(true, "logout"), Route::Logout);
+        assert_eq!(route(true, "quit"), Route::Quit);
+        assert_eq!(route(true, "who"), Route::Unknown);
     }
 
     #[test]

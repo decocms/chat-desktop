@@ -4,6 +4,7 @@ mod actions;
 mod agent_browser;
 mod agents;
 mod api;
+mod app_update;
 mod applinks;
 mod apps;
 mod avatar;
@@ -50,6 +51,7 @@ mod rooms;
 mod skeleton;
 mod theme;
 mod tray;
+mod tray_menu;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
 use chrono::{DateTime, Local};
@@ -2017,7 +2019,14 @@ impl App {
             tray::show(ctx, focus);
         }
         self.tray_test(ctx);
+        // the menu built here (the default) shows the person signed in in this window (DECO_TRAY_PANEL=demo: a sample)
+        let person = if std::env::var("DECO_TRAY_PANEL").is_ok_and(|v| v == "demo") {
+            Some("ana@example.test".to_string())
+        } else {
+            (self.live && !self.expired).then(|| self.me.clone())
+        };
         let Some(t) = self.tray.as_mut() else { return };
+        t.set_person(person);
         match t.tick() {
             Some(tray::Act::Show) => tray::show(ctx, focus),
             Some(tray::Act::Quit) => tray::quit(ctx),

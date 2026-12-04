@@ -7,7 +7,16 @@
 # 9.9.9", 0 at "Procurar atualizações"; a click on check shows "Procurando…" for 1 s, then the update (or "Atualizado"
 # with FAKE_CORE_LATEST=1); a click on update shows "Instalando atualização…". LANG=en*: English labels, as the core's.
 # FAKE_CORE_QUIT_AFTER=<s>: quits by itself after s seconds.
+# `login` (the menu built in Rust, the default, runs the core's words + `login` for "Entrar no deco.chat…"):
+# writes a fake CLI session (test token, never a real one) into $VIBEBOOK_HOME, logs "login", exits.
 LOG="${FAKE_CORE_LOG:-/dev/null}"
+if [ "${1:-}" = login ]; then
+  [ -n "${VIBEBOOK_HOME:-}" ] && printf '{"access_token":"ana@example.test:fake:test","origin":"http://127.0.0.1:9"}' > "$VIBEBOOK_HOME/session.json"
+  echo "login" >> "$LOG"
+  exit 0
+fi
+# The menu built in Rust reads (and deletes) an update's app-updated.json before it starts the core.
+[ -n "${VIBEBOOK_HOME:-}" ] && [ -f "$VIBEBOOK_HOME/app-updated.json" ] && echo "app-updated.json was still there" >> "$LOG"
 case "${LANG:-}" in
   en*) CHECK="Check for updates"; LOOKING="Checking…"; LATEST="Up to date"; INSTALL="Install update · deco.chat 9.9.9"
        INSTALLING="Installing update…"; OPEN="Open deco.chat"; QUIT="Quit" ;;
