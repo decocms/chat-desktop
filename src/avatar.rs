@@ -309,11 +309,12 @@ pub fn learn<'a>(pairs: impl IntoIterator<Item = (&'a str, u64)>) {
     }
 }
 
-/// /api/me's versions: yours, and your friends', requests' and the people you share rooms with.
+/// /api/me's versions: yours, and your friends', requests', inviters' and the people you share rooms with.
 pub fn learn_me(me: &serde_json::Value) {
     let one = |p: &'_ serde_json::Value| -> Option<(String, u64)> { Some((p["email"].as_str()?.to_string(), p["avatar"].as_f64()? as u64)) };
     let lists = ["friends", "requests", "people"].iter().filter_map(|k| me[*k].as_array()).flatten();
-    let all: Vec<(String, u64)> = std::iter::once(me).chain(lists).filter_map(one).collect();
+    let mut all: Vec<(String, u64)> = std::iter::once(me).chain(lists).filter_map(one).collect();
+    all.extend(crate::invites::faces(me));
     learn(all.iter().map(|(e, v)| (e.as_str(), *v)));
 }
 

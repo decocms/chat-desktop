@@ -504,6 +504,7 @@ const TABLE: &[(&str, &str)] = &[
     ("pediu {ago}", "asked {ago} ago"),
     ("liberar", "let in"),
     ("Recusar", "Decline"),
+    ("{who} te convidou", "{who} invited you"),
     ("Recusar {email}", "Decline {email}"),
     ("copiar", "copy"),
     ("reenviar", "resend"),
