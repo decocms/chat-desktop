@@ -12,6 +12,7 @@ pub enum Icon {
     Doc,
     MoreV,
     Plus,
+    Minus,
     Smile,
     Mic,
     ArrowUp,
@@ -195,6 +196,9 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::Plus => {
             line(&[(5.0, 12.0), (19.0, 12.0)]);
             line(&[(12.0, 5.0), (12.0, 19.0)]);
+        }
+        Icon::Minus => {
+            line(&[(5.0, 12.0), (19.0, 12.0)]);
         }
         Icon::Smile => {
             circle(12.0, 12.0, 10.0);

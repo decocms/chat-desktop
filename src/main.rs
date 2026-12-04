@@ -17,6 +17,7 @@ mod doc_edit;
 mod ds;
 mod emoji;
 mod files;
+mod fileview;
 mod folders;
 mod i18n;
 mod icons;
@@ -55,6 +56,7 @@ mod skeleton;
 mod theme;
 mod tray;
 mod tray_menu;
+mod viewer;
 mod workspace;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
@@ -1040,7 +1042,7 @@ impl App {
 
     /// Whether a key belongs to something else this frame: a focused text field, a dialog or confirm, a menu or popover
     /// (ds::float), an egui popup or modal, ⌘K's search, the room switcher or the home over the room.
-    fn keys_elsewhere(&self, ctx: &egui::Context) -> bool {
+    pub(crate) fn keys_elsewhere(&self, ctx: &egui::Context) -> bool {
         ctx.egui_wants_keyboard_input()
             || self.nav.dialog.is_some()
             || self.acts.confirm.is_some()
@@ -1741,6 +1743,29 @@ fn tab_button(ui: &mut egui::Ui, icon: Icon, label: &str, count: Option<String>,
         ui.painter().galley(pos2(x + gw + 8.0, rect.center().y - n.size().y / 2.0), n, p.muted_fg);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// web data-header-pane-chip: h-8 rounded-lg bg-accent pl-2.5 pr-0.5, the name (14/500, at most 160 wide) and an
+/// icon-xs × (24, hover bg-background). Whether the × was clicked.
+fn pane_chip(ui: &mut egui::Ui, label: &str, hits: &mut Hits, p: &Palette) -> bool {
+    let c = ds::colors(ui.ctx());
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), ds::body(ds::weight::MEDIUM), p.foreground);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(160.0);
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    let w = 10.0 + g.size().x + 4.0 + 24.0 + 2.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
+    ui.painter().rect_filled(rect, radius::LG, c.accent);
+    ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
+    let x = egui::Rect::from_min_size(pos2(rect.right() - 26.0, rect.center().y - 12.0), Vec2::splat(24.0));
+    let close = ui.interact(x, ui.id().with(("pane_chip", label)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if close.hovered() {
+        ui.painter().rect_filled(x, radius::MD, c.background);
+    }
+    icons::paint(ui.painter(), x, Icon::X, 14.0, if close.hovered() { p.foreground } else { p.muted_fg });
+    let close = close.ds_tooltip(i18n::tr("Fechar {pane}").replace("{pane}", label));
+    hits.insert("pane_chip".into(), rect);
+    hits.insert("pane_chip_close".into(), x);
+    close.clicked()
 }
 
 /// A pin's tile in the sidebar (web PinnedItems `data-pin-icon`).
@@ -2455,8 +2480,12 @@ impl App {
         ui.painter().rect_filled(full, 0.0, p.sidebar); // nothing else paints the window's corners
         ui.painter().rect_filled(surface, radius::SURFACE, p.background);
         let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("room").max_rect(surface.shrink(1.0)));
-        self.sidebar(ui, &p);
-        self.top_bar(ui, &p);
+        // a file expanded (web paneFocus) takes the whole room, its sidebar and bar too
+        let file_full = self.nav.full && self.show_doc && matches!(self.nav.side, Some(panels::Side::File(_))) && !self.nav.home;
+        if !file_full {
+            self.sidebar(ui, &p);
+            self.top_bar(ui, &p);
+        }
         let mut rest = ui.available_rect_before_wrap();
         let mut handle = None;
         // a DM has no doc (web RoomHeader: no Doc or Pessoas there): its pane shows only what ⋮ opens
@@ -2479,8 +2508,16 @@ impl App {
             if self.nav.side == Some(panels::Side::People) {
                 w = w.min(330.0); // a member list never needs more, whatever the doc was dragged to (web max-w-[330px])
             }
-            let doc = egui::Rect::from_min_max(egui::pos2(rest.max.x - w, rest.min.y), rest.max);
+            let mut doc = egui::Rect::from_min_max(egui::pos2(rest.max.x - w, rest.min.y), rest.max);
             rest.max.x = doc.min.x;
+            // a file expanded keeps the conversation's composer under it, centered (web paneFocus: max-w-3xl)
+            if file_full && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
+                let cw = (doc.width() - 64.0).min(768.0);
+                let slot = egui::Rect::from_min_max(pos2(doc.center().x - cw / 2.0, doc.min.y), pos2(doc.center().x + cw / 2.0, doc.max.y));
+                let mut under = ui.new_child(egui::UiBuilder::new().id_salt("full_composer").max_rect(slot));
+                self.composer(&mut under, &p);
+                doc.max.y = under.available_rect_before_wrap().max.y;
+            }
             self.hits.insert("doc".into(), doc);
             let mut doc_ui = ui.new_child(egui::UiBuilder::new().id_salt("doc_ui").max_rect(doc));
             doc_ui.set_clip_rect(doc);
@@ -2522,6 +2559,9 @@ impl App {
         self.confirms(&ctx, &p);
         self.home_over(&ctx, surface, &p);
         self.overlays(&ctx, &p);
+        // the large file viewer / image stage, then every file webview where this frame drew it
+        self.file_dialog(&ctx, &p);
+        self.place_file_webs(&ctx, frame);
         // a link in a message, the inbox or a doc: `#e<id>` goes to that thread, a URL to the browser
         if let Some(href) = md::take_click() {
             self.card_link(&href);
@@ -2950,6 +2990,15 @@ impl App {
                     return;
                 }
                 (undone && self.error.is_none(), format!("sent {:?}, writes {}, view main: {}, error {:?}", p.sent, self.acts.done, self.view == View::Main, self.error))
+            }
+            // Baixar for real: the file landed and its "Salvo em Downloads: name" notice is up
+            "write_file_download" => {
+                let notice = self.notice.as_ref().map(|n| n.0.clone()).unwrap_or_default();
+                let saved = notice.starts_with(i18n::tr("Salvo em Downloads: {name}").trim_end_matches("{name}"));
+                if !saved && self.frames_loaded <= 1500 {
+                    return;
+                }
+                (saved, notice)
             }
             w if w.starts_with("write_people_") => match people::people_verdict(&self.nav, &w["write_people_".len()..], self.frames_loaded > 1500) {
                 None => return,
@@ -3760,6 +3809,22 @@ impl App {
                             self.nav.more = !self.nav.more;
                         }
                         self.more_menu(ui, more.rect, p);
+                        // web data-header-pane-chip: the open pane that has no button in the bar (a ⋮ pane or the
+                        // file beside), its name and a × that closes it
+                        let chip = match self.nav.side.as_ref().filter(|_| self.show_doc && !self.nav.home) {
+                            Some(panels::Side::Files) => Some(i18n::tr("Arquivos").to_string()),
+                            Some(panels::Side::Pins) => Some(i18n::tr("Fixados").to_string()),
+                            Some(panels::Side::Decisions) => Some(i18n::tr("Decisões").to_string()),
+                            Some(panels::Side::Reminders) => Some(i18n::tr("Lembretes").to_string()),
+                            Some(panels::Side::File(f)) => Some(f["name"].as_str().unwrap_or("").to_string()),
+                            Some(panels::Side::People | panels::Side::Browser) | None => None,
+                        };
+                        if let Some(label) = chip
+                            && pane_chip(ui, &label, &mut self.hits, p)
+                        {
+                            self.nav.side = None;
+                            self.nav.full = false;
+                        }
                         if peer.is_some() {
                             return;
                         }
@@ -4822,9 +4887,20 @@ impl App {
             _ => None,
         });
         let mut webs: Vec<&mut OpenApp> = self.app.iter_mut().chain(docs).filter(|a| a.view.is_some() && a.visible.is_positive()).collect();
+        // a file's page or PDF (viewer.rs): its snapshot once drawn
+        let files = viewer::screenshot_webs(&mut self.nav.viewer);
+        if files.iter().any(|(_, png)| png.is_none()) {
+            ctx.request_repaint_after(Duration::from_millis(200));
+            return;
+        }
         for ev in ctx.input(|i| i.raw.events.clone()) {
             if let egui::Event::Screenshot { image, .. } = ev {
                 let mut image = (*image).clone();
+                for (rect, png) in &files {
+                    if let Some(png) = png {
+                        paste_png(&mut image, png, *rect * ctx.pixels_per_point(), *rect * ctx.pixels_per_point());
+                    }
+                }
                 // egui's pixels have a hole where a webview is: paste its own snapshot there, cut to what shows
                 for a in &webs {
                     if let Some(png) = a.snap.as_ref().and_then(|s| s.lock().ok()?.clone()) {

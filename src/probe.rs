@@ -227,12 +227,17 @@ impl Probe {
             "home_view" => Some([tap("rail_home"), wait(4)].concat()),
             // a message's files (bench: shots/files.ts's room): read beside, full screen, the system's app, Baixar, play
             "file_beside" => Some([tap("beside_card"), wait(4)].concat()),
-            "file_full" => Some([tap("file_expand"), wait(4), steps(key(Key::Escape, Modifiers::NONE)), wait(4)].concat()),
+            // beside, then its Expandir, then Esc: beside again
+            "file_full" => Some([tap("beside_card"), wait(20), tap("viewer_full"), wait(4), steps(key(Key::Escape, Modifiers::NONE)), wait(4)].concat()),
+            // a card's ⤢: the large viewer
+            "file_dialog" => Some([tap("file_expand"), wait(10)].concat()),
             "file_open_other" => Some([tap("file_card"), wait(60)].concat()),
-            "file_html" => Some([tap("html_card"), wait(3)].concat()),
+            "file_html" => Some([tap("html_card"), wait(60)].concat()),
             "file_unsafe" => Some([tap("unsafe_card"), wait(3)].concat()),
             "audio_leaves" => Some([wait(60), tap("audio_play"), wait(30), tap("rail_home"), wait(10)].concat()),
             "file_download" => Some([tap("file_download"), wait(3)].concat()),
+            // Baixar for real (a local bench; HOME elsewhere keeps it out of your Downloads): its "Salvo em Downloads"
+            "write_file_download" => Some([tap("file_download"), wait(60)].concat()),
             "audio_play" => Some([wait(60), tap("audio_play"), wait(60)].concat()),
             "app_card" => Some([tap("app_expand"), wait(10)].concat()),
             // the home open (DECO_HOME / DECO_INBOX_DEMO): ✓ Ciente on the open item, Desfazer, ✓ again, then the window

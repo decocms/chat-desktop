@@ -18,7 +18,7 @@ use crate::md::semibold;
 use crate::palette::Search;
 use crate::theme::Palette;
 use crate::inbox::{self, Kind};
-use crate::{App, Cmd, View, icon_button};
+use crate::{App, Cmd, View};
 use base64::Engine;
 use crate::ds::tooltip::{self, DsTooltip};
 use egui::{Align2, Color32, FontId, Frame, Margin, RichText, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
@@ -60,6 +60,8 @@ pub enum FileData {
     Loading,
     Image(TextureHandle),
     Text(String),
+    /// A page or a PDF, as it came: its webview serves these bytes (viewer.rs).
+    Raw(std::sync::Arc<Vec<u8>>),
     Failed(String),
 }
 
@@ -93,7 +95,9 @@ pub struct Nav {
     pub wrote: Option<(&'static str, Option<String>)>,
     pin_url: String,
     pin_title: String,
-    files: HashMap<String, FileData>,
+    pub(crate) files: HashMap<String, FileData>,
+    /// The large viewer, the image stage, the webviews (viewer.rs).
+    pub(crate) viewer: crate::viewer::Viewer,
     /// Message files' local copies (a player's source, what the system's app opens), by file id.
     local: HashMap<String, Local>,
     /// Files to open in the system's app once their local copy lands.
@@ -109,7 +113,7 @@ pub struct Nav {
     /// shrink button gives the chat back.
     pub full: bool,
     /// The bench's file_full: the viewer was full screen at some point.
-    was_full: bool,
+    pub(crate) was_full: bool,
     /// What a write would have sent, when the bench's probe swallows it.
     pub swallowed: Option<String>,
     probe_frames: u32,
@@ -142,6 +146,7 @@ impl Nav {
             pin_url: String::new(),
             pin_title: String::new(),
             files: HashMap::new(),
+            viewer: Default::default(),
             local: HashMap::new(),
             open_when_local: HashSet::new(),
             sounds: HashMap::new(),
@@ -185,9 +190,6 @@ fn is_image(f: &Value) -> bool {
     files::is_image(f)
 }
 
-fn is_text(f: &Value) -> bool {
-    files::is_text(f)
-}
 
 fn size_label(f: &Value) -> String {
     f["size"].as_f64().map(|b| if b >= 1e6 { format!("{:.1} MB", b / 1e6) } else { format!("{:.0} KB", (b / 1e3).max(1.0)) }).unwrap_or_default()
@@ -1240,6 +1242,10 @@ impl App {
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, p.background);
         self.hits.insert("side".into(), full);
+        if let Side::File(f) = &side {
+            self.file_side(ui, f, p);
+            return true;
+        }
         // People: the web's p-2 member list; the others keep the pane's 16 × 12 margins
         let inner = if side == Side::People { full.shrink(8.0) } else { full.shrink2(vec2(16.0, 12.0)) };
         let mut sui = ui.new_child(egui::UiBuilder::new().id_salt("side").max_rect(inner));
@@ -1249,7 +1255,7 @@ impl App {
             Side::Pins => self.pins_pane(ui, p),
             Side::Decisions => self.decisions_pane(ui, p),
             Side::Reminders => self.reminders_pane(ui, p),
-            Side::File(f) => self.file_viewer(ui, &f, p),
+            Side::File(_) => {}
             Side::Browser => self.browser_pane(ui, p),
         });
         true
@@ -1358,9 +1364,10 @@ impl App {
     }
 
     /// Asks get_file once for this file (images for previews and the viewer, text for the viewer).
-    fn want_file(&mut self, f: &Value) {
+    pub(crate) fn want_file(&mut self, f: &Value) {
         let id = f["id"].as_str().unwrap_or("");
         let image = is_image(f);
+        let raw = crate::fileview::kind_of(f).web();
         if id.is_empty() || self.nav.files.contains_key(id) {
             return;
         }
@@ -1372,6 +1379,9 @@ impl App {
         self.nav.jobs.run(Job::File(fid.clone()), move || {
             let path = format!("/api/books/{room}/files/{fid}");
             match crate::person::get_bytes(&crate::jobs::origin(), &path) {
+                // a page or a PDF goes to its webview as it is
+                Ok(b) if raw => Ok(json!([{"type": "raw", "data": base64::engine::general_purpose::STANDARD.encode(&b)}])),
+                Ok(_) | Err(_) if raw => anyhow::bail!("não deu para ler o arquivo"),
                 Ok(b) if image::guess_format(&b).is_ok() => {
                     Ok(json!([{"type": "image", "data": base64::engine::general_purpose::STANDARD.encode(&b)}]))
                 }
@@ -1381,68 +1391,6 @@ impl App {
                 Err(_) => crate::api::Client::from_cli_session()?.call_content("get_file", json!({"room_id": room, "file_id": fid})),
             }
         });
-    }
-
-    /// The file viewer (web FileViewer): ← back to Arquivos, the name, "Abrir no navegador"; images fit the pane,
-    /// text as text; a PDF or audio opens in the browser.
-    fn file_viewer(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) {
-        let id = f["id"].as_str().unwrap_or("").to_string();
-        let name = f["name"].as_str().unwrap_or("").to_string();
-        self.hits.insert("file_viewer".into(), ui.max_rect());
-        ui.horizontal(|ui| {
-            if icon_button(ui, Icon::ArrowLeft, p, tr("Voltar")).clicked() {
-                self.nav.side = Some(Side::Files);
-            }
-            ui.label(RichText::new(&name).font(semibold(15.0)));
-            // full screen (a card's "Abrir em tela cheia", an image's click) or beside the chat; Esc leaves full screen
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (icon, tip) = if self.nav.full { (Icon::Shrink, tr("Sair da tela cheia")) } else { (Icon::Expand, tr("Abrir em tela cheia")) };
-                let r = icon_button(ui, icon, p, tip);
-                self.hits.insert("viewer_full".into(), r.rect);
-                if r.clicked() {
-                    self.nav.full = !self.nav.full;
-                }
-            });
-        });
-        self.nav.was_full |= self.nav.full;
-        if self.nav.full && !self.keys_elsewhere(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.nav.full = false;
-        }
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{} · {}", f["type"].as_str().unwrap_or(""), size_label(f))).size(12.0).color(p.muted_fg));
-            if ui.link(RichText::new(tr("Abrir no navegador")).size(12.0)).clicked() {
-                if let Some(room) = &self.room_id {
-                    let url = format!("{}/api/books/{room}/files/{id}", jobs::origin());
-                    let _ = crate::open_url(&url);
-                }
-            }
-        });
-        ui.add_space(10.0);
-        if !(is_image(f) || is_text(f)) {
-            ui.label(RichText::new(tr("Abrir no navegador")).size(14.0).color(p.muted_fg));
-            return;
-        }
-        self.want_file(f);
-        match self.nav.files.get(&id) {
-            Some(FileData::Image(t)) => {
-                let s = t.size_vec2();
-                let w = ui.available_width().min(s.x);
-                ui.add(egui::Image::new((t.id(), vec2(w, s.y * w / s.x))));
-            }
-            Some(FileData::Text(t)) => {
-                if f["type"] == "text/markdown" {
-                    crate::md::render(ui, t, p);
-                } else {
-                    ui.label(RichText::new(t).font(FontId::monospace(13.0)));
-                }
-            }
-            Some(FileData::Failed(e)) => {
-                ui.label(RichText::new(e).size(13.0).color(Color32::from_rgb(0xdf, 0x22, 0x25)));
-            }
-            _ => {
-                ui.label(RichText::new(tr("Carregando…")).size(13.0).color(p.muted_fg));
-            }
-        }
     }
 
     /// A file under a message (web chat/Attachments.svelte), by kind (files.rs): a room app's card, a file read beside
@@ -1465,44 +1413,39 @@ impl App {
                     self.nav.full = act == Some(1);
                 }
             }
-            files::Kind::Beside if f["type"] == "text/html" => {
-                // a page: the browser shows it (the web renders it in a sandboxed frame; the desktop's webview for files
-                // comes with embeds), never its source
-                let browser = (Icon::LinkExternal, tr("Abrir no navegador"), "file_browser");
-                let (body, act) = self.file_card(ui, ("html_card", &id), file_icon, &name, &files::meta(f), &[download, browser], p);
-                match act {
-                    Some(0) => self.save_file(f),
-                    Some(_) => self.open_in_browser(f),
-                    None if body => self.open_in_browser(f),
-                    None => {}
-                }
-            }
             files::Kind::Beside => {
-                // read beside the chat by default, so you keep chatting while you read
+                // HTML, Markdown, text: the body reads it beside the chat (so you keep chatting); ⤢ the large viewer
                 let open = matches!(&self.nav.side, Some(Side::File(o)) if o["id"] == f["id"]) && self.show_doc;
                 let meta = if open { tr("aberto ao lado").to_string() } else { files::meta(f) };
-                let (body, act) = self.file_card(ui, ("beside_card", &id), file_icon, &name, &meta, &[download, expand], p);
+                let hit = if f["type"] == "text/html" { "html_card" } else { "beside_card" };
+                let (body, act) = self.file_card(ui, (hit, &id), file_icon, &name, &meta, &[download, expand], p);
                 match act {
                     Some(0) => self.save_file(f),
-                    Some(_) => self.view_file(f, true),
+                    Some(_) => self.open_viewer(f),
                     None if body => self.view_file(f, false),
                     None => {}
                 }
             }
             files::Kind::Audio if audio::SUPPORTED && !self.nav.unplayable.contains(&id) => self.audio_player(ui, f, p),
             files::Kind::Image if self.image_preview(ui, f, p) => {}
-            files::Kind::Audio | files::Kind::Image | files::Kind::Embed | files::Kind::Other => {
-                // the body opens it: the viewer for what it shows (an image, text), the system's app for a document or
-                // media, and anything else (a .command, an .exe) is only saved; full screen only where the viewer is
-                let viewable = is_image(f) || is_text(f);
-                let acts: &[(Icon, &str, &str)] = if viewable { &[download, expand] } else { &[download] };
-                // the hit's name: a file only ever saved is the bench's unsafe_card
-                let hit = if viewable || files::opens_in_system_app(f) { "file_card" } else { "unsafe_card" };
-                let (body, act) = self.file_card(ui, (hit, &id), file_icon, &name, &files::meta(f), acts, p);
+            files::Kind::Audio => {
+                // a format the system can't play: its card, which opens it in the system's app
+                let (body, act) = self.file_card(ui, ("file_card", &id), file_icon, &name, &files::meta(f), &[download], p);
+                match act {
+                    Some(_) => self.save_file(f),
+                    None if body => self.open_file(f),
+                    None => {}
+                }
+            }
+            files::Kind::Image | files::Kind::Embed | files::Kind::Other => {
+                // any other file (web data-file-card): the body and ⤢ open the large viewer, which shows what it can
+                // (a PDF, a CSV, an image) and offers the rest as "Baixar / abrir arquivo"
+                let hit = if crate::fileview::kind_of(f) != crate::fileview::ViewerKind::Download || files::opens_in_system_app(f) { "file_card" } else { "unsafe_card" };
+                let (body, act) = self.file_card(ui, (hit, &id), file_icon, &name, &files::meta(f), &[download, expand], p);
                 match act {
                     Some(0) => self.save_file(f),
-                    Some(_) => self.view_file(f, true),
-                    None if body => self.open_file(f),
+                    Some(_) => self.open_viewer(f),
+                    None if body => self.open_viewer(f),
                     None => {}
                 }
             }
@@ -1527,19 +1470,16 @@ impl App {
         egui::Image::from_texture((t.id(), s)).uv(uv).corner_radius(radius::CONTROL).paint_at(ui, r);
         ui.painter().rect_stroke(r, radius::CONTROL, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
         self.hits.entry("message_image".into()).or_insert(r);
+        self.hits.insert(format!("image:{}", f["name"].as_str().unwrap_or("")), r);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            self.view_file(f, true);
+            self.open_viewer(f);
         }
         true
     }
 
-    /// The web's openFile: the viewer (full screen) for what it shows, an image or text; a document or media (a PDF,
-    /// an audio here without a player) in the system's app, from a local copy; anything else saved, never run.
-    fn open_file(&mut self, f: &Value) {
-        if is_image(f) || is_text(f) {
-            self.view_file(f, true);
-            return;
-        }
+    /// What the viewer can't show ("Baixar / abrir arquivo"): a document or media in the system's app, from a local
+    /// copy; anything else (a .command, an .exe) saved, never run.
+    pub(crate) fn open_file(&mut self, f: &Value) {
         if !files::opens_in_system_app(f) {
             self.save_file(f);
             return;
@@ -1561,22 +1501,11 @@ impl App {
         }
     }
 
-    /// The file viewer in the right pane; `full`: it takes the room (Esc or its shrink button gives the chat back).
-    fn view_file(&mut self, f: &Value, full: bool) {
+    /// The file beside the chat (web openSideFile); `full`: it takes the room (Expandir; Esc gives the chat back).
+    pub(crate) fn view_file(&mut self, f: &Value, full: bool) {
         self.nav.side = Some(Side::File(f.clone()));
         self.nav.full = full;
         self.show_doc = true;
-    }
-
-    /// A page file in the browser, from the server (the web's own URL for it).
-    fn open_in_browser(&mut self, f: &Value) {
-        let Some(room) = &self.room_id else { return };
-        let url = format!("{}/api/books/{room}/files/{}", jobs::origin(), crate::person::url_encode(f["id"].as_str().unwrap_or("")));
-        if self.probe.is_some() {
-            self.nav.swallowed = Some(format!("browser {}", f["name"].as_str().unwrap_or("")));
-            return;
-        }
-        let _ = crate::open_url(&url);
     }
 
     /// Another room: what names a file by this room's id (the viewer, full screen, a pending open) goes, and its
@@ -1586,6 +1515,7 @@ impl App {
             self.nav.side = None;
         }
         self.nav.full = false;
+        self.nav.viewer.big = None;
         self.nav.open_when_local.clear();
         for s in self.nav.sounds.values_mut() {
             s.stop();
@@ -1666,7 +1596,7 @@ impl App {
     }
 
     /// "Baixar" (the web's `download`): the file saved into Downloads under its name ("name (2).ext" past a taken one).
-    fn save_file(&mut self, f: &Value) {
+    pub(crate) fn save_file(&mut self, f: &Value) {
         let Some(room) = self.room_id.clone() else { return };
         let id = f["id"].as_str().unwrap_or("").to_string();
         let name = files::file_name(f);
@@ -1687,7 +1617,7 @@ impl App {
 
     /// The audio's player (web: the browser's `<audio controls>`, 300 wide; iOS AudioChip): play/pause, the time and
     /// the track (a click seeks), on the card's grey; under it "name · 22 KB" in 12, underlined, which downloads it.
-    fn audio_player(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) {
+    pub(crate) fn audio_player(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) {
         let c = crate::ds::colors(ui.ctx());
         let id = f["id"].as_str().unwrap_or("").to_string();
         self.nav.audio_wanted.insert(id.clone());
@@ -1800,6 +1730,7 @@ impl App {
         ui.painter().galley(pos2(tx, body.center().y - th / 2.0 + (20.0 - gn.size().y) / 2.0), gn, p.foreground);
         ui.painter().galley(pos2(tx, body.center().y - th / 2.0 + 20.0 + (16.0 - gm.size().y) / 2.0), gm, p.muted_fg);
         self.hits.entry(key.0.into()).or_insert(r);
+        self.hits.insert(format!("card:{name}"), body);
         let mut x = r.right() - 10.0 - icons_w;
         let mut clicked = None;
         for (i, (icon, tip, hit)) in acts.iter().enumerate() {
@@ -1810,6 +1741,7 @@ impl App {
             }
             icons::paint(ui.painter(), b, *icon, 18.0, if br.hovered() { p.foreground } else { p.muted_fg });
             self.hits.entry((*hit).into()).or_insert(b);
+            self.hits.insert(format!("{hit}:{name}"), b);
             if br.clicked() {
                 clicked = Some(i);
             }
@@ -2001,12 +1933,20 @@ impl App {
             }
             // full after the click, beside again after Esc: the steps record it
             "file_full" => out(matches!(self.nav.side, Some(Side::File(_))) && !self.nav.full && self.nav.was_full, format!("was full {}, full {}", self.nav.was_full, self.nav.full)),
-            "file_html" => out(self.nav.swallowed.as_deref() == Some("browser pagina.html"), format!("{:?}", self.nav.swallowed)),
+            // an HTML page reads beside the chat, drawn by its sandboxed webview (Linux: in the browser)
+            "file_html" => {
+                let open = matches!(&self.nav.side, Some(Side::File(f)) if f["name"] == "pagina.html");
+                let drawn = cfg!(target_os = "linux") || self.nav.viewer.webs[crate::viewer::SIDE].is_some();
+                out(open && drawn, format!("open {open}, webview {drawn}"))
+            }
+            "file_dialog" => out(self.nav.viewer.big.is_some(), format!("big {:?}", self.nav.viewer.big.as_ref().map(|f| f["name"].clone()))),
             // a file that isn't a document or media is saved, never handed to the system
             "file_unsafe" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("save fatura")), format!("{:?}", self.nav.swallowed)),
             // the home took the room: its player stops (and nothing is left playing)
             "audio_leaves" => out(self.nav.home && !self.nav.sounds.is_empty() && !self.nav.sounds.values().any(|s| s.playing()), format!("home {}, sounds {}, playing {}", self.nav.home, self.nav.sounds.len(), self.nav.sounds.values().any(|s| s.playing()))),
-            "file_open_other" | "file_download" => out(self.nav.swallowed.is_some(), format!("{:?}", self.nav.swallowed)),
+            // a PDF opens the large viewer; Baixar (no writes) is swallowed as a save
+            "file_open_other" => out(self.nav.viewer.big.is_some(), format!("big {:?}", self.nav.viewer.big.as_ref().map(|f| f["name"].clone()))),
+            "file_download" => out(self.nav.swallowed.is_some(), format!("{:?}", self.nav.swallowed)),
             "audio_play" => {
                 let s = self.nav.sounds.values().find(|s| s.playing());
                 out(s.is_some_and(|s| s.position() > 0.2), format!("playing {}, at {:?}", s.is_some(), s.map(|s| s.position())))
@@ -2087,6 +2027,10 @@ fn notice_line(ui: &mut egui::Ui, text: &str, p: &Palette) {
 /// get_file's content → an image texture or the text.
 fn file_data(ctx: &egui::Context, id: &str, content: &Value) -> FileData {
     let parts = content.as_array().cloned().unwrap_or_default();
+    if let Some(raw) = parts.iter().find(|c| c["type"] == "raw") {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(raw["data"].as_str().unwrap_or("")).unwrap_or_default();
+        return FileData::Raw(std::sync::Arc::new(bytes));
+    }
     if let Some(img) = parts.iter().find(|c| c["type"] == "image") {
         let bytes = base64::engine::general_purpose::STANDARD.decode(img["data"].as_str().unwrap_or("")).unwrap_or_default();
         // ponytail: one texture for the thumbnail and the viewer, capped at 1600 px; full size only if the viewer needs it
