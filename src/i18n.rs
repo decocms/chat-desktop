@@ -128,6 +128,13 @@ const TABLE: &[(&str, &str)] = &[
     ("Sair da conta", "Sign out"),
     // shell
     ("Carregando…", "Loading…"),
+    // going to a message (web room-scope/controller.ts notices, chat/Chat.svelte thread undo)
+    ("Buscando a mensagem…", "Finding the message…"),
+    ("Não achei essa mensagem nesta sala.", "Couldn't find that message in this room."),
+    ("Thread criada", "Thread created"),
+    ("Comece a conversa. Os agents ligados nesta sala leem e respondem; o seu age com o seu OK. Ex.: organiza o projeto em threads: site novo, aluguéis e domínio.", "Start the conversation. The agents on in this room read and reply; yours acts with your OK. E.g. organize the project into threads: new site, rentals and domain."),
+    ("Chat da call. Fica para as próximas calls desta sala.", "The call's chat. It stays for this room's next calls."),
+    ("Discussão desta thread. Os agents leem as tarefas, o doc e a sala principal.", "This thread's discussion. The agents read the tasks, the doc and the main room."),
     ("Copiar link da sala", "Copy link to room"),
     ("Link copiado", "Link copied"),
     ("Sala principal", "Main room"),
@@ -204,7 +211,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Médio", "Medium"),
     ("Grande", "Large"),
     ("Abrir no painel Apps", "Open in the Apps panel"),
-    ("Nada por aqui nas últimas 40 mensagens.", "Nothing here in the last 40 messages."),
     ("Tarefas", "Tasks"),
     ("Feita", "Done"),
     ("Adicionar tarefa", "Add task"),

@@ -32,7 +32,7 @@ const MORE: [&str; 24] = [
 const PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
 
 /// The room commands this module sends (an answer to one of them counts as done).
-pub const WRITES: [&str; 13] = ["msg", "react", "msg.edit", "msg.delete", "epic", "task.toggle", "task.add", "task.rename", "task.assign", "epic.status", "vote", "poll.close", "poll.create"];
+pub const WRITES: [&str; 14] = ["msg", "react", "msg.edit", "msg.delete", "epic", "epic.del", "task.toggle", "task.add", "task.rename", "task.assign", "epic.status", "vote", "poll.close", "poll.create"];
 
 /// What the room's writes keep between frames.
 #[derive(Default)]
@@ -482,6 +482,8 @@ impl App {
                 let id = hex_id(8);
                 let title = Some(thread_title(&display_text(&m.text))).filter(|t| !t.is_empty()).unwrap_or_else(|| "Thread".into());
                 self.act("epic", json!({"title": title, "from": m.id, "id": id}), None);
+                // From inside a thread the server also writes a line in main, which an undo would leave: no undo there.
+                self.started = (m.epic_id.as_deref().unwrap_or("main") == "main").then(|| crate::jump::Started { id: id.clone(), at: std::time::Instant::now() });
                 id
             }
         };
@@ -559,7 +561,7 @@ impl App {
                 .map(|m| (m.id, m.text.clone()))
         });
         let Some((id, text)) = last else { return false };
-        self.scroll_to = Some((id, std::time::Instant::now()));
+        self.jump_to(id, None); // brought into view (the edit box: nearest, no highlight)
         self.acts.editing = Some((id, text, true));
         self.acts.return_to_composer = true;
         true
@@ -1077,6 +1079,10 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         "write_reaction_chip" => [at("reaction_chip"), wait(3)].concat(),
         "write_reply" => [hover("target"), at("tb_reply"), wait(3), at("composer"), text("resposta do desktop"), enter(), wait(3)].concat(),
         "write_thread_start" => [hover("target"), at("tb_thread"), wait(3)].concat(),
+        // Criar thread, then the origin card's Desfazer within its 5 s: the thread goes, back to the message in main. Both
+        // lists settle for a few frames after they show (the room's, the thread's once its page is read): the target is
+        // hovered again once the room's has, and Desfazer is waited for, then clicked 30 frames later
+        "write_thread_undo" => [hover("target"), wait(60), hover("target"), at("tb_thread"), hover("thread_undo"), wait(30), at("thread_undo"), wait(10)].concat(),
         "write_edit" => [hover("target"), at("tb_edit"), wait(3), all(), text("editada no desktop"), enter(), wait(3)].concat(),
         "write_delete" => [hover("target"), at("tb_more"), wait(3), at("menu_delete"), wait(3), at("confirm_ok"), wait(3)].concat(),
         "write_task_toggle" => [at("task_check"), wait(3)].concat(),
