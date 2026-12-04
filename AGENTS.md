@@ -422,6 +422,9 @@ In this repo:
   `/api/books/<id>/agents` `callable`), then you (photo, full name from /api/me, Online / Reconectando… / Offline).
   Clicking you opens Tema (the web's Settings → Dispositivo): automatic / light / dark, kept in eframe storage
   (`theme`); `DECO_THEME` overrides it for the run. The "Salas com novidades" demo is only `DECO_NATIVE_APP=rooms-news`.
+  The update card (web UpdateRow, "Nova versão · Clique pra atualizar") sits first in the foot everywhere: a room's, a
+  DM's, the home's (panels.rs `home_foot`: the card over you, 50 pt more) and the sidebar with no room open (the home's
+  foot); same look and same click (the core's update line, tray.rs `update_item`).
 - `src/notify.rs`: native notifications (macOS), fed by what the rail already has, no count of its own. Dock badge
   (NSDockTile, set only when it changes): the cube's red number (every /api/me wait, the web tab title's `(N)`), else "•"
   while a rail room has news from people (not the open room, not a muted one). What alerts is the web's
@@ -462,11 +465,20 @@ In this repo:
   By default (`DECO_TRAY_MENU=0`: the core's menu, as described above) the menu is built here (`Tray::own`, tray_menu.rs + app_update.rs) and the core is only the
   agents' supervisor: it runs as `watch --app` (decocms/chat#909: no menu, nothing on stdout, it ends when our stdin
   closes or on `{"click":"quit"}`) when the bundled CLI's `deco-chat help watch` names `--app` on watch's usage line
-  (exit 0, 3 s at most, once at start: `supports_app`), else as `watch --menu` (an older CLI) with its menu lines read
-  and ignored; `DECO_TRAY_MENU=0` always runs `--menu` and probes nothing. Either way its end still quits the app (so the agents' supervisor never stops unseen), and the clicks are ours: open shows the window, "Abrir no
+  (exit 0, 3 s at most: `supports_app`), else as `watch --menu` (an older CLI) with its menu lines read and ignored.
+  The probe never holds the start (`bundled_mode`): its answer is kept per binary (path, size, mtime) in
+  `<cache dir>/deco-chat-desktop/watch-app.txt`; a binary not seen yet (the first launch after an update) starts
+  `--menu` at once (every CLI has it; from decocms/chat#911 on it is `--app`'s old name) while the probe runs on a
+  thread for the next launch (only an answer is kept: a probe that timed out probes again next time; a scripted run
+  without `DECO_CACHE_DIR` probes at start, as before); `DECO_TRAY_MENU=0` always runs `--menu` and probes nothing. Either way its end still quits the app (so the agents' supervisor never stops unseen), and the clicks are ours: open shows the window, "Abrir no
   navegador" opens the origin, `check`/`update`/`relaunch` are app_update.rs's, `login` runs the CLI's `login` (the
   bundled `deco-chat login`, or `DECO_CHAT_TRAY_CORE`'s words + `login`), `logout` is the person's
-  (`Person::logout`, on a thread), `quit` tells the core and quits (`route`, unit-tested, maps an id to its action in
+  (`Person::end_now` at once, then `Person::logout` on a thread: the session file goes and the refresh token is revoked
+  on the server, RFC 7009 at `/oauth/token`, which revokes the grant; offline it ends here only) and `Act::SignedOut`:
+  the window drops the account as for another one (main.rs `signed_out_here`: rail, DMs, open and cached rooms in memory
+  and on disk (`rooms::forget_rooms`), folders, waits, the home's Inbox, the outbox, Ctrl+Tab order, views, history; the
+  live thread lets its rooms go (`In::Forget`); events still on their way for it are dropped (`stale_after_sign_out`)
+  and save() removes the account's storage keys (`ACCOUNT_KEYS`) until an account signs in), `quit` tells the core and quits (`route`, unit-tested, maps an id to its action in
   each mode). Before the core starts it reads (and deletes) `app-updated.json`
   (an older core deletes it first) and on macOS links `~/.local/bin/deco-chat` and `vibebook` to the installed app's
   CLI (the CLI's linkCli, owner apps only). The menu is redrawn when it changes (a frame every 15 s while hidden, as the
@@ -490,7 +502,8 @@ In this repo:
   for the new app's "Atualizado"; Linux = the same setup.sh only from an AppImage (`APPIMAGE`), else (a .deb, a dev
   build) and on Windows `<origin>/download` in the browser. setup.sh runs only from an https origin (`trusted`; loopback
   for local dev), and scripted runs only from a loopback one; one at a time (no recheck or second install while it
-  runs).
+  runs). It may run 15 min (`SETUP_LIMIT`, `wait_setup`): still running then, it is killed by its pid (its process
+  group: setsid made it the leader) and the line says "A instalação do app parou. Tentar de novo".
   `relaunch` (macOS Reabrir: `open <bundle>` once this pid ended, 30 s at most, detached), `link_cli`, `cli_home` (DECO_CHAT_HOME, VIBEBOOK_HOME,
   ~/.deco-chat or an old ~/.vibebook) and `cli_account` (the CLI session's email, read locally). Unit tests run setup.sh
   from a loopback fake origin (temp homes; checks the PATH, DECO_CHAT_APP, the log, the exit code and its own process
@@ -624,6 +637,14 @@ In this repo:
   dragging near the rail's ends, menus are egui's (not the web's DropdownMenu look), and rooms' own tints (the web's
   tinted runs of same-colour neighbours) are still not drawn.
 - Posting as the person needs decocms/chat#656 deployed; until then the login says the server has no `person` scope.
+- "Sent via": every `msg` this app sends as the person carries `sent_via` (`actions::SENT_VIA`: mac / windows / linux:
+  the composer's outbox, replies, card / choice / permission answers, the home Inbox's answers, an app's
+  `deco_chat_post`, `post-me`) and a message with a stored one shows "· via Decochat for Mac" after its time
+  (`api::sent_via_text`, decocms/chat shared/sentVia.ts `sentViaText`: an agent shown by its own @name adds its model,
+  "via Decochat CLI · Claude Opus 5.5", minus parts naming deco.chat; unknown values show nothing). The per-person switch
+  ("Mostrar de onde envio minhas mensagens", /api/me `show_message_via`) is only in the web's settings: this app has no
+  account settings. A follow-up line (its time only on hover) doesn't show it; a long label is cut at the line's end,
+  whole on hover (the web's truncate + title).
 - `read_room` (not live) returns the newest 40 messages of the room; epics show the ones among them.
 - Apps in the pane: no app bar (the web's back / pin / put in doc / reload / expand), no "Apps" tab or apps list, no
   opening question for a connection app from a doc marker (pins and links open without one, as on the web), and
@@ -655,16 +676,15 @@ In this repo:
 - Menu bar panel: no server endpoint for message stats (the chart counts the rooms cached on this computer, newest 400
   messages a room, 30 rooms); "online" is only the rooms shown live (open or warm); waits aren't cached, so offline it shows none;
   focus-loss close and the icon's real click rect are unverified by scripts (they can't click the menu bar).
-- `watch --app` probe: `deco-chat help watch` runs on the main thread before the first frame (3 s at most; the log
-  line has its time). The first launch of a new binary can be slower (macOS checks it); past 3 s that launch runs
-  `--menu` (works the same, its menu lines ignored).
-- Menu built in Rust: "Sair da conta" forgets the window's person session on this computer (no server revoke; the CLI's
+- `watch --app` probe: the first launch of a new binary runs `--menu` (the probe's answer is kept for the next one);
+  with a CLI from before decocms/chat#911 and after #909 that launch runs the core's menu, its lines ignored.
+- Menu built in Rust: "Sair da conta" ends the window's person session (revoked on the server when it answers; the CLI's
   agent session stays, so the icon stays lit), and a session file another process writes later (`post-me`) signs it in
   again; an app run from outside /Applications and ~/Applications has no `DECO_CHAT_APP`, so setup.sh installs the
   usual one and this copy says the install stopped. The core still writes (and its quiet check still
   reads) its own menu and update state, ignored (it installs nothing without a click);
-  the language is the app's (`LANG`, no `AppleLocale` like the CLI's); "Sair da conta" leaves the window on the
-  expired session's "Entrar de novo" bar (its words say expired); a real setup.sh run was not tested (only the fake
+  the language is the app's (`LANG`, no `AppleLocale` like the CLI's); after "Sair da conta" the window shows the
+  expired session's "Entrar de novo" bar (its words say expired) over an empty rail; a real setup.sh run was not tested (only the fake
   one, by design: never the person's app).
 - Menu bar: the real menu bar rendering (icon, menu, clicks from the menu itself) is unverified by scripts (no OS
   automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. A local
@@ -730,7 +750,7 @@ DECO_SWITCH_BENCH=1 <live env> cargo run --release     # prints ms from click to
 DECO_CACHE_DIR=<dir> <live env> DECO_FRAMES=20 cargo run  # writes the room cache there; then a dead DECO_ORIGIN = the offline launch
 cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)
 cargo run -- post-me <room> <thread|main> "text"      # the same as the person (logs in on first use)
-cargo run -- logout                                   # forget the person session (deletes its file)
+cargo run -- logout                                   # forget the person session (deletes its file, revokes it on the server)
 bench/session-expiry.sh                               # the session expiring, against a loopback mock (fake tokens, temp files):
 #   refused refresh → the "Entrar de novo" bar (light/dark PNGs), 503 / no network → not expired, and DECO_PROBE=session_relogin
 #   (clicks it; the script answers the loopback callback) → live again without a relaunch. bench/out/session/<mode>-<theme>/

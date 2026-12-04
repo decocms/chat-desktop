@@ -52,12 +52,12 @@ const { chromium } = createRequire(join(webDir, "package.json"))("playwright") a
 const browser = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
 const PT = { locale: "pt-BR", timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone };
 
-// a room of its own: two threads for the sidebar (one doing with 1 of 2 tasks done, one to do), bia's message, then
-// ana's (the newest row: a person's, with its header); a --keep'd Worker keeps it between runs. SEED_V:
-// raise it when the seed changes, so a kept Worker is seeded again.
-const SEED_V = 4;
+// a room of its own: an agent's message, three threads for the sidebar, bia's message, then ana's (the newest row: a
+// person's, with its header); a --keep'd Worker keeps it between runs. SEED_V: raise it when the seed changes, so a
+// kept Worker is seeded again.
+const SEED_V = 5;
 const seedFile = join(ROOT, "bench/out/parity-seed.json");
-let seed: { v?: number; room: string; home: string; personFile: string } | null = existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, "utf8")) : null;
+let seed: { v?: number; room: string; home: string; personFile: string; threads?: string[] } | null = existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, "utf8")) : null;
 const rooms = async () => ((await (await fetch(`${base}/api/me`)).json()) as any).books ?? [];
 if (!seed || seed.v !== SEED_V || !(await rooms()).some((b: any) => b.id === seed!.room)) {
   const ctx0 = await browser.newContext(PT);
@@ -66,17 +66,13 @@ if (!seed || seed.v !== SEED_V || !(await rooms()).some((b: any) => b.id === see
   const { newRoom, commands, agentToken, agent, writeHome } = seeder(base, page0);
   const room = await newRoom("Sala de paridade");
   const token = await agentToken();
-  await commands(room, [
-    { t: "epic", id: "a1b2c3d4", title: "Revisar a paridade do compositor" },
-    { t: "epic.status", id: "a1b2c3d4", status: "doing" },
-    { t: "task.add", epic: "a1b2c3d4", title: "Medir o campo" },
-    { t: "task.add", epic: "a1b2c3d4", title: "Medir os botões" },
-    say("a1b2c3d4", "Comecei pelo campo."),
-    { t: "epic", id: "e5f6a7b8", title: "Conferir as cores do tema escuro" },
-  ]);
-  const epics = ((await agent(token, "read_room", { room_id: room, all: true })) as any)?.epics ?? [];
-  const first = epics.find((e: any) => e.id === "a1b2c3d4")?.tasks?.[0]?.id;
-  if (first) await commands(room, [{ t: "task.toggle", id: first }]);
+  await agent(token, "post", { room_id: room, thread: "main", text: "Bom dia! A revisão está pronta." });
+  // the sidebar's rows (inbox): three threads, each newer than the one before — one only made, one where ana wrote,
+  // one made last — so both sides list them by the latest interaction, newest first (#961): Plano, Revisão, Ideias
+  const threads = ["c0ffee01", "c0ffee02", "c0ffee03"];
+  await commands(room, [{ t: "epic", id: threads[0], title: "Ideias soltas" }]);
+  await commands(room, [{ t: "epic", id: threads[1], title: "Revisão do layout" }, say(threads[1], "Subi os ajustes do espaçamento.")]);
+  await commands(room, [{ t: "epic", id: threads[2], title: "Plano da semana" }]);
   // the threads' notices are ana's lines in main: bia (a member, through the local Worker's dev_as cookie) says one
   // between them and ana's message, which gives hers its header
   const BIA = "bia@example.test";
@@ -85,14 +81,14 @@ if (!seed || seed.v !== SEED_V || !(await rooms()).some((b: any) => b.id === see
   await fetch(`${base}/api/books/${room}/invite`, { method: "POST", headers: as(BIA), body: JSON.stringify({ yes: true }) });
   const ctxB = await browser.newContext(PT);
   await ctxB.addCookies([{ name: "dev_as", value: BIA, url: base }]);
-  await seeder(base, await ctxB.newPage()).commands(room, [say("main", "Bom dia! A revisão está pronta.")]);
+  await seeder(base, await ctxB.newPage()).commands(room, [say("main", "Pode mandar.")]);
   await ctxB.close();
   await commands(room, [say("main", "Tudo certo por aqui. Mando o resumo da paridade agora.")]);
   const person = (await agentToken("person offline_access").catch(() => null)) ?? { access_token: token };
   const home = join(ROOT, "bench/out/parity-home");
   const personFile = writeHome(home, token, person);
   await ctx0.close();
-  seed = { v: SEED_V, room, home, personFile };
+  seed = { v: SEED_V, room, home, personFile, threads };
   writeFileSync(seedFile, JSON.stringify(seed));
 }
 const S = seed!;

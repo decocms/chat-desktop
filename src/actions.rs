@@ -102,6 +102,16 @@ pub fn client_id() -> String {
     hex_id(16)
 }
 
+/// The app a person's `msg` says it was sent from (`sent_via`, decocms/chat shared/commands.ts): the server keeps it
+/// on the message only when the author turned on "Mostrar de onde envio minhas mensagens" (the web's settings).
+pub const SENT_VIA: &str = if cfg!(target_os = "macos") {
+    "mac"
+} else if cfg!(target_os = "windows") {
+    "windows"
+} else {
+    "linux"
+};
+
 /// A probe that really writes: only the bench's `write_*` checks, and only against a loopback server.
 pub fn probe_writes(name: &str) -> bool {
     let origin = std::env::var("DECO_ORIGIN").unwrap_or_default();
@@ -209,7 +219,7 @@ impl App {
     /// Posts `text` as the answer to message `m` (a card button, a permission ask): one click, one answer.
     fn answer(&mut self, m: &Message, text: &str) {
         let thread = m.epic_id.clone().unwrap_or_else(|| "main".into());
-        self.act("msg", json!({"thread": thread, "text": text, "files": [], "reply_to": m.id, "client_id": client_id()}), None);
+        self.act("msg", json!({"thread": thread, "text": text, "files": [], "reply_to": m.id, "client_id": client_id(), "sent_via": SENT_VIA}), None);
     }
 
     /// The web's canAnswer: an agent's message of yours with no answer yet.
@@ -1120,7 +1130,7 @@ impl App {
             match self.acts.confirm.take() {
                 Some(Confirm::Delete(id)) => self.act("msg.delete", json!({"id": id}), None),
                 Some(Confirm::Answer(id, thread, v)) => {
-                    self.act("msg", json!({"thread": thread, "text": v, "files": [], "reply_to": id, "client_id": client_id()}), None)
+                    self.act("msg", json!({"thread": thread, "text": v, "files": [], "reply_to": id, "client_id": client_id(), "sent_via": SENT_VIA}), None)
                 }
                 Some(Confirm::ClosePoll(id)) => self.act("poll.close", json!({"id": id}), None),
                 Some(Confirm::People { email, deny, .. }) => self.people_write(if deny { "deny" } else { "remove" }, &email),

@@ -135,6 +135,8 @@ enum Cmd {
     Work(Option<(String, String)>),
     /// Live only: the home's item's page of `thread` before message `before` (its conversation scrolled to the top).
     WorkOlder { thread: String, before: Option<i64> },
+    /// "Sair da conta": the live thread drops its open, warm and home rooms (live.rs `In::Forget`).
+    Forget,
 }
 
 enum Ev {
@@ -185,6 +187,19 @@ enum Ev {
     Contacts(Vec<(String, String)>),
     /// Your folders on the rail (/api/me `folders`), just before its rooms (`Inbox`).
     Folders(Vec<rail::Folder>),
+}
+
+/// An event about the account that was on screen when "Sair da conta" ran (signed out, the session over): dropped, so a
+/// read already on its way (/api/me, a room, the Inbox) doesn't draw the old account again. A new login (the session
+/// live again) lets them through.
+fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
+    signed_out
+        && expired
+        && matches!(
+            ev,
+            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_)
+                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_)
+        )
 }
 
 fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
@@ -311,6 +326,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::Forget, l) => {
+                    if let Some(l) = l {
+                        l.forget();
+                    }
+                    continue;
+                }
                 (Cmd::Me, l) => {
                     if let Some(l) = l {
                         l.me();
@@ -384,7 +405,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     Err(e) => Ev::Failed(room, format!("{e:#}")),
                 }),
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -438,6 +459,9 @@ const OUTBOX_KEY: &str = "outbox";
 const DEMO_TEXT: &str = "Mensagem de teste do envio";
 /// eframe storage: the thread last open per room (`App::room_views`).
 const ROOM_VIEWS_KEY: &str = "room_views";
+/// What eframe storage keeps of one account: its rail, folders open, Ctrl+Tab order, rooms' views and unsent messages
+/// (removed on a sign-out).
+const ACCOUNT_KEYS: [&str; 5] = [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY];
 
 /// What the next launch draws before the network answers: the rail and which room was open, for the account they
 /// belong to (the rooms themselves are in rooms.rs's disk cache).
@@ -1490,6 +1514,10 @@ impl App {
         // any call as the person may be the one that found the session over (live, a write, an avatar)
         self.expired = person::expired();
         while let Ok(ev) = self.rx.try_recv() {
+            // after "Sair da conta", until a login: what was on its way for the old account doesn't bring it back
+            if stale_after_sign_out(&ev, self.signed_out, person::expired()) {
+                continue;
+            }
             if let Ev::Error(e) = &ev {
                 eprintln!("error: {e}");
             }
@@ -1516,11 +1544,7 @@ impl App {
                     if self.me != e {
                         if !self.me.is_empty() {
                             // another account than the cached one: drop its rooms (its disk cache stays under its email)
-                            self.rooms.clear();
-                            (self.own_dm, self.own_dm_ref, self.dms) = Default::default();
-                            self.room = None;
-                            self.my_name.clear();
-                            self.notify.forget();
+                            self.forget_account();
                         }
                         self.cache = rooms::Rooms::new(&e, cache_on());
                         if self.room.is_none() {
@@ -2235,17 +2259,40 @@ fn msg_ms(m: &Message) -> i64 {
     chrono::DateTime::parse_from_rfc3339(&m.at).map_or(0, |t| t.timestamp_millis())
 }
 
-fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collections::HashSet<&str>) -> Vec<InboxLine> {
+/// A thread row's time: the newest of its last loaded message, the server's `last`, when it was made and your send the
+/// room has not echoed yet (`sending`, outbox.rs), as the web's inboxRows `at` (#961): the loaded messages can be an
+/// older window than the server's `last`, and your own send moves the row on Enter.
+fn row_at(last_loaded: Option<i64>, last: Option<f64>, created: Option<f64>, sending: Option<i64>) -> i64 {
+    // ms: `created` / `last` may come in seconds from an older server
+    let ms = |c: f64| if c < 1e12 { (c * 1000.0) as i64 } else { c as i64 };
+    [last_loaded, last.map(ms), created.map(ms), sending].into_iter().flatten().max().unwrap_or(0)
+}
+
+/// inboxOrder (#961): the latest interaction first, like a messenger; nothing pins a row (what waits on you shows in
+/// its badge). Stable: equal times keep the room's order.
+fn inbox_order(a: &InboxLine, b: &InboxLine) -> std::cmp::Ordering {
+    b.at.cmp(&a.at)
+}
+
+/// When you last sent in each of `room`'s threads, from the sends it has not echoed yet (the web's
+/// ComposerDrafts.sending): thread → ms.
+fn sending_at(outbox: &outbox::Outbox, room: &str) -> HashMap<String, i64> {
+    let mut at = HashMap::new();
+    for i in outbox.items(room) {
+        let t = chrono::DateTime::parse_from_rfc3339(&i.at).map_or(0, |t| t.timestamp_millis());
+        let e = at.entry(i.thread.clone()).or_insert(0);
+        *e = (*e).max(t);
+    }
+    at
+}
+
+fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collections::HashSet<&str>, sending: &HashMap<String, i64>) -> Vec<InboxLine> {
     let unread = room.live.as_ref().map(|l| &l.unread);
-    // your read point (inbox.ts: your person receipt, else yours without an agent): an @ older than it is read
-    let read = room.live.as_ref().map_or(0, |l| {
-        l.receipts.iter().find(|r| r.email == me && r.person).or_else(|| l.receipts.iter().find(|r| r.email == me && r.kind.is_none())).map_or(0, |r| r.read)
-    });
     room.epics
         .iter()
         .map(|e| {
             let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(e.id.as_str())).collect();
-            let (mut wrote, mut agent_wrote, mut mentioned, mut mentioned_new) = (false, false, false, false);
+            let (mut wrote, mut agent_wrote, mut mentioned) = (false, false, false);
             for m in &msgs {
                 let author = person(&m.from).1;
                 if author == me && !m.by_agent {
@@ -2254,9 +2301,13 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                     agent_wrote = true;
                 } else if inbox::ats(&m.text, handles) {
                     mentioned = true;
-                    mentioned_new |= m.id > read;
                 }
             }
+            // the room open read every message of the thread (web #962, state `forYou`): an older line of yours, your
+            // agent's or a mention of you is only there, the room holding just the newest few of a thread not open
+            let told = room.live.as_ref().and_then(|l| l.for_you.get(&e.id)).map(Vec::as_slice).unwrap_or_default();
+            let said = |why: &str| told.iter().any(|t| t == why);
+            (wrote, mentioned, agent_wrote) = (wrote || said("wrote"), mentioned || said("mentioned"), agent_wrote || said("agent"));
             let is_unread = unread.is_some_and(|u| u.contains(&e.id));
             let done = e.archived || e.status == "done" || e.status == "dismissed";
             let need = waiting.contains(e.id.as_str());
@@ -2280,11 +2331,12 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 status: e.status.clone(),
                 done,
                 need,
-                mention: mentioned_new && is_unread,
+                // a mention I already read no longer shows its @ (web inbox.ts mentionedNow: mentioned, the state's
+                // forYou too, while the thread is unread)
+                mention: mentioned && is_unread,
                 unread: is_unread,
                 for_you: !done && (wrote || mentioned || agent_wrote || need),
-                // ms: `created` may come in seconds from an older server
-                at: msgs.last().map(|m| msg_ms(m)).or(e.last.or(e.created).map(|c| if c < 1e12 { (c * 1000.0) as i64 } else { c as i64 })).unwrap_or(0),
+                at: row_at(msgs.last().map(|m| msg_ms(m)), e.last, e.created, sending.get(&e.id).copied()),
                 unloaded: if last.is_some() { 0 } else { room.live.as_ref().and_then(|l| l.counts.get(&e.id).copied()).unwrap_or(0) },
                 last,
                 progress,
@@ -2336,6 +2388,9 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
         ui.painter().rect_filled(row.shrink2(vec2(4.0, 2.0)), radius::LG, p.sidebar_accent.gamma_multiply(0.7));
     }
     let (x0, x1, top) = (row.left() + 12.0, row.right() - 12.0, row.top() + 10.0);
+    // the parity check's regions (bench/parity.checks.ts): the row (web [data-inbox-row]), its face, time, title, preview
+    parity::mark(ui, "sidebar.row", row);
+    parity::mark(ui, "sidebar.row.face", egui::Rect::from_min_size(pos2(x0, top), Vec2::splat(32.0)));
     face(ui.painter(), egui::Rect::from_min_size(pos2(x0, top), Vec2::splat(32.0)));
     let tx = x0 + 42.0;
     // the title line: h-5, the time at its end
@@ -2343,13 +2398,16 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
     if let Some(time) = &it.time {
         let t = ui.painter().layout_no_wrap(time.clone(), ds::meta(), if it.strong { p.foreground } else { p.muted_fg });
         tend = x1 - t.size().x - 6.0;
-        ui.painter().galley(pos2(x1 - t.size().x, top + 10.0 - t.size().y / 2.0), t, p.foreground);
+        let at = pos2(x1 - t.size().x, top + 10.0 - t.size().y / 2.0);
+        parity::mark(ui, "sidebar.row.time", egui::Rect::from_min_size(at, t.size()));
+        ui.painter().galley(at, t, p.foreground);
     }
     let ink = if it.muted { p.muted_fg } else { p.foreground };
     let font = ds::body(if it.strong { ds::weight::BOLD } else { ds::weight::MEDIUM });
     let mut job = egui::text::LayoutJob::simple_singleline(it.title.to_string(), font, ink);
     job.wrap = egui::text::TextWrapping::truncate_at_width(tend - tx);
     let g = ui.painter().layout_job(job);
+    parity::mark(ui, "sidebar.row.title", egui::Rect::from_min_size(pos2(tx, top + 10.0 - g.size().y / 2.0), g.size()));
     ui.painter().galley(pos2(tx, top + 10.0 - g.size().y / 2.0), g, ink);
     // the preview line: 20 pt, the signal at its end
     let cy = top + 22.0 + 10.0;
@@ -2390,6 +2448,7 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
         job.append(&text.split_whitespace().collect::<Vec<_>>().join(" "), 0.0, fmt(small, p.muted_fg));
         job.wrap = egui::text::TextWrapping::truncate_at_width(pend - tx);
         let g = ui.painter().layout_job(job);
+        parity::mark(ui, "sidebar.row.preview", egui::Rect::from_min_size(pos2(tx, cy - g.size().y / 2.0), g.size()));
         ui.painter().galley(pos2(tx, cy - g.size().y / 2.0), g, p.muted_fg);
     }
     if let Some((v, c)) = it.progress {
@@ -2558,18 +2617,19 @@ fn status_look(status: &str, p: &Palette) -> (Icon, Color32, Color32) {
 /// The thread's status pill (web room-sidebar/model.ts epicStatusLooks); a click opens the four states, each with its
 /// icon in its color (the web's status menu). "Feito" is one of them: no separate "Marcar feito" beside it.
 fn status_pill(ui: &mut egui::Ui, e: &Epic, hits: &mut Hits, p: &Palette) -> Option<TaskAct> {
-    const STATES: [(&str, &str); 4] = [("todo", "A fazer"), ("doing", "Fazendo"), ("review", "Requer ação"), ("done", "Feito")];
+    const STATES: [(&str, &str); 4] = [("todo", "A fazer"), ("doing", "Fazendo"), ("review", "Em revisão"), ("done", "Feito")];
     let current = if e.status == "dismissed" { "done" } else { e.status.as_str() };
     let label = i18n::tr(STATES.iter().find(|s| s.0 == current).map_or("A fazer", |s| s.1));
     let (icon, fg, bg) = status_look(current, p);
     let r = pill(ui, Some(icon), label, Some(Icon::ChevronDown), fg, bg, p);
     hits.insert("status_pill".into(), r.rect);
     let mut act = None;
-    ds::menu::Dropdown::new(&r).show(|m| {
-        m.label("Status");
+    // EpicActions: align="end", w-52, the "Status" heading text-xs muted
+    ds::menu::Dropdown::new(&r).align(ds::float::Align::End).width(208.0).show(|m| {
+        m.label_muted("Status");
         for (value, name) in STATES {
             let (icon, ink, _) = status_look(value, p);
-            let b = m.item(ds::menu::Item::new(i18n::tr(name)).icon(icon).icon_color(ink).current(value == current));
+            let b = m.item(ds::menu::Item::new(i18n::tr(name)).icon(icon).icon_color(ink).current(value == current).strong(value == current));
             hits.insert(format!("status_{value}"), b.rect);
             if b.clicked() && value != current {
                 act = Some(TaskAct::Status(value));
@@ -2655,7 +2715,7 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         // `logout` ran (now, or before this launch): its account's rail, order and rooms go and aren't written back
         if let Some(who) = rooms::signed_out() {
-            for k in [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY] {
+            for k in ACCOUNT_KEYS {
                 storage.remove_string(k);
             }
             rooms::signed_out_done(&[who.as_str(), self.me.as_str()]);
@@ -2665,7 +2725,11 @@ impl eframe::App for App {
             self.signed_out = true;
         }
         if self.signed_out {
-            // what isn't the account's still saves: the theme, drafts, notification state
+            // the account's rail, order, views and unsent messages go (a next launch must not read them); what isn't the
+            // account's still saves: the theme, drafts, notification state
+            for k in ACCOUNT_KEYS {
+                storage.remove_string(k);
+            }
             if cache_on() && std::env::var_os("DECO_THEME").is_none() {
                 storage.set_string(THEME_KEY, self.theme.clone());
             }
@@ -2790,6 +2854,7 @@ impl App {
         match t.tick() {
             Some(tray::Act::Show) => tray::show(ctx, focus),
             Some(tray::Act::Quit) => tray::quit(ctx),
+            Some(tray::Act::SignedOut) => return self.signed_out_here(),
             None => {}
         }
         // ⌘W closes the window like any Mac app (winit's default menu has no Close item, so nothing did): with the menu
@@ -2802,6 +2867,39 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             tray::hide(ctx);
         }
+    }
+
+    /// What the last account showed: its rail, DMs, rooms (open, cached in memory, their cards and apps), waits and home
+    /// Inbox, as when another account signs in (Ev::Me). The next account's /api/me fills them again.
+    fn forget_account(&mut self) {
+        self.rooms.clear();
+        (self.own_dm, self.own_dm_ref, self.dms) = Default::default();
+        self.room = None;
+        self.my_name.clear();
+        self.notify.forget();
+        // its unsent messages never go as the next account (a live room would resend them), nor its composer's reply,
+        // its Ctrl+Tab order, rooms' last views, back/forward
+        self.outbox = Default::default();
+        (self.draft, self.acts.reply) = (String::new(), None);
+        (self.switcher.mru, self.room_views, self.history) = Default::default();
+    }
+
+    /// The menu bar's "Sair da conta" (person.rs `Person::logout` ends the session and revokes it on the server): the
+    /// account leaves the window now, not only the session, as for another account: `forget_account`, plus the open
+    /// room, the rooms kept in memory and on disk (rooms::sign_out: the next save drops its rail and order too), the
+    /// folders, waits, contacts and the home's Inbox. Nothing is written back until an account signs in (/api/me).
+    fn signed_out_here(&mut self) {
+        eprintln!("signed out: the account's rooms leave the window");
+        rooms::forget_rooms(&self.me, cache_on());
+        self.tx.send(Cmd::Forget).ok(); // the live thread lets its open and warm rooms go (no read for the next login)
+        self.forget_account();
+        self.cache = rooms::Rooms::at(None);
+        (self.room_id, self.folders, self.waits, self.waiting) = (None, vec![], vec![], 0);
+        (self.contacts, self.online, self.room_connected) = Default::default();
+        (self.cards, self.stash, self.doc_apps, self.app) = Default::default();
+        self.inbox.forget();
+        self.me.clear();
+        self.signed_out = true;
     }
 
     /// `DECO_TRAY_CLICK=<step>,<step>…` (tests, with a fake core): one step every 3 s from 3 s in. `close` = the
@@ -3595,6 +3693,16 @@ impl App {
                     let title = self.rooms.iter().find(|r| r.room_id == id).map(|r| r.title.clone()).unwrap_or_default();
                     Some(Room { room_id: id, title, ..Default::default() })
                 }) else {
+                    // no room open: the home's foot with the update card when it is up, where a room's foot has it
+                    if let Some(id) = self.foot_update() {
+                        let foot = panels::home_foot_rect(l, r, full.bottom(), true);
+                        if let Some(row) = panels::home_foot(ui, foot, "update_row", &self.me, true, p) {
+                            self.hits.insert("update_row".into(), row.rect);
+                            if row.clicked() {
+                                self.foot_update_click(&id);
+                            }
+                        }
+                    }
                     return;
                 };
                 // A DM: the sidebar is the home's (web Sidebar with a DM and appNavigation → DmNav), you at its foot.
@@ -3655,7 +3763,7 @@ impl App {
                     .filter(|h| !h.is_empty())
                     .collect();
                 let waiting: std::collections::HashSet<&str> = self.waits.iter().filter(|w| w.book_id == room.room_id).map(|w| w.thread.as_str()).collect();
-                let lines = inbox_lines(&room, &me, &handles, &waiting);
+                let lines = inbox_lines(&room, &me, &handles, &waiting, &sending_at(&self.outbox, &room.room_id));
                 let (n_you, n_done) = (lines.iter().filter(|r| r.for_you).count(), lines.iter().filter(|r| r.done).count());
                 // inboxChips: "Pra você" and "Done" only with threads, "Todas" always; a chip gone hands over
                 let mut chips = vec![];
@@ -3724,6 +3832,7 @@ impl App {
                         row = row.union(cell);
                         let on = self.filter == *key;
                         let resp = ui.interact(cell, egui::Id::new(("inbox_chip", *key)), Sense::click()).on_hover_cursor(ptr);
+                        self.hits.insert(format!("filter_{key}"), cell); // probes: filter_you, filter_all, filter_done
                         let (fill, ink) = if on {
                             (p.foreground, p.background)
                         } else if resp.hovered() {
@@ -3890,8 +3999,9 @@ impl App {
                         }
                     })
                     .collect();
-                // inboxOrder: what needs you on top, then the latest first
-                rows.sort_by(|a, b| (b.need && !b.done).cmp(&(a.need && !a.done)).then(b.at.cmp(&a.at)));
+                // inboxOrder (#961): the latest interaction first, like a messenger; nothing pins a row (what waits on
+                // you shows in its badge)
+                rows.sort_by(|a, b| inbox_order(a, b));
                 egui::ScrollArea::vertical().id_salt("epics").auto_shrink(false).show(&mut mid_ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     if rows.is_empty() {
@@ -5400,6 +5510,13 @@ impl App {
                                     parity::mark(ui, "message.time", r.rect.union(z.rect));
                                     r.ds_tooltip(t.format("%d/%m/%Y %H:%M").to_string());
                                 }
+                                // "14:21 · via Decochat for iOS": where its author sent it from, when they showed it; an
+                                // agent named by its @name adds its model ("via Decochat CLI · Claude Opus 5.5")
+                                if let Some(app) = api::sent_via_text(m.sent_via.as_deref(), m.agent_model.as_deref()) {
+                                    ui.add_space(-4.0);
+                                    // cut at the line's end, whole on hover (the web's truncate + title)
+                                    ui.add(egui::Label::new(RichText::new(format!("· via {app}")).size(12.0).color(p.muted_fg)).truncate());
+                                }
                             });
                             // web: the head is min-h-5 with -mb-0.5 and the text starts right under it (18 pt in
                             // all), not the 4 pt item spacing more
@@ -6430,7 +6547,8 @@ fn main() -> eframe::Result {
         let origin = person_origin(&Client::from_cli_session().map(|c| c.origin).unwrap_or_else(|_| "https://chat.decocms.com".into()));
         // whose rooms these are, asked before the session goes (offline: the app clears the account it shows)
         let me = person::with(&origin, |pe| pe.get("/api/me")).ok().and_then(|v| v["email"].as_str().map(String::from));
-        Person::forget(&origin);
+        // the file goes and the server revokes the session (the app's "Sair da conta" does the same)
+        Person::logout(&origin);
         // that account's rooms leave this device (web replica: one per account, cleared on sign-out); the app, open now
         // or started later, drops its rail and doesn't write them back (rooms::signed_out)
         rooms::sign_out(me.as_deref());
@@ -6542,8 +6660,25 @@ fn app_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lead, PinTile, PinView, TASKS_SLOT, card_key, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot};
+    use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, Lead, OUTBOX_KEY, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot};
     use serde_json::json;
+
+    /// After "Sair da conta" (signed out, the session over) a read already on its way for the old account is dropped; a
+    /// new login lets everything through again, and an expiry alone (Entrar de novo) keeps the account on screen.
+    #[test]
+    fn signed_out_drops_the_old_accounts_events_until_a_login() {
+        let me = || Ev::Me("ana@x.test".into());
+        assert!(stale_after_sign_out(&me(), true, true));
+        for ev in [Ev::Folders(vec![]), Ev::Inbox(vec![]), Ev::Waiting(vec![]), Ev::Contacts(vec![]), Ev::Name("Ana".into())] {
+            assert!(stale_after_sign_out(&ev, true, true));
+        }
+        assert!(!stale_after_sign_out(&me(), true, false), "a new login: its /api/me comes through");
+        assert!(!stale_after_sign_out(&me(), false, true), "only expired: the account stays");
+        assert!(!stale_after_sign_out(&Ev::Expired(false), true, true), "the login's own events pass");
+        assert!(!stale_after_sign_out(&Ev::LoginFailed("x".into()), true, true));
+        // what storage keeps of the account goes with it, unsent messages included (never sent as the next one)
+        assert!(ACCOUNT_KEYS.contains(&OUTBOX_KEY) && ACCOUNT_KEYS.contains(&CACHE_KEY) && ACCOUNT_KEYS.contains(&switcher::MRU_KEY));
+    }
 
     #[test]
     fn a_cards_file_key_names_its_room_as_ids_restart_in_each() {
@@ -6592,7 +6727,7 @@ mod tests {
         }))
         .unwrap();
         let waiting: std::collections::HashSet<&str> = ["e"].into_iter().collect();
-        let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &waiting);
+        let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &waiting, &Default::default());
         let you: Vec<&str> = rows.iter().filter(|r| r.for_you).map(|r| r.id.as_str()).collect();
         assert_eq!(you, ["a", "b", "e"], "wrote, @ed or waited on; a quiet one and a done one are not for you");
         assert!(rows[3].done && rows[4].need);
@@ -6604,6 +6739,67 @@ mod tests {
     }
 
     #[test]
+    fn for_you_reads_the_room_states_for_you() {
+        // web #962: the lines that make a thread yours are older than the room open's window; the state says why
+        let mut room: crate::api::Room = serde_json::from_value(serde_json::json!({
+            "room_id": "r", "title": "R",
+            "epics": [
+                {"id": "a", "title": "Mentioned long ago", "status": "doing"},
+                {"id": "b", "title": "Your agent wrote", "status": "todo"},
+                {"id": "c", "title": "You wrote, now done", "status": "done"},
+                {"id": "d", "title": "Not yours", "status": "todo"}
+            ],
+            "messages": [{"id": 9, "at": "2026-12-01T10:00:00Z", "epic_id": "a", "from": "Bia <bia@x.test>", "text": "depois"}]
+        }))
+        .unwrap();
+        let why = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let for_you = [("a".to_string(), why(&["mentioned"])), ("b".to_string(), why(&["agent"])), ("c".to_string(), why(&["wrote"]))];
+        room.live = Some(crate::live::Extra { for_you: for_you.into_iter().collect(), ..Default::default() });
+        let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &Default::default(), &Default::default());
+        let you: Vec<&str> = rows.iter().filter(|r| r.for_you).map(|r| r.id.as_str()).collect();
+        assert_eq!(you, ["a", "b"], "the state's forYou counts; a done thread stays out");
+        assert!(!rows[0].mention, "a mention read already: no @");
+        room.live.as_mut().unwrap().unread.insert("a".into());
+        let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &Default::default(), &Default::default());
+        assert!(rows[0].mention && !rows[1].mention, "unread and mentioned (from forYou): the @, as the web's mentionedNow");
+    }
+
+    #[test]
+    fn rows_go_by_the_latest_interaction_and_waiting_pins_nothing() {
+        // web #961's scenario: an agent writes in a, someone in b, I write in c; d waits on me but is the oldest;
+        // e's loaded window is stale (the server's `last` is newer); f has my send the room has not echoed yet
+        let room: crate::api::Room = serde_json::from_value(serde_json::json!({
+            "room_id": "r", "title": "R",
+            "epics": [
+                {"id": "a", "title": "A", "status": "doing"},
+                {"id": "b", "title": "B", "status": "doing"},
+                {"id": "c", "title": "C", "status": "doing"},
+                {"id": "d", "title": "D", "status": "doing"},
+                {"id": "e", "title": "E", "status": "doing", "last": 1796127180000.0},
+                {"id": "f", "title": "F", "status": "doing", "created": 1795564800.0}
+            ],
+            "messages": [
+                {"id": 1, "at": "2026-12-01T09:00:00Z", "epic_id": "d", "from": "Bia <bia@x.test>", "text": "@ana preciso de você"},
+                {"id": 2, "at": "2026-12-01T10:00:00Z", "epic_id": "a", "from": "Ana <ana@x.test>", "by_agent": true, "text": "rodei"},
+                {"id": 3, "at": "2026-12-01T11:00:00Z", "epic_id": "b", "from": "Bia <bia@x.test>", "text": "vi"},
+                {"id": 4, "at": "2026-12-01T12:00:00Z", "epic_id": "c", "from": "Ana <ana@x.test>", "text": "fechado"},
+                {"id": 5, "at": "2026-11-20T08:00:00Z", "epic_id": "e", "from": "Bia <bia@x.test>", "text": "antigo"}
+            ]
+        }))
+        .unwrap();
+        let waiting: std::collections::HashSet<&str> = ["d"].into_iter().collect();
+        let sending: std::collections::HashMap<String, i64> = [("f".to_string(), 1796137200000)].into_iter().collect(); // 2026-12-01T15:00Z
+        let mut rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &waiting, &sending);
+        rows.sort_by(super::inbox_order);
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        // f (my un-echoed send, 15:00), e (server last, 12:13), c (12:00), b (11:00), a (10:00), d (09:00, waits on me)
+        assert_eq!(ids, ["f", "e", "c", "b", "a", "d"]);
+        assert!(rows[5].need, "what waits on you stays at its time, marked by its badge");
+        assert_eq!(super::row_at(None, None, Some(1795564800.0), None), 1795564800000, "created in seconds reads as ms");
+        assert_eq!(super::row_at(None, None, None, None), 0);
+    }
+
+    #[test]
     fn an_unloaded_thread_says_how_many_replies_and_when_it_last_spoke() {
         let mut room: crate::api::Room = serde_json::from_value(serde_json::json!({
             "room_id": "r", "title": "R",
@@ -6611,7 +6807,7 @@ mod tests {
         }))
         .unwrap();
         room.live = Some(crate::live::Extra { counts: [("a".to_string(), 3)].into_iter().collect(), ..Default::default() });
-        let rows = super::inbox_lines(&room, "ana@x.test", &[], &Default::default());
+        let rows = super::inbox_lines(&room, "ana@x.test", &[], &Default::default(), &Default::default());
         assert!(rows[0].last.is_none());
         assert_eq!((rows[0].unloaded, rows[0].at), (3, 1700000900000), "counts says 3, the time is epic.last");
     }

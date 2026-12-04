@@ -31,7 +31,7 @@ pub struct Palette {
     pub edge: Color32,
     /// The web's green "Marcar feito".
     pub success: Color32,
-    /// The web's `text-warning` (a thread's Fazendo clock) and `text-brand-purple-text` (Requer ação eye).
+    /// The web's `text-warning` (a thread's Fazendo clock) and `text-brand-purple-text` (Em revisão eye).
     pub warning: Color32,
     pub purple_text: Color32,
     /// The web's `bg-secondary` (a private app link's chip).

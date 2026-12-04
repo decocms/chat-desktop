@@ -82,11 +82,6 @@ export const CHECKS: ParityCheck[] = [
   // the sidebar's head: the room's marble, its name, share (data-room-home)
   // the desktop's share (copies the room's link, 52e34cd) has no web twin: masked
   { name: "sidebar.home", web: "[data-room-home]", mask: { web: ["h2"], desk: ["sidebar.share", "sidebar.title"] } },
-  // the sidebar's first thread (doing, 1 of 2 tasks): face, title, time (masked: data), preview, progress
-  {
-    name: "sidebar.row", web: "[data-inbox-row=a1b2c3d4]", desk: "epic_row",
-    known: "the desktop's inbox rows are 14 px (Rafael's call, 99f11f7) against the web's 13/12/11: rows 70 tall and the lines cut sooner",
-  },
   // you, at the sidebar's foot: photo, email, status
   {
     name: "account.row", web: "[data-account-row]", desk: "account_row",
@@ -96,6 +91,21 @@ export const CHECKS: ParityCheck[] = [
   {
     name: "sidebar.chips", web: "[data-sidebar-inbox] [role=tablist]",
     known: "the desktop's chip labels are 13 px (Rafael's call, #70) against the web's 11 px: chips 30 tall and wider",
+  },
+  // a thread's row in the sidebar (InboxRow), the last one listed (the oldest: the seed's thread with no messages): its
+  // box, padding, the face's place and the progress bar; the face, the time and both lines' text masked (the text atom)
+  {
+    name: "sidebar.row", web: "[data-inbox-row]",
+    mask: {
+      web: [":scope > span:first-child", "[data-inbox-title-line]", "[data-inbox-preview-line]"],
+      desk: ["sidebar.row.face", "sidebar.row.title", "sidebar.row.time", "sidebar.row.preview"],
+    },
+    known: "rows are 14 px text (Rafael's rule, the web's 13/12 read small): 70 pt tall against the web's 68, so the progress bar (the only ink left unmasked) sits 2 pt lower",
+  },
+  // its title (13 px medium on the web), the ink
+  {
+    name: "sidebar.row.title", web: "[data-inbox-row] [data-inbox-title-line] > span:first-child", webBox: "text", ...TEXT,
+    known: "14 px against the web's 13 px (Rafael's rule)",
   },
   // the composer's field at rest (ChatField data-composer-field): +, placeholder, emoji, mic, send
   // its text is masked: the field's text is 14 px on the desktop (Rafael's rule) against the web's 15, composer.placeholder

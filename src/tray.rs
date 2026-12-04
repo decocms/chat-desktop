@@ -104,7 +104,7 @@ fn core_command(own: bool) -> Option<Command> {
             cmd
         }
         Cli::Bundled(bin) => {
-            let mode = watch_mode(own, || supports_app(&bin));
+            let mode = watch_mode(own, || bundled_mode(&bin, probe_cache(), supports_app));
             eprintln!("tray: deco-chat watch {mode}");
             bundled_command(&bin, mode)?
         }
@@ -120,23 +120,70 @@ fn bundled_command(bin: &std::path::Path, mode: &str) -> Option<Command> {
 }
 
 /// `watch --app` (decocms/chat#909: the supervisor without a menu, ending with our stdin) when the menu is built here
-/// and the CLI has it; else `--menu` (the core's menu: `DECO_TRAY_MENU=0`, or an older CLI, whose menu lines the menu
-/// built here ignores). The probe runs only when the menu is built here.
-fn watch_mode(own: bool, supports_app: impl FnOnce() -> bool) -> &'static str {
-    if own && supports_app() { "--app" } else { "--menu" }
+/// and the CLI has it (`bundled`: `bundled_mode`); else `--menu` (the core's menu: `DECO_TRAY_MENU=0`, or an older CLI,
+/// whose menu lines the menu built here ignores). The probe runs only when the menu is built here.
+fn watch_mode(own: bool, bundled: impl FnOnce() -> &'static str) -> &'static str {
+    if own { bundled() } else { "--menu" }
 }
 
-/// How long `deco-chat help watch` may take (once, at start, on the main thread): a CLI that doesn't answer by then
-/// runs `--menu`, which every CLI has. Typically far less; the first run of a new binary can be slower (macOS checks
-/// it), and the log line says how long it took.
+/// How long `deco-chat help watch` may take: a CLI that doesn't answer by then counts as one without `--app`. Typically
+/// far less; the first run of a new binary can be slower (macOS checks it), and the log line says how long it took.
 const PROBE_WAIT: Duration = Duration::from_secs(3);
 
-/// Whether the bundled CLI has `watch --app`: its `help watch` names it. The help prints and exits; it starts no
-/// runner and installs nothing (the CLI's start-up bookkeeping is the same as any command's).
-fn supports_app(bin: &std::path::Path) -> bool {
+/// Where the probe's answer is kept between launches (`DECO_CACHE_DIR`, else the OS cache dir in a normal run; None in
+/// a scripted run without `DECO_CACHE_DIR`).
+fn probe_cache() -> Option<std::path::PathBuf> {
+    let dir = std::env::var_os("DECO_CACHE_DIR").map(std::path::PathBuf::from);
+    dir.or_else(|| crate::cache_on().then(dirs::cache_dir).flatten().map(|d| d.join("deco-chat-desktop"))).map(|d| d.join("watch-app.txt"))
+}
+
+/// The binary as the probe saw it: path, size and modification time (an update replaces it: another key).
+fn cli_key(bin: &std::path::Path) -> Option<String> {
+    let m = std::fs::metadata(bin).ok()?;
+    let at = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some(format!("{}\t{}\t{at}", bin.display(), m.len()))
+}
+
+/// The bundled CLI's mode with the menu built here, never waiting on the CLI at start: the answer kept for this very
+/// binary (`cache`: `<key>\t<1|0>`), else `--menu` now (every CLI has it; from decocms/chat#911 on it is `--app`'s old
+/// name, and before #909 the core's menu, whose lines the menu built here ignores) while `probe` runs on a thread and
+/// keeps its answer for the next launch. No cache file (a scripted run): the probe at start, as before (bounded).
+fn bundled_mode(bin: &std::path::Path, cache: Option<std::path::PathBuf>, probe: fn(&std::path::Path) -> Option<bool>) -> &'static str {
+    let mode = |yes: bool| if yes { "--app" } else { "--menu" };
+    let Some(file) = cache else { return mode(probe(bin).unwrap_or(false)) };
+    let Some(key) = cli_key(bin) else { return "--menu" };
+    let kept = std::fs::read_to_string(&file).ok().and_then(|s| s.trim_end().rsplit_once('\t').filter(|(k, _)| *k == key).map(|(_, v)| v == "1"));
+    if let Some(yes) = kept {
+        return mode(yes);
+    }
+    let bin = bin.to_path_buf();
+    std::thread::spawn(move || {
+        // only an answer is kept: a probe that timed out or failed to start (a busy first run) probes again next time
+        let Some(yes) = probe(&bin) else { return };
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        // whole or not at all (a second app writing too, a crash): a temp file of this process, then a rename
+        let tmp = file.with_extension(format!("tmp{}", std::process::id()));
+        if std::fs::write(&tmp, format!("{key}\t{}\n", if yes { 1 } else { 0 })).is_ok() {
+            let _ = std::fs::rename(&tmp, &file);
+        }
+    });
+    "--menu"
+}
+
+/// Whether the bundled CLI has `watch --app`: its `help watch` names it; None when the help gave no answer (it didn't
+/// start, failed or timed out). The help prints and exits; it starts no runner and installs nothing (the CLI's start-up
+/// bookkeeping is the same as any command's).
+fn supports_app(bin: &std::path::Path) -> Option<bool> {
     let started = Instant::now();
-    let yes = probe_help(Command::new(bin), PROBE_WAIT).is_some_and(|help| names_app(&help));
-    eprintln!("tray: deco-chat help watch {} in {} ms", if yes { "names --app" } else { "has no --app" }, started.elapsed().as_millis());
+    let yes = probe_help(Command::new(bin), PROBE_WAIT).map(|help| names_app(&help));
+    let said = match yes {
+        Some(true) => "names --app",
+        Some(false) => "has no --app",
+        None => "gave no answer",
+    };
+    eprintln!("tray: deco-chat help watch {said} in {} ms", started.elapsed().as_millis());
     yes
 }
 
@@ -346,9 +393,12 @@ pub struct Tray {
 }
 
 /// What the frame should do after `tick`.
+#[derive(Debug, PartialEq)]
 pub enum Act {
     Show,
     Quit,
+    /// "Sair da conta": the account's rooms leave the screen, memory and disk, as for another account (main.rs).
+    SignedOut,
 }
 
 /// What the menu built here hears from its threads.
@@ -506,10 +556,19 @@ impl Own {
                 self.setup_running = true;
                 let (tx, wake) = (self.tx.clone(), self.wake.clone());
                 std::thread::spawn(move || {
-                    let status = child.wait();
-                    let code = status.as_ref().ok().and_then(|s| s.code()).map_or("?".to_string(), |c| c.to_string());
-                    setup.note(&format!("exit {code}"));
-                    eprintln!("update: setup.sh ended ({code}) before it replaced this app");
+                    // bounded: a hung setup.sh is killed (by its pid) and the line offers "Tentar de novo"
+                    match crate::app_update::wait_setup(&mut child, crate::app_update::SETUP_LIMIT) {
+                        Some(status) => {
+                            let code = status.code().map_or("?".to_string(), |c| c.to_string());
+                            setup.note(&format!("exit {code}"));
+                            eprintln!("update: setup.sh ended ({code}) before it replaced this app");
+                        }
+                        None => {
+                            let mins = crate::app_update::SETUP_LIMIT.as_secs() / 60;
+                            setup.note(&format!("still running after {mins} min: killed"));
+                            eprintln!("update: setup.sh still ran after {mins} min: killed");
+                        }
+                    }
                     tx.send(Event::SetupEnded(n)).ok();
                     wake.request_repaint();
                 });
@@ -703,20 +762,22 @@ impl Tray {
         if self.own.is_some() {
             eprintln!("tray: {id}");
         }
+        if let Some(a) = act_after(&route) {
+            self.pending = Some(a);
+        }
         match route {
-            Route::Show => self.pending = Some(Act::Show),
+            Route::Show => {}
             Route::Core(id) => self.send(&id),
             Route::Browser => {
                 let _ = crate::open_url(&crate::jobs::origin());
             }
             // Sair: the core too (it stops the agents' runner it started), then the app
-            Route::Quit => {
-                self.send("quit");
-                self.pending = Some(Act::Quit);
-            }
+            Route::Quit => self.send("quit"),
             Route::Logout => {
-                // off the UI thread: a refresh in flight holds the session's lock for its HTTP call
+                // off the UI thread: a refresh in flight holds the session's lock for its HTTP call, and the server is
+                // told (the refresh token revoked)
                 let origin = crate::jobs::origin();
+                crate::person::Person::end_now();
                 std::thread::spawn(move || crate::person::Person::logout(&origin));
             }
             Route::Unknown => eprintln!("tray: no such item: {id}"),
@@ -763,6 +824,17 @@ enum Route {
     Logout,
     Quit,
     Unknown,
+}
+
+/// What the frame does after a click's route: Abrir shows the window, Sair quits, "Sair da conta" clears the account
+/// from the window (`Act::SignedOut`: its rooms leave the screen at once, not only the session).
+fn act_after(route: &Route) -> Option<Act> {
+    match route {
+        Route::Show => Some(Act::Show),
+        Route::Quit => Some(Act::Quit),
+        Route::Logout => Some(Act::SignedOut),
+        _ => None,
+    }
 }
 
 fn route(own: bool, id: &str) -> Route {
@@ -937,9 +1009,67 @@ mod tests {
 
     #[test]
     fn watch_app_only_with_the_menu_built_here_and_a_cli_that_has_it() {
-        assert_eq!(watch_mode(true, || true), "--app");
-        assert_eq!(watch_mode(true, || false), "--menu", "an older CLI: --menu, its lines ignored");
+        assert_eq!(watch_mode(true, || "--app"), "--app");
+        assert_eq!(watch_mode(true, || "--menu"), "--menu", "an older CLI: --menu, its lines ignored");
         assert_eq!(watch_mode(false, || panic!("DECO_TRAY_MENU=0 must not probe")), "--menu");
+    }
+
+    /// The `help watch` probe is off the start: a binary not seen yet starts `--menu` at once while the probe runs on a
+    /// thread and keeps its answer; the next launch of that binary takes it without probing; an updated binary (another
+    /// size or time) is probed again. Without a cache file (a scripted run) it probes at start, as before.
+    #[test]
+    fn the_probe_is_off_the_start_and_kept_per_binary() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static PROBES: AtomicUsize = AtomicUsize::new(0);
+        fn slow_yes(_: &std::path::Path) -> Option<bool> {
+            std::thread::sleep(Duration::from_millis(1500));
+            PROBES.fetch_add(1, Ordering::SeqCst);
+            Some(true)
+        }
+        fn no(_: &std::path::Path) -> Option<bool> {
+            Some(false)
+        }
+        fn no_answer(_: &std::path::Path) -> Option<bool> {
+            None
+        }
+        let dir = std::env::temp_dir().join(format!("deco-probe-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (bin, file) = (dir.join("deco-chat"), dir.join("cache/watch-app.txt"));
+        std::fs::write(&bin, "cli 1").unwrap();
+        // the kept line for the binary as it is now, once the probe's thread wrote it (10 s at most)
+        let kept = |answer: &str| {
+            let want = format!("{}\t{answer}", cli_key(&bin).unwrap());
+            (0..200).any(|_| {
+                std::thread::sleep(Duration::from_millis(50));
+                std::fs::read_to_string(&file).is_ok_and(|s| s.trim_end() == want)
+            })
+        };
+        let t = Instant::now();
+        assert_eq!(bundled_mode(&bin, Some(file.clone()), slow_yes), "--menu", "not known yet: --menu, every CLI has it");
+        assert!(t.elapsed() < Duration::from_millis(500), "the start didn't wait for the probe: {:?}", t.elapsed());
+        assert!(kept("1"), "the probe ran on its thread and kept its answer");
+        assert_eq!(bundled_mode(&bin, Some(file.clone()), slow_yes), "--app", "the next launch takes the kept answer");
+        assert_eq!(PROBES.load(Ordering::SeqCst), 1, "without probing again");
+        std::fs::write(&bin, "cli 2, updated").unwrap();
+        assert_eq!(bundled_mode(&bin, Some(file.clone()), slow_yes), "--menu", "another binary: not known yet");
+        assert!(kept("1"));
+        assert_eq!(bundled_mode(&bin, Some(file.clone()), slow_yes), "--app");
+        assert_eq!(PROBES.load(Ordering::SeqCst), 2);
+        // an older CLI (no --app) is kept as such
+        std::fs::write(&bin, "cli 0").unwrap();
+        bundled_mode(&bin, Some(file.clone()), no);
+        assert!(kept("0"));
+        assert_eq!(bundled_mode(&bin, Some(file.clone()), slow_yes), "--menu");
+        // no answer (timed out, didn't start) is not kept: the next launch probes again
+        std::fs::write(&bin, "cli 3, slow first run").unwrap();
+        bundled_mode(&bin, Some(file.clone()), no_answer);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!std::fs::read_to_string(&file).unwrap_or_default().starts_with(&cli_key(&bin).unwrap()), "nothing kept for it");
+        // a scripted run without a cache file: the probe at start
+        assert_eq!(bundled_mode(&bin, None, no), "--menu");
+        assert_eq!(bundled_mode(&bin, None, no_answer), "--menu");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1013,6 +1143,12 @@ mod tests {
         assert_eq!(route(true, "logout"), Route::Logout);
         assert_eq!(route(true, "quit"), Route::Quit);
         assert_eq!(route(true, "who"), Route::Unknown);
+        // what the frame does after it: "Sair da conta" clears the account from the window, not only the session
+        assert_eq!(act_after(&route(true, "logout")), Some(Act::SignedOut));
+        assert_eq!(act_after(&route(true, OPEN)), Some(Act::Show));
+        assert_eq!(act_after(&route(true, "quit")), Some(Act::Quit));
+        assert_eq!(act_after(&route(false, "logout")), None, "the core's menu: its click goes to the core");
+        assert_eq!(act_after(&route(true, "check")), None);
     }
 
     #[test]
