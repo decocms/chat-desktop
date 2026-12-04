@@ -510,6 +510,8 @@ struct App {
     room_views: HashMap<String, String>,
     /// A room just opened: its message list goes to the bottom once drawn.
     to_bottom: bool,
+    /// A room was just opened: the composer takes the keyboard once it is drawn, so you can type right away.
+    focus_composer: bool,
     /// The message list ended last frame at its newest line: a line that comes in keeps it there.
     msg_at_bottom: bool,
     /// Horizontal travel of the current trackpad scroll gesture (NaN once it turned vertical).
@@ -740,6 +742,7 @@ impl App {
             scroll_to: None,
             room_views: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             to_bottom: true,
+            focus_composer: false,
             msg_at_bottom: true,
             swipe: f32::NAN,
             doc_w: DOC_DEFAULT,
@@ -872,6 +875,7 @@ impl App {
             self.app = None;
             (self.doc_apps, self.cards) = self.stash.remove(id).unwrap_or_default();
         }
+        self.focus_composer = true;
         self.tx.send(Cmd::Room(id.to_string())).ok();
     }
 
