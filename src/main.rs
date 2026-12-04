@@ -2517,7 +2517,8 @@ impl App {
             View::Epic(id) => id.clone(),
         };
         // the home's Inbox checks need no room: the demo has none (and opening one there can't read it)
-        let home_probe = self.probe.as_ref().is_some_and(|p| p.name.starts_with("home_inbox") || p.name == "write_inbox_resolve");
+        // (a scripted state on the home, DECO_INBOX_DEMO included, starts once the Inbox is read: no room needed)
+        let home_probe = self.probe.as_ref().is_some_and(|p| p.name.starts_with("home_inbox") || p.name == "write_inbox_resolve" || (p.name == "steps" && self.nav.home));
         let home_ready = home_probe && self.inbox.data.is_some();
         let (inbox_trace, inbox_lists) = if home_probe { (self.inbox.trace.clone(), self.inbox.lists()) } else { Default::default() };
         // message_link_jump: once the script starts, the link to DECO_PROBE_MSG is followed (as a click on it would)
@@ -2733,8 +2734,10 @@ impl App {
                     return;
                 }
             }
-            if p.name.starts_with("home_inbox") || p.name.ends_with("_jump") || p.name == "write_thread_start" {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default())); // now: a toast lasts 5 s, a highlight 1.8
+            // now: the Undo toast lasts 5 s, a notice 2.4 s, a highlight 1.8; a scripted state is the one its last
+            // step left
+            if p.name.starts_with("home_inbox") || p.name.ends_with("_jump") || p.name == "write_thread_start" || p.name == "steps" {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             return; // DECO_PROBE + DECO_SCREENSHOT: a picture of the state after the script instead of the verdict
         }
