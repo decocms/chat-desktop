@@ -294,6 +294,8 @@ struct WMsg {
     poll: Option<String>,
     #[serde(default)]
     client_id: Option<String>,
+    #[serde(default)]
+    sent_via: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -383,6 +385,11 @@ impl Wire {
             quiet: m.quiet == Some(true),
             for_who: m.for_who.clone(),
             client_id: m.client_id.clone(),
+            sent_via: m.sent_via.clone(),
+            // the name line shows the agent's own @name, so the model goes after "via" (the web's Message.svelte)
+            agent_model: (m.kind.as_deref() == Some("agent") && m.agent_name.as_deref().is_some_and(|n| !n.is_empty()))
+                .then(|| m.via.clone())
+                .flatten(),
         }
     }
 
@@ -762,6 +769,9 @@ enum In {
     Home(bool),
     /// The home's open item: look at this room on this thread (None: stop).
     Work(Option<(String, String)>),
+    /// "Sair da conta": the open, warm and home rooms go (the session is over: nothing to tell the server), so a next
+    /// login doesn't read the last account's rooms.
+    Forget,
 }
 
 pub struct Live {
@@ -790,6 +800,11 @@ impl Live {
 
     pub fn warm(&self, rooms: Vec<String>) {
         let _ = self.tx.send(In::Warm(rooms));
+    }
+
+    /// The account signed out: let every shown room go.
+    pub fn forget(&self) {
+        let _ = self.tx.send(In::Forget);
     }
 
     /// Read /api/me again (the rail), as the web does when its tab comes back.
@@ -1202,6 +1217,11 @@ impl<F: Fn(Out)> Worker<F> {
                 }
             }
             In::Warm(ids) => self.warm(ids),
+            In::Forget => {
+                (self.room, self.work) = (None, None);
+                self.peeks.clear();
+                (self.books, self.waits) = (vec![], vec![]);
+            }
             In::Work(at) if at.as_ref().is_some_and(|(id, t)| self.work.as_ref().is_some_and(|v| &v.id == id && &v.thread == t)) => self.emit_work(),
             In::Work(at) => {
                 if let Some(old) = self.work.take() {
@@ -1745,13 +1765,33 @@ mod tests {
             "me": "ana@x.test", "book": {"title": "Sala"}, "names": {"ana@x.test": "Ana"},
             "messages": [
                 {"id": 1, "thread": "main", "author": "ana@x.test", "ts": 1700000000000.0, "text": "oi"},
-                {"id": 3, "thread": "e1", "author": "ana@x.test", "ts": 1700000001000.0, "text": "feito", "kind": "agent", "via": "claude-2", "tag": "done", "reply_to": 1}
+                {"id": 3, "thread": "e1", "author": "ana@x.test", "ts": 1700000001000.0, "text": "feito", "kind": "agent", "via": "claude-2", "tag": "done", "reply_to": 1, "sent_via": "cli"}
             ],
             "origins": [{"id": 1, "thread": "main", "author": "ana@x.test", "ts": 1700000000000.0, "text": "oi"}],
             "epics": [{"id": "e1", "title": "Épico", "tasks": [{"id": "t1", "title": "a", "done": true, "status": "done", "owner": "ana@x.test"}], "from_msg": 1}],
             "online": ["ana@x.test"], "full": ["e1"]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn an_agents_model_joins_the_via_line_when_its_name_is_its_own() {
+        let mut w = wire();
+        let mut done = HashSet::new();
+        let m = json!({"m": {"id": 7, "thread": "main", "author": "ana@x.test", "ts": 1700000002000.0, "text": "ok", "kind": "agent",
+            "via": "deco-chat CLI · Claude Opus 5.5", "agent_name": "claude-2", "sent_via": "cli"}});
+        assert!(w.apply("msg", &m, &mut done));
+        let r = w.room("r1", &w.full.iter().cloned().collect(), true, "main");
+        let a = r.messages.iter().find(|m| m.id == 7).unwrap();
+        assert_eq!(a.via.as_deref(), Some("claude-2"), "the name line: its @name");
+        assert_eq!(a.agent_model.as_deref(), Some("deco-chat CLI · Claude Opus 5.5"));
+        assert_eq!(crate::api::sent_via_text(a.sent_via.as_deref(), a.agent_model.as_deref()).as_deref(), Some("Decochat CLI · Claude Opus 5.5"));
+        // a person's message never carries a model, even with a via
+        let p = json!({"m": {"id": 8, "thread": "main", "author": "ana@x.test", "ts": 1700000003000.0, "text": "oi", "via": "car", "agent_name": "x", "sent_via": "ios"}});
+        assert!(w.apply("msg", &p, &mut done));
+        let r = w.room("r1", &w.full.iter().cloned().collect(), true, "main");
+        let h = r.messages.iter().find(|m| m.id == 8).unwrap();
+        assert_eq!((h.sent_via.as_deref(), h.agent_model.as_deref()), (Some("ios"), None));
     }
 
     #[test]
@@ -1774,6 +1814,9 @@ mod tests {
         assert_eq!(r.messages[0].from, "Ana <ana@x.test>");
         let a = &r.messages[1];
         assert!(a.by_agent && a.via.as_deref() == Some("claude-2") && a.tag.as_deref() == Some("done"));
+        assert_eq!(a.sent_via.as_deref(), Some("cli"), "sent_via is its own field, beside the agent's via");
+        assert_eq!(r.messages[0].sent_via, None, "a server without sent_via");
+        assert_eq!(a.agent_model, None, "no agent_name: its name line already shows the model (via)");
         assert_eq!(a.epic_id.as_deref(), Some("e1"));
         assert_eq!(a.reply_quote.as_ref().unwrap()["text"], "oi");
         assert_eq!(r.epics[0].from_message_id, Some(1));
