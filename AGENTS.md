@@ -202,6 +202,13 @@ In this repo:
   keycaps) match longest-first against Twemoji's names; a lone text-style symbol (↗ ▶ ☑ ©, the UI's glyphs) stays text
   unless U+FE0F follows, as in a browser. Layout stays the font's: the glyphs underneath are the full Noto Emoji
   (`assets/NotoEmoji.ttf`, OFL, after Inter and Menlo), also the fallback for an emoji Twemoji lacks.
+- `src/jump.rs`: going to a message as the web's chat viewport (chat-viewport/controller.ts): a `#m<id>` link, a link
+  to this app (`<origin>/b/<room>?t=…#m<id>`, appLinks.ts), a reply's quote, "ver na sala principal" and a banner put the
+  message in the middle and highlight it 1.8 s (`bg-accent`); not loaded, its thread's older pages are read for it (15 at
+  most, "Buscando a mensagem…", then "Não achei essa mensagem nesta sala."). The "Carregando…" line over a thread with
+  older messages loads the page before (once you scrolled up, within 150 px, or a click) and the list keeps your place
+  (`Anchor`). "Criar thread" on a main-room message offers "Thread criada · Desfazer" for 5 s (`epic.del`, then back to
+  the message). Probes: `quote_jump`, `message_link_jump` (DECO_PROBE_MSG), `older_keeps_place`, `write_thread_undo`.
 - `src/palette.rs`: ⌘K (rooms from the inbox at once; threads and messages from the `search` tool, 250 ms debounce).
 - `src/inbox.rs`: the web's Inbox (application/homeInboxLists.ts + roomInboxModel.ts, shared/threadWait.ts), no egui:
   `GET /api/inbox` read leniently (`#[serde(default)]`, unknown fields ignored, a row that doesn't read is dropped) with
