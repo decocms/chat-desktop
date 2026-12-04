@@ -1,0 +1,1302 @@
+/* Studio source digest: eb3311919cdb7d1d1ff2dfb8d422e3d449526450239c572f194b35de1f4aaafb. */
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/preflight.css" layer(base);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@import "@xterm/xterm/css/xterm.css" layer(components);
+@source "../";
+/* `:is`, not `:where`: a dark utility must outweigh a hover one, as it does in the Studio design system. */
+@custom-variant dark (&:is(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
+
+@font-face {
+  font-family: "Inter var";
+  src: url("/fonts/studio/InterVariable-693b77d4f3.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter var";
+  src: url("/fonts/studio/InterVariable-Italic-e564f65291.woff2")
+    format("woff2");
+  font-weight: 100 900;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "CommitMono";
+  src: url("/fonts/studio/CommitMono-f342ca6c3f.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --vb-team-1: oklch(64.6% 0.222 41.116);
+  --vb-team-2: oklch(60% 0.118 184.704);
+  --vb-team-3: oklch(39.8% 0.07 227.392);
+  --vb-team-4: oklch(82.8% 0.189 84.429);
+  --vb-team-5: oklch(76.9% 0.188 70.08);
+  /* The call's stage (web/features/call): a dark surface in both themes, like a video app. Each person's tile
+     has one calm solid color (callColor), the name sits on a dark chip, the controls are round buttons. */
+  --vb-call-stage: oklch(19% 0.005 270);
+  --vb-call-foreground: oklch(97% 0 0);
+  --vb-call-muted-foreground: oklch(75% 0.01 270);
+  --vb-call-chip: oklch(14% 0.005 270);
+  --vb-call-button: oklch(29% 0.008 270);
+  --vb-call-button-hover: oklch(35% 0.008 270);
+  --vb-call-1: oklch(40% 0.055 255);
+  --vb-call-2: oklch(40% 0.05 195);
+  --vb-call-3: oklch(41% 0.055 150);
+  --vb-call-4: oklch(42% 0.055 60);
+  --vb-call-5: oklch(40% 0.06 20);
+  --vb-call-6: oklch(39% 0.06 305);
+  --vb-background: #fefdfb;
+  --vb-foreground: #0a0a09;
+  --vb-card: #fffffd;
+  --vb-card-foreground: #0a0a09;
+  --vb-popover: #fffffd;
+  --vb-popover-foreground: #0a0a09;
+  --vb-muted: #f5f4f2;
+  --vb-muted-foreground: #676664;
+  --vb-subtle-foreground: #a4a3a1;
+  --vb-accent: #f5f4f2;
+  --vb-accent-foreground: #0a0a09;
+  --vb-border: #edecea;
+  --vb-hairline: #0000000f;
+  --vb-input: #e4e3e1;
+  --vb-ring: #0a0a09;
+  --vb-primary: #0a0a09;
+  --vb-primary-foreground: #fff;
+  --vb-primary-hover: #2a2a28;
+  --vb-secondary: #f5f4f2;
+  --vb-secondary-foreground: #0a0a09;
+  --vb-secondary-hover: #edecea;
+  --vb-studio-input-background: var(--vb-card);
+  --vb-studio-outline-foreground: var(--vb-card-foreground);
+  --vb-studio-outline-hover-background: var(--vb-accent);
+  --vb-studio-secondary-background: var(--vb-secondary);
+  --vb-studio-secondary-foreground: var(--vb-secondary-foreground);
+  --vb-studio-secondary-hover-background: var(--vb-secondary-hover);
+  --vb-studio-secondary-hover-foreground: var(--vb-secondary-foreground);
+  --vb-studio-secondary-shadow: none;
+  --vb-destructive: #df2225;
+  --vb-destructive-foreground: #fff;
+  --vb-success: #009a41;
+  --vb-success-foreground: #fff;
+  --vb-warning: #c56e00;
+  --vb-warning-foreground: #fff;
+  --vb-special: #6f5fe0;
+  --vb-special-foreground: #fff;
+  --vb-notice: #216bf2;
+  --vb-link: #216bf2;
+  --vb-highlight: #e6edfc;
+  --vb-user-color-strength: 100%;
+  --vb-sidebar: #faf9f7;
+  --vb-sidebar-foreground: #0a0a09;
+  --vb-sidebar-accent: #edecea;
+  --vb-sidebar-accent-foreground: #0a0a0a;
+  --vb-sidebar-border: #edecea;
+  --vb-sidebar-ring: #0a0a09;
+  --vb-sidebar-primary: #0a0a09;
+  --vb-sidebar-primary-foreground: #fff;
+  --vb-chart-1: oklch(73% 0.15 289);
+  --vb-chart-2: oklch(60% 0.18 150);
+  --vb-chart-3: oklch(61% 0.2 6.81);
+  --vb-chart-4: oklch(84% 0.17 84.5);
+  --vb-chart-5: oklch(74% 0.17 159);
+  /* Card chart series (docs/card-charts.md): the validated 8-slot palette, light and dark steps. */
+  --vb-series-1: #257de0;
+  --vb-series-2: #f47230;
+  --vb-series-3: #00b894;
+  --vb-series-4: #f2a600;
+  --vb-series-5: #ee7fac;
+  --vb-series-6: #008a17;
+  --vb-series-7: #6a4ce2;
+  --vb-series-8: #ec4647;
+  --vb-app-site-editor: oklch(64% 0.16 289);
+  --vb-app-calendar: oklch(64% 0.16 325);
+  --vb-app-experiments: oklch(64% 0.16 15);
+  --vb-app-analytics: oklch(64% 0.16 245);
+  --vb-app-cdn: oklch(64% 0.16 200);
+  --vb-app-assets: oklch(64% 0.16 55);
+  --vb-app-releases: oklch(64% 0.16 85);
+  --vb-app-hosting: oklch(64% 0.16 120);
+  --vb-app-e2e: oklch(64% 0.16 160);
+  --vb-app-automations: oklch(64% 0.16 350);
+  --vb-app-reports: oklch(64% 0.16 265);
+  --vb-font-sans: "Inter var", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --vb-font-serif: ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
+  --vb-font-mono:
+    "CommitMono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    "Liberation Mono", "Courier New", monospace;
+  --vb-spacing: 0.25rem;
+  --vb-radius: 0.5rem;
+  --vb-border-hairline: 1px;
+  --vb-studio-button-radius: 9999px;
+  --vb-studio-control-radius: 0.625rem;
+  --vb-studio-surface-radius: 1rem;
+  --vb-studio-control-height: 2.25rem;
+  --vb-shadow-xs: oklch(0% 0 0/0.03) 0px 1px 2px;
+  --vb-shadow-sm:
+    oklch(0% 0 0/0.04) 0px 2px 4px, oklch(0% 0 0/0.02) 0px 1px 2px;
+  --vb-shadow-md:
+    oklch(0% 0 0/0.06) 0px 4px 12px, oklch(0% 0 0/0.04) 0px 2px 4px;
+  --vb-shadow-lg:
+    oklch(0% 0 0/0.08) 0px 8px 32px, oklch(0% 0 0/0.06) 0px 4px 12px;
+  --vb-edge-drop: 0px 1px 2px 0px #0000000d;
+  --vb-edge-ring: 0px 0px 0px 1px #0000001c;
+  --vb-shadow-edge: var(--vb-edge-ring), var(--vb-edge-drop);
+  --vb-shadow-edge-raised:
+    var(--vb-edge-ring), 0px 1px 2px 0px #0000000d, 0px 4px 12px 0px #0000000f;
+  --vb-shadow-soft:
+    0px 0px 0px 1px #00000008, 0px 1px 2px 0px #00000008,
+    0px 8px 24px 0px #0000000f;
+  --vb-shadow-lift:
+    0px 0px 0px 1px #0000000a, 0px 1px 2px 0px #0000000d,
+    0px 4px 12px 0px #0000000f;
+  --vb-glass: #ffffffdb;
+  --vb-glass-raised: #ffffffb3;
+  --vb-glass-rim: #ffffffe6;
+  --vb-glass-shadow:
+    0px 0px 0px 1px #0000000d, 0px 2px 6px 0px #00000008,
+    0px 24px 64px 0px #0000001a;
+  --vb-scrim: #0000002e;
+  --vb-ease-in-quad: cubic-bezier(0.55, 0.085, 0.68, 0.53);
+  --vb-ease-in-cubic: cubic-bezier(0.55, 0.055, 0.675, 0.19);
+  --vb-ease-in-quart: cubic-bezier(0.895, 0.03, 0.685, 0.22);
+  --vb-ease-in-quint: cubic-bezier(0.755, 0.05, 0.855, 0.06);
+  --vb-ease-in-expo: cubic-bezier(0.95, 0.05, 0.795, 0.035);
+  --vb-ease-in-circ: cubic-bezier(0.6, 0.04, 0.98, 0.335);
+  --vb-ease-out-quad: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  --vb-ease-out-cubic: cubic-bezier(0.215, 0.61, 0.355, 1);
+  --vb-ease-out-quart: cubic-bezier(0.165, 0.84, 0.44, 1);
+  --vb-ease-out-quint: cubic-bezier(0.23, 1, 0.32, 1);
+  --vb-ease-out-expo: cubic-bezier(0.19, 1, 0.22, 1);
+  --vb-ease-out-circ: cubic-bezier(0.075, 0.82, 0.165, 1);
+  --vb-ease-in-out-quad: cubic-bezier(0.455, 0.03, 0.515, 0.955);
+  --vb-ease-in-out-cubic: cubic-bezier(0.645, 0.045, 0.355, 1);
+  --vb-ease-in-out-quart: cubic-bezier(0.77, 0, 0.175, 1);
+  --vb-ease-in-out-quint: cubic-bezier(0.86, 0, 0.07, 1);
+  --vb-ease-in-out-expo: cubic-bezier(1, 0, 0, 1);
+  --vb-ease-in-out-circ: cubic-bezier(0.785, 0.135, 0.15, 0.86);
+  --vb-shadow-border:
+    0px 0px 0px 0.5px #00000017, 0px 1px 2px -1px #0003,
+    0px 2px 4px 0px #0000000a;
+  --vb-brand: #d0ec1a;
+  --vb-brand-foreground: #07401a;
+  --vb-brand-green-light: #d0ec1a;
+  --vb-brand-green-dark: #07401a;
+  --vb-brand-soft: #8caa25;
+  --vb-brand-lime-tint: #eff6cc;
+  --vb-brand-purple-light: #a595ff;
+  --vb-brand-purple-dark: #151042;
+  --vb-brand-purple-tint: #efecff;
+  /* Purple as text (a count on your own reaction): darker on light, the brand purple on dark. */
+  --vb-brand-purple-text: #6a58d6;
+  --vb-brand-yellow-light: #ffc116;
+  --vb-brand-yellow-dark: #392b02;
+  --vb-brand-yellow-tint: #fff4d1;
+  --vb-brand-blue: oklch(82.9% 0.105 209.2);
+  --vb-brand-blue-dark: #0b3b44;
+  --vb-brand-blue-tint: #e0f7fb;
+  --vb-project-blue: #3b82f6;
+  --vb-project-green: #22c55e;
+  --vb-project-purple: #a855f7;
+  --vb-project-red: #ef4444;
+  --vb-project-amber: #f59e0b;
+  /* Agent avatar tiles by provider: text glyphs on tinted
+     squares, not brand logos. Claude's warm orange, Codex/Cursor monochrome (inverted in dark). */
+  /* Holographic profile card (web/features/profile/ProfileCard.svelte): always dark, same in both themes. */
+  --vb-holo-from: #1d1a2e;
+  --vb-holo-to: #0b0a10;
+  --vb-holo-foreground: #fff;
+  --vb-holo-muted: rgb(255 255 255 / 0.62);
+  --vb-holo-line: rgb(255 255 255 / 0.14);
+  --vb-holo-tier: #d9c8ff;
+  --vb-holo-glow: rgb(180 140 255 / 0.6);
+  --vb-holo-shadow: rgb(80 40 160 / 0.55);
+  --vb-holo-glare: rgb(255 255 255 / 0.28);
+  /* Holocard's layers (~/Projects/holocard src/core/card.ts): the rainbow foil, the fine lines and the sparkles. The
+     card moves them with --mx/--my/--posx/--posy/--active (web/features/profile/holo.ts). */
+  --vb-holo-rainbow: repeating-linear-gradient(
+    125deg,
+    oklch(0.76 0.18 25 / 0.58) 0%,
+    oklch(0.88 0.15 88 / 0.58) 8%,
+    oklch(0.85 0.17 145 / 0.58) 16%,
+    oklch(0.85 0.13 195 / 0.58) 24%,
+    oklch(0.72 0.16 265 / 0.58) 32%,
+    oklch(0.76 0.2 320 / 0.58) 40%,
+    oklch(0.76 0.18 25 / 0.58) 48%
+  );
+  --vb-holo-lines: repeating-linear-gradient(
+    100deg,
+    transparent 0 3px,
+    white 3px 4px
+  );
+  --vb-holo-sparkle:
+    radial-gradient(circle at 20% 35%, white 0, transparent 1px),
+    radial-gradient(circle at 68% 12%, oklch(0.9 0.08 220) 0, transparent 1px),
+    radial-gradient(circle at 82% 74%, oklch(0.94 0.09 85) 0, transparent 1px);
+  /* A record's grooves (deco.records' own disc, decocms.com/records): the hold music's disc in a call. */
+  --vb-vinyl:
+    radial-gradient(
+      circle,
+      transparent 0 31%,
+      oklch(1 0 0 / 0.1) 31.5%,
+      transparent 33%
+    ),
+    repeating-radial-gradient(circle, #161616 0 2px, #222 2px 3px);
+  --vb-agent-claude: #d97757;
+  --vb-agent-claude-foreground: #fff;
+  --vb-agent-codex: #111;
+  --vb-agent-codex-foreground: #fff;
+  --vb-agent-gemini: #4f7cf0;
+  --vb-agent-gemini-foreground: #fff;
+  --vb-agent-cursor: #2b2b2b;
+  --vb-agent-cursor-foreground: #fff;
+  --vb-agent-copilot: #6e40c9;
+  --vb-agent-copilot-foreground: #fff;
+  /* Agent names as text: the fill where it already reads, darker where it doesn't. */
+  --vb-agent-claude-text: #a84a25;
+  --vb-agent-codex-text: var(--vb-agent-codex);
+  --vb-agent-gemini-text: #2f5fd6;
+  --vb-agent-cursor-text: var(--vb-agent-cursor);
+  --vb-agent-copilot-text: var(--vb-agent-copilot);
+  /* Room tints. */
+  --vb-room-tint-blue: oklch(0.6 0.15 248);
+  --vb-room-tint-green: oklch(0.62 0.14 155);
+  --vb-room-tint-yellow: oklch(0.8 0.15 95);
+  --vb-room-tint-orange: oklch(0.68 0.16 50);
+  --vb-room-tint-pink: oklch(0.65 0.18 350);
+  --vb-room-tint-purple: oklch(0.58 0.17 300);
+}
+
+:root[data-theme="dark"],
+.dark {
+  --vb-background: oklch(17.5% 0 0);
+  --vb-foreground: oklch(96% 0 0);
+  --vb-card: oklch(21% 0 0);
+  --vb-card-foreground: oklch(96% 0 0);
+  --vb-popover: oklch(22% 0 0);
+  --vb-popover-foreground: oklch(96% 0 0);
+  --vb-muted: oklch(23% 0 0);
+  --vb-muted-foreground: oklch(62% 0 0);
+  --vb-accent: oklch(26% 0 0);
+  --vb-accent-foreground: oklch(96% 0 0);
+  --vb-border: oklch(26% 0 0);
+  --vb-hairline: #ffffff1a;
+  --vb-input: oklch(28% 0 0);
+  --vb-ring: oklch(82% 0 0);
+  --vb-primary: oklch(82% 0 0);
+  --vb-primary-foreground: oklch(14% 0 0);
+  --vb-primary-hover: oklch(74% 0 0);
+  --vb-subtle-foreground: oklch(50% 0 0);
+  --vb-secondary: oklch(26% 0 0);
+  --vb-secondary-foreground: oklch(96% 0 0);
+  --vb-secondary-hover: oklch(30% 0 0);
+  --vb-studio-input-background: var(--vb-input);
+  --vb-studio-outline-hover-background: var(--vb-input);
+  --vb-destructive: oklch(62% 0.22 27);
+  --vb-destructive-foreground: oklch(97% 0.01 17);
+  --vb-success: oklch(45% 0.15 149);
+  --vb-success-foreground: oklch(97% 0.02 156);
+  --vb-warning: oklch(65% 0.15 70);
+  --vb-warning-foreground: oklch(98% 0.02 95);
+  --vb-special: oklch(60% 0.16 290);
+  --vb-special-foreground: oklch(97% 0.02 295);
+  --vb-link: #739eff;
+  --vb-highlight: #263866;
+  --vb-user-color-strength: 55%;
+  --vb-sidebar: oklch(15.5% 0 0);
+  --vb-sidebar-foreground: oklch(96% 0 0);
+  --vb-sidebar-accent: oklch(23% 0 0);
+  --vb-sidebar-accent-foreground: oklch(96% 0 0);
+  --vb-sidebar-border: oklch(26% 0 0);
+  --vb-sidebar-ring: oklch(82% 0 0);
+  --vb-sidebar-primary: oklch(82% 0 0);
+  --vb-sidebar-primary-foreground: oklch(14% 0 0);
+  --vb-chart-1: oklch(73% 0.15 289);
+  --vb-chart-2: oklch(60% 0.18 150);
+  --vb-chart-3: oklch(61% 0.2 6.81);
+  --vb-chart-4: oklch(84% 0.17 84.5);
+  --vb-chart-5: oklch(74% 0.17 159);
+  /* Card chart series (docs/card-charts.md): the validated 8-slot palette, light and dark steps. */
+  --vb-series-1: #338ced;
+  --vb-series-2: #e76624;
+  --vb-series-3: #00a888;
+  --vb-series-4: #d28e05;
+  --vb-series-5: #e24d8b;
+  --vb-series-6: #0aac23;
+  --vb-series-7: #9887ef;
+  --vb-series-8: #eb6263;
+  --vb-notice: oklch(72% 0.11 245);
+  --vb-edge-drop:
+    0 2px 2px 0 #0000001a, 0 4px 4px 0 #0000001a, 0 8px 8px 0 #0000001a;
+  --vb-edge-ring: 0 0 0 1px var(--vb-border);
+  --vb-shadow-edge: var(--vb-edge-ring), var(--vb-edge-drop);
+  --vb-shadow-edge-raised:
+    var(--vb-edge-ring), 0 4px 8px 0 #00000026, 0 16px 32px -8px #00000040;
+  --vb-shadow-soft: var(--vb-edge-ring), 0 8px 24px 0 #00000040;
+  --vb-shadow-lift: var(--vb-edge-ring), 0 4px 12px 0 #0003;
+  --vb-glass: #1c1c1cb8;
+  --vb-glass-raised: #2a2a2a99;
+  --vb-glass-rim: #ffffff14;
+  --vb-glass-shadow: 0 0 0 1px #00000040, 0 24px 64px 0 #0006;
+  --vb-scrim: #0006;
+  --vb-agent-claude: #e07f55;
+  --vb-agent-claude-text: #e07f55;
+  --vb-brand-purple-text: #a595ff;
+  --vb-agent-gemini-text: #7c9ef5;
+  --vb-agent-copilot-text: #a283e6;
+  --vb-agent-codex: #ececec;
+  --vb-agent-codex-foreground: #111;
+  --vb-agent-cursor: #d9d9d9;
+  --vb-agent-cursor-foreground: #111;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="dark"]) {
+    --vb-background: oklch(17.5% 0 0);
+    --vb-foreground: oklch(96% 0 0);
+    --vb-card: oklch(21% 0 0);
+    --vb-card-foreground: oklch(96% 0 0);
+    --vb-popover: oklch(22% 0 0);
+    --vb-popover-foreground: oklch(96% 0 0);
+    --vb-muted: oklch(23% 0 0);
+    --vb-muted-foreground: oklch(62% 0 0);
+    --vb-accent: oklch(26% 0 0);
+    --vb-accent-foreground: oklch(96% 0 0);
+    --vb-border: oklch(26% 0 0);
+    --vb-hairline: #ffffff1a;
+    --vb-input: oklch(28% 0 0);
+    --vb-ring: oklch(82% 0 0);
+    --vb-primary: oklch(82% 0 0);
+    --vb-primary-foreground: oklch(14% 0 0);
+    --vb-primary-hover: oklch(74% 0 0);
+    --vb-subtle-foreground: oklch(50% 0 0);
+    --vb-secondary: oklch(26% 0 0);
+    --vb-secondary-foreground: oklch(96% 0 0);
+    --vb-secondary-hover: oklch(30% 0 0);
+    --vb-studio-input-background: var(--vb-input);
+    --vb-studio-outline-hover-background: var(--vb-input);
+    --vb-destructive: oklch(62% 0.22 27);
+    --vb-destructive-foreground: oklch(97% 0.01 17);
+    --vb-success: oklch(45% 0.15 149);
+    --vb-success-foreground: oklch(97% 0.02 156);
+    --vb-warning: oklch(65% 0.15 70);
+    --vb-warning-foreground: oklch(98% 0.02 95);
+    --vb-special: oklch(60% 0.16 290);
+    --vb-special-foreground: oklch(97% 0.02 295);
+    --vb-link: #739eff;
+    --vb-highlight: #263866;
+    --vb-user-color-strength: 55%;
+    --vb-sidebar: oklch(15.5% 0 0);
+    --vb-sidebar-foreground: oklch(96% 0 0);
+    --vb-sidebar-accent: oklch(23% 0 0);
+    --vb-sidebar-accent-foreground: oklch(96% 0 0);
+    --vb-sidebar-border: oklch(26% 0 0);
+    --vb-sidebar-ring: oklch(82% 0 0);
+    --vb-sidebar-primary: oklch(82% 0 0);
+    --vb-sidebar-primary-foreground: oklch(14% 0 0);
+    --vb-chart-1: oklch(73% 0.15 289);
+    --vb-chart-2: oklch(60% 0.18 150);
+    --vb-chart-3: oklch(61% 0.2 6.81);
+    --vb-chart-4: oklch(84% 0.17 84.5);
+    --vb-chart-5: oklch(74% 0.17 159);
+    /* Card chart series (docs/card-charts.md): the validated 8-slot palette, light and dark steps. */
+    --vb-series-1: #338ced;
+    --vb-series-2: #e76624;
+    --vb-series-3: #00a888;
+    --vb-series-4: #d28e05;
+    --vb-series-5: #e24d8b;
+    --vb-series-6: #0aac23;
+    --vb-series-7: #9887ef;
+    --vb-series-8: #eb6263;
+    --vb-notice: oklch(72% 0.11 245);
+    --vb-edge-drop:
+      0 2px 2px 0 #0000001a, 0 4px 4px 0 #0000001a, 0 8px 8px 0 #0000001a;
+    --vb-edge-ring: 0 0 0 1px var(--vb-border);
+    --vb-shadow-edge: var(--vb-edge-ring), var(--vb-edge-drop);
+    --vb-shadow-edge-raised:
+      var(--vb-edge-ring), 0 4px 8px 0 #00000026, 0 16px 32px -8px #00000040;
+    --vb-shadow-soft: var(--vb-edge-ring), 0 8px 24px 0 #00000040;
+    --vb-shadow-lift: var(--vb-edge-ring), 0 4px 12px 0 #0003;
+    --vb-glass: #1c1c1cb8;
+    --vb-glass-raised: #2a2a2a99;
+    --vb-glass-rim: #ffffff14;
+    --vb-glass-shadow: 0 0 0 1px #00000040, 0 24px 64px 0 #0006;
+    --vb-scrim: #0006;
+    --vb-agent-claude: #e07f55;
+    --vb-agent-claude-text: #e07f55;
+    --vb-brand-purple-text: #a595ff;
+    --vb-agent-gemini-text: #7c9ef5;
+    --vb-agent-copilot-text: #a283e6;
+    --vb-agent-codex: #ececec;
+    --vb-agent-codex-foreground: #111;
+    --vb-agent-cursor: #d9d9d9;
+    --vb-agent-cursor-foreground: #111;
+  }
+}
+
+@supports (color: color-mix(in lab, red, red)) {
+  :root[data-theme="dark"],
+  .dark {
+    --vb-studio-input-background: color-mix(
+      in oklab,
+      var(--vb-input) 30%,
+      transparent
+    );
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]):not([data-theme="dark"]) {
+      --vb-studio-input-background: color-mix(
+        in oklab,
+        var(--vb-input) 30%,
+        transparent
+      );
+    }
+  }
+}
+
+@supports (color: color-mix(in lab, red, red)) {
+  :root[data-theme="dark"],
+  .dark {
+    --vb-studio-outline-hover-background: color-mix(
+      in oklab,
+      var(--vb-input) 50%,
+      transparent
+    );
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]):not([data-theme="dark"]) {
+      --vb-studio-outline-hover-background: color-mix(
+        in oklab,
+        var(--vb-input) 50%,
+        transparent
+      );
+    }
+  }
+}
+
+@media only screen and (min-device-pixel-ratio: 2),
+  only screen and (min-resolution: 192dpi) {
+  :root {
+    --vb-border-hairline: 0.5px;
+  }
+}
+
+@theme inline {
+  --color-*: initial;
+  --color-team-1: var(--vb-team-1);
+  --color-team-2: var(--vb-team-2);
+  --color-team-3: var(--vb-team-3);
+  --color-team-4: var(--vb-team-4);
+  --color-team-5: var(--vb-team-5);
+  --color-call-stage: var(--vb-call-stage);
+  --color-call-foreground: var(--vb-call-foreground);
+  --color-call-muted-foreground: var(--vb-call-muted-foreground);
+  --color-call-chip: var(--vb-call-chip);
+  --color-call-button: var(--vb-call-button);
+  --color-call-button-hover: var(--vb-call-button-hover);
+  --color-call-1: var(--vb-call-1);
+  --color-call-2: var(--vb-call-2);
+  --color-call-3: var(--vb-call-3);
+  --color-call-4: var(--vb-call-4);
+  --color-call-5: var(--vb-call-5);
+  --color-call-6: var(--vb-call-6);
+  --color-background: var(--vb-background);
+  --color-foreground: var(--vb-foreground);
+  --color-card: var(--vb-card);
+  --color-card-foreground: var(--vb-card-foreground);
+  --color-popover: var(--vb-popover);
+  --color-popover-foreground: var(--vb-popover-foreground);
+  --color-muted: var(--vb-muted);
+  --color-muted-foreground: var(--vb-muted-foreground);
+  --color-subtle-foreground: var(--vb-subtle-foreground);
+  --color-accent: var(--vb-accent);
+  --color-accent-foreground: var(--vb-accent-foreground);
+  --color-border: var(--vb-border);
+  --color-hairline: var(--vb-hairline);
+  --color-input: var(--vb-input);
+  --color-ring: var(--vb-ring);
+  --color-primary: var(--vb-primary);
+  --color-primary-foreground: var(--vb-primary-foreground);
+  --color-primary-hover: var(--vb-primary-hover);
+  --color-secondary: var(--vb-secondary);
+  --color-secondary-foreground: var(--vb-secondary-foreground);
+  --color-secondary-hover: var(--vb-secondary-hover);
+  --color-studio-input-background: var(--vb-studio-input-background);
+  --color-studio-outline-foreground: var(--vb-studio-outline-foreground);
+  --color-studio-outline-hover-background: var(
+    --vb-studio-outline-hover-background
+  );
+  --color-studio-secondary-background: var(--vb-studio-secondary-background);
+  --color-studio-secondary-foreground: var(--vb-studio-secondary-foreground);
+  --color-studio-secondary-hover-background: var(
+    --vb-studio-secondary-hover-background
+  );
+  --color-studio-secondary-hover-foreground: var(
+    --vb-studio-secondary-hover-foreground
+  );
+  --color-destructive: var(--vb-destructive);
+  --color-destructive-foreground: var(--vb-destructive-foreground);
+  --color-success: var(--vb-success);
+  --color-success-foreground: var(--vb-success-foreground);
+  --color-warning: var(--vb-warning);
+  --color-warning-foreground: var(--vb-warning-foreground);
+  --color-special: var(--vb-special);
+  --color-special-foreground: var(--vb-special-foreground);
+  --color-notice: var(--vb-notice);
+  --color-link: var(--vb-link);
+  --color-highlight: var(--vb-highlight);
+  --color-sidebar: var(--vb-sidebar);
+  --color-sidebar-foreground: var(--vb-sidebar-foreground);
+  --color-sidebar-accent: var(--vb-sidebar-accent);
+  --color-sidebar-accent-foreground: var(--vb-sidebar-accent-foreground);
+  --color-sidebar-border: var(--vb-sidebar-border);
+  --color-sidebar-ring: var(--vb-sidebar-ring);
+  --color-sidebar-primary: var(--vb-sidebar-primary);
+  --color-sidebar-primary-foreground: var(--vb-sidebar-primary-foreground);
+  --color-chart-1: var(--vb-chart-1);
+  --color-chart-2: var(--vb-chart-2);
+  --color-chart-3: var(--vb-chart-3);
+  --color-chart-4: var(--vb-chart-4);
+  --color-chart-5: var(--vb-chart-5);
+  --color-series-1: var(--vb-series-1);
+  --color-series-2: var(--vb-series-2);
+  --color-series-3: var(--vb-series-3);
+  --color-series-4: var(--vb-series-4);
+  --color-series-5: var(--vb-series-5);
+  --color-series-6: var(--vb-series-6);
+  --color-series-7: var(--vb-series-7);
+  --color-series-8: var(--vb-series-8);
+  --color-app-site-editor: var(--vb-app-site-editor);
+  --color-app-calendar: var(--vb-app-calendar);
+  --color-app-experiments: var(--vb-app-experiments);
+  --color-app-analytics: var(--vb-app-analytics);
+  --color-app-cdn: var(--vb-app-cdn);
+  --color-app-assets: var(--vb-app-assets);
+  --color-app-releases: var(--vb-app-releases);
+  --color-app-hosting: var(--vb-app-hosting);
+  --color-app-e2e: var(--vb-app-e2e);
+  --color-app-automations: var(--vb-app-automations);
+  --color-app-reports: var(--vb-app-reports);
+  --color-shadow-xs: var(--vb-shadow-xs);
+  --color-shadow-sm: var(--vb-shadow-sm);
+  --color-shadow-md: var(--vb-shadow-md);
+  --color-shadow-lg: var(--vb-shadow-lg);
+  --color-glass: var(--vb-glass);
+  --color-glass-raised: var(--vb-glass-raised);
+  --color-glass-rim: var(--vb-glass-rim);
+  --color-scrim: var(--vb-scrim);
+  --color-brand: var(--vb-brand);
+  --color-brand-foreground: var(--vb-brand-foreground);
+  --color-brand-green-light: var(--vb-brand-green-light);
+  --color-brand-green-dark: var(--vb-brand-green-dark);
+  --color-brand-soft: var(--vb-brand-soft);
+  --color-brand-lime-tint: var(--vb-brand-lime-tint);
+  --color-brand-purple-light: var(--vb-brand-purple-light);
+  --color-brand-purple-dark: var(--vb-brand-purple-dark);
+  --color-brand-purple-tint: var(--vb-brand-purple-tint);
+  --color-brand-purple-text: var(--vb-brand-purple-text);
+  --color-brand-yellow-light: var(--vb-brand-yellow-light);
+  --color-brand-yellow-dark: var(--vb-brand-yellow-dark);
+  --color-brand-yellow-tint: var(--vb-brand-yellow-tint);
+  --color-brand-blue: var(--vb-brand-blue);
+  --color-brand-blue-dark: var(--vb-brand-blue-dark);
+  --color-brand-blue-tint: var(--vb-brand-blue-tint);
+  --color-project-blue: var(--vb-project-blue);
+  --color-project-green: var(--vb-project-green);
+  --color-project-purple: var(--vb-project-purple);
+  --color-project-red: var(--vb-project-red);
+  --color-project-amber: var(--vb-project-amber);
+  --color-holo-from: var(--vb-holo-from);
+  --color-holo-to: var(--vb-holo-to);
+  --color-holo-foreground: var(--vb-holo-foreground);
+  --color-holo-muted: var(--vb-holo-muted);
+  --color-holo-line: var(--vb-holo-line);
+  --color-holo-tier: var(--vb-holo-tier);
+  --color-holo-glow: var(--vb-holo-glow);
+  --color-holo-shadow: var(--vb-holo-shadow);
+  --color-holo-glare: var(--vb-holo-glare);
+  --color-agent-claude: var(--vb-agent-claude);
+  --color-agent-claude-foreground: var(--vb-agent-claude-foreground);
+  --color-agent-codex: var(--vb-agent-codex);
+  --color-agent-codex-foreground: var(--vb-agent-codex-foreground);
+  --color-agent-gemini: var(--vb-agent-gemini);
+  --color-agent-gemini-foreground: var(--vb-agent-gemini-foreground);
+  --color-agent-cursor: var(--vb-agent-cursor);
+  --color-agent-cursor-foreground: var(--vb-agent-cursor-foreground);
+  --color-agent-copilot: var(--vb-agent-copilot);
+  --color-agent-copilot-foreground: var(--vb-agent-copilot-foreground);
+  --color-agent-claude-text: var(--vb-agent-claude-text);
+  --color-agent-codex-text: var(--vb-agent-codex-text);
+  --color-agent-gemini-text: var(--vb-agent-gemini-text);
+  --color-agent-cursor-text: var(--vb-agent-cursor-text);
+  --color-agent-copilot-text: var(--vb-agent-copilot-text);
+  --color-room-tint-blue: var(--vb-room-tint-blue);
+  --color-room-tint-green: var(--vb-room-tint-green);
+  --color-room-tint-yellow: var(--vb-room-tint-yellow);
+  --color-room-tint-orange: var(--vb-room-tint-orange);
+  --color-room-tint-pink: var(--vb-room-tint-pink);
+  --color-room-tint-purple: var(--vb-room-tint-purple);
+  --font-sans: "Inter var", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
+  --font-mono:
+    "CommitMono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
+    "Liberation Mono", "Courier New", monospace;
+  --spacing: 0.25rem;
+  --spacing-room-sidebar: 272px;
+  --spacing-room-sidebar-rail: 68px;
+  --spacing-room-document-sheet: calc(100% - max(96px, 20cqh));
+  --spacing-room-sheet-expanded: calc(
+    var(--vvh, 100dvh) - var(--headH, 60px) - var(--peekH, 44px)
+  );
+  --text-xs: 0.75rem;
+  --font-weight-normal: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 500;
+  --font-weight-bold: 600;
+  --tracking-tight: -0.025em;
+  --tracking-normal: 0em;
+  --tracking-wide: 0.025em;
+  --tracking-widest: 0.1em;
+  --leading-tight: 1.25;
+  --leading-snug: 1.375;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.625;
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.875rem;
+  --shadow-xs: var(--vb-shadow-xs);
+  --shadow-sm: var(--vb-shadow-sm);
+  --shadow-md: var(--vb-shadow-md);
+  --shadow-lg: var(--vb-shadow-lg);
+  --shadow-edge: var(--vb-shadow-edge);
+  --shadow-edge-raised: var(--vb-shadow-edge-raised);
+  --shadow-soft: var(--vb-shadow-soft);
+  --shadow-lift: var(--vb-shadow-lift);
+  --shadow-border: var(--vb-shadow-border);
+  --radius-button: var(--vb-studio-button-radius);
+  --radius-control: var(--vb-studio-control-radius);
+  --radius-surface: var(--vb-studio-surface-radius);
+  /* Studio port: the type, radius and motion scales of packages/ui/src/styles/global.css. */
+  --color-brand-purple: var(--vb-brand-purple-light);
+  --color-brand-yellow: var(--vb-brand-yellow-light);
+  --font-weight-light: 300;
+  --shadow-glass: var(--vb-glass-shadow);
+  --radius-none: 0;
+  --radius-xs: 0.25rem;
+  --radius-2xl: 1.125rem;
+  --radius-3xl: 1.5rem;
+  --radius-4xl: 2rem;
+  --radius-full: 9999px;
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-2xs--letter-spacing: 0.01em;
+  --text-xs--line-height: 1rem;
+  --text-xs--letter-spacing: -0.005em;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: var(--vb-studio-text-sm-line-height, 1.25rem);
+  --text-sm--letter-spacing: -0.005em;
+  --text-base: 0.9375rem;
+  --text-base--line-height: 1.4375rem;
+  --text-base--letter-spacing: -0.005em;
+  --text-lg: 1.0625rem;
+  --text-lg--line-height: 1.625rem;
+  --text-lg--letter-spacing: -0.01em;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.75rem;
+  --text-xl--letter-spacing: -0.015em;
+  --text-2xl: 1.5rem;
+  --text-2xl--line-height: 1.95rem;
+  --text-2xl--letter-spacing: -0.02em;
+  --text-3xl: 1.9375rem;
+  --text-3xl--line-height: 2.375rem;
+  --text-3xl--letter-spacing: -0.022em;
+  --text-4xl: 2.5rem;
+  --text-4xl--line-height: 2.875rem;
+  --text-4xl--letter-spacing: -0.025em;
+  --text-5xl: 3.25rem;
+  --text-5xl--line-height: 3.5rem;
+  --text-5xl--letter-spacing: -0.028em;
+  --animate-search-expand: search-expand 180ms var(--vb-ease-out-cubic) both;
+  --animate-device-icon-pop: device-icon-pop 150ms var(--vb-ease-out-cubic) both;
+  --animate-connection-travel: connection-travel 2.6s
+    var(--vb-ease-in-out-cubic) infinite;
+  --animate-connection-arrive: connection-arrive 2.6s var(--vb-ease-out-cubic)
+    infinite;
+  --animate-preview-ramp: preview-ramp 20s var(--vb-ease-out-cubic) forwards;
+  --animate-card-land: card-land 240ms var(--vb-ease-out-quint) both;
+  /* A new row in a list (an agent just added): grows to its height, fades and scales in, and its tint fades. */
+  --animate-row-arrive: row-arrive 360ms var(--vb-ease-out-quint) both;
+  --animate-row-flash: row-flash 1400ms ease-out both;
+  /* A new reaction chip under a message (MessageReactions.svelte): it pops from 0 to 115% and settles, its emoji
+     wobbles, its count rolls in, and its slot opens so the 🙂 button next to it slides over. */
+  --animate-reaction-pop: reaction-pop 340ms var(--vb-ease-out-cubic) both;
+  --animate-reaction-wobble: reaction-wobble 480ms ease-out both;
+  --animate-reaction-slot: reaction-slot 300ms var(--vb-ease-out-quint) both;
+  /* The last reaction of an emoji left: after its number rolls to 0, the chip fades and its slot closes. */
+  --animate-reaction-slot-close: reaction-slot-close 260ms
+    var(--vb-ease-out-quint) 200ms both;
+  /* A chip whose count goes up: a small bump of the chip and of its emoji. Two names of the same keyframes, so that
+     the next bump of the same chip starts again (a new animation-name restarts an animation). */
+  --animate-reaction-bump: reaction-bump 260ms var(--vb-ease-out-cubic);
+  --animate-reaction-bump-again: reaction-bump-again 260ms
+    var(--vb-ease-out-cubic);
+  --animate-reaction-emoji-bump: reaction-emoji-bump 300ms
+    var(--vb-ease-out-cubic);
+  /* A reaction the room refused: its chip goes back to the room's count and shakes once. */
+  --animate-reaction-shake: reaction-shake 360ms ease-out;
+  /* The count of a chip rolls: up when it goes up (the old number leaves at the top), down when it goes down. */
+  --animate-count-in-up: count-in-up 260ms var(--vb-ease-out-quint) both;
+  /* The first count of a new chip rolls in while the chip pops (140 ms in). */
+  --animate-count-in-late: count-in-up 260ms var(--vb-ease-out-quint) 140ms both;
+  --animate-count-out-up: count-out-up 260ms var(--vb-ease-out-quint) both;
+  --animate-count-in-down: count-in-down 260ms var(--vb-ease-out-quint) both;
+  --animate-count-out-down: count-out-down 260ms var(--vb-ease-out-quint) both;
+  /* Reduced motion: a new chip only fades in. */
+  --animate-reaction-fade: reaction-fade 140ms linear both;
+  /* Reduced motion: a chip whose last reaction left fades out (its animationend removes it). */
+  --animate-reaction-fade-out: reaction-fade-out 140ms linear both;
+  /* A step of a dialog that replaces the step before it. */
+  --animate-step-in: step-in 260ms var(--vb-ease-out-quint) both;
+  --animate-pulse-brightness: pulse-brightness 1.8s var(--vb-ease-in-out-cubic)
+    infinite;
+  --animate-accordion-down: accordion-down 220ms var(--vb-ease-out-cubic);
+  --animate-accordion-up: accordion-up 180ms var(--vb-ease-out-cubic);
+  --shadow-hairline: inset 0 0 0 1px var(--vb-hairline);
+  --shadow-glass-panel:
+    inset 0 0 0 1px var(--vb-glass-rim), var(--vb-glass-shadow);
+  --shadow-edge-destructive:
+    0 0 0 var(--vb-border-hairline) var(--vb-destructive), var(--vb-edge-drop);
+  --shadow-edge-warning:
+    0 0 0 var(--vb-border-hairline) var(--vb-warning), var(--vb-edge-drop);
+  --shadow-edge-success:
+    0 0 0 var(--vb-border-hairline) var(--vb-success), var(--vb-edge-drop);
+  --animate-shimmer: shimmer-sweep 2s linear infinite;
+  --animate-revalidating-ring: revalidating-ring-pulse 1.6s ease-in-out infinite;
+  --animate-stream-word: stream-word-in 0.5s ease-out both;
+  --animate-checkbox-tick: checkbox-draw-tick 300ms ease 150ms forwards;
+  --animate-in: enter var(--tw-animation-duration, var(--tw-duration, 0.15s))
+    var(--tw-ease, ease) var(--tw-animation-delay, 0s)
+    var(--tw-animation-iteration-count, 1) var(--tw-animation-direction, normal)
+    var(--tw-animation-fill-mode, none);
+  --animate-out: exit var(--tw-animation-duration, var(--tw-duration, 0.15s))
+    var(--tw-ease, ease) var(--tw-animation-delay, 0s)
+    var(--tw-animation-iteration-count, 1) var(--tw-animation-direction, normal)
+    var(--tw-animation-fill-mode, none);
+  --animate-collapsible-down: collapsible-down 0.2s ease-out;
+  --animate-collapsible-up: collapsible-up 0.2s ease-out;
+}
+
+/* Two layouts only: mobile = max-md (900px or less), desktop = md (901px or more). */
+@theme {
+  --breakpoint-*: initial;
+  --breakpoint-md: 901px;
+  /* Every phone drawer's slide (web/lib/studio/drawer.ts): the room drawer and the Drawer molecule. */
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  /* Every phone drawer: progress 0 (closed) to 1 (open), seeked by web/lib/studio/drawer.ts. */
+  --animate-drawer-top: vb-drawer-top 1s linear both paused;
+  --animate-drawer-bottom: vb-drawer-bottom 1s linear both paused;
+  --animate-drawer-left: vb-drawer-left 1s linear both paused;
+  --animate-drawer-right: vb-drawer-right 1s linear both paused;
+  --animate-drawer-scrim: vb-drawer-scrim 1s linear both paused;
+  --animate-room-pane: vb-room-pane 1s linear both paused;
+  --animate-room-document-width: vb-room-document-width 1s linear both paused;
+  --animate-room-document-width-rail: vb-room-document-width-rail 1s linear both
+    paused;
+  --animate-room-viewport: vb-room-viewport 1s linear both paused;
+  @keyframes vb-drawer-top {
+    from {
+      transform: translateY(-100%);
+    }
+    to {
+      transform: translateY(0);
+    }
+  }
+  @keyframes vb-drawer-bottom {
+    from {
+      transform: translateY(100%);
+    }
+    to {
+      transform: translateY(0);
+    }
+  }
+  @keyframes vb-drawer-left {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+  @keyframes vb-drawer-right {
+    from {
+      transform: translateX(100%);
+    }
+    to {
+      transform: translateX(0);
+    }
+  }
+  @keyframes vb-drawer-scrim {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  /* Phones: a pane fades in where the chat was, with a short rise. */
+  @keyframes vb-room-pane {
+    from {
+      opacity: 0;
+      transform: translateY(0.75rem);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+  @keyframes vb-room-document-width {
+    from {
+      width: 260px;
+    }
+    to {
+      width: max(260px, calc(100cqw - 592px));
+    }
+  }
+  @keyframes vb-room-document-width-rail {
+    from {
+      width: 260px;
+    }
+    to {
+      width: max(260px, calc(100cqw - 388px));
+    }
+  }
+  @keyframes vb-room-viewport {
+    from {
+      height: 0%;
+    }
+    to {
+      height: 100%;
+    }
+  }
+}
+
+/* Studio port: state variants and keyframes the components name. */
+@custom-variant data-open (&:where([data-state="open"], [data-open]:not([data-open="false"])));
+@custom-variant data-closed (&:where([data-state="closed"], [data-closed]:not([data-closed="false"])));
+@custom-variant data-checked (&:where([data-state="checked"], [data-checked]:not([data-checked="false"])));
+@custom-variant data-unchecked (&:where([data-state="unchecked"], [data-unchecked]:not([data-unchecked="false"])));
+@custom-variant data-selected (&:where([data-selected="true"], [data-selected]:not([data-selected="false"])));
+@custom-variant data-disabled (&:where([data-disabled="true"], [data-disabled]:not([data-disabled="false"])));
+@custom-variant data-active (&:where([data-state="active"], [data-active]:not([data-active="false"])));
+@custom-variant data-horizontal (&:where([data-orientation="horizontal"]));
+@custom-variant data-vertical (&:where([data-orientation="vertical"]));
+/* While a room switch runs (browser.viewTransition sets data-vt on the root). */
+@custom-variant vt-room (:root[data-vt="room"] &);
+
+@keyframes pulse-brightness {
+  0%,
+  100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.15);
+  }
+}
+
+/* The hold music's level bars in a call (web/features/call/HoldMusicCard.svelte). */
+@keyframes vb-eq {
+  0%,
+  100% {
+    transform: scaleY(0.3);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes card-land {
+  from {
+    opacity: 0;
+    transform: scale(0.94) rotate(-2deg);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes row-arrive {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes reaction-pop {
+  from {
+    opacity: 0;
+    transform: scale(0);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes reaction-wobble {
+  from {
+    transform: rotate(-14deg);
+  }
+  45% {
+    transform: rotate(10deg);
+  }
+  75% {
+    transform: rotate(-4deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes reaction-slot {
+  from {
+    grid-template-columns: 0fr;
+  }
+  to {
+    grid-template-columns: 1fr;
+  }
+}
+
+@keyframes reaction-slot-close {
+  from {
+    grid-template-columns: 1fr;
+    opacity: 1;
+  }
+  to {
+    grid-template-columns: 0fr;
+    opacity: 0;
+  }
+}
+
+@keyframes reaction-bump {
+  40% {
+    transform: scale(1.12);
+  }
+}
+
+@keyframes reaction-bump-again {
+  40% {
+    transform: scale(1.12);
+  }
+}
+
+@keyframes reaction-shake {
+  20%,
+  60% {
+    transform: translateX(-3px);
+  }
+  40%,
+  80% {
+    transform: translateX(3px);
+  }
+}
+
+@keyframes reaction-emoji-bump {
+  40% {
+    transform: scale(1.25);
+  }
+}
+
+@keyframes count-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+
+@keyframes count-out-up {
+  to {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+}
+
+@keyframes count-in-down {
+  from {
+    opacity: 0;
+    transform: translateY(-100%);
+  }
+}
+
+@keyframes count-out-down {
+  to {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+
+@keyframes reaction-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes reaction-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes row-flash {
+  from {
+    background-color: color-mix(in oklab, var(--color-brand) 38%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@keyframes step-in {
+  from {
+    opacity: 0;
+    transform: translateX(0.5rem);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes search-expand {
+  from {
+    width: 1.75rem;
+    opacity: 0;
+  }
+}
+
+@keyframes device-icon-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes connection-travel {
+  0% {
+    left: 0%;
+    opacity: 0;
+  }
+  25% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 1;
+  }
+  100% {
+    left: 100%;
+    opacity: 0;
+  }
+}
+
+@keyframes connection-arrive {
+  0%,
+  72% {
+    transform: scale(0.85);
+    opacity: 0;
+  }
+  84% {
+    opacity: 0.4;
+  }
+  100% {
+    transform: scale(1.5);
+    opacity: 0;
+  }
+}
+
+@keyframes connection-shuttle {
+  from {
+    left: 0%;
+  }
+  to {
+    left: calc(100% - 0.5rem);
+  }
+}
+
+@keyframes preview-ramp {
+  0% {
+    width: 0%;
+  }
+  4% {
+    width: 58%;
+  }
+  15% {
+    width: 78%;
+  }
+  40% {
+    width: 88%;
+  }
+  100% {
+    width: 96%;
+  }
+}
+
+@keyframes accordion-down {
+  from {
+    height: 0;
+    opacity: 0;
+  }
+  to {
+    height: var(--radix-accordion-content-height);
+    opacity: 1;
+  }
+}
+
+@keyframes accordion-up {
+  from {
+    height: var(--radix-accordion-content-height);
+    opacity: 1;
+  }
+  to {
+    height: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes shimmer-sweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+
+@keyframes revalidating-ring-pulse {
+  0%,
+  100% {
+    border-color: var(--vb-border);
+  }
+  50% {
+    border-color: var(--vb-ring);
+  }
+}
+
+@keyframes stream-word-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes grid-ripple {
+  0%,
+  75%,
+  100% {
+    background-color: transparent;
+  }
+  10% {
+    background-color: var(--cell-color);
+  }
+}
+
+@keyframes checkbox-draw-tick {
+  to {
+    stroke: var(--vb-primary-foreground);
+  }
+}
+
+@keyframes enter {
+  from {
+    opacity: var(--tw-enter-opacity, 1);
+    transform: translate3d(
+        var(--tw-enter-translate-x, 0),
+        var(--tw-enter-translate-y, 0),
+        0
+      )
+      scale3d(
+        var(--tw-enter-scale, 1),
+        var(--tw-enter-scale, 1),
+        var(--tw-enter-scale, 1)
+      )
+      rotate(var(--tw-enter-rotate, 0));
+    filter: blur(var(--tw-enter-blur, 0));
+  }
+}
+
+@keyframes exit {
+  to {
+    opacity: var(--tw-exit-opacity, 1);
+    transform: translate3d(
+        var(--tw-exit-translate-x, 0),
+        var(--tw-exit-translate-y, 0),
+        0
+      )
+      scale3d(
+        var(--tw-exit-scale, 1),
+        var(--tw-exit-scale, 1),
+        var(--tw-exit-scale, 1)
+      )
+      rotate(var(--tw-exit-rotate, 0));
+    filter: blur(var(--tw-exit-blur, 0));
+  }
+}
+
+@keyframes collapsible-down {
+  from {
+    height: 0;
+  }
+  to {
+    height: var(
+      --radix-collapsible-content-height,
+      var(
+        --bits-collapsible-content-height,
+        var(
+          --reka-collapsible-content-height,
+          var(--kb-collapsible-content-height, auto)
+        )
+      )
+    );
+  }
+}
+
+@keyframes collapsible-up {
+  from {
+    height: var(
+      --radix-collapsible-content-height,
+      var(
+        --bits-collapsible-content-height,
+        var(
+          --reka-collapsible-content-height,
+          var(--kb-collapsible-content-height, auto)
+        )
+      )
+    );
+  }
+  to {
+    height: 0;
+  }
+}

@@ -34,7 +34,7 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication", "NSView", "NSApplication", "NSDockTile", "NSSound", "NSScreen", "NSColor", "NSColorSpace", "NSButton", "NSControl"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication", "NSView", "NSApplication", "NSDockTile", "NSSound", "NSScreen", "NSColor", "NSColorSpace", "NSButton", "NSControl", "NSWorkspace", "NSAccessibility"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSURL", "NSString", "NSGeometry", "NSBundle", "NSError"] }
 # Banners (src/notify.rs, mac.rs): UNUserNotificationCenter, the one non-deprecated macOS API with a click callback.
 # The same objc2 0.6 family as above (bindings only, no new transitive crate); mac-notification-sys / notify-rust
@@ -50,7 +50,7 @@ wry = { version = "0.58", default-features = false }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 # Linux: X11 and Wayland windows (eframe's own defaults, off above with its other defaults); the tray over D-Bus
 # StatusNotifierItem (ksni: its own thread, no gtk loop, no libappindicator).

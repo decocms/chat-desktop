@@ -2,6 +2,8 @@
 //! because egui-winit drops ⌘V when the clipboard holds an image and no text (no event reaches egui at all), and the
 //! notification outputs notify.rs decides on: the Dock badge, the chime (NSSound) and banners (UNUserNotificationCenter).
 
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSWindowButton, NSWorkspace};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -457,4 +459,30 @@ pub fn status_highlight(on: bool) -> usize {
         }
     }
     n
+}
+
+/// The system's "Reduce motion" (Accessibility → Display): the web's `prefers-reduced-motion`.
+pub fn reduce_motion() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+/// The traffic lights' left edge and pitch over the rail (main.rs RAIL_W): Tahoe's own (x 9, 23 apart) reach x 69,
+/// past a narrow rail; these end 8 pt before the room card. AppKit lays them out again on a resize or a full-screen
+/// change, so this runs every frame and only moves a button that isn't there.
+pub const LIGHTS_X: f64 = 8.0;
+pub const LIGHTS_PITCH: f64 = 21.0;
+
+pub fn place_traffic_lights() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    for w in NSApplication::sharedApplication(mtm).windows().iter().filter(|w| is_main(w)) {
+        for (i, k) in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton].into_iter().enumerate() {
+            let Some(b) = w.standardWindowButton(k) else { continue };
+            let mut origin = b.frame().origin;
+            let x = LIGHTS_X + LIGHTS_PITCH * i as f64;
+            if (origin.x - x).abs() > 0.1 {
+                origin.x = x;
+                b.setFrameOrigin(origin);
+            }
+        }
+    }
 }

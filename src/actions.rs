@@ -6,12 +6,18 @@
 //! write has one. The bench's `write_*` checks drive these through probe steps (`probe_script`).
 
 use crate::api::{Message, Room, display_text};
+use crate::ds::button::{Button, Variant};
+use crate::ds::dialog::{self, Dialog};
+use crate::ds::float::Align;
+use crate::ds::menu::{Item, Menu};
+use crate::ds::{motion, radius};
 use crate::icons::{self, Icon};
 use crate::md::semibold;
 use crate::probe::{Step, key, steps, text, wait};
 use crate::theme::Palette;
 use crate::i18n::{tr, trf};
 use crate::{App, Cmd, View, person};
+use crate::ds::tooltip::{DsTooltip, Side, Tip};
 use egui::{Color32, FontId, Frame, Key, Margin, Modifiers, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -35,9 +41,16 @@ pub struct Acts {
     pub reply: Option<i64>,
     /// Your message being edited in place, and its text.
     editing: Option<(i64, String, bool)>,
+    /// The edit was opened with ↑ from the composer: closing it gives the composer its focus back (web editing.ts returnTo).
+    return_to_composer: bool,
+    /// The edit box's emoji picker, open with its search.
+    edit_emoji: Option<String>,
     /// The emoji picker / the ⋯ menu open on this message's toolbar, and the popup's rect.
     picker: Option<(i64, Rect)>,
     more: Option<(i64, Rect)>,
+    /// What was just copied from a message's toolbar (message, from the bar itself rather than ⋯, when): its button
+    /// says "Copiado" with a check for 1.5 s (web MessageActions `copied`).
+    copied: Option<(i64, bool, f64)>,
     pub(crate) confirm: Option<Confirm>,
     /// Picked options of a multi-choice question, by message.
     picks: HashMap<i64, Vec<i32>>,
@@ -136,7 +149,7 @@ impl App {
         self.room.as_ref().and_then(|r| r.live.as_ref()).map(|l| l.me.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| self.me.clone())
     }
 
-    fn name_of(&self, email: &str) -> String {
+    pub(crate) fn name_of(&self, email: &str) -> String {
         if email == self.me_email() {
             return tr("você").into();
         }
@@ -200,9 +213,16 @@ impl App {
         let can_delete = !m.deleted && thread.is_none() && (mine || owner);
         let can_react = !m.deleted && m.from != "@vibe" && m.tag.as_deref() != Some("reminder");
         let mut items: Vec<(Bar, String)> = vec![];
+        let now = ui.input(|i| i.time);
+        let copied = self.acts.copied.filter(|c| c.0 == m.id && now - c.2 < 1.5).map(|c| c.1);
+        if copied.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        let reacted = |e: &str| m.reactions.as_ref().and_then(|r| r.get(e)).and_then(|w| w.as_array()).is_some_and(|w| w.iter().any(|x| x == &me));
         if can_react {
             for e in toolbar_reactions(m, &me) {
-                items.push((Bar::React(e.clone()), e));
+                let tip = if reacted(&e) { trf("Tirar sua reação {emoji}", &[("emoji", &e)]) } else { trf("Reagir com {emoji}", &[("emoji", &e)]) };
+                items.push((Bar::React(e), tip));
             }
             items.push((Bar::Picker, tr("Mais reações").into()));
         }
@@ -217,7 +237,7 @@ impl App {
                 items.push((Bar::Thread, thread_tip.into()));
             }
         } else {
-            items.push((Bar::Copy, tr("Copiar texto").into()));
+            items.push((Bar::Copy, tr(if copied == Some(true) { "Copiado" } else { "Copiar texto" }).into()));
         }
         // the ⋯ menu: what the bar left out (web menuGroups), delete last
         let menu: Vec<(&str, &str)> = [
@@ -232,7 +252,7 @@ impl App {
         .map(|x| (x.1, x.2))
         .collect();
         if !menu.is_empty() {
-            items.push((Bar::More, tr("Mais ações").into()));
+            items.push((Bar::More, tr(if copied == Some(false) { "Copiado" } else { "Mais ações" }).into()));
         }
         let n = items.len();
         let size = vec2(4.0 + n as f32 * 30.0 + if split > 0 { 9.0 } else { 0.0 } + 2.0, 36.0);
@@ -247,7 +267,7 @@ impl App {
             ui.set_min_size(rect.size()); // the layer takes the pointer only over what it holds
             let painter = ui.painter();
             painter.add(egui::epaint::RectShape::filled(rect.translate(vec2(0.0, 2.0)), 99.0, Color32::from_black_alpha(14)).with_blur_width(8.0));
-            painter.rect(rect, 99.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+            painter.rect(rect, radius::BUTTON, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
             let mut x = rect.left() + 4.0;
             for (i, (item, tip)) in items.iter().enumerate() {
                 if i == split && split > 0 {
@@ -256,11 +276,11 @@ impl App {
                 }
                 let r = Rect::from_min_size(pos2(x, rect.top() + 4.0), Vec2::splat(28.0));
                 x += 30.0;
-                let resp = ui.interact(r, egui::Id::new(("tb", m.id, i)), Sense::click()).on_hover_text(tip.as_str());
+                let resp = ui.interact(r, egui::Id::new(("tb", m.id, i)), Sense::click()).ds_tip(Tip::new(tip.as_str()).group("message_actions").keep_on_click());
                 let open = matches!(item, Bar::Picker) && self.acts.picker.is_some_and(|x| x.0 == m.id)
                     || matches!(item, Bar::More) && self.acts.more.is_some_and(|x| x.0 == m.id);
                 let yours = match item {
-                    Bar::React(e) => m.reactions.as_ref().and_then(|r| r.get(e)).and_then(|w| w.as_array()).is_some_and(|w| w.iter().any(|x| x == &me)),
+                    Bar::React(e) => reacted(e),
                     _ => false,
                 };
                 if yours {
@@ -291,11 +311,11 @@ impl App {
                         "tb_thread".into()
                     }
                     Bar::Copy => {
-                        icons::paint(ui.painter(), r, Icon::Copy, 16.0, fg);
+                        icons::paint(ui.painter(), r, if copied == Some(true) { Icon::Check } else { Icon::Copy }, 16.0, fg);
                         "tb_copy".into()
                     }
                     Bar::More => {
-                        icons::paint(ui.painter(), r, Icon::MoreH, 16.0, fg);
+                        icons::paint(ui.painter(), r, if copied == Some(false) { Icon::Check } else { Icon::MoreH }, 16.0, fg);
                         "tb_more".into()
                     }
                 };
@@ -319,9 +339,9 @@ impl App {
                 ui.painter().rect(pr, 12.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                 for (i, e) in all.iter().enumerate() {
                     let r = Rect::from_min_size(at + vec2(4.0 + (i % cols) as f32 * 32.0, 4.0 + (i / cols) as f32 * 32.0), Vec2::splat(32.0));
-                    let resp = ui.interact(r, egui::Id::new(("pick", id, i)), Sense::click()).on_hover_text(trf("Reagir com {emoji}", &[("emoji", e)]));
+                    let resp = ui.interact(r, egui::Id::new(("pick", id, i)), Sense::click()).ds_tooltip(trf("Reagir com {emoji}", &[("emoji", e)]));
                     if resp.hovered() {
-                        ui.painter().rect_filled(r.shrink(2.0), 8.0, p.accent);
+                        ui.painter().rect_filled(r.shrink(2.0), radius::MD, p.accent);
                     }
                     crate::emoji::paint(ui, Rect::from_center_size(r.center(), Vec2::splat(22.0)), e);
                     self.hits.insert(format!("pick_{e}"), r);
@@ -339,27 +359,14 @@ impl App {
         }
         // the ⋯ menu, under the bar's right end
         if let Some((id, _)) = self.acts.more.filter(|x| x.0 == m.id) {
-            let mw = 200.0;
-            let at = pos2(rect.right() - mw, rect.bottom() + 6.0);
-            let mr = Rect::from_min_size(at, vec2(mw, 8.0 + 32.0 * menu.len() as f32 + if can_delete && menu.len() > 1 { 9.0 } else { 0.0 }));
+            // MessageActions: a DropdownMenu at the bar's end (align end, 6 below)
+            let anchor = rect;
             let mut chosen = None;
-            egui::Area::new(egui::Id::new(("more", id))).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
-            ui.set_min_size(mr.size()); // the layer takes the pointer only over what it holds
-                ui.painter().add(egui::epaint::RectShape::filled(mr.translate(vec2(0.0, 2.0)), 10.0, Color32::from_black_alpha(14)).with_blur_width(8.0));
-                ui.painter().rect(mr, 10.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                let mut y = at.y + 4.0;
+            let shown = Menu::new(egui::Id::new(("more", id)), anchor).align(Align::End).side(Side::Bottom, 6.0).min_width(200.0).show(ui.ctx(), |mm| {
                 for (k, label) in &menu {
                     if *k == "delete" && menu.len() > 1 {
-                        ui.painter().rect_filled(Rect::from_min_size(pos2(at.x + 4.0, y + 4.0), vec2(mw - 8.0, 1.0)), 0.0, p.border);
-                        y += 9.0;
+                        mm.separator();
                     }
-                    let r = Rect::from_min_size(pos2(at.x + 4.0, y), vec2(mw - 8.0, 32.0));
-                    y += 32.0;
-                    let resp = ui.interact(r, egui::Id::new(("menu", id, *k)), Sense::click());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(r, 6.0, p.accent);
-                    }
-                    let fg = if *k == "delete" { Color32::from_rgb(0xdf, 0x22, 0x25) } else { p.foreground };
                     let icon = match *k {
                         "copy" => Icon::Copy,
                         "thread" => Icon::Branch,
@@ -367,25 +374,37 @@ impl App {
                         "link" => Icon::LinkExternal,
                         _ => Icon::Trash,
                     };
-                    icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), Vec2::splat(16.0)), icon, 16.0, fg);
-                    ui.painter().text(pos2(r.left() + 32.0, r.center().y), egui::Align2::LEFT_CENTER, *label, FontId::proportional(14.0), fg);
-                    self.hits.insert(format!("menu_{k}"), r);
+                    let mut item = Item::new(*label).icon(icon);
+                    if *k == "delete" {
+                        item = item.destructive();
+                    }
+                    let resp = mm.item(item);
+                    self.hits.insert(format!("menu_{k}"), resp.rect);
                     if resp.clicked() {
                         chosen = Some(*k);
                     }
                 }
             });
+            let mr = shown.rect;
             self.acts.more = Some((id, mr));
             covered = covered.union(mr);
             if let Some(k) = chosen {
                 self.acts.more = None;
                 match k {
-                    "copy" => ui.ctx().copy_text(copy.to_string()),
+                    "copy" => {
+                        ui.ctx().copy_text(copy.to_string());
+                        self.acts.copied = Some((m.id, false, now));
+                    }
                     "thread" => self.thread_from(m, thread.clone()),
-                    "edit" => self.acts.editing = Some((m.id, m.text.clone(), true)),
-                    "link" => ui.ctx().copy_text(message_link(&crate::jobs::origin(), &room.room_id, m.epic_id.as_deref(), m.id)),
+                    "edit" => (self.acts.editing, self.acts.return_to_composer) = (Some((m.id, m.text.clone(), true)), false),
+                    "link" => {
+                        ui.ctx().copy_text(message_link(&crate::jobs::origin(), &room.room_id, m.epic_id.as_deref(), m.id));
+                        self.acts.copied = Some((m.id, false, now));
+                    }
                     _ => self.acts.confirm = Some(Confirm::Delete(m.id)),
                 }
+            } else if shown.close {
+                self.acts.more = None;
             }
         }
         // a click anywhere else closes the popups
@@ -406,9 +425,12 @@ impl App {
                 self.acts.reply = Some(m.id);
                 ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
             }
-            Some(Bar::Edit) => self.acts.editing = Some((m.id, m.text.clone(), true)),
+            Some(Bar::Edit) => (self.acts.editing, self.acts.return_to_composer) = (Some((m.id, m.text.clone(), true)), false),
             Some(Bar::Thread) => self.thread_from(m, thread),
-            Some(Bar::Copy) => ui.ctx().copy_text(copy.to_string()),
+            Some(Bar::Copy) => {
+                ui.ctx().copy_text(copy.to_string());
+                self.acts.copied = Some((m.id, true, now));
+            }
             None => {}
         }
         covered
@@ -448,7 +470,6 @@ impl App {
         if all.is_empty() {
             return;
         }
-        ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             for (e, who) in &all {
@@ -473,8 +494,8 @@ impl App {
                     n if n > 6 => trf("{names} e mais {n}", &[("names", &names[..6].join(", ")), ("n", &(n - 6).to_string())]),
                     n => trf("{names} e {last}", &[("names", &names[..n - 1].join(", ")), ("last", &names[n - 1])]),
                 };
-                let line = format!("{} {people} {}", glyph(e), tr(if names.len() > 1 { "reagiram" } else { "reagiu" }));
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(line).clicked() {
+                let line = format!("{people} {}", tr(if names.len() > 1 { "reagiram" } else { "reagiu" }));
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tip(Tip::new(line).lead(glyph(e)).side(Side::Top, 6.0)).clicked() {
                     self.act("react", json!({"id": m.id, "emoji": e}), None);
                 }
             }
@@ -486,6 +507,30 @@ impl App {
     /// True when this message is being edited: its text is a box (Enter saves, Shift+Enter breaks the line, Esc cancels).
     pub fn editing(&self, id: i64) -> bool {
         self.acts.editing.as_ref().is_some_and(|e| e.0 == id)
+    }
+
+    /// ↑ in an empty composer: your last message in the thread you write in goes into its edit box, like the web's
+    /// lastEditable (yours, not an agent's, not deleted, with text). False when there is none.
+    pub fn edit_last(&mut self) -> bool {
+        let me = self.me_email();
+        // the message list's rule (main.rs messages): its thread (the chat is never filtered)
+        let thread = match &self.view {
+            crate::View::Main => "main",
+            crate::View::Epic(e) => e.as_str(),
+        };
+        let last = self.room.as_ref().and_then(|r| {
+            r.messages
+                .iter()
+                .rev()
+                .filter(|m| m.epic_id.as_deref().unwrap_or("main") == thread)
+                .find(|m| author(m) == me && !m.by_agent && !m.deleted && !m.text.is_empty())
+                .map(|m| (m.id, m.text.clone()))
+        });
+        let Some((id, text)) = last else { return false };
+        self.scroll_to = Some((id, std::time::Instant::now()));
+        self.acts.editing = Some((id, text, true));
+        self.acts.return_to_composer = true;
+        true
     }
 
     pub fn edit_box(&mut self, ui: &mut egui::Ui, m: &Message, w: f32, p: &Palette) {
@@ -508,16 +553,64 @@ impl App {
                 })
             });
         }
-        let r = Frame::new()
+        // MessageEditor: pt-0.5 space-y-1; the box rounded-xl bg-muted py-1 pr-1 pl-3, an inset input ring while
+        // focused; the text 14 px on 24 px lines (my-1) and the 🙂 IconButton at the bottom right
+        ui.add_space(2.0);
+        let mut emoji_rect = Rect::NOTHING;
+        let shown = Frame::new()
             .fill(p.muted)
-            .corner_radius(10.0)
-            .stroke(Stroke::new(1.0, if focused { p.subtle_fg } else { p.input }))
-            .inner_margin(Margin::symmetric(10, 6))
+            .corner_radius(radius::XL)
+            .stroke(Stroke::new(1.0, if focused || self.acts.edit_emoji.is_some() { p.input } else { Color32::TRANSPARENT }))
+            .inner_margin(Margin { left: 11, right: 3, top: 3, bottom: 3 })
             .show(ui, |ui| {
-                ui.add(egui::TextEdit::multiline(&mut text).id(box_id).frame(Frame::NONE).font(FontId::proportional(14.0)).desired_rows(1).desired_width(w - 20.0))
-            })
-            .inner;
-        self.hits.insert("edit_box".into(), r.rect);
+                ui.set_width(w - 2.0 - 14.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let font = FontId::proportional(14.0);
+                    let row_h = ui.fonts_mut(|f| f.row_height(&font));
+                    let pad_y = ((32.0 - row_h) / 2.0).round().max(0.0) as i8;
+                    let te = egui::TextEdit::multiline(&mut text)
+                        .id(box_id)
+                        .frame(Frame::NONE.inner_margin(Margin::symmetric(0, pad_y)))
+                        .font(font)
+                        .min_size(vec2(0.0, 32.0))
+                        .desired_rows(1)
+                        .desired_width(ui.available_width() - 32.0 - 4.0)
+                        .show(ui);
+                    let em = ui.add(
+                        Button::icon(Icon::Smile, tr("Emoji"))
+                            .variant(Variant::Ghost)
+                            .size(crate::ds::button::Size::Icon)
+                            .color(p.muted_fg)
+                            .hover(crate::ds::colors(ui.ctx()).secondary_hover, p.foreground),
+                    );
+                    emoji_rect = em.rect;
+                    if em.clicked() {
+                        self.acts.edit_emoji = if self.acts.edit_emoji.is_some() { None } else { Some(String::new()) };
+                    }
+                    te
+                })
+                .inner
+            });
+        let out = shown.inner;
+        let r = out.response.clone();
+        self.hits.insert("edit_box".into(), shown.response.rect);
+        if let Some(mut q) = self.acts.edit_emoji.take() {
+            let (pick, dismissed) = crate::composer::emoji_popover(ui.ctx(), "edit_emoji", emoji_rect, &mut q, p, &mut self.hits);
+            match pick {
+                Some(e) => {
+                    let at = out.cursor_range.map_or(text.chars().count(), |c| c.primary.index.0);
+                    let to = crate::composer::splice(&mut text, at, at, e);
+                    if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), box_id) {
+                        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(to))));
+                        st.store(ui.ctx(), box_id);
+                    }
+                    r.request_focus();
+                }
+                None if !dismissed => self.acts.edit_emoji = Some(q),
+                None => {}
+            }
+        }
         if first {
             r.request_focus();
             if let Some(mut s) = egui::TextEdit::load_state(ui.ctx(), box_id) {
@@ -526,16 +619,44 @@ impl App {
                 s.store(ui.ctx(), box_id);
             }
         }
-        ui.label(RichText::new(tr("esc para cancelar · enter para salvar")).size(12.0).color(p.muted_fg));
-        if cancel {
-            return;
-        }
+        // "esc para cancelar • enter para salvar": text-xs muted, cancelar and salvar text-link buttons (underline on hover)
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let plain = |ui: &mut egui::Ui, t: &str| {
+                ui.label(RichText::new(t).font(crate::ds::meta()).color(p.muted_fg));
+            };
+            let link = |ui: &mut egui::Ui, t: &str, hit: &str, hits: &mut HashMap<String, Rect>| {
+                let g = ui.painter().layout_no_wrap(t.to_string(), crate::ds::meta(), p.link);
+                let (r, resp) = ui.allocate_exact_size(g.size(), Sense::click());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.painter().galley(r.min, g, p.link);
+                if resp.hovered() {
+                    let y = r.bottom() - 1.0;
+                    ui.painter().line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.0, p.link));
+                }
+                hits.insert(hit.into(), r);
+                resp.clicked()
+            };
+            plain(ui, &format!("{} ", tr("esc para")));
+            cancel |= link(ui, tr("cancelar"), "edit_cancel", &mut self.hits);
+            plain(ui, &format!(" • {} ", tr("enter para")));
+            save |= link(ui, tr("salvar"), "edit_save", &mut self.hits);
+        });
+        // ponytail: act() is fire-and-forget, so a failed save can't keep the box open with its error as the web does
+        let closed = cancel || save && !text.trim().is_empty();
         if save {
             // an empty text does not delete the message (that is delete, which asks first)
             if text.trim().is_empty() {
                 self.acts.editing = Some((id, text, false));
+                return;
             } else if text != m.text {
                 self.act("msg.edit", json!({"id": id, "text": text}), None);
+            }
+        }
+        if closed {
+            if std::mem::take(&mut self.acts.return_to_composer) {
+                ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
             }
             return;
         }
@@ -547,13 +668,15 @@ impl App {
     /// Above the composer while it answers a message: ↩ "Respondendo a <name> · <start of the text>", and ✕. Esc cancels.
     pub fn reply_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let Some(id) = self.acts.reply else { return };
-        if ui.input(|i| i.key_pressed(Key::Escape)) {
+        // Esc while the emoji picker is open closes the picker only
+        if self.comp.picker.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
             self.acts.reply = None;
             return;
         }
         let m = self.room.as_ref().and_then(|r| r.messages.iter().chain(r.live.iter().flat_map(|l| l.origins.iter())).find(|m| m.id == id)).cloned();
         let w = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+        // data-composer-reply: py-1 pr-1.5 pl-3.5 around a 24 px IconButton, text-xs, border-b
+        let (rect, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
         self.hits.insert("reply_bar".into(), rect);
         let painter = ui.painter();
         icons::paint(painter, Rect::from_center_size(pos2(rect.left() + 21.0, rect.center().y), Vec2::splat(14.0)), Icon::ReplyBack, 14.0, p.muted_fg);
@@ -573,10 +696,10 @@ impl App {
         job.wrap = egui::text::TextWrapping::truncate_at_width(w - 70.0);
         let g = ui.fonts_mut(|f| f.layout_job(job));
         ui.painter().galley(pos2(rect.left() + 34.0, rect.center().y - g.size().y / 2.0), g, p.muted_fg);
-        let x = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(22.0));
-        let resp = ui.interact(x, egui::Id::new("reply_cancel"), Sense::click()).on_hover_text(tr("Cancelar resposta"));
+        let x = Rect::from_center_size(pos2(rect.right() - 6.0 - 12.0, rect.center().y), Vec2::splat(24.0));
+        let resp = ui.interact(x, egui::Id::new("reply_cancel"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Cancelar resposta"));
         if resp.hovered() {
-            ui.painter().rect_filled(x, 6.0, p.accent);
+            ui.painter().circle_filled(x.center(), 12.0, crate::ds::colors(ui.ctx()).secondary_hover);
         }
         icons::paint(ui.painter(), x, Icon::X, 14.0, if resp.hovered() { p.foreground } else { p.muted_fg });
         ui.painter().rect_filled(Rect::from_min_size(pos2(rect.left(), rect.bottom() - 1.0), vec2(w, 1.0)), 0.0, p.border);
@@ -625,7 +748,7 @@ impl App {
                 let r = Frame::new()
                     .stroke(Stroke::new(1.0, if on { p.primary } else { p.input }))
                     .fill(fill)
-                    .corner_radius(10.0)
+                    .corner_radius(radius::CONTROL)
                     .inner_margin(Margin::symmetric(12, 6))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -644,7 +767,7 @@ impl App {
                     self.hits.insert(format!("choice_{i}"), r.rect);
                 }
                 if r.hovered() && actionable && !on {
-                    ui.painter().rect_filled(r.rect, 10.0, p.accent.gamma_multiply(0.5));
+                    ui.painter().rect_filled(r.rect, radius::CONTROL, p.accent.gamma_multiply(0.5));
                 }
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && actionable {
                     click = Some((i, !on));
@@ -685,7 +808,7 @@ impl App {
             let ok = display_text(&a.text).trim().to_lowercase().starts_with("aprov");
             let t = crate::local_time(&a.at).map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
             let line = format!("{} · {t}", trf(if ok { "✓ Aprovado por {who}" } else { "✕ Negado por {who}" }, &[("who", &self.name_of(&author(a)))]));
-            Frame::new().fill(p.muted).stroke(Stroke::new(1.0, p.border)).corner_radius(10.0).inner_margin(Margin::same(12)).show(ui, |ui| {
+            Frame::new().fill(p.muted).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::CONTROL).inner_margin(Margin::same(12)).show(ui, |ui| {
                 ui.label(RichText::new(line).size(14.0));
             });
             return;
@@ -701,7 +824,7 @@ impl App {
                 let r = Frame::new()
                     .stroke(Stroke::new(1.0, if primary && actionable { p.primary } else { p.input }))
                     .fill(fill)
-                    .corner_radius(10.0)
+                    .corner_radius(radius::CONTROL)
                     .inner_margin(Margin::symmetric(14, 7))
                     .show(ui, |ui| ui.label(RichText::new(tr(v)).size(14.0).color(fg)))
                     .response
@@ -759,20 +882,38 @@ impl App {
                 let mine = votes[i].iter().any(|x| x == &me);
                 let pct = if sum > 0 { (100 * counts[i] + sum / 2) / sum } else { 0 };
                 let (r, resp) = ui.allocate_exact_size(vec2(w, 36.0), if can_vote { Sense::click() } else { Sense::hover() });
-                let (bg, bar, edge) = if mine { (PURPLE.gamma_multiply(0.15), PURPLE.gamma_multiply(0.25), PURPLE.gamma_multiply(0.6)) } else { (p.muted, p.input, Color32::TRANSPARENT) };
-                ui.painter().rect(r, 8.0, if resp.hovered() && can_vote { bg.gamma_multiply(1.6) } else { bg }, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
-                let mut fill = r;
-                fill.set_width(r.width() * pct as f32 / 100.0);
-                ui.painter().rect_filled(fill, 8.0, bar);
-                let mut x = r.left() + 12.0;
-                if (closed && counts[i] > 0 && counts[i] == max) || mine {
-                    icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 8.0, r.center().y), Vec2::splat(16.0)), Icon::Check, 14.0, p.foreground);
-                    x += 22.0;
+                // smooth, never moving the layout: the hover's fill in 150 ms, your pick's colour and check fading in,
+                // the bar growing to its share in 220 ms ease-out (still with reduced motion)
+                let ctx = ui.ctx().clone();
+                let key = egui::Id::new(("poll_opt", id, i));
+                let hover = motion::tween(&ctx, key.with("hover"), if resp.hovered() && can_vote { 1.0 } else { 0.0 }, motion::COLOR_SECS, motion::EASE);
+                let picked = motion::tween(&ctx, key.with("mine"), if mine { 1.0 } else { 0.0 }, 0.2, motion::EASE_OUT_CUBIC);
+                let share = motion::tween(&ctx, key.with("bar"), pct as f32 / 100.0, 0.22, motion::EASE_OUT_CUBIC);
+                let checked = (closed && counts[i] > 0 && counts[i] == max) || mine;
+                let check = motion::tween(&ctx, key.with("check"), if checked { 1.0 } else { 0.0 }, 0.15, motion::EASE);
+                let hover_bg = crate::ds::colors(&ctx).secondary_hover;
+                let rest = p.muted.lerp_to_gamma(hover_bg, hover);
+                let chosen = PURPLE.gamma_multiply(0.15 + 0.05 * hover);
+                let bg = rest.lerp_to_gamma(chosen, picked);
+                let bar = p.input.lerp_to_gamma(PURPLE.gamma_multiply(0.25), picked);
+                ui.painter().rect(r, radius::MD, bg, Stroke::new(1.0, PURPLE.gamma_multiply(0.6 * picked)), egui::StrokeKind::Inside);
+                if share > 0.0 {
+                    let mut fill = r;
+                    fill.set_width(r.width() * share);
+                    ui.painter().rect_filled(fill, radius::MD, bar);
+                }
+                let x = r.left() + 12.0 + 22.0 * check;
+                if check > 0.0 {
+                    icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), Vec2::splat(16.0)), Icon::Check, 14.0, p.foreground.gamma_multiply(check));
                 }
                 ui.painter().text(pos2(x, r.center().y), egui::Align2::LEFT_CENTER, label, if mine { semibold(14.0) } else { FontId::proportional(14.0) }, p.foreground);
                 ui.painter().text(pos2(r.right() - 12.0, r.center().y), egui::Align2::RIGHT_CENTER, format!("{pct}%"), FontId::proportional(12.0), p.muted_fg);
+                if can_vote {
+                    resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
                 self.hits.insert(format!("vote_{i}"), r);
                 let names: Vec<String> = votes[i].iter().map(|v| self.name_of(v)).collect();
+                // the voters: a HoverCard on the web (PollView), not a tooltip, so egui's hover stays here
                 let resp = if names.is_empty() { resp } else { resp.on_hover_text(format!("{label} · {}\n{}", n(counts[i]), names.join("\n"))) };
                 if resp.clicked() && can_vote {
                     self.act("vote", json!({"id": id, "opt": i}), None);
@@ -829,7 +970,7 @@ impl App {
     // ---- confirms ----
 
     /// The confirm dialogs (delete, a permission answer, closing a poll); call once a frame.
-    pub fn confirms(&mut self, ctx: &egui::Context, p: &Palette) {
+    pub fn confirms(&mut self, ctx: &egui::Context, _p: &Palette) {
         let Some(c) = &self.acts.confirm else { return };
         let people_title;
         let (title, body, ok) = match c {
@@ -844,28 +985,17 @@ impl App {
             }
         };
         let (mut yes, mut no) = (false, false);
-        // the web's AlertDialog: 24 pt padding, rounded 16, title 18 semibold, pill buttons (outlined Cancelar, red action)
-        let frame = egui::Frame::new().fill(p.popover).stroke(Stroke::new(1.0, p.border)).corner_radius(16.0).inner_margin(24.0)
-            .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 32, spread: 0, color: Color32::from_black_alpha(60) });
-        let modal = egui::Modal::new(egui::Id::new("confirm")).frame(frame).show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.label(RichText::new(title).font(semibold(18.0)).color(p.foreground));
-            if !body.is_empty() {
-                ui.add_space(8.0);
-                ui.label(RichText::new(body).size(14.0).color(p.muted_fg));
-            }
-            ui.add_space(24.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.spacing_mut().button_padding = vec2(16.0, 6.0);
-                let pill = |text: RichText| egui::Button::new(text).corner_radius(999.0).min_size(vec2(0.0, 32.0));
-                let r = ui.add(pill(RichText::new(ok).size(14.0).color(p.destructive_fg)).fill(p.destructive).stroke(Stroke::NONE));
+        // the web's ConfirmDialog (AlertDialog): title, the body as its description, Cancelar (outline) and the
+        // destructive action; no ✕, the overlay doesn't close it, Esc does
+        let modal = Dialog::new("confirm").alert().title(title).description(body).show(ctx, |ui| {
+            dialog::footer(ui, |ui| {
+                let r = ui.add(Button::new(ok).variant(Variant::Destructive));
                 self.hits.insert("confirm_ok".into(), r.rect);
                 yes = r.clicked() || ui.input(|i| i.key_pressed(Key::Enter));
-                no = ui.add(pill(RichText::new(tr("Cancelar")).size(14.0).color(p.foreground)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border))).clicked();
+                no = ui.add(Button::new(tr("Cancelar")).variant(Variant::Outline)).clicked();
             });
         });
-        if no || modal.should_close() && !yes {
+        if no || modal.close && !yes {
             self.acts.confirm = None;
         } else if yes {
             match self.acts.confirm.take() {

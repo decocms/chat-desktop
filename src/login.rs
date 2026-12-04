@@ -2,7 +2,9 @@
 //! shows only this, never a half-working app. "Entrar com a deco" runs the loopback OAuth in the browser
 //! (person.rs); the app goes live as soon as it returns.
 
+use crate::ds::radius;
 use crate::{i18n::tr, md::semibold, theme::Palette};
+use crate::ds::tooltip::DsTooltip;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 
 #[derive(Default)]
@@ -49,7 +51,7 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> bool {
     let ready = s.checked && !s.waiting;
     let r = ui.interact(button, egui::Id::new("login_button"), if ready { Sense::click() } else { Sense::hover() });
     let fill = if !ready { p.primary.gamma_multiply(0.5) } else if r.hovered() { p.primary.gamma_multiply(0.9) } else { p.primary };
-    painter.rect_filled(button, 8.0, fill);
+    painter.rect_filled(button, radius::MD, fill);
     painter.text(button.center(), Align2::CENTER_CENTER, tr("Entrar com a deco"), semibold(14.0), p.primary_fg);
     if ready {
         r.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -80,7 +82,7 @@ pub fn session_bar(ui: &mut egui::Ui, p: &Palette, s: &State) -> (bool, Rect) {
     let r = ui.interact(button, egui::Id::new("session_relogin"), if ready { Sense::click() } else { Sense::hover() });
     let fill = if !ready { p.primary.gamma_multiply(0.5) } else if r.hovered() { crate::theme::mix(p.primary, p.background, 0.15) } else { p.primary };
     let painter = ui.painter();
-    painter.rect_filled(button, 8.0, fill);
+    painter.rect_filled(button, radius::MD, fill);
     painter.galley(button.center() - g.size() / 2.0, g, p.primary_fg);
     let dot = pos2(rect.left() + 18.0, rect.center().y);
     painter.circle_filled(dot, 4.0, if s.error.is_some() { p.bad } else { p.warning });
@@ -98,7 +100,7 @@ pub fn session_bar(ui: &mut egui::Ui, p: &Palette, s: &State) -> (bool, Rect) {
     let g = ui.fonts_mut(|f| f.layout_job(job));
     ui.painter().galley(pos2(dot.x + 12.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
     if let Some(e) = &s.error {
-        ui.interact(rect, egui::Id::new("session_bar_why"), Sense::hover()).on_hover_text(e);
+        ui.interact(rect, egui::Id::new("session_bar_why"), Sense::hover()).ds_tooltip(e);
     }
     if ready {
         r.clone().on_hover_cursor(egui::CursorIcon::PointingHand);

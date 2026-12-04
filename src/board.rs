@@ -1,16 +1,18 @@
 //! The right pane's Decisões and Lembretes, as the web's (web/features/decisions/DecisionsPanel.svelte,
-//! reminders/RemindersPanel.svelte), from the room socket's `decisions` and `reminders`. Writes go as the person:
-//! `decision.del`, `reminder.enable`, `reminder.delete` over the room socket; a new or edited reminder is the room
+//! reminders/RemindersPanel.svelte), from the room state's `decisions` and `reminders`. Writes go as the person:
+//! `decision.del`, `reminder.enable`, `reminder.delete` by `room.command`; a new or edited reminder is the room
 //! file `reminders/<name>.md` (uploaded as the web does), which the server reads its schedule from.
 //! (The web has no separate board any more: a thread's tasks and status are the board, written elsewhere.)
 
 use crate::App;
+use crate::ds::radius;
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::jobs::{self, Job};
 use crate::md::semibold;
 use crate::panels::{button, field, pane_header};
 use crate::theme::Palette;
+use crate::ds::tooltip::DsTooltip;
 use egui::{Frame, Margin, RichText, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 
@@ -156,7 +158,7 @@ impl App {
             let hover = ui.rect_contains_pointer(r);
             if hover {
                 ui.painter()
-                    .rect_filled(r, 8.0, p.muted.gamma_multiply(0.6));
+                    .rect_filled(r, radius::MD, p.muted.gamma_multiply(0.6));
             }
             let dot = pos2(r.left() + 20.0, r.top() + 22.0);
             let (tone, icon) = if approval {
@@ -193,13 +195,13 @@ impl App {
                     },
                 );
             }
-            if xr.on_hover_text(tr("Apagar registro")).clicked() {
+            if xr.ds_tooltip(tr("Apagar registro")).clicked() {
                 self.board.confirm = Some(id);
             }
             if self.board.confirm == Some(id) {
                 Frame::new()
                     .fill(p.muted)
-                    .corner_radius(10.0)
+                    .corner_radius(radius::CONTROL)
                     .inner_margin(Margin::same(12))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -242,7 +244,7 @@ impl App {
             let resp = ui
                 .interact(r, egui::Id::new("rem_new"), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().rect_filled(r, 8.0, p.primary);
+            ui.painter().rect_filled(r, radius::MD, p.primary);
             icons::paint(
                 ui.painter(),
                 egui::Rect::from_center_size(
@@ -349,7 +351,7 @@ impl App {
                     if open {
                         Frame::new()
                             .fill(p.muted)
-                            .corner_radius(8.0)
+                            .corner_radius(radius::MD)
                             .inner_margin(Margin::same(12))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());

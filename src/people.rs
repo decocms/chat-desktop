@@ -2,7 +2,7 @@
 //! room-sidebar/AgentPresenceRows.svelte): a card with "Convidar pessoas" (→ an email field) and "Aberta pra @<domain>"
 //! (a switch: `POST /api/books/<id>/org {open}` as the person, read with `GET` of the same route, which also says the
 //! domain), then Online — N / Offline — N / Convidados — N, each person with a presence dot and, under them, their
-//! agents (`GET /api/books/<id>/agents`, refetched on `/ws-me` `agents`): model · repo, @name, "ouvindo" or when seen,
+//! agents (`GET /api/books/<id>/agents`, refetched on `/realtime` `agents`): model · repo, @name, "ouvindo" or when seen,
 //! and a context bar. Presence, invites and both reads are live only; without a person session it is the member list.
 //! Row actions as the web's (people/PeoplePanel.svelte, api.ts), as the person over HTTP: a name opens your DM with
 //! them (`POST /api/friends`, `open_dm`, also behind a message author's photo and name); on hover, an invite's "copiar" (the invite message to the clipboard) and "reenviar"
@@ -11,11 +11,13 @@
 //! An agent row's hover card says model · person, repo · status, and its context and plan limits as meters.
 
 use crate::App;
+use crate::ds::{self, radius};
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::jobs::{self, Job};
 use crate::live_ui::{ago, pretty_model};
 use crate::theme::{self, Palette};
+use crate::ds::tooltip::{DsTooltip, Side, Tip};
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -87,10 +89,10 @@ pub fn invite_message(title: &str, room: &str, email: &str, origin: &str) -> Str
 
 /// A small text button (the web's Button xs, ghost or secondary) ending at `right`; its rect.
 fn xs_button(painter: &egui::Painter, right: f32, cy: f32, label: &str, fill: Option<Color32>, p: &Palette) -> Rect {
-    let g = painter.layout_no_wrap(label.into(), crate::md::semibold(12.0), p.foreground);
+    let g = painter.layout_no_wrap(label.into(), ds::body(ds::weight::MEDIUM), p.foreground);
     let r = Rect::from_min_max(pos2(right - g.size().x - 12.0, cy - 12.0), pos2(right, cy + 12.0));
     if let Some(f) = fill {
-        painter.rect_filled(r, 6.0, f);
+        painter.rect_filled(r, radius::SM, f);
     }
     painter.galley(r.center() - g.size() / 2.0, g, p.foreground);
     r
@@ -248,12 +250,12 @@ impl App {
         let requests = live.map(|l| l.requests.clone()).unwrap_or_default();
         if !requests.is_empty() {
             let (h, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
-            ui.painter().text(pos2(h.left() + 8.0, h.center().y), Align2::LEFT_CENTER, tr("Pedindo pra entrar"), FontId::proportional(12.0), p.muted_fg);
+            ui.painter().text(pos2(h.left() + 8.0, h.center().y), Align2::LEFT_CENTER, tr("Pedindo pra entrar"), ds::body(ds::weight::MEDIUM), p.muted_fg);
             for a in &requests {
                 let email = a["email"].as_str().unwrap_or("").to_string();
                 let (row, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
                 if ui.rect_contains_pointer(row) {
-                    ui.painter().rect_filled(row, 8.0, p.accent);
+                    ui.painter().rect_filled(row, radius::MD, p.accent);
                 }
                 let face = Rect::from_center_size(pos2(row.left() + 18.0, row.center().y), Vec2::splat(20.0));
                 crate::avatar::paint(ui.ctx(), ui.painter(), face, &email);
@@ -261,7 +263,7 @@ impl App {
                 let deny = Rect::from_center_size(pos2(x - 12.0, row.center().y), Vec2::splat(24.0));
                 let deny_resp = ui.interact(deny, egui::Id::new(("req_deny", &email)), Sense::click());
                 if deny_resp.hovered() {
-                    ui.painter().rect_filled(deny, 6.0, p.muted);
+                    ui.painter().rect_filled(deny, radius::SM, p.muted);
                 }
                 icons::paint(ui.painter(), deny.shrink(5.0), Icon::X, 14.0, p.muted_fg);
                 let ok = xs_button(ui.painter(), deny.left() - 4.0, row.center().y, tr("liberar"), Some(p.muted), p);
@@ -282,7 +284,7 @@ impl App {
                 if writes && ok_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.people_write("approve", &email);
                 }
-                if writes && deny_resp.on_hover_text(trf("Recusar {email}", &[("email", &email)])).clicked() {
+                if writes && deny_resp.ds_tooltip(trf("Recusar {email}", &[("email", &email)])).clicked() {
                     self.acts.confirm = Some(crate::actions::Confirm::People { email: email.clone(), deny: true, invited: false });
                 }
             }
@@ -299,7 +301,7 @@ impl App {
         if self.nav.inviting {
             let mut email = std::mem::take(&mut self.nav.invite);
             let mut fui = ui.new_child(egui::UiBuilder::new().max_rect(r0.shrink2(vec2(6.0, 4.0))));
-            let r = fui.add(egui::TextEdit::singleline(&mut email).id(egui::Id::new("invite_email")).hint_text(tr("convidar por email")).frame(egui::Frame::NONE).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(6, 6)).font(FontId::proportional(14.0)));
+            let r = fui.add(egui::TextEdit::singleline(&mut email).id(egui::Id::new("invite_email")).hint_text(tr("convidar por email")).frame(egui::Frame::NONE).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(6, 6)).font(ds::body(ds::weight::REGULAR)));
             self.hits.insert("invite_field".into(), r0);
             if !r.has_focus() && email.is_empty() && !r.lost_focus() {
                 r.request_focus();
@@ -319,7 +321,7 @@ impl App {
                 ui.painter().rect_filled(r0.shrink(1.0), egui::CornerRadius { nw: 11, ne: 11, sw: if rows == 1 { 11 } else { 0 }, se: if rows == 1 { 11 } else { 0 } }, p.accent);
             }
             icons::paint(ui.painter(), Rect::from_center_size(pos2(r0.left() + 20.0, r0.center().y), Vec2::splat(16.0)), Icon::UserPlus, 16.0, p.muted_fg);
-            ui.painter().text(pos2(r0.left() + 36.0, r0.center().y), Align2::LEFT_CENTER, tr("Convidar pessoas"), FontId::proportional(14.0), p.foreground);
+            ui.painter().text(pos2(r0.left() + 36.0, r0.center().y), Align2::LEFT_CENTER, tr("Convidar pessoas"), ds::body(ds::weight::REGULAR), p.foreground);
             self.hits.insert("invite_toggle".into(), r0);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.nav.inviting = true;
@@ -330,7 +332,7 @@ impl App {
             let (r1, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
             ui.painter().hline(r1.x_range(), r1.top(), Stroke::new(1.0, p.border));
             icons::paint(ui.painter(), Rect::from_center_size(pos2(r1.left() + 20.0, r1.center().y), Vec2::splat(16.0)), Icon::Users, 16.0, p.muted_fg);
-            ui.painter().text(pos2(r1.left() + 36.0, r1.center().y), Align2::LEFT_CENTER, trf("Aberta pra @{domain}", &[("domain", d)]), FontId::proportional(14.0), p.foreground);
+            ui.painter().text(pos2(r1.left() + 36.0, r1.center().y), Align2::LEFT_CENTER, trf("Aberta pra @{domain}", &[("domain", d)]), ds::body(ds::weight::REGULAR), p.foreground);
             let sw = Rect::from_min_size(pos2(r1.right() - 12.0 - 32.0, r1.center().y - 9.0), vec2(32.0, 18.0));
             let enabled = !self.nav.busy;
             switch(ui.painter(), sw, open, enabled, p);
@@ -344,11 +346,11 @@ impl App {
         }
         for line in [&self.nav.org_err, &self.nav.notice].into_iter().flatten() {
             ui.add_space(4.0);
-            ui.label(egui::RichText::new(line).size(12.0).color(p.bad));
+            ui.label(egui::RichText::new(line).font(ds::body(ds::weight::REGULAR)).color(p.bad));
         }
         if let Some(line) = &self.nav.status {
             ui.add_space(4.0);
-            ui.label(egui::RichText::new(line).size(12.0).color(p.muted_fg));
+            ui.label(egui::RichText::new(line).font(ds::body(ds::weight::REGULAR)).color(p.muted_fg));
         }
         ui.add_space(16.0);
 
@@ -370,12 +372,12 @@ impl App {
             ui.add_space(if first { -4.0 } else { 8.0 }); // + egui's item spacing: the web's pt-1 / pt-4
             first = false;
             let (h, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-            ui.painter().text(pos2(h.left() + 8.0, h.center().y - 1.0), Align2::LEFT_CENTER, format!("{title} — {}", list.len()), crate::md::semibold(12.0), p.muted_fg);
+            ui.painter().text(pos2(h.left() + 8.0, h.center().y - 1.0), Align2::LEFT_CENTER, format!("{title} — {}", list.len()), ds::body(ds::weight::SEMIBOLD), p.muted_fg);
             for email in &list {
                 let (row, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
                 let hot = ui.rect_contains_pointer(row);
                 if hot {
-                    ui.painter().rect_filled(row, 8.0, p.accent);
+                    ui.painter().rect_filled(row, radius::MD, p.accent);
                 }
                 let face = Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), Vec2::splat(32.0));
                 crate::avatar::paint(ui.ctx(), ui.painter(), face, email);
@@ -394,14 +396,14 @@ impl App {
                     let xr = Rect::from_center_size(pos2(x - 12.0, row.center().y), Vec2::splat(24.0));
                     let xresp = ui.interact(xr, egui::Id::new(("member_rm", email)), Sense::click());
                     if xresp.hovered() {
-                        ui.painter().rect_filled(xr, 6.0, theme::mix(p.accent, p.bad, 0.15));
+                        ui.painter().rect_filled(xr, radius::SM, theme::mix(p.accent, p.bad, 0.15));
                     }
                     icons::paint(ui.painter(), xr.shrink(5.0), Icon::X, 14.0, p.bad);
                     if mine {
                         self.hits.insert("target_remove".into(), xr);
                     }
                     let tip = if key == "invited" { tr("Cancelar convite").to_string() } else { trf("Remover {email}", &[("email", email)]) };
-                    if writes && xresp.on_hover_text(tip).clicked() {
+                    if writes && xresp.ds_tooltip(tip).clicked() {
                         self.acts.confirm = Some(crate::actions::Confirm::People { email: email.clone(), deny: false, invited: key == "invited" });
                     }
                     x = xr.left() - 2.0;
@@ -418,7 +420,7 @@ impl App {
                     if writes && rresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         self.people_write("resend", email);
                     }
-                    if cresp.on_hover_text(tr("Copiar a mensagem de convite (link da sala + setup do agent) para mandar no WhatsApp")).clicked() {
+                    if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         let text = invite_message(&room.title, &id, email, &jobs::origin());
                         ui.ctx().copy_text(text.clone());
                         self.nav.copied = Some(text);
@@ -435,7 +437,7 @@ impl App {
                     x = b.left() - 4.0;
                 }
                 // the name: a link to your DM with them (the web's `onopen`), not for an invite or yourself
-                let mut job = egui::text::LayoutJob::simple_singleline(name_of(email), FontId::proportional(15.0), p.foreground);
+                let mut job = egui::text::LayoutJob::simple_singleline(name_of(email), ds::body(ds::weight::REGULAR), p.foreground);
                 job.wrap = egui::text::TextWrapping::truncate_at_width((x - row.left() - 52.0).max(20.0));
                 let g = ui.painter().layout_job(job);
                 let nr = Rect::from_min_size(pos2(row.left() + 52.0, row.center().y - g.size().y / 2.0), g.size());
@@ -445,14 +447,14 @@ impl App {
                     if mine {
                         self.hits.insert("target_name".into(), nr);
                     }
-                    if writes && nresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(trf("Abrir conversa com {name}", &[("name", &name_of(email))])).clicked() {
+                    if writes && nresp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(trf("Abrir conversa com {name}", &[("name", &name_of(email))])).clicked() {
                         self.open_dm(email);
                     }
                 }
                 if key != "online" && !hot {
                     ui.painter().rect_filled(row, 0.0, p.background.gamma_multiply(0.5)); // the web's opacity-50 (offline and invited)
                 }
-                resp.on_hover_text(email);
+                resp.ds_tip(Tip::new(email.as_str()).side(Side::Top, 4.0).max_width(320.0)); // TapTooltip
                 self.hits.entry("member".into()).or_insert(row);
                 if let Some(a) = &agents {
                     for agent in agent_rows(a, email, &me) {
@@ -471,7 +473,7 @@ impl App {
         let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
         let r = Rect::from_min_size(pos2(outer.left() + 36.0, outer.top()), vec2(w, h));
         if resp.hovered() {
-            ui.painter().rect_filled(r, 8.0, p.accent);
+            ui.painter().rect_filled(r, radius::MD, p.accent);
         }
         let painter = ui.painter();
         let fade = |c: Color32| if a.on { c } else { theme::mix(p.background, c, 0.6) };
@@ -502,13 +504,13 @@ impl App {
             Some(n) => format!("{status} · {n}%"),
             None => status,
         };
-        let sg = painter.layout_no_wrap(status, FontId::proportional(14.0), fade(p.muted_fg));
+        let sg = painter.layout_no_wrap(status, ds::body(ds::weight::REGULAR), fade(p.muted_fg));
         let sx = r.right() - 8.0 - sg.size().x;
         painter.galley(pos2(sx, y - sg.size().y / 2.0), sg, p.muted_fg);
         let left = r.left() + 36.0;
         let badge = a.who.is_some().then_some(a.name.as_ref()).flatten();
         let room_for = sx - left - 8.0 - badge.map_or(0.0, |n| n.len() as f32 * 7.0 + 14.0);
-        let mut job = egui::text::LayoutJob::simple_singleline(title, FontId::proportional(14.0), fade(p.muted_fg));
+        let mut job = egui::text::LayoutJob::simple_singleline(title, ds::body(ds::weight::REGULAR), fade(p.muted_fg));
         job.wrap = egui::text::TextWrapping::truncate_at_width(room_for.max(20.0));
         let tg = painter.layout_job(job);
         let tw = tg.size().x;
@@ -558,16 +560,16 @@ impl App {
         let w = 256.0;
         let pos = pos2((row.left() - 8.0 - w).max(8.0), row.top());
         let area = egui::Area::new(egui::Id::new("agent_card")).order(egui::Order::Tooltip).fixed_pos(pos).interactable(false).show(ctx, |ui| {
-            egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(10.0).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+            egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::CONTROL).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
                 ui.set_width(w - 24.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(egui::RichText::new(format!("{model} · {person}")).font(crate::md::semibold(12.0)).color(p.foreground));
-                ui.label(egui::RichText::new(line).size(12.0).color(p.muted_fg));
+                ui.label(egui::RichText::new(format!("{model} · {person}")).font(ds::body(ds::weight::SEMIBOLD)).color(p.foreground));
+                ui.label(egui::RichText::new(line).font(ds::meta()).color(p.muted_fg));
                 for (label, pct, detail) in &sections {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(*label).font(crate::md::semibold(12.0)).color(p.foreground));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(detail).size(12.0).color(p.muted_fg)));
+                        ui.label(egui::RichText::new(*label).font(ds::body(ds::weight::SEMIBOLD)).color(p.foreground));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(detail).font(ds::meta()).color(p.muted_fg)));
                     });
                     ui.add_space(2.0);
                     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());

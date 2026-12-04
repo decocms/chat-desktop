@@ -4,10 +4,12 @@
 //! older-page request when the list is scrolled to the top, and the bench checks of all that.
 
 use crate::api::{Message, Room, RoomRef};
+use crate::ds;
 use crate::live::{Ack, Extra, Receipt, agent_of};
-use crate::md::semibold;
+use crate::md::bold;
 use crate::probe::Hits;
 use crate::theme::{self, Palette};
+use crate::ds::tooltip::DsTooltip;
 use egui::{Color32, FontId, Rect, Sense, Vec2, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 
@@ -162,14 +164,21 @@ pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
 
 /// The footer row under a message (web MessageFooter): ack lines, then up to 3 faces (readers, then agents that
 /// passed), "+N", and the ✓ / ✓✓ pill tucked at the last face's bottom right, at the row's right.
-pub fn footer(ui: &mut egui::Ui, f: &Footer, live: &Extra, row_w: f32, p: &Palette, hits: &mut Hits) {
+impl Footer {
+    /// Only faces (no ack line): with no reaction either, the row hangs in the gap under the message and takes no
+    /// height (web Message.svelte `facesOnly`).
+    pub fn faces_only(&self) -> bool {
+        self.statuses.is_empty() && !(self.readers.is_empty() && self.passed.is_empty())
+    }
+}
+
+/// The footer painted right-aligned on the 24 px line `rect` (the message body's width): ack lines, then the faces.
+/// Returns the left edge of what it painted, so the reaction chips on the same line stop before it.
+pub fn footer(ui: &egui::Ui, rect: Rect, f: &Footer, live: &Extra, p: &Palette, hits: &mut Hits) -> f32 {
     let who = |name: &Option<String>, model: &str, email: &str| format!("{} de {}", name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(model)), live.name(email));
-    ui.add_space(-4.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
-    ui.add_space(3.0);
     let painter = ui.painter();
     let y = rect.center().y;
-    let mut x = rect.right() - 12.0 - 4.0;
+    let mut x = rect.right() - 4.0;
     // (email, agent kind or None for a person)
     let mut faces: Vec<(String, Option<String>)> = f.readers.iter().map(|(r, _)| (r.email.clone(), (!r.person).then(|| r.kind.clone().unwrap_or_else(|| r.who.clone())))).collect();
     for a in &f.passed {
@@ -181,7 +190,7 @@ pub fn footer(ui: &mut egui::Ui, f: &Footer, live: &Extra, row_w: f32, p: &Palet
         let right = x;
         let check = (!f.readers.is_empty()).then(|| {
             let read = f.readers.iter().any(|r| r.1);
-            let g = painter.layout_no_wrap(if read { "✓✓" } else { "✓" }.into(), semibold(8.0), p.muted_fg);
+            let g = painter.layout_no_wrap(if read { "✓✓" } else { "✓" }.into(), bold(8.0), p.muted_fg);
             let w = (g.size().x + 7.0).max(14.0);
             x -= w;
             (Rect::from_min_size(pos2(x, y), vec2(w, 14.0)), g)
@@ -217,7 +226,7 @@ pub fn footer(ui: &mut egui::Ui, f: &Footer, live: &Extra, row_w: f32, p: &Palet
         x = first - 12.0;
         let faces_rect = Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom()));
         hits.insert("receipt".into(), faces_rect);
-        if ui.rect_contains_pointer(faces_rect) {
+        {
             let mut lines: Vec<String> = f
                 .readers
                 .iter()
@@ -227,7 +236,9 @@ pub fn footer(ui: &mut egui::Ui, f: &Footer, live: &Extra, row_w: f32, p: &Palet
                 })
                 .collect();
             lines.extend(f.passed.iter().map(|a| format!("{} · parou · {}", who(&a.name, &a.who, &a.email), ago(a.ts))));
-            resp.on_hover_text(lines.join("\n"));
+            // on the faces, not the whole footer row, so it opens over what the pointer is on; registered every frame so
+            // its Escape dismissal resets when the pointer leaves and its accessible description is always there
+            ui.interact(faces_rect, ui.id().with(("receipt", rect.top() as i64)), Sense::hover()).ds_tooltip(lines.join("\n"));
         }
         x -= 8.0;
     }
@@ -247,6 +258,7 @@ pub fn footer(ui: &mut egui::Ui, f: &Footer, live: &Extra, row_w: f32, p: &Palet
         ui.painter().galley(r.min, g, color);
         x -= 8.0;
     }
+    x + 8.0
 }
 
 /// Who works in this thread (web threadWorkers): agents with a fresh "doing" ack on its messages; in an epic with no
@@ -296,6 +308,15 @@ pub fn badge(ui: &mut egui::Ui, text: &str, tone: Color32, p: &Palette) {
     ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
 }
 
+/// A mark on the rail's edge as the web's RailPill draws it (`rounded-r-full`, app-navigation/RailPill.svelte): CSS fits
+/// the right corners' radius to min(width, height / 2), so the 4×8 news dot is a half disc and the 3×24 bar ends in a
+/// radius-3 round. egui caps a corner at half the shorter side (2 on the dot: a square with soft corners), so the mark
+/// is drawn twice as wide, fully round, and clipped to its own rect: only its right half shows.
+pub fn rail_mark(painter: &egui::Painter, mark: Rect, color: Color32) {
+    let full = Rect::from_min_max(pos2(mark.left() - mark.width(), mark.top()), mark.max);
+    painter.with_clip_rect(mark.intersect(painter.clip_rect())).rect_filled(full, u8::MAX, color);
+}
+
 /// A rail tile's marks, as the web's RailRoom / RailPill / RoomAvatar (`rail`) / railBadges.ts draw them on the 36 pt
 /// tile: new messages as the 4×8 pill on the rail's left edge (`edge`; people wrote = foreground, only agents = muted;
 /// the open room has its bar instead), an agent working as the turning ✻ off the bottom left corner, a call as the green
@@ -309,7 +330,7 @@ pub fn rail_badges(painter: &egui::Painter, tile: Rect, edge: f32, r: &RoomRef, 
             _ => None,
         } {
             let pill = Rect::from_min_size(pos2(edge, tile.center().y - 4.0), vec2(4.0, 8.0));
-            painter.rect_filled(pill, egui::CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, color);
+            rail_mark(painter, pill, color);
             hits.insert("unread_pill".into(), pill);
         }
     }
@@ -360,19 +381,13 @@ pub fn rail_tip(r: &RoomRef) -> String {
     if lines.is_empty() { r.title.clone() } else { format!("{}\n{}", r.title, lines.join(" · ")) }
 }
 
-/// The web's red Count at a rail tile's corner (railBadges.ts RAIL_COUNT: h-4 min-w-4 px-1 text-2xs, ringed 2 pt in the
-/// sidebar colour), its bottom right at `corner`. Its rect.
+/// The web's red Count at a rail tile's corner (railBadges.ts RAIL_COUNT, ringed 2 pt in the sidebar colour), its
+/// bottom right at `corner` (ds::badge). Its rect.
 pub fn count_badge(painter: &egui::Painter, corner: egui::Pos2, n: u32, p: &Palette) -> Rect {
-    let g = painter.layout_no_wrap(n.to_string(), FontId::proportional(11.0), p.destructive_fg);
-    let w = (g.size().x + 8.0).max(16.0);
-    let rect = Rect::from_min_max(corner - vec2(w, 16.0), corner);
-    painter.rect_filled(rect.expand(2.0), 10.0, p.sidebar);
-    painter.rect_filled(rect, 8.0, p.destructive);
-    painter.galley(rect.center() - g.size() / 2.0, g, p.destructive_fg);
-    rect
+    ds::badge::corner(painter, corner, n as u64, p.sidebar, p)
 }
 
-/// Your status dot (the sidebar foot): lime while the room socket has you online, muted while it reconnects.
+/// Your status dot (the sidebar foot): lime while the open room has you online, muted while it reconnects.
 /// `offline`: no network (the app shows its cache): a grey dot and "Offline".
 pub fn presence_dot(painter: &egui::Painter, c: egui::Pos2, room: &Room, me: &str, offline: bool, p: &Palette, hits: &mut Hits) -> &'static str {
     let online = !offline && room.live.as_ref().is_none_or(|l| l.connected && l.online.iter().any(|e| e == me || e == &l.me));
@@ -476,5 +491,37 @@ mod tests {
         assert_eq!(pretty_model("claude-2"), "claude-2");
         assert_eq!(ago(now_ms()), "agora");
         assert_eq!(ago(now_ms() - 5 * 60_000), "5 min");
+    }
+
+    /// Whether `pt` is inside the mark's solid fill (triangles whose corners are all opaque: not the feathered rim).
+    fn filled(mark: Rect, pt: egui::Pos2) -> bool {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| rail_mark(ui.painter(), mark, Color32::BLACK));
+        out.textures_delta.clear();
+        let cross = |a: egui::Pos2, b: egui::Pos2, c: egui::Pos2| (b - a).x * (c - a).y - (b - a).y * (c - a).x;
+        ctx.tessellate(out.shapes, 4.0).into_iter().any(|cp| {
+            let egui::epaint::Primitive::Mesh(m) = cp.primitive else { return false };
+            cp.clip_rect.contains(pt)
+                && m.indices.chunks(3).any(|t| {
+                    let [a, b, c] = [0, 1, 2].map(|k| m.vertices[t[k] as usize]);
+                    let (d1, d2, d3) = (cross(a.pos, b.pos, pt), cross(b.pos, c.pos, pt), cross(c.pos, a.pos, pt));
+                    [a, b, c].iter().all(|v| v.color.a() == 255) && ((d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0) || (d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0))
+                })
+        })
+    }
+
+    #[test]
+    fn rail_marks_are_rounded_r_full() {
+        // the 4×8 news dot: a half disc of radius 4 around the edge's middle (0, 14), as the web's rounded-r-full
+        let dot = Rect::from_min_size(pos2(0.0, 10.0), vec2(4.0, 8.0));
+        assert!(filled(dot, pos2(1.0, 14.0)) && filled(dot, pos2(3.5, 14.0)) && filled(dot, pos2(0.5, 10.6)));
+        // inside a 2 pt corner (the old shape) but 4.5 pt from the disc's centre
+        assert!(!filled(dot, pos2(3.4, 11.0)) && !filled(dot, pos2(3.4, 17.0)));
+        // nothing left of the edge (the doubled shape is clipped to the mark)
+        assert!(!filled(dot, pos2(-1.0, 14.0)));
+        // the 3×24 bar: square on the left, a radius-3 round at the right top and bottom
+        let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(3.0, 24.0));
+        assert!(filled(bar, pos2(2.7, 12.0)) && filled(bar, pos2(0.2, 0.2)));
+        assert!(!filled(bar, pos2(2.6, 0.5)) && !filled(bar, pos2(2.6, 23.5)));
     }
 }
