@@ -186,7 +186,7 @@ impl App {
             }
             return;
         };
-        md::set_mentions(&room.members, &self.me);
+        md::set_mentions(&room.members, &crate::panels::names(&room), &self.me);
         md::set_epics(room.epics.iter().map(|e| (e.id.clone(), e.title.clone())));
         let list: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == at.1).collect();
         let ids: Vec<i64> = list.iter().map(|m| m.id).collect();
