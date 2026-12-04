@@ -1514,11 +1514,7 @@ impl App {
                     if self.me != e {
                         if !self.me.is_empty() {
                             // another account than the cached one: drop its rooms (its disk cache stays under its email)
-                            self.rooms.clear();
-                            (self.own_dm, self.own_dm_ref, self.dms) = Default::default();
-                            self.room = None;
-                            self.my_name.clear();
-                            self.notify.forget();
+                            self.forget_account();
                         }
                         self.cache = rooms::Rooms::new(&e, cache_on());
                         if self.room.is_none() {
@@ -2787,6 +2783,7 @@ impl App {
         match t.tick() {
             Some(tray::Act::Show) => tray::show(ctx, focus),
             Some(tray::Act::Quit) => tray::quit(ctx),
+            Some(tray::Act::SignedOut) => return self.signed_out_here(),
             None => {}
         }
         // ⌘W closes the window like any Mac app (winit's default menu has no Close item, so nothing did): with the menu
@@ -2799,6 +2796,33 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             tray::hide(ctx);
         }
+    }
+
+    /// What the last account showed: its rail, DMs, rooms (open, cached in memory, their cards and apps), waits and home
+    /// Inbox, as when another account signs in (Ev::Me). The next account's /api/me fills them again.
+    fn forget_account(&mut self) {
+        self.rooms.clear();
+        (self.own_dm, self.own_dm_ref, self.dms) = Default::default();
+        self.room = None;
+        self.my_name.clear();
+        self.notify.forget();
+    }
+
+    /// The menu bar's "Sair da conta" (person.rs `Person::logout` ends the session and revokes it on the server): the
+    /// account leaves the window now, not only the session, as for another account: `forget_account`, plus the open
+    /// room, the rooms kept in memory and on disk (rooms::sign_out: the next save drops its rail and order too), the
+    /// folders, waits, contacts and the home's Inbox. Nothing is written back until an account signs in (/api/me).
+    fn signed_out_here(&mut self) {
+        eprintln!("signed out: the account's rooms leave the window");
+        rooms::sign_out(Some(&self.me), cache_on());
+        self.forget_account();
+        self.cache = rooms::Rooms::at(None);
+        (self.room_id, self.folders, self.waits, self.waiting) = (None, vec![], vec![], 0);
+        (self.contacts, self.online, self.room_connected) = Default::default();
+        (self.cards, self.stash, self.doc_apps, self.app) = Default::default();
+        self.inbox.forget();
+        self.me.clear();
+        self.signed_out = true;
     }
 
     /// `DECO_TRAY_CLICK=<step>,<step>…` (tests, with a fake core): one step every 3 s from 3 s in. `close` = the
@@ -6400,10 +6424,11 @@ fn main() -> eframe::Result {
         let origin = person_origin(&Client::from_cli_session().map(|c| c.origin).unwrap_or_else(|_| "https://chat.decocms.com".into()));
         // whose rooms these are, asked before the session goes (offline: the app clears the account it shows)
         let me = person::with(&origin, |pe| pe.get("/api/me")).ok().and_then(|v| v["email"].as_str().map(String::from));
-        Person::forget(&origin);
+        // the file goes and the server revokes the session (the app's "Sair da conta" does the same)
+        Person::logout(&origin);
         // that account's rooms leave this device (web replica: one per account, cleared on sign-out); the app, open now
         // or started later, drops its rail and doesn't write them back (rooms::signed_out)
-        rooms::sign_out(me.as_deref());
+        rooms::sign_out(me.as_deref(), true);
         println!("ok");
         return Ok(());
     }

@@ -33,10 +33,11 @@ fn marker() -> Option<PathBuf> {
     base(true).map(|b| b.join("signed_out"))
 }
 
-/// Sign-out (`deco-chat-desktop logout`): `me`'s rooms leave this device (the replica's `clear`, that account only) and
-/// the app is told (`signed_out`), so a running one doesn't write them back and the next one doesn't read its rail.
-pub fn sign_out(me: Option<&str>) {
-    let Some(b) = base(true) else { return };
+/// Sign-out (`deco-chat-desktop logout`, the menu bar's "Sair da conta"): `me`'s rooms leave this device (the replica's
+/// `clear`, that account only) and the app is told (`signed_out`), so a running one doesn't write them back and the next
+/// one doesn't read its rail. `disk`: the OS cache dir (the command, a normal run); scripted runs only `DECO_CACHE_DIR`.
+pub fn sign_out(me: Option<&str>, disk: bool) {
+    let Some(b) = base(disk) else { return };
     if let Some(me) = me.filter(|m| !m.is_empty()) {
         let _ = std::fs::remove_dir_all(account_dir(&b, me));
     }
@@ -245,7 +246,7 @@ mod tests {
         }
         // SAFETY: tests touching DECO_CACHE_DIR run in this one test only
         unsafe { std::env::set_var("DECO_CACHE_DIR", &base) };
-        sign_out(Some("ana@x.test"));
+        sign_out(Some("ana@x.test"), false); // a scripted run: DECO_CACHE_DIR only
         assert!(!account_dir(&base, "ana@x.test").exists());
         assert!(account_dir(&base, "bia@x.test").join("r.json").exists(), "another account's rooms stay");
         assert_eq!(signed_out().as_deref(), Some("ana@x.test"));
