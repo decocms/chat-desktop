@@ -1088,6 +1088,10 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         "write_task_owner" => [at("task_owner"), wait(3), at("owner_other"), wait(3)].concat(),
         "write_thread_status" => [at("status_pill"), wait(3), at("status_review"), wait(3)].concat(),
         "write_composer_retry" => [at("outbox_retry"), wait(3)].concat(),
+        // markdone.rs (DECO_EPIC: a thread with every task done): "Marcar feito" on the expanded request (an agent's
+        // launch is the last word), or from the pill first
+        "write_mark_done" => [at("mark_done_0"), wait(3)].concat(),
+        "write_mark_done_pill" => [at("mark_done_pill"), wait(3), at("mark_done_0"), wait(3)].concat(),
         "write_composer_send" => [at("composer"), text(PROBE_SEND), enter(), wait(3)].concat(),
         "write_choice" => [at("choice_0"), wait(3), at("composer"), enter(), wait(3)].concat(),
         "write_choice_multi" => [at("choice_0"), wait(20), at("choice_1"), wait(3), at("composer"), enter(), wait(3)].concat(),
