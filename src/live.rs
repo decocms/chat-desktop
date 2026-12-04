@@ -1394,6 +1394,8 @@ impl<F: Fn(Out)> Worker<F> {
                     // every refused read says so (an Option set again; one every 30 s at most): a first read that
                     // failed on the network must not leave the skeleton up for good
                     if !v.peek && refused {
+                        // its last state goes here too, or a reopen, a post or a reconnect hands the stale room back
+                        v.wire = None;
                         (self.on)(Out::NoAccess(v.id.clone()));
                     } else if !v.peek && v.tries == 3 && !offline {
                         (self.on)(Out::Error(match crate::person::rpc_error(&e) {
