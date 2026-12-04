@@ -763,13 +763,6 @@ impl App {
         }
     }
 
-    /// The composer's send while it answers a message: `msg` with `reply_to`. False when it answers nothing.
-    pub fn send_reply(&mut self, thread: &str, text: &str, files: &[String]) -> bool {
-        let Some(id) = self.acts.reply.take() else { return false };
-        self.act("msg", json!({"thread": thread, "text": text, "files": files, "reply_to": id, "client_id": client_id()}), None);
-        true
-    }
-
     // ---- an agent's question (chat-interactive/ChoicesView.svelte, PermissionAsk.svelte) ----
 
     pub fn choices(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, c: &Value, p: &Palette) {
@@ -1156,6 +1149,9 @@ pub fn write_verdict(error: &Option<String>, done: u32, sent: Option<&str>, miss
     }
 }
 
+/// What `write_composer_send` types and sends.
+pub const PROBE_SEND: &str = "enviada pelo compositor do desktop";
+
 /// The input of each `write_*` check (bench/bench.ts seeds the target and verifies the server after).
 pub fn probe_script(name: &str) -> Vec<Step> {
     let at = |n: &'static str| vec![Step::Click(n)];
@@ -1184,6 +1180,8 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         "write_task_rename" => [at("task_title"), wait(3), all(), text("renomeada no desktop"), enter(), wait(3)].concat(),
         "write_task_owner" => [at("task_owner"), wait(3), at("owner_other"), wait(3)].concat(),
         "write_thread_status" => [at("status_pill"), wait(3), at("status_review"), wait(3)].concat(),
+        "write_composer_retry" => [at("outbox_retry"), wait(3)].concat(),
+        "write_composer_send" => [at("composer"), text(PROBE_SEND), enter(), wait(3)].concat(),
         "write_choice" => [at("choice_0"), wait(3), at("composer"), enter(), wait(3)].concat(),
         "write_choice_multi" => [at("choice_0"), wait(20), at("choice_1"), wait(3), at("composer"), enter(), wait(3)].concat(),
         "write_card_answer" | "write_card_reply" => [at("card_answer"), wait(3)].concat(),

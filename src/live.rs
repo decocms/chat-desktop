@@ -82,6 +82,8 @@ pub struct Extra {
     pub origins: Vec<Message>,
     /// The room is live: read from the server, and `/realtime` is up (false while it reconnects).
     pub connected: bool,
+    /// The room's thread list came from the socket (not a cache): drafts of the threads not in it are orphans.
+    pub threads_known: bool,
     /// Bumped by every `room.get` read (a reconnect, a resync): older pages asked before it are asked again.
     pub state_no: u32,
     /// The room's polls by id (state `polls`, `poll` events): {id, question, options, multi, closed, author, votes}.
@@ -180,6 +182,10 @@ struct Wire {
     origins: Vec<WMsg>,
     #[serde(default)]
     epics: Vec<WEpic>,
+    /// The thread list came from the room (a state with `epics`, an `epics` frame): drafts of threads not in it are
+    /// orphans only then.
+    #[serde(skip)]
+    epics_live: bool,
     #[serde(default)]
     doc: String,
     #[serde(default)]
@@ -278,6 +284,8 @@ struct WMsg {
     for_who: Option<String>,
     #[serde(default)]
     poll: Option<String>,
+    #[serde(default)]
+    client_id: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -356,6 +364,7 @@ impl Wire {
             poll: m.poll.clone(),
             quiet: m.quiet == Some(true),
             for_who: m.for_who.clone(),
+            client_id: m.client_id.clone(),
         }
     }
 
@@ -414,6 +423,7 @@ impl Wire {
                 counts: self.counts.iter().map(|(k, v)| (k.clone(), *v as u64)).collect(),
                 origins: self.origins.iter().filter(|o| !self.messages.iter().any(|m| m.id == o.id)).map(|m| self.message(m, &by_id)).collect(),
                 connected,
+                threads_known: self.epics_live,
                 state_no: self.state_no,
                 polls: self.polls.clone(),
                 members: self.members.clone(),
@@ -465,7 +475,7 @@ impl Wire {
             "closed" => msg(self, id).for_each(|m| m.choices = p["choices"].as_str().map(Into::into)),
             "delta" => msg(self, id).for_each(|m| m.text = p["text"].as_str().unwrap_or("").into()),
             "reactions" => msg(self, id).for_each(|m| m.reactions = p["reactions"].as_object().cloned()),
-            "epics" => self.epics = get(&p["epics"]).unwrap_or_default(),
+            "epics" => (self.epics, self.epics_live) = (get(&p["epics"]).unwrap_or_default(), true),
             "epicsPatch" => {
                 let mut have: HashMap<String, WEpic> = self.epics.drain(..).map(|e| (e.id.clone(), e)).collect();
                 for e in get::<Vec<WEpic>>(&p["changed"]).unwrap_or_default() {
@@ -686,6 +696,8 @@ pub enum Out {
     /// The person's full name (/api/me): the sidebar foot's.
     Name(String),
     Error(String),
+    /// The room's answer to a composer send (`msg` with a client_id): ok, or the room's error ("offline": never left).
+    Sent(String, Result<(), String>),
     /// The open room refused you (`room.get` FORBIDDEN: not a member, or no such room). Its reads go on (backoff to
     /// 30 s), so a room that lets you in later opens by itself, as the web's access page does.
     NoAccess(String),
@@ -815,6 +827,8 @@ struct Answer {
     room: String,
     method: String,
     report: bool,
+    /// A composer send (`msg` with a client_id, outbox.rs): the UI hears its answer as `Out::Sent`.
+    client_id: Option<String>,
     out: anyhow::Result<Vec<Value>>,
 }
 
@@ -862,8 +876,9 @@ fn sender(person: Person) -> (Jobs, Receiver<Answer>) {
         for job in rx {
             let Job::Command { room, cmd, report } = job else { continue };
             let method = cmd["t"].as_str().unwrap_or("").to_string();
+            let client_id = (method == "msg").then(|| cmd["client_id"].as_str().map(String::from)).flatten();
             let out = p.command(&room, cmd);
-            if tx.send(Answer { room, method, report, out }).is_err() {
+            if tx.send(Answer { room, method, report, client_id, out }).is_err() {
                 return;
             }
         }
@@ -1005,7 +1020,9 @@ impl View {
 
     /// `room.get`'s answer: the room's `state`, merged with what only this app had when it is a read again.
     fn read(&mut self, state: Value) -> anyhow::Result<()> {
-        let w: Wire = serde_json::from_value(state)?;
+        let epics = state.get("epics").is_some();
+        let mut w: Wire = serde_json::from_value(state)?;
+        w.epics_live = epics;
         self.complete.extend(w.full.iter().cloned());
         if self.wire.is_none() {
             self.complete = w.full.iter().cloned().collect();
@@ -1149,6 +1166,10 @@ impl<F: Fn(Out)> Worker<F> {
             In::Send(room, cmd) => match self.room.iter().chain(self.work.iter()).find(|v| v.id == room && v.wire.is_some()) {
                 Some(v) => self.job(Job::Command { room: v.id.clone(), cmd, report: true }),
                 None if self.person.expired() => (self.on)(Out::Expired(true)), // the composer's bar asks to log in
+                // a composer send that never left: the unsent row says "Não enviada" (the web's "offline")
+                None if cmd["t"] == "msg" && cmd["client_id"].is_string() => {
+                    (self.on)(Out::Sent(cmd["client_id"].as_str().unwrap_or_default().into(), Err("offline".into())))
+                }
                 // ponytail: no queue while the room is not read yet (the web's also refuses); say so and let the person retry.
                 None => (self.on)(Out::Failed(room, "sem conexão com a sala agora: tente de novo".into())),
             },
@@ -1258,6 +1279,17 @@ impl<F: Fn(Out)> Worker<F> {
     fn answers(&mut self) -> bool {
         let mut changed = false;
         while let Ok(a) = self.answers.try_recv() {
+            // a composer send: ok, the room's refusal (its message), or "offline" (it never left: the session is over)
+            // / "network" (the answer was lost: it may have landed), as the web's outbox codes
+            if let Some(c) = a.client_id.clone() {
+                let r = match &a.out {
+                    Ok(_) => Ok(()),
+                    Err(e) if crate::person::is_expired(e) => Err("offline".to_string()),
+                    Err(e) => Err(crate::person::rpc_error(e).map_or_else(|| "network".to_string(), |r| r.message.clone())),
+                };
+                (self.on)(Out::Sent(c, r));
+            }
+            let a = Answer { report: a.report && a.client_id.is_none(), ..a };
             match a.out {
                 Ok(events) => {
                     for e in events {
@@ -1688,6 +1720,16 @@ mod tests {
             "online": ["ana@x.test"], "full": ["e1"]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn the_thread_list_is_known_once_the_room_sent_it() {
+        let known = |w: &Wire| w.room("r1", &HashSet::new(), true, "main").live.unwrap().threads_known;
+        let mut w = wire();
+        assert!(!known(&w), "set where the state is read, not by serde");
+        let mut done = HashSet::new();
+        w.apply("epics", &json!({"epics": []}), &mut done);
+        assert!(known(&w));
     }
 
     #[test]
