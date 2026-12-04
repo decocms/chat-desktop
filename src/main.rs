@@ -2144,7 +2144,10 @@ impl App {
         if rest.width() > 1.0 {
             let mut chat = ui.new_child(egui::UiBuilder::new().id_salt("chat_ui").max_rect(rest));
             chat.set_clip_rect(rest);
-            self.composer(&mut chat, &p);
+            // a room that refuses you takes no messages: no_access_ui instead of a composer that can't post
+            if !(self.no_access.is_some() && self.no_access == self.room_id) {
+                self.composer(&mut chat, &p);
+            }
             self.messages(&mut chat, &p);
             self.switch_bench(&ctx);
         }
