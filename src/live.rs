@@ -787,6 +787,11 @@ pub enum Out {
     HomeInbox(Result<crate::inbox::InboxResult, String>),
     /// The home's open item: its room at its thread, a look of its own (`In::Work`).
     Work(Room),
+    /// A room's call (call/mod.rs): its `call` event (`/realtime` live, for the rooms shown and the call you are in),
+    /// `call.get`, or the `call` field of a `room.get` state (present only when the server has calls on).
+    Call { book: String, call: crate::call::RoomCall },
+    /// /api/me's `flags` (decocms/chat src/flags.ts): who may use calls in this app.
+    Flags(Value),
 }
 
 enum In {
@@ -810,6 +815,9 @@ enum In {
     /// "Sair da conta": the open, warm and home rooms go (the session is over: nothing to tell the server), so a next
     /// login doesn't read the last account's rooms.
     Forget,
+    /// The room of the call this app is in (None: none): its `call.get` every 30 s and after a reconnect or a resync
+    /// (the web's call hub: the room's word on who is in, wherever you are).
+    CallRoom(Option<String>),
 }
 
 pub struct Live {
@@ -864,6 +872,11 @@ impl Live {
     /// The page of the home's item's thread before message `before` (None = its newest).
     pub fn work_older(&self, thread: &str, before: Option<i64>) {
         let _ = self.tx.send(In::WorkOlder { thread: thread.into(), before });
+    }
+
+    /// The room of the call this app is in (None when it is in none): `call.get` keeps its peers current.
+    pub fn call_room(&self, room: Option<String>) {
+        let _ = self.tx.send(In::CallRoom(room));
     }
 }
 
@@ -1157,12 +1170,18 @@ struct Worker<F> {
     /// The home's open item, at its thread: a peek apart from the warm rooms (it may be one of them, or the open room,
     /// on another thread).
     work: Option<View>,
+    /// The call this app is in, and when its `call.get` is due.
+    call_room: Option<String>,
+    call_due: Option<Instant>,
 }
+
+/// The web's CALL_SYNC_MS: the call you are in is read again this often (the room's events may have been missed).
+const CALL_EVERY: Duration = Duration::from_secs(30);
 
 impl<F: Fn(Out)> Worker<F> {
     fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>) -> Self {
         let logins = person.logins();
-        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None }
+        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
     }
 
     fn job(&self, j: Job) {
@@ -1273,6 +1292,10 @@ impl<F: Fn(Out)> Worker<F> {
                 }
             }
             In::Me => self.me_due = Some(Instant::now()),
+            In::CallRoom(room) => {
+                self.call_due = room.as_ref().map(|_| Instant::now());
+                self.call_room = room;
+            }
             In::Home(open) => {
                 self.home = open;
                 self.inbox_due = open.then(Instant::now);
@@ -1550,6 +1573,7 @@ impl<F: Fn(Out)> Worker<F> {
         let mut changed = false;
         if fresh && self.rt.sock.is_some() {
             self.me_due = Some(Instant::now()); // pokes may have been missed while it was down
+            self.call_due = self.call_room.as_ref().map(|_| Instant::now()); // and the call's events
             // live events are not logged: what was read before this socket may have missed some
             for v in self.shown().filter(|v| v.wire.is_some()) {
                 v.reread();
@@ -1561,7 +1585,16 @@ impl<F: Fn(Out)> Worker<F> {
             let p = &f["params"];
             match f["method"].as_str().unwrap_or("") {
                 "room" => self.notice(p, &mut ids),
-                "live" => changed |= self.event(p["book"].as_str().unwrap_or(""), &p["event"], true),
+                "live" => {
+                    let book = p["book"].as_str().unwrap_or("");
+                    // a call event comes for a room not shown too (the call you are in): never dropped
+                    if p["event"]["t"] == "call"
+                        && let Some(call) = crate::call::parse_event(&p["event"])
+                    {
+                        (self.on)(Out::Call { book: book.to_string(), call });
+                    }
+                    changed |= self.event(book, &p["event"], true)
+                }
                 // a socket opened without since: where the log is now (one we had is kept)
                 "seq" => {
                     let s = p["seq"].as_u64().unwrap_or(0);
@@ -1572,6 +1605,7 @@ impl<F: Fn(Out)> Worker<F> {
                 // the log no longer had our gap: read every room shown again
                 "resync" => {
                     self.seq = p["seq"].as_u64();
+                    self.call_due = self.call_room.as_ref().map(|_| Instant::now());
                     for v in self.shown() {
                         v.reread();
                     }
@@ -1629,8 +1663,13 @@ impl<F: Fn(Out)> Worker<F> {
             let t = Instant::now();
             let got = self.person.rpc("room.get", json!({"room": v.id, "thread": v.thread}));
             trace(Some(t), || format!("room.get {}", v.id));
+            // the room's call (only a server with calls on has the field)
+            let call = got.as_ref().ok().and_then(crate::call::from_state);
             match got.and_then(|s| v.read(s)) {
                 Ok(()) => {
+                    if let Some(call) = call {
+                        (self.on)(Out::Call { book: v.id.clone(), call });
+                    }
                     if v.peek {
                         if let Some(r) = v.room(self.rt.sock.is_some()) {
                             (self.on)(if v.work { Out::Work(r) } else { Out::Room(r) });
@@ -1708,6 +1747,7 @@ impl<F: Fn(Out)> Worker<F> {
                     (self.on)(Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()));
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
                     (self.on)(Out::Contacts(contacts(&me)));
+                    (self.on)(Out::Flags(me["flags"].clone()));
                     let (own, own_ref, talked) = dms(&me, &self.seen, &self.waits);
                     (self.on)(Out::Dms { own, own_ref, talked });
                     self.me_raw = me;
@@ -1727,6 +1767,18 @@ impl<F: Fn(Out)> Worker<F> {
                         (self.on)(Out::Unreachable(u));
                     }
                 }
+            }
+        }
+        // the call you are in: the room's word on who is in it (a session it no longer lists = dropped)
+        if let Some(room) = self.call_room.clone().filter(|_| self.online != Some(false) && !self.expired && self.call_due.is_some_and(|t| Instant::now() >= t)) {
+            self.call_due = Some(Instant::now() + CALL_EVERY);
+            match self.person.rpc("call.get", json!({"room": room})) {
+                Ok(v) => {
+                    if let Some(call) = crate::call::parse_event(&v) {
+                        (self.on)(Out::Call { book: room, call });
+                    }
+                }
+                Err(e) => eprintln!("call.get: {e:#}"),
             }
         }
         // the home's Inbox (after /api/me above, when both are due: its names)

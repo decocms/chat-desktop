@@ -16,7 +16,7 @@ cd "$(dirname "$0")/.."
 : "${APP_VERSION:?x.y.z}" "${APP_TARGET:?target triple}" "${APP_CLI:?deco-chat binary}" "${APP_HC:?hc binary}"
 case "$APP_VERSION" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "package.sh: version '$APP_VERSION' is not x.y.z" >&2; exit 1 ;; esac
 case "$APP_TARGET" in *windows*) EXE=.exe ;; *) EXE= ;; esac
-DECO_CHAT_APP_VERSION="$APP_VERSION" cargo build --release --target "$APP_TARGET"
+DECO_CHAT_APP_VERSION="$APP_VERSION" cargo build --release --target "$APP_TARGET" ${APP_FEATURES:+--features "$APP_FEATURES"}
 DIR=target/deco.chat
 rm -rf "${DIR:?}"
 mkdir -p "$DIR"

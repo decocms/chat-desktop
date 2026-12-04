@@ -1,8 +1,10 @@
-# Calls spike (phase 0): the `calls` cargo feature (LiveKit's libwebrtc, Google's WebRTC) on the three systems the
-# app ships on. Builds the app and examples/call_loopback.rs with the feature in release, runs the loopback headless
-# (synthetic tone, libwebrtc's synthetic audio device: no microphone, no speaker) and the APM check, and logs the
-# binary sizes with and without the feature. A workflow of its own, so CI (the required checks) is untouched; only
-# runs when what it builds changes.
+# Calls: the `calls` cargo feature (LiveKit's libwebrtc, Google's WebRTC) on the three systems the app ships on. The
+# prebuilt libwebrtc comes from scripts/webrtc.sh (pinned SHA-256, LK_CUSTOM_WEBRTC), not from webrtc-sys's own
+# unchecked download. Runs `cargo test --features calls` (the call's state machine against a loopback server, two
+# engines carrying a file's voice to each other), builds the app and examples/call_loopback.rs with the feature in
+# release, runs the loopback headless (synthetic tone, libwebrtc's synthetic audio device: no microphone, no speaker)
+# and the APM check, and logs the binary sizes with and without the feature. A workflow of its own: CI (the required
+# checks) builds and tests without the feature.
 name: Calls (libwebrtc)
 on:
   pull_request:
@@ -10,9 +12,9 @@ on:
       - Cargo.toml
       - Cargo.lock
       - build.rs
-      - src/call.rs
-      - src/call/**
+      - src/**
       - examples/call_loopback.rs
+      - scripts/webrtc.sh
       - .github/workflows/calls.yml
   workflow_dispatch:
 permissions:
@@ -57,11 +59,16 @@ jobs:
           echo "CC=clang-21" >> "$GITHUB_ENV"
           echo "CXX=clang++-21" >> "$GITHUB_ENV"
           clang++-21 --version
+      - name: The prebuilt libwebrtc, pinned (scripts/webrtc.sh → LK_CUSTOM_WEBRTC)
+        run: scripts/webrtc.sh ${{ matrix.target }} "$RUNNER_TEMP/webrtc"
       - name: Toolchain versions
         run: |
           rustc --version
           if [ "$RUNNER_OS" = macOS ]; then clang --version | head -1; xcrun --show-sdk-version; fi
           if [ "$RUNNER_OS" = Windows ]; then cmd //c "where cl" || true; ls "/c/Program Files/Microsoft Visual Studio/2022" || true; fi
+      - name: Tests with --features calls
+        timeout-minutes: 30
+        run: cargo test --features calls
       - name: Build the app and the loopback with --features calls (release)
         run: |
           start=$SECONDS
