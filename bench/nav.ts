@@ -135,6 +135,8 @@ const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; li
   company: { web: async (p) => { await p.locator("[data-company-rooms-button]").first().click(); await p.locator("[data-company-rooms]").waitFor(); await p.waitForTimeout(600); }, desk: "company:" },
   // the rail's 📖: your "deco.chat docs" room (GET /guide makes it and redirects there)
   guide: { web: async (p) => { await p.getByRole("button", { name: "Guia do deco.chat" }).first().click(); await p.waitForURL((u) => !u.pathname.includes(S.room)); await p.waitForTimeout(2500); }, desk: "guide:" },
+  // the rail: the DM bia wrote in (unread) right under Home, her face with the red number (web RailDm)
+  "rail-dm": { web: async (p) => { await p.locator(`[data-rail-dm="${S.dm}"]`).waitFor({ timeout: 10000 }); }, desk: "" },
   // a link to a message far up a long room: the room opens there, the message lit (web: within its 1.8 s)
   "link-msg": { web: async (p) => { await p.goto(`${base}/b/${S.long}#m${MID}`); await p.locator(`[data-chat-message="${MID}"]`).waitFor(); await p.waitForTimeout(700); }, desk: "", link: () => `${base}/b/${S.long}#m${MID}` },
   // a link to a file: the room opens with the file in the viewer
