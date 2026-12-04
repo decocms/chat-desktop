@@ -3288,6 +3288,10 @@ impl App {
         // composer and navigation checks (panels.rs): judged once the script is over, waiting for async state
         let nav_check = self.probe.as_ref().filter(|p| p.started() && p.left == 0).map(|p| p.name.clone());
         let nav = nav_check.map(|n| self.nav_verdict(&n, ctx));
+        // the waits bar's checks (waitbar.rs): judged the same way, None while a write or Desfazer's window is open
+        let late = self.frames_loaded > 1500;
+        let wait_check = self.probe.as_ref().filter(|p| p.started() && p.left == 0 && p.name.contains("waitbar")).map(|p| p.name.clone());
+        let waited = wait_check.map(|n| self.wait_verdict(&n, late));
         let thread = match &self.view {
             View::Main => "main".to_string(),
             View::Epic(id) => id.clone(),
@@ -3418,6 +3422,10 @@ impl App {
                 let pass = first.starts_with("hide ") && inbox_trace == want && sent == 1;
                 (pass, format!("trace {inbox_trace:?}, write {:?}", self.nav.swallowed))
             }
+            n if n.contains("waitbar") => match waited.flatten() {
+                Some(v) => v,
+                None => return,
+            },
             "message_hover_toolbar" => { let t = self.hits.contains_key("msg_toolbar"); (t, if t { "toolbar drawn over the hovered message" } else { "no hover toolbar drawn" }.to_string()) }
             "write_open_org" => match people::org_verdict(&self.nav, self.frames_loaded > 1500) {
                 None => return,

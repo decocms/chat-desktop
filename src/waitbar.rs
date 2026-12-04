@@ -137,6 +137,8 @@ pub struct WaitBar {
     failed: bool,
     /// DECO_WAITBAR read (at the first wait shown).
     env_done: bool,
+    /// Under a probe: what the bar did, and when (the interaction checks' verdicts read it).
+    pub trace: Vec<(Instant, String)>,
 }
 
 impl WaitBar {
@@ -176,6 +178,64 @@ pub enum Show {
 }
 
 impl App {
+    /// A step of the bar, kept for the probe's verdict (nothing kept otherwise).
+    fn wait_trace(&mut self, s: String) {
+        if self.probe.is_some() {
+            self.wbar.trace.push((Instant::now(), s));
+        }
+    }
+
+    /// The interaction checks' verdicts (DECO_PROBE=…waitbar…, scripts in probe.rs, the server's side in
+    /// bench/waitbar.ts): None while a write is on its way, or Desfazer's window still open.
+    pub(crate) fn wait_verdict(&mut self, name: &str, late: bool) -> Option<(bool, String)> {
+        let show = match self.wait_show() {
+            Show::None => "none",
+            Show::Pill(_) => "pill",
+            Show::Bar(_) => "bar",
+        };
+        let steps: Vec<&str> = self.wbar.trace.iter().map(|(_, s)| s.split(' ').next().unwrap_or("")).collect();
+        let ended = steps.last().is_some_and(|s| *s == "landed" || *s == "failed");
+        let at = |k: &str| self.wbar.trace.iter().find(|(_, s)| s.starts_with(k)).map(|(t, _)| *t);
+        let held = at("hold").zip(at("send")).map(|(h, s)| s.duration_since(h));
+        let detail = format!("shows {show}, trace {:?}, held {held:?}, view {:?}", self.wbar.trace.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(), self.view);
+        let pass = match name {
+            // Aprovar / Devolver: the task's status sent once, landed, the wait off the bar
+            "write_waitbar_approve" | "write_waitbar_return" => {
+                if !ended && !late {
+                    return None;
+                }
+                let want = if name == "write_waitbar_approve" { "done" } else { "doing" };
+                steps == ["send", "landed"] && self.wbar.trace[0].1.ends_with(want) && show == "none"
+            }
+            // Outra coisa… / Esc: the composer back, the pill over it, nothing sent
+            "waitbar_other" | "waitbar_esc" => steps == ["compose"] && show == "pill" && self.hits.contains_key("composer") && !self.hits.contains_key("wait_bar"),
+            // Feito, Desfazer: the same wait back, folded as the pill (the web's Composer forgets `opened` once the thread
+            // has no wait); nothing sent once its window would have closed
+            "write_waitbar_undo" => {
+                if at("undo").is_some_and(|t| t.elapsed() < UNDO + Duration::from_secs(1)) && !late {
+                    return None;
+                }
+                steps == ["hold", "undo"] && show == "pill" && self.nav.swallowed.is_none()
+            }
+            // Feito, no Desfazer: sent when its 5 s close (not before), landed, the wait gone
+            "write_waitbar_feito" => {
+                if !ended && !late {
+                    return None;
+                }
+                steps == ["hold", "send", "landed"] && held.is_some_and(|d| d >= UNDO && d < UNDO + Duration::from_secs(2)) && show == "none"
+            }
+            // Feito, then out of the thread: sent at once (well before 5 s), landed
+            "write_waitbar_leave" => {
+                if !ended && !late {
+                    return None;
+                }
+                steps == ["hold", "send", "landed"] && held.is_some_and(|d| d < Duration::from_secs(2)) && self.view == View::Main
+            }
+            _ => return Some((false, format!("no verdict for {name}"))),
+        };
+        Some((pass, detail))
+    }
+
     fn wait_scope(&self) -> Option<(String, String)> {
         let room = self.room_id.clone()?;
         let thread = match &self.view {
@@ -213,6 +273,7 @@ impl App {
     /// Sends what Desfazer held (its window closed, the thread left, the app quitting).
     pub(crate) fn wait_commit(&mut self) {
         let Some(u) = self.wbar.undo.take() else { return };
+        self.wait_trace(format!("send resolve {}", u.r#ref));
         self.wbar.sending = Some(u.key.clone());
         let body = json!({"book_id": u.book_id, "ref": u.r#ref, "thread": u.thread});
         if !self.person_write("wait_resolve", u.key, move |pe| pe.api_post("/api/waits/resolve", body)) {
@@ -224,6 +285,10 @@ impl App {
     pub(crate) fn wait_wrote(&mut self, r: Result<Value, String>) {
         self.nav.busy = false;
         let Some(k) = self.wbar.sending.take() else { return };
+        self.wait_trace(match &r {
+            Ok(_) => "landed".into(),
+            Err(e) => format!("failed {e}"),
+        });
         if let Err(e) = r {
             eprintln!("error: wait: {e}");
             self.wbar.refused(&k);
@@ -298,6 +363,7 @@ impl App {
         if resp.clicked() {
             if let Some(u) = self.wbar.undo.take() {
                 self.wbar.done.remove(&u.key);
+                self.wait_trace(format!("undo {}", u.r#ref));
             }
         }
     }
@@ -421,10 +487,12 @@ impl App {
                 }
                 self.wbar.chat_in = Some(format!("{room}:{thread}"));
                 self.focus_composer = true;
+                self.wait_trace(format!("compose {}", w.r#ref));
             }
             Effect::Resolve { undo } => {
                 self.wait_commit(); // an earlier one's window closes as this one opens
                 self.wbar.done.insert(k.clone());
+                self.wait_trace(format!("hold {}", w.r#ref));
                 self.wbar.undo = Some(Undo { key: k, book_id: room, r#ref: w.r#ref.clone(), thread: w.thread.clone(), at: Instant::now() });
                 if !undo {
                     self.wait_commit();
@@ -436,6 +504,7 @@ impl App {
                 self.wbar.sending = Some(k);
                 let book = room.clone();
                 let what = cmd["t"].as_str().unwrap_or("command").to_string();
+                self.wait_trace(format!("send {what} {}", cmd["status"].as_str().unwrap_or("")));
                 if !self.person_write("wait_command", what, move |pe| pe.command(&book, cmd).map(|_| Value::Null)) {
                     self.wbar.sending = None;
                 }
