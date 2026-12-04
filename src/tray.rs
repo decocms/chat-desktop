@@ -63,8 +63,8 @@ pub fn with_browser(menu: &[Item]) -> Vec<Item> {
 }
 
 /// The core's command (tray/src/main.rs `core_command`): DECO_CHAT_TRAY_CORE (or its old name; words split by
-/// spaces); else the `deco-chat` binary next to this app's executable (or its old name; the deco.chat app of the
-/// tray-v release ships it there) as `watch --menu`, with DECO_CHAT_HERDR_DIR=<that dir> (its `hc`) and
+/// spaces); else the `deco-chat` binary next to this app's executable (or its old name; the deco.chat release,
+/// .github/workflows/release.yml, ships it there) as `watch --menu`, with DECO_CHAT_HERDR_DIR=<that dir> (its `hc`) and
 /// DECO_CHAT_TRAY_VERSION (`app_version`). Unlike the Tauri tray, never `deco-chat tray` from PATH: the app has its own
 /// CLI, and a build without one (`cargo run`, a local `scripts/bundle.sh` without `APP_CLI`) beside the installed app would be a
 /// second icon.
@@ -92,9 +92,9 @@ fn no_window(mut cmd: Command) -> Command {
     cmd
 }
 
-/// The app's version for the core (its version line; the update line compares it with the newest tray-v release and
-/// with the app on disk): the bundle's CFBundleShortVersionString (`exe_dir` is Contents/MacOS; the release sets it to
-/// the tray-v version), else the one the build was given (`DECO_CHAT_APP_VERSION`: scripts/package.sh on Windows and
+/// The app's version for the core (its version line; the update line compares it with the newest deco.chat release,
+/// /api/tray/latest, and with the app on disk): the bundle's CFBundleShortVersionString (`exe_dir` is Contents/MacOS;
+/// the release sets it to Cargo.toml's version), else the one the build was given (`DECO_CHAT_APP_VERSION`: scripts/package.sh on Windows and
 /// Linux, which have no Info.plist), else this crate's.
 fn app_version(exe_dir: &std::path::Path) -> String {
     std::fs::read_to_string(exe_dir.join("../Info.plist"))

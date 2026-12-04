@@ -1,9 +1,9 @@
 #!/bin/sh
-# This Mac's deco.chat app ← the current checkout's binary (a dev tool: releases are decocms/chat's, AGENTS.md
-# "Release / deploy"). The installed app is the release's deco.chat.app (setup.sh: the desktop binary + the deco-chat
+# This Mac's deco.chat app ← the current checkout's binary (a dev tool: releases are .github/workflows/release.yml's,
+# AGENTS.md "Release / deploy"). The installed app is the release's deco.chat.app (setup.sh: the desktop binary + the deco-chat
 # CLI + hc), in ~/Applications or /Applications (the .dmg), the same places setup.sh looks; DECO_CHAT_APP=<path> picks
-# another. Only its executable is replaced: the CLI, hc and Info.plist (the tray-v version the core compares) stay the
-# release's, and the next update (a newer tray-v release) replaces this build. The app is quit and opened again (its core and
+# another. Only its executable is replaced: the CLI, hc and Info.plist (the version the core compares) stay the
+# release's, and the next update (a newer release) replaces this build. The app is quit and opened again (its core and
 # runner restart; the agents in herdr-core keep running).
 #   scripts/dev-install.sh
 set -eu

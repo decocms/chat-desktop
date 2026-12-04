@@ -2,7 +2,7 @@
 
 Native desktop client for deco.chat, written from zero in Rust (eframe/egui, glow, no browser engine).
 Runs on macOS (the reference), Windows (x86_64-pc-windows-msvc) and Linux (x86_64-unknown-linux-gnu, X11 or Wayland):
-it is the deco.chat app of decocms/chat's `tray-v` release on all four runners (the Tauri `tray/` is gone). macOS-only
+it is the deco.chat app (window + menu bar icon in one), released from this repo on all four runners (the Tauri `tray/` is gone). macOS-only
 code sits behind `cfg(target_os = "macos")` (`src/mac.rs`, objc2/AppKit); what Windows and Linux do instead is in
 "Known limits" → "Windows and Linux". CI (`.github/workflows/ci.yml`) builds and tests on all three, packages Windows
 and Linux with stand-in CLI/hc, and draws the Linux window once under Xvfb (`linux.png` in the run's artifacts).
@@ -10,31 +10,64 @@ Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: dec
 
 ## Release / deploy (read this before shipping)
 
-This repo has no releases of its own. The app ships only inside **deco.chat**, built by decocms/chat's
-`.github/workflows/release-tray.yml`, which checks out this repo's `main` at build time (`scripts/bundle.sh` on macOS,
-`scripts/package.sh` on Windows and Linux) and puts the `deco-chat` CLI and `hc` beside it. The old standalone
-"deco.chat Desktop.app" (this repo's `v0.x` GitHub releases, `release.sh`, its self-updater) is retired (Dex, Dec 2026):
-don't tag or `gh release create` here.
+Each repo deploys itself (Dex, Dec 2026): decocms/chat = the web (its Worker), the `deco-chat` CLI on npm and the
+plugins; **this repo = the deco.chat app** (the window and the menu bar icon, macOS / Windows / Linux). The old
+standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-updater) is retired: one app, deco.chat.
 
-To ship a desktop change:
-1. Merge it to chat-desktop `main` (green CI + cubic: "How changes land" below).
-2. Release decocms/chat: a PR there that bumps every package to the next version (`bun run bump <x.y.z>`, its
-   `scripts/versions.ts`; `bun run check:release` is the release gate, `scripts/release-gate.ts`). The gate asks for a
-   bump only when chat's own client code changes, so a desktop-only change needs that bump PR on purpose.
-3. The merge to chat's `main` runs `release-on-main.yml`: it tags `v<version>` and starts `release-tray.yml` on the tag
-   → GitHub release `tray-v<version>` on decocms/chat (macOS arm64/x64 `.app.tar.gz` + `.dmg`, Windows `.msi`, Linux
-   AppImage/`.deb`, `SHA256SUMS.txt`). Installed apps get it from the core's update line (the sidebar foot's "Nova
-   versão" row, the menu's "Instalar atualização"); new installs from `curl -fsSL https://chat.decocms.com/setup.sh | sh`.
+`.github/workflows/release.yml`:
+- A merge to `main` whose `Cargo.toml` version has no tag `v<version>` yet **is the release**: four builds (macOS arm64
+  and x86_64 `deco.chat-macos-<arch>.app.tar.gz` + `.dmg`, Windows `deco.chat-windows-x86_64.msi`, Linux
+  `deco.chat-linux-x86_64.AppImage` + `.deb`, the names setup.sh and the download page use), then the GitHub release
+  `v<version>` here (marked latest) with `SHA256SUMS.txt` and `release.json` (`{version, cli, commit}`: the CLI inside),
+  in one `gh release create`. Other pushes build nothing.
+- The version is `Cargo.toml`'s, and it is the deco.chat version people see (Info.plist's CFBundleShortVersionString,
+  `DECO_CHAT_APP_VERSION` on Windows/Linux; the core compares it). It must be above the newest deco.chat
+  (`https://chat.decocms.com/api/tray/latest`), or the run fails: installed apps would never update to it. The line
+  goes on from deco.chat 1.10.59 (the last one built by decocms/chat as `tray-v1.10.59`).
+- Beside the executable: the `deco-chat` CLI (decocms/chat's npm package `@decocms/chat`, its `cli.mjs` checked
+  against the registry's sha512 and compiled with `bun build --compile` for the target) and herdr-core `hc` (pinned
+  version + SHA-256), both from `scripts/bins.ts` (`bun scripts/bins.ts [<triple>] [<CLI version>]` → `target/bins/`).
+  The CLI is npm's `latest` when the run starts (input `cli_version` picks another), the same for the four builds; the
+  release notes name it and the commit. A new CLI reaches the app's users only with an app release (on macOS the app's
+  `deco-chat` is the person's CLI), so:
+- **A new CLI on npm is a patch release by itself** (Dex, Dec 2026, "B + A"). Every 15 minutes (schedule; also a
+  `repository_dispatch` `deco-chat-cli`, and by hand with `mode` cli-patch) `scripts/plan.ts` compares npm's latest
+  `@decocms/chat` with the newest release's `release.json` `cli`. Newer: it builds the next patch (1.11.0 → 1.11.1)
+  with that CLI, commits `chore(release): <version> with deco-chat CLI <cli> (automatic)` (Cargo.toml + Cargo.lock) to
+  `main` as github-actions (GITHUB_TOKEN: that push starts no workflow) and publishes `v<version>` at that commit.
+  Guards (tested in `scripts/plan.test.ts`): nothing when the CLIs match (so no loop) or before the first release with
+  a `release.json`; a `Cargo.toml` version raised by hand and not released yet wins (its release takes npm's CLI
+  anyway; when that version is the bot's own commit whose release failed, a `cli-patch` run by hand releases it as it
+  is); a patch number already tagged is skipped; a blip (npm, the site) skips without failing; an automatic run that
+  failed holds the schedule for 6 h (then it tries again; a `cli-patch` by hand runs at once); when `main` moved during
+  the build, the commit is refused and nothing is released (the next run builds again). A merge to `main` in the
+  minute between the bot's commit and its `gh release create` starts a push run that builds that version again and
+  fails at `gh release create` (the release exists): a red run, never a second release. Automatic runs queue apart from
+  releases by version (two concurrency groups), so a schedule never cancels a pending release by version. The other
+  half (A) is decocms/chat's: the CLI inside the app sends `x-deco-chat-app`, and the server's update hint compares it
+  with `/api/tray/latest`'s `cli` (this `release.json`), so app users are never told to update before such an app
+  exists. decocms/chat's `publish-cli.yml` can send the `repository_dispatch` to cut the wait from 15 minutes to
+  one; it needs a token there that may dispatch on this repo (not set up: the schedule alone is enough).
+  `main` has no branch protection; if it gets one, the bot's commit needs a bypass (or the run fails at the push).
+- By hand: Actions → Release → Run workflow. `dry_run` (default on) only builds: the files are in the run's artifacts
+  (`app-<system>`). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
+  files (release.yml, `scripts/bins.ts`, `scripts/plan.ts` and their tests, bundle.sh, package.sh, the .wxs) or
+  `Cargo.toml` (a version bump) runs it as a dry run; its plan also prints what the schedule would do now.
+- How people get it: decocms/chat's `/api/tray/latest` (5-minute edge cache) answers the newest of this repo's
+  releases (those with `SHA256SUMS.txt`) and decocms/chat's old `tray-v*` ones, with each file's link. The core's
+  update line (the sidebar foot's "Nova versão", the menu's "Instalar atualização") reads it and runs decocms/chat's
+  `setup.sh`, which downloads from those links; new installs: `curl -fsSL https://chat.decocms.com/setup.sh | sh`
+  or chat.decocms.com/download. Those live in decocms/chat (core): changing them is a PR there.
 
-Versions people see are deco.chat's (`1.10.x`, chat's `cli/package.json`, written into the bundle's Info.plist as
-`APP_VERSION`), not this repo's Cargo version (`0.x`, unused by the release).
+The first release from here (1.11.0) waits for decocms/chat's side (the PR that makes `/api/tray/latest` read this
+repo and `setup.sh` download from its links, and the CLI 1.10.60 it publishes): merge and deploy that first, then
+the version bump here. Published before it, the release reaches nobody (the server still reads only decocms/chat)
+and carries the older CLI.
 
-Does a release carry a fix? Each build job's summary in the release-tray run names the commit it built
-(`<system> app: decocms/chat-desktop@<sha>`, also in the "Which desktop commit" step's log); check that the fix is in
-that SHA's history. On a downloaded app: `strings deco.chat.app/Contents/MacOS/deco-chat-desktop | grep '<a string the
-fix added>'`. The ref is chat-desktop's `main` *at build time*, not at chat's merge: re-running a release builds a newer
-`main`. To build another ref (a branch, tag or SHA), run release-tray by hand (workflow_dispatch) with the input
-`desktop_ref`; on a branch that only builds (files in the run's artifacts), on a tag it also makes the release.
+Does a release carry a fix? Its notes name `decocms/chat-desktop@<sha>`: check the fix is in that SHA's history. On a
+downloaded app: `strings deco.chat.app/Contents/MacOS/deco-chat-desktop | grep '<a string the fix added>'`.
+Never test the release on your installed app: build with `dry_run`, or locally with `scripts/bundle.sh` and a fake CLI
+(`APP_CLI` = a script running bench/fake-core.sh).
 
 ## How changes land (merge policy)
 
@@ -81,8 +114,9 @@ In this repo:
   Windows and Linux packages, one Linux window under Xvfb) and cubic. Before the PR, also run the parity bench states
   and checks of the area (`bun bench/bench.ts --only …`) and look at a `DECO_SCREENSHOT` of a visible change; put both
   in the PR.
-- Shipping: decocms/chat's `release-tray.yml` builds this repo's `main` for each chat release. A merge here ships with
-  the next chat version, so `main` must always be releasable. How to release: "Release / deploy" above.
+- Shipping: this repo releases itself (`.github/workflows/release.yml`): a merge that raises `Cargo.toml`'s version
+  publishes deco.chat `v<version>` here, and installed apps offer it within minutes. A merge without a bump ships with
+  the next one, so `main` must always be releasable. How to release: "Release / deploy" above.
 - Flags: none at run time yet. `DECO_*` variables are for scripted runs only. For a per-person flag, read the server's
   `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
@@ -324,11 +358,13 @@ In this repo:
   room and thread. Preferences under Tema in the account menu (Banners / Som / Número no Dock) and per room on the rail's
   right click (Silenciar notificações: no banner, no sound; its waits still count), in eframe storage `notify`. Runs in
   `App::logic`, which eframe also calls while the window is minimized or covered (no `ui` pass then). Off in scripted runs.
-- `src/tray.rs`: the menu bar icon; on macOS this app IS the deco.chat app (decocms/chat's `release-tray.yml` builds it
-  into `deco.chat.app` with `scripts/bundle.sh`, in place of the Tauri tray, which stays for Windows/Linux). No logic of
+- `src/tray.rs`: the menu bar icon; this app IS the deco.chat app (`.github/workflows/release.yml` builds it into
+  `deco.chat.app` with `scripts/bundle.sh`, and the Windows/Linux packages with `scripts/package.sh`; the Tauri tray is
+  gone). The menu's logic is the CLI's `watch --menu` (decocms/chat `cli/menu.ts`, the update line included): it
+  ships inside the app but is changed and released in decocms/chat (npm), then reaches the app with its next release. No logic of
   its own: it runs the core as a child (`core_command`, the tray's: `DECO_CHAT_TRAY_CORE`, else the `deco-chat` next to
   the executable as `watch --menu` with `DECO_CHAT_HERDR_DIR` (its `hc`) and `DECO_CHAT_TRAY_VERSION` = the bundle's
-  CFBundleShortVersionString (the tray-v version the core compares); never `deco-chat tray` from PATH: a build without a
+  CFBundleShortVersionString (the release's version, which the core compares); never `deco-chat tray` from PATH: a build without a
   bundled CLI has no icon, so a dev build beside the installed app is not a second one), draws each JSON line it writes (`{"menu":[{id,label,checked?,enabled?}|{"sep":true}],
   "icon":"on"|"off"}`) with `tray-icon`/`muda` (the crates Tauri uses; the tray's icons `assets/tray-{on,off}.png`, MIT, as
   template images) and writes `{"click":id}` per click. Two changes: the core's `open` (Abrir o deco.chat) shows this
@@ -507,7 +543,8 @@ In this repo:
 - Menu bar: the real menu bar rendering (icon, menu, clicks from the menu itself) is unverified by scripts (no OS
   automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. A local
   `scripts/bundle.sh` without `APP_CLI` (and `cargo run`) has no CLI inside, so no menu bar icon: only the deco.chat app has one. The
-  release workflow in decocms/chat that builds the deco.chat app was not run from here (only `bundle.sh` with a fake core).
+  release (`.github/workflows/release.yml`) is checked by its dry run on pull requests (four builds, nothing published);
+  its first publish, an update from 1.10.59 to it and an automatic CLI patch (schedule → bot commit → release) were not run before the merge (the patch rules are unit tests: `scripts/plan.test.ts`).
   An app opened by an update (setup.sh's `open`, "Reabrir") shows its window, as a first install does.
 - Browser do agent: view-only (no clicks or typing into the tab), one tab (the newest call's), no agent name (the hub
   knows only the agent id), and a headed Chrome renders no frames for a tab behind another or a minimized window (the
@@ -596,31 +633,31 @@ Herdr's settings.json `appearance`. Check changes in a separate preview window w
 "Preview without touching your Herdr"), never in the person's Herdr. See `herdr/README.md`.
 
 ## Package
-Only for local builds and for decocms/chat's release-tray.yml (the release itself: "Release / deploy" at the top).
+Local builds, and what `.github/workflows/release.yml` runs (the release itself: "Release / deploy" at the top).
 macOS:
 ```bash
 scripts/bundle.sh          # cargo build --release → target/deco.chat.app (Cargo version, no CLI inside: no menu bar icon)
-APP_NAME=deco.chat APP_VERSION=<tray-v version> APP_TARGET=<triple> APP_CLI=<deco-chat> APP_HC=<hc> \
-  APP_LICENSES=<herdr-core licenses dir> scripts/bundle.sh   # → target/deco.chat.app: the deco.chat app (release-tray.yml)
+bun scripts/bins.ts aarch64-apple-darwin  # → target/bins/: the CLI (npm @decocms/chat, compiled) and hc for that target
+APP_NAME=deco.chat APP_VERSION=<version> APP_TARGET=<triple> APP_CLI=<deco-chat> APP_HC=<hc> \
+  APP_LICENSES=<herdr-core licenses dir> scripts/bundle.sh   # → target/deco.chat.app: the deco.chat app (release.yml)
 scripts/dev-install.sh     # this checkout's binary into the installed deco.chat.app (~/Applications or /Applications,
                            # DECO_CHAT_APP=<path>); quits and reopens it. Without an installed app it says to run setup.sh
 ```
-Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's tray app. No bun, no cargo-bundle. Not signed with a
-certificate and not notarized (ad hoc signature only); nothing is installed by bundle.sh. release-tray.yml's contract:
-it runs `chat-desktop/scripts/bundle.sh` with `APP_NAME=deco.chat APP_TARGET APP_CLI APP_HC APP_LICENSES` (and
-`APP_VERSION` from its env) and copies `chat-desktop/target/deco.chat.app`: keep those names. `APP_NAME` defaults to
+Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's old Tauri tray app. No cargo-bundle (bun only for `scripts/bins.ts`). Not signed with a
+certificate and not notarized (ad hoc signature only); nothing is installed by bundle.sh. release.yml runs it with
+`APP_NAME=deco.chat APP_TARGET APP_CLI APP_HC APP_LICENSES` (and `APP_VERSION`) and takes `target/deco.chat.app`. `APP_NAME` defaults to
 `deco.chat` too. `scripts/install.sh` installs nothing now: it prints the setup.sh line (kept for the old one-liner).
 The deco.chat app (`APP_*`): the same exe as CFBundleExecutable, `deco-chat` and `hc` beside it in Contents/MacOS, herdr-core's
 licenses in Resources/licenses/herdr-core, no LSUIElement (tray.rs switches the activation policy), `codesign --deep` ad hoc.
 setup.sh puts it in ~/Applications/deco.chat.app (or keeps it in /Applications, the .dmg's place)
 with the LaunchAgent `com.decochat.tray` (`open … --args --menu-bar`). Test it with a fake CLI (`APP_CLI` = a script that
 runs bench/fake-core.sh), never the real one.
-Windows and Linux (`scripts/package.sh`, run by decocms/chat's `release-tray.yml` on its windows-latest and ubuntu-22.04
-runners; CI runs it with stand-ins):
+Windows and Linux (`scripts/package.sh`, run by release.yml on windows-latest and ubuntu-22.04; CI runs it with
+stand-ins):
 ```bash
-APP_VERSION=<tray-v version> APP_TARGET=x86_64-unknown-linux-gnu APP_CLI=<deco-chat> APP_HC=<hc> APP_LICENSES=<dir> \
+APP_VERSION=<version> APP_TARGET=x86_64-unknown-linux-gnu APP_CLI=<deco-chat> APP_HC=<hc> APP_LICENSES=<dir> \
   scripts/package.sh
-APP_VERSION=<tray-v version> APP_TARGET=x86_64-pc-windows-msvc APP_CLI=<deco-chat.exe> APP_HC=<hc.exe> APP_LICENSES=<dir> \
+APP_VERSION=<version> APP_TARGET=x86_64-pc-windows-msvc APP_CLI=<deco-chat.exe> APP_HC=<hc.exe> APP_LICENSES=<dir> \
   APP_CONPTY=<hc's conpty dir> scripts/package.sh
 # Windows → target/deco.chat.msi (`wix` 4+, scripts/deco.chat.wxs: Program Files\deco.chat, per machine, Start menu,
 #   the Tauri tray's UpgradeCode so it replaces that app). Linux → target/deco.chat.AppImage (appimagetool) + .deb.

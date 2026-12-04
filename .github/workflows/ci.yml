@@ -1,4 +1,4 @@
-# Build and test on the three systems the deco.chat app ships on (decocms/chat's release-tray.yml builds this app on
+# Build and test on the three systems the deco.chat app ships on (release.yml builds and publishes this app on
 # each), then package it on Windows and Linux with stand-in CLI/hc files (scripts/package.sh, as the release runs it)
 # and, on Linux, draw the window once under Xvfb (its PNG is in the run's artifacts). Warnings fail the build.
 # Releases nothing.
