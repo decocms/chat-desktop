@@ -3703,7 +3703,8 @@ impl App {
                         self.inbox_query.clear();
                     }
                 } else {
-                    let font = ds::body(ds::weight::REGULAR);
+                    // the filter chips' labels at 13 px (Rafael's call: a step under the 14 px rows)
+                    let font = ds::font(13.0, ds::weight::REGULAR);
                     let mut x = bl;
                     for (key, label) in &chips {
                         let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), p.foreground).size().x;
