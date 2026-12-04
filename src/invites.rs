@@ -44,6 +44,9 @@ pub struct Invites {
 
 /// One row: 48 tall + 2 between, as the update row over it.
 pub const ROW: f32 = 50.0;
+/// Rows shown at most; the next ones come up as these are answered.
+// ponytail: no "+N more" row; add one if people really pile up invites.
+pub const MAX: usize = 3;
 
 /// /api/me's invites, read leniently: an entry that doesn't read is dropped, a server without them is none.
 pub fn parse(me: &Value) -> Vec<Invite> {
@@ -59,7 +62,7 @@ pub fn faces(me: &Value) -> Vec<(String, u64)> {
 impl Invites {
     /// The height the rows take in a foot.
     pub fn height(&self) -> f32 {
-        self.list.len() as f32 * ROW
+        self.list.len().min(MAX) as f32 * ROW
     }
 
     /// `DECO_INVITES_DEMO=1`: two invites (screenshots), never replaced by /api/me.
@@ -82,6 +85,12 @@ impl Invites {
         }
     }
 
+    /// Another account (or signed out): no list, and an answer on its way lands on nothing.
+    pub fn forget(&mut self) {
+        (self.busy, self.failed) = (None, None);
+        self.set(vec![]);
+    }
+
     /// The request that answers `room`: its path and body.
     pub fn request(room: &str, yes: bool) -> (String, Value) {
         (format!("/api/books/{room}/invite"), json!({ "yes": yes }))
@@ -91,8 +100,8 @@ impl Invites {
 impl App {
     /// The invite rows from `top`, between `l` and `r` (a foot's card); the height they took.
     pub(crate) fn invite_rows(&mut self, ui: &mut egui::Ui, l: f32, r: f32, top: f32, p: &Palette) -> f32 {
-        let list = self.invites.list.clone();
-        let busy = self.invites.busy.is_some();
+        let list: Vec<Invite> = self.invites.list.iter().take(MAX).cloned().collect();
+        let busy = self.invites.busy.is_some() || self.nav.busy; // one write at a time, as every person_write
         let mut answer = None;
         for (i, inv) in list.iter().enumerate() {
             let row = Rect::from_min_max(pos2(l + 4.0, top + 4.0 + i as f32 * ROW), pos2(r - 4.0, top + 52.0 + i as f32 * ROW));
@@ -144,7 +153,7 @@ impl App {
             self.invites.failed = None;
             let (path, body) = Invites::request(&room, yes);
             self.invites.busy = Some((room, yes));
-            if !self.person_write("invite", String::new(), move |pe| pe.api_post(&path, body)) {
+            if !self.person_write("invite_answer", String::new(), move |pe| pe.api_post(&path, body)) {
                 self.invites.busy = None; // a probe that doesn't write swallowed it
             }
         }
@@ -190,7 +199,9 @@ mod tests {
         assert_eq!(faces(&me), [("ana@x.test".to_string(), 2)]);
         // an older server: no invites, nothing drawn
         assert!(parse(&json!({"books": []})).is_empty());
-        assert_eq!(Invites { list: l, ..Default::default() }.height(), 2.0 * ROW);
+        assert_eq!(Invites { list: l.clone(), ..Default::default() }.height(), 2.0 * ROW);
+        // the foot holds MAX rows at most, however many invites wait
+        assert_eq!(Invites { list: l.iter().cycle().take(MAX + 4).cloned().collect(), ..Default::default() }.height(), MAX as f32 * ROW);
     }
 
     #[test]

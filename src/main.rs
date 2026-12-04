@@ -2883,7 +2883,7 @@ impl App {
         self.room = None;
         self.my_name.clear();
         self.notify.forget();
-        self.invites.set(vec![]);
+        self.invites.forget();
         // its unsent messages never go as the next account (a live room would resend them), nor its composer's reply,
         // its Ctrl+Tab order, rooms' last views, back/forward
         self.outbox = Default::default();
