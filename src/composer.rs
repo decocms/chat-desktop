@@ -813,9 +813,10 @@ impl App {
                                     self.comp.closed_for = None;
                                 }
                                 self.hits.insert("composer".into(), out.response.rect);
-                                // after the field is shown, so the sidebar click that opened the room can't take it back
+                                // after the field is shown, so the sidebar click that opened the room can't take it back;
+                                // at the draft's end: the one field id keeps the last room's caret otherwise
                                 if std::mem::take(&mut self.focus_composer) {
-                                    out.response.request_focus();
+                                    set_caret(&ctx, id, self.comp.last_view.chars().count());
                                 }
                                 let em = field_icon(ui, Icon::Smile, tr("Emoji"), self.comp.picker.is_some());
                                 emoji_rect = em.rect;
