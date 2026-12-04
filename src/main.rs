@@ -174,8 +174,9 @@ enum Ev {
     Expired(bool),
     /// "Entrar de novo" did not log in (why).
     LoginFailed(String),
-    /// What waits on you in all rooms (/api/me waits): the cube's red number is how many.
-    Waiting(Vec<api::Wait>),
+    /// What waits on you in all rooms (/api/me waits) and the red numbers (/api/me counts).
+    /// /api/me's waits and counts, and when that read began.
+    Waiting(Vec<api::Wait>, api::Counts, Instant),
     /// Something in a room you don't have open is for you (`/realtime` alert): notify.rs.
     Alert { book: String, title: String },
     /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
@@ -195,7 +196,7 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && expired
         && matches!(
             ev,
-            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_)
+            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(..)
                 | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_)
         )
 }
@@ -271,7 +272,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Agents(b) => Ev::Agents(b),
                     live::Out::Online(on) => Ev::Online(on),
                     live::Out::Expired(on) => Ev::Expired(on),
-                    live::Out::Waiting(w) => Ev::Waiting(w),
+                    live::Out::Waiting(w, c, at) => Ev::Waiting(w, c, at),
                     live::Out::Alert { book, title } => Ev::Alert { book, title },
                     live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
                     live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
@@ -450,6 +451,8 @@ fn live_person(origin: &str) -> Option<Person> {
 
 // ---- app state ----
 
+/// How long a conversation read a moment ago stays off the numbers without an /api/me to confirm it (web CONFIRM_MS).
+const READ_NOW_FOR: Duration = Duration::from_secs(10);
 const CACHE_KEY: &str = "cache";
 /// eframe storage: the unsent messages (outbox.rs), as the web's localStorage `vb:outbox:*`.
 const OUTBOX_KEY: &str = "outbox";
@@ -611,10 +614,18 @@ struct App {
     outbox: outbox::Outbox,
     /// The chat's rows popping in (arrive.rs: a live append, your send).
     arrivals: arrive::Arrivals,
-    /// What waits on you in all rooms (live): the red number on the rail's cube.
+    /// The conversations unread for you in all rooms (live, `counts` less `read_now`): the red number on the cube, the
+    /// Caixa de entrada row, the Dock and the menu bar.
     waiting: u32,
-    /// Those waits (/api/me): the menu bar panel's "Esperando você".
+    /// What waits on you (/api/me waits): "Pra você", the menu bar panel's "Esperando você", banners.
     waits: Vec<api::Wait>,
+    /// The red numbers per room and thread (/api/me counts, web shared/needsYou.ts): every number is drawn from them.
+    counts: api::Counts,
+    /// Conversations (room, thread) read a moment ago, with when: off the numbers at once, until an /api/me read begun
+    /// after it answers, or READ_NOW_FOR (web waits/optimistic.ts hideUnread, an overlay entry's CONFIRM_MS).
+    read_now: HashMap<(String, String), Instant>,
+    /// The conversation last opened in a focused window (room, thread): opening another one hides its number once.
+    looked: Option<(String, String)>,
     /// Who you can DM at once, from all your rooms and connections (/api/me): the new-message search.
     contacts: Vec<(String, String)>,
     /// The rail cube's turn (while an agent works in one of your rooms).
@@ -905,6 +916,9 @@ impl App {
             arrivals: Default::default(),
             outbox: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<outbox::Outbox>(s, OUTBOX_KEY)).unwrap_or_default().loaded(),
             waiting: 0,
+            counts: api::Counts::new(),
+            read_now: Default::default(),
+            looked: None,
             waits: vec![],
             contacts: vec![],
             spin: Default::default(),
@@ -1327,6 +1341,49 @@ impl App {
         }
     }
 
+    /// The numbers as drawn: /api/me's counts less the conversations read a moment ago (web optimistic applyCounts).
+    fn drawn_counts(&self) -> api::Counts {
+        let mut c = self.counts.clone();
+        for (room, thread) in self.read_now.keys() {
+            if let Some(t) = c.get_mut(room) {
+                t.remove(thread);
+            }
+        }
+        c
+    }
+
+    /// Every red number from the counts: the cube's, each rail room's and DM's (a folder sums its rooms).
+    fn apply_counts(&mut self) {
+        let c = self.drawn_counts();
+        self.waiting = api::total_count(&c);
+        for r in self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.own_dm_ref.iter_mut()) {
+            r.waits = api::room_count(&c, &r.room_id);
+        }
+    }
+
+    /// A conversation opened in a focused window (the open room at its thread, the home closed) is read: its number
+    /// goes now, once, as the web's selectThread (thread.open; the room reads it on the server, /api/me says so a
+    /// moment later). A minimized or unfocused window reads nothing; an entry older than READ_NOW_FOR goes.
+    fn read_looked_at(&mut self, ctx: &egui::Context, here: &notify::Here) {
+        let before = self.read_now.len();
+        self.read_now.retain(|_, at| at.elapsed() < READ_NOW_FOR);
+        let mut changed = self.read_now.len() != before;
+        let open = here.room.clone().filter(|_| here.focused && here.looking).map(|r| (r, here.thread.clone()));
+        if open != self.looked {
+            self.looked = open.clone();
+            if let Some(k) = open.filter(|(r, t)| api::thread_count(&self.counts, r, t) > 0) {
+                self.read_now.insert(k, Instant::now());
+                changed = true;
+            }
+        }
+        if changed {
+            self.apply_counts();
+        }
+        if let Some(first) = self.read_now.values().min() {
+            ctx.request_repaint_after(READ_NOW_FOR.saturating_sub(first.elapsed()));
+        }
+    }
+
     /// The open room's conversation and composer state for `c`'s, and back (workspace.rs, around its drawing).
     pub(crate) fn swap_room_ctx(&mut self, c: &mut RoomCtx) {
         swap(&mut self.room_id, &mut c.room_id);
@@ -1561,8 +1618,12 @@ impl App {
                 Ev::Expired(true) => self.outbox.offline(),
                 Ev::Expired(false) => (self.login.waiting, self.login.error) = (false, None),
                 Ev::LoginFailed(e) => (self.login.waiting, self.login.error) = (false, Some(e)),
-                Ev::Waiting(w) => {
-                    self.waiting = inbox::inbox_count(&w) as u32; // the web's inboxCount: one per thread
+                Ev::Waiting(w, counts, asked) => {
+                    // a conversation read a moment ago stays off until an /api/me read begun after it answers: a new
+                    // line there since is unread again (web overlay sync(mark))
+                    self.read_now.retain(|(r, t), at| *at > asked && api::thread_count(&counts, r, t) > 0);
+                    self.counts = counts;
+                    self.apply_counts();
                     self.notify.waits(&w, here);
                     self.waits = w;
                 }
@@ -1575,7 +1636,10 @@ impl App {
                 }
                 Ev::Name(n) => self.my_name = n,
                 Ev::Contacts(c) => self.contacts = c,
-                Ev::Dms(own, own_ref, talked) => (self.own_dm, self.own_dm_ref, self.dms) = (own, own_ref, talked),
+                Ev::Dms(own, own_ref, talked) => {
+                    (self.own_dm, self.own_dm_ref, self.dms) = (own, own_ref, talked);
+                    self.apply_counts();
+                }
                 Ev::Presence(people, all) => {
                     if all {
                         self.online.clear();
@@ -1612,6 +1676,9 @@ impl App {
                         }
                     }
                     self.rooms = rooms;
+                    if self.live {
+                        self.apply_counts();
+                    }
                     if reload {
                         if let Some(id) = self.room_id.clone() {
                             self.tx.send(Cmd::Room(id)).ok();
@@ -2233,8 +2300,6 @@ struct InboxLine {
     done: bool,
     /// Something waits on you there.
     need: bool,
-    /// It @s you and you haven't read it.
-    mention: bool,
     unread: bool,
     for_you: bool,
     /// The last interaction (ms): the row's time and the order.
@@ -2258,15 +2323,11 @@ fn msg_ms(m: &Message) -> i64 {
 
 fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collections::HashSet<&str>) -> Vec<InboxLine> {
     let unread = room.live.as_ref().map(|l| &l.unread);
-    // your read point (inbox.ts: your person receipt, else yours without an agent): an @ older than it is read
-    let read = room.live.as_ref().map_or(0, |l| {
-        l.receipts.iter().find(|r| r.email == me && r.person).or_else(|| l.receipts.iter().find(|r| r.email == me && r.kind.is_none())).map_or(0, |r| r.read)
-    });
     room.epics
         .iter()
         .map(|e| {
             let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(e.id.as_str())).collect();
-            let (mut wrote, mut agent_wrote, mut mentioned, mut mentioned_new) = (false, false, false, false);
+            let (mut wrote, mut agent_wrote, mut mentioned) = (false, false, false);
             for m in &msgs {
                 let author = person(&m.from).1;
                 if author == me && !m.by_agent {
@@ -2275,7 +2336,6 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                     agent_wrote = true;
                 } else if inbox::ats(&m.text, handles) {
                     mentioned = true;
-                    mentioned_new |= m.id > read;
                 }
             }
             let is_unread = unread.is_some_and(|u| u.contains(&e.id));
@@ -2301,7 +2361,6 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 status: e.status.clone(),
                 done,
                 need,
-                mention: mentioned_new && is_unread,
                 unread: is_unread,
                 for_you: !done && (wrote || mentioned || agent_wrote || need),
                 // ms: `created` may come in seconds from an older server
@@ -2314,20 +2373,6 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
         .collect()
 }
 
-/// The one signal at the end of an inbox row's second line (inbox.ts `InboxSignal`).
-#[derive(Clone, Copy, PartialEq)]
-enum Signal {
-    None,
-    /// Something waits on you: an amber dot.
-    Need,
-    /// An unread @ of you: the red "@" badge.
-    Mention,
-    /// Unread: the red count badge.
-    Unread(u64),
-    /// Unread, no count (only an agent wrote): a red dot.
-    Dot,
-}
-
 /// What an inbox row (web room-sidebar/InboxRow.svelte) shows.
 struct Item<'a> {
     title: &'a str,
@@ -2337,7 +2382,9 @@ struct Item<'a> {
     done: bool,
     /// The last line: who (None: the other person of a DM, the text alone) and its text.
     preview: Option<(Option<&'a LastWho>, &'a str)>,
-    signal: Signal,
+    /// The row's StateBadge (web waits/StateBadge.svelte): the red number of the conversations unread for you here,
+    /// 0 for none. Unread but not for you is the bold title (`strong`), never a badge.
+    badge: u32,
     /// The 2 px bar under it: how full and its color.
     progress: Option<(f32, Color32)>,
     selected: bool,
@@ -2379,14 +2426,8 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
         let w = ds::badge::measure(painter, &text, ds::badge::SIZE);
         ds::badge::paint(painter, pos2(right - w / 2.0, cy), &text, ds::badge::SIZE, None, p).left() - 6.0
     };
-    match it.signal {
-        Signal::None => {}
-        Signal::Need | Signal::Dot => {
-            ui.painter().circle_filled(pos2(pend - 4.0, cy), 4.0, if it.signal == Signal::Need { p.warning } else { p.destructive });
-            pend -= 14.0;
-        }
-        Signal::Mention => pend = badge(ui.painter(), pend, "@".into()),
-        Signal::Unread(n) => pend = badge(ui.painter(), pend, ds::badge::label(n)),
+    if it.badge > 0 {
+        pend = badge(ui.painter(), pend, ds::badge::label(it.badge as u64));
     }
     if it.done {
         let g = ui.painter().layout_no_wrap("✓".into(), ds::body(ds::weight::REGULAR), p.muted_fg);
@@ -2423,24 +2464,15 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
 }
 
 /// A thread's row in the room's inbox. Its tooltip (the title) waits 400 ms. Returns the thread to open.
-fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> Option<String> {
+/// A thread's row in the room's inbox (web InboxList): bold while it has news, the red number of its conversation
+/// unread for you (`count`, /api/me counts) unless it is done.
+fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, count: u32, selected: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> Option<String> {
     let strong = e.unread && !selected;
     let c = match e.status.as_str() {
         _ if e.done => p.success,
         "doing" => p.warning,
         "review" => p.purple_text,
         _ => p.muted_fg,
-    };
-    let signal = if e.done {
-        Signal::None
-    } else if e.need {
-        Signal::Need
-    } else if e.mention {
-        Signal::Mention
-    } else if e.unread {
-        Signal::Dot
-    } else {
-        Signal::None
     };
     // none of its lines loaded: how many it has, as the web says it (inbox.ts `unloaded`)
     let replies = match e.unloaded {
@@ -2455,7 +2487,7 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
         muted: e.done,
         done: e.done,
         preview: e.last.as_ref().map(|(w, t)| (Some(w), t.as_str())).or((!replies.is_empty()).then_some((None, replies.as_str()))),
-        signal,
+        badge: if e.done { 0 } else { count },
         progress: Some((e.progress, c)),
         selected,
     };
@@ -2633,6 +2665,7 @@ impl eframe::App for App {
         if self.outbox.waiting() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
+        self.read_looked_at(ctx, &here);
         self.notify_frame(ctx, &here);
         // a `decochat://` link the OS opened (this launch, a later one, an Apple Event): the window forward on it
         if let Some(l) = applinks::take_opened() {
@@ -2857,6 +2890,7 @@ impl App {
         self.forget_account();
         self.cache = rooms::Rooms::at(None);
         (self.room_id, self.folders, self.waits, self.waiting) = (None, vec![], vec![], 0);
+        (self.counts, self.read_now, self.looked) = Default::default();
         (self.contacts, self.online, self.room_connected) = Default::default();
         (self.cards, self.stash, self.doc_apps, self.app) = Default::default();
         self.inbox.forget();
@@ -3084,11 +3118,12 @@ impl App {
     /// The Dock badge and the alerts waiting for their words; a clicked banner opens its room and thread.
     fn notify_frame(&mut self, ctx: &egui::Context, here: &notify::Here) {
         if let Some(w) = self.notify.demo_waits() {
-            self.waiting = inbox::inbox_count(&w) as u32; // the web's inboxCount: one per thread
+            self.counts = api::counts_of(&json!({ "waits": w }));
+            self.apply_counts();
             self.notify.waits(&w, here);
             self.waits = w;
         }
-        let Some((room, thread, msg)) = self.notify.tick(ctx, here, self.live, self.waiting, &self.rooms) else { return };
+        let Some((room, thread, msg)) = self.notify.tick(ctx, here, self.live, self.waiting) else { return };
         self.reveal_room(ctx, &room, thread);
         // the banner's message: the list goes to it once it is drawn (looking in older pages when it isn't loaded)
         match msg {
@@ -3166,6 +3201,7 @@ impl App {
         m.offline = self.offline;
         m.menu = menu;
         m.waits = self.waits.clone();
+        m.count = self.waiting;
         m.rooms = self.rooms.clone();
         m.online = online.len();
         m.busy = self.rooms.iter().filter(|r| r.busy_until > now).count();
@@ -3585,6 +3621,37 @@ impl App {
                     self.toggle_home();
                 }
                 ui.painter().rect_filled(egui::Rect::from_center_size(pos2(full.center().x, full.top() + 62.5), vec2(24.0, 1.0)), 0.0, p.border);
+                // DMs with something new, right under Home (web RailDm, like Discord): the person's face (size-9, round),
+                // the new messages as the red number inside its bottom right corner; a click opens the DM, a right
+                // click is its menu. The block: py-1.5, faces gap-2.5, then gap-2.5, a 24 × 1 line, and the parent's gap-2.
+                let mut list_top = full.top() + 68.0;
+                let current = if self.nav.home { None } else { self.room_id.clone() };
+                let fresh: Vec<(RoomRef, String)> = live::unread_dms(&self.dms, current.as_deref()).into_iter().cloned().collect();
+                if !fresh.is_empty() {
+                    let mut open = None;
+                    let mut ty = list_top + 6.0;
+                    for (r, email) in &fresh {
+                        let tile = egui::Rect::from_min_size(pos2(full.center().x - 18.0, ty), Vec2::splat(36.0));
+                        avatar::paint(ui.ctx(), ui.painter(), tile, email);
+                        let n = r.new_messages.max(1);
+                        let count = ds::badge::corner(ui.painter(), tile.max + vec2(2.0, 2.0), n, p.sidebar, p);
+                        self.hits.insert(format!("rail_dm_{}", r.title), tile);
+                        self.hits.insert("rail_dm_count".into(), count);
+                        let label = i18n::tr("{name}: {n} mensagens novas").replace("{name}", &r.title).replace("{n}", &n.to_string());
+                        let resp = ui.interact(tile, egui::Id::new(("rail_dm", &r.room_id)), Sense::click()).ds_tooltip_side(label, Side::Right, 8.0).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if resp.clicked() {
+                            open = Some(r.room_id.clone());
+                        }
+                        let held = self.room_menu.held_menu(&r.room_id).then(|| tile.center());
+                        ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, true, false, p));
+                        ty += 46.0;
+                    }
+                    ui.painter().rect_filled(egui::Rect::from_min_size(pos2(full.center().x - 12.0, ty), vec2(24.0, 1.0)), 0.0, p.border);
+                    list_top = ty + 1.0 + 6.0 + 8.0;
+                    if let Some(id) = open {
+                        self.open_room(&id);
+                    }
+                }
                 // bottom: home (grid), search (⌘K), new room
                 let mut y = full.bottom() - 28.0;
                 let search = format!("{} ({MOD_KEY}K)", i18n::tr("Buscar")); // RailButton: `${label} (${hint})`
@@ -3615,7 +3682,7 @@ impl App {
                     }
                     y -= 36.0;
                 }
-                let list = egui::Rect::from_min_max(pos2(full.left(), full.top() + 68.0), pos2(full.right(), y + 4.0));
+                let list = egui::Rect::from_min_max(pos2(full.left(), list_top.min(y + 4.0)), pos2(full.right(), y + 4.0));
                 let mut list_ui = ui.new_child(egui::UiBuilder::new().id_salt("rail_list").max_rect(list));
                 list_ui.set_clip_rect(list);
                 egui::ScrollArea::vertical().id_salt("rail").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut list_ui, |ui| {
@@ -3932,6 +3999,7 @@ impl App {
                 mid_ui.set_clip_rect(mid);
                 mid_ui.spacing_mut().scroll.fade = SIDEBAR_FADE;
                 let filter = self.filter;
+                let counts = self.drawn_counts();
                 let query = inbox::fold(self.inbox_query.trim());
                 let open = match &self.view {
                     View::Epic(id) => Some(id.clone()),
@@ -3966,7 +4034,8 @@ impl App {
                         ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, i18n::tr(msg), ds::body(ds::weight::REGULAR), p.muted_fg);
                     }
                     for e in rows {
-                        if let Some(id) = inbox_row(ui, e, open.as_deref() == Some(e.id.as_str()), &mut self.hits, p) {
+                        let count = api::thread_count(&counts, &room.room_id, &e.id);
+                        if let Some(id) = inbox_row(ui, e, count, open.as_deref() == Some(e.id.as_str()), &mut self.hits, p) {
                             self.go(View::Epic(id));
                         }
                     }
@@ -4008,6 +4077,7 @@ impl App {
         let own_ref = self.own_dm_ref.clone();
         let dms = self.dms.clone();
         let waits = self.waits.clone();
+        let counts = self.drawn_counts();
         let online = self.online.clone();
         let waiting = self.waiting;
         egui::ScrollArea::vertical().id_salt("dm_nav_scroll").auto_shrink(false).show(&mut lui, |ui| {
@@ -4030,21 +4100,11 @@ impl App {
             inbox |= ir.on_hover_cursor(ptr).clicked();
             // a DM's row: its InboxRow, the face with its presence dot
             let dm_row = |ui: &mut egui::Ui, id: &str, title: &str, email: &str, r: Option<&RoomRef>, is_self: bool| {
-                let waits_here: Vec<&api::Wait> = waits.iter().filter(|w| w.book_id == id).collect();
                 let here = current == Some(id);
-                let signal = if waits_here.iter().any(|w| w.r#ref.starts_with('m')) {
-                    Signal::Mention
-                } else if !waits_here.is_empty() {
-                    Signal::Need
-                } else if here {
-                    Signal::None
-                } else {
-                    match r.and_then(|r| r.unread.as_deref()) {
-                        Some("human") => Signal::Unread(r.map_or(1, |r| r.new_messages.max(1))),
-                        Some(_) => Signal::Dot,
-                        None => Signal::None,
-                    }
-                };
+                // web dmInbox: its StateBadge is the room's number; bold with a number, a wait or news
+                let count = api::room_count(&counts, id);
+                let waited = waits.iter().any(|w| w.book_id == id);
+                let news = !here && r.is_some_and(|r| r.unread.is_some());
                 let who = r.filter(|r| !r.last_text.is_empty()).map(|r| {
                     if r.last_agent {
                         Some(LastWho::Name(if r.last_agent_name.is_empty() { "agent".into() } else { r.last_agent_name.clone() }))
@@ -4060,11 +4120,11 @@ impl App {
                 let it = Item {
                     title,
                     time,
-                    strong: signal != Signal::None,
+                    strong: count > 0 || waited || news,
                     muted: false,
                     done: false,
                     preview: r.filter(|r| !r.last_text.is_empty()).map(|r| (who.as_ref().and_then(|w| w.as_ref()), r.last_text.as_str())),
-                    signal,
+                    badge: count,
                     progress: None,
                     selected: here,
                 };
@@ -6585,6 +6645,7 @@ fn app_icon() -> egui::IconData {
 mod tests {
     use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, Lead, OUTBOX_KEY, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot};
     use serde_json::json;
+    use std::time::Instant;
 
     /// After "Sair da conta" (signed out, the session over) a read already on its way for the old account is dropped; a
     /// new login lets everything through again, and an expiry alone (Entrar de novo) keeps the account on screen.
@@ -6592,7 +6653,7 @@ mod tests {
     fn signed_out_drops_the_old_accounts_events_until_a_login() {
         let me = || Ev::Me("ana@x.test".into());
         assert!(stale_after_sign_out(&me(), true, true));
-        for ev in [Ev::Folders(vec![]), Ev::Inbox(vec![]), Ev::Waiting(vec![]), Ev::Contacts(vec![]), Ev::Name("Ana".into())] {
+        for ev in [Ev::Folders(vec![]), Ev::Inbox(vec![]), Ev::Waiting(vec![], Default::default(), Instant::now()), Ev::Contacts(vec![]), Ev::Name("Ana".into())] {
             assert!(stale_after_sign_out(&ev, true, true));
         }
         assert!(!stale_after_sign_out(&me(), true, false), "a new login: its /api/me comes through");
