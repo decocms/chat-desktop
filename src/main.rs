@@ -3787,6 +3787,37 @@ impl App {
                     self.toggle_home();
                 }
                 ui.painter().rect_filled(egui::Rect::from_center_size(pos2(full.center().x, full.top() + 62.5 + below), vec2(24.0, 1.0)), 0.0, p.border);
+                // DMs with something new, right under Home (web RailDm, like Discord): the person's face (size-9, round),
+                // the new messages as the red number inside its bottom right corner; a click opens the DM, a right
+                // click is its menu. The block: py-1.5, faces gap-2.5, then gap-2.5, a 24 × 1 line, and the parent's gap-2.
+                let mut list_top = full.top() + 68.0 + below;
+                let current = if self.nav.home { None } else { self.room_id.clone() };
+                let fresh: Vec<(RoomRef, String)> = live::unread_dms(&self.dms, current.as_deref()).into_iter().cloned().collect();
+                if !fresh.is_empty() {
+                    let mut open = None;
+                    let mut ty = list_top + 6.0;
+                    for (r, email) in &fresh {
+                        let tile = egui::Rect::from_min_size(pos2(full.center().x - 18.0, ty), Vec2::splat(36.0));
+                        avatar::paint(ui.ctx(), ui.painter(), tile, email);
+                        let n = r.new_messages.max(1);
+                        let count = ds::badge::corner(ui.painter(), tile.max + vec2(2.0, 2.0), n, p.sidebar, p);
+                        self.hits.insert(format!("rail_dm_{}", r.title), tile);
+                        self.hits.insert("rail_dm_count".into(), count);
+                        let label = i18n::tr("{name}: {n} mensagens novas").replace("{name}", &r.title).replace("{n}", &n.to_string());
+                        let resp = ui.interact(tile, egui::Id::new(("rail_dm", &r.room_id)), Sense::click()).ds_tooltip_side(label, Side::Right, 8.0).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if resp.clicked() {
+                            open = Some(r.room_id.clone());
+                        }
+                        let held = self.room_menu.held_menu(&r.room_id).then(|| tile.center());
+                        ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, true, false, p));
+                        ty += 46.0;
+                    }
+                    ui.painter().rect_filled(egui::Rect::from_min_size(pos2(full.center().x - 12.0, ty), vec2(24.0, 1.0)), 0.0, p.border);
+                    list_top = ty + 1.0 + 6.0 + 8.0;
+                    if let Some(id) = open {
+                        self.open_room(&id);
+                    }
+                }
                 // bottom: home (grid), search (⌘K), new room
                 let mut y = full.bottom() - 28.0;
                 let search = format!("{} ({MOD_KEY}K)", i18n::tr("Buscar")); // RailButton: `${label} (${hint})`
@@ -3817,7 +3848,7 @@ impl App {
                     }
                     y -= 36.0;
                 }
-                let list = egui::Rect::from_min_max(pos2(full.left(), full.top() + 68.0 + below), pos2(full.right(), y + 4.0));
+                let list = egui::Rect::from_min_max(pos2(full.left(), list_top.min(y + 4.0)), pos2(full.right(), y + 4.0));
                 let mut list_ui = ui.new_child(egui::UiBuilder::new().id_salt("rail_list").max_rect(list));
                 list_ui.set_clip_rect(list);
                 egui::ScrollArea::vertical().id_salt("rail").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut list_ui, |ui| {

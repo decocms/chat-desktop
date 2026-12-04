@@ -707,6 +707,13 @@ fn dms(me: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> (String, Opt
     (who.dm, own, talked)
 }
 
+/// The DMs the rail shows under Home (web home/model.ts unreadDms, AppNavigation `freshDms`): the ones you talked in
+/// (not "Você") with something you haven't read, not the one open (`current`), newest first as `dms` orders them. Each
+/// one's number is its `new_messages` (the web's `count`: the id gap since you read it, at least 1).
+pub fn unread_dms<'a>(talked: &'a [(RoomRef, String)], current: Option<&str>) -> Vec<&'a (RoomRef, String)> {
+    talked.iter().filter(|(r, _)| r.unread.is_some() && Some(r.room_id.as_str()) != current).collect()
+}
+
 /// One /api/me book as a list row: its unread state, waits, busy_until and call.
 fn room_ref(b: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> RoomRef {
     let n = |k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
@@ -2124,5 +2131,25 @@ mod tests {
         let rows: Vec<_> = talked.iter().map(|(r, e)| (r.room_id.as_str(), r.title.as_str(), e.as_str())).collect();
         assert_eq!(rows, [("dcau", "cau@x.test", "cau@x.test"), ("dbia", "Bia Lima", "bia@x.test")], "newest first, named, no rooms, not yours");
         assert_eq!(talked[1].0.unread.as_deref(), Some("human"));
+    }
+
+    #[test]
+    fn unread_dms_as_the_web() {
+        let me = json!({
+            "email": "ana@x.test", "dm": "dself",
+            "books": [
+                {"id": "dself", "dm": 1, "members": "ana@x.test", "last_human_id": 9, "read_id": 1},
+                {"id": "dbia", "dm": 1, "members": "ana@x.test,bia@x.test", "updated_at": 10, "last_human_id": 7, "read_id": 2},
+                {"id": "dcau", "dm": 1, "members": "cau@x.test,ana@x.test", "updated_at": 30, "last_agent_id": 4, "read_id": 3},
+                {"id": "ddan", "dm": 1, "members": "dan@x.test,ana@x.test", "updated_at": 40, "last_human_id": 5, "read_id": 5},
+                {"id": "deva", "dm": 1, "members": "eva@x.test,ana@x.test", "updated_at": 20, "last_human_id": 6, "read_id": 1},
+            ],
+        });
+        let seen = HashMap::from([("deva".to_string(), 6)]);
+        let (_, _, talked) = dms(&me, &seen, &[]);
+        let got: Vec<_> = unread_dms(&talked, None).iter().map(|(r, _)| (r.room_id.as_str(), r.new_messages)).collect();
+        assert_eq!(got, [("dcau", 1), ("dbia", 5)], "newest first; only agents wrote = 1; read here (seen) or there = none; not Você");
+        let got: Vec<_> = unread_dms(&talked, Some("dcau")).iter().map(|(r, _)| r.room_id.as_str()).collect();
+        assert_eq!(got, ["dbia"], "not the open one");
     }
 }
