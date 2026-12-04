@@ -367,7 +367,7 @@ impl Bridge {
         if text.is_empty() || (thread != "main" && !h.room.epics.iter().any(|e| e.id == thread)) {
             return vec![Do::Reply(rpc_ok(id, if shape == Shape::Message { cancel } else { tool_error("text and a valid thread (main or an epic id) needed") }))];
         }
-        let cmd = json!({"t": "msg", "thread": thread, "text": text, "files": [], "client_id": crate::actions::client_id()});
+        let cmd = json!({"t": "msg", "thread": thread, "text": text, "files": [], "client_id": crate::actions::client_id(), "sent_via": crate::actions::SENT_VIA});
         let job = Job { id: id.clone(), work: Work::Cmd { cmd, ok: "posted" }, shape };
         vec![Do::Ask(Ask { what: tr("postar").into(), detail: text, then: Then::Run(job), cancel: rpc_ok(id, cancel) })]
     }
@@ -641,7 +641,7 @@ mod tests {
         let msg = |id, epic: Option<&str>, from: &str, text: &str| Message {
             id, at: "2026-11-30T12:00:00Z".into(), epic_id: epic.map(String::from), from: from.into(), by_agent: false, from_agent: None, text: text.into(),
             reply_to: None, reply_quote: None, choices: None, files: vec![], card: None, reactions: None, via: None, tag: None, edited: false, deleted: false, poll: None,
-            quiet: false, for_who: None, client_id: None,
+            quiet: false, for_who: None, client_id: None, sent_via: None, agent_model: None,
         };
         Room {
             room_id: "r1".into(),
@@ -699,7 +699,7 @@ mod tests {
         assert_eq!((a.what.as_str(), a.detail.as_str()), (tr("postar"), "oi"));
         let Then::Run(j) = &a.then else { panic!() };
         assert_eq!(j.id, "legacy-1");
-        assert!(matches!(&j.work, Work::Cmd { cmd, .. } if cmd["t"] == "msg" && cmd["thread"] == "main"));
+        assert!(matches!(&j.work, Work::Cmd { cmd, .. } if cmd["t"] == "msg" && cmd["thread"] == "main" && cmd["sent_via"] == crate::actions::SENT_VIA));
         assert_eq!(a.cancel["result"]["isError"], true);
         // an unknown thread is refused without a question
         let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "deco_chat_post", "arguments": {"text": "x", "thread": "nope"}}}));

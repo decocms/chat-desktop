@@ -1085,6 +1085,7 @@ impl App {
                     ui.label(RichText::new(err).size(14.0).color(p.destructive));
                 }
                 self.orphan_strip(ui, p);
+                crate::parity::mark(ui, "composer", card.response.rect); // web [data-composer-field]
                 let top = card.response.rect.left_top();
                 // the + menu (ComposerMenuItems): above its trigger, mb-2, min-w-56
                 if self.comp.menu {

@@ -735,9 +735,10 @@ fn field_line(line: &str, base: usize, out: &mut Vec<(std::ops::Range<usize>, Fi
 /// A person's message as the web's `human` blocks: its text (person_text), a ``` block up to a ``` line
 /// (`rounded-control bg-muted p-3 font-mono leading-5`, at the app's 14 px), and lines that start with `> ` as a quote
 /// (`my-3 border-l-2 border-border pl-3 text-muted-foreground`). Blank lines around a block are dropped.
-pub fn person(ui: &mut Ui, text: &str, p: &Palette) {
+/// Returns where it drew (the text's own box, as wide as its longest line).
+pub fn person(ui: &mut Ui, text: &str, p: &Palette) -> egui::Rect {
     // its blocks touch (the gaps are added here); the caller's spacing stays as it was
-    ui.scope(|ui| person_blocks(ui, text, p));
+    ui.scope(|ui| person_blocks(ui, text, p)).response.rect
 }
 
 fn person_blocks(ui: &mut Ui, text: &str, p: &Palette) {

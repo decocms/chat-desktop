@@ -54,6 +54,7 @@ mod bridge;
 mod switcher;
 mod panel;
 mod panels;
+mod parity;
 mod people;
 mod person;
 mod probe;
@@ -134,6 +135,8 @@ enum Cmd {
     Work(Option<(String, String)>),
     /// Live only: the home's item's page of `thread` before message `before` (its conversation scrolled to the top).
     WorkOlder { thread: String, before: Option<i64> },
+    /// "Sair da conta": the live thread drops its open, warm and home rooms (live.rs `In::Forget`).
+    Forget,
 }
 
 enum Ev {
@@ -184,6 +187,19 @@ enum Ev {
     Contacts(Vec<(String, String)>),
     /// Your folders on the rail (/api/me `folders`), just before its rooms (`Inbox`).
     Folders(Vec<rail::Folder>),
+}
+
+/// An event about the account that was on screen when "Sair da conta" ran (signed out, the session over): dropped, so a
+/// read already on its way (/api/me, a room, the Inbox) doesn't draw the old account again. A new login (the session
+/// live again) lets them through.
+fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
+    signed_out
+        && expired
+        && matches!(
+            ev,
+            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_)
+                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_)
+        )
 }
 
 fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
@@ -310,6 +326,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::Forget, l) => {
+                    if let Some(l) = l {
+                        l.forget();
+                    }
+                    continue;
+                }
                 (Cmd::Me, l) => {
                     if let Some(l) = l {
                         l.me();
@@ -383,7 +405,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     Err(e) => Ev::Failed(room, format!("{e:#}")),
                 }),
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -437,6 +459,9 @@ const OUTBOX_KEY: &str = "outbox";
 const DEMO_TEXT: &str = "Mensagem de teste do envio";
 /// eframe storage: the thread last open per room (`App::room_views`).
 const ROOM_VIEWS_KEY: &str = "room_views";
+/// What eframe storage keeps of one account: its rail, folders open, Ctrl+Tab order, rooms' views and unsent messages
+/// (removed on a sign-out).
+const ACCOUNT_KEYS: [&str; 5] = [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY];
 
 /// What the next launch draws before the network answers: the rail and which room was open, for the account they
 /// belong to (the rooms themselves are in rooms.rs's disk cache).
@@ -1541,6 +1566,10 @@ impl App {
         // any call as the person may be the one that found the session over (live, a write, an avatar)
         self.expired = person::expired();
         while let Ok(ev) = self.rx.try_recv() {
+            // after "Sair da conta", until a login: what was on its way for the old account doesn't bring it back
+            if stale_after_sign_out(&ev, self.signed_out, person::expired()) {
+                continue;
+            }
             if let Ev::Error(e) = &ev {
                 eprintln!("error: {e}");
             }
@@ -1567,11 +1596,7 @@ impl App {
                     if self.me != e {
                         if !self.me.is_empty() {
                             // another account than the cached one: drop its rooms (its disk cache stays under its email)
-                            self.rooms.clear();
-                            (self.own_dm, self.own_dm_ref, self.dms) = Default::default();
-                            self.room = None;
-                            self.my_name.clear();
-                            self.notify.forget();
+                            self.forget_account();
                         }
                         self.cache = rooms::Rooms::new(&e, cache_on());
                         if self.room.is_none() {
@@ -2287,15 +2312,11 @@ fn msg_ms(m: &Message) -> i64 {
 
 fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collections::HashSet<&str>) -> Vec<InboxLine> {
     let unread = room.live.as_ref().map(|l| &l.unread);
-    // your read point (inbox.ts: your person receipt, else yours without an agent): an @ older than it is read
-    let read = room.live.as_ref().map_or(0, |l| {
-        l.receipts.iter().find(|r| r.email == me && r.person).or_else(|| l.receipts.iter().find(|r| r.email == me && r.kind.is_none())).map_or(0, |r| r.read)
-    });
     room.epics
         .iter()
         .map(|e| {
             let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(e.id.as_str())).collect();
-            let (mut wrote, mut agent_wrote, mut mentioned, mut mentioned_new) = (false, false, false, false);
+            let (mut wrote, mut agent_wrote, mut mentioned) = (false, false, false);
             for m in &msgs {
                 let author = person(&m.from).1;
                 if author == me && !m.by_agent {
@@ -2304,9 +2325,13 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                     agent_wrote = true;
                 } else if inbox::ats(&m.text, handles) {
                     mentioned = true;
-                    mentioned_new |= m.id > read;
                 }
             }
+            // the room open read every message of the thread (web #962, state `forYou`): an older line of yours, your
+            // agent's or a mention of you is only there, the room holding just the newest few of a thread not open
+            let told = room.live.as_ref().and_then(|l| l.for_you.get(&e.id)).map(Vec::as_slice).unwrap_or_default();
+            let said = |why: &str| told.iter().any(|t| t == why);
+            (wrote, mentioned, agent_wrote) = (wrote || said("wrote"), mentioned || said("mentioned"), agent_wrote || said("agent"));
             let is_unread = unread.is_some_and(|u| u.contains(&e.id));
             let done = e.archived || e.status == "done" || e.status == "dismissed";
             let need = waiting.contains(e.id.as_str());
@@ -2330,7 +2355,9 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 status: e.status.clone(),
                 done,
                 need,
-                mention: mentioned_new && is_unread,
+                // a mention I already read no longer shows its @ (web inbox.ts mentionedNow: mentioned, the state's
+                // forYou too, while the thread is unread)
+                mention: mentioned && is_unread,
                 unread: is_unread,
                 for_you: !done && (wrote || mentioned || agent_wrote || need),
                 // ms: `created` may come in seconds from an older server
@@ -2608,18 +2635,19 @@ fn status_look(status: &str, p: &Palette) -> (Icon, Color32, Color32) {
 /// The thread's status pill (web room-sidebar/model.ts epicStatusLooks); a click opens the four states, each with its
 /// icon in its color (the web's status menu). "Feito" is one of them: no separate "Marcar feito" beside it.
 fn status_pill(ui: &mut egui::Ui, e: &Epic, hits: &mut Hits, p: &Palette) -> Option<TaskAct> {
-    const STATES: [(&str, &str); 4] = [("todo", "A fazer"), ("doing", "Fazendo"), ("review", "Requer ação"), ("done", "Feito")];
+    const STATES: [(&str, &str); 4] = [("todo", "A fazer"), ("doing", "Fazendo"), ("review", "Em revisão"), ("done", "Feito")];
     let current = if e.status == "dismissed" { "done" } else { e.status.as_str() };
     let label = i18n::tr(STATES.iter().find(|s| s.0 == current).map_or("A fazer", |s| s.1));
     let (icon, fg, bg) = status_look(current, p);
     let r = pill(ui, Some(icon), label, Some(Icon::ChevronDown), fg, bg, p);
     hits.insert("status_pill".into(), r.rect);
     let mut act = None;
-    ds::menu::Dropdown::new(&r).show(|m| {
-        m.label("Status");
+    // EpicActions: align="end", w-52, the "Status" heading text-xs muted
+    ds::menu::Dropdown::new(&r).align(ds::float::Align::End).width(208.0).show(|m| {
+        m.label_muted("Status");
         for (value, name) in STATES {
             let (icon, ink, _) = status_look(value, p);
-            let b = m.item(ds::menu::Item::new(i18n::tr(name)).icon(icon).icon_color(ink).current(value == current));
+            let b = m.item(ds::menu::Item::new(i18n::tr(name)).icon(icon).icon_color(ink).current(value == current).strong(value == current));
             hits.insert(format!("status_{value}"), b.rect);
             if b.clicked() && value != current {
                 act = Some(TaskAct::Status(value));
@@ -2706,7 +2734,7 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         // `logout` ran (now, or before this launch): its account's rail, order and rooms go and aren't written back
         if let Some(who) = rooms::signed_out() {
-            for k in [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY] {
+            for k in ACCOUNT_KEYS {
                 storage.remove_string(k);
             }
             rooms::signed_out_done(&[who.as_str(), self.me.as_str()]);
@@ -2716,7 +2744,11 @@ impl eframe::App for App {
             self.signed_out = true;
         }
         if self.signed_out {
-            // what isn't the account's still saves: the theme, drafts, notification state
+            // the account's rail, order, views and unsent messages go (a next launch must not read them); what isn't the
+            // account's still saves: the theme, drafts, notification state
+            for k in ACCOUNT_KEYS {
+                storage.remove_string(k);
+            }
             if cache_on() && std::env::var_os("DECO_THEME").is_none() {
                 storage.set_string(THEME_KEY, self.theme.clone());
             }
@@ -2841,6 +2873,7 @@ impl App {
         match t.tick() {
             Some(tray::Act::Show) => tray::show(ctx, focus),
             Some(tray::Act::Quit) => tray::quit(ctx),
+            Some(tray::Act::SignedOut) => return self.signed_out_here(),
             None => {}
         }
         // ⌘W closes the window like any Mac app (winit's default menu has no Close item, so nothing did): with the menu
@@ -2853,6 +2886,39 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             tray::hide(ctx);
         }
+    }
+
+    /// What the last account showed: its rail, DMs, rooms (open, cached in memory, their cards and apps), waits and home
+    /// Inbox, as when another account signs in (Ev::Me). The next account's /api/me fills them again.
+    fn forget_account(&mut self) {
+        self.rooms.clear();
+        (self.own_dm, self.own_dm_ref, self.dms) = Default::default();
+        self.room = None;
+        self.my_name.clear();
+        self.notify.forget();
+        // its unsent messages never go as the next account (a live room would resend them), nor its composer's reply,
+        // its Ctrl+Tab order, rooms' last views, back/forward
+        self.outbox = Default::default();
+        (self.draft, self.acts.reply) = (String::new(), None);
+        (self.switcher.mru, self.room_views, self.history) = Default::default();
+    }
+
+    /// The menu bar's "Sair da conta" (person.rs `Person::logout` ends the session and revokes it on the server): the
+    /// account leaves the window now, not only the session, as for another account: `forget_account`, plus the open
+    /// room, the rooms kept in memory and on disk (rooms::sign_out: the next save drops its rail and order too), the
+    /// folders, waits, contacts and the home's Inbox. Nothing is written back until an account signs in (/api/me).
+    fn signed_out_here(&mut self) {
+        eprintln!("signed out: the account's rooms leave the window");
+        rooms::forget_rooms(&self.me, cache_on());
+        self.tx.send(Cmd::Forget).ok(); // the live thread lets its open and warm rooms go (no read for the next login)
+        self.forget_account();
+        self.cache = rooms::Rooms::at(None);
+        (self.room_id, self.folders, self.waits, self.waiting) = (None, vec![], vec![], 0);
+        (self.contacts, self.online, self.room_connected) = Default::default();
+        (self.cards, self.stash, self.doc_apps, self.app) = Default::default();
+        self.inbox.forget();
+        self.me.clear();
+        self.signed_out = true;
     }
 
     /// `DECO_TRAY_CLICK=<step>,<step>…` (tests, with a fake core): one step every 3 s from 3 s in. `close` = the
@@ -2916,6 +2982,7 @@ impl App {
         let ctx = ui.ctx().clone();
         self.back_input(&ctx);
         self.hits.clear();
+        parity::clear(&ctx);
         self.nav_frame(&ctx);
         let p = palette(&ctx);
         apply_visuals(&ctx, &p);
@@ -3668,6 +3735,16 @@ impl App {
                     let title = self.rooms.iter().find(|r| r.room_id == id).map(|r| r.title.clone()).unwrap_or_default();
                     Some(Room { room_id: id, title, ..Default::default() })
                 }) else {
+                    // no room open: the home's foot with the update card when it is up, where a room's foot has it
+                    if let Some(id) = self.foot_update() {
+                        let foot = panels::home_foot_rect(l, r, full.bottom(), true);
+                        if let Some(row) = panels::home_foot(ui, foot, "update_row", &self.me, true, p) {
+                            self.hits.insert("update_row".into(), row.rect);
+                            if row.clicked() {
+                                self.foot_update_click(&id);
+                            }
+                        }
+                    }
                     return;
                 };
                 // A DM: the sidebar is the home's (web Sidebar with a DM and appNavigation → DmNav), you at its foot.
@@ -3785,10 +3862,12 @@ impl App {
                     // the filter chips' labels at 13 px (Rafael's call: a step under the 14 px rows)
                     let font = ds::font(13.0, ds::weight::REGULAR);
                     let mut x = bl;
+                    let mut row = egui::Rect::NOTHING;
                     for (key, label) in &chips {
                         let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), p.foreground).size().x;
                         let cell = egui::Rect::from_min_size(pos2(x, bar_y), vec2(w + 24.0, bar_h));
                         x = cell.right() + 4.0;
+                        row = row.union(cell);
                         let on = self.filter == *key;
                         let resp = ui.interact(cell, egui::Id::new(("inbox_chip", *key)), Sense::click()).on_hover_cursor(ptr);
                         let (fill, ink) = if on {
@@ -3804,6 +3883,7 @@ impl App {
                             self.filter = key;
                         }
                     }
+                    parity::mark(ui, "sidebar.chips", row); // web [data-sidebar-inbox] [role=tablist]
                     // 🔍 then 📌: as tall as the chips, rounded-lg, muted until hover (the pin's pressed state is inverted)
                     let pin_r = egui::Rect::from_min_size(pos2(br - bar_h, bar_y), Vec2::splat(bar_h));
                     let search_r = pin_r.translate(vec2(-(bar_h + 2.0), 0.0));
@@ -5383,6 +5463,7 @@ impl App {
                             photo = drawn.then_some(rect);
                             rect
                         };
+                        parity::mark(ui, "message.avatar", rect); // a photo or a tile: masked by the parity checks
                         if dm_with {
                             let r = ui.interact(rect, ui.id().with(("author_dm", m.id)), Sense::click());
                             open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(dm_tip.as_str()).clicked();
@@ -5407,20 +5488,32 @@ impl App {
                                     (name.clone(), p.foreground)
                                 };
                                 let label = egui::Label::new(RichText::new(label).font(semibold(14.0)).color(color));
-                                if dm_with {
+                                let name_r = if dm_with {
                                     let r = ui.add(label.sense(Sense::click()));
+                                    let rect = r.rect;
                                     open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(dm_tip.as_str()).clicked();
+                                    rect
                                 } else {
-                                    ui.add(label);
-                                }
+                                    ui.add(label).rect
+                                };
+                                parity::mark(ui, "message.author", name_r); // web [data-message-author]
                                 if m.tag.as_deref() == Some("done") {
                                     live_ui::badge(ui, "entregue", p.success, p);
                                 }
                                 let r = ui.label(RichText::new(&hhmm).size(12.0).color(p.muted_fg));
+                                parity::mark(ui, "message.time", r.rect);
                                 if let Some(t) = time {
                                     ui.add_space(-4.0);
-                                    ui.label(RichText::new(zone(&t)).size(10.0).color(p.muted_fg));
+                                    let z = ui.label(RichText::new(zone(&t)).size(10.0).color(p.muted_fg));
+                                    parity::mark(ui, "message.time", r.rect.union(z.rect));
                                     r.ds_tooltip(t.format("%d/%m/%Y %H:%M").to_string());
+                                }
+                                // "14:21 · via Decochat for iOS": where its author sent it from, when they showed it; an
+                                // agent named by its @name adds its model ("via Decochat CLI · Claude Opus 5.5")
+                                if let Some(app) = api::sent_via_text(m.sent_via.as_deref(), m.agent_model.as_deref()) {
+                                    ui.add_space(-4.0);
+                                    // cut at the line's end, whole on hover (the web's truncate + title)
+                                    ui.add(egui::Label::new(RichText::new(format!("· via {app}")).size(12.0).color(p.muted_fg)).truncate());
                                 }
                             });
                             ui.add_space(-2.0);
@@ -5434,7 +5527,8 @@ impl App {
                         } else if agent || is_vibe {
                             md::chat(ui, &text, p);
                         } else if !text.is_empty() {
-                            md::person(ui, &text, p);
+                            let r = md::person(ui, &text, p);
+                            parity::mark(ui, "message.text", r); // web [data-rich-content], its text's box
                         }
                         if m.edited && !m.deleted {
                             ui.label(RichText::new("(editada)").size(12.0).color(p.muted_fg));
@@ -5505,6 +5599,7 @@ impl App {
             });
         let r = row.response;
         self.hits.insert("message".into(), r.rect);
+        parity::mark(ui, "message.row", r.rect); // web article[data-chat-message], the newest drawn
         if let Some(rect) = photo {
             self.hits.insert("author_photo".into(), rect);
         }
@@ -5760,6 +5855,7 @@ impl App {
                     }
                 }
                 save_png(&path, &image);
+                parity::dump(ctx, &path, &self.hits);
                 std::process::exit(0);
             }
         }
@@ -6457,7 +6553,8 @@ fn main() -> eframe::Result {
         let origin = person_origin(&Client::from_cli_session().map(|c| c.origin).unwrap_or_else(|_| "https://chat.decocms.com".into()));
         // whose rooms these are, asked before the session goes (offline: the app clears the account it shows)
         let me = person::with(&origin, |pe| pe.get("/api/me")).ok().and_then(|v| v["email"].as_str().map(String::from));
-        Person::forget(&origin);
+        // the file goes and the server revokes the session (the app's "Sair da conta" does the same)
+        Person::logout(&origin);
         // that account's rooms leave this device (web replica: one per account, cleared on sign-out); the app, open now
         // or started later, drops its rail and doesn't write them back (rooms::signed_out)
         rooms::sign_out(me.as_deref());
@@ -6569,8 +6666,25 @@ fn app_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lead, PinTile, PinView, TASKS_SLOT, card_key, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot};
+    use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, Lead, OUTBOX_KEY, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot};
     use serde_json::json;
+
+    /// After "Sair da conta" (signed out, the session over) a read already on its way for the old account is dropped; a
+    /// new login lets everything through again, and an expiry alone (Entrar de novo) keeps the account on screen.
+    #[test]
+    fn signed_out_drops_the_old_accounts_events_until_a_login() {
+        let me = || Ev::Me("ana@x.test".into());
+        assert!(stale_after_sign_out(&me(), true, true));
+        for ev in [Ev::Folders(vec![]), Ev::Inbox(vec![]), Ev::Waiting(vec![]), Ev::Contacts(vec![]), Ev::Name("Ana".into())] {
+            assert!(stale_after_sign_out(&ev, true, true));
+        }
+        assert!(!stale_after_sign_out(&me(), true, false), "a new login: its /api/me comes through");
+        assert!(!stale_after_sign_out(&me(), false, true), "only expired: the account stays");
+        assert!(!stale_after_sign_out(&Ev::Expired(false), true, true), "the login's own events pass");
+        assert!(!stale_after_sign_out(&Ev::LoginFailed("x".into()), true, true));
+        // what storage keeps of the account goes with it, unsent messages included (never sent as the next one)
+        assert!(ACCOUNT_KEYS.contains(&OUTBOX_KEY) && ACCOUNT_KEYS.contains(&CACHE_KEY) && ACCOUNT_KEYS.contains(&switcher::MRU_KEY));
+    }
 
     #[test]
     fn a_cards_file_key_names_its_room_as_ids_restart_in_each() {
@@ -6628,6 +6742,32 @@ mod tests {
         assert!(matches!(&rows[1].last, Some((super::LastWho::Name(n), _)) if n == "Bia"));
         assert_eq!(rows[2].progress, 1.0, "no tasks: the bar runs full");
         assert_eq!(rows[0].unloaded, 0, "lines loaded: the last one is the preview");
+    }
+
+    #[test]
+    fn for_you_reads_the_room_states_for_you() {
+        // web #962: the lines that make a thread yours are older than the room open's window; the state says why
+        let mut room: crate::api::Room = serde_json::from_value(serde_json::json!({
+            "room_id": "r", "title": "R",
+            "epics": [
+                {"id": "a", "title": "Mentioned long ago", "status": "doing"},
+                {"id": "b", "title": "Your agent wrote", "status": "todo"},
+                {"id": "c", "title": "You wrote, now done", "status": "done"},
+                {"id": "d", "title": "Not yours", "status": "todo"}
+            ],
+            "messages": [{"id": 9, "at": "2026-12-01T10:00:00Z", "epic_id": "a", "from": "Bia <bia@x.test>", "text": "depois"}]
+        }))
+        .unwrap();
+        let why = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let for_you = [("a".to_string(), why(&["mentioned"])), ("b".to_string(), why(&["agent"])), ("c".to_string(), why(&["wrote"]))];
+        room.live = Some(crate::live::Extra { for_you: for_you.into_iter().collect(), ..Default::default() });
+        let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &Default::default());
+        let you: Vec<&str> = rows.iter().filter(|r| r.for_you).map(|r| r.id.as_str()).collect();
+        assert_eq!(you, ["a", "b"], "the state's forYou counts; a done thread stays out");
+        assert!(!rows[0].mention, "a mention read already: no @");
+        room.live.as_mut().unwrap().unread.insert("a".into());
+        let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &Default::default());
+        assert!(rows[0].mention && !rows[1].mention, "unread and mentioned (from forYou): the @, as the web's mentionedNow");
     }
 
     #[test]

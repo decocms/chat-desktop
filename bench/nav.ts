@@ -37,9 +37,9 @@ const me = async () => (await fetch(`${base}/api/me`)).json() as Promise<any>;
 
 // ---------- seed once per Worker (a --keep'd Worker keeps its rooms) ----------
 const seedFile = join(ROOT, "bench/out/nav-seed.json");
-let seed: { room: string; loose: string; bias: string; dm: string; home: string; personFile: string } | null =
+let seed: { room: string; loose: string; bias: string; dm: string; home: string; personFile: string; review: string } | null =
   existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, "utf8")) : null;
-if (!seed || !(await me()).books?.some((b: any) => b.id === seed!.room)) {
+if (!seed || !seed.review || !(await me()).books?.some((b: any) => b.id === seed!.room)) {
   const ctx0 = await browser.newContext(PT);
   await ctx0.addCookies([{ name: "vb_lang", value: "pt", url: base }]);
   const page0 = await ctx0.newPage();
@@ -48,6 +48,9 @@ if (!seed || !(await me()).books?.some((b: any) => b.id === seed!.room)) {
   const loose = await newRoom("Avulsa");
   await commands(room, [say("main", "Uma sala pra testar a navegação."), say("main", "Segunda linha da conversa.")]);
   await commands(loose, [say("main", "Oi.")]);
+  // a thread "Em revisão" (stored `review`): its status pill and menu
+  const review = "a1b2c3d4";
+  await commands(room, [{ t: "epic", id: review, title: "Revisar o plano" }, say(review, "Pronto pra revisão."), { t: "epic.status", id: review, status: "review" }]);
   // a room bia owns, ana in it, news from bia: "Sair da sala" and "Marcar como lido" are on in its menu
   const bias = (await post("/api/books", { title: "Projeto da Bia" }, BIA)).id as string;
   await post(`/api/books/${bias}/members`, { email: "ana@example.test" }, BIA);
@@ -64,7 +67,7 @@ if (!seed || !(await me()).books?.some((b: any) => b.id === seed!.room)) {
   const home = join(ROOT, "bench/out/nav-home");
   const personFile = writeHome(home, token, person);
   await ctx0.close();
-  seed = { room, loose, bias, dm, home, personFile };
+  seed = { room, loose, bias, dm, home, personFile, review };
   writeFileSync(seedFile, JSON.stringify(seed));
 }
 // deep links: a long room (the linked message is far up the list) with a file
@@ -116,7 +119,8 @@ const palette = async (p: Page, q: string) => {
   if (q) await box.fill(q);
   await p.waitForTimeout(1500);
 };
-const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; link?: () => string }> = {
+// `env`: more for the desktop's run (DECO_EPIC, DECO_PROBE=steps with DECO_PROBE_STEPS…)
+const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; link?: () => string; env?: () => Record<string, string> }> = {
   // the room menu of a room bia owns (with news): every item
   menu: { web: (p) => menu(p, S.bias), desk: `menu:${S.bias}` },
   // your own room's: no "Sair da sala"
@@ -138,6 +142,11 @@ const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; li
   // a link to a message far up a long room: the room opens there, the message lit (web: within its 1.8 s)
   "link-msg": { web: async (p) => { await p.goto(`${base}/b/${S.long}#m${MID}`); await p.locator(`[data-chat-message="${MID}"]`).waitFor(); await p.waitForTimeout(700); }, desk: "", link: () => `${base}/b/${S.long}#m${MID}` },
   // a link to a file: the room opens with the file in the viewer
+  // a thread "Em revisão": its status pill's menu (the four states)
+  status: {
+    web: async (p) => { await p.goto(`${base}/b/${S.room}?t=${S.review}`, { waitUntil: "networkidle" }); await p.locator("[data-epic-status]").first().click(); await p.locator("[data-epic-status-choice]").first().waitFor(); await p.waitForTimeout(400); },
+    desk: "", env: () => ({ DECO_EPIC: S.review, DECO_PROBE: "steps", DECO_PROBE_STEPS: "wait:30,tap:status_pill,wait:20" }),
+  },
   "link-file": { web: async (p) => { await p.goto(`${base}/b/${S.long}#f${S.file}`); await p.waitForTimeout(2500); }, desk: "", link: () => `${base}/b/${S.long}#f${S.file}` },
 };
 
@@ -167,7 +176,7 @@ async function desk(name: string, theme: string) {
   const file = join(OUT, `desk-${name}-${theme}.png`);
   rmSync(file, { force: true });
   const p = Bun.spawn([BIN], {
-    env: { ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: S.home, DECO_PERSON_FILE: S.personFile, DECO_ORIGIN: base, DECO_ROOM: S.room, DECO_SIZE: `${W}x${H}`, DECO_THEME: theme, DECO_SCREENSHOT: file, DECO_NAV: STATES[name].desk, DECO_LINK: STATES[name].link?.() ?? "" },
+    env: { ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: S.home, DECO_PERSON_FILE: S.personFile, DECO_ORIGIN: base, DECO_ROOM: S.room, DECO_SIZE: `${W}x${H}`, DECO_THEME: theme, DECO_SCREENSHOT: file, DECO_NAV: STATES[name].desk, DECO_LINK: STATES[name].link?.() ?? "", ...STATES[name].env?.() },
     stdout: "pipe", stderr: "pipe",
   });
   const t = setTimeout(() => p.kill(), 60000);
