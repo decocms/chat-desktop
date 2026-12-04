@@ -4774,6 +4774,8 @@ fn main() -> eframe::Result {
     if let Some(l) = link.and_then(applinks::from_scheme) {
         applinks::opened(l);
     }
+    #[cfg(target_os = "macos")]
+    mac::url_events_start();
     let hidden = start_hidden();
     #[cfg(target_os = "macos")]
     let dock = std::env::var_os("DECO_NOTIFY_DEMO").is_some();
