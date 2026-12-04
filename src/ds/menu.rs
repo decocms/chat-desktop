@@ -89,6 +89,7 @@ pub struct Item {
     pin_hl: bool,
     icon_color: Option<egui::Color32>,
     solid: bool,
+    strong: bool,
 }
 
 impl Item {
@@ -158,6 +159,12 @@ impl Item {
     /// Drawn highlighted (the gallery).
     pub fn pin_highlight(mut self) -> Self {
         self.pin_hl = true;
+        self
+    }
+
+    /// `font-semibold` (the thread status menu's current state).
+    pub fn strong(mut self, on: bool) -> Self {
+        self.strong = on;
         self
     }
 
@@ -238,7 +245,7 @@ impl MenuUi<'_> {
         let i = self.n;
         self.n += 1;
         let sm = text::SM;
-        let galley: Arc<Galley> = self.ui.painter().layout_job(job(&item.label, sm.size, sm.line_height, weight::REGULAR, sm.tracking_em, self.c.popover_foreground));
+        let galley: Arc<Galley> = self.ui.painter().layout_job(job(&item.label, sm.size, sm.line_height, if item.strong { weight::SEMIBOLD } else { weight::REGULAR }, sm.tracking_em, self.c.popover_foreground));
         let short: Option<Arc<Galley>> = item.shortcut.as_ref().map(|s| self.ui.painter().layout_job(job(s, text::XS.size, text::XS.line_height, weight::REGULAR, 0.1, self.c.muted_foreground)));
         let detail: Option<Arc<Galley>> = item.detail.as_ref().map(|s| self.ui.painter().layout_job(job(s, text::XS.size, text::XS.line_height, weight::REGULAR, text::XS.tracking_em, self.c.muted_foreground)));
         let lead = if item.checked.is_some() || item.inset { 32.0 } else if item.icon.is_some() { 8.0 + 16.0 + 8.0 } else { 8.0 };
@@ -333,6 +340,15 @@ impl MenuUi<'_> {
         let w = (g.size().x + 16.0).max(self.st.width).max(MIN_WIDTH - 2.0 * PAD);
         let (r, _) = self.ui.allocate_exact_size(vec2(w, ITEM_H), Sense::hover());
         self.ui.painter().galley(text_pos(r.left() + 8.0, r.center().y, &g), g, self.c.popover_foreground);
+    }
+
+    /// `DropdownMenuLabel class="text-xs text-muted-foreground"`: a quieter heading (the thread status menu's "Status").
+    pub fn label_muted(&mut self, text: &str) {
+        let xs = super::text::XS;
+        let g = self.ui.painter().layout_job(job(text, xs.size, xs.line_height, weight::MEDIUM, xs.tracking_em, self.c.muted_foreground));
+        let w = (g.size().x + 16.0).max(self.st.width).max(MIN_WIDTH - 2.0 * PAD);
+        let (r, _) = self.ui.allocate_exact_size(vec2(w, ITEM_H), Sense::hover());
+        self.ui.painter().galley(text_pos(r.left() + 8.0, r.center().y, &g), g, self.c.muted_foreground);
     }
 
     /// `DropdownMenuSub`: a row with › that opens `add` beside it (hover, →, Enter). Returns what `add` returned

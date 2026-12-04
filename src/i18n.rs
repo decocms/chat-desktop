@@ -267,7 +267,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Doc", "Doc"),
     ("A fazer", "To do"),
     ("Fazendo", "Doing"),
-    ("Requer ação", "Needs action"),
+    ("Em revisão", "In review"),
     ("Feito", "Done"),
     ("Sem doc ainda.", "No doc yet."),
     ("Carregando {name}…", "Loading {name}…"),
