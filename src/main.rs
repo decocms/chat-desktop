@@ -3590,12 +3590,12 @@ impl App {
                     Some(Room { room_id: id, title, ..Default::default() })
                 }) else {
                     // no room open: the home's foot with the update card when it is up, where a room's foot has it
-                    if let Some((text, core)) = self.foot_update() {
+                    if let Some(id) = self.foot_update() {
                         let foot = panels::home_foot_rect(l, r, full.bottom(), true);
-                        if let Some(row) = panels::home_foot(ui, foot, "update_row", &self.me, Some(&text), p) {
+                        if let Some(row) = panels::home_foot(ui, foot, "update_row", &self.me, true, p) {
                             self.hits.insert("update_row".into(), row.rect);
                             if row.clicked() {
-                                self.foot_update_click(ui.ctx(), core);
+                                self.foot_update_click(&id);
                             }
                         }
                     }
