@@ -888,8 +888,7 @@ impl App {
         // the inbox's search is this room's: another room or a DM starts without it
         self.inbox_query.clear();
         self.inbox_search = false;
-        // message ids restart at 1 in each room: a pin or popup keyed by one would land on another message here
-        self.close_message_toolbar();
+        self.forget_room_messages();
         if let Some(old) = self.room.take() {
             self.cache.put(old, true);
         }

@@ -444,9 +444,11 @@ impl App {
         self.acts.pinned.is_some_and(|x| x.0 == id) || self.acts.picker.is_some_and(|x| x.0 == id) || self.acts.more.is_some_and(|x| x.0 == id)
     }
 
-    /// Lets go of the pinned toolbar and closes its popups (another room: ids are per room).
-    pub fn close_message_toolbar(&mut self) {
-        (self.acts.pinned, self.acts.picker, self.acts.more) = (None, None, None);
+    /// Another room: message ids restart at 1 in each, so whatever names one by id (the pinned toolbar, its popups, the
+    /// reply above the composer, an edit in place) would land on another message there. Lets go of all of it.
+    pub fn forget_room_messages(&mut self) {
+        (self.acts.pinned, self.acts.picker, self.acts.more, self.acts.reply) = (None, None, None, None);
+        (self.acts.editing, self.acts.edit_emoji, self.acts.return_to_composer) = (None, None, false);
     }
 
     /// Whether another message's toolbar is pinned: then a hover elsewhere brings up no second bar.
