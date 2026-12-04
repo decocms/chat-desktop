@@ -1,14 +1,25 @@
 // The decocms/chat reference the benches run on (bench.ts, mem.ts): an export of a chat checkout served by a local
 // Worker on loopback (DEV_EMAIL test identity, fresh state each start), and the helpers that seed it.
 // Test data only: no real token, no Keychain, nothing leaves 127.0.0.1.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { $ } from "bun";
 
 /** A bench's default port, its own per checkout and tool (9100…9890, step 10: the inspector takes +1000, the judge
- *  +2000), so benches in other worktrees run their own reference. `DECO_BENCH_PORT` overrides it. */
+ *  +2000), so benches in other worktrees run their own reference. `DECO_BENCH_PORT` overrides it (a port number; empty
+ *  means unset). */
 export function benchPort(root: string, tool: string): number {
-  return Number(process.env.DECO_BENCH_PORT ?? 9100 + 10 * Number(Bun.hash(`${resolve(root)}\0${tool}`) % 80n));
+  const set = process.env.DECO_BENCH_PORT?.trim();
+  if (!set) return 9100 + 10 * Number(Bun.hash(`${resolve(root)}\0${tool}`) % 80n);
+  const port = Number(set);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535 - 2000) throw new Error(`DECO_BENCH_PORT=${set}: a port in 1024…63535 (the bench also takes +1000 and +2000)`);
+  return port;
+}
+
+/** A tool's own export of the chat checkout at `gitRef` (`bench/out/web-ref-<tool>-<ref>`): tools never share one, so
+ *  one's run never rewrites another's wrangler.jsonc or .dev.vars, wipes its state, or takes its Worker for its own. */
+export function refDir(root: string, tool: string, gitRef: string): string {
+  return join(resolve(root), `bench/out/web-ref-${tool}-${gitRef.replace(/\W/g, "_")}`);
 }
 
 /** The listeners on `port`: pid, command and working directory. */
@@ -21,14 +32,23 @@ async function cwdOf(pid: string) {
 }
 const inside = (path: string, dir: string) => path === dir || path.startsWith(`${dir}/`);
 
-export type Ref = { base: string; started: boolean; ensureUp(): Promise<void>; stop(): Promise<void> };
+export type Ref = {
+  base: string;
+  started: boolean;
+  ensureUp(): Promise<void>;
+  /** Stops the Worker this run started or reused. */
+  stop(): Promise<void>;
+  /** Leaves it running for this tool's next run to reuse (`--keep`): only then is the owner file written. */
+  keep(): Promise<void>;
+};
 
 /** Exports `src` at `gitRef` into `dir` once (node_modules linked), then runs it on `port`.
  *
  *  It never uses a Worker it did not start: a port (`port`, +1000, +2000) held by anything but this checkout's own
  *  export (`dir`, by the process's working directory) fails the run, loudly. Its own Worker is reused only when this
- *  same tool kept it (`--keep`: the owner file `dir/.bench-owner-<port>` names this tool's log); its own leftovers
- *  otherwise are stopped. */
+ *  same tool kept it on purpose (`keep()`, `--keep`: the owner file `dir/.bench-owner-<port>` names this tool's log,
+ *  and a reuse consumes it); a Worker left by a run that crashed or was killed has no owner file, so it is stopped and
+ *  started fresh (state wiped). One run per export at a time: `dir/.bench-lock` holds the running bench's pid. */
 export async function startRef(o: { port: number; dir: string; src?: string; gitRef?: string; log: string; base?: string }): Promise<Ref> {
   const { port, log } = o;
   const dir = resolve(o.dir);
@@ -36,6 +56,15 @@ export async function startRef(o: { port: number; dir: string; src?: string; git
   const up = () => fetch(`${base}/api/me`).then((r) => r.ok, () => false);
   const owner = join(dir, `.bench-owner-${port}`);
   let worker: ReturnType<typeof Bun.spawn> | null = null;
+  // one run per export: another live run of this tool in this checkout would share its Worker, state and ports
+  const lock = join(dir, ".bench-lock");
+  const holder = existsSync(lock) ? Number(readFileSync(lock, "utf8")) : 0;
+  const alive = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
+  if (holder && holder !== process.pid && alive(holder)) throw new Error(`${dir} is in use by another bench run (pid ${holder}): wait for it, or stop it`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(lock, String(process.pid));
+  const unlock = () => { try { if (readFileSync(lock, "utf8") === String(process.pid)) rmSync(lock, { force: true }); } catch {} };
+  process.on("exit", unlock);
   /** wrangler leaves workerd behind when its parent dies: stop ours (this export's, by working directory) before
    *  (re)starting. Nothing outside `dir` is touched. */
   async function freePorts() {
@@ -64,6 +93,7 @@ export async function startRef(o: { port: number; dir: string; src?: string; git
     const foreign = held.filter((l) => !inside(l.cwd, dir));
     if (foreign.length) throw taken(foreign);
     reuse = held.some((l) => l.port === port) && existsSync(owner) && readFileSync(owner, "utf8") === log && (await up());
+    rmSync(owner, { force: true }); // consumed: if this run dies, its Worker is a leftover, not a kept one
     if (!reuse) await freePorts();
   }
   // A stand-in for Jev's yes/no decisions, on loopback: room apps (`apps/*.html`) pass checkEmbed's review only when
@@ -89,7 +119,6 @@ export async function startRef(o: { port: number; dir: string; src?: string; git
     const wr = join(dir, "wrangler.jsonc");
     writeFileSync(wr, readFileSync(wr, "utf8").replace(/("port": )\d+/, `$1${port}`).replace(/127\.0\.0\.1:\d+/g, `127.0.0.1:${port}`));
     await $`bun run build:mcp`.cwd(dir).quiet();
-    rmSync(owner, { force: true });
     // wrangler itself (no sh in between), so a kill reaches it and it stops its workerd; own inspector port: another
     // wrangler dev (the chat checkout's own) may hold the default 9229
     worker = Bun.spawn([join(dir, "node_modules/.bin/wrangler"), "dev", "--local", "--ip", "127.0.0.1", "--port", String(port), "--inspector-port", String(port + 1000)], {
@@ -101,7 +130,6 @@ export async function startRef(o: { port: number; dir: string; src?: string; git
     const foreign = (await listeners(port)).filter((l) => !inside(l.cwd, dir));
     if (foreign.length) (worker?.kill(), await freePorts().catch(() => {}));
     if (foreign.length) throw taken(foreign);
-    writeFileSync(owner, log); // this tool's: a later run of it may reuse it (--keep)
   }
   let started = false;
   if (!reuse && !(o.base && (await up()))) {
@@ -121,13 +149,18 @@ export async function startRef(o: { port: number; dir: string; src?: string; git
     base, started,
     /** Something else on the machine may kill our workerd mid-run: start it again on the same state (seeded rooms stay). */
     async ensureUp() {
-      if (!worker) return;
+      if (!started && !reuse) return; // an origin given by hand (o.base): not ours to restart
       for (let i = 0; i < 30; i++) if (await up()) return; else await Bun.sleep(1000); // a reload comes back by itself
       console.log("reference Worker went away: restarting it");
       await startWorker();
     },
     async stop() {
       if (started || reuse) (worker?.kill(), await freePorts(), rmSync(owner, { force: true }));
+      unlock();
+    },
+    async keep() {
+      if (started || reuse) writeFileSync(owner, log);
+      unlock();
     },
   };
 }
@@ -236,7 +269,11 @@ export async function desktopBin(root: string, out: string): Promise<string> {
   mkdirSync(out, { recursive: true });
   for (let i = 0; i < 3; i++) {
     await $`cargo build`.cwd(tree).quiet();
-    copyFileSync(built, copy); // at once: another worktree's build may replace `built` any moment
+    // at once (another worktree's build may replace `built` any moment), to a new file renamed into place: a binary
+    // overwritten in place keeps macOS's cached code signature of the old one, and Apple Silicon kills it at launch
+    const tmp = `${copy}.${process.pid}.tmp`;
+    copyFileSync(built, tmp);
+    renameSync(tmp, copy);
     const from = builtFrom(copy);
     if (from === tree) return copy;
     console.log(`${built} is ${from ?? "an unknown checkout"}'s build, not this checkout's: compiling this one`);

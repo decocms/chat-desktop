@@ -4861,22 +4861,28 @@ impl App {
         }
         let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == view_epic).collect();
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.background).inner_margin(Margin::symmetric(24, 0)))
+            .frame(Frame::new().fill(p.background))
             .show(ui, |ui| {
-                self.hits.insert("messages".into(), ui.max_rect());
+                // web [data-room-chat]: the scroller spans the column and its px-6 is inside it, so the (floating) bar
+                // runs in the 24 pt gutter beside the rows, never over their time, reactions or hover toolbar
+                self.hits.insert("messages".into(), ui.max_rect().shrink2(vec2(24.0, 0.0)));
                 let anchor_key = (room.room_id.clone(), view_epic.clone());
                 let mut anchor_seen = None;
                 let mut older_near = false;
                 let mut first: Option<(i64, f32)> = None;
                 let jumping = reveal.is_some() || self.to_bottom;
                 let mut revealed = false;
-                let mut area = egui::ScrollArea::vertical().id_salt("messages").auto_shrink(false).stick_to_bottom(true);
+                let mut area = egui::ScrollArea::vertical()
+                    .id_salt("messages")
+                    .auto_shrink(false)
+                    .stick_to_bottom(true)
+                    .content_margin(Margin { left: 24, right: 24, top: 0, bottom: 0 });
                 if let Some(y) = self.msg_offset.take() {
                     area = area.vertical_scroll_offset(y);
                 }
                 let out = area
                     .show(ui, |ui| {
-                        // the rows fill the column, as the web's articles fill [data-room-chat] px-6 (the bars float)
+                        // the rows fill the column inside the gutters, as the web's articles fill [data-room-chat] px-6
                         let row_w = ui.available_width();
                         ui.set_max_width(row_w);
                         ui.spacing_mut().item_spacing.y = 0.0;

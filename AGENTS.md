@@ -823,7 +823,7 @@ tools and the /mcp fallbacks need the CLI (room files: apps, `$file` data, load 
 ```bash
 DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --label <name> [--only <state|check>,…] [--no-checks]
 ```
-- Exports the checkout's HEAD to `bench/out/web-ref` (the live protocol needs a `main` of Nov 29 or later: an older
+- Exports the checkout's HEAD to `bench/out/web-ref-bench-HEAD` (the live protocol needs a `main` of Nov 29 or later: an older
   export has no person scope, `msgEdit` or `unread`), runs it on a port of this checkout's own (DEV_EMAIL test identity, fresh
   state each run), seeds two test rooms (messages, an agent, a pinned thread with tasks, 12 more threads in each status with task
   progress so the sidebar stops at "Ver mais", docs) and mints a local agent
@@ -831,7 +831,7 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
   the desktop runs live with them (`VIBEBOOK_HOME`, `DECO_PERSON_FILE`). No real token, no Keychain.
   `DECO_BENCH_PORT` picks the port; `DECO_BENCH_REF` exports another ref than HEAD
   (e.g. `origin/main` while the checkout sits on an older branch: when its dependencies differ, the UI build fails;
-  replace the export's `node_modules` link with `bun install` in `bench/out/web-ref-<ref>`). Chromium runs with fake media devices (no OS prompts).
+  replace the export's `node_modules` link with `bun install` in `bench/out/web-ref-<tool>-<ref>`). Chromium runs with fake media devices (no OS prompts).
 - Visual: 15 states (main/epic × light/dark, doc closed, narrow, People pane light/dark, agent picker open light/dark,
   Adicionar agent step 1/2 light/dark and its other ways: `addagent*`, ana's "avatar" with Claude Code and Codex versions and a second
   computer seen 29 min ago, its `machines.seen_at` moved back in the local D1) captured from both at the same
@@ -872,13 +872,21 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
   - Port: each tool takes a port of this checkout's own (`benchPort`: 9100–9890 by a hash of the checkout's path and
     the tool, the inspector at +1000 and the decisions stand-in at +2000), or `DECO_BENCH_PORT`. A bench never uses a
     Worker it did not start: when anything else holds one of the three ports (another worktree's bench, a chat
-    checkout's `wrangler dev`), the run fails at once, naming the process and its directory; set `DECO_BENCH_PORT` to a
-    free port. Its own leftovers (processes whose working directory is this checkout's export) are stopped and
-    restarted; the one it reuses is the Worker the same tool kept with `--keep` (`bench/out/web-ref-*/.bench-owner-<port>`).
+    checkout's `wrangler dev`), the run fails at once, naming the process and its directory; set `DECO_BENCH_PORT` (a
+    port number) to a free port.
+  - Export: each tool has its own (`refDir`: `bench/out/web-ref-<tool>-<ref>`), so two tools never rewrite each
+    other's `wrangler.jsonc` / `.dev.vars`, wipe each other's state or take each other's Worker for their own; a new
+    one links the chat checkout's `node_modules` (stale ones fail the UI build: `bun install` in the export). One run
+    per export at a time (`.bench-lock`, the run's pid; a live holder fails the next run).
+  - Reuse: only a Worker the same tool kept on purpose (`--keep` → `ref.keep()` writes `.bench-owner-<port>` in the
+    export; the next run consumes it). A Worker left by a crashed or killed run has no owner file: it is stopped
+    (only processes whose working directory is this export) and started fresh, its state wiped.
   - Binary: a shared `CARGO_TARGET_DIR` keeps a fresh build per checkout but links `debug/deco-chat-desktop` to the
     last one compiled, so `cargo build` can report "up to date" and leave another worktree's binary there. The binary
     embeds the checkout it was built from (`BUILD_TREE` in src/main.rs, `deco-build-tree=<path>;`); the benches build,
-    copy it for the run (`bench/out/<tool>-bin/deco-chat-desktop`, one per tool: no other build overwrites it mid-run) and check that copy, and when it is
+    copy it for the run (`bench/out/<tool>-bin/deco-chat-desktop`, one per tool: no other build overwrites it mid-run;
+    written to a new file and renamed into place, since a binary overwritten in place keeps macOS's cached signature
+    of the old one and Apple Silicon kills it at launch) and check that copy, and when it is
     another checkout's they touch src/main.rs so cargo compiles this one (`desktopBin`). `DECO_BIN` names a binary of
     your own instead (a warning when it is another checkout's).
 

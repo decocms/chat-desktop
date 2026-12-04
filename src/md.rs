@@ -896,8 +896,8 @@ fn next_span(s: &str) -> Option<(usize, std::ops::Range<usize>, usize, Span)> {
 }
 
 fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32>, p: &Palette) {
-    // the web's tracking (-0.005em, inherited)
-    let base = |font: FontId, color: Color32| TextFormat { font_id: font, color, line_height: lh, extra_letter_spacing: ds::text::SM.tracking_em * size, ..Default::default() };
+    // the web's tracking: each size's own (RichNodes: headings text-xl/lg/base, tables text-sm, code text-xs)
+    let base = |font: FontId, color: Color32| TextFormat { font_id: font, color, line_height: lh, extra_letter_spacing: ds::tracking_px(size), ..Default::default() };
     let normal = if bold { semibold(size) } else { FontId::proportional(size) };
     let mut rest = line;
     while !rest.is_empty() {

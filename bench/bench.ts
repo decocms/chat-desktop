@@ -14,7 +14,7 @@
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { benchPort, desktopBin, startRef, seeder, say } from "./ref";
+import { benchPort, desktopBin, refDir, startRef, seeder, say } from "./ref";
 
 const ROOT = resolve(import.meta.dir, "..");
 const args = process.argv.slice(2);
@@ -26,7 +26,7 @@ const PORT = benchPort(ROOT, "bench");
 const WEB_REF = process.env.DECO_BENCH_REF ?? "HEAD";
 const WEB_SRC = process.env.DECO_BENCH_WEB;
 // our own copy of the web at the checkout's HEAD (or DECO_BENCH_REF)
-const REF = join(ROOT, WEB_REF === "HEAD" ? "bench/out/web-ref" : `bench/out/web-ref-${WEB_REF.replace(/\W/g, "_")}`);
+const REF = refDir(ROOT, "bench", WEB_REF);
 mkdirSync(OUT, { recursive: true });
 
 // ---------- reference Worker ----------
@@ -1240,7 +1240,7 @@ if (!args.includes("no-checks") && !args.includes("--no-checks"))
   }
 await browser.close();
 // wrangler leaves workerd running when its parent dies: stop whatever we started on our port
-if (!args.includes("--keep")) await ref.stop(); // --keep: leave it up to inspect
+await (args.includes("--keep") ? ref.keep() : ref.stop()); // --keep: leave it up to inspect (and for the next run)
 
 // ---------- score ----------
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);

@@ -9,7 +9,7 @@
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { benchPort, desktopBin, startRef, seeder, say } from "./ref";
+import { benchPort, desktopBin, refDir, startRef, seeder, say } from "./ref";
 
 const ROOT = resolve(import.meta.dir, "..");
 const OUT = join(ROOT, "bench/out/folders");
@@ -17,10 +17,10 @@ const PORT = benchPort(ROOT, "folders");
 const GIT_REF = process.env.DECO_BENCH_REF ?? "origin/main"; // folders landed on the web after the bench's usual HEAD
 mkdirSync(OUT, { recursive: true });
 const ref = await startRef({
-  port: PORT, dir: join(ROOT, `bench/out/web-ref-${GIT_REF.replace(/\W/g, "_")}`), src: process.env.DECO_BENCH_WEB, gitRef: GIT_REF, log: join(OUT, "worker.log"),
+  port: PORT, dir: refDir(ROOT, "folders", GIT_REF), src: process.env.DECO_BENCH_WEB, gitRef: GIT_REF, log: join(OUT, "worker.log"),
 });
 const { base } = ref;
-const webDir = join(ROOT, `bench/out/web-ref-${GIT_REF.replace(/\W/g, "_")}`);
+const webDir = refDir(ROOT, "folders", GIT_REF);
 const { chromium } = createRequire(join(webDir, "package.json"))("playwright") as typeof import("playwright");
 const browser = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
 const PT = { locale: "pt-BR", timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone };
@@ -113,5 +113,5 @@ const landed = after.books.find((b: any) => b.id === loose)?.rail_folder === FOL
 console.log("probe:", verdict ?? `(no verdict) ${out.slice(-400)}`);
 console.log("server /api/me: Avulsa in Clientes =", landed, JSON.stringify(after.books.map((b: any) => [b.title, b.position, b.rail_folder ?? null])));
 await browser.close();
-if (!process.argv.includes("--keep")) await ref.stop();
+await (process.argv.includes("--keep") ? ref.keep() : ref.stop());
 process.exit(landed && verdict?.includes('"pass":true') ? 0 : 1);

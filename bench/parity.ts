@@ -19,7 +19,7 @@
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { benchPort, desktopBin, startRef, seeder, say } from "./ref";
+import { benchPort, desktopBin, refDir, startRef, seeder, say } from "./ref";
 import { CHECKS, type ParityCheck } from "./parity.checks";
 import { compareInPage, type Compared } from "./parity.compare";
 // types only (erased when run): playwright itself comes from the web checkout, by createRequire below
@@ -45,7 +45,7 @@ const GIT_REF = process.env.DECO_BENCH_REF ?? "origin/main";
 mkdirSync(OUT, { recursive: true });
 
 // ---------- reference Worker and its seed ----------
-const webDir = join(ROOT, `bench/out/web-ref-${GIT_REF.replace(/\W/g, "_")}`);
+const webDir = refDir(ROOT, "parity", GIT_REF);
 const ref = await startRef({ port: PORT, dir: webDir, src: process.env.DECO_BENCH_WEB, gitRef: GIT_REF, log: join(ROOT, "bench/out/parity-worker.log") });
 const { base } = ref;
 const { chromium } = createRequire(join(webDir, "package.json"))("playwright") as typeof Playwright;
@@ -77,8 +77,13 @@ if (!seed || seed.v !== SEED_V || !(await rooms()).some((b: any) => b.id === see
   // between them and ana's message, which gives hers its header
   const BIA = "bia@example.test";
   const as = (email?: string) => ({ origin: base, "content-type": "application/json", ...(email ? { cookie: `dev_as=${email}` } : {}) });
-  await fetch(`${base}/api/books/${room}/members`, { method: "POST", headers: as(), body: JSON.stringify({ email: BIA }) });
-  await fetch(`${base}/api/books/${room}/invite`, { method: "POST", headers: as(BIA), body: JSON.stringify({ yes: true }) });
+  // a failed step throws before the seed file is written, so the next run seeds again
+  const must = async (what: string, r: Promise<Response>) => {
+    const res = await r;
+    if (!res.ok) throw new Error(`parity seed: ${what}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
+  };
+  await must("add bia", fetch(`${base}/api/books/${room}/members`, { method: "POST", headers: as(), body: JSON.stringify({ email: BIA }) }));
+  await must("bia accepts", fetch(`${base}/api/books/${room}/invite`, { method: "POST", headers: as(BIA), body: JSON.stringify({ yes: true }) }));
   const ctxB = await browser.newContext(PT);
   await ctxB.addCookies([{ name: "dev_as", value: BIA, url: base }]);
   await seeder(base, await ctxB.newPage()).commands(room, [say("main", "Pode mandar.")]);
@@ -198,7 +203,7 @@ for (const c of checks)
     console.log(`${row.pass ? "pass" : row.known ? "known" : "FAIL"}  ${c.name} ${theme}  web ${row.web}  desk ${row.desk}  Δ ${row.dSize}  at ${row.at}  ${row.mismatch}  ${why}`);
   }
 await browser.close();
-if (!process.argv.includes("--keep")) await ref.stop();
+await (process.argv.includes("--keep") ? ref.keep() : ref.stop());
 
 const failed = rows.filter((r) => !r.pass && !r.known).length;
 const known = rows.filter((r) => !r.pass && r.known).length;
