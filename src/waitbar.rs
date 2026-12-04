@@ -10,7 +10,7 @@
 //! thread or quit). Aprovar / Devolver are the room's `task.status`. Every wait in /api/me is the reader's own, so
 //! Feito only ever shows to the person the wait is for. Not on the home (its workspace has its own item actions).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, FontId, Frame, Key, Margin, Rect, Sense, Stroke, Vec2, pos2, vec2};
@@ -118,6 +118,16 @@ pub struct Undo {
     pub at: Instant,
 }
 
+/// A wait write on its way (web: a command's `sending`, a resolve's commit).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sent {
+    /// ✓ Feito's `/api/waits/resolve`: the wait is off the bar already; a refusal brings it back.
+    Resolve,
+    /// Aprovar / Devolver: the bar stays, busy ("Enviando…"), until it lands (then the wait leaves) or is refused
+    /// (then the error shows on it).
+    Command,
+}
+
 /// The bar's state across frames.
 #[derive(Default)]
 pub struct WaitBar {
@@ -131,10 +141,11 @@ pub struct WaitBar {
     pub undo: Option<Undo>,
     /// The focused action (↑/↓, Enter).
     focus_at: usize,
-    /// The command or resolve on its way (room/ref): a refusal brings the wait back.
-    pub sending: Option<String>,
-    /// "Não deu pra enviar. Tente de novo."
-    failed: bool,
+    /// The writes on their way, by wait (room/ref): each answer is its own wait's (a Feito's resolve and another
+    /// wait's Aprovar can be in flight together).
+    pub sending: HashMap<String, Sent>,
+    /// The wait whose command the server refused: "Não deu pra enviar. Tente de novo." on its open bar (web failed).
+    failed: Option<String>,
     /// DECO_WAITBAR read (at the first wait shown).
     env_done: bool,
     /// Under a probe: what the bar did, and when (the interaction checks' verdicts read it).
@@ -146,14 +157,23 @@ impl WaitBar {
     pub fn keep_listed(&mut self, waits: &[Wait]) {
         let listed: HashSet<String> = waits.iter().map(|w| key(&w.book_id, &w.r#ref)).collect();
         let held = self.undo.as_ref().map(|u| u.key.clone());
-        let sending = self.sending.clone();
-        self.done.retain(|k| listed.contains(k) || Some(k) == held.as_ref() || Some(k) == sending.as_ref());
+        self.done.retain(|k| listed.contains(k) || Some(k) == held.as_ref() || self.sending.contains_key(k));
     }
 
-    /// A write for `k` failed: the wait comes back with the error.
-    pub fn refused(&mut self, k: &str) {
-        self.done.remove(k);
-        self.failed = true;
+    /// The write for `k` answered (web runWait / Composer resolved): a command that landed takes the wait off; one
+    /// refused shows the error on the bar, still open; a refused resolve brings the wait back (the web shows no error
+    /// for it either: Composer's commit only drops it from doneHere).
+    pub fn answered(&mut self, k: &str, ok: bool) {
+        match (self.sending.remove(k), ok) {
+            (Some(Sent::Command), true) => {
+                self.done.insert(k.to_string());
+            }
+            (Some(Sent::Command), false) => self.failed = Some(k.to_string()),
+            (Some(Sent::Resolve), false) => {
+                self.done.remove(k);
+            }
+            (Some(Sent::Resolve), true) | (None, _) => {}
+        }
     }
 
     /// `DECO_WAITBAR=open` (the parity check): the first pill shown opens, once.
@@ -274,24 +294,47 @@ impl App {
     pub(crate) fn wait_commit(&mut self) {
         let Some(u) = self.wbar.undo.take() else { return };
         self.wait_trace(format!("send resolve {}", u.r#ref));
-        self.wbar.sending = Some(u.key.clone());
         let body = json!({"book_id": u.book_id, "ref": u.r#ref, "thread": u.thread});
-        if !self.person_write("wait_resolve", u.key, move |pe| pe.api_post("/api/waits/resolve", body)) {
-            self.wbar.sending = None;
+        self.wait_send(u.key, Sent::Resolve, "wait_resolve", move |pe| pe.api_post("/api/waits/resolve", body));
+    }
+
+    /// A wait's write, as the person. Its answer names its wait (`{key, error?}`), so writes in flight together each
+    /// settle their own. `nav.busy` is left as it was: the bar has its own busy state, and another panel's write on its
+    /// way must not be re-enabled by this one's answer.
+    fn wait_send(&mut self, k: String, how: Sent, kind: &'static str, f: impl FnOnce(&mut crate::person::Person) -> anyhow::Result<Value> + Send + 'static) {
+        let busy = self.nav.busy;
+        let key = k.clone();
+        let sent = self.person_write(kind, k.clone(), move |pe| {
+            Ok(match f(pe) {
+                Ok(_) => json!({"key": key}),
+                Err(e) => json!({"key": key, "error": e.to_string()}),
+            })
+        });
+        self.nav.busy = busy;
+        if sent {
+            self.wbar.sending.insert(k, how);
+        } else if how == Sent::Resolve {
+            // not sent (a check that doesn't write): the wait is not left hidden for a resolve that never goes
+            self.wbar.done.remove(&k);
         }
     }
 
-    /// A wait write answered (panels.rs nav_frame): a refusal brings the wait back.
+    /// A wait write answered (panels.rs nav_frame). An Err here is the person's session itself (no login): every
+    /// wait write on its way went through it, so each is refused.
     pub(crate) fn wait_wrote(&mut self, r: Result<Value, String>) {
-        self.nav.busy = false;
-        let Some(k) = self.wbar.sending.take() else { return };
-        self.wait_trace(match &r {
-            Ok(_) => "landed".into(),
-            Err(e) => format!("failed {e}"),
+        let (keys, error) = match &r {
+            Ok(v) => (v["key"].as_str().map(String::from).into_iter().collect(), v["error"].as_str().map(String::from)),
+            Err(e) => (self.wbar.sending.keys().cloned().collect::<Vec<_>>(), Some(e.clone())),
+        };
+        self.wait_trace(match &error {
+            None => "landed".into(),
+            Some(e) => format!("failed {e}"),
         });
-        if let Err(e) = r {
+        if let Some(e) = &error {
             eprintln!("error: wait: {e}");
-            self.wbar.refused(&k);
+        }
+        for k in keys {
+            self.wbar.answered(&k, error.is_none());
         }
     }
 
@@ -332,7 +375,7 @@ impl App {
         if resp.clicked() {
             if let Some((room, thread)) = self.wait_scope() {
                 let scope = format!("{room}:{thread}");
-                (self.wbar.opened, self.wbar.chat_in, self.wbar.focus_at, self.wbar.failed) = (Some(scope), None, 0, false);
+                (self.wbar.opened, self.wbar.chat_in, self.wbar.focus_at) = (Some(scope), None, 0);
             }
         }
     }
@@ -376,8 +419,10 @@ impl App {
         let list = actions(w);
         let n = list.len();
         let mut chose: Option<usize> = None;
-        let busy = self.wbar.sending.is_some();
-        if !busy && ui.ctx().memory(|m| m.focused().is_none()) {
+        let k = self.room_id.as_deref().map(|r| key(r, &w.r#ref)).unwrap_or_default();
+        let busy = self.wbar.sending.contains_key(&k);
+        // its keys only when nothing else has them: a text field, a dialog, a menu or popup, ⌘K, the switcher
+        if !busy && !self.keys_elsewhere(ui.ctx()) {
             let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
             ui.input_mut(|i| {
                 if let Some(k) = keys.iter().take(n).position(|&k| i.consume_key(egui::Modifiers::NONE, k)) {
@@ -454,8 +499,12 @@ impl App {
                     }
                 }
             });
-            if self.wbar.failed {
-                ui.label(egui::RichText::new(tr("Não deu pra enviar. Tente de novo.")).size(14.0).color(p.destructive));
+            // web: "Enviando…" (text-xs muted) while its command is on its way, the error (text-xs destructive) after
+            if busy {
+                ui.label(egui::RichText::new(tr("Enviando…")).size(12.0).color(p.muted_fg));
+            }
+            if self.wbar.failed.as_deref() == Some(k.as_str()) {
+                ui.label(egui::RichText::new(tr("Não deu pra enviar. Tente de novo.")).size(12.0).color(p.destructive));
             }
             // text-xs on its 16 px line
             let hint = ui.fonts_mut(|f| f.layout_no_wrap(tr("1–9 escolhe · Enter confirma · Esc escreve").to_string(), FontId::proportional(12.0), p.muted_fg));
@@ -476,7 +525,7 @@ impl App {
     fn wait_act(&mut self, w: &Wait, a: Action) {
         let Some((room, thread)) = self.wait_scope() else { return };
         let k = key(&room, &w.r#ref);
-        self.wbar.failed = false;
+        self.wbar.failed = None;
         match a.effect {
             Effect::Compose => {
                 // Responder: a reply to the message that waits (m, b), else a message in the thread
@@ -499,15 +548,12 @@ impl App {
                 }
             }
             Effect::Command(cmd) => {
+                // web runWait: the bar stays (busy) until the room answers; the wait leaves once it lands
                 self.wait_commit();
-                self.wbar.done.insert(k.clone());
-                self.wbar.sending = Some(k);
                 let book = room.clone();
-                let what = cmd["t"].as_str().unwrap_or("command").to_string();
+                let what = cmd["t"].as_str().unwrap_or("command");
                 self.wait_trace(format!("send {what} {}", cmd["status"].as_str().unwrap_or("")));
-                if !self.person_write("wait_command", what, move |pe| pe.command(&book, cmd).map(|_| Value::Null)) {
-                    self.wbar.sending = None;
-                }
+                self.wait_send(k, Sent::Command, "wait_command", move |pe| pe.command(&book, cmd).map(|_| Value::Null));
             }
         }
     }
@@ -553,7 +599,31 @@ mod tests {
         b.done.insert(key("r1", "m3"));
         b.keep_listed(&[w("m2", "main", 0)]);
         assert_eq!(b.done.len(), 1, "m3 left /api/me: nothing to hide");
-        b.refused(&key("r1", "m2"));
-        assert!(b.done.is_empty() && b.failed, "a refusal brings it back, with the error");
+        b.sending.insert(key("r1", "m2"), Sent::Resolve);
+        b.answered(&key("r1", "m2"), false);
+        assert!(b.done.is_empty() && b.sending.is_empty(), "a refused resolve brings it back");
+    }
+
+    #[test]
+    fn writes_in_flight_together_settle_their_own_wait() {
+        // Feito on m2 (its window closing as Aprovar goes), Aprovar on tk9: both on their way
+        let mut b = WaitBar::default();
+        let (m, t) = (key("r1", "m2"), key("r1", "tk9"));
+        b.done.insert(m.clone());
+        b.sending.insert(m.clone(), Sent::Resolve);
+        b.sending.insert(t.clone(), Sent::Command);
+        assert!(!b.done.contains(&t), "a command's wait stays on the bar (busy) until it lands");
+        b.keep_listed(&[w("m2", "main", 0), w("tk9", "main", 0)]);
+        assert!(b.done.contains(&m), "in flight: still hidden");
+        b.answered(&t, false);
+        assert_eq!(b.failed.as_deref(), Some(t.as_str()), "the error on the command's own bar");
+        assert!(b.done.contains(&m) && b.sending.contains_key(&m), "the other write untouched");
+        b.answered(&m, true);
+        assert!(b.sending.is_empty() && b.done.contains(&m), "the resolve landed: hidden until /api/me drops it");
+        b.keep_listed(&[w("tk9", "main", 0)]);
+        assert!(b.done.is_empty(), "m2 left /api/me; tk9 was never hidden");
+        b.sending.insert(t.clone(), Sent::Command);
+        b.answered(&t, true);
+        assert!(b.done.contains(&t), "a command that landed takes its wait off");
     }
 }

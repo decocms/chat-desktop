@@ -59,7 +59,9 @@ const seedFile = join(ROOT, "bench/out/parity-seed.json");
 const WAITS_THREAD = "5a175e00";
 let seed: { room: string; waits?: string; home: string; personFile: string; threads?: string[] } | null = existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, "utf8")) : null;
 const rooms = async () => ((await (await fetch(`${base}/api/me`)).json()) as any).books ?? [];
-if (!seed || !seed.waits || !seed.threads || !(await rooms()).some((b: any) => b.id === seed!.room)) {
+// reseeded when a room it names is gone (a fresh Worker), the waits room included
+const seeded = async () => { const ids = new Set((await rooms()).map((b: any) => b.id)); return !!seed?.waits && !!seed.threads && ids.has(seed.room) && ids.has(seed.waits); };
+if (!(await seeded())) {
   const ctx0 = await browser.newContext(PT);
   await ctx0.addCookies([{ name: "vb_lang", value: "pt", url: base }]);
   const page0 = await ctx0.newPage();
@@ -79,11 +81,17 @@ if (!seed || !seed.waits || !seed.threads || !(await rooms()).some((b: any) => b
   const waits = await newRoom("Sala da espera");
   await commands(waits, [{ t: "epic", id: WAITS_THREAD, title: "Resumo pro time" }, { t: "task.add", epic: WAITS_THREAD, title: "Revisar o resumo antes de enviar pro time" }]);
   const me = (await (await fetch(`${base}/api/me`)).json()) as any;
-  const got = await page0.evaluate(async ({ room, thread }) => {
-    const r = await fetch("/api/rpc", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "room.get", params: { room, thread } }) });
-    return ((await r.json()) as any).result;
-  }, { room: waits, thread: WAITS_THREAD });
-  const task = got.epics.find((e: any) => e.id === WAITS_THREAD).tasks[0].id;
+  // the task just added, by room.get (retried a moment: the room's answer may come before its epics show it)
+  let task: string | undefined;
+  for (let i = 0; i < 20 && !task; i++) {
+    const got = await page0.evaluate(async ({ room, thread }) => {
+      const r = await fetch("/api/rpc", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "room.get", params: { room, thread } }) });
+      return ((await r.json()) as any).result;
+    }, { room: waits, thread: WAITS_THREAD });
+    task = got?.epics?.find((e: any) => e.id === WAITS_THREAD)?.tasks?.[0]?.id;
+    if (!task) await Bun.sleep(250);
+  }
+  if (!task) throw new Error(`seed: no task in the waits room's thread ${WAITS_THREAD} after task.add (room.get, 5 s)`);
   await commands(waits, [{ t: "task.assign", id: task, owner: me.email }, { t: "task.status", id: task, status: "review" }]);
   const person = (await agentToken("person offline_access").catch(() => null)) ?? { access_token: token };
   const home = join(ROOT, "bench/out/parity-home");
