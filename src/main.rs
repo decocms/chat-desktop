@@ -50,6 +50,8 @@ mod outbox;
 mod palette;
 mod blur;
 mod bridge;
+#[cfg(feature = "calls")]
+mod call;
 mod switcher;
 mod convos;
 mod panel;
@@ -6668,6 +6670,15 @@ fn main() -> eframe::Result {
         // or started later, drops its rail and doesn't write them back (rooms::signed_out)
         rooms::sign_out(me.as_deref());
         println!("ok");
+        return Ok(());
+    }
+    // `deco-chat-desktop call-engine` (cargo feature `calls` only): builds an SFU-shaped PeerConnection, prints its offer.
+    #[cfg(feature = "calls")]
+    if args.len() == 2 && args[1] == "call-engine" {
+        if let Err(e) = call::engine_check() {
+            println!("erro: {e:#}");
+            std::process::exit(1);
+        }
         return Ok(());
     }
     if args.len() == 5 && args[1] == "post" {

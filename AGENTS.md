@@ -648,6 +648,14 @@ In this repo:
   (`reload_changed_apps`, no request of its own). Not live (/mcp polling): no file list, so no reload until reopened.
   "▶ Abrir" stays only when fetching or building the embed fails. Bench states `docapp-light`/`docapp-dark`. Every doc, with
   dashboards or embedded apps too, opens at half the room. Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
+- Calls (spike, cargo feature `calls`, off by default: normal and release builds don't have it): LiveKit's `libwebrtc`
+  crate (Google libwebrtc) as the WebRTC engine, for the Cloudflare Realtime SFU (no LiveKit server). `src/call.rs` is
+  only `deco-chat-desktop call-engine` (builds an SFU-shaped PeerConnection, prints its offer); `examples/call_loopback.rs`
+  connects two PeerConnections in one process and checks that audio flows (synthetic tone or `--wav`; the real mic only
+  with `--mic`) and that the APM cancels echo (`--apm`). `build.rs` adds `-ObjC` on macOS for it; Windows needs
+  `RUSTFLAGS=-C target-feature=+crt-static`; Linux needs clang ≥ 21 (`CC`/`CXX`) and glib headers. The build downloads
+  the prebuilt libwebrtc (110–280 MB zip from livekit/rust-sdks releases) into the target dir. `.github/workflows/calls.yml`
+  runs it on the three systems.
 
 ## Known limits (v0.1)
 - Without a person session reads go through `/mcp` with the CLI session (40 newest messages, no receipts/acks/presence).
@@ -800,6 +808,7 @@ LANG=en_US.UTF-8 cargo run                            # English UI (pt-BR when t
 DECO_ORIGIN=http://127.0.0.1:8797 DECO_NO_BROWSER=1 cargo run -- post-me …  # against a local chat Worker
 DECO_PERSON_FILE=/tmp/p.json DECO_ORIGIN=… cargo run   # live as the person from that file session
 DECO_LIVE=0 cargo run                                  # force /mcp polling
+cargo run --release --features calls --example call_loopback -- --secs 15 --apm   # calls spike: two peers, audio + APM
 cargo test
 ```
 Keep `cargo build` warning-free and `cargo test` green.
