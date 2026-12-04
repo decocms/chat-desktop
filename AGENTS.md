@@ -203,8 +203,9 @@ In this repo:
   chip view). A person's message renders the marks (`md::person`: inlineMarks.ts + project.ts `human`: bold, italic,
   `__underline__`, strikethrough, `code`, quotes and ``` blocks).
 - `src/outbox.rs`: the web's optimistic send (composer/outbox.ts + drafts.ts deliver). Enter empties the box and the
-  message shows at once at the end of its thread ("enviando…" under it) until the room's copy with the same
-  `client_id` takes its place. The room answers by that id (live.rs: the `msg` command's room.command answer, `Out::Sent`); no
+  message pops in at once at the end of its thread (arrive.rs, the web's `row-arrive`: 360 ms ease-out-quint, height
+  from 0, fade, 96 % → 100 %), faded to 55 % while it goes (no words), until the room's copy with the same `client_id`
+  takes its place and fades back to whole (200 ms). Any live append of up to 3 rows pops in the same way. The room answers by that id (live.rs: the `msg` command's room.command answer, `Out::Sent`); no
   copy 10 s after an ok = "unconfirmed". A failure that may not have landed (offline, lost answer, conflict) stays as
   "Não enviada · Tentar de novo · Apagar" (retry = same client_id: never a duplicate; a new one after an idempotency
   conflict), retried once by itself when the room is live again; a refusal for good (blocked, invalid) goes back to an
