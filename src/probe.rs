@@ -261,6 +261,8 @@ impl Probe {
             "people_copy_invite" => Some([tap("people_button"), wait(3), tap("target_copy"), wait(3)].concat()),
             // the rail's search button hovered: its tooltip (ds/tooltip.rs: right, 8, "Buscar (⌘K)")
             "rail_search_tooltip" => Some([vec![Step::Hover("rail_search")], wait(4)].concat()),
+            // the last message's seen faces hovered: "Visto por" (live_ui.rs seen_popover)
+            "seen_popover" => Some([vec![Step::Hover("receipt")], wait(6)].concat()),
             "agent_hover_card" => Some([tap("people_button"), wait(3), vec![Step::Hover("agent_presence")], wait(6)].concat()),
             "card_set_state" => Some([tap("card_set"), wait(4)].concat()),
             // jump.rs: a reply's quote goes to the message it answers; a `#m<id>` link (DECO_PROBE_MSG, set at the
@@ -272,6 +274,8 @@ impl Probe {
             // the room inbox's states, for screenshots (DECO_PROBE + DECO_SCREENSHOT): Fixados open, the search open,
             // a thread's status menu (with DECO_EPIC)
             "pins_open" => Some([tap("pins_toggle"), wait(2)].concat()),
+            // the chat's notice rows (notices.rs), the deploy's and the issues' opened by a click
+            "notices_open" => Some([tap("notice_deploy"), wait(3), tap("notice_issue"), wait(3)].concat()),
             "inbox_search_open" => Some([tap("room_search"), wait(2)].concat()),
             "status_menu" => Some([tap("status_pill"), wait(2)].concat()),
             // the DS dialog with its description (ds/dialog.rs), left open for the picture
