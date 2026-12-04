@@ -16,7 +16,7 @@ use crate::md::semibold;
 use crate::probe::{Step, key, steps, text, wait};
 use crate::theme::Palette;
 use crate::i18n::{tr, trf};
-use crate::{App, Cmd, View, person};
+use crate::{App, Cmd, View, live_ui, person};
 use crate::ds::tooltip::{DsTooltip, Side, Tip};
 use egui::{Color32, FontId, Frame, Key, Margin, Modifiers, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
@@ -37,6 +37,8 @@ pub const WRITES: [&str; 14] = ["msg", "react", "msg.edit", "msg.delete", "epic"
 /// What the room's writes keep between frames.
 #[derive(Default)]
 pub struct Acts {
+    /// "Histórico da mensagem" open on this message (the room owner's, web MessageActions `showingHistory`).
+    pub history: Option<i64>,
     /// The message the composer answers (its quote card above the field); the next send carries `reply_to`.
     pub reply: Option<i64>,
     /// Your message being edited in place, and its text.
@@ -94,7 +96,7 @@ pub fn probe_writes(name: &str) -> bool {
 }
 
 /// The message a write check aims at (the bench posts it just before): `DECO_PROBE_MSG`.
-fn probe_msg() -> Option<i64> {
+pub fn probe_msg() -> Option<i64> {
     std::env::var("DECO_PROBE_MSG").ok()?.parse().ok()
 }
 
@@ -248,6 +250,8 @@ impl App {
             (!mine && can_thread, "thread", thread_tip),
             (!mine && can_edit, "edit", tr("Editar mensagem")),
             (true, "link", tr("Copiar link")),
+            // the room owner's, on a message edited or deleted (web Message.svelte `history`)
+            (owner && (m.edited || m.deleted), "history", tr("Ver histórico da mensagem")),
             (can_delete, "delete", tr("Apagar mensagem")),
         ]
         .into_iter()
@@ -376,6 +380,7 @@ impl App {
                         "thread" => Icon::Branch,
                         "edit" => Icon::Pencil,
                         "link" => Icon::LinkExternal,
+                        "history" => Icon::Clock,
                         _ => Icon::Trash,
                     };
                     let mut item = Item::new(*label).icon(icon);
@@ -405,6 +410,7 @@ impl App {
                         ui.ctx().copy_text(message_link(&crate::jobs::origin(), &room.room_id, m.epic_id.as_deref(), m.id));
                         self.acts.copied = Some((m.id, false, now));
                     }
+                    "history" => self.open_history(m.id),
                     _ => self.acts.confirm = Some(Confirm::Delete(m.id)),
                 }
             } else if shown.close {
@@ -450,6 +456,7 @@ impl App {
     pub fn forget_room_messages(&mut self) {
         (self.acts.pinned, self.acts.picker, self.acts.more, self.acts.reply) = (None, None, None, None);
         (self.acts.editing, self.acts.edit_emoji, self.acts.return_to_composer) = (None, None, false);
+        self.acts.history = None;
     }
 
     /// Whether another message's toolbar is pinned: then a hover elsewhere brings up no second bar.
@@ -1002,6 +1009,59 @@ impl App {
         std::iter::once((String::new(), tr("sem dono").to_string())).chain(members.iter().map(|e| (e.clone(), self.name_of(e)))).collect()
     }
 
+    // ---- a message's history (web MessageActions: the room owner's dialog) ----
+
+    /// Asks the room for the message's earlier versions (`msg.history`, answered to this socket only: a read, sent under
+    /// the bench too) and opens the dialog, "Carregando…" until they come.
+    pub fn open_history(&mut self, id: i64) {
+        self.acts.history = Some(id);
+        self.room_cmd(json!({"t": "msg.history", "id": id}));
+    }
+
+    /// "Histórico da mensagem": each earlier version, oldest first: "Antes da edição de X" or "Apagada por X" · when (12,
+    /// muted), its text (14, as written; "—" when it had none), the files it had (12, muted). Call once a frame.
+    pub fn history_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(id) = self.acts.history else { return };
+        let live = self.room.as_ref().and_then(|r| r.live.clone());
+        let versions = live.as_ref().and_then(|l| l.history.get(&id).cloned());
+        let name = |by: &str| {
+            let email = by.strip_suffix("#agent").unwrap_or(by);
+            live.as_ref().map_or_else(|| email.split('@').next().unwrap_or(email).to_string(), |l| l.name(email))
+        };
+        let modal = Dialog::new("message_history").title(tr("Histórico da mensagem")).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let Some(versions) = &versions else {
+                ui.label(RichText::new(tr("Carregando…")).size(14.0).color(p.muted_fg));
+                return;
+            };
+            let cap = ctx.content_rect().height() * 0.6;
+            // min_scrolled_height: up to the cap the list takes its own height, not the one the dialog had while loading
+            egui::ScrollArea::vertical().max_height(cap).min_scrolled_height(cap).auto_shrink([false, true]).show(ui, |ui| {
+                for (i, v) in versions.iter().enumerate() {
+                    if i > 0 {
+                        ui.add_space(12.0); // gap-3
+                    }
+                    let who = name(v["by"].as_str().unwrap_or(""));
+                    let head = if v["kind"] == "delete" { trf("Apagada por {who}", &[("who", &who)]) } else { trf("Antes da edição de {who}", &[("who", &who)]) };
+                    let when = live_ui::ago(v["ts"].as_i64().unwrap_or(0));
+                    ui.label(RichText::new(format!("{head} · {when}")).size(12.0).color(p.muted_fg));
+                    ui.add_space(4.0); // gap-1
+                    let text = v["text"].as_str().filter(|t| !t.is_empty()).unwrap_or("—");
+                    ui.add(egui::Label::new(RichText::new(text).size(14.0).color(p.foreground)).wrap());
+                    let files: Vec<&str> = v["files"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).collect()).unwrap_or_default();
+                    if !files.is_empty() {
+                        ui.add_space(4.0);
+                        ui.add(egui::Label::new(RichText::new(files.join(", ")).size(12.0).color(p.muted_fg)).wrap());
+                    }
+                }
+            });
+        });
+        self.hits.insert("history_dialog".into(), modal.rect);
+        if modal.close {
+            self.acts.history = None;
+        }
+    }
+
     // ---- confirms ----
 
     /// The confirm dialogs (delete, a permission answer, closing a poll); call once a frame.
@@ -1086,6 +1146,8 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         "write_thread_undo" => [hover("target"), wait(60), hover("target"), at("tb_thread"), hover("thread_undo"), wait(30), at("thread_undo"), wait(10)].concat(),
         "write_edit" => [hover("target"), at("tb_edit"), wait(3), all(), text("editada no desktop"), enter(), wait(3)].concat(),
         "write_delete" => [hover("target"), at("tb_more"), wait(3), at("menu_delete"), wait(3), at("confirm_ok"), wait(3)].concat(),
+        // the room owner's ⋯ "Ver histórico da mensagem" on an edited/deleted message: the dialog, left open
+        "message_history" => [hover("target"), at("tb_more"), wait(3), at("menu_history"), wait(10)].concat(),
         "write_task_toggle" => [at("task_check"), wait(3)].concat(),
         "write_task_add" => [at("new_task"), text("task do desktop"), enter(), wait(3)].concat(),
         "write_task_rename" => [at("task_title"), wait(3), all(), text("renomeada no desktop"), enter(), wait(3)].concat(),

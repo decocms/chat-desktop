@@ -336,6 +336,11 @@ const TABLE: &[(&str, &str)] = &[
     ("ou Ctrl+V", "or Ctrl+V"),
     ("Baixar", "Download"),
     ("Abrir em tela cheia", "Open full screen"),
+    // a message's history (web MessageActions, the room owner's)
+    ("Ver histórico da mensagem", "See the message's history"),
+    ("Histórico da mensagem", "Message history"),
+    ("Antes da edição de {who}", "Before {who}'s edit"),
+    ("Apagada por {who}", "Deleted by {who}"),
     ("Enviar", "Send"),
     ("Enviando…", "Sending…"),
     ("Remover anexo", "Remove attachment"),

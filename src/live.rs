@@ -88,6 +88,9 @@ pub struct Extra {
     /// The last `docVersions` ({epic, versions: [{id, by, msg_id, ts, size}]}) and `docVersion` ({id, epic, text, by, ts}) answers.
     pub doc_versions: Option<Value>,
     pub doc_version: Option<Value>,
+    /// Messages' earlier versions the room owner asked for (`msg.history` → `history`), by message id: [{kind ("edit" |
+    /// "delete"), text, files (names), by, ts}], oldest first.
+    pub history: HashMap<i64, Vec<Value>>,
     /// People's "Convidados" (web people/model.ts `invited`): members never signed in or still pending, then invites
     /// waiting for a yes, then the ones who said no. `declined` marks the last.
     pub invited: Vec<String>,
@@ -205,6 +208,8 @@ struct Wire {
     doc_versions: Option<Value>,
     #[serde(skip)]
     doc_version: Option<Value>,
+    #[serde(skip)]
+    history: HashMap<i64, Vec<Value>>,
     #[serde(default)]
     full: Vec<String>,
     /// Each thread's message count (state `counts`): an inbox row with none loaded says "N respostas".
@@ -409,6 +414,7 @@ impl Wire {
                 reminders: self.reminders.clone(),
                 doc_versions: self.doc_versions.clone(),
                 doc_version: self.doc_version.clone(),
+                history: self.history.clone(),
                 invited: {
                     let out = |e: &String| self.pending.contains(e) || self.declined.contains(e);
                     let mut v: Vec<String> = self.members.iter().filter(|e| out(e)).cloned().collect();
@@ -502,6 +508,9 @@ impl Wire {
             "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
             "reminders" => self.reminders = get(&p["reminders"]).unwrap_or_default(),
             "docVersions" => self.doc_versions = Some(p.clone()),
+            "history" => {
+                self.history.insert(id, p["versions"].as_array().cloned().unwrap_or_default());
+            }
             "docVersion" => self.doc_version = Some(p.clone()),
             "receipts" => self.receipts = get(&p["receipts"]).unwrap_or_default(),
             "acks" => self.acks = get(&p["acks"]).unwrap_or_default(),
@@ -562,6 +571,9 @@ impl Wire {
         }
         self.doc_versions = self.doc_versions.or(old.doc_versions);
         self.doc_version = self.doc_version.or(old.doc_version);
+        for (k, v) in old.history {
+            self.history.entry(k).or_insert(v);
+        }
         self
     }
 }
@@ -1709,6 +1721,18 @@ mod tests {
         assert!(done.contains("main"));
         w.apply("epicsPatch", &json!({"changed": [{"id": "e2", "title": "Novo", "tasks": []}], "order": ["e2", "e1"]}), &mut done);
         assert_eq!(w.epics.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e2", "e1"]);
+    }
+
+    /// `msg.history`'s answer (the owner's dialog): the versions by message id, kept when the room is read again.
+    #[test]
+    fn history_lands_by_message() {
+        let mut w = wire();
+        let mut done = HashSet::new();
+        let v = json!({"id": 4, "versions": [{"kind": "edit", "text": "antes", "files": [], "by": "ana@x.test", "ts": 1}]});
+        w.apply("history", &v, &mut done);
+        assert_eq!(w.history[&4][0]["text"], "antes");
+        w.apply("history", &json!({"id": 5}), &mut done);
+        assert!(w.history[&5].is_empty(), "no versions yet is an empty list, not Carregando…");
     }
 
     #[test]
