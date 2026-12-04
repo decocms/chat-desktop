@@ -198,7 +198,8 @@ impl App {
             Target::Message(r, e, m) => {
                 self.open_at(&r, &e);
                 if let Some(m) = m {
-                    self.jump_to_message(m);
+                    // found (older pages read for it), centred and lit, as a link's (jump.rs)
+                    self.jump_to(m, Some(e).filter(|e| e != "main"));
                 }
             }
         }
@@ -478,7 +479,7 @@ mod tests {
         let web = json!({"rooms": 2, "epics": [{"id": "e1", "title": "Plano", "done": true, "ts": 1, "room_id": "r1", "room": "Sala"}],
             "messages": [{"id": 42, "thread": "e1", "topic": "Plano", "author": "a", "by_agent": false, "via": null, "ts": 1, "files": [], "snippet": "o plano", "room_id": "r1", "room": "Sala"}]});
         let rows = found(&web);
-        assert_eq!((rows[0].group, rows[0].detail.as_str(), &rows[0].target), (Group::Epics, "Sala · feita", &Target::Epic("r1".into(), "e1".into())));
+        assert_eq!((rows[0].group, rows[0].detail.as_str(), &rows[0].target), (Group::Epics, format!("Sala · {}", tr("feita")).as_str(), &Target::Epic("r1".into(), "e1".into())));
         assert_eq!((rows[1].title.as_str(), rows[1].detail.as_str(), &rows[1].target), ("o plano", "Sala › Plano", &Target::Message("r1".into(), "e1".into(), Some(42))));
         let tool = json!({"epics": [{"epic_id": "e2", "title": "T", "room_id": "r2", "room": "R"}], "messages": [{"room_id": "r2", "thread_id": "main", "text": "oi", "room": "R"}]});
         let rows = found(&tool);

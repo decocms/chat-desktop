@@ -25,5 +25,16 @@
         <RegistryValue Root="HKLM" Key="Software\decocms\deco.chat" Name="shortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>
+
+    <!-- decochat://b/<room>?t=<thread>: the web's room page opens rooms here (main.rs takes the argument; a running app
+         gets it from the later launch, win.rs already_running). Removed with the app. -->
+    <Component Id="UrlScheme" Directory="INSTALLFOLDER">
+      <RegistryKey Root="HKLM" Key="Software\Classes\decochat">
+        <RegistryValue Type="string" Value="URL:deco.chat" KeyPath="yes" />
+        <RegistryValue Name="URL Protocol" Type="string" Value="" />
+        <RegistryValue Key="DefaultIcon" Type="string" Value="&quot;[INSTALLFOLDER]deco-chat-desktop.exe&quot;,0" />
+        <RegistryValue Key="shell\open\command" Type="string" Value="&quot;[INSTALLFOLDER]deco-chat-desktop.exe&quot; &quot;%1&quot;" />
+      </RegistryKey>
+    </Component>
   </Package>
 </Wix>

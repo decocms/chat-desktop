@@ -1,8 +1,11 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod actions;
+mod agent_browser;
 mod agents;
 mod api;
+mod app_update;
+mod applinks;
 mod apps;
 mod avatar;
 mod board;
@@ -17,8 +20,7 @@ mod i18n;
 mod icons;
 mod inbox;
 mod jobs;
-mod update;
-mod selfupdate;
+mod jump;
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))] // notify.rs leaves its outputs out of tests
 mod mac;
@@ -52,6 +54,7 @@ mod rooms;
 mod skeleton;
 mod theme;
 mod tray;
+mod tray_menu;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
 use chrono::{DateTime, Local};
@@ -134,6 +137,8 @@ enum Ev {
     Spec { name: String, key: Option<String>, r: Result<serde_json::Value, String> },
     File { key: Option<String>, r: Result<String, String> },
     Error(String),
+    /// The open room refused you (live.rs `Out::NoAccess`): the room's screen says so instead of its skeleton.
+    NoAccess(String),
     /// A command the live room took (its method).
     Done(String),
     /// A room's agents changed ("*" = any): People reads them again.
@@ -223,6 +228,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Presence { people, all } => Ev::Presence(people, all),
                     live::Out::Folders(f) => Ev::Folders(f),
                     live::Out::Error(e) => Ev::Error(e),
+                    live::Out::NoAccess(r) => Ev::NoAccess(r),
                     live::Out::Done(m) => Ev::Done(m),
                     live::Out::Agents(b) => Ev::Agents(b),
                     live::Out::Online(on) => Ev::Online(on),
@@ -425,6 +431,11 @@ enum View {
     Epic(String),
 }
 
+/// The view of a thread id ("main" is the main room).
+fn view_of(thread: String) -> View {
+    if thread == "main" { View::Main } else { View::Epic(thread) }
+}
+
 struct App {
     tx: Sender<Cmd>,
     rx: Receiver<Ev>,
@@ -478,6 +489,8 @@ struct App {
     inbox_query: String,
     show_doc: bool,
     error: Option<String>,
+    /// The room that refused you (`Ev::NoAccess`), until it opens or another room does.
+    no_access: Option<String>,
     sending: bool,
     screenshot: Option<(String, Instant)>,
     /// The room app open over the doc pane; its webview lives only while this is Some.
@@ -502,16 +515,29 @@ struct App {
     /// two-finger swipe right.
     /// Forward: ⌘], the mouse forward button, a two-finger swipe left; a new navigation clears it, as a browser does.
     history: history::Stack<Place>,
-    /// A message to bring into view (a clicked banner's), and since when.
-    scroll_to: Option<(i64, Instant)>,
-    /// The message a link or a banner went to, lit `bg-accent` for 1.8 s once it is reached (web Message `flash`).
-    flash: Option<(i64, Instant)>,
     /// A `#f<id>` link's file, opened in the viewer once the room's messages show it (given up after 10 s).
     link_file: Option<(String, Instant)>,
+    /// A message to bring into view and highlight (a clicked banner, a `#m<id>` link, a quote), and the search for it.
+    jump: Option<jump::Jump>,
+    /// The row highlighted after a jump (jump.rs Flash: in, hold, out).
+    flash: Option<jump::Flash>,
+    /// The message list's first message and its offset last frame: older pages come in above without moving you.
+    anchor: Option<jump::Anchor>,
+    /// The thread you just started from a main-room message: its origin card offers "Desfazer" for 5 s.
+    pub(crate) started: Option<jump::Started>,
+    /// A "Desfazer" sent: once the room takes the `epic.del` (in a few seconds, with no error first), back to main on
+    /// this message.
+    undo_to: Option<(i64, Instant)>,
+    /// The chat's notice over the composer ("Buscando a mensagem…"), until when.
+    notice: Option<(String, Instant)>,
     /// The thread last open in each room ("main" or an epic id), as the web's: a room opens where you left it.
     room_views: HashMap<String, String>,
     /// A room just opened: its message list goes to the bottom once drawn.
     to_bottom: bool,
+    /// A room was just opened: the composer takes the keyboard once it is drawn, so you can type right away.
+    focus_composer: bool,
+    /// The message list ended last frame at its newest line: a line that comes in keeps it there.
+    msg_at_bottom: bool,
     /// Horizontal travel of the current trackpad scroll gesture (NaN once it turned vertical).
     swipe: f32,
     /// The doc pane's width, dragged by its left edge; kept while the app runs (the web keeps it per browser).
@@ -520,6 +546,10 @@ struct App {
     resize_from: Option<(f32, f32)>,
     /// Message list scroll offset, for the bench's scroll check.
     msg_scroll: f32,
+    /// The list was scrolled up since this room/thread opened: the "Carregando…" line may load (live_ui::wants_older).
+    older_armed: bool,
+    /// An offset for the message list's next pass (older messages came in above: the place you read, kept).
+    msg_offset: Option<f32>,
     /// The message list's content height last frame (V1: a short conversation is padded down to the composer).
     msg_content_h: f32,
     /// Named rects of this frame (bench targets) and the bench's input script, when DECO_PROBE is set.
@@ -561,14 +591,18 @@ struct App {
     /// DECO_TRAY_CLICK (tray_test): steps done, and a click on the update row to inject.
     tray_steps: usize,
     tray_row_click: bool,
-    /// This app's own update (selfupdate.rs): None when off (the deco.chat app, `cargo run`, scripted runs).
-    selfupdate: Option<selfupdate::Updater>,
     /// The menu bar icon's panel (panel.rs): a left click on the icon.
     panel: panel::Panel,
     /// The home's Inbox: the last /api/inbox, its tab, the open item, ✓'s Undo window (inbox.rs, drawn in panels.rs).
     inbox: inbox::Inbox,
     /// Whether the live worker was last told the home is open (it reads the Inbox while it is).
     home_told: bool,
+    /// The agent browser's live view (agent_browser.rs): the hub's state and frames, the pane "Browser do agent".
+    browser: agent_browser::Live,
+    /// The pane opened itself when an agent started to drive the browser in this room (it closes itself again).
+    browser_auto: Option<bool>,
+    /// The hub said "active" on the last frame: an agent drives the browser.
+    browser_was_active: bool,
 }
 
 enum DocApp {
@@ -724,6 +758,7 @@ impl App {
             inbox_query: String::new(),
             show_doc: std::env::var("DECO_DOC").as_deref() != Ok("0"),
             error: None,
+            no_access: None,
             sending: false,
             screenshot: std::env::var("DECO_SCREENSHOT").ok().map(|p| (p, Instant::now())),
             app: None,
@@ -735,11 +770,19 @@ impl App {
             stash: HashMap::new(),
             doc_bench: (0, Duration::ZERO),
             history: Default::default(),
-            scroll_to: None,
-            flash: None,
             link_file: None,
+            jump: None,
+            flash: None,
+            anchor: None,
+            started: None,
+            undo_to: None,
+            notice: None,
+            older_armed: false,
+            msg_offset: None,
             room_views: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             to_bottom: true,
+            focus_composer: false,
+            msg_at_bottom: true,
             swipe: f32::NAN,
             doc_w: DOC_DEFAULT,
             resize_from: None,
@@ -778,10 +821,12 @@ impl App {
             start_hidden: start_hidden(),
             tray_steps: 0,
             tray_row_click: false,
-            selfupdate: selfupdate::Updater::start(&cc.egui_ctx, !cache_on()),
             panel: panel::Panel::new(),
             inbox: Default::default(),
             home_told: false,
+            browser: agent_browser::Live::new(&cc.egui_ctx),
+            browser_auto: None,
+            browser_was_active: false,
         };
         #[cfg(target_os = "macos")]
         mac::watch_reopen(&cc.egui_ctx);
@@ -801,6 +846,9 @@ impl App {
         }
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
+        }
+        if std::env::var("DECO_SIDE").as_deref() == Ok("browser") {
+            app.nav.side = Some(panels::Side::Browser); // the agent browser's pane, for screenshots
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("people") {
             app.nav.side = Some(panels::Side::People); // the web's remembered pane (vb.restingPane), for the bench
@@ -877,6 +925,7 @@ impl App {
             self.app = None;
             (self.doc_apps, self.cards) = self.stash.remove(id).unwrap_or_default();
         }
+        self.focus_composer = true;
         self.tx.send(Cmd::Room(id.to_string())).ok();
     }
 
@@ -910,6 +959,9 @@ impl App {
         // the inbox's search is this room's: another room or a DM starts without it
         self.inbox_query.clear();
         self.inbox_search = false;
+        self.forget_room_messages();
+        // and a jump or its highlight: ids restart in each room, so either would land on another message there
+        (self.jump, self.flash, self.anchor) = (None, None, None);
         if let Some(old) = self.room.take() {
             self.cache.put(old, true);
         }
@@ -934,8 +986,9 @@ impl App {
         a.card_ui(ui, p, cx)
     }
 
-    /// A link clicked in a message, a card or a doc of the open room: this server's (links.rs) opens in the app,
-    /// another web link in the browser (the web's safeOpenLink).
+    /// A link clicked in a message, a card or a doc of the open room: a link to this app (its chip's href, or the
+    /// plain URL, on chat.decocms.com or this server: applinks.rs) or another path of this server (links.rs) opens in
+    /// the app; another web link in the browser (the web's safeOpenLink).
     fn card_link(&mut self, url: &str) {
         let here = if self.nav.home { None } else { self.room_id.clone().map(|r| (r, None)) };
         self.card_link_in(url, here);
@@ -944,6 +997,13 @@ impl App {
     /// `card_link` with the room a bare hash (`#e…`, `#doc`, `#app:room/…`) belongs to: the open room's, or on the
     /// home the inbox row's, with its thread (None: the one the room shows).
     pub(crate) fn card_link_in(&mut self, url: &str, here: Option<(String, Option<String>)>) {
+        // a link to this app (its chip, or the plain URL while the chip's answer is on its way or failed): its room,
+        // thread or message here, not the browser; a room that refuses you says so here (no_access_ui)
+        if let Some(place) = applinks::parse(url.strip_prefix(applinks::HREF).unwrap_or(url)) {
+            let thread = Some(place.thread.unwrap_or_else(|| "main".into()));
+            self.follow(links::Target { room: place.room, thread, message: place.message, ..Default::default() });
+            return;
+        }
         let origin = jobs::origin();
         match links::route(url, &origin, here.as_ref().map(|h| h.0.as_str())) {
             Some(links::Route::Room(mut t)) => {
@@ -968,15 +1028,15 @@ impl App {
         }
     }
 
-    /// Opens a room target (the web's RoomTarget): its room, thread, then the message (scrolled to the middle and
-    /// lit), the file in the viewer, the doc or the app.
+    /// Opens a room target (the web's RoomTarget): its room, thread, then the message (a jump: found, centred and
+    /// lit, jump.rs), the file in the viewer, the doc or the app.
     pub(crate) fn follow(&mut self, t: links::Target) {
         match &t.thread {
             Some(th) => self.open_at(&t.room, th),
             None => self.open_room(&t.room),
         }
         if let Some(m) = t.message {
-            self.jump_to_message(m);
+            self.jump_to(m, t.thread.clone().filter(|th| th != "main"));
         }
         if let Some(f) = t.file {
             self.link_file = Some((f, Instant::now()));
@@ -1003,12 +1063,6 @@ impl App {
         } else if at.elapsed() > Duration::from_secs(10) {
             self.link_file = None;
         }
-    }
-
-    /// The open room's list scrolls to message `m` once it is drawn (`#m<id>`; given up after 10 s if it is not in
-    /// the pages loaded).
-    pub(crate) fn jump_to_message(&mut self, m: i64) {
-        self.scroll_to = Some((m, Instant::now()));
     }
 
     /// A room on your rail, a DM or your own.
@@ -1074,12 +1128,26 @@ impl App {
     /// A view change inside the room that back can undo.
     fn go(&mut self, view: View) {
         if self.view != view {
+            self.jump = None; // a jump is for where it was asked (its own thread changes go through jump_go)
             if self.room_id.is_some() {
                 self.visit(self.place());
             }
             self.view = view;
             self.to_bottom = true;
         }
+    }
+
+    /// A jump's own move to the thread its message is in: the jump goes on there.
+    fn jump_go(&mut self, view: View) {
+        let j = self.jump.take();
+        self.go(view);
+        self.jump = j;
+    }
+
+    /// Go to message `id` of the open room (`thread`: the one a link named): it is brought to the middle of the list
+    /// and highlighted (the sidebar's search filters threads, never the chat's messages: nothing hides it).
+    pub(crate) fn jump_to(&mut self, id: i64, thread: Option<String>) {
+        self.jump = Some(jump::Jump::new(id, thread).in_room(self.room_id.clone()));
     }
 
     /// Back: the previous place; with no history, a thread goes up to the main room.
@@ -1090,6 +1158,7 @@ impl App {
             None if !self.nav.home && self.view != View::Main => {
                 self.history.left(self.place());
                 self.view = View::Main;
+                self.jump = None;
             }
             None => {}
         }
@@ -1105,6 +1174,7 @@ impl App {
 
     /// Back's and forward's move: the home, or that room (swapped in without touching either stack) and view.
     fn jump(&mut self, to: Place) {
+        self.jump = None;
         let Some((room, view)) = to else {
             self.nav.home = true;
             return;
@@ -1276,7 +1346,7 @@ impl App {
                 Ev::Room(r) if self.room_id.as_deref() != Some(&r.room_id) => self.cache.put(r, true), // a warm room
                 Ev::Room(r) => {
                     self.room = Some(r);
-                    self.error = None;
+                    (self.error, self.no_access) = (None, None);
                     if let Some(name) = self.auto_app.take() {
                         self.open_app(&name);
                     }
@@ -1344,6 +1414,12 @@ impl App {
                     if actions::WRITES.contains(&method.as_str()) {
                         self.acts.done += 1;
                     }
+                    if method == "epic.del" {
+                        if let Some((id, _)) = self.undo_to.take().filter(|(_, at)| at.elapsed() < jump::UNDO_ANSWER) {
+                            self.go(View::Main);
+                            self.jump_to(id, None);
+                        }
+                    }
                 }
                 // the session is over: the composer's bar says so, not the error of each call that met it
                 Ev::Error(e) if person::expired() && e.ends_with(&person::Expired.to_string()) => self.unsent_back(),
@@ -1351,8 +1427,17 @@ impl App {
                     self.login.waiting = false;
                     self.login.error = Some(e);
                 }
+                Ev::NoAccess(r) => {
+                    // removed from the open room: its last state goes, so the screen says so instead of a composer
+                    // that can't post; a later read that works brings the room back (Ev::Room)
+                    if self.room.as_ref().is_some_and(|o| o.room_id == r) {
+                        self.room = None;
+                    }
+                    self.no_access = Some(r);
+                }
                 Ev::Error(e) => {
                     self.sending = false;
+                    self.undo_to = None; // a "Desfazer" that failed: no later epic.del takes you anywhere
                     if self.app.as_ref().is_some_and(|a| a.html.is_none()) {
                         self.app = None; // the app failed to load: back to the doc
                     }
@@ -1986,19 +2071,30 @@ impl eframe::App for App {
         }
         self.drain(&here);
         self.notify_frame(ctx, &here);
+        // a `decochat://` link the OS opened (this launch, a later one, an Apple Event): the window forward on it
+        if let Some(l) = applinks::take_opened() {
+            self.reveal_room(ctx, &l.room, l.thread.clone().unwrap_or_else(|| "main".into()));
+            // a message: a jump (found, centred, lit), as the other links (jump.rs)
+            if let Some(m) = l.message {
+                self.jump_to(m, l.thread);
+            }
+        }
         self.tray_frame(ctx);
         self.panel_frame(ctx);
         self.inbox_frame(ctx);
-        // in `logic`, which eframe calls even while the window is minimized or covered (`ui` is skipped then): an
-        // update that finishes then still reopens on the new app
-        if let Some(u) = &self.selfupdate {
-            u.frame(ctx);
+        // The live stream of the agent browser stops while the window is minimized, covered or hidden: `ui`, which keeps
+        // it on while its pane is drawn, is not called then.
+        #[cfg(target_os = "macos")]
+        let hidden = !mac::main_visible();
+        #[cfg(not(target_os = "macos"))]
+        let hidden = false;
+        if hidden || ctx.input(|i| i.viewport().visible()) == Some(false) {
+            self.browser.watch(false);
         }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let t0 = Instant::now();
-        update::tick(ui.ctx(), cache_on());
         // the menu bar panel's window, registered on every pass (hidden until a click): only with a menu bar icon whose
         // left click is ours (not Linux: there it opens the menu)
         if (cfg!(not(target_os = "linux")) && self.tray.as_ref().is_some_and(|t| t.has_icon())) || self.panel.lock().pinned {
@@ -2050,6 +2146,8 @@ impl eframe::App for App {
             raw.events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, dy), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE });
         }
         if let Some(p) = self.probe.as_mut().filter(|p| p.started()) {
+            // a scripted run in the background has no OS focus, and egui drops typed text and the focus without it
+            raw.focused = true;
             if let Some(path) = p.drop.take() {
                 raw.dropped_files.push(Arc::new(probe::PathDrop(path)));
             }
@@ -2112,7 +2210,14 @@ impl App {
             tray::show(ctx, focus);
         }
         self.tray_test(ctx);
+        // the menu built here (the default) shows the person signed in in this window (DECO_TRAY_PANEL=demo: a sample)
+        let person = if std::env::var("DECO_TRAY_PANEL").is_ok_and(|v| v == "demo") {
+            Some("ana@example.test".to_string())
+        } else {
+            (self.live && !self.expired).then(|| self.me.clone())
+        };
         let Some(t) = self.tray.as_mut() else { return };
+        t.set_person(person);
         match t.tick() {
             Some(tray::Act::Show) => tray::show(ctx, focus),
             Some(tray::Act::Quit) => tray::quit(ctx),
@@ -2210,6 +2315,7 @@ impl App {
             }
             return;
         }
+        self.browser_frame();
         #[cfg(target_os = "macos")]
         mac::place_traffic_lights();
         self.rail(ui, &p);
@@ -2260,13 +2366,20 @@ impl App {
         if rest.width() > 1.0 {
             let mut chat = ui.new_child(egui::UiBuilder::new().id_salt("chat_ui").max_rect(rest));
             chat.set_clip_rect(rest);
-            self.composer(&mut chat, &p);
+            // a room that refuses you takes no messages: no_access_ui instead of a composer that can't post; an expired
+            // session still gets its "Entrar de novo" bar, which the composer draws
+            if self.expired || !(self.no_access.is_some() && self.no_access == self.room_id) {
+                self.composer(&mut chat, &p);
+            }
             self.messages(&mut chat, &p);
             self.switch_bench(&ctx);
         }
         if let Some((doc, max)) = handle {
             self.doc_handle(ui, doc, max, &p);
         }
+        // the live stream runs only while its pane is on screen
+        let watching = self.show_doc && self.nav.side == Some(panels::Side::Browser) && !self.nav.home;
+        self.browser.watch(watching);
         // Square corners of the panels inside, covered by the chrome colour, then the card's outline.
         ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(8.0, p.sidebar), egui::StrokeKind::Outside);
         ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
@@ -2320,8 +2433,11 @@ impl App {
         }
         let Some((room, thread, msg)) = self.notify.tick(ctx, here, self.live, self.waiting, &self.rooms) else { return };
         self.reveal_room(ctx, &room, thread);
-        // the banner's message: the list scrolls to it once it is drawn (give up after 10 s: not in the pages loaded)
-        self.scroll_to = msg.map(|m| (m, Instant::now()));
+        // the banner's message: the list goes to it once it is drawn (looking in older pages when it isn't loaded)
+        match msg {
+            Some(m) => self.jump_to(m, None),
+            None => self.jump = None,
+        }
     }
 
     /// The window forward (it may be hidden in the menu bar) on `room` and `thread`: a banner's or the panel's click.
@@ -2513,6 +2629,12 @@ impl App {
         let home_probe = self.probe.as_ref().is_some_and(|p| p.name.starts_with("home_inbox") || p.name == "write_inbox_resolve");
         let home_ready = home_probe && self.inbox.data.is_some();
         let (inbox_trace, inbox_lists) = if home_probe { (self.inbox.trace.clone(), self.inbox.lists()) } else { Default::default() };
+        // message_link_jump: once the script starts, the link to DECO_PROBE_MSG is followed (as a click on it would)
+        if let Some(p) = self.probe.as_mut().filter(|p| p.name == "message_link_jump" && p.started() && p.want.is_none()) {
+            let id = std::env::var("DECO_PROBE_MSG").unwrap_or_default();
+            p.want = Some(id.clone());
+            self.card_link(&format!("#m{id}"));
+        }
         let Some(p) = self.probe.as_mut() else { return };
         ctx.request_repaint();
         if self.room.is_none() && !home_ready {
@@ -2529,6 +2651,7 @@ impl App {
             if self.frames_loaded > 30 && p.start(&self.hits) {
                 p.before = match p.name.as_str() {
                     "messages_scroll" => self.msg_scroll,
+                    "older_keeps_place" => self.room.as_ref().map_or(0, |r| r.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == thread).count()) as f32,
                     "task_toggle" => task_done as u8 as f32,
                     "home_inbox_toast" => inbox_lists.foryou.len() as f32,
                     name => live_ui::probe_before(name, self.room.as_ref(), &thread).unwrap_or(self.doc_w),
@@ -2547,6 +2670,10 @@ impl App {
                 if p.name == "home_inbox_open" {
                     // the third card of Pra você: its room and thread are where "Abrir na sala" must land
                     p.want = inbox_lists.foryou.get(2).map(|c| format!("{:?}", c.target()));
+                }
+                if p.name == "quote_jump" {
+                    // the newest reply's quote (the one drawn last, `quote_line`): its message is where it must land
+                    p.want = self.room.as_ref().and_then(|r| r.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == thread).filter_map(|m| m.reply_to).next_back()).map(|id| id.to_string());
                 }
                 if p.name == "room_switcher" {
                     // the room after the current one in the switcher's order: Tab, Tab, Shift+Tab lands there
@@ -2665,6 +2792,28 @@ impl App {
                     _ => return,
                 }
             }
+            // jump.rs: the message the quote or the link names is the one highlighted (looked for in older pages)
+            "quote_jump" | "message_link_jump" => {
+                let lit = self.flash.map(|f| f.id.to_string());
+                if lit.is_none() && (self.jump.is_some() || self.notice.is_none()) && self.frames_loaded <= 1500 {
+                    return;
+                }
+                (lit.is_some() && lit == p.want, format!("highlighted {lit:?}, want {:?}, notice {:?}", p.want, self.notice.as_ref().map(|n| &n.0)))
+            }
+            "older_keeps_place" => {
+                let n = self.room.as_ref().map_or(0, |r| r.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == thread).count());
+                if (n as f32 <= p.before || self.msg_scroll < 1.0) && self.frames_loaded <= 900 {
+                    return;
+                }
+                (n as f32 > p.before && self.msg_scroll > 100.0, format!("messages {} → {n}, offset after the page {}", p.before, self.msg_scroll))
+            }
+            "write_thread_undo" => {
+                let undone = p.sent.as_deref().is_some_and(|s| s.starts_with("epic.del")) && self.acts.done >= 2 && self.view == View::Main;
+                if !undone && self.error.is_none() && self.frames_loaded <= 1500 {
+                    return;
+                }
+                (undone && self.error.is_none(), format!("sent {:?}, writes {}, view main: {}, error {:?}", p.sent, self.acts.done, self.view == View::Main, self.error))
+            }
             w if w.starts_with("write_people_") => match people::people_verdict(&self.nav, &w["write_people_".len()..], self.frames_loaded > 1500) {
                 None => return,
                 Some(v) => v,
@@ -2684,8 +2833,17 @@ impl App {
             },
         };
         if self.screenshot.is_some() {
-            if p.name.starts_with("home_inbox") {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default())); // now: the toast lasts 5 s
+            // DECO_FLASH_AT_MS: a jump's picture that far into its highlight (a frame of the fade, with DECO_MOTION=1)
+            let at = std::env::var("DECO_FLASH_AT_MS").ok().and_then(|v| v.parse::<u64>().ok());
+            if let (true, Some(ms), Some(f)) = (p.name.ends_with("_jump"), at, self.flash) {
+                let wait = Duration::from_millis(ms).saturating_sub(f.at.elapsed());
+                if !wait.is_zero() {
+                    ctx.request_repaint_after(wait.min(Duration::from_millis(8)));
+                    return;
+                }
+            }
+            if p.name.starts_with("home_inbox") || p.name.ends_with("_jump") || p.name == "write_thread_start" {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default())); // now: a toast lasts 5 s, a highlight 1.8
             }
             return; // DECO_PROBE + DECO_SCREENSHOT: a picture of the state after the script instead of the verdict
         }
@@ -3237,9 +3395,10 @@ impl App {
     /// The sidebar's foot (web UserCenter: room-sidebar/Sidebar.svelte): a card with your agent (agents/AgentFoot.svelte:
     /// its mark and status dot, "Seu agent" over how it is, ⌃⌄ lists your agents) and you (app-navigation/AccountRow:
     /// photo, full name, Online; the web's row opens Settings, here the Tema control).
-    /// The foot's update row is up: the core's update line, or this app's own update (selfupdate.rs).
+    /// The foot's update row is up: the core's menu has an update line a click acts on (the app's only updates are the
+    /// core's: this repo's release, .github/workflows/release.yml).
     fn update_row_shown(&self) -> bool {
-        self.tray.as_ref().and_then(|t| tray::update_item(&t.menu)).is_some() || self.selfupdate.as_ref().is_some_and(|u| u.row().is_some())
+        self.tray.as_ref().and_then(|t| tray::update_item(&t.menu)).is_some()
     }
 
     fn sidebar_foot(&mut self, ui: &mut egui::Ui, foot: egui::Rect, room: &Room, p: &Palette) {
@@ -3250,42 +3409,28 @@ impl App {
         let me = self.me.clone();
         let data = self.nav.agents.as_ref().filter(|(r, _)| Some(r) == self.room_id.as_ref()).map(|(_, v)| v.clone());
         let rows = data.as_ref().map(|v| people::agent_rows(v, &me, &me)).unwrap_or_default();
-        // 0: a new version (web UpdateRow, first in the user center): the core's update line (a click goes to the core),
-        // else this app's own update (selfupdate.rs: a click installs it; progress and errors in the row)
+        // 0: a new version (web UpdateRow, first in the user center): the core's update line (a click goes to the core)
         let mut top = foot.top();
         let core_line = self.tray.as_ref().and_then(|t| tray::update_item(&t.menu)).map(|i| i.id.clone());
-        let row_text = match &core_line {
-            Some(_) => Some(selfupdate::Row { title: i18n::tr("Nova versão").into(), sub: i18n::tr("Clique pra atualizar").into(), clickable: true, hover: String::new() }),
-            None => self.selfupdate.as_ref().and_then(|u| u.row()),
-        };
-        if let Some(text) = row_text {
+        if let Some(id) = core_line {
             let row = egui::Rect::from_min_max(pos2(foot.left() + 4.0, top + 4.0), pos2(foot.right() - 4.0, top + 52.0));
             top += 50.0;
-            let sense = if text.clickable { Sense::click() } else { Sense::hover() };
-            let mut resp = ui.interact(row, egui::Id::new("update_row"), sense);
-            if text.clickable {
-                resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-            }
-            if !text.hover.is_empty() {
-                resp = resp.ds_tooltip(&text.hover);
-            }
+            let resp = ui.interact(row, egui::Id::new("update_row"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             self.hits.insert("update_row".into(), row);
             let fg = Color32::from_rgb(0x07, 0x40, 0x1a); // --vb-brand-foreground
             let b = p.brand;
             let dim = |c: u8| (c as f32 * 0.95) as u8; // hover:brightness-95
-            let bg = if resp.hovered() && text.clickable { Color32::from_rgb(dim(b.r()), dim(b.g()), dim(b.b())) } else { b };
+            let bg = if resp.hovered() { Color32::from_rgb(dim(b.r()), dim(b.g()), dim(b.b())) } else { b };
             ui.painter().rect_filled(row, radius::MD, bg);
             let tile = egui::Rect::from_center_size(pos2(row.left() + 10.0 + 14.0, row.center().y), Vec2::splat(28.0));
             ui.painter().rect_filled(tile, radius::MD, fg);
             icons::paint(ui.painter(), tile, Icon::Refresh, 16.0, p.brand);
             let tx = tile.right() + 10.0;
-            ui.painter().text(pos2(tx, row.center().y - 8.0), egui::Align2::LEFT_CENTER, &text.title, ds::body(ds::weight::SEMIBOLD), fg);
-            ui.painter().text(pos2(tx, row.center().y + 9.0), egui::Align2::LEFT_CENTER, &text.sub, ds::meta(), fg);
+            ui.painter().text(pos2(tx, row.center().y - 8.0), egui::Align2::LEFT_CENTER, i18n::tr("Nova versão"), ds::body(ds::weight::SEMIBOLD), fg);
+            ui.painter().text(pos2(tx, row.center().y + 9.0), egui::Align2::LEFT_CENTER, i18n::tr("Clique pra atualizar"), ds::meta(), fg);
             if resp.clicked() {
-                match (&core_line, self.tray.as_mut(), &self.selfupdate) {
-                    (Some(id), Some(t), _) => t.click(id),
-                    (None, _, Some(u)) => u.click(ui.ctx()),
-                    _ => {}
+                if let Some(t) = self.tray.as_mut() {
+                    t.click(&id);
                 }
             }
         }
@@ -3426,7 +3571,9 @@ impl App {
                 ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, p.border));
                 window_drag(ui, bar, "top_drag");
                 let bar_w = ui.available_width();
-                let title_max = (bar_w - 290.0 - 240.0).max(40.0);
+                // the Browser tab (only while the agent browser is open) takes its width from the title
+                let browser_w = if self.browser.state().is_some_and(|s| s.open) { 104.0 } else { 0.0 };
+                let title_max = (bar_w - 290.0 - 240.0 - browser_w).max(40.0);
                 ui.horizontal_centered(|ui| {
                     // gap-1 between the bar's pieces, gap-2 inside the title
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -3489,6 +3636,26 @@ impl App {
                             // with People or Arquivos open, Doc brings the doc back; otherwise it opens or closes the pane
                             if self.nav.side.take().is_none() || !self.show_doc {
                                 self.show_doc = !self.show_doc;
+                            }
+                        }
+                        // Browser: only while the agent browser is open on this computer (agent_browser.rs), a green dot
+                        // on its globe while an agent drives it.
+                        if let Some(st) = self.browser.state().filter(|st| st.open) {
+                            let on = self.show_doc && self.nav.side == Some(panels::Side::Browser);
+                            let b = tab_button(ui, Icon::Globe, i18n::tr("Browser"), None, on, p);
+                            if st.active {
+                                let dot = pos2(b.rect.left() + 12.0 + 15.0, b.rect.center().y - 6.0);
+                                ui.painter().circle(dot, 3.5, p.success, Stroke::new(1.5, p.card));
+                            }
+                            self.hits.insert("browser_toggle".into(), b.rect);
+                            if b.ds_tooltip(i18n::tr("Ver o browser do agent")).clicked() {
+                                self.browser_auto = None;
+                                if on {
+                                    self.nav.side = None;
+                                } else {
+                                    self.nav.side = Some(panels::Side::Browser);
+                                    self.show_doc = true;
+                                }
                             }
                         }
                     });
@@ -3828,29 +3995,79 @@ impl App {
         let Some(room) = self.room.clone() else {
             let title = self.room_id.as_ref().and_then(|id| self.rooms.iter().find(|r| &r.room_id == id)).map(|r| r.title.clone()).unwrap_or_default();
             egui::CentralPanel::default().frame(Frame::new().fill(p.background).inner_margin(Margin::symmetric(24, 0))).show(ui, |ui| {
-                if self.room_id.is_some() {
-                    skeleton::messages(ui.painter(), ui.max_rect(), &title, skeleton::ink(ui.ctx(), p), p);
+                match &self.room_id {
+                    Some(id) if self.no_access.as_ref() == Some(id) => no_access_ui(ui, id, p),
+                    Some(_) => skeleton::messages(ui.painter(), ui.max_rect(), &title, skeleton::ink(ui.ctx(), p), p),
+                    None => {}
                 }
             });
             return;
         };
-        md::set_mentions(&room.members, &self.me); // whose @handles light up in the messages below
+        let names = panels::names(&room);
+        md::set_mentions(&room.members, &names, &self.me); // who an @tag in the messages below names
         md::set_epics(room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
-        if self.scroll_to.is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(10)) {
-            self.scroll_to = None;
-        }
+        // links to your rooms and this room's threads draw their chip at once (applinks.rs)
+        applinks::set_local(
+            ui.ctx(),
+            self.rooms.iter().map(|r| (r.room_id.clone(), r.title.clone(), r.icon)),
+            room.epics.iter().map(|e| {
+                let owner = e.owner.as_ref().map(|o| names.get(o).cloned().unwrap_or_else(|| o.split('@').next().unwrap_or(o).to_string()));
+                (room.room_id.clone(), e.id.clone(), e.title.clone(), owner)
+            }),
+        );
         let view_epic = match &self.view {
             View::Main => "main".to_string(),
             View::Epic(id) => id.clone(),
         };
+        // a jump: its thread first, then older pages until the message is here (jump.rs, the web's go)
+        let mut reveal = None;
+        if self.jump.as_ref().is_some_and(|j| j.expired(Instant::now())) {
+            // pages that never came, a room that never opened: it stops looking
+            self.jump = None;
+            self.notice = Some((i18n::tr("Não achei essa mensagem nesta sala.").into(), Instant::now() + jump::NOTICE_MISSING));
+        }
+        // another room's jump (the room it opened is still swapping in) waits for that room's list
+        if let Some(j) = self.jump.clone().filter(|j| j.room.as_ref().is_none_or(|r| *r == room.room_id)) {
+            let ctx = ui.ctx().clone();
+            let asked = |before: Option<i64>| live_ui::older_asked(&ctx, &room, &view_epic, before);
+            let step = jump::step(&room, &view_epic, &j, asked);
+            // the room is still coming (a link to another room, a socket on its way): wait for it, 10 s at most
+            let coming = self.live && room.live.is_none() && j.at.elapsed() < Duration::from_secs(10);
+            match step {
+                jump::Step::Reveal => reveal = Some(j.id),
+                jump::Step::Thread(t) => self.jump_go(view_of(t)),
+                jump::Step::Older(before) => {
+                    live_ui::ask_older(ui.ctx(), &room, &view_epic, before);
+                    self.tx.send(Cmd::Older { thread: view_epic.clone(), before }).ok();
+                    if j.pages == 0 {
+                        self.notice = Some((i18n::tr("Buscando a mensagem…").into(), Instant::now() + jump::NOTICE_SEARCHING));
+                    }
+                    self.jump.as_mut().expect("a jump").pages += 1;
+                }
+                jump::Step::Wait => {}
+                jump::Step::Missing if coming => {}
+                jump::Step::Missing => {
+                    self.jump = None;
+                    self.notice = Some((i18n::tr("Não achei essa mensagem nesta sala.").into(), Instant::now() + jump::NOTICE_MISSING));
+                }
+            }
+        }
         let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == view_epic).collect();
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.background).inner_margin(Margin::symmetric(24, 0)))
             .show(ui, |ui| {
                 self.hits.insert("messages".into(), ui.max_rect());
-                let out = egui::ScrollArea::vertical().id_salt("messages")
-                    .auto_shrink(false)
-                    .stick_to_bottom(true)
+                let anchor_key = (room.room_id.clone(), view_epic.clone());
+                let mut anchor_seen = None;
+                let mut older_near = false;
+                let mut first: Option<(i64, f32)> = None;
+                let jumping = reveal.is_some() || self.to_bottom;
+                let mut revealed = false;
+                let mut area = egui::ScrollArea::vertical().id_salt("messages").auto_shrink(false).stick_to_bottom(true);
+                if let Some(y) = self.msg_offset.take() {
+                    area = area.vertical_scroll_offset(y);
+                }
+                let out = area
                     .show(ui, |ui| {
                         let row_w = ui.available_width() - 12.0;
                         ui.set_max_width(row_w);
@@ -3858,18 +4075,42 @@ impl App {
                         // A short conversation sits at the foot, next to the composer, the space above it (web
                         // Chat.svelte `mt-auto`): the space is what last frame's content left of the viewport.
                         let view_h = ui.clip_rect().height();
+                        let start = ui.cursor().top();
                         ui.add_space(foot_pad(view_h, self.msg_content_h));
                         let content_top = ui.cursor().top();
+                        // Older messages: a quiet "Carregando…" line (Chat.svelte data-chat-older) while the thread has
+                        // more; it loads them when it comes within 150 px of view, or on a click.
+                        if live_ui::has_older(&room, &view_epic) && !msgs.is_empty() {
+                            let line = older_line(ui, p);
+                            self.hits.insert("chat_older".into(), line.rect);
+                            // near only once you scrolled up (or the conversation doesn't fill the chat): a room opens at its
+                            // foot, and the list sliding down to it passes the line
+                            let armed = self.older_armed || self.msg_content_h <= view_h;
+                            older_near = line.clicked() || (armed && !self.to_bottom && ui.clip_rect().expand2(vec2(0.0, 150.0)).intersects(line.rect));
+                        }
                         ui.add_space(12.0);
                         if let Some(e) = self.current_epic() {
                             let live_origins = room.live.iter().flat_map(|l| l.origins.iter());
                             let origin = e.from_message_id.and_then(|id| room.messages.iter().chain(live_origins).find(|m| m.id == id));
                             if let Some(o) = origin.cloned() {
-                                self.thread_origin(ui, &room, &o, msgs.len(), row_w, p);
+                                // its replies, all of them
+                                let replies = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(view_epic.as_str())).count();
+                                self.thread_origin(ui, &room, &o, replies, row_w, p);
                             }
                         }
-                        if msgs.is_empty() {
-                            ui.label(RichText::new(i18n::tr("Nada por aqui nas últimas 40 mensagens.")).color(p.muted_fg));
+                        if msgs.is_empty() && (room.live.is_none() || live_ui::workers(&room, &view_epic).is_empty()) {
+                            // an empty thread says what it is for (Chat.svelte data-chat-empty: p-6, centred, muted)
+                            let text = match view_epic.as_str() {
+                                "main" => i18n::tr("Comece a conversa. Os agents ligados nesta sala leem e respondem; o seu age com o seu OK. Ex.: organiza o projeto em threads: site novo, aluguéis e domínio."),
+                                "call" => i18n::tr("Chat da call. Fica para as próximas calls desta sala."),
+                                _ => i18n::tr("Discussão desta thread. Os agents leem as tarefas, o doc e a sala principal."),
+                            };
+                            Frame::new().inner_margin(Margin::same(24)).show(ui, |ui| {
+                                ui.set_width(row_w - 48.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.add(egui::Label::new(RichText::new(text).size(14.0).line_height(Some(24.0)).color(p.muted_fg)).halign(Align::Center));
+                                });
+                            });
                         }
                         let today = Local::now().date_naive();
                         // Your agent read the room with this very session: its "delivered" face goes on the thread's
@@ -3894,13 +4135,23 @@ impl App {
                                 _ => Foot::None,
                             };
                             let top = ui.cursor().top();
+                            if self.anchor.as_ref().is_some_and(|a| a.id == m.id) {
+                                anchor_seen = Some(top - start);
+                            }
+                            if prev.is_none() {
+                                first = Some((m.id, top - start));
+                            }
                             prev_faces = self.message_row(ui, &room, m, lead, foot, row_w, false, p);
-                            if self.scroll_to.is_some_and(|(id, _)| id == m.id) {
+                            if reveal == Some(m.id) {
+                                // the middle of the chat (surface.ts reveal); the jump ends, and the highlight starts,
+                                // once a pass that scrolled is shown (a discarded pass drops its scroll)
                                 self.to_bottom = false;
+                                self.msg_at_bottom = false; // a jump to a message: the list stays there
                                 let r = egui::Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
-                                ui.scroll_to_rect(r, Some(egui::Align::Center));
-                                self.scroll_to = None;
-                                self.flash = Some((m.id, Instant::now()));
+                                // the edit box (↑ from the composer): the whole row with its "esc / enter" line, the
+                                // nearest scroll (the web's block "nearest"); anything else centred
+                                ui.scroll_to_rect(r, if self.editing(m.id) { None } else { Some(egui::Align::Center) });
+                                revealed = true;
                             }
                             prev = Some(m);
                         }
@@ -3934,7 +4185,8 @@ impl App {
                             ui.ctx().request_repaint();
                         }
                         // a room just opened (or a thread from the rail): the newest messages, as the web's
-                        if self.to_bottom && !msgs.is_empty() {
+                        // (not in a pass about to be discarded: its scroll request goes with it)
+                        if self.to_bottom && !msgs.is_empty() && !ui.ctx().will_discard() {
                             ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                             self.to_bottom = false;
                         }
@@ -3942,11 +4194,69 @@ impl App {
                 if room.live.as_ref().is_some_and(|l| l.thread != view_epic) {
                     self.tx.send(Cmd::Thread(view_epic.clone())).ok();
                 }
-                if let Some((thread, before)) = live_ui::wants_older(ui.ctx(), &room, &view_epic, out.state.offset.y, self.msg_scroll) {
+                let fresh = self.anchor.as_ref().is_none_or(|a| a.key != anchor_key);
+                // older messages came in above: scroll down by what they took, so the message you read stays put
+                if let Some((id, y)) = first {
+                    let shift = jump::anchor_shift(self.anchor.as_ref(), &anchor_key, id, anchor_seen);
+                    if shift.abs() > 0.5 && !jumping {
+                        // this pass drew at the old offset over the new content: draw again at the kept place
+                        self.msg_offset = Some(out.state.offset.y + shift);
+                        ui.ctx().request_discard("messages: older ones came in above");
+                        ui.ctx().request_repaint();
+                    }
+                    self.anchor = Some(jump::Anchor { key: anchor_key, id, y });
+                }
+                if let Some((thread, before)) = live_ui::wants_older(ui.ctx(), &room, &view_epic, older_near) {
                     self.tx.send(Cmd::Older { thread, before }).ok();
                 }
+                self.chat_notice(ui, p);
+                // armed by a scroll up in this room and thread (a new one disarms it)
+                if fresh || first.is_none() {
+                    self.older_armed = false;
+                } else if out.state.offset.y < self.msg_scroll - 0.5 && !jumping {
+                    self.older_armed = true;
+                }
                 self.msg_scroll = out.state.offset.y;
+                if revealed && !ui.ctx().will_discard() {
+                    let now = Instant::now();
+                    // the edit box (↑ from the composer) is scrolled to, not lit
+                    let lit = reveal.filter(|id| !self.editing(*id));
+                    self.flash = lit.map(|id| jump::Flash::start(self.flash.as_ref(), id, now, ds::motion::reduce_motion())).or(self.flash);
+                    self.jump = None;
+                }
+                // stick_to_bottom follows content that grows, not a viewport that shrinks (the doc pane and the composer
+                // taking their place after the first frame) nor a discarded pass (egui keeps its scroll state): a list
+                // that was at its newest line and isn't now, with no scroll or jump of the person's, goes back there
+                let at_end = out.state.offset.y >= out.content_size.y - out.inner_rect.height() - 4.0;
+                let theirs = ui.input(|i| i.smooth_scroll_delta.y != 0.0 || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })) || (i.pointer.primary_down() && i.pointer.interact_pos().is_some_and(|q| out.inner_rect.contains(q))));
+                if self.msg_at_bottom && !at_end && !theirs {
+                    self.to_bottom = true;
+                    ui.ctx().request_repaint();
+                } else {
+                    self.msg_at_bottom = at_end;
+                }
             });
+    }
+
+    /// The chat's notice (room-scope showNotice: "Buscando a mensagem…", "Não achei essa mensagem nesta sala."): a
+    /// popover card at the window's foot, over the composer, for a moment.
+    fn chat_notice(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let Some((text, until)) = self.notice.clone() else { return };
+        let now = Instant::now();
+        if now >= until {
+            self.notice = None;
+            return;
+        }
+        ui.ctx().request_repaint_after(until - now);
+        // centred on the window, 39 px above its bottom (as measured on the web at 1360×860)
+        let win = ui.ctx().content_rect();
+        let g = ui.painter().layout_no_wrap(text, FontId::proportional(14.0), p.foreground);
+        let size = vec2(g.size().x + 32.0, 44.0);
+        let rect = egui::Rect::from_center_size(pos2(win.center().x, win.bottom() - 39.0), size);
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("chat_notice")));
+        painter.extend(ds::elevation::surface(rect, radius::CONTROL, p.popover, Some(p.border), &ds::elevation::SHADOW_LG));
+        painter.galley(pos2(rect.left() + 16.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
+        self.hits.insert("chat_notice".into(), rect);
     }
 
     /// One message as the web's (chat/Message.svelte): the reply line, then a 40 px avatar column and the body
@@ -3966,7 +4276,14 @@ impl App {
         let (above, pad) = if origin { (4.0, 4.0) } else { lead_space(lead) };
         ui.add_space(above);
         if let Some(q) = &m.reply_quote {
-            quote_line(ui, q, row_w, p);
+            // a click goes to the message it answers and highlights it (Message.svelte data-quote)
+            let quote = quote_line(ui, q, row_w, origin, p);
+            self.hits.insert("quote_line".into(), quote.rect);
+            if quote.clicked() && !origin {
+                if let Some(id) = m.reply_to {
+                    self.jump_to(id, None);
+                }
+            }
         }
         let body_w = row_w - 24.0 - 56.0;
         // An agent's message opens its person's DM. Only a member's: with someone who left, /api/friends would send a
@@ -4043,6 +4360,7 @@ impl App {
                             ui.add_space(-2.0);
                         }
                         let text = display_text(&m.text);
+                        md::set_author(&email, &self.name_of(&email)); // an @claude in it is this person's agent
                         if self.editing(m.id) {
                             self.edit_box(ui, m, body_w, p);
                         } else if m.deleted {
@@ -4119,18 +4437,32 @@ impl App {
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let in_bar = self.toolbar.is_some_and(|(id, bar)| id == m.id && pointer.is_some_and(|p| bar.contains(p)));
         self.probe_target(m, r.rect);
-        // a link's message, lit for 1.8 s (held for a screenshot, which is shot later)
-        if let Some((_, at)) = self.flash.filter(|f| f.0 == m.id && !origin) {
-            let left = Duration::from_millis(1800).saturating_sub(at.elapsed());
-            if left.is_zero() && self.screenshot.is_none() {
-                self.flash = None;
-            } else {
-                ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, p.accent));
-                ui.ctx().request_repaint_after(left);
-            }
+        // just jumped to: the whole row of the list in the accent's tint with a 2 pt bar at its left edge, faded in
+        // and out (jump.rs Flash); the hover's grey gives way to it while it shows
+        let still = ds::motion::reduce_motion();
+        let flash = self.flash.filter(|f| f.id == m.id && !origin).and_then(|f| f.level(Instant::now(), still));
+        if let Some(a) = flash {
+            let list = ui.clip_rect();
+            let row = egui::Rect::from_x_y_ranges(list.x_range(), r.rect.y_range());
+            ui.painter().set(hover_bg, flash_shape(row, a, ui.ctx()));
+            if still { ui.ctx().request_repaint_after(jump::FLASH_HOLD) } else { ui.ctx().request_repaint() }
+            self.hits.insert("flash".into(), row);
         }
-        if (ui.rect_contains_pointer(r.rect) || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) {
+        // while its text is a box, the row looks hovered (the web's bg-accent/55), the mouse anywhere
+        if self.editing(m.id) && !origin {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
+        }
+        let over_row = ui.rect_contains_pointer(r.rect);
+        if !origin && !self.editing(m.id) {
+            self.pin_toolbar(ui, m.id, over_row, in_bar);
+        }
+        // one bar at a time: while a click pins another message's, hovering this one brings up none
+        let hovered = over_row && !self.pinned_elsewhere(ui.ctx(), m.id);
+        if (hovered || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) {
+            // the jump's highlight wins over the hover's grey while it shows
+            if flash.is_none_or(|a| a < 0.05) {
+                ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
+            }
             if cont {
                 let col = egui::Rect::from_min_size(r.rect.left_top() + vec2(0.0, pad), vec2(64.0, 24.0));
                 ui.painter().text(col.center(), egui::Align2::CENTER_CENTER, &hhmm, FontId::proportional(12.0), p.muted_fg);
@@ -4197,6 +4529,32 @@ impl App {
     /// then "N respostas" and "ver na sala principal ↩".
     fn thread_origin(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, replies: usize, row_w: f32, p: &Palette) {
         let mut back = false;
+        let mut undo = false;
+        let thread = match &self.view {
+            View::Epic(e) => e.clone(),
+            View::Main => String::new(),
+        };
+        // "Thread criada · Desfazer" in place of the count while it may be undone (Chat.svelte data-thread-undo)
+        let undoable = jump::undoable(self.started.as_ref(), &thread, replies, Instant::now());
+        if let Some(s) = self.started.as_ref().filter(|_| undoable) {
+            ui.ctx().request_repaint_after(jump::THREAD_UNDO.saturating_sub(s.at.elapsed()));
+        }
+        let mut rect = egui::Rect::NOTHING;
+        let mut status = |ui: &mut egui::Ui, undo: &mut bool| {
+            if undoable {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    icons::icon(ui, Icon::CircleCheck, 14.0, p.foreground);
+                    ui.label(RichText::new(i18n::tr("Thread criada")).size(14.0).color(p.foreground));
+                    let b = ui.add(ds::button::Button::new(i18n::tr("Desfazer")).variant(ds::button::Variant::Link).size(ds::button::Size::Sm));
+                    *undo |= b.clicked();
+                    rect = b.rect;
+                });
+            } else {
+                let n = if replies == 1 { i18n::tr("1 resposta").to_string() } else { i18n::trf("{n} respostas", &[("n", &replies.to_string())]) };
+                ui.label(RichText::new(&n).size(12.0).color(p.muted_fg));
+            }
+        };
         Frame::new()
             .fill(theme::mix(p.background, p.muted, 0.3))
             .stroke(Stroke::new(1.0, p.border))
@@ -4210,34 +4568,38 @@ impl App {
                 Frame::new().inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
                     // flex-wrap: in a narrow chat the link goes under the count
                     let wraps = ui.available_width() < 300.0;
-                    let n = if replies == 1 { i18n::tr("1 resposta").to_string() } else { i18n::trf("{n} respostas", &[("n", &replies.to_string())]) };
                     if wraps {
-                        ui.label(RichText::new(&n).size(12.0).color(p.muted_fg));
+                        status(ui, &mut undo);
                     }
                     ui.horizontal(|ui| {
                         ui.set_min_height(32.0);
                         if !wraps {
-                            ui.label(RichText::new(&n).size(12.0).color(p.muted_fg));
+                            status(ui, &mut undo);
                         }
                         let layout = if wraps { Layout::left_to_right(Align::Center) } else { Layout::right_to_left(Align::Center) };
                         ui.with_layout(layout, |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            let link = |ui: &mut egui::Ui| ui.add(egui::Label::new(RichText::new(i18n::tr("ver na sala principal")).size(14.0).color(p.muted_fg)).sense(Sense::click()));
-                            let (b, i) = if wraps {
-                                let b = link(ui);
-                                (b, icons::icon(ui, Icon::ReplyBack, 14.0, p.muted_fg))
-                            } else {
-                                let i = icons::icon(ui, Icon::ReplyBack, 14.0, p.muted_fg);
-                                (link(ui), i)
-                            };
-                            back = (b | i).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                            // a ghost Button sm, "ver na sala principal ↩" (Chat.svelte)
+                            let b = ui.add(ds::button::Button::new(format!("{} ↩", i18n::tr("ver na sala principal"))).variant(ds::button::Variant::Ghost).size(ds::button::Size::Sm));
+                            back = b.clicked();
                         });
                     });
                 });
             });
         ui.add_space(4.0);
         if back {
+            // to the message in the main room, highlighted (Chat.svelte: actions.navigate(origin.id, origin.thread))
             self.go(View::Main);
+            self.jump_to(m.id, None);
+        }
+        if rect.is_positive() {
+            self.hits.insert("thread_undo".into(), rect);
+        }
+        if undo {
+            // Desfazer: the thread goes (`epic.del`); once the room takes it, back to the message in main
+            self.started = None;
+            self.act("epic.del", serde_json::json!({"id": thread}), None);
+            self.undo_to = Some((m.id, Instant::now()));
         }
     }
 
@@ -4314,7 +4676,12 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(200));
         } else if ds::gallery::enabled() && t0.elapsed() > Duration::from_secs(1) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-        } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some() || (self.nav.home && self.inbox.data.is_some())) && t0.elapsed() > Duration::from_secs(6) && !self.room_menu.pending(&self.rooms) {
+        } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some() || (self.nav.home && self.inbox.data.is_some()))
+            && t0.elapsed() > Duration::from_secs(6)
+            && !self.room_menu.pending(&self.rooms)
+            // DECO_PROBE: the picture once its script has run (up to 30 s)
+            && (self.probe.as_ref().is_none_or(|p| !p.running()) || t0.elapsed() > Duration::from_secs(30))
+        {
             if std::env::var_os("DECO_SCREENCAPTURE").is_some() {
                 let r = ctx.input(|i| i.viewport().outer_rect).unwrap_or(egui::Rect::ZERO);
                 let region = format!("-R{},{},{},{}", r.min.x, r.min.y, r.width(), r.height());
@@ -4511,8 +4878,25 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
 
 /// The line over a reply (web Message.svelte `data-quote`): a spine from the avatar curling up, the quoted author's
 /// face, "@name" and the start of their text, in one 22 px line.
-fn quote_line(ui: &mut egui::Ui, q: &serde_json::Value, row_w: f32, p: &Palette) {
-    let (rect, _) = ui.allocate_exact_size(vec2(row_w, 22.0), Sense::hover());
+/// The jump highlight at opacity `a` over the row `row` (the list's full width): the accent's tint, and its bar on the
+/// left edge, both at `a` (Discord's look). Light: the purple at 10 %, the bar #6a58d6; dark: 16 %, the bar #a595ff.
+fn flash_shape(row: egui::Rect, a: f32, ctx: &egui::Context) -> egui::Shape {
+    let c = ds::colors(ctx);
+    let dark = ds::is_dark(ctx);
+    let tint = c.brand_purple.gamma_multiply(if dark { 0.16 } else { 0.10 } * a);
+    let bar = c.brand_purple_text.gamma_multiply(a);
+    egui::Shape::Vec(vec![
+        egui::Shape::rect_filled(row, 0.0, tint),
+        egui::Shape::rect_filled(egui::Rect::from_min_size(row.min, vec2(2.0, row.height())), 0.0, bar),
+    ])
+}
+
+/// `quiet`: inside a thread's origin card, where it goes nowhere (no hand, no hover).
+fn quote_line(ui: &mut egui::Ui, q: &serde_json::Value, row_w: f32, quiet: bool, p: &Palette) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 22.0), if quiet { Sense::hover() } else { Sense::click() });
+    let resp = if quiet { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) };
+    // group-hover/quote: the text goes from muted to the foreground
+    let snippet_fg = if resp.hovered() && !quiet { p.foreground } else { p.muted_fg };
     ui.add_space(4.0);
     let from = q["from"].as_str().unwrap_or("");
     let (name, email) = person(from);
@@ -4534,27 +4918,24 @@ fn quote_line(ui: &mut egui::Ui, q: &serde_json::Value, row_w: f32, p: &Palette)
     painter.galley(pos2(x, y0 - n.size().y / 2.0), n, p.foreground);
     x += nw + 4.0;
     let snippet: String = display_text(q["text"].as_str().unwrap_or("")).split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut job = egui::text::LayoutJob::simple_singleline(snippet, FontId::proportional(14.0), p.muted_fg);
+    let mut job = egui::text::LayoutJob::simple_singleline(snippet, FontId::proportional(14.0), snippet_fg);
     job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - x - 12.0).max(10.0));
     let g = ui.fonts_mut(|f| f.layout_job(job));
-    ui.painter().galley(pos2(x, y0 - g.size().y / 2.0), g, p.muted_fg);
+    ui.painter().galley(pos2(x, y0 - g.size().y / 2.0), g, snippet_fg);
+    resp
 }
 
-/// A file under a message (web chat/AttachmentCard.svelte): a bordered chip with a doc icon, the name and the size.
-fn file_chip(ui: &mut egui::Ui, f: &serde_json::Value, p: &Palette) -> egui::Response {
-    let name = f["name"].as_str().unwrap_or("arquivo");
-    let size = f["size"].as_f64().map(|b| if b >= 1e6 { format!("{:.1} MB", b / 1e6) } else { format!("{:.0} KB", (b / 1e3).max(1.0)) });
-    let chip = Frame::new().fill(p.card).corner_radius(radius::CONTROL).stroke(Stroke::new(1.0, p.border)).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            icons::icon(ui, Icon::Doc, 16.0, p.muted_fg);
-            ui.label(RichText::new(name).size(14.0));
-            if let Some(s) = size {
-                ui.label(RichText::new(s).size(12.0).color(p.muted_fg));
-            }
-        });
-    });
-    ui.interact(chip.response.rect, egui::Id::new(("file_chip", f["id"].to_string())), Sense::click())
+/// The "Carregando…" line over a thread with older messages (Chat.svelte data-chat-older): centred in p-2, a quiet
+/// text-xs button (px-2 py-1, rounded-md, muted; the foreground on hover). A click loads too.
+fn older_line(ui: &mut egui::Ui, p: &Palette) -> egui::Response {
+    let w = ui.available_width();
+    let (row, _) = ui.allocate_exact_size(vec2(w, 8.0 + 24.0 + 8.0), Sense::hover());
+    let g = ui.painter().layout_no_wrap(i18n::tr("Carregando…").into(), FontId::proportional(12.0), p.muted_fg);
+    let b = egui::Rect::from_center_size(row.center(), vec2(g.size().x + 16.0, 24.0));
+    let resp = ui.interact(b, ui.id().with("chat_older"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let fg = if resp.hovered() { p.foreground } else { p.muted_fg };
+    ui.painter().galley_with_override_text_color(pos2(b.center().x - g.size().x / 2.0, b.center().y - g.size().y / 2.0), g, fg);
+    resp
 }
 
 /// Your agent's receipt (web chat/MessageFooter.svelte), right-aligned on the 24 px line `rect`: its face (20 px,
@@ -4744,6 +5125,24 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
     resp
 }
 
+/// A room that refused you (a link to a closed room, or to none): the web's access page in short. Asking to join stays
+/// on the web (its page has the invite and request flows), so the button opens the room there.
+fn no_access_ui(ui: &mut egui::Ui, room: &str, p: &Palette) {
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() / 2.0 - 90.0).max(24.0));
+        let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+        icons::paint(ui.painter(), r, Icon::Lock, 28.0, p.muted_fg);
+        ui.add_space(12.0);
+        ui.label(RichText::new(i18n::tr("Você não está nesta sala")).size(16.0).color(p.foreground).strong());
+        ui.add_space(4.0);
+        ui.label(RichText::new(i18n::tr("Ela é fechada, ou o link está errado. Peça acesso no navegador: quem está nela libera.")).color(p.muted_fg));
+        ui.add_space(16.0);
+        if ui.add(ds::button::Button::new(i18n::tr("Pedir acesso no navegador"))).clicked() {
+            let _ = open_url(&format!("{}/b/{room}", jobs::origin()));
+        }
+    });
+}
+
 /// `png` scaled into `r` (pixels) of `img`, only its part inside `clip`.
 fn paste_png(img: &mut egui::ColorImage, png: &[u8], r: egui::Rect, clip: egui::Rect) {
     let Ok(snap) = image::load_from_memory(png) else { return };
@@ -4831,10 +5230,17 @@ fn main() -> eframe::Result {
     let scripted = !cache_on();
     // Windows: one app per person. A second launch (the Start menu while the window sits in the tray) shows the
     // first one's window and quits, as a Dock click reopens the app on macOS.
+    // `decochat://…`: the OS opened a link to a room (the installers register the scheme: deco.chat.wxs)
+    let link = args.iter().skip(1).map(String::as_str).find(|a| applinks::from_scheme(a).is_some());
     #[cfg(windows)]
-    if !scripted && win::already_running() {
+    if !scripted && win::already_running(link) {
         return Ok(());
     }
+    if let Some(l) = link.and_then(applinks::from_scheme) {
+        applinks::opened(l);
+    }
+    #[cfg(target_os = "macos")]
+    mac::url_events_start();
     let hidden = start_hidden();
     #[cfg(target_os = "macos")]
     let dock = std::env::var_os("DECO_NOTIFY_DEMO").is_some();

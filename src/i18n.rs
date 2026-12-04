@@ -115,14 +115,26 @@ const TABLE: &[(&str, &str)] = &[
     ("Sair", "Quit"),
     ("Nova versão", "New version"),
     ("Clique pra atualizar", "Click to update"),
-    // this app's own update (selfupdate.rs), in the same row
-    ("Atualizando", "Updating"),
-    ("Baixando… {n}%", "Downloading… {n}%"),
-    ("Instalando…", "Installing…"),
-    ("Reabrindo…", "Reopening…"),
-    ("Não deu pra atualizar", "The update failed"),
+    // the menu built here (tray_menu.rs: the CLI's menuCore words, trayWords)
+    ("Entrar no deco.chat…", "Sign in to deco.chat…"),
+    ("Procurar atualizações", "Check for updates"),
+    ("Procurando atualizações…", "Checking for updates…"),
+    ("Atualizado", "Up to date"),
+    ("Instalar atualização", "Install update"),
+    ("Instalando atualização…", "Installing update…"),
+    ("Não deu para ler a versão nova", "Could not read the newest version"),
+    ("A instalação do app parou", "The app install stopped"),
+    ("Reabrir para concluir a atualização", "Reopen to finish the update"),
+    ("Sair da conta", "Sign out"),
     // shell
     ("Carregando…", "Loading…"),
+    // going to a message (web room-scope/controller.ts notices, chat/Chat.svelte thread undo)
+    ("Buscando a mensagem…", "Finding the message…"),
+    ("Não achei essa mensagem nesta sala.", "Couldn't find that message in this room."),
+    ("Thread criada", "Thread created"),
+    ("Comece a conversa. Os agents ligados nesta sala leem e respondem; o seu age com o seu OK. Ex.: organiza o projeto em threads: site novo, aluguéis e domínio.", "Start the conversation. The agents on in this room read and reply; yours acts with your OK. E.g. organize the project into threads: new site, rentals and domain."),
+    ("Chat da call. Fica para as próximas calls desta sala.", "The call's chat. It stays for this room's next calls."),
+    ("Discussão desta thread. Os agents leem as tarefas, o doc e a sala principal.", "This thread's discussion. The agents read the tasks, the doc and the main room."),
     ("Copiar link da sala", "Copy link to room"),
     ("Link copiado", "Link copied"),
     ("Sala principal", "Main room"),
@@ -199,7 +211,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Médio", "Medium"),
     ("Grande", "Large"),
     ("Abrir no painel Apps", "Open in the Apps panel"),
-    ("Nada por aqui nas últimas 40 mensagens.", "Nothing here in the last 40 messages."),
     ("Tarefas", "Tasks"),
     ("Feita", "Done"),
     ("Adicionar tarefa", "Add task"),
@@ -211,6 +222,15 @@ const TABLE: &[(&str, &str)] = &[
     ("{via} de {who}", "{who}'s {via}"),
     ("Mais reações", "More reactions"),
     ("Reagir com {emoji}", "React with {emoji}"),
+    ("Sala privada", "Private room"),
+    // a room that refused you (main.rs no_access_ui, the web's auth/copy.ts access page)
+    ("Você não está nesta sala", "You're not in this room"),
+    ("Ela é fechada, ou o link está errado. Peça acesso no navegador: quem está nela libera.", "It's closed, or the link is wrong. Ask to join in the browser: someone in it lets you in."),
+    ("Pedir acesso no navegador", "Ask to join in the browser"),
+    ("Nenhum emoji encontrado", "No emoji found"),
+    ("Chat da call", "Call chat"),
+    ("em", "in"),
+    ("Tirar sua reação {emoji}", "Remove your {emoji} reaction"),
     ("Responder", "Reply"),
     ("Editar mensagem", "Edit message"),
     ("Criar thread", "Create thread"),
@@ -254,10 +274,14 @@ const TABLE: &[(&str, &str)] = &[
     ("nova task", "new task"),
     // composer
     ("Mensagem…", "Message…"),
-    ("Anexar arquivo", "Attach a file"),
+    ("Anexar arquivo", "Attach file"),
     ("Emoji", "Emoji"),
     ("Buscar emoji…", "Search emoji…"),
     ("Ditar (em breve)", "Dictate (soon)"),
+    ("ou Cmd+V", "or Cmd+V"),
+    ("ou Ctrl+V", "or Ctrl+V"),
+    ("Baixar", "Download"),
+    ("Abrir em tela cheia", "Open full screen"),
     ("Enviar", "Send"),
     ("Enviando…", "Sending…"),
     ("Remover anexo", "Remove attachment"),
@@ -290,6 +314,20 @@ const TABLE: &[(&str, &str)] = &[
     ("Sua primeira mensagem", "Your first message"),
     ("Enviar pedido", "Send request"),
     ("Mais opções", "More options"),
+    ("Nova votação", "New poll"),
+    ("Pergunta (ex.: Qual cruzeiro?)", "Question (e.g. Which cruise?)"),
+    ("Opções", "Options"),
+    ("Opção {n}", "Option {n}"),
+    ("Criar votação", "Create poll"),
+    ("Mencionar sala", "Mention a room"),
+    ("Adicionar opção", "Add option"),
+    ("Remover opção", "Remove option"),
+    ("Permitir várias respostas", "Allow multiple answers"),
+    ("Coloque pelo menos 2 opções.", "Add at least 2 options."),
+    ("esc para", "escape to"),
+    ("cancelar", "cancel"),
+    ("enter para", "enter to"),
+    ("salvar", "save"),
     ("Escrever para {email}", "Write to {email}"),
     ("Pedido enviado. Se a pessoa aceitar, a conversa aparece aqui.", "Request sent. If they accept, the conversation shows up here."),
     ("Buscar salas, conversas e arquivos…", "Search rooms, conversations and files…"),
@@ -298,6 +336,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Salas", "Rooms"),
     ("Épicos", "Threads"),
     ("Nas conversas", "In conversations"),
+    ("feita", "done"),
+    ("Nada nas conversas.", "Nothing in conversations."),
+    ("Algumas salas não puderam ser consultadas. Tente de novo.", "Some rooms couldn't be searched. Try again."),
+    ("Tentar novamente", "Try again"),
     ("navegar", "navigate"),
     ("abrir", "open"),
     ("fechar", "close"),
@@ -466,6 +508,47 @@ const TABLE: &[(&str, &str)] = &[
     ("usar {tool} em {conn}", "use {tool} in {conn}"),
     ("abrir um link", "open a link"),
     ("sala principal", "main room"),
+    // the room menu (web RoomMenu.svelte, RoomEditDialog, the archive and leave confirms)
+    ("Marcar como lido", "Mark as read"),
+    ("Editar sala…", "Edit room…"),
+    ("Editar sala", "Edit room"),
+    ("Copiar link da conversa", "Copy conversation link"),
+    ("Arquivar", "Archive"),
+    ("Arquivar conversa", "Archive conversation"),
+    ("Sair da sala", "Leave room"),
+    ("Sair da sala?", "Leave the room?"),
+    ("Trocar ícone", "Change icon"),
+    ("Tirar ícone", "Remove icon"),
+    ("Nome da sala", "Room name"),
+    ("Abra a sala pra mudar o nome.", "Open the room to rename it."),
+    ("Você não tem permissão pra isso.", "You don't have permission to do that."),
+    ("Arquivar a conversa com {title}?", "Archive the conversation with {title}?"),
+    (
+        "Sai da sua lista de conversas e vai pro Arquivo. Nada é apagado e a outra pessoa não é avisada. Uma mensagem nova traz a conversa de volta.",
+        "It leaves your conversations and goes to the Archive. Nothing is deleted and the other person isn't told. A new message brings it back.",
+    ),
+    ("Arquivar “{title}”?", "Archive “{title}”?"),
+    (
+        "Sai da sua lista e do inbox do seu agent e vai pro Arquivo. Nada é apagado: quem mais está na sala continua vendo, e você restaura quando quiser.",
+        "It leaves your list and your agent's inbox and goes to the Archive. Nothing is deleted: everyone else in the room still sees it, and you can restore it any time.",
+    ),
+    (
+        "Você deixa de ver a sala e de receber avisos dela. Pra voltar, alguém precisa te convidar de novo.",
+        "You stop seeing the room and getting its notifications. To come back, someone has to invite you again.",
+    ),
+    // the agent browser's live view (agent_browser.rs)
+    ("Browser do agent", "Agent's browser"),
+    ("Browser", "Browser"),
+    ("agent controlando", "agent in control"),
+    ("agent parado {when}", "agent idle {when}"),
+    ("há {n} s", "{n} s ago"),
+    ("há {n} min", "{n} min ago"),
+    ("há {n} h", "{n} h ago"),
+    ("em {room}", "in {room}"),
+    ("Conectando ao browser…", "Connecting to the browser…"),
+    ("Nenhuma aba aberta.", "No tab is open."),
+    ("Só visualização: a janela do Chrome continua neste computador.", "View only: the Chrome window stays on this computer."),
+    ("Ver o browser do agent", "See the agent's browser"),
 ];
 
 pub fn english() -> bool {
@@ -514,5 +597,64 @@ mod tests {
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), TABLE.len());
+    }
+
+    /// The pt-BR literals passed to `tr("…")` / `trf("…")` in `src`.
+    fn literals(code: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for (i, _) in code.match_indices("tr") {
+            let before = code[..i].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == ':') {
+                continue;
+            }
+            let rest = &code[i + 2..];
+            let Some(rest) = rest.strip_prefix('(').or_else(|| rest.strip_prefix("f(")) else { continue };
+            let Some(lit) = rest.trim_start().strip_prefix('"') else { continue };
+            let (mut s, mut esc) = (String::new(), false);
+            for c in lit.chars() {
+                if esc {
+                    s.push(if c == 'n' { '\n' } else { c });
+                    esc = false;
+                } else if c == '\\' {
+                    esc = true;
+                } else if c == '"' {
+                    break;
+                } else {
+                    s.push(c);
+                }
+            }
+            out.push(s);
+        }
+        out
+    }
+
+    fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                rs_files(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("i18n.rs") {
+                out.push(p);
+            }
+        }
+    }
+
+    /// Every `tr("…")` in the app has its English row: a missing one stays Portuguese in an English UI, next to
+    /// translated text (the room menu's confirm read "Cancel" beside "Arquivar").
+    #[test]
+    fn every_tr_literal_has_english() {
+        assert_eq!(literals(r#"x(tr("Cancelar"), trf("Arquivar “{title}”?", &[]), attr("no"), a.tr("no"))"#), ["Cancelar", "Arquivar “{title}”?"]);
+        let mut files = Vec::new();
+        rs_files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        let mut missing: Vec<String> = Vec::new();
+        for f in files {
+            let code = std::fs::read_to_string(&f).unwrap();
+            for k in literals(&code) {
+                if !TABLE.iter().any(|(pt, _)| *pt == k) {
+                    missing.push(format!("{}: {k}", f.display()));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "no English row in i18n.rs TABLE for:\n{}", missing.join("\n"));
     }
 }

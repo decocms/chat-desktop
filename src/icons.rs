@@ -59,6 +59,17 @@ pub enum Icon {
     Refresh,
     /// untitled-ui message-circle-01 (an open thread in the home's Inbox).
     MessageCircle,
+    /// paperclip (the composer's "Anexar arquivo").
+    Paperclip,
+    /// at-sign (the composer's "Mencionar alguém").
+    AtSign,
+    /// download-01 (a message file's "Baixar").
+    Download,
+    /// hash-02 (the composer's "Mencionar sala").
+    Hash,
+    Lock,
+    /// bar-chart-square-02 (the composer's "Criar votação").
+    Poll,
     /// untitled-ui link-01, archive, log-out-01, switch-vertical-01, camera-01 (the room menu, the edit dialog's
     /// icon badge).
     Link,
@@ -71,7 +82,7 @@ pub enum Icon {
     /// Untitled UI clock and eye: a thread's Fazendo and Requer ação (web room-sidebar/model.ts epicStatusLooks).
     Clock,
     Eye,
-    /// untitled-ui globe-02 (a pinned site).
+    /// untitled-ui globe-02 (a pinned site; the agent browser's live view).
     Globe,
     /// untitled-ui file-02 (a pinned file).
     File,
@@ -97,6 +108,46 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         p.add(Shape::line(pts, st));
     };
     match icon {
+        Icon::Paperclip => {
+            line(&[(21.44, 11.05), (12.25, 20.24)]);
+            arc(8.0, 16.0, 6.0, 45.0, 225.0);
+            line(&[(3.76, 11.75), (12.33, 3.18)]);
+            arc(15.165, 6.01, 4.0, 225.0, 405.0);
+            line(&[(18.0, 8.84), (9.41, 17.41)]);
+            arc(7.995, 15.995, 2.0, 45.0, 225.0);
+            line(&[(6.58, 14.58), (15.07, 6.1)]);
+        }
+        Icon::AtSign => {
+            circle(12.0, 12.0, 4.0);
+            line(&[(16.0, 8.0), (16.0, 13.0)]);
+            arc(19.0, 13.0, 3.0, 180.0, 0.0);
+            line(&[(22.0, 13.0), (22.0, 12.0)]);
+            arc(12.0, 12.0, 10.0, 360.0, 53.13);
+        }
+        Icon::Hash => {
+            line(&[(4.0, 9.0), (20.0, 9.0)]);
+            line(&[(4.0, 15.0), (20.0, 15.0)]);
+            line(&[(10.0, 3.0), (8.0, 21.0)]);
+            line(&[(16.0, 3.0), (14.0, 21.0)]);
+        }
+        Icon::Lock => {
+            // lock-01: the body, and the shackle over it
+            p.rect_stroke(Rect::from_min_max(at(4.0, 11.0), at(20.0, 21.5)), 3.0 * s, st, egui::StrokeKind::Middle);
+            line(&[(7.0, 11.0), (7.0, 8.0)]);
+            arc(12.0, 8.0, 5.0, 180.0, 360.0);
+            line(&[(17.0, 8.0), (17.0, 11.0)]);
+        }
+        Icon::Poll => {
+            p.rect_stroke(Rect::from_min_max(at(3.0, 3.0), at(21.0, 21.0)), 3.0 * s, st, egui::StrokeKind::Middle);
+            line(&[(8.0, 13.0), (8.0, 17.0)]);
+            line(&[(12.0, 8.0), (12.0, 17.0)]);
+            line(&[(16.0, 11.0), (16.0, 17.0)]);
+        }
+        Icon::Download => {
+            line(&[(21.0, 15.0), (21.0, 19.0), (19.0, 21.0), (5.0, 21.0), (3.0, 19.0), (3.0, 15.0)]);
+            line(&[(7.0, 10.0), (12.0, 15.0), (17.0, 10.0)]);
+            line(&[(12.0, 15.0), (12.0, 3.0)]);
+        }
         Icon::Search => {
             circle(11.0, 11.0, 8.0);
             line(&[(21.0, 21.0), (16.65, 16.65)]);

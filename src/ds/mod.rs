@@ -15,7 +15,7 @@ pub mod popover;
 pub mod tokens;
 pub mod tooltip;
 
-use egui::{FontFamily, FontId};
+use egui::{FontFamily, FontId, Galley, Pos2, pos2};
 
 pub use tokens::{SPACING, radius, text, weight};
 
@@ -55,6 +55,21 @@ pub fn font(size: f32, w: u16) -> FontId {
 /// Inter Italic at 400 (the web's `italic`; egui's `.italics()` only slants the regular).
 pub fn italic(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(ITALIC_FAMILY.into()))
+}
+
+/// How far below where egui puts it a galley laid out with a `line_height` must go so its text sits where a browser
+/// puts it. egui sets a row's baseline at the font's ascent and leaves all of the leading (`line_height` − the font's
+/// own height) below the glyphs; CSS splits it, half above and half below. So a label centred by its galley sat high:
+/// 1.5 px in a 32 px button (14/20). Negative when the line is shorter than the font (CSS's negative half-leading),
+/// 0 for a galley without a line height. Every DS text drawn at a line height goes through `text_pos` or this.
+pub fn half_leading(g: &Galley) -> f32 {
+    g.rows.iter().flat_map(|r| r.glyphs.first()).next().map_or(0.0, |gl| (gl.line_height - gl.font_height) / 2.0)
+}
+
+/// Where to paint `g` with its line box centred on `center_y` at `x`: the box's middle on the centre, the glyphs in it
+/// as CSS places them (`half_leading`). For Inter that centres the capitals' ink.
+pub fn text_pos(x: f32, center_y: f32, g: &Galley) -> Pos2 {
+    pos2(x, center_y - g.size().y / 2.0 + half_leading(g))
 }
 
 /// The color tokens of the context's current theme.

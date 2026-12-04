@@ -59,6 +59,37 @@ pub fn ease_tw(t: f32) -> f32 {
     bezier(EASE_TW, t)
 }
 
+/// A value easing towards `target` over `secs` on `curve`; a new target starts from where it is now. Still (at the
+/// target at once) with reduced motion or in scripted runs. Repaints while it moves.
+pub fn tween(ctx: &Context, id: Id, target: f32, secs: f32, curve: [f32; 4]) -> f32 {
+    #[derive(Clone, Copy)]
+    struct Run {
+        from: f32,
+        to: f32,
+        at: f64,
+    }
+    let now = ctx.input(|i| i.time);
+    let secs = if reduce_motion() { 0.0 } else { secs };
+    let at = |r: &Run| {
+        let t = if secs <= 0.0 { 1.0 } else { ((now - r.at) as f32 / secs).clamp(0.0, 1.0) };
+        (r.from + (r.to - r.from) * bezier(curve, t), t)
+    };
+    let run = ctx.data_mut(|d| {
+        let run = match d.get_temp::<Run>(id) {
+            Some(r) if r.to == target => r,
+            Some(r) => Run { from: at(&r).0, to: target, at: now },
+            None => Run { from: target, to: target, at: now },
+        };
+        d.insert_temp(id, run);
+        run
+    });
+    let (v, t) = at(&run);
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    v
+}
+
 /// Scripted runs stay still (the bench's web runs with reduced motion), and so does the system setting. Asked by
 /// every button, field and surface each frame, so the answer is kept for a second (the setting is an OS call).
 pub fn reduce_motion() -> bool {
@@ -67,7 +98,9 @@ pub fn reduce_motion() -> bool {
     match *cache {
         Some((at, on)) if at.elapsed() < Duration::from_secs(1) => on,
         _ => {
-            let on = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some() || system_reduce_motion();
+            // DECO_MOTION=1: a scripted run that moves (a picture of a frame of an animation)
+            let scripted = (std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some()) && std::env::var_os("DECO_MOTION").is_none();
+            let on = scripted || system_reduce_motion();
             *cache = Some((Instant::now(), on));
             on
         }
