@@ -235,7 +235,9 @@ struct Wire {
     unread: Vec<String>,
     /// state `forYou` (Book.forYouThreads): the open threads that are for you from all their messages, with why
     /// ("wrote", "mentioned", "agent"); the room open sends only the newest few messages of a thread not open.
-    #[serde(default, rename = "forYou")]
+    /// Read leniently: a reason that is not a string is left out, a malformed list leaves `forYou` empty, never the
+    /// whole state.
+    #[serde(default, rename = "forYou", deserialize_with = "for_you_reasons")]
     for_you: HashMap<String, Vec<String>>,
     #[serde(default)]
     polls: HashMap<String, Value>,
@@ -335,6 +337,16 @@ struct WTask {
     owner: Option<String>,
     #[serde(default)]
     status: Option<String>,
+}
+
+/// state `forYou` as `{thread: [reason]}`, its string reasons only; anything else (null, a wrong shape) is empty.
+fn for_you_reasons<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HashMap<String, Vec<String>>, D::Error> {
+    let v = Value::deserialize(d)?;
+    let Some(threads) = v.as_object() else { return Ok(HashMap::new()) };
+    Ok(threads
+        .iter()
+        .map(|(t, why)| (t.clone(), why.as_array().into_iter().flatten().filter_map(|r| r.as_str().map(String::from)).collect()))
+        .collect())
 }
 
 impl Wire {
@@ -1721,6 +1733,11 @@ mod tests {
         let live = w.room("r1", &HashSet::new(), true, "main").live.unwrap();
         assert_eq!(live.for_you.get("e2").map(Vec::as_slice), Some(&["wrote".to_string(), "agent".to_string()][..]));
         assert_eq!(live.for_you.len(), 2);
+        let w: Wire = serde_json::from_value(json!({"me": "ana@x.test", "forYou": {"e1": ["mentioned", null, 3], "e2": null}})).unwrap();
+        assert_eq!(w.for_you.get("e1"), Some(&vec!["mentioned".to_string()]), "a reason that is not a string is left out");
+        assert!(w.for_you.get("e2").is_some_and(Vec::is_empty));
+        let w: Wire = serde_json::from_value(json!({"me": "ana@x.test", "forYou": null})).unwrap();
+        assert!(w.for_you.is_empty(), "null: the room still loads");
     }
 
     fn wire() -> Wire {

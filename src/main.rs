@@ -2234,15 +2234,11 @@ fn msg_ms(m: &Message) -> i64 {
 
 fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collections::HashSet<&str>) -> Vec<InboxLine> {
     let unread = room.live.as_ref().map(|l| &l.unread);
-    // your read point (inbox.ts: your person receipt, else yours without an agent): an @ older than it is read
-    let read = room.live.as_ref().map_or(0, |l| {
-        l.receipts.iter().find(|r| r.email == me && r.person).or_else(|| l.receipts.iter().find(|r| r.email == me && r.kind.is_none())).map_or(0, |r| r.read)
-    });
     room.epics
         .iter()
         .map(|e| {
             let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(e.id.as_str())).collect();
-            let (mut wrote, mut agent_wrote, mut mentioned, mut mentioned_new) = (false, false, false, false);
+            let (mut wrote, mut agent_wrote, mut mentioned) = (false, false, false);
             for m in &msgs {
                 let author = person(&m.from).1;
                 if author == me && !m.by_agent {
@@ -2251,7 +2247,6 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                     agent_wrote = true;
                 } else if inbox::ats(&m.text, handles) {
                     mentioned = true;
-                    mentioned_new |= m.id > read;
                 }
             }
             // the room open read every message of the thread (web #962, state `forYou`): an older line of yours, your
@@ -2282,7 +2277,9 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 status: e.status.clone(),
                 done,
                 need,
-                mention: mentioned_new && is_unread,
+                // a mention I already read no longer shows its @ (web inbox.ts mentionedNow: mentioned, the state's
+                // forYou too, while the thread is unread)
+                mention: mentioned && is_unread,
                 unread: is_unread,
                 for_you: !done && (wrote || mentioned || agent_wrote || need),
                 // ms: `created` may come in seconds from an older server
@@ -6599,6 +6596,10 @@ mod tests {
         let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &Default::default());
         let you: Vec<&str> = rows.iter().filter(|r| r.for_you).map(|r| r.id.as_str()).collect();
         assert_eq!(you, ["a", "b"], "the state's forYou counts; a done thread stays out");
+        assert!(!rows[0].mention, "a mention read already: no @");
+        room.live.as_mut().unwrap().unread.insert("a".into());
+        let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &Default::default());
+        assert!(rows[0].mention && !rows[1].mention, "unread and mentioned (from forYou): the @, as the web's mentionedNow");
     }
 
     #[test]
