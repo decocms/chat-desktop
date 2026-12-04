@@ -650,6 +650,9 @@ pub enum Out {
     /// The person's full name (/api/me): the sidebar foot's.
     Name(String),
     Error(String),
+    /// The open room refused you (`room.get` FORBIDDEN: not a member, or no such room). Its reads go on (backoff to
+    /// 30 s), so a room that lets you in later opens by itself, as the web's access page does.
+    NoAccess(String),
     /// A command (`Live::send`) the room took, by its method.
     Done(String),
     /// `/realtime` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
@@ -1386,9 +1389,15 @@ impl<F: Fn(Out)> Worker<F> {
                 Err(e) if crate::person::is_expired(&e) => v.read_at = None, // a new login reads it again
                 Err(e) => {
                     v.failed();
-                    // not a member (-32001) says so at once; the network on the 3rd failure in a row
+                    // not a member (-32001) says so at once, as the room's own screen; the network on the 3rd failure
                     let refused = crate::person::rpc_error(&e).is_some_and(|r| r.code == -32001);
-                    if !v.peek && (v.tries == 3 || refused && v.tries == 1) && !offline {
+                    // every refused read says so (an Option set again; one every 30 s at most): a first read that
+                    // failed on the network must not leave the skeleton up for good
+                    if !v.peek && refused {
+                        // its last state goes here too, or a reopen, a post or a reconnect hands the stale room back
+                        v.wire = None;
+                        (self.on)(Out::NoAccess(v.id.clone()));
+                    } else if !v.peek && v.tries == 3 && !offline {
                         (self.on)(Out::Error(match crate::person::rpc_error(&e) {
                             Some(r) => format!("sala: {}", r.message),
                             None => format!("ao vivo: {e:#} (tentando de novo)"),
