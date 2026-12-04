@@ -817,6 +817,7 @@ impl App {
                                 // at the draft's end: the one field id keeps the last room's caret otherwise
                                 if std::mem::take(&mut self.focus_composer) {
                                     set_caret(&ctx, id, self.comp.last_view.chars().count());
+                                    self.comp.caret = self.draft.chars().count();
                                 }
                                 let em = field_icon(ui, Icon::Smile, tr("Emoji"), self.comp.picker.is_some());
                                 emoji_rect = em.rect;
