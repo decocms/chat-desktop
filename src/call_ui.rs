@@ -1,0 +1,489 @@
+//! A room's call on screen, as the web's (web/features/call): the top bar's phone (CallControls; "Iniciar chamada" /
+//! "Ligar para {name}" while nobody is in the call, after the pane tabs as RoomHeader's), the sidebar's "Na call · n"
+//! row with its faces and "Entrar na call" while a call is on and you are not in it (CallSidebarRow, above the
+//! threads), and the call you are in at the sidebar's foot (CallPanel: "Na call" / "Conectando…", where, Sair da
+//! call; the microphone; who is in it), over your agent and you. What ended a call (the microphone refused, a
+//! failure, a drop) takes the panel's place until closed.
+//!
+//! Only for who may (call/mod.rs `allowed`: /api/me flags `calls`), and only in a room whose state has a `call` (the
+//! server has calls on). Built without the `calls` feature, a join opens the room in the browser.
+//!
+//! `DECO_CALL_DEMO=joining|in|muted|reconnecting|row|mic|failed` draws a call with no call (screenshots): the open
+//! room with ana and bia in its call, you joining / in it / muted / reconnecting, the row of a call you are not in, or
+//! an error.
+
+use std::collections::HashMap;
+
+use egui::{Align2, Color32, Rect, Sense, Stroke, Vec2, pos2, vec2};
+
+use crate::call::{self, CallError, CallPeer, CallView, Phase, RoomCall, hub};
+use crate::ds::radius;
+use crate::ds::tooltip::DsTooltip;
+use crate::i18n::{tr, trf};
+use crate::icons::{self, Icon};
+use crate::theme::{self, Palette};
+use crate::{App, Cmd, ds};
+
+#[derive(Default)]
+pub struct Calls {
+    /// This person may use calls in this app (/api/me flags, or DECO_CALLS=1 in a scripted run).
+    pub allowed: bool,
+    /// The newest word on each room's call (`call` events, `room.get`, `call.get`); a room listed = calls are on there.
+    pub rooms: HashMap<String, RoomCall>,
+    /// The app's call (call/hub.rs), with the `calls` feature and a person session.
+    pub hub: Option<hub::Handle>,
+    demo: Option<CallView>,
+    /// The room the live worker reads `call.get` for.
+    told: Option<String>,
+    pub probe: CallProbe,
+}
+
+impl Calls {
+    pub fn new() -> Self {
+        let demo = std::env::var("DECO_CALL_DEMO").ok().map(|d| {
+            let mut v = CallView { others: 2, people: vec!["ana@example.test".into(), "bia@example.test".into()], ..Default::default() };
+            match d.as_str() {
+                "joining" => v.phase = Phase::Joining,
+                "in" => v.phase = Phase::In,
+                "muted" => (v.phase, v.muted) = (Phase::In, true),
+                "reconnecting" => (v.phase, v.reconnecting) = (Phase::In, true),
+                "mic" => v.error = Some(CallError::Mic),
+                "failed" => v.error = Some(CallError::Failed),
+                "dropped" => v.error = Some(CallError::Dropped),
+                _ => {}
+            }
+            v
+        });
+        Self { allowed: demo.is_some(), demo, ..Default::default() }
+    }
+
+    /// The app's call as the UI draws it.
+    pub fn view(&self) -> CallView {
+        match (&self.demo, &self.hub) {
+            (Some(d), _) => d.clone(),
+            (None, Some(h)) => h.view(),
+            _ => CallView::default(),
+        }
+    }
+}
+
+/// The people in a room's call, without the recorder, each once.
+fn people(c: &RoomCall) -> Vec<CallPeer> {
+    c.people().into_iter().cloned().collect()
+}
+
+impl App {
+    /// A room's call, from the live worker.
+    pub(crate) fn call_event(&mut self, book: String, c: RoomCall) {
+        if let Some(h) = &self.calls.hub {
+            h.peers(&book, c.clone());
+        }
+        self.calls.rooms.insert(book, c);
+    }
+
+    /// Each frame (also while the window is hidden): the live worker reads `call.get` for the call's room; the demo
+    /// puts its call in the open room.
+    pub(crate) fn call_frame(&mut self) {
+        let v = self.calls.view();
+        if self.calls.demo.is_some() {
+            if let Some(id) = self.room_id.clone() {
+                let title = self.room.as_ref().map(|r| r.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Sala de teste".into());
+                let d = self.calls.demo.as_mut().expect("demo");
+                (d.room, d.title) = (id.clone(), title);
+                let mut peers: Vec<CallPeer> = ["ana@example.test", "bia@example.test"].iter().enumerate().map(|(i, e)| CallPeer { email: e.to_string(), session: format!("s{i}"), tracks: vec!["mic".into()], ..Default::default() }).collect();
+                if d.active() && !self.me.is_empty() {
+                    peers.insert(0, CallPeer { email: self.me.clone(), session: "me".into(), tracks: vec!["mic".into()], ..Default::default() });
+                }
+                self.calls.rooms.insert(id, RoomCall { peers, ..Default::default() });
+            }
+            return;
+        }
+        let want = v.active().then(|| v.room.clone());
+        if want != self.calls.told {
+            self.calls.told = want.clone();
+            self.tx.send(Cmd::CallRoom(want)).ok();
+        }
+    }
+
+    /// The open room's call, when this person may use calls and the room has them.
+    fn room_call(&self) -> Option<&RoomCall> {
+        let id = self.room_id.as_ref()?;
+        self.calls.allowed.then(|| self.calls.rooms.get(id)).flatten()
+    }
+
+    /// A person's first name, as the web's personName.
+    fn call_name(&self, email: &str) -> String {
+        let full = if email == self.me { self.my_name.clone() } else { self.name_of(email) };
+        let full = if full.is_empty() { email.split('@').next().unwrap_or(email).to_string() } else { full };
+        full.split_whitespace().next().unwrap_or(&full).to_string()
+    }
+
+    /// Join the open room's call (Iniciar chamada, Entrar na call). Built without the engine: the room in the browser.
+    fn call_join(&mut self) {
+        let Some(room) = self.room_id.clone() else { return };
+        let Some(h) = self.calls.hub.clone().filter(|_| call::NATIVE) else {
+            if self.calls.demo.is_none() {
+                let _ = crate::open_url(&format!("{}/b/{room}", crate::jobs::origin()));
+            }
+            return;
+        };
+        let title = self.room.as_ref().map(|r| r.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| self.rooms.iter().find(|r| r.room_id == room).map(|r| r.title.clone()).unwrap_or_default());
+        let thread = match &self.view {
+            crate::View::Epic(e) => e.clone(),
+            _ => "main".to_string(),
+        };
+        h.join(&room, &title, &thread, true);
+    }
+
+    /// Is the app in (or joining) this room's call?
+    fn in_call_here(&self, v: &CallView) -> bool {
+        v.active() && self.room_id.as_deref() == Some(v.room.as_str())
+    }
+
+    /// The top bar's start button (RoomHeader's, after the pane tabs): only while the room's call is empty and the
+    /// app is not in it. Called inside the bar's right-to-left layout.
+    pub(crate) fn call_start_button(&mut self, ui: &mut egui::Ui, peer_name: Option<&str>, p: &Palette) {
+        let v = self.calls.view();
+        let Some(c) = self.room_call() else { return };
+        if !people(c).is_empty() || self.in_call_here(&v) {
+            return;
+        }
+        let label = match peer_name {
+            Some(n) => trf("Ligar para {name}", &[("name", n)]),
+            None => tr("Iniciar chamada").to_string(),
+        };
+        let b = ui.add(ds::button::Button::icon(Icon::CallPhone, label).size(ds::button::Size::Icon).color(p.muted_fg).hover(p.accent, p.foreground));
+        self.hits.insert("call_start".into(), b.rect);
+        if b.clicked() {
+            self.call_join();
+        }
+    }
+
+    /// CallControls (the view's control, before the pane tabs after a divider): with people in the call, the green
+    /// phone and how many; in the call while the room doesn't list you yet, a quiet phone.
+    pub(crate) fn call_controls(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let v = self.calls.view();
+        let Some(c) = self.room_call() else { return };
+        let here = self.in_call_here(&v);
+        let ppl = people(c);
+        if ppl.is_empty() && !here {
+            return; // the start button has it
+        }
+        if ppl.is_empty() {
+            icons::icon(ui, Icon::CallPhone, 18.0, p.muted_fg).ds_tooltip(tr("Iniciar call"));
+        } else {
+            let who: Vec<String> = ppl.iter().map(|x| self.call_name(&x.email)).collect();
+            let tip = if here { tr("Voltar para a call").to_string() } else { trf("Entrar na call: {people}", &[("people", &who.join(", "))]) };
+            let n = ui.painter().layout_no_wrap(ppl.len().to_string(), ds::body(ds::weight::MEDIUM), Color32::WHITE);
+            let (rect, resp) = ui.allocate_exact_size(vec2(10.0 + 14.0 + 4.0 + n.size().x + 10.0, 32.0), Sense::click());
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tip);
+            let c = ds::colors(ui.ctx());
+            let fill = if resp.hovered() { c.success.gamma_multiply(0.9) } else { c.success };
+            ui.painter().rect_filled(rect, radius::FULL, fill);
+            icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), Vec2::splat(14.0)), Icon::CallPhone, 14.0, c.success_foreground);
+            ui.painter().galley(ds::text_pos(rect.left() + 28.0, rect.center().y, &n), n, c.success_foreground);
+            self.hits.insert("call_pill".into(), rect);
+            // no stage in this app yet: in the call, the panel at the foot is the call
+            if resp.clicked() && !here {
+                self.call_join();
+            }
+        }
+        // the divider between the title's side and the view's controls
+        let (d, _) = ui.allocate_exact_size(vec2(9.0, 32.0), Sense::hover());
+        ui.painter().vline(d.center().x, (d.center().y - 8.0)..=(d.center().y + 8.0), Stroke::new(1.0, p.border));
+    }
+
+    /// CallSidebarRow, above the threads (not in a DM): a call is on in this room and the app is not in it. The
+    /// height it took (with the gap under it), 0 when not drawn.
+    pub(crate) fn call_sidebar_row(&mut self, ui: &mut egui::Ui, l: f32, r: f32, top: f32, p: &Palette) -> f32 {
+        let v = self.calls.view();
+        let Some(c) = self.room_call() else { return 0.0 };
+        let ppl = people(c);
+        if ppl.is_empty() || self.in_call_here(&v) {
+            return 0.0;
+        }
+        let row = Rect::from_min_max(pos2(l, top), pos2(r, top + 36.0));
+        let who: Vec<String> = ppl.iter().map(|x| self.call_name(&x.email)).collect();
+        ui.interact(row, egui::Id::new("call_row"), Sense::hover()).ds_tooltip(who.join(", "));
+        let pt = ui.painter();
+        pt.rect_filled(row, radius::LG, p.sidebar_accent);
+        let cx = ds::colors(ui.ctx());
+        let dot = Rect::from_center_size(pos2(row.left() + 8.0 + 10.0, row.center().y), Vec2::splat(20.0));
+        pt.circle_filled(dot.center(), 10.0, cx.success);
+        icons::paint(pt, dot, Icon::CallPhone, 11.0, cx.success_foreground);
+        let label = trf("Na call · {n}", &[("n", &ppl.len().to_string())]);
+        let g = pt.layout_no_wrap(label, ds::body(ds::weight::MEDIUM), p.foreground);
+        let lx = dot.right() + 8.0;
+        let after = lx + g.size().x + 8.0;
+        pt.galley(ds::text_pos(lx, row.center().y, &g), g, p.foreground);
+        // the button at the end: xs, success, rounded-full
+        let bt = pt.layout_no_wrap(tr("Entrar na call").to_string(), ds::font(ds::META, ds::weight::MEDIUM), cx.success_foreground);
+        let b = Rect::from_min_max(pos2(row.right() - 8.0 - bt.size().x - 20.0, row.center().y - 12.0), pos2(row.right() - 8.0, row.center().y + 12.0));
+        // the faces between, overlapping (-space-x-1.5), ringed in the row's colour
+        let mut x = after;
+        for peer in ppl.iter().take(4) {
+            if x + 20.0 > b.left() - 8.0 {
+                break;
+            }
+            let f = Rect::from_min_size(pos2(x, row.center().y - 10.0), Vec2::splat(20.0));
+            pt.circle_filled(f.center(), 12.0, p.sidebar_accent);
+            crate::avatar::paint(ui.ctx(), pt, f, &peer.email);
+            x += 14.0;
+        }
+        let resp = ui.interact(b, egui::Id::new("call_join"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let fill = if resp.hovered() { cx.success.gamma_multiply(0.9) } else { cx.success };
+        ui.painter().rect_filled(b, radius::FULL, fill);
+        ui.painter().galley(ds::text_pos(b.left() + 10.0, b.center().y, &bt), bt, cx.success_foreground);
+        self.hits.insert("call_join".into(), b);
+        if resp.clicked() {
+            self.call_join();
+        }
+        36.0 + 12.0
+    }
+
+    /// The panel over the sidebar's foot (CallPanel) while the app is in a call, or what ended it: its height with
+    /// the 8 pt gap above the foot, 0 when there is nothing.
+    pub(crate) fn call_panel_height(&self) -> f32 {
+        if !self.calls.allowed && self.calls.hub.is_none() {
+            return 0.0;
+        }
+        let v = self.calls.view();
+        match (v.active(), v.error) {
+            (true, _) => 92.0 + 8.0,
+            (false, Some(_)) => 84.0 + 8.0,
+            _ => 0.0,
+        }
+    }
+
+    /// Draws it in `rect` (its height from `call_panel_height`, without the gap).
+    pub(crate) fn call_panel(&mut self, ui: &mut egui::Ui, rect: Rect, p: &Palette) {
+        let v = self.calls.view();
+        let cx = ds::colors(ui.ctx());
+        ui.painter().rect_filled(rect, radius::XL, theme::mix(p.sidebar, p.sidebar_accent, 0.5));
+        if !v.active() {
+            if let Some(e) = v.error {
+                self.call_error(ui, rect, e, p);
+            }
+            return;
+        }
+        let live = v.phase == Phase::In;
+        // row 1: the phone, "Na call" (or Conectando… / Reconectando…) over where; Sair da call at the end
+        let row = Rect::from_min_max(pos2(rect.left() + 8.0, rect.top() + 8.0), pos2(rect.right() - 8.0, rect.top() + 44.0));
+        let leave = Rect::from_center_size(pos2(row.right() - 16.0, row.center().y), Vec2::splat(32.0));
+        let open = Rect::from_min_max(row.min, pos2(leave.left() - 4.0, row.bottom()));
+        // the call's place: a click goes to its room (the web opens its stage; this app has none yet)
+        let o = ui.interact(open, egui::Id::new("call_panel_open"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Voltar para a call"));
+        if o.hovered() {
+            ui.painter().rect_filled(open, radius::LG, p.sidebar_accent);
+        }
+        if o.clicked() && self.room_id.as_deref() != Some(v.room.as_str()) {
+            self.open_room(&v.room);
+        }
+        let pt = ui.painter();
+        let dot = Rect::from_center_size(pos2(open.left() + 4.0 + 14.0, row.center().y), Vec2::splat(28.0));
+        pt.circle_filled(dot.center(), 14.0, cx.success);
+        icons::paint(pt, dot, Icon::CallPhone, 14.0, cx.success_foreground);
+        let (state, ink) = match (live, v.reconnecting) {
+            (true, false) => (tr("Na call"), cx.success),
+            (true, true) => (tr("Reconectando…"), p.warning),
+            _ => (tr("Conectando…"), cx.success),
+        };
+        let tx = dot.right() + 8.0;
+        let width = open.right() - tx - 4.0;
+        let g = pt.layout_no_wrap(state.to_string(), ds::body(ds::weight::SEMIBOLD), ink);
+        pt.galley(pos2(tx, row.center().y - 17.0), g, ink);
+        let mut job = egui::text::LayoutJob::simple_singleline(v.title.clone(), ds::meta(), p.muted_fg);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(20.0));
+        let g = pt.layout_job(job);
+        pt.galley(pos2(tx, row.center().y + 1.0), g, p.muted_fg);
+        let lr = ui.interact(leave, egui::Id::new("call_leave"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Sair da call"));
+        let dark = ds::is_dark(ui.ctx());
+        let red = ds::button::look(ds::button::Variant::Destructive, lr.hovered(), false, cx, dark);
+        ui.painter().circle_filled(leave.center(), 16.0, red.fill);
+        icons::paint(ui.painter(), leave, Icon::HangUp, 16.0, red.fg);
+        self.hits.insert("call_leave".into(), leave);
+        if lr.clicked() {
+            if let Some(h) = &self.calls.hub {
+                h.leave();
+            }
+        }
+        // row 2: the microphone (live only), then who is in the call
+        let y = row.bottom() + 8.0 + 16.0;
+        let mic = Rect::from_center_size(pos2(rect.left() + 8.0 + 4.0 + 16.0, y), Vec2::splat(32.0));
+        let label = if v.muted { tr("Ativar o microfone") } else { tr("Silenciar o microfone") };
+        let mr = ui.interact(mic, egui::Id::new("call_mute"), if live { Sense::click() } else { Sense::hover() }).ds_tooltip(label);
+        let (fill, ink) = match (v.muted, mr.hovered() && live) {
+            (true, _) => (cx.destructive, cx.destructive_foreground),
+            (false, true) => (p.sidebar_accent, p.foreground),
+            (false, false) => (p.background, p.foreground),
+        };
+        let alpha = if live { 1.0 } else { 0.5 };
+        ui.painter().circle_filled(mic.center(), 16.0, fill.gamma_multiply(alpha));
+        icons::paint(ui.painter(), mic, if v.muted { Icon::MicOff } else { Icon::Mic }, 16.0, ink.gamma_multiply(alpha));
+        self.hits.insert("call_mute".into(), mic);
+        if mr.clicked() && live {
+            if let Some(h) = &self.calls.hub {
+                h.toggle_mute();
+            }
+        }
+        // the faces of who is in it (the room's word), ringed in the panel's colour; how many more after four
+        let ppl: Vec<String> = self.calls.rooms.get(&v.room).map(|c| people(c).into_iter().map(|x| x.email).collect()).unwrap_or_else(|| v.people.clone());
+        let ring = theme::mix(p.sidebar, p.sidebar_accent, 0.5);
+        let mut x = mic.right() + 10.0;
+        for e in ppl.iter().take(4) {
+            let f = Rect::from_min_size(pos2(x, y - 12.0), Vec2::splat(24.0));
+            ui.painter().circle_filled(f.center(), 14.0, ring);
+            crate::avatar::paint(ui.ctx(), ui.painter(), f, e);
+            x += 18.0;
+        }
+        if ppl.len() > 4 {
+            ui.painter().text(pos2(x + 10.0, y), Align2::LEFT_CENTER, format!("+{}", ppl.len() - 4), ds::meta(), p.muted_fg);
+        }
+        if !ppl.is_empty() {
+            let who: Vec<String> = ppl.iter().map(|e| self.call_name(e)).collect();
+            let faces = Rect::from_min_max(pos2(mic.right() + 10.0, y - 12.0), pos2(rect.right() - 8.0, y + 12.0));
+            ui.interact(faces, egui::Id::new("call_faces"), Sense::hover()).ds_tooltip(who.join(", "));
+        }
+    }
+
+    /// Why the last call ended (session.ts's errors), with the way to fix a refused microphone, and ×.
+    fn call_error(&mut self, ui: &mut egui::Ui, rect: Rect, e: CallError, p: &Palette) {
+        let text = match e {
+            CallError::Mic => tr("Não consegui usar o microfone."),
+            CallError::Failed => tr("A call falhou."),
+            CallError::Dropped => tr("Você saiu da call (a conexão caiu ou você entrou em outro lugar)."),
+        };
+        let inner = rect.shrink(10.0);
+        let close = Rect::from_center_size(pos2(inner.right() - 10.0, inner.top() + 10.0), Vec2::splat(22.0));
+        let mut job = egui::text::LayoutJob::simple(text.to_string(), ds::body(ds::weight::MEDIUM), p.foreground, inner.width() - 28.0);
+        job.wrap.max_rows = 2;
+        let g = ui.painter().layout_job(job);
+        ui.painter().galley(inner.min, g, p.foreground);
+        let c = ui.interact(close, egui::Id::new("call_error_close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Fechar"));
+        if c.hovered() {
+            ui.painter().rect_filled(close, radius::MD, p.sidebar_accent);
+        }
+        icons::paint(ui.painter(), close, Icon::X, 14.0, p.muted_fg);
+        self.hits.insert("call_error_close".into(), close);
+        if c.clicked() {
+            if let Some(h) = &self.calls.hub {
+                h.dismiss();
+            }
+            if let Some(d) = self.calls.demo.as_mut() {
+                d.error = None;
+            }
+        }
+        // where to allow the microphone (the system's privacy settings), as the web points at the browser's
+        let link = match e {
+            CallError::Mic if cfg!(target_os = "macos") => Some((tr("Libere o acesso em Ajustes do Sistema"), "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")),
+            CallError::Mic if cfg!(windows) => Some((tr("Libere o acesso nas Configurações do Windows"), "ms-settings:privacy-microphone")),
+            _ => None,
+        };
+        if let Some((label, url)) = link {
+            let g = ui.painter().layout_no_wrap(label.to_string(), ds::meta(), p.link);
+            let r = Rect::from_min_size(pos2(inner.left(), inner.bottom() - g.size().y), g.size());
+            let l = ui.interact(r, egui::Id::new("call_error_link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if l.hovered() {
+                ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, p.link));
+            }
+            ui.painter().galley(r.min, g, p.link);
+            self.hits.insert("call_error_link".into(), r);
+            if l.clicked() {
+                let _ = crate::open_url(url);
+            }
+        }
+    }
+}
+
+/// `DECO_PROBE=write_call_audio` (bench/call.ts): this app joins the room's call from its sidebar row while the web is
+/// in it with a file for a microphone; the voice that comes must have bytes and a level, then the microphone is muted
+/// and the room must say so (`call.get`), then Sair and the room must no longer list this person. The web side checks
+/// that this app's voice (DECO_CALL_AUDIO) reaches it.
+#[derive(Default)]
+pub struct CallProbe {
+    step: u8,
+    since: Option<std::time::Instant>,
+    asked: Option<std::sync::mpsc::Receiver<Result<serde_json::Value, String>>>,
+    /// When `call.get` was last asked (once a second at most).
+    last_ask: Option<std::time::Instant>,
+    notes: Vec<String>,
+}
+
+impl App {
+    /// The verdict once there is one (None: not yet).
+    pub(crate) fn call_probe(&mut self) -> Option<(bool, String)> {
+        if !call::NATIVE {
+            return Some((false, "built without the calls feature (cargo --features calls)".into()));
+        }
+        let Some(h) = self.calls.hub.clone() else { return (self.frames_loaded > 1500).then(|| (false, "no call engine (no person session?)".into())) };
+        let now = std::time::Instant::now();
+        let pr = &mut self.calls.probe;
+        let since = *pr.since.get_or_insert(now);
+        let waited = now - since;
+        let v = h.view();
+        let room = v.room.clone();
+        let me = self.me.clone();
+        let fail = |pr: &mut CallProbe, why: String| Some((false, format!("TIMEOUT: {why}; {}", pr.notes.join("; "))));
+        let next = |pr: &mut CallProbe, note: String| {
+            pr.notes.push(note);
+            pr.step += 1;
+            pr.since = Some(std::time::Instant::now());
+        };
+        // what call.get answered: (asked, my peer in it)
+        let answer = |pr: &mut CallProbe| -> Option<Result<Option<CallPeer>, String>> {
+            let rx = pr.asked.as_ref()?;
+            let got = rx.try_recv().ok()?;
+            pr.asked = None;
+            Some(got.map(|v| call::parse_event(&v).and_then(|c| c.peers.into_iter().find(|p| p.email == me))))
+        };
+        if pr.step >= 1 && waited.as_secs() > 60 {
+            return fail(pr, format!("step {} took over a minute", pr.step));
+        }
+        match pr.step {
+            // joined: the room let this app in and the mic went out
+            0 if v.phase == Phase::In => next(pr, format!("in the call of {room} after {} ms", waited.as_millis())),
+            0 if v.error.is_some() => return Some((false, format!("the call ended: {:?}; {}", v.error, pr.notes.join("; ")))),
+            0 if waited.as_secs() > 60 => return fail(pr, format!("never in the call (phase {:?})", v.phase)),
+            // the web's voice: bytes and a level
+            1 => {
+                let s = h.stats();
+                if let Some(i) = s.inbound.iter().find(|i| i.bytes > 2000 && i.level > 0.01) {
+                    let note = format!("heard {} ({} B, {} packets, level {:.3})", i.email, i.bytes, i.packets, i.level);
+                    h.toggle_mute();
+                    next(pr, note);
+                } else if waited.as_secs() > 45 {
+                    return fail(pr, format!("no audio came: {:?}", s.inbound));
+                }
+            }
+            // muted: the room says so (asked once a second, from 1.5 s after the click)
+            2 | 4 if pr.asked.is_none() => {
+                if waited.as_millis() > 1500 && pr.last_ask.is_none_or(|t| t.elapsed().as_millis() > 1000) {
+                    pr.last_ask = Some(now);
+                    pr.asked = Some(h.call_get(&room));
+                }
+            }
+            2 => match answer(pr) {
+                Some(Ok(Some(peer))) if peer.muted() => {
+                    h.leave();
+                    next(pr, "call.get: muted".into());
+                }
+                Some(Ok(peer)) if waited.as_secs() > 20 => return fail(pr, format!("call.get never said muted: {peer:?}")),
+                Some(Err(e)) if waited.as_secs() > 20 => return fail(pr, format!("call.get: {e}")),
+                _ => {}
+            },
+            // left: the room no longer lists this person
+            3 => next(pr, "left".into()),
+            4 => match answer(pr) {
+                Some(Ok(None)) => {
+                    pr.notes.push("call.get: not in the call".into());
+                    return Some((true, pr.notes.join("; ")));
+                }
+                Some(Ok(Some(_))) if waited.as_secs() > 20 => return fail(pr, "call.get still lists this person after Sair".into()),
+                Some(Err(e)) if waited.as_secs() > 20 => return fail(pr, format!("call.get: {e}")),
+                _ => {}
+            },
+            _ => {}
+        }
+        None
+    }
+}

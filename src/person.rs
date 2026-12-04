@@ -554,6 +554,34 @@ impl Person {
         self.store.call(&self.origin, |token| api_answer(http()?.post(format!("{}{path}", self.origin)).bearer_auth(token).json(&body).send()?))
     }
 
+    /// A JSON POST as the person that hands back the status with the body, for routes whose non-2xx answers mean
+    /// something (the call's `tracks`: 409 = the month's screen budget is spent). A 401 is renewed and retried.
+    #[cfg_attr(not(feature = "calls"), allow(dead_code))]
+    pub fn api_post_status(&mut self, path: &str, body: Value) -> Result<(u16, Value)> {
+        self.store.call(&self.origin, |token| {
+            let res = http()?.post(format!("{}{path}", self.origin)).bearer_auth(token).json(&body).send()?;
+            let status = res.status().as_u16();
+            if status == 401 {
+                return Err(Unauthorized.into());
+            }
+            Ok((status, res.json().unwrap_or_default()))
+        })
+    }
+
+    /// A handle on a session of its own (a test store on a temp file, fresh token `access`): the call routes' tests
+    /// against a loopback stand-in for the server. Never the person's file.
+    #[cfg(test)]
+    pub fn for_test(origin: &str, access: &str) -> Self {
+        let f = std::env::temp_dir().join(format!("deco-person-for-test-{}-{}.json", std::process::id(), random(6)));
+        let file = f.clone();
+        let store: &'static Store = Box::leak(Box::new(Store::new(Box::new(move |_| Some(file.clone())), Box::new(|_| Refresh::Failed(anyhow!("no refresh in tests"))))));
+        let s = Session { origin: origin.into(), client_id: "c".into(), access_token: access.into(), refresh_token: "r".into(), expires_at: now() + 3600 };
+        store.save(&s).expect("test session file");
+        let p = Self::load_in(store, origin).expect("test session");
+        let _ = std::fs::remove_file(f);
+        p
+    }
+
     /// A raw-body POST as the person (`/api/books/<id>/icon` with a PNG).
     pub fn api_post_bytes(&mut self, path: &str, mime: &str, bytes: Vec<u8>) -> Result<Value> {
         let body = bytes::Bytes::from(bytes);

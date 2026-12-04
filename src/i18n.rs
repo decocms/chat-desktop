@@ -614,6 +614,25 @@ const TABLE: &[(&str, &str)] = &[
     ("Nenhuma aba aberta.", "No tab is open."),
     ("Só visualização: a janela do Chrome continua neste computador.", "View only: the Chrome window stays on this computer."),
     ("Ver o browser do agent", "See the agent's browser"),
+    // a room's call (web features/call: CallControls, CallSidebarRow, CallPanel; session.ts's errors)
+    ("Iniciar chamada", "Start a call"),
+    ("Ligar para {name}", "Call {name}"),
+    ("Iniciar call", "Start call"),
+    ("Voltar para a call", "Back to the call"),
+    ("Entrar na call: {people}", "Join the call: {people}"),
+    ("Na call · {n}", "In the call · {n}"),
+    ("Entrar na call", "Join call"),
+    ("Na call", "In the call"),
+    ("Conectando…", "Connecting…"),
+    ("Reconectando…", "Reconnecting…"),
+    ("Sair da call", "Leave call"),
+    ("Ativar o microfone", "Unmute microphone"),
+    ("Silenciar o microfone", "Mute microphone"),
+    ("Não consegui usar o microfone.", "Could not use the microphone."),
+    ("A call falhou.", "The call failed."),
+    ("Você saiu da call (a conexão caiu ou você entrou em outro lugar).", "You left the call (the connection dropped or you joined somewhere else)."),
+    ("Libere o acesso em Ajustes do Sistema", "Allow access in System Settings"),
+    ("Libere o acesso nas Configurações do Windows", "Allow access in Windows Settings"),
 ];
 
 pub fn english() -> bool {
