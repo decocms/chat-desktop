@@ -485,8 +485,11 @@ pub fn install(ctx: &Context) {
         Arc::new(|ui| {
             let ctx = ui.ctx();
             let mut layers: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
-            if !layers.contains(&egui::LayerId::background()) {
-                layers.push(egui::LayerId::background());
+            // the background and the DS tooltips' layer (painted, not an Area: memory may not list it)
+            for layer in [egui::LayerId::background(), crate::ds::tooltip::layer()] {
+                if !layers.contains(&layer) {
+                    layers.push(layer);
+                }
             }
             // out under the graphics lock; textures load through the context, so outside it
             let mut taken = vec![];

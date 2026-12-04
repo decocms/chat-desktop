@@ -74,6 +74,8 @@ pub struct Extra {
     pub origins: Vec<Message>,
     /// The room is live: read from the server, and `/realtime` is up (false while it reconnects).
     pub connected: bool,
+    /// Bumped by every `room.get` read (a reconnect, a resync): older pages asked before it are asked again.
+    pub state_no: u32,
     /// The room's polls by id (state `polls`, `poll` events): {id, question, options, multi, closed, author, votes}.
     pub polls: HashMap<String, Value>,
     /// The room's members (emails) and its owner: task owners to pick, who may close a poll.
@@ -153,6 +155,10 @@ pub fn agent_of(name: &Option<String>, who: &str) -> String {
 
 #[derive(Deserialize, Clone, Default)]
 struct Wire {
+    /// Which room state this is for the open room (a reconnect's state is a new one): the UI's "older page asked"
+    /// marks are for one state, as the worker's `asked`.
+    #[serde(skip)]
+    state_no: u32,
     #[serde(default)]
     me: String,
     #[serde(default)]
@@ -391,6 +397,7 @@ impl Wire {
                 counts: self.counts.iter().map(|(k, v)| (k.clone(), *v as u64)).collect(),
                 origins: self.origins.iter().filter(|o| !self.messages.iter().any(|m| m.id == o.id)).map(|m| self.message(m, &by_id)).collect(),
                 connected,
+                state_no: self.state_no,
                 polls: self.polls.clone(),
                 members: self.members.clone(),
                 owner: self.book.owner.clone(),
@@ -651,6 +658,9 @@ pub enum Out {
     /// The person's full name (/api/me): the sidebar foot's.
     Name(String),
     Error(String),
+    /// The open room refused you (`room.get` FORBIDDEN: not a member, or no such room). Its reads go on (backoff to
+    /// 30 s), so a room that lets you in later opens by itself, as the web's access page does.
+    NoAccess(String),
     /// A command (`Live::send`) the room took, by its method.
     Done(String),
     /// `/realtime` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
@@ -923,11 +933,13 @@ struct View {
     here_at: Instant,
     /// The kinds of live events not yet followed by their logged `state` notice: that change is applied already.
     pending: HashSet<String>,
+    /// `room.get`s read (Wire::state_no): a read again (a reconnect, a resync) makes older pages askable again.
+    reads: u32,
 }
 
 impl View {
     fn new(id: String, peek: bool) -> Self {
-        Self { id, peek, thread: "main".into(), wire: None, complete: HashSet::new(), read_at: Some(Instant::now()), tries: 0, here_at: Instant::now(), pending: HashSet::new() }
+        Self { id, peek, thread: "main".into(), wire: None, complete: HashSet::new(), read_at: Some(Instant::now()), tries: 0, here_at: Instant::now(), pending: HashSet::new(), reads: 0 }
     }
 
     fn room(&self, online: bool) -> Option<Room> {
@@ -948,10 +960,13 @@ impl View {
         if self.wire.is_none() {
             self.complete = w.full.iter().cloned().collect();
         }
-        self.wire = Some(match self.wire.take() {
+        let mut w = match self.wire.take() {
             Some(old) => w.merged(old),
             None => w,
-        });
+        };
+        self.reads += 1;
+        w.state_no = self.reads;
+        self.wire = Some(w);
         (self.read_at, self.tries) = (None, 0);
         Ok(())
     }
@@ -1387,9 +1402,15 @@ impl<F: Fn(Out)> Worker<F> {
                 Err(e) if crate::person::is_expired(&e) => v.read_at = None, // a new login reads it again
                 Err(e) => {
                     v.failed();
-                    // not a member (-32001) says so at once; the network on the 3rd failure in a row
+                    // not a member (-32001) says so at once, as the room's own screen; the network on the 3rd failure
                     let refused = crate::person::rpc_error(&e).is_some_and(|r| r.code == -32001);
-                    if !v.peek && (v.tries == 3 || refused && v.tries == 1) && !offline {
+                    // every refused read says so (an Option set again; one every 30 s at most): a first read that
+                    // failed on the network must not leave the skeleton up for good
+                    if !v.peek && refused {
+                        // its last state goes here too, or a reopen, a post or a reconnect hands the stale room back
+                        v.wire = None;
+                        (self.on)(Out::NoAccess(v.id.clone()));
+                    } else if !v.peek && v.tries == 3 && !offline {
                         (self.on)(Out::Error(match crate::person::rpc_error(&e) {
                             Some(r) => format!("sala: {}", r.message),
                             None => format!("ao vivo: {e:#} (tentando de novo)"),

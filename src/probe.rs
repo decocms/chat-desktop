@@ -23,6 +23,10 @@ pub struct Probe {
     pub missing: Option<&'static str>,
     /// What the check expects to find (the room the switcher should open).
     pub want: Option<String>,
+    /// The last Hover's target: a Click waiting for what that hover brings up (a message's toolbar) moves the pointer
+    /// onto it again, wherever it is now (the list moves when the room is read once more after it loads, and a
+    /// message posted just before the app opened comes in a beat later: the pointer was left where the row had been).
+    hovered: Option<&'static str>,
 }
 
 /// A file the probe drops on the window, as winit would.
@@ -103,9 +107,14 @@ fn wheel(at: Pos2, delta: Vec2) -> Vec<Vec<Event>> {
 }
 
 impl Probe {
+    /// Steps still to feed (or not started): a screenshot waits for the script.
+    pub fn running(&self) -> bool {
+        self.frames.as_ref().is_none_or(|f| !f.is_empty())
+    }
+
     pub fn from_env() -> Option<Self> {
         let name = std::env::var("DECO_PROBE").ok()?;
-        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None })
+        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None, hovered: None })
     }
 
     pub fn started(&self) -> bool {
@@ -167,6 +176,21 @@ impl Probe {
                 Some(wait(3))
             }
             "composer_emoji_picker" => Some([tap("emoji_button"), wait(3), tap("emoji_first"), wait(3)].concat()),
+            // composer states for DECO_SCREENSHOT side by side with the web (no verdict: the picture is the check)
+            "shot_composer_focus" => Some([wait(30), tap("composer"), wait(3)].concat()),
+            "shot_menu" => Some([wait(30), tap("composer_more"), wait(3), vec![Step::Hover("composer_mention_item")], wait(4)].concat()),
+            "shot_emoji" => Some([wait(30), tap("emoji_button"), wait(4)].concat()),
+            "shot_emoji_empty" => Some([wait(30), tap("emoji_button"), wait(3), text("zzqqxx"), wait(4)].concat()),
+            "shot_mention_list" => Some([wait(30), tap("composer"), text("@"), wait(4)].concat()),
+            "shot_mention_pill" => Some([wait(30), tap("composer"), text("@bia "), wait(2), steps(key(Key::Escape, Modifiers::NONE)), wait(3)].concat()),
+            "shot_room_list" => Some([wait(30), tap("composer"), text("#"), wait(4)].concat()),
+            "shot_edit" => Some([wait(30), tap("composer"), wait(2), steps(key(Key::ArrowUp, Modifiers::NONE)), wait(6)].concat()),
+            // links to this app typed in the composer (DECO_PROBE_TEXT): their chips
+            "shot_links_composer" => Some([wait(30), tap("composer"), text(&std::env::var("DECO_PROBE_TEXT").unwrap_or_default()), wait(90)].concat()),
+            // a poll on screen (seeded on the server): its first option hovered; once voted (on the server), the other hovered
+            "shot_poll_hover" => Some([wait(30), vec![Step::Hover("vote_0")], wait(30)].concat()),
+            "shot_poll_vote" => Some([wait(30), vec![Step::Hover("vote_1")], wait(30)].concat()),
+            "shot_poll" => Some([wait(30), tap("composer_more"), wait(3), tap("composer_poll"), wait(6)].concat()),
             "composer_mention" => Some([tap("composer"), text("@ro"), wait(3), enter(), wait(2)].concat()),
             "composer_draft_per_thread" => Some(
                 [tap("composer"), text("rascunho do bench"), wait(2), tap("epic_row"), wait(4), tap("composer"), text("x"), wait(2), cmd(Key::OpenBracket), wait(4)].concat(),
@@ -191,6 +215,12 @@ impl Probe {
             "rail_search_tooltip" => Some([vec![Step::Hover("rail_search")], wait(4)].concat()),
             "agent_hover_card" => Some([tap("people_button"), wait(3), vec![Step::Hover("agent_presence")], wait(6)].concat()),
             "card_set_state" => Some([tap("card_set"), wait(4)].concat()),
+            // jump.rs: a reply's quote goes to the message it answers; a `#m<id>` link (DECO_PROBE_MSG, set at the
+            // start) to its message, paging back for it; both end with it highlighted
+            "quote_jump" => Some([tap("quote_line"), wait(10)].concat()),
+            "message_link_jump" => Some(wait(10)),
+            // up to the "Carregando…" line: the page above comes in and what you read stays where it was
+            "older_keeps_place" => messages.map(|m| [steps(wheel(m, vec2(0.0, 30000.0))), wait(30)].concat()),
             // the room inbox's states, for screenshots (DECO_PROBE + DECO_SCREENSHOT): Fixados open, the search open,
             // a thread's status menu (with DECO_EPIC)
             "pins_open" => Some([tap("pins_toggle"), wait(2)].concat()),
@@ -246,6 +276,7 @@ impl Probe {
         };
         match hits.get(name).filter(|r| r.is_positive()) {
             Some(r) if matches!(step, Step::Hover(_)) => {
+                self.hovered = Some(name);
                 frames.push_front(Step::Frame(vec![]));
                 frames.push_front(Step::Frame(vec![]));
                 Some(vec![Event::PointerMoved(r.center())])
@@ -261,9 +292,12 @@ impl Probe {
             None if self.waited < 300 => {
                 self.waited += 1;
                 frames.push_front(step);
-                Some(vec![])
+                // hover again, every few frames, what the last Hover pointed at (it may have moved since)
+                let again = self.hovered.filter(|_| self.waited % 10 == 0).and_then(|h| hits.get(h)).filter(|r| r.is_positive());
+                Some(again.map(|r| vec![Event::PointerMoved(r.center())]).unwrap_or_default())
             }
             None => {
+                eprintln!("probe: {name} never appeared");
                 self.missing.get_or_insert(name); // never appeared: the verdict says what is missing
                 Some(vec![])
             }
