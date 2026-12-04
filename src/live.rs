@@ -76,6 +76,8 @@ pub struct Extra {
     pub unread: HashSet<String>,
     /// Each thread's message count (state `counts`), loaded or not.
     pub counts: HashMap<String, u64>,
+    /// Why each open thread is for you from all its messages (state `forYou`: "wrote", "mentioned", "agent").
+    pub for_you: HashMap<String, Vec<String>>,
     /// The thread the socket was told you look at (`thread.open`).
     pub thread: String,
     /// Messages kept apart from the threads' pages (state `origins`): where epics came from, for their origin card.
@@ -231,6 +233,12 @@ struct Wire {
     counts: HashMap<String, f64>,
     #[serde(default)]
     unread: Vec<String>,
+    /// state `forYou` (Book.forYouThreads): the open threads that are for you from all their messages, with why
+    /// ("wrote", "mentioned", "agent"); the room open sends only the newest few messages of a thread not open.
+    /// Read leniently: a reason that is not a string is left out, a malformed list leaves `forYou` empty, never the
+    /// whole state.
+    #[serde(default, rename = "forYou", deserialize_with = "for_you_reasons")]
+    for_you: HashMap<String, Vec<String>>,
     #[serde(default)]
     polls: HashMap<String, Value>,
 }
@@ -333,6 +341,16 @@ struct WTask {
     status: Option<String>,
 }
 
+/// state `forYou` as `{thread: [reason]}`, its string reasons only; anything else (null, a wrong shape) is empty.
+fn for_you_reasons<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HashMap<String, Vec<String>>, D::Error> {
+    let v = Value::deserialize(d)?;
+    let Some(threads) = v.as_object() else { return Ok(HashMap::new()) };
+    Ok(threads
+        .iter()
+        .map(|(t, why)| (t.clone(), why.as_array().into_iter().flatten().filter_map(|r| r.as_str().map(String::from)).collect()))
+        .collect())
+}
+
 impl Wire {
     /// read_room's `from`: "Name <email>", the bare email, or "@vibe".
     fn who(&self, email: &str) -> String {
@@ -428,6 +446,7 @@ impl Wire {
                 unread: self.unread.iter().filter(|t| *t != thread).cloned().collect(),
                 thread: thread.to_string(),
                 counts: self.counts.iter().map(|(k, v)| (k.clone(), *v as u64)).collect(),
+                for_you: self.for_you.clone(),
                 origins: self.origins.iter().filter(|o| !self.messages.iter().any(|m| m.id == o.id)).map(|m| self.message(m, &by_id)).collect(),
                 connected,
                 threads_known: self.epics_live,
@@ -1726,6 +1745,19 @@ mod tests {
         let change: Value = serde_json::from_str(r#"{"jsonrpc":"2.0","method":"presence","params":{"people":[{"email":"bia@example.test","online":false}]}}"#).unwrap();
         assert_eq!(presence(&change["params"]), (vec![("bia@example.test".into(), false)], false));
         assert_eq!(presence(&json!({"people": [{"email": "x@y.z"}, {"online": true}]})), (vec![], false));
+    }
+
+    #[test]
+    fn state_for_you_reaches_the_room() {
+        let w: Wire = serde_json::from_value(json!({"me": "ana@x.test", "forYou": {"e1": ["mentioned"], "e2": ["wrote", "agent"]}})).unwrap();
+        let live = w.room("r1", &HashSet::new(), true, "main").live.unwrap();
+        assert_eq!(live.for_you.get("e2").map(Vec::as_slice), Some(&["wrote".to_string(), "agent".to_string()][..]));
+        assert_eq!(live.for_you.len(), 2);
+        let w: Wire = serde_json::from_value(json!({"me": "ana@x.test", "forYou": {"e1": ["mentioned", null, 3], "e2": null}})).unwrap();
+        assert_eq!(w.for_you.get("e1"), Some(&vec!["mentioned".to_string()]), "a reason that is not a string is left out");
+        assert!(w.for_you.get("e2").is_some_and(Vec::is_empty));
+        let w: Wire = serde_json::from_value(json!({"me": "ana@x.test", "forYou": null})).unwrap();
+        assert!(w.for_you.is_empty(), "null: the room still loads");
     }
 
     fn wire() -> Wire {

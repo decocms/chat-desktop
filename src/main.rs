@@ -2258,15 +2258,11 @@ fn msg_ms(m: &Message) -> i64 {
 
 fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collections::HashSet<&str>) -> Vec<InboxLine> {
     let unread = room.live.as_ref().map(|l| &l.unread);
-    // your read point (inbox.ts: your person receipt, else yours without an agent): an @ older than it is read
-    let read = room.live.as_ref().map_or(0, |l| {
-        l.receipts.iter().find(|r| r.email == me && r.person).or_else(|| l.receipts.iter().find(|r| r.email == me && r.kind.is_none())).map_or(0, |r| r.read)
-    });
     room.epics
         .iter()
         .map(|e| {
             let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(e.id.as_str())).collect();
-            let (mut wrote, mut agent_wrote, mut mentioned, mut mentioned_new) = (false, false, false, false);
+            let (mut wrote, mut agent_wrote, mut mentioned) = (false, false, false);
             for m in &msgs {
                 let author = person(&m.from).1;
                 if author == me && !m.by_agent {
@@ -2275,9 +2271,13 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                     agent_wrote = true;
                 } else if inbox::ats(&m.text, handles) {
                     mentioned = true;
-                    mentioned_new |= m.id > read;
                 }
             }
+            // the room open read every message of the thread (web #962, state `forYou`): an older line of yours, your
+            // agent's or a mention of you is only there, the room holding just the newest few of a thread not open
+            let told = room.live.as_ref().and_then(|l| l.for_you.get(&e.id)).map(Vec::as_slice).unwrap_or_default();
+            let said = |why: &str| told.iter().any(|t| t == why);
+            (wrote, mentioned, agent_wrote) = (wrote || said("wrote"), mentioned || said("mentioned"), agent_wrote || said("agent"));
             let is_unread = unread.is_some_and(|u| u.contains(&e.id));
             let done = e.archived || e.status == "done" || e.status == "dismissed";
             let need = waiting.contains(e.id.as_str());
@@ -2301,7 +2301,9 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 status: e.status.clone(),
                 done,
                 need,
-                mention: mentioned_new && is_unread,
+                // a mention I already read no longer shows its @ (web inbox.ts mentionedNow: mentioned, the state's
+                // forYou too, while the thread is unread)
+                mention: mentioned && is_unread,
                 unread: is_unread,
                 for_you: !done && (wrote || mentioned || agent_wrote || need),
                 // ms: `created` may come in seconds from an older server
@@ -6659,6 +6661,32 @@ mod tests {
         assert!(matches!(&rows[1].last, Some((super::LastWho::Name(n), _)) if n == "Bia"));
         assert_eq!(rows[2].progress, 1.0, "no tasks: the bar runs full");
         assert_eq!(rows[0].unloaded, 0, "lines loaded: the last one is the preview");
+    }
+
+    #[test]
+    fn for_you_reads_the_room_states_for_you() {
+        // web #962: the lines that make a thread yours are older than the room open's window; the state says why
+        let mut room: crate::api::Room = serde_json::from_value(serde_json::json!({
+            "room_id": "r", "title": "R",
+            "epics": [
+                {"id": "a", "title": "Mentioned long ago", "status": "doing"},
+                {"id": "b", "title": "Your agent wrote", "status": "todo"},
+                {"id": "c", "title": "You wrote, now done", "status": "done"},
+                {"id": "d", "title": "Not yours", "status": "todo"}
+            ],
+            "messages": [{"id": 9, "at": "2026-12-01T10:00:00Z", "epic_id": "a", "from": "Bia <bia@x.test>", "text": "depois"}]
+        }))
+        .unwrap();
+        let why = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let for_you = [("a".to_string(), why(&["mentioned"])), ("b".to_string(), why(&["agent"])), ("c".to_string(), why(&["wrote"]))];
+        room.live = Some(crate::live::Extra { for_you: for_you.into_iter().collect(), ..Default::default() });
+        let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &Default::default());
+        let you: Vec<&str> = rows.iter().filter(|r| r.for_you).map(|r| r.id.as_str()).collect();
+        assert_eq!(you, ["a", "b"], "the state's forYou counts; a done thread stays out");
+        assert!(!rows[0].mention, "a mention read already: no @");
+        room.live.as_mut().unwrap().unread.insert("a".into());
+        let rows = super::inbox_lines(&room, "ana@x.test", &["ana".to_string()], &Default::default());
+        assert!(rows[0].mention && !rows[1].mention, "unread and mentioned (from forYou): the @, as the web's mentionedNow");
     }
 
     #[test]
