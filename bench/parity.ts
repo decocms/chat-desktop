@@ -1,7 +1,7 @@
 // Pixel parity, web × desktop, region by region (checks in bench/parity.checks.ts).
 //
 //   DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/parity.ts [--only a,b] [--theme light,dark]
-//       [--run <name>] [--scale 1|2] [--keep]
+//       [--run <name>] [--scale 1|2] [--keep]      (DECO_BENCH_PORT: the reference's port, default one per checkout)
 //
 // Each check, in each theme: the web (Playwright, reduced motion, pt-BR) and the desktop (DECO_SCREENSHOT with
 // DECO_PARITY=1, which also writes the rects it marked) show the same seeded room at the same window size. Both
@@ -39,7 +39,9 @@ const only = arg("--only")?.split(",");
 const checks = CHECKS.filter((c) => !only || only.includes(c.name));
 if (!checks.length) throw new Error(`no check named ${only}: ${CHECKS.map((c) => c.name).join(", ")}`);
 const W = 1360, H = 860;
-const PORT = Number(process.env.DECO_BENCH_PORT ?? 8876);
+// a port of this checkout's own (9100…9890, step 10: the judge takes +2000, the inspector +1000), so agents in other
+// worktrees each run their own reference instead of sharing one (a Worker already up on the port is reused)
+const PORT = Number(process.env.DECO_BENCH_PORT ?? 9100 + 10 * (Number(Bun.hash(ROOT) % 80n)));
 const GIT_REF = process.env.DECO_BENCH_REF ?? "origin/main";
 mkdirSync(OUT, { recursive: true });
 
@@ -51,25 +53,47 @@ const { chromium } = createRequire(join(webDir, "package.json"))("playwright") a
 const browser = await chromium.launch({ args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"] });
 const PT = { locale: "pt-BR", timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone };
 
-// a room of its own: an agent's message, then ana's (the newest row: a person's, with its header); a --keep'd Worker
-// keeps it between runs
+// a room of its own: two threads for the sidebar (one doing with 1 of 2 tasks done, one to do), bia's message, then
+// ana's (the newest row: a person's, with its header); a --keep'd Worker keeps it between runs. SEED_V:
+// raise it when the seed changes, so a kept Worker is seeded again.
+const SEED_V = 4;
 const seedFile = join(ROOT, "bench/out/parity-seed.json");
-let seed: { room: string; home: string; personFile: string } | null = existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, "utf8")) : null;
+let seed: { v?: number; room: string; home: string; personFile: string } | null = existsSync(seedFile) ? JSON.parse(readFileSync(seedFile, "utf8")) : null;
 const rooms = async () => ((await (await fetch(`${base}/api/me`)).json()) as any).books ?? [];
-if (!seed || !(await rooms()).some((b: any) => b.id === seed!.room)) {
+if (!seed || seed.v !== SEED_V || !(await rooms()).some((b: any) => b.id === seed!.room)) {
   const ctx0 = await browser.newContext(PT);
   await ctx0.addCookies([{ name: "vb_lang", value: "pt", url: base }]);
   const page0 = await ctx0.newPage();
   const { newRoom, commands, agentToken, agent, writeHome } = seeder(base, page0);
   const room = await newRoom("Sala de paridade");
   const token = await agentToken();
-  await agent(token, "post", { room_id: room, thread: "main", text: "Bom dia! A revisão está pronta." });
+  await commands(room, [
+    { t: "epic", id: "a1b2c3d4", title: "Revisar a paridade do compositor" },
+    { t: "epic.status", id: "a1b2c3d4", status: "doing" },
+    { t: "task.add", epic: "a1b2c3d4", title: "Medir o campo" },
+    { t: "task.add", epic: "a1b2c3d4", title: "Medir os botões" },
+    say("a1b2c3d4", "Comecei pelo campo."),
+    { t: "epic", id: "e5f6a7b8", title: "Conferir as cores do tema escuro" },
+  ]);
+  const epics = ((await agent(token, "read_room", { room_id: room, all: true })) as any)?.epics ?? [];
+  const first = epics.find((e: any) => e.id === "a1b2c3d4")?.tasks?.[0]?.id;
+  if (first) await commands(room, [{ t: "task.toggle", id: first }]);
+  // the threads' notices are ana's lines in main: bia (a member, through the local Worker's dev_as cookie) says one
+  // between them and ana's message, which gives hers its header
+  const BIA = "bia@example.test";
+  const as = (email?: string) => ({ origin: base, "content-type": "application/json", ...(email ? { cookie: `dev_as=${email}` } : {}) });
+  await fetch(`${base}/api/books/${room}/members`, { method: "POST", headers: as(), body: JSON.stringify({ email: BIA }) });
+  await fetch(`${base}/api/books/${room}/invite`, { method: "POST", headers: as(BIA), body: JSON.stringify({ yes: true }) });
+  const ctxB = await browser.newContext(PT);
+  await ctxB.addCookies([{ name: "dev_as", value: BIA, url: base }]);
+  await seeder(base, await ctxB.newPage()).commands(room, [say("main", "Bom dia! A revisão está pronta.")]);
+  await ctxB.close();
   await commands(room, [say("main", "Tudo certo por aqui. Mando o resumo da paridade agora.")]);
   const person = (await agentToken("person offline_access").catch(() => null)) ?? { access_token: token };
   const home = join(ROOT, "bench/out/parity-home");
   const personFile = writeHome(home, token, person);
   await ctx0.close();
-  seed = { room, home, personFile };
+  seed = { v: SEED_V, room, home, personFile };
   writeFileSync(seedFile, JSON.stringify(seed));
 }
 const S = seed!;

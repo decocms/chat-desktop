@@ -89,9 +89,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use theme::{DARK, LIGHT, Palette};
 
-/// The rail's width: the web's 68 px, plus 4 on macOS for the traffic lights over it (mac::place_traffic_lights puts
-/// them at x 8, 21 apart: the green one ends at 64, 8 pt before the room card).
-pub(crate) const RAIL_W: f32 = if cfg!(target_os = "macos") { 72.0 } else { 68.0 };
+/// The rail's width: the web's 68 px (AppNavigation), on every platform, so the room's column starts where the web's
+/// does (the pixel parity check). On macOS the traffic lights over it (mac::place_traffic_lights) sit at x 7, 20 apart:
+/// the green one ends at 61, 8 pt before the room card (x 69).
+pub(crate) const RAIL_W: f32 = 68.0;
 
 /// The sidebars' "more below" fade: a little taller and stronger than egui's (20 pt at 50 %), Rafael's ask.
 const SIDEBAR_FADE: egui::style::ScrollFadeStyle = egui::style::ScrollFadeStyle { strength: 0.8, size: 32.0 };
@@ -2109,7 +2110,8 @@ fn face(ui: &mut egui::Ui, email: &str, size: f32) -> (egui::Rect, bool) {
 /// it shows its text.
 fn tab_button(ui: &mut egui::Ui, icon: Icon, label: &str, count: Option<String>, on: bool, p: &Palette) -> egui::Response {
     let font = ds::body(ds::weight::MEDIUM);
-    let g = ui.painter().layout_no_wrap(label.to_string(), font, p.foreground);
+    // PLACEHOLDER: the galley takes the look's colour when painted (muted at rest, foreground hovered or on)
+    let g = ui.painter().layout_no_wrap(label.to_string(), font, Color32::PLACEHOLDER);
     let n = count.map(|n| ui.painter().layout_no_wrap(n, ds::meta(), p.muted_fg));
     let w = 12.0 + 16.0 + 8.0 + g.size().x + n.as_ref().map_or(0.0, |n| 8.0 + n.size().x) + 12.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
@@ -2890,9 +2892,10 @@ impl App {
         #[cfg(target_os = "macos")]
         mac::place_traffic_lights();
         self.rail(ui, &p);
-        // The room is a rounded card on the chrome colour, 7 px from the top and 6 from the right and bottom (web).
+        // The room is a rounded card on the chrome colour, 7 px from the top, the right and the bottom (web: its edge at
+        // 7 and at 1352 / 852 in a 1360 × 860 window, the pixel parity check)
         let full = ui.available_rect_before_wrap();
-        let surface = egui::Rect::from_min_max(full.min + vec2(0.0, 7.0), full.max - vec2(6.0, 6.0));
+        let surface = egui::Rect::from_min_max(full.min + vec2(0.0, 7.0), full.max - vec2(7.0, 7.0));
         window_drag(ui, egui::Rect::from_min_max(full.min, pos2(full.max.x, surface.min.y)), "surface_drag");
         ui.painter().rect_filled(full, 0.0, p.sidebar); // nothing else paints the window's corners
         ui.painter().rect_filled(surface, radius::SURFACE, p.background);
@@ -3542,7 +3545,7 @@ impl App {
                     if resp.hovered() {
                         ui.painter().rect_filled(r, radius::MD, p.sidebar_accent);
                     }
-                    icons::paint(ui.painter(), r, icon, 18.0, if resp.hovered() { p.foreground } else { p.muted_fg });
+                    icons::paint(ui.painter(), r, icon, 16.0, if resp.hovered() { p.foreground } else { p.muted_fg }); // the web's size-4
                     self.hits.insert(format!("rail_{}", ["new", "guide", "search", "grid"][((full.bottom() - 28.0 - y) / 36.0) as usize]), r);
                     if resp.clicked() {
                         match icon {
@@ -3582,7 +3585,8 @@ impl App {
                 // edges); painted on the layer, past the content's clip
                 let full = ui.max_rect();
                 ui.ctx().layer_painter(ui.layer_id()).vline(full.right() + 0.5, full.y_range(), Stroke::new(1.0, p.border));
-                let (l, r) = (full.left() + 9.0, full.right() - 8.0);
+                // the web's px-2: the head 8 in from the sidebar's left (77..332 at 1360), the foot's rows 4 more
+                let (l, r) = (full.left() + 8.0, full.right() - 8.0);
                 window_drag(ui, egui::Rect::from_min_size(full.min - vec2(0.0, 8.0), vec2(full.width(), 8.0)), "sidebar_drag");
                 // a room never seen: its frame with the name the rail knows, skeleton rows for its threads
                 let loading = self.room.is_none();
@@ -3605,6 +3609,7 @@ impl App {
                 // the room's bar: marble, name; opens the main thread
                 let head = egui::Rect::from_min_max(pos2(l, full.top() + 8.0), pos2(r, full.top() + 44.0)); // centred on the 52 px bar
                 let h = ui.interact(head, egui::Id::new("room_home"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                parity::mark(ui, "sidebar.home", head);
                 if h.hovered() {
                     ui.painter().rect_filled(head, radius::MD, p.sidebar_accent);
                 }
@@ -3620,9 +3625,12 @@ impl App {
                     let mut title = egui::text::LayoutJob::single_section(room.title.clone(), egui::TextFormat::simple(ds::body(ds::weight::SEMIBOLD), p.foreground));
                     title.wrap = egui::text::TextWrapping::truncate_at_width(share.left() - 4.0 - (l + 40.0));
                     let galley = ui.painter().layout_job(title);
-                    ui.painter().galley(pos2(l + 40.0, head.center().y - galley.size().y / 2.0), galley, p.foreground);
+                    let at = pos2(l + 40.0, head.center().y - galley.size().y / 2.0);
+                    parity::mark(ui, "sidebar.title", egui::Rect::from_min_size(at, galley.size()));
+                    ui.painter().galley(at, galley, p.foreground);
                 }
                 let s = ui.interact(share, egui::Id::new("room_share"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                parity::mark(ui, "sidebar.share", share);
                 let copied_id = egui::Id::new("room_share_copied");
                 let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|t| ui.input(|i| i.time) - t < 1.5);
                 let s = s.ds_tip(Tip::new(i18n::tr(if copied { "Link copiado" } else { "Copiar link da sala" })).keep_on_click());
@@ -4143,11 +4151,18 @@ impl App {
         } else {
             room.live.as_ref().map(|l| l.name(&me)).filter(|n| n.contains(' ')).unwrap_or_else(|| me.clone())
         };
-        let mut job = egui::text::LayoutJob::simple_singleline(name, ds::body(ds::weight::REGULAR), p.foreground);
+        // the web's two lines: the name 14/20 500 (font-medium, text-sm's -0.005em), the status 12/16 muted under it
+        let mut job = egui::text::LayoutJob::single_section(
+            name,
+            egui::TextFormat { extra_letter_spacing: ds::text::SM.tracking_em * 14.0, ..egui::TextFormat::simple(ds::body(ds::weight::MEDIUM), p.foreground) },
+        );
         job.wrap = egui::text::TextWrapping::truncate_at_width(you.right() - c.x - 30.0);
         let g = ui.fonts_mut(|f| f.layout_job(job));
-        ui.painter().galley(pos2(c.x + 24.0, you.center().y - 8.0 - g.size().y / 2.0), g, p.foreground);
-        ui.painter().text(pos2(c.x + 24.0, you.center().y + 9.0), egui::Align2::LEFT_CENTER, i18n::tr(status), ds::meta(), p.muted_fg);
+        let at = pos2(c.x + 24.0, you.center().y - 8.0 - g.size().y / 2.0);
+        parity::mark(ui, "account.name", egui::Rect::from_min_size(at, g.size()));
+        ui.painter().galley(at, g, p.foreground);
+        let st = ui.painter().text(pos2(c.x + 24.0, you.center().y + 10.0), egui::Align2::LEFT_CENTER, i18n::tr(status), ds::meta(), p.muted_fg);
+        parity::mark(ui, "account.status", st);
         self.theme_menu(&resp, p);
     }
 
@@ -4211,12 +4226,13 @@ impl App {
         let mut act = None;
         egui::Panel::top("top")
             .exact_size(52.0)
-            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 20, right: 13, top: 0, bottom: 0 }))
+            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 20, right: 13, top: 0, bottom: 1 }))
             .show_separator_line(false)
             .show(ui, |ui| {
-                // the whole bar (the content sits where the web's does: 20 in, 13 from the card's right)
+                // the whole bar (the content sits where the web's does: 20 in, 13 from the card's right, centred on
+                // the 51 above the hairline, as the web's h-[52px] border-b)
                 let m = ui.max_rect();
-                let bar = egui::Rect::from_min_max(pos2(m.left() - 20.0, m.top()), pos2(m.right() + 13.0, m.bottom()));
+                let bar = egui::Rect::from_min_max(pos2(m.left() - 20.0, m.top()), pos2(m.right() + 13.0, m.bottom() + 1.0));
                 // one hairline under it (web border-b); the card's outline is the other edges
                 ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, p.border));
                 window_drag(ui, bar, "top_drag");
@@ -4257,7 +4273,8 @@ impl App {
                         None => {
                             // RoomBarTitle's quiet label: pl-1, text-sm 500, muted
                             ui.add_space(4.0);
-                            ui.label(RichText::new(i18n::tr("Sala principal")).font(ds::body(ds::weight::MEDIUM)).color(p.muted_fg));
+                            let t = ui.label(RichText::new(i18n::tr("Sala principal")).font(ds::body(ds::weight::MEDIUM)).color(p.muted_fg));
+                            parity::mark(ui, "thread.title", t.rect);
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -4749,7 +4766,8 @@ impl App {
                 }
                 let out = area
                     .show(ui, |ui| {
-                        let row_w = ui.available_width() - 12.0;
+                        // the rows fill the column, as the web's articles fill [data-room-chat] px-6 (the bars float)
+                        let row_w = ui.available_width();
                         ui.set_max_width(row_w);
                         ui.spacing_mut().item_spacing.y = 0.0;
                         // A short conversation sits at the foot, next to the composer, the space above it (web
@@ -5383,7 +5401,9 @@ impl App {
                                     r.ds_tooltip(t.format("%d/%m/%Y %H:%M").to_string());
                                 }
                             });
-                            ui.add_space(-2.0);
+                            // web: the head is min-h-5 with -mb-0.5 and the text starts right under it (18 pt in
+                            // all), not the 4 pt item spacing more
+                            ui.add_space(-2.0 - ui.spacing().item_spacing.y);
                         }
                         let text = display_text(&m.text);
                         md::set_author(&email, &self.name_of(&email)); // an @claude in it is this person's agent

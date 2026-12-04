@@ -796,9 +796,10 @@ impl App {
         let known = known_handles(&members);
         let mut chosen: Option<usize> = None;
         let mut emoji_rect = egui::Rect::NOTHING;
-        // COMPOSER_FRAME md: px-2 pt-1 pb-2, inside COMPOSER_SLOT (mr-2 px-2)
+        // COMPOSER_FRAME md: px-2 pt-1 pb-2, inside COMPOSER_SLOT (px-2; its mr-2 is the room card's own gutter, outside
+        // this panel): 16 on each side of the field
         egui::Panel::bottom("composer")
-            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 24, top: 4, bottom: 8 }))
+            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 16, top: 4, bottom: 8 }))
             .show_separator_line(false)
             .show(ui, |ui| {
                 if self.expired {
@@ -895,6 +896,8 @@ impl App {
                                 let field_font = crate::ds::body(crate::ds::weight::REGULAR); // body text, 14 (Rafael's rule; the web's is 15)
                                 let row_h = ui.fonts_mut(|f| f.row_height(&field_font));
                                 let pad_y = ((32.0 - row_h) / 2.0).round().max(0.0) as i8;
+                                // and the bottom what is left of the 32 (a rounded pad on both sides made it 33)
+                                let pad_b = (32.0 - row_h - f32::from(pad_y)).floor().max(0.0) as i8;
                                 // a known @mention is the chat's purple text on a purple/15 pill (ChatField's mirror)
                                 // links to this app as their chips (the draft keeps the link): the field edits a view of it
                                 let (view, tokens) = view_of(&self.draft, &field_links(&self.draft));
@@ -960,7 +963,7 @@ impl App {
                                     .hint_text(RichText::new(tr("Mensagem…")).font(field_font.clone()))
                                     .font(field_font.clone())
                                     // egui 0.36 takes the padding from the frame when one is given (margin() is then ignored)
-                                    .frame(Frame::NONE.inner_margin(Margin::symmetric(6, pad_y)))
+                                    .frame(Frame::NONE.inner_margin(Margin { left: 6, right: 6, top: pad_y, bottom: pad_b }))
                                     .min_size(vec2(0.0, 32.0))
                                     .desired_rows(1)
                                     .desired_width(w)
@@ -1085,7 +1088,7 @@ impl App {
                     ui.label(RichText::new(err).size(14.0).color(p.destructive));
                 }
                 self.orphan_strip(ui, p);
-                crate::parity::mark(ui, "composer", card.response.rect); // web [data-composer-field]
+                crate::parity::mark(ui, "composer.field", card.response.rect); // web [data-composer-field]
                 let top = card.response.rect.left_top();
                 // the + menu (ComposerMenuItems): above its trigger, mb-2, min-w-56
                 if self.comp.menu {

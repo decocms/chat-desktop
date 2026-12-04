@@ -178,7 +178,7 @@ impl App {
         if on {
             ui.painter().rect_filled(r, crate::ds::radius::MD, p.sidebar_accent);
         }
-        icons::paint(ui.painter(), r, Icon::Grid, 18.0, if on { p.foreground } else { p.muted_fg });
+        icons::paint(ui.painter(), r, Icon::Grid, 16.0, if on { p.foreground } else { p.muted_fg });
         if fresh > 0 {
             // the app's notification red, ringed in the sidebar, at the button's top-right corner
             let c = pos2(r.right() - 2.0 - 5.0, r.top() + 2.0 + 5.0);

@@ -466,11 +466,12 @@ pub fn reduce_motion() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 
-/// The traffic lights' left edge and pitch over the rail (main.rs RAIL_W): Tahoe's own (x 9, 23 apart) reach x 69,
-/// past a narrow rail; these end 8 pt before the room card. AppKit lays them out again on a resize or a full-screen
-/// change, so this runs every frame and only moves a button that isn't there.
-pub const LIGHTS_X: f64 = 8.0;
-pub const LIGHTS_PITCH: f64 = 21.0;
+/// The traffic lights' left edge and pitch over the rail (main.rs RAIL_W, the web's 68): Tahoe's own (x 9, 23 apart)
+/// reach x 69, past the rail; at x 7, 20 apart (the pitch of macOS before Tahoe) the green one ends at 61, 8 pt before
+/// the room card. AppKit lays them out again on a resize or a full-screen change, so this runs every frame and only
+/// moves a button that isn't there.
+pub const LIGHTS_X: f64 = 7.0;
+pub const LIGHTS_PITCH: f64 = 20.0;
 
 pub fn place_traffic_lights() {
     let Some(mtm) = MainThreadMarker::new() else { return };

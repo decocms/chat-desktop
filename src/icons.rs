@@ -121,6 +121,8 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
     let line = |pts: &[(f32, f32)]| p.add(Shape::line(pts.iter().map(|&(x, y)| at(x, y)).collect(), st));
     let circle = |x: f32, y: f32, r: f32| p.circle_stroke(at(x, y), r * s, st);
     let dot = |x: f32, y: f32| p.circle_filled(at(x, y), 1.25 * s.max(0.8), color);
+    // the "dots" icons' circles: r 1 stroked 2, filled out to r + half the stroke (the web's dots-vertical at 16: 1.33)
+    let ring = |x: f32, y: f32| p.circle_filled(at(x, y), s + st.width / 2.0, color);
     // arc of centre (x, y), radius r, from a0 to a1 degrees (0 = right, 90 = down)
     let arc = |x: f32, y: f32, r: f32, a0: f32, a1: f32| {
         let pts: Vec<Pos2> = (0..=12)
@@ -203,9 +205,9 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             line(&[(9.0, 16.0), (13.0, 16.0)]);
         }
         Icon::MoreV => {
-            dot(12.0, 5.0);
-            dot(12.0, 12.0);
-            dot(12.0, 19.0);
+            ring(12.0, 5.0);
+            ring(12.0, 12.0);
+            ring(12.0, 19.0);
         }
         Icon::Trash => {
             line(&[(3.0, 6.0), (21.0, 6.0)]);
@@ -372,9 +374,9 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             line(&[(3.0, 21.0), (10.0, 14.0)]);
         }
         Icon::MoreH => {
-            dot(5.0, 12.0);
-            dot(12.0, 12.0);
-            dot(19.0, 12.0);
+            ring(5.0, 12.0);
+            ring(12.0, 12.0);
+            ring(19.0, 12.0);
         }
         Icon::Flag => {
             line(&[(4.0, 22.0), (4.0, 3.0)]);

@@ -515,7 +515,8 @@ pub fn person_text(text: &str, p: &Palette) -> LayoutJob {
         return job;
     }
     let mut job = LayoutJob::default();
-    let fmt = TextFormat { font_id: FontId::proportional(14.0), color: p.foreground, line_height: Some(24.0), ..Default::default() };
+    // the web's tracking (-0.005em, text-sm, inherited): without it a line runs ~1 % longer
+    let fmt = TextFormat { font_id: FontId::proportional(14.0), color: p.foreground, line_height: Some(24.0), extra_letter_spacing: ds::text::SM.tracking_em * 14.0, ..Default::default() };
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut n = 0;
     while n < lines.len() {
@@ -895,7 +896,8 @@ fn next_span(s: &str) -> Option<(usize, std::ops::Range<usize>, usize, Span)> {
 }
 
 fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32>, p: &Palette) {
-    let base = |font: FontId, color: Color32| TextFormat { font_id: font, color, line_height: lh, ..Default::default() };
+    // the web's tracking (-0.005em, inherited)
+    let base = |font: FontId, color: Color32| TextFormat { font_id: font, color, line_height: lh, extra_letter_spacing: ds::text::SM.tracking_em * size, ..Default::default() };
     let normal = if bold { semibold(size) } else { FontId::proportional(size) };
     let mut rest = line;
     while !rest.is_empty() {
