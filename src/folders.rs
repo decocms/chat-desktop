@@ -231,31 +231,21 @@ impl App {
                 self.go(View::Main);
             }
         }
-        // right click: this room's banners and sound (notify.rs), and where it sits (RoomMenu's Mover)
-        ContextMenu::new(&resp).kind(Kind::Dropdown).show(|m| {
-            // RoomMenu's first item: zero the room's unread and what waits on you there (web controller.markRead)
-            if m.item(MenuItem::new(tr("Marcar como lido")).icon(Icon::CircleCheck).enabled(r.unread.is_some() || r.waits > 0)).clicked() {
-                self.mark_read(&r.room_id);
-            }
-            m.separator();
-            let label = if muted { "Ativar notificações" } else { "Silenciar notificações" };
-            if m.item(MenuItem::new(tr(label))).clicked() {
-                self.notify.set_muted(&r.room_id, !muted);
-            }
-            m.submenu(MenuItem::new(tr("Mover")), |m| self.move_menu(m, &r.room_id, p));
-        });
+        // right click: the room's menu (room_menu.rs, the web's RoomMenu)
+        let held = self.room_menu.held_menu(&r.room_id).then(|| tile.center());
+        ContextMenu::new(&resp).kind(Kind::Dropdown).width(crate::room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, false, false, p));
         turning
     }
 
     /// RoomMenu's Mover: up, down, into one of your folders, a new folder, out of its folder.
-    fn move_menu(&mut self, m: &mut MenuUi, room: &str, p: &Palette) {
+    pub(crate) fn move_menu(&mut self, m: &mut MenuUi, room: &str, p: &Palette) {
         let shape = self.rail_shape();
         let inside = rail::folder_of(&shape, room);
         let mut next = None;
         if m.item(MenuItem::new(tr("Para cima")).icon(Icon::ArrowUp).enabled(rail::can_step(&shape, room, -1))).clicked() {
             next = Some(rail::step(&shape, room, -1));
         }
-        if m.item(MenuItem::new(tr("Para baixo")).icon(Icon::ChevronDown).enabled(rail::can_step(&shape, room, 1))).clicked() {
+        if m.item(MenuItem::new(tr("Para baixo")).icon(Icon::ArrowDown).enabled(rail::can_step(&shape, room, 1))).clicked() {
             next = Some(rail::step(&shape, room, 1));
         }
         m.separator();
@@ -265,12 +255,12 @@ impl App {
                 next = Some(rail::move_to_folder(&shape, room, &f.id));
             }
         }
-        if m.item(MenuItem::new(tr("Nova pasta")).icon(Icon::Plus)).clicked() {
+        if m.item(MenuItem::new(tr("Nova pasta")).icon(Icon::Folder)).clicked() {
             let id = rail::new_folder_id(&crate::random_bytes(11));
             self.set_open(&id, true);
             next = Some(rail::new_folder(&shape, room, &id));
         }
-        if inside.is_some() && m.item(MenuItem::new(tr("Tirar da pasta")).icon(Icon::X)).clicked() {
+        if inside.is_some() && m.item(MenuItem::new(tr("Tirar da pasta")).icon(Icon::LogOut)).clicked() {
             next = Some(rail::take_out(&shape, room));
         }
         if let Some(n) = next {
@@ -329,22 +319,6 @@ impl App {
         }
         ContextMenu::new(&resp).kind(Kind::Dropdown).show(|m| self.folder_menu(m, id, folder, rooms, &sig));
         false
-    }
-
-    /// "Marcar como lido" (web rooms.read): `POST /api/books/<id>/read` as the person; /api/me follows (rail_wrote).
-    /// The dot and what waits on you there go at once (optimistic, web rooms.read); a refusal brings them back with
-    /// the next /api/me.
-    pub(crate) fn mark_read(&mut self, room: &str) {
-        let id = room.to_string();
-        // the rail's rooms, the DMs and your own: whichever row shows it loses its dot and number now (#47's room menu
-        // clears the same rows)
-        let rows = self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.own_dm_ref.iter_mut());
-        for r in rows.filter(|r| r.room_id == id) {
-            (r.unread, r.fresh, r.new_messages, r.waits) = (None, 0, 0, 0);
-        }
-        self.waits.retain(|w| w.book_id != id);
-        self.waiting = crate::inbox::inbox_count(&self.waits) as u32;
-        self.person_write("rail_read", id.clone(), move |pe| pe.api_post(&format!("/api/books/{id}/read"), json!({})));
     }
 
     /// The folder's menu (FolderMenu): mark all its rooms read, its settings, move it, close every folder.

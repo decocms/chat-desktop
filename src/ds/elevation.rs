@@ -48,6 +48,16 @@ pub fn edge(dark: bool, c: &Colors) -> Vec<Css> {
     }
 }
 
+/// `shadow-edge-raised` (a listbox over the composer): light `edge-ring, 0 1px 2px #0000000d, 0 4px 12px #0000000f`
+/// (tailwind.css:152-153); dark `edge-ring, 0 4px 8px #00000026, 0 16px 32px -8px #00000040` (:340-341).
+pub fn edge_raised(dark: bool, c: &Colors) -> Vec<Css> {
+    if dark {
+        vec![ring(c.border), drop(4.0, 8.0, 0x26), Css { spread: -8.0, ..drop(16.0, 32.0, 0x40) }]
+    } else {
+        vec![ring(Color32::from_black_alpha(0x1c)), drop(1.0, 2.0, 0x0d), drop(4.0, 12.0, 0x0f)]
+    }
+}
+
 /// `--vb-glass` (tailwind.css:160 / :344): the dialog's and glass popover's fill.
 pub fn glass(dark: bool) -> Color32 {
     if dark { Color32::from_rgba_unmultiplied(0x1c, 0x1c, 0x1c, 0xb8) } else { Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0xdb) }
