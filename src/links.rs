@@ -1,0 +1,150 @@
+//! deco.chat links, read like the web's router (web/features/app-navigation/router.ts `applicationRoute`): a link to
+//! this server opens in the app (a room at a message `#m<id>`, a thread `?t=` / `#e<id>`, the doc `#doc[:thread]`, a
+//! file `#f<id>`, an app `#app:<connection>[/<tool>]`; the home, `/?inbox`), anything else stays the browser's. A bare
+//! hash (`#m12` in a message) is the open room's, like the browser keeps the page's path and `?t=` for it.
+
+use reqwest::Url;
+
+/// Where a link goes in the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    /// `/` (`/?inbox`: the home's Inbox).
+    Home { inbox: bool },
+    /// `/archived` and `/settings`: pages the desktop doesn't draw (they open in the browser).
+    Web(String),
+    Room(Target),
+}
+
+/// The web's RoomTarget.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Target {
+    pub room: String,
+    /// The thread ("main" for the room's chat); None: the one already open (a bare hash link).
+    pub thread: Option<String>,
+    pub message: Option<i64>,
+    pub file: Option<String>,
+    pub doc: bool,
+    /// An app: (connection, tool); connection "room" is the room's own `apps/<tool>.html`.
+    pub app: Option<(String, Option<String>)>,
+}
+
+/// The web's roomIdFromPath: `/b/<6–40 of a-z0-9>[/]`.
+fn room_of(path: &str) -> Option<String> {
+    let id = path.strip_prefix("/b/")?;
+    let id = id.strip_suffix('/').unwrap_or(id);
+    ((6..=40).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())).then(|| id.to_string())
+}
+
+/// The web's appRouteTarget: `#app:<connection>[/<tool>]`, each a plain name.
+fn app_of(hash: &str) -> Option<(String, Option<String>)> {
+    let rest = hash.strip_prefix("#app:")?;
+    let (conn, tool) = match rest.split_once('/') {
+        Some((c, t)) => (c, Some(t)),
+        None => (rest, None),
+    };
+    let name = |s: &str| !s.is_empty() && s.len() <= 120 && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) && s != "." && s != "..";
+    (name(conn) && tool.is_none_or(name)).then(|| (conn.to_string(), tool.map(String::from)))
+}
+
+fn word(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// The room target of a hash (and the `?t=` thread, if any) for `room`.
+fn target(room: String, thread: Option<String>, hash: &str) -> Target {
+    let num = |s: &str| s.parse::<i64>().ok().filter(|n| *n > 0);
+    let message = hash.strip_prefix("#m").filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).and_then(num);
+    let file = hash.strip_prefix("#f").filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())).map(String::from);
+    let epic = hash.strip_prefix("#e").filter(|s| word(s)).map(String::from);
+    let (doc, doc_thread) = match hash.strip_prefix("#doc") {
+        Some("") => (true, None),
+        Some(t) => match t.strip_prefix(':').filter(|t| word(t)) {
+            Some(t) => (true, Some(t.to_string())),
+            None => (false, None),
+        },
+        None => (false, None),
+    };
+    Target { room, thread: thread.or(epic).or(doc_thread), message, file, doc, app: app_of(hash) }
+}
+
+/// Where `href` goes, clicked with `origin` the person's server and `here` the open room. None: not this server's (the
+/// browser's, if it is a web link).
+pub fn route(href: &str, origin: &str, here: Option<&str>) -> Option<Route> {
+    let href = href.trim();
+    if href.starts_with('#') {
+        // the open room's: its thread stays unless the hash names one
+        return Some(Route::Room(target(here?.to_string(), None, href)));
+    }
+    let base = Url::parse(&format!("{}/", origin.trim_end_matches('/'))).ok()?;
+    let url = if href.starts_with('/') && !href.starts_with("//") { base.join(href).ok()? } else { Url::parse(href).ok()? };
+    if url.origin() != base.origin() {
+        return None;
+    }
+    let path = url.path();
+    let param = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
+    let hash = url.fragment().map(|f| format!("#{f}")).unwrap_or_default();
+    match path {
+        "/" => Some(Route::Home { inbox: url.query_pairs().any(|(k, _)| k == "inbox") }),
+        "/archived" | "/settings" => Some(Route::Web(url.to_string())),
+        _ => {
+            let room = room_of(path)?;
+            let mut t = target(room, param("t"), &hash);
+            t.thread.get_or_insert_with(|| "main".into());
+            Some(Route::Room(t))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const O: &str = "https://chat.decocms.com";
+
+    fn room(href: &str) -> Target {
+        match route(href, O, Some("here12")) {
+            Some(Route::Room(t)) => t,
+            other => panic!("{href}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_link_to_a_message_opens_its_room_and_thread() {
+        let t = room("https://chat.decocms.com/b/abc123?t=e9f0a1b2#m42");
+        assert_eq!(t, Target { room: "abc123".into(), thread: Some("e9f0a1b2".into()), message: Some(42), ..Default::default() });
+        // a room alone is its main chat; a path of this server works too
+        assert_eq!(room("/b/abc123/").thread.as_deref(), Some("main"));
+        assert_eq!(room("/b/abc123#f9x0").file.as_deref(), Some("9x0"));
+    }
+
+    #[test]
+    fn the_doc_the_thread_hash_and_apps() {
+        let t = room("/b/abc123#doc:e1");
+        assert!(t.doc);
+        assert_eq!(t.thread.as_deref(), Some("e1"));
+        assert!(room("/b/abc123?t=e2#doc").doc);
+        assert_eq!(room("/b/abc123#ee3").thread.as_deref(), Some("e3"));
+        assert_eq!(room("/b/abc123#app:room/topbar").app, Some(("room".into(), Some("topbar".into()))));
+        assert_eq!(room("/b/abc123#app:c1").app, Some(("c1".into(), None)));
+        assert_eq!(room("/b/abc123#app:room/../x").app, None);
+    }
+
+    #[test]
+    fn a_bare_hash_is_the_open_rooms_and_keeps_its_thread() {
+        let t = room("#m7");
+        assert_eq!((t.room.as_str(), t.thread, t.message), ("here12", None, Some(7)));
+        assert_eq!(route("#m7", O, None), None);
+        assert_eq!(room("#m0").message, None);
+    }
+
+    #[test]
+    fn other_servers_and_pages_are_the_browsers() {
+        assert_eq!(route("https://example.com/b/abc123", O, None), None);
+        assert_eq!(route("http://chat.decocms.com/b/abc123", O, None), None);
+        assert_eq!(route("//example.com/b/abc123", O, None), None);
+        assert_eq!(route("/b/AB", O, None), None);
+        assert_eq!(route("/?inbox", O, None), Some(Route::Home { inbox: true }));
+        assert_eq!(route("https://chat.decocms.com/", O, None), Some(Route::Home { inbox: false }));
+        assert_eq!(route("/settings#cloud", O, None), Some(Route::Web("https://chat.decocms.com/settings#cloud".into())));
+    }
+}

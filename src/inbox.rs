@@ -443,6 +443,12 @@ pub struct Message {
     pub ts: f64,
     pub wait: Option<Wait>,
     pub mention: Option<InboxMention>,
+    /// One row per thread: every ask, mention and answer of that thread (the row shows the newest). Your Claude's
+    /// questions (a/b) stay one row each: each one needs its own answer.
+    pub waits: Vec<Wait>,
+    pub mentions: Vec<InboxMention>,
+    /// How many messages the row stands for (1: just itself).
+    pub count: usize,
 }
 
 /// The open tasks of one thread, in the order they came.
@@ -474,8 +480,9 @@ fn message_id(r: &str) -> Option<i64> {
     n.parse::<i64>().ok().filter(|id| *id > 0 && *id <= 9_007_199_254_740_991)
 }
 
-/// `room`: only that room's (None: all rooms, the home's).
-pub fn model(data: &InboxResult, room: Option<&str>) -> Model {
+/// `room`: only that room's (None: all rooms, the home's). `hidden`: resolved here, not sent yet (`${book_id}/${ref}`,
+/// a held @mention `${book_id}/d${msg}`): left out of the messages (web roomInboxModel's `hidden`).
+pub fn model(data: &InboxResult, room: Option<&str>, hidden: &HashSet<String>) -> Model {
     let mine = |book: &str| room.is_none_or(|r| r.is_empty() || r == book);
     let waits: Vec<&Wait> = data.waits.iter().filter(|w| mine(&w.book_id)).collect();
     let asks: Vec<&Wait> = waits.iter().copied().filter(|w| !w.r#ref.starts_with(['t', 'e'])).collect();
@@ -492,8 +499,9 @@ pub fn model(data: &InboxResult, room: Option<&str>) -> Model {
     let quiet: Vec<Wait> = data.threads.iter().filter(|w| mine(&w.book_id) && !fresh.iter().any(|(k, _)| *k == format!("{}/{}", w.book_id, w.r#ref))).cloned().collect();
     let threads: Vec<Wait> = fresh.into_iter().map(|(_, w)| w).chain(quiet).collect();
     let seen: HashSet<String> = asks.iter().filter_map(|w| message_id(&w.r#ref).map(|id| format!("{}/{id}", w.book_id))).collect();
-    let mut messages: Vec<Message> = asks
+    let mut rows: Vec<Message> = asks
         .iter()
+        .filter(|w| !hidden.contains(&format!("{}/{}", w.book_id, w.r#ref)))
         .map(|w| Message {
             kind: if w.r#ref.starts_with('m') {
                 Kind::Ask
@@ -514,8 +522,15 @@ pub fn model(data: &InboxResult, room: Option<&str>) -> Model {
             ts: w.ts as f64, // ms; the mentions' ts is a JSON number: one scale to sort them together
             wait: Some((*w).clone()),
             mention: None,
+            waits: vec![(*w).clone()],
+            mentions: vec![],
+            count: 1,
         })
-        .chain(data.mentions.iter().filter(|m| mine(&m.book_id) && !seen.contains(&format!("{}/{}", m.book_id, m.msg_id))).map(|m| Message {
+        .chain(
+            data.mentions
+                .iter()
+                .filter(|m| mine(&m.book_id) && !seen.contains(&format!("{}/{}", m.book_id, m.msg_id)) && !hidden.contains(&format!("{}/d{}", m.book_id, m.msg_id)))
+                .map(|m| Message {
             kind: Kind::Mention,
             key: format!("m:{}:{}", m.book_id, m.msg_id),
             book: m.book_id.clone(),
@@ -529,8 +544,37 @@ pub fn model(data: &InboxResult, room: Option<&str>) -> Model {
             ts: m.ts,
             wait: None,
             mention: Some(m.clone()),
-        }))
+            waits: vec![],
+            mentions: vec![m.clone()],
+            count: 1,
+        }),
+        )
         .collect();
+    rows.sort_by(|a, b| a.ts.total_cmp(&b.ts));
+    // One row per thread (web: Cecilia, thread 1866b58b): the asks, mentions and answers of a thread are one
+    // conversation, the row is its newest message with the count; your Claude's questions stay apart.
+    let mut messages: Vec<Message> = vec![];
+    let mut by_thread: HashMap<String, usize> = HashMap::new();
+    for row in rows {
+        if row.kind == Kind::Claude {
+            messages.push(row);
+            continue;
+        }
+        let k = format!("{}/{}", row.book, row.thread);
+        match by_thread.get(&k) {
+            None => {
+                by_thread.insert(k, messages.len());
+                messages.push(Message { key: format!("th:{}:{}", row.book, row.thread), ..row });
+            }
+            Some(&i) => {
+                let older = &mut messages[i];
+                let (key, count) = (older.key.clone(), older.count + 1);
+                let waits = row.waits.iter().chain(&older.waits).cloned().collect();
+                let mentions = row.mentions.iter().chain(&older.mentions).cloned().collect();
+                *older = Message { key, count, waits, mentions, ..row };
+            }
+        }
+    }
     messages.sort_by(|a, b| a.ts.total_cmp(&b.ts));
     let waiting: HashSet<String> = oks.iter().map(|w| format!("{}/{}", w.book_id, &w.r#ref[1..])).collect();
     let mut groups: Vec<Group> = vec![];
@@ -598,6 +642,14 @@ pub struct Card {
     pub choices: Option<Choices>,
     /// thread: its state and how far its tasks went.
     pub open: Option<ThreadWait>,
+    /// The thread's waits and held @mentions this row stands for (a message row: every one of its thread).
+    pub waits: Vec<Wait>,
+    pub mentions: Vec<InboxMention>,
+    /// How many messages (or, with `folded`, items) the row stands for.
+    pub count: usize,
+    /// Pra você: the thread's other items under this one (its tasks in review, the thread ready to close); ✓ on the
+    /// row clears them too (web homeInboxThreadRows).
+    pub folded: Vec<Card>,
 }
 
 /// What ✓ clears on the server: a wait, or a held @mention as `d<msg_id>` (POST /api/waits/resolve `{book_id, ref}`).
@@ -605,6 +657,9 @@ pub struct Card {
 pub struct Clear {
     pub book_id: String,
     pub r#ref: String,
+    /// An ask, an answer or a held @mention: its thread, so the server takes the thread's older messages too
+    /// (src/resolveWaits.ts).
+    pub thread: Option<String>,
 }
 
 impl Clear {
@@ -646,18 +701,32 @@ impl Card {
         if t.is_empty() { &self.text } else { t }
     }
 
-    /// What ✓ clears: anything that waits on you (not a task or a thread: those are done in their room).
-    pub fn clear(&self) -> Option<Clear> {
-        if matches!(self.kind, Kind::Task | Kind::Thread) {
-            return None;
+    /// What ✓ clears (web homeInboxCleared + resolveLater's filter): the row's waits (asks, answers, your Claude, your
+    /// tasks in review) and held @mentions, its folded items' too. A task or an open thread is not cleared by ✓ (it is
+    /// done: Concluir).
+    pub fn clears(&self) -> Vec<Clear> {
+        let mut out: Vec<Clear> = vec![];
+        for c in std::iter::once(self).chain(&self.folded) {
+            if matches!(c.kind, Kind::Task | Kind::Thread) {
+                continue;
+            }
+            let waits: Vec<&Wait> = if c.waits.is_empty() { c.wait.iter().collect() } else { c.waits.iter().collect() };
+            for w in waits {
+                // /^(?:[mabr]\d|t)/
+                let r = w.r#ref.as_bytes();
+                let ok = r.first() == Some(&b't') || (matches!(r.first(), Some(b'm' | b'a' | b'b' | b'r')) && r.get(1).is_some_and(u8::is_ascii_digit));
+                if ok {
+                    let thread = matches!(r.first(), Some(b'm' | b'r')).then(|| w.thread.clone());
+                    out.push(Clear { book_id: w.book_id.clone(), r#ref: w.r#ref.clone(), thread });
+                }
+            }
+            for m in &c.mentions {
+                out.push(Clear { book_id: m.book_id.clone(), r#ref: format!("d{}", m.msg_id), thread: Some(m.thread.clone()) });
+            }
         }
-        if let Some(w) = &self.wait {
-            // web resolveLater: /^(?:[mabr]\d|t)/
-            let r = w.r#ref.as_bytes();
-            let ok = r.first() == Some(&b't') || (matches!(r.first(), Some(b'm' | b'a' | b'b' | b'r')) && r.get(1).is_some_and(u8::is_ascii_digit));
-            return ok.then(|| Clear { book_id: w.book_id.clone(), r#ref: w.r#ref.clone() });
-        }
-        self.mention.as_ref().map(|m| Clear { book_id: m.book_id.clone(), r#ref: format!("d{}", m.msg_id) })
+        let mut seen = HashSet::new();
+        out.retain(|c| seen.insert(c.key()));
+        out
     }
 
     /// Where "Abrir na sala" goes: the room and its thread (a task: its thread).
@@ -716,15 +785,32 @@ impl Lists {
 /// The home's tabs (web homeInboxLists). `hidden`: resolved here, not yet gone (`${book_id}/${ref}`).
 pub fn lists(data: &InboxResult, hidden: &HashSet<String>) -> Lists {
     let who = &data.who;
-    let m = model(data, None);
+    let m = model(data, None, hidden);
     let visible = |w: &Wait| !hidden.contains(&format!("{}/{}", w.book_id, w.r#ref));
-    let shown = |msg: &Message| msg.wait.as_ref().is_none_or(visible) && msg.mention.as_ref().is_none_or(|x| !hidden.contains(&format!("{}/d{}", x.book_id, x.msg_id)));
+    let blank = |key: String, kind: Kind, book: &str, room: &str, thread: &str| Card {
+        key,
+        kind,
+        book: book.to_string(),
+        room: who.room_label(book, room),
+        thread: thread.to_string(),
+        place: String::new(),
+        author: String::new(),
+        author_name: None,
+        text: String::new(),
+        about: String::new(),
+        ts: 0.0,
+        wait: None,
+        mention: None,
+        task: None,
+        message_id: None,
+        choices: None,
+        open: None,
+        waits: vec![],
+        mentions: vec![],
+        count: 1,
+        folded: vec![],
+    };
     let from_message = |msg: &Message| Card {
-        key: msg.key.clone(),
-        kind: msg.kind,
-        book: msg.book.clone(),
-        room: who.room_label(&msg.book, &msg.room),
-        thread: msg.thread.clone(),
         place: msg.topic.clone().unwrap_or_default(),
         author: msg.author.clone(),
         author_name: msg.author_name.clone(),
@@ -733,10 +819,12 @@ pub fn lists(data: &InboxResult, hidden: &HashSet<String>) -> Lists {
         ts: msg.ts,
         wait: msg.wait.clone(),
         mention: msg.mention.clone(),
-        task: None,
         message_id: msg.message_id,
         choices: msg.wait.as_ref().filter(|w| msg.kind == Kind::Claude && w.r#ref.starts_with('a')).and_then(|w| choices_of(w.about.as_deref())),
-        open: None,
+        waits: msg.waits.clone(),
+        mentions: msg.mentions.clone(),
+        count: msg.count,
+        ..blank(msg.key.clone(), msg.kind, &msg.book, &msg.room, &msg.thread)
     };
     // your open threads: all of them in Tarefas; in Pra você only the ones ready to close or that @vibe called you about
     let threads: Vec<Card> = m
@@ -746,83 +834,231 @@ pub fn lists(data: &InboxResult, hidden: &HashSet<String>) -> Lists {
         .filter_map(|w| {
             let open = thread_wait(w)?;
             Some(Card {
-                key: format!("e:{}:{}", w.book_id, w.r#ref),
-                kind: Kind::Thread,
-                book: w.book_id.clone(),
-                room: who.room_label(&w.book_id, &w.room),
-                thread: w.thread.clone(),
                 place: if open.total > 0 { trf("{done}/{total} tarefas", &[("done", &open.done.to_string()), ("total", &open.total.to_string())]) } else { tr("Sem tarefas").into() },
                 author: w.author.clone(),
-                author_name: None,
                 text: w.topic.clone().unwrap_or_default(),
-                about: String::new(),
                 ts: w.ts as f64,
                 wait: Some(w.clone()),
-                mention: None,
-                task: None,
-                message_id: None,
-                choices: None,
                 open: Some(open),
+                ..blank(format!("e:{}:{}", w.book_id, w.r#ref), Kind::Thread, &w.book_id, &w.room, &w.thread)
             })
         })
         .collect();
     let reviews = m.oks.iter().filter(|w| visible(w)).map(|w| Card {
-        key: format!("w:{}:{}", w.book_id, w.r#ref),
-        kind: Kind::Review,
-        book: w.book_id.clone(),
-        room: who.room_label(&w.book_id, &w.room),
-        thread: w.thread.clone(),
         place: w.topic.clone().unwrap_or_default(),
         author: w.author.clone(),
         author_name: w.author_name.clone(),
         text: w.text.clone(),
-        about: String::new(),
         ts: w.ts as f64,
         wait: Some(w.clone()),
-        mention: None,
-        task: None,
-        message_id: None,
-        choices: None,
-        open: None,
+        ..blank(format!("w:{}:{}", w.book_id, w.r#ref), Kind::Review, &w.book_id, &w.room, &w.thread)
     });
-    let mut foryou: Vec<Card> = m
-        .messages
-        .iter()
-        .filter(|msg| shown(msg))
-        .map(from_message)
-        .chain(reviews)
-        .chain(threads.iter().filter(|c| c.open.as_ref().is_some_and(|o| o.ready || o.stale)).cloned())
-        .collect();
-    foryou.sort_by(|a, b| b.ts.total_cmp(&a.ts)); // newest first (stable, as Array.sort)
+    let mut feed: Vec<Card> =
+        m.messages.iter().map(from_message).chain(reviews).chain(threads.iter().filter(|c| c.open.as_ref().is_some_and(|o| o.ready || o.stale)).cloned()).collect();
+    feed.sort_by(|a, b| b.ts.total_cmp(&a.ts)); // newest first (stable, as Array.sort)
+    // Menções: the held @mentions, and asks whose text @s you by name (from the feed, before the thread rows)
     let handles = who.handles();
-    let mentions = foryou.iter().filter(|c| c.kind == Kind::Mention || (c.kind == Kind::Ask && ats(&c.text, &handles))).cloned().collect();
+    let mentions = feed.iter().filter(|c| c.kind == Kind::Mention || (c.kind == Kind::Ask && ats(&c.text, &handles))).cloned().collect();
+    let foryou = thread_rows(feed);
     let tasks = threads
         .iter()
         .cloned()
         .chain(m.groups.iter().flat_map(|g| {
             g.tasks.iter().filter(|t| !hidden.contains(&format!("{}/t{}", t.book_id, t.task_id))).map(|t| Card {
-                key: format!("t:{}:{}", t.book_id, t.task_id),
-                kind: Kind::Task,
-                book: t.book_id.clone(),
-                room: who.room_label(&t.book_id, &t.room),
-                thread: t.epic_id.clone(),
                 place: g.epic.clone().unwrap_or_default(),
-                author: String::new(),
-                author_name: None,
                 text: t.title.clone(),
-                about: String::new(),
-                ts: 0.0,
-                wait: None,
-                mention: None,
                 task: Some(t.clone()),
-                message_id: None,
-                choices: None,
-                open: None,
+                ..blank(format!("t:{}:{}", t.book_id, t.task_id), Kind::Task, &t.book_id, &t.room, &t.epic_id)
             })
         }))
         .collect();
     Lists { foryou, mentions, tasks }
 }
+
+/// Which item of a thread leads its row: what was said, then your tasks in review, then the thread itself (web LEAD).
+fn lead(k: Kind) -> Option<u8> {
+    match k {
+        Kind::Ask | Kind::Mention | Kind::Reply => Some(0),
+        Kind::Review => Some(1),
+        Kind::Thread => Some(2),
+        Kind::Claude | Kind::Task => None,
+    }
+}
+
+/// Pra você, one row per thread (web homeInboxThreadRows): the lead item, the count of everything, the rest folded.
+/// Your Claude's questions stay apart (each is answered by its own buttons).
+pub fn thread_rows(feed: Vec<Card>) -> Vec<Card> {
+    enum Slot {
+        One(Card),
+        Group(usize),
+    }
+    let mut groups: Vec<Vec<Card>> = vec![];
+    let mut at: HashMap<String, usize> = HashMap::new();
+    let mut order: Vec<Slot> = vec![];
+    for card in feed {
+        if lead(card.kind).is_none() {
+            order.push(Slot::One(card));
+            continue;
+        }
+        let k = format!("{}/{}", card.book, if card.thread.is_empty() { "main" } else { &card.thread });
+        match at.get(&k) {
+            Some(&i) => groups[i].push(card),
+            None => {
+                at.insert(k, groups.len());
+                order.push(Slot::Group(groups.len()));
+                groups.push(vec![card]);
+            }
+        }
+    }
+    order
+        .into_iter()
+        .map(|slot| match slot {
+            Slot::One(c) => c,
+            Slot::Group(i) => {
+                let mut entry = std::mem::take(&mut groups[i]);
+                if entry.len() == 1 {
+                    return entry.remove(0);
+                }
+                let ts = entry.iter().map(|c| c.ts).fold(f64::MIN, f64::max);
+                let count = entry.iter().map(|c| c.count.max(1)).sum();
+                entry.sort_by_key(|c| lead(c.kind).unwrap_or(0)); // stable: the newest of the best kind leads
+                let mut rest = entry.split_off(1);
+                let mut lead = entry.remove(0);
+                for r in &mut rest {
+                    r.folded.clear();
+                }
+                lead.key = format!("th:{}:{}", lead.book, if lead.thread.is_empty() { "main" } else { &lead.thread });
+                (lead.ts, lead.count, lead.folded) = (ts, count, rest);
+                lead
+            }
+        })
+        .collect()
+}
+
+/// The asks "Resolver todos os pedidos" takes (web inboxAsks): every m<id> wait of the message rows, not hidden.
+pub fn asks(data: &InboxResult, hidden: &HashSet<String>) -> Vec<Clear> {
+    model(data, None, hidden)
+        .messages
+        .iter()
+        .flat_map(|m| m.waits.iter())
+        .filter(|w| w.r#ref.starts_with('m') && !hidden.contains(&format!("{}/{}", w.book_id, w.r#ref)))
+        .map(|w| Clear { book_id: w.book_id.clone(), r#ref: w.r#ref.clone(), thread: Some(w.thread.clone()) })
+        .collect()
+}
+
+/// The Inbox's number (web waits/model.ts inboxCount): one per thread for the messages, tasks in review and threads
+/// (m/r/t/e), one per wait for your Claude's questions. The Caixa de entrada row and the cube show it.
+pub fn inbox_count(waits: &[Wait]) -> usize {
+    waits
+        .iter()
+        .map(|w| if w.r#ref.starts_with(['m', 'r', 't', 'e']) { format!("{}/{}", w.book_id, w.thread) } else { format!("{}/{}", w.book_id, w.r#ref) })
+        .collect::<HashSet<_>>()
+        .len()
+}
+
+/// The answer without what the server just cleared, as the server clears it (web pruneResolved): an ask takes its held
+/// @mention, and a cleared message with its thread takes the thread's older asks, answers and mentions.
+pub fn prune(data: &mut InboxResult, cleared: &[Clear]) {
+    let id = |r: &str| -> Option<i64> {
+        let (k, n) = r.split_at_checked(1)?;
+        (matches!(k, "m" | "a" | "b" | "r" | "d") && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| n.parse().ok()).flatten()
+    };
+    let mut exact: HashSet<String> = cleared.iter().map(Clear::key).collect();
+    for c in cleared {
+        if let Some(n) = c.r#ref.strip_prefix('m') {
+            exact.insert(format!("{}/d{n}", c.book_id));
+        }
+    }
+    let mut upto: HashMap<String, i64> = HashMap::new();
+    for c in cleared {
+        if let (Some(t), Some(n)) = (&c.thread, id(&c.r#ref))
+            && c.r#ref.starts_with(['m', 'r', 'd'])
+        {
+            let e = upto.entry(format!("{}/{t}", c.book_id)).or_insert(0);
+            *e = (*e).max(n);
+        }
+    }
+    let swept = |book: &str, thread: &str, n: Option<i64>| n.is_some_and(|n| upto.get(&format!("{book}/{thread}")).is_some_and(|u| n <= *u));
+    data.waits.retain(|w| !exact.contains(&format!("{}/{}", w.book_id, w.r#ref)) && !(w.r#ref.starts_with(['m', 'r']) && swept(&w.book_id, &w.thread, id(&w.r#ref))));
+    data.mentions.retain(|m| !exact.contains(&format!("{}/d{}", m.book_id, m.msg_id)) && !swept(&m.book_id, &m.thread, Some(m.msg_id)));
+}
+
+// ---- what the home sends to a room for an item (web inbox.ts answer / approve / reject / complete*) ----
+
+/// An action on the open item, or ✓ on a task / an open thread.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    /// "Aprovar" on your task in review: `task.status done`.
+    Approve,
+    /// "Reprovar": back to `doing`.
+    Reject,
+    /// One of your Claude's question's buttons: your answer in its thread, `reply_to` the question.
+    Choose(String),
+    /// ✓ (Concluir) on one of your open tasks.
+    CompleteTask,
+    /// ✓ (Concluir) on an open thread of yours: `epic.done`.
+    CompleteThread,
+}
+
+/// One room command for an item: where it goes, what it says, the key it hides once the room took it, and the
+/// notice it ends with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Command {
+    pub card: String,
+    pub book: String,
+    pub thread: String,
+    pub cmd: Value,
+    pub hide: String,
+    pub notice: &'static str,
+}
+
+/// The room command for `act` on `card` (None: it does not apply to this item, as the web's guards).
+pub fn command(card: &Card, act: &Act, client_id: &str) -> Option<Command> {
+    // a wait read without its thread is the room's main thread (the server writes "main"; the lenient read may not)
+    let thread_of = |w: &Wait| if w.thread.is_empty() { "main".to_string() } else { w.thread.clone() };
+    let out = |w: &Wait, cmd: Value, notice: &'static str| Command {
+        card: card.key.clone(),
+        book: w.book_id.clone(),
+        thread: thread_of(w),
+        cmd,
+        hide: format!("{}/{}", w.book_id, w.r#ref),
+        notice,
+    };
+    match act {
+        Act::Approve | Act::Reject => {
+            let w = card.wait.as_ref().filter(|w| card.kind == Kind::Review && w.r#ref.len() > 1 && w.r#ref.starts_with('t'))?;
+            let (status, notice) = if *act == Act::Approve { ("done", "Tarefa aprovada") } else { ("doing", "Tarefa devolvida") };
+            Some(out(w, serde_json::json!({"t": "task.status", "id": &w.r#ref[1..], "status": status}), notice))
+        }
+        Act::Choose(value) => {
+            let w = card.wait.as_ref().filter(|_| card.kind == Kind::Claude)?;
+            let id: i64 = w.r#ref.strip_prefix('a').filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()?;
+            card.choices.as_ref().filter(|c| !c.multi && !c.closed && c.options.contains(value))?;
+            let cmd = serde_json::json!({"t": "msg", "thread": thread_of(w), "text": value, "files": [], "reply_to": id, "client_id": client_id});
+            Some(out(w, cmd, "Resposta enviada"))
+        }
+        Act::CompleteTask => {
+            let t = card.task.as_ref().filter(|_| card.kind == Kind::Task)?;
+            Some(Command {
+                card: card.key.clone(),
+                book: t.book_id.clone(),
+                thread: if t.epic_id.is_empty() { "main".into() } else { t.epic_id.clone() },
+                cmd: serde_json::json!({"t": "task.status", "id": t.task_id, "status": "done"}),
+                hide: format!("{}/t{}", t.book_id, t.task_id),
+                notice: "Tarefa concluída",
+            })
+        }
+        Act::CompleteThread => {
+            let w = card.wait.as_ref().filter(|w| card.kind == Kind::Thread && w.r#ref.len() > 1 && w.r#ref.starts_with('e'))?;
+            Some(out(w, serde_json::json!({"t": "epic.done", "id": &w.r#ref[1..], "done": true}), "Thread concluída"))
+        }
+    }
+}
+
+/// How long a resolved row takes to fold away (web `exit()`).
+pub const LEAVE: Duration = Duration::from_millis(200);
+/// How long a notice ("Tarefa aprovada") stays (web `say`).
+pub const NOTICE: Duration = Duration::from_millis(2400);
 
 // ---- the home's state: the answer, the tab, the open item, ✓'s Undo window (web inbox.ts + HomeDesk) ----
 
@@ -839,6 +1075,11 @@ pub struct Inbox {
     pub at: usize,
     /// ✕ / Esc closed the right side until an item is picked.
     pub closed: bool,
+    /// The item shown last: when it leaves the list (answered, cleared) it stays open, with what you just sent,
+    /// until another is picked or it is closed (web HomeDesk `kept`, PO #5569).
+    pub kept: Option<Card>,
+    /// The open item is the kept one, gone from the list: it shows, with nothing left to act on (web `gone`).
+    pub gone: bool,
     /// Resolved here and not gone from the server's answer yet: `${book_id}/${ref}`.
     pub hidden: HashSet<String>,
     /// The Undo window: what ✓ took, and when it goes to the server.
@@ -849,8 +1090,28 @@ pub struct Inbox {
     pub failed: bool,
     /// `DECO_INBOX_DEMO=1`: sample data, nothing read or sent.
     pub demo: bool,
+    /// Your visit before this one (ms), kept in eframe storage: items newer than it get the red "new" dot (web
+    /// HomeDesk `fresh`, `vb:home-visit`). None: nothing is new (first visit, or a scripted run).
+    pub last_visit: Option<f64>,
+    /// When this visit started (what the next visit compares with), saved on quit.
+    pub this_visit: Option<f64>,
     /// What happened, in order (the probe's verdict): "hide <key>", "undo", "send <keys>", "landed", "failed".
     pub trace: Vec<String>,
+    /// The keyboard's row (web `cursor`), apart from the open one; `ring`: it moved by keys (focus-visible).
+    pub cursor: Option<String>,
+    pub ring: bool,
+    /// x: the asks picked for "Resolver selecionados" (web `selected`).
+    pub selected: HashSet<String>,
+    /// ?: the key hints under the home.
+    pub hints: bool,
+    /// The last notice and when it showed.
+    pub notice: Option<(String, Instant)>,
+    /// Rows folding away (card key → since when); a task / thread stays folded until its room answers.
+    pub leaving: HashMap<String, Instant>,
+    /// ✓'d rows still folding: what they clear once the fold ends (then the Undo window).
+    folding: Vec<(Vec<String>, Vec<Clear>, Instant)>,
+    /// Items whose room command is on its way (their buttons are off).
+    pub acting: HashSet<String>,
 }
 
 impl Inbox {
@@ -861,7 +1122,11 @@ impl Inbox {
     /// A new answer: what was sent and is gone from it shows again if it ever comes back.
     pub fn answered(&mut self, data: InboxResult, now: Instant) {
         let present: HashSet<String> =
-            data.waits.iter().chain(&data.threads).map(|w| format!("{}/{}", w.book_id, w.r#ref)).chain(data.mentions.iter().map(|m| format!("{}/d{}", m.book_id, m.msg_id))).collect();
+            data.waits.iter().chain(&data.threads).map(|w| format!("{}/{}", w.book_id, w.r#ref))
+                .chain(data.mentions.iter().map(|m| format!("{}/d{}", m.book_id, m.msg_id)))
+                // a task Concluir hid (`book/t<task>`): hidden while the answer still lists it as open
+                .chain(data.tasks.iter().map(|t| format!("{}/t{}", t.book_id, t.task_id)))
+                .collect();
         let hidden = &mut self.hidden;
         self.sent.retain(|(k, at)| {
             let keep = present.contains(k) && now.duration_since(*at) < SENT_HOLD;
@@ -876,15 +1141,23 @@ impl Inbox {
 
     /// ✓ on a card: it leaves the list now and goes to the server when the Undo window closes. A window still open
     /// closes first: what it held is returned, to send now.
+    #[cfg(test)]
     pub fn resolve(&mut self, card: &Card, now: Instant) -> Option<Vec<Clear>> {
-        let c = card.clear()?;
-        if self.hidden.contains(&c.key()) {
+        self.resolve_later(card.clears(), now)
+    }
+
+    /// Several at once (web resolveLater): the ones not already hidden leave now, the window holds them all.
+    pub fn resolve_later(&mut self, items: Vec<Clear>, now: Instant) -> Option<Vec<Clear>> {
+        let picked: Vec<Clear> = items.into_iter().filter(|c| !self.hidden.contains(&c.key())).collect();
+        if picked.is_empty() {
             return None;
         }
         let flushed = self.flush();
-        self.trace.push(format!("hide {}", c.key()));
-        self.hidden.insert(c.key());
-        self.later = Some((vec![c], now + UNDO));
+        for c in &picked {
+            self.trace.push(format!("hide {}", c.key()));
+            self.hidden.insert(c.key());
+        }
+        self.later = Some((picked, now + UNDO));
         self.failed = false;
         flushed
     }
@@ -924,6 +1197,11 @@ impl Inbox {
     /// The server's answer to a send: accepted, they stay hidden until an answer drops them; refused, they come back.
     pub fn landed(&mut self, items: &[Clear], ok: bool, now: Instant) {
         if ok {
+            // out of this copy too (its held @mentions, the thread's older messages): an answer read before the
+            // server cleared them cannot bring them back
+            if let Some(d) = self.data.as_mut() {
+                prune(d, items);
+            }
             self.sent.extend(items.iter().map(|c| (c.key(), now)));
             self.trace.push("landed".into());
         } else {
@@ -937,21 +1215,163 @@ impl Inbox {
 
     /// A tab opens its first item.
     pub fn pick(&mut self, tab: Tab) {
-        (self.tab, self.chosen, self.at, self.closed) = (tab, None, 0, false);
+        (self.tab, self.chosen, self.at, self.closed, self.cursor) = (tab, None, 0, false, None);
     }
 
     /// An item clicked: it opens on the right.
     pub fn choose(&mut self, order: &[Card], key: &str) {
         self.at = order.iter().position(|c| c.key == key).unwrap_or(0);
-        (self.chosen, self.closed) = (Some(key.to_string()), false);
+        (self.chosen, self.closed, self.cursor) = (Some(key.to_string()), false, Some(key.to_string()));
     }
 
     /// The item open on the right: the chosen one; when it left the list, the one now at its place; else the first.
-    pub fn open<'a>(&self, order: &'a [Card]) -> Option<&'a Card> {
+    pub fn open<'a>(&'a self, order: &'a [Card]) -> Option<&'a Card> {
         if self.closed {
             return None;
         }
-        self.chosen.as_ref().and_then(|k| order.iter().find(|c| &c.key == k)).or_else(|| order.get(self.at.min(order.len().saturating_sub(1))))
+        let found = self.chosen.as_ref().and_then(|k| order.iter().find(|c| &c.key == k));
+        let kept = self.kept.as_ref().filter(|c| self.chosen.as_ref() == Some(&c.key));
+        found.or(kept).or_else(|| order.get(self.at.min(order.len().saturating_sub(1))))
+    }
+
+    /// Once a frame with the item open: a listed one is the one kept (and the chosen one, as the web's effect).
+    pub fn keep(&mut self, open: Option<&Card>, order: &[Card]) {
+        self.gone = open.is_some_and(|c| !order.iter().any(|o| o.key == c.key));
+        if let Some(c) = open.filter(|_| !self.gone) {
+            if self.kept.as_ref().is_none_or(|k| k != c) {
+                self.kept = Some(c.clone());
+            }
+            if self.chosen.as_deref() != Some(c.key.as_str()) {
+                self.chosen = Some(c.key.clone());
+            }
+        }
+    }
+    /// The asks picked with x, in the list's order (web `picked`).
+    pub fn picked(&self, order: &[Card]) -> Vec<Card> {
+        order.iter().filter(|c| c.kind == Kind::Ask && self.selected.contains(&c.key)).cloned().collect()
+    }
+
+    /// j/k: the cursor one row down / up (from none: the first row).
+    pub fn step(&mut self, order: &[Card], down: bool) {
+        if order.is_empty() {
+            return;
+        }
+        let at = self.cursor.as_ref().and_then(|k| order.iter().position(|c| &c.key == k)).map_or(-1, |i| i as i64);
+        let to = (at + if down { 1 } else { -1 }).clamp(0, order.len() as i64 - 1);
+        if let Some(c) = order.get(to.max(0) as usize) {
+            (self.cursor, self.ring) = (Some(c.key.clone()), true);
+        }
+    }
+
+    /// The row under the cursor.
+    pub fn current<'a>(&self, order: &'a [Card]) -> Option<&'a Card> {
+        self.cursor.as_ref().and_then(|k| order.iter().find(|c| &c.key == k))
+    }
+
+    /// x on the cursor's row: an ask is picked or let go.
+    pub fn toggle(&mut self, card: &Card) {
+        if card.kind == Kind::Ask && !self.selected.remove(&card.key) {
+            self.selected.insert(card.key.clone());
+        }
+    }
+
+    /// ✓ on these rows (web HomeDesk `done`): the cursor moves past them; a task / an open thread is done in its room
+    /// (the commands returned, the rows fold until it answers); the rest fold away and then leave with Undo (`tick`).
+    pub fn done(&mut self, cards: &[Card], order: &[Card], now: Instant) -> Vec<Command> {
+        let gone: HashSet<&str> = cards.iter().map(|c| c.key.as_str()).collect();
+        if let Some(i) = self.cursor.as_ref().and_then(|k| order.iter().position(|c| &c.key == k)).filter(|i| gone.contains(order[*i].key.as_str())) {
+            self.cursor = order[i + 1..].iter().find(|c| !gone.contains(c.key.as_str())).map(|c| c.key.clone());
+        }
+        let mut out = vec![];
+        let mut clears = vec![];
+        let mut fold = vec![];
+        for c in cards {
+            if self.leaving.contains_key(&c.key) {
+                continue; // already on its way out
+            }
+            self.selected.remove(&c.key);
+            let act = match c.kind {
+                Kind::Task => Some(Act::CompleteTask),
+                Kind::Thread => Some(Act::CompleteThread),
+                _ => None,
+            };
+            if let Some(act) = act {
+                if let Some(cmd) = command(c, &act, "").filter(|_| self.acting.insert(c.key.clone())) {
+                    self.leaving.insert(c.key.clone(), now);
+                    out.push(cmd);
+                }
+                continue;
+            }
+            let more = c.clears();
+            if !more.is_empty() {
+                self.leaving.insert(c.key.clone(), now);
+                fold.push(c.key.clone());
+                clears.extend(more);
+            }
+        }
+        if !clears.is_empty() {
+            let mut seen = HashSet::new();
+            clears.retain(|c| seen.insert(c.key()));
+            self.trace.push(format!("fold {}", fold.join(",")));
+            self.folding.push((fold, clears, now + LEAVE));
+        }
+        out
+    }
+
+    /// Once a frame: a fold that ended goes to the Undo window (what an older window held is returned, to send now).
+    pub fn tick(&mut self, now: Instant) -> Option<Vec<Clear>> {
+        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.folding).into_iter().partition(|f| now >= f.2);
+        self.folding = rest;
+        let mut items = vec![];
+        for (rows, clears, _) in due {
+            // the rows are hidden now (resolve_later): their fold is over
+            for k in rows {
+                self.leaving.remove(&k);
+            }
+            items.extend(clears);
+        }
+        if items.is_empty() {
+            return None;
+        }
+        self.resolve_later(items, now)
+    }
+
+    /// Until the next fold ends (a repaint then).
+    pub fn folding_left(&self, now: Instant) -> Option<Duration> {
+        self.folding.iter().map(|f| f.2.saturating_duration_since(now)).min()
+    }
+
+    /// How far a row has folded away (0 → 1), None: it is not leaving.
+    pub fn fold(&self, key: &str, now: Instant) -> Option<f32> {
+        self.leaving.get(key).map(|at| (now.duration_since(*at).as_secs_f32() / LEAVE.as_secs_f32()).min(1.0))
+    }
+
+    /// An Aprovar / Reprovar / choice: its buttons are off until the room answers (false: already on its way).
+    pub fn act(&mut self, key: &str) -> bool {
+        self.acting.insert(key.to_string())
+    }
+
+    /// The room answered a command: taken, its item is hidden (until an answer drops it); either way a notice says so.
+    pub fn acted(&mut self, cmd: &Command, ok: bool, now: Instant) {
+        self.acting.remove(&cmd.card);
+        self.leaving.remove(&cmd.card);
+        if ok && !cmd.hide.is_empty() {
+            self.hidden.insert(cmd.hide.clone());
+            self.sent.push((cmd.hide.clone(), now));
+        }
+        self.trace.push(format!("{} {}", if ok { "acted" } else { "refused" }, cmd.hide));
+        if !ok || !cmd.notice.is_empty() {
+            self.say(if ok { tr(cmd.notice) } else { tr("Não deu pra enviar. Tente de novo.") }, now);
+        }
+    }
+
+    pub fn say(&mut self, text: &str, now: Instant) {
+        self.notice = Some((text.to_string(), now));
+    }
+
+    /// The notice to show now (none while the Undo toast is up, web `!$inbox.undo && notice`).
+    pub fn notice(&self, now: Instant) -> Option<&str> {
+        self.notice.as_ref().filter(|n| self.undoing() == 0 && now.duration_since(n.1) < NOTICE).map(|n| n.0.as_str())
     }
 }
 
@@ -1015,7 +1435,7 @@ pub fn demo(now: f64) -> InboxResult {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -1060,9 +1480,12 @@ mod tests {
     fn room_inbox_is_oldest_first_without_repeated_message_cards() {
         // "room Inbox projects oldest-first asks/Claude/mentions without repeated message cards"
         let d = data(vec![wait("m7", 4.0, "aaaaaa"), wait("a9", 1.0, "aaaaaa"), wait("tt1", 2.0, "aaaaaa")], vec![mention(7, 3.0, "aaaaaa"), mention(11, 3.0, "aaaaaa")], vec![task("t1", "aaaaaa"), task("t2", "aaaaaa")]);
-        let v = model(&d, Some("aaaaaa"));
+        let v = model(&d, Some("aaaaaa"), &HashSet::new());
         let got: Vec<(Kind, Option<i64>)> = v.messages.iter().map(|m| (m.kind, m.message_id)).collect();
-        assert_eq!(got, vec![(Kind::Claude, Some(9)), (Kind::Mention, Some(11)), (Kind::Ask, Some(7))]);
+        // one row per thread: mention 11 and ask 7 (both in main) are one row, the newest leads, with the count
+        assert_eq!(got, vec![(Kind::Claude, Some(9)), (Kind::Ask, Some(7))]);
+        assert_eq!((v.messages[1].count, v.messages[1].waits.len(), v.messages[1].mentions.len()), (2, 1, 1));
+        assert_eq!(v.messages[1].key, "th:aaaaaa:main");
         assert_eq!(v.oks.iter().map(|w| w.r#ref.as_str()).collect::<Vec<_>>(), vec!["tt1"]);
         assert_eq!(v.groups.iter().flat_map(|g| g.tasks.iter().map(|t| t.task_id.as_str())).collect::<Vec<_>>(), vec!["t2"]);
         assert_eq!(v.groups[0].tasks[0], d.tasks[1]);
@@ -1074,7 +1497,7 @@ mod tests {
         let ready = Wait { thread: "T1".into(), text: "review|2/2".into(), ..wait("eT1", 5.0, "aaaaaa") };
         let quiet = Wait { thread: "T2".into(), text: "todo|0/3".into(), author: String::new(), ..wait("eT2", 3.0, "aaaaaa") };
         let d = InboxResult { waits: vec![wait("m7", 4.0, "aaaaaa"), ready.clone()], threads: vec![Wait { text: "doing|1/2".into(), ..ready }, quiet], ..Default::default() };
-        let v = model(&d, None);
+        let v = model(&d, None, &HashSet::new());
         assert_eq!(v.messages.iter().map(|m| m.kind).collect::<Vec<_>>(), vec![Kind::Ask]);
         assert_eq!(v.threads.iter().map(|w| (w.r#ref.as_str(), w.text.as_str())).collect::<Vec<_>>(), vec![("eT1", "review|2/2"), ("eT2", "todo|0/3")]);
         let t = thread_wait(&v.threads[0]).unwrap();
@@ -1089,8 +1512,8 @@ mod tests {
     fn room_filter_and_task_wait_dedupe_keep_book_identities() {
         // "current/all room filtering and task-wait dedupe retain exact book identities"
         let d = data(vec![wait("tt1", 2.0, "aaaaaa")], vec![mention(1, 3.0, "aaaaaa"), mention(2, 1.0, "bbbbbb")], vec![task("t1", "aaaaaa"), task("t1", "bbbbbb")]);
-        assert!(model(&d, Some("aaaaaa")).groups.is_empty());
-        let all = model(&d, None);
+        assert!(model(&d, Some("aaaaaa"), &HashSet::new()).groups.is_empty());
+        let all = model(&d, None, &HashSet::new());
         assert_eq!(all.messages.iter().map(|m| m.book.as_str()).collect::<Vec<_>>(), vec!["bbbbbb", "aaaaaa"]);
         assert_eq!(all.groups.iter().map(|g| (g.book.as_str(), g.tasks[0].task_id.as_str())).collect::<Vec<_>>(), vec![("bbbbbb", "t1")]);
     }
@@ -1107,15 +1530,16 @@ mod tests {
     #[test]
     fn foryou_is_newest_first_with_ready_or_stale_threads_only() {
         let thread = |r: &str, text: &str, author: &str, ts: f64| Wait { thread: r[1..].into(), text: text.into(), author: author.into(), topic: Some(format!("T {r}")), ..wait(r, ts, "aaaaaa") };
+        let own = |r: &str, ts: f64| Wait { thread: r.into(), ..wait(r, ts, "aaaaaa") };
         let mut d = data(
-            vec![wait("m1", 10.0, "aaaaaa"), wait("a2", 30.0, "aaaaaa"), wait("tk", 20.0, "aaaaaa"), wait("r4", 5.0, "aaaaaa"), thread("eR", "review|2/2", "", 25.0)],
-            vec![mention(9, 15.0, "aaaaaa")],
+            vec![own("m1", 10.0), wait("a2", 30.0, "aaaaaa"), own("tk", 20.0), own("r4", 5.0), thread("eR", "review|2/2", "", 25.0)],
+            vec![InboxMention { thread: "x9".into(), ..mention(9, 15.0, "aaaaaa") }],
             vec![task("t1", "aaaaaa")],
         );
         d.threads = vec![thread("eQ", "doing|0/1", "", 40.0), thread("eS", "todo|0/0", "ai", 1.0), thread("eR", "doing|1/2", "", 25.0)];
         d.who = me();
         let l = lists(&d, &HashSet::new());
-        assert_eq!(keys(&l.foryou), vec!["w:aaaaaa:a2", "e:aaaaaa:eR", "w:aaaaaa:tk", "m:aaaaaa:9", "w:aaaaaa:m1", "w:aaaaaa:r4", "e:aaaaaa:eS"]);
+        assert_eq!(keys(&l.foryou), vec!["w:aaaaaa:a2", "e:aaaaaa:eR", "w:aaaaaa:tk", "th:aaaaaa:x9", "th:aaaaaa:m1", "th:aaaaaa:r4", "e:aaaaaa:eS"]);
         let kinds: Vec<Kind> = l.foryou.iter().map(|c| c.kind).collect();
         assert_eq!(kinds, vec![Kind::Claude, Kind::Thread, Kind::Review, Kind::Mention, Kind::Ask, Kind::Reply, Kind::Thread]);
         // Tarefas: every open thread (the fresher copy first), then the open tasks; a quiet thread isn't in Pra você
@@ -1127,7 +1551,7 @@ mod tests {
 
     #[test]
     fn mentions_are_held_mentions_and_asks_that_at_you() {
-        let ask = |r: &str, text: &str, ts: f64| Wait { text: text.into(), ..wait(r, ts, "aaaaaa") };
+        let ask = |r: &str, text: &str, ts: f64| Wait { text: text.into(), thread: r.into(), ..wait(r, ts, "aaaaaa") };
         let mut d = data(
             vec![
                 ask("m1", "@Ana pode ver?", 1.0),
@@ -1142,7 +1566,7 @@ mod tests {
         );
         d.who = me();
         let l = lists(&d, &HashSet::new());
-        assert_eq!(keys(&l.mentions), vec!["m:aaaaaa:7", "w:aaaaaa:m3", "w:aaaaaa:m2", "w:aaaaaa:m1"]);
+        assert_eq!(keys(&l.mentions), vec!["th:aaaaaa:main", "th:aaaaaa:m3", "th:aaaaaa:m2", "th:aaaaaa:m1"]);
         assert_eq!(me().handles(), vec!["ana", "ana.silva"]);
     }
 
@@ -1180,6 +1604,10 @@ mod tests {
             message_id: None,
             choices: None,
             open: None,
+            waits: vec![],
+            mentions: vec![],
+            count: 1,
+            folded: vec![],
         };
         assert_eq!(card(Kind::Ask, "zé@x.test", Some("Zé")).who(&who), "Zé");
         assert_eq!(card(Kind::Ask, "bia@x.test", None).who(&who), "Bia");
@@ -1197,12 +1625,152 @@ mod tests {
     #[test]
     fn what_check_clears() {
         let l = lists(&demo(1e12), &HashSet::new());
-        let clear = |k: &str| l.foryou.iter().chain(&l.tasks).find(|c| c.key == k).and_then(Card::clear).map(|c| c.key());
-        assert_eq!(clear("w:r1:m17").as_deref(), Some("r1/m17"));
-        assert_eq!(clear("w:r2:tk9").as_deref(), Some("r2/tk9"));
-        assert_eq!(clear("m:r2:120").as_deref(), Some("r2/d120"), "a held mention as d<msg>");
-        assert_eq!(clear("e:r1:e5e000002"), None, "a thread is done in its room");
-        assert_eq!(clear("t:r2:tq1"), None, "a task is done in its room");
+        for c in l.foryou.iter().chain(&l.tasks) {
+            let keys: Vec<String> = c.clears().iter().map(Clear::key).collect();
+            match c.kind {
+                Kind::Task | Kind::Thread => assert!(keys.is_empty(), "{}: done in its room, not ✓", c.key),
+                Kind::Mention => assert!(keys.iter().any(|k| k.contains("/d")), "{}: a held mention as d<msg>", c.key),
+                _ => assert!(!keys.is_empty(), "{}", c.key),
+            }
+        }
+        let review = l.foryou.iter().find(|c| c.kind == Kind::Review).expect("demo has a review");
+        assert!(review.clears()[0].thread.is_none(), "a t<task> wait goes without its thread");
+    }
+
+    /// Every card of the demo, across the tabs and what Pra você folds.
+    pub(crate) fn demo_cards() -> Vec<Card> {
+        let l = lists(&demo(1e12), &HashSet::new());
+        let all: Vec<Card> = l.foryou.iter().chain(&l.mentions).chain(&l.tasks).cloned().collect();
+        all.iter().cloned().chain(all.iter().flat_map(|c| c.folded.clone())).collect()
+    }
+
+    #[test]
+    fn the_item_actions_send_what_the_web_sends() {
+        let cards = demo_cards();
+        let by = |k: Kind| cards.iter().find(|c| c.kind == k).cloned().unwrap_or_else(|| panic!("no {k:?} in the demo"));
+        let review = by(Kind::Review);
+        let a = command(&review, &Act::Approve, "x").unwrap();
+        assert_eq!((a.book.as_str(), a.thread.as_str(), a.hide.as_str(), a.notice), ("r2", "5e000001", "r2/tk9", "Tarefa aprovada"));
+        assert_eq!(a.cmd, serde_json::json!({"t": "task.status", "id": "k9", "status": "done"}));
+        let r = command(&review, &Act::Reject, "x").unwrap();
+        assert_eq!((r.cmd["status"].as_str(), r.notice), (Some("doing"), "Tarefa devolvida"));
+        let claude = by(Kind::Claude);
+        let c = command(&claude, &Act::Choose("Permitir".into()), "cid").unwrap();
+        assert_eq!(c.cmd, serde_json::json!({"t": "msg", "thread": "be7c4b3e", "text": "Permitir", "files": [], "reply_to": 41, "client_id": "cid"}));
+        assert_eq!((c.hide.as_str(), c.notice), ("r1/a41", "Resposta enviada"));
+        assert_eq!(command(&claude, &Act::Choose("Talvez".into()), "cid"), None, "only one of its buttons");
+        assert_eq!(command(&claude, &Act::Approve, "x"), None, "Aprovar is a review's");
+        let task = by(Kind::Task);
+        let t = command(&task, &Act::CompleteTask, "").unwrap();
+        let it = task.task.as_ref().unwrap();
+        assert_eq!(t.cmd, serde_json::json!({"t": "task.status", "id": it.task_id, "status": "done"}));
+        assert_eq!((t.book.as_str(), t.thread.as_str(), t.hide.clone()), (it.book_id.as_str(), it.epic_id.as_str(), format!("{}/t{}", it.book_id, it.task_id)));
+        let thread = by(Kind::Thread);
+        let e = command(&thread, &Act::CompleteThread, "").unwrap();
+        let w = thread.wait.as_ref().unwrap();
+        assert_eq!(e.cmd, serde_json::json!({"t": "epic.done", "id": &w.r#ref[1..], "done": true}));
+        assert_eq!(e.notice, "Thread concluída");
+    }
+
+    #[test]
+    fn a_checked_row_folds_then_leaves_with_undo() {
+        let mut inbox = Inbox { data: Some(demo(1e12)), ..Default::default() };
+        let t0 = Instant::now();
+        let order = inbox.lists().foryou;
+        let (first, second) = (order[0].clone(), order[1].clone());
+        inbox.cursor = Some(first.key.clone());
+        assert!(inbox.done(std::slice::from_ref(&first), &order, t0).is_empty(), "an ask is no room command");
+        assert_eq!(inbox.cursor.as_deref(), Some(second.key.as_str()), "the cursor moves past it");
+        assert_eq!(inbox.fold(&first.key, t0), Some(0.0));
+        assert!(inbox.lists().foryou.iter().any(|c| c.key == first.key), "still listed while it folds");
+        assert_eq!(inbox.undoing(), 0);
+        assert_eq!(inbox.tick(t0 + LEAVE / 2), None);
+        assert_eq!(inbox.tick(t0 + LEAVE), None, "nothing older to send");
+        assert!(!inbox.lists().foryou.iter().any(|c| c.key == first.key), "gone once folded");
+        assert_eq!(inbox.fold(&first.key, t0 + LEAVE), None);
+        assert_eq!(inbox.undoing(), first.clears().len());
+        assert!(inbox.undo());
+        assert!(inbox.lists().foryou.iter().any(|c| c.key == first.key));
+    }
+
+    #[test]
+    fn concluir_on_a_task_waits_for_its_room() {
+        let mut inbox = Inbox { data: Some(demo(1e12)), ..Default::default() };
+        let t0 = Instant::now();
+        let order = inbox.lists().tasks;
+        let task = order.iter().find(|c| c.kind == Kind::Task).unwrap().clone();
+        let cmds = inbox.done(std::slice::from_ref(&task), &order, t0);
+        assert_eq!(cmds.len(), 1);
+        assert!(inbox.done(std::slice::from_ref(&task), &order, t0).is_empty(), "once while on its way");
+        assert_eq!(inbox.fold(&task.key, t0 + LEAVE * 3), Some(1.0), "folded until the room answers");
+        assert_eq!(inbox.tick(t0 + LEAVE * 3), None, "no Undo for a task");
+        inbox.acted(&cmds[0], false, t0);
+        assert!(inbox.lists().tasks.iter().any(|c| c.key == task.key), "refused: back");
+        assert_eq!(inbox.notice(t0), Some(tr("Não deu pra enviar. Tente de novo.")));
+        let cmds = inbox.done(std::slice::from_ref(&task), &order, t0);
+        inbox.acted(&cmds[0], true, t0);
+        assert!(!inbox.lists().tasks.iter().any(|c| c.key == task.key), "taken: gone");
+        assert_eq!(inbox.notice(t0 + NOTICE / 2), Some(tr("Tarefa concluída")));
+        assert_eq!(inbox.notice(t0 + NOTICE), None, "2.4 s");
+    }
+
+    #[test]
+    fn review_fixes_empty_tab_concluded_task_and_threadless_wait() {
+        // j / ↓ on an empty tab: nothing to move to (no panic)
+        let mut inbox = Inbox { data: Some(demo(1e12)), ..Default::default() };
+        inbox.step(&[], true);
+        inbox.step(&[], false);
+        assert_eq!(inbox.cursor, None);
+        // a task Concluir hid stays hidden while the next answers still list it (the room is slower than /api/inbox)
+        let t0 = Instant::now();
+        let order = inbox.lists().tasks;
+        let task = order.iter().find(|c| c.kind == Kind::Task).unwrap().clone();
+        let cmd = inbox.done(std::slice::from_ref(&task), &order, t0).remove(0);
+        inbox.acted(&cmd, true, t0);
+        inbox.answered(demo(1e12), t0 + Duration::from_secs(1));
+        assert!(!inbox.lists().tasks.iter().any(|c| c.key == task.key), "still hidden after a new answer");
+        let mut done = demo(1e12);
+        done.tasks.retain(|t| format!("{}/t{}", t.book_id, t.task_id) != cmd.hide);
+        inbox.answered(done, t0 + Duration::from_secs(2));
+        assert!(!inbox.hidden.contains(&cmd.hide), "let go once the answer drops it");
+        // a choice on a wait read without its thread answers in main
+        let mut claude = demo_cards().into_iter().find(|c| c.kind == Kind::Claude).unwrap();
+        claude.wait.as_mut().unwrap().thread = String::new();
+        let c = command(&claude, &Act::Choose("Permitir".into()), "cid").unwrap();
+        assert_eq!((c.thread.as_str(), c.cmd["thread"].as_str()), ("main", Some("main")));
+        // ✓ twice on a row still folding: once
+        let mut inbox = Inbox { data: Some(demo(1e12)), ..Default::default() };
+        let order = inbox.lists().foryou;
+        inbox.done(std::slice::from_ref(&order[0]), &order, t0);
+        inbox.done(std::slice::from_ref(&order[0]), &order, t0);
+        assert_eq!(inbox.trace.iter().filter(|t| t.starts_with("fold")).count(), 1);
+    }
+
+    #[test]
+    fn the_keys_move_a_cursor_apart_from_the_open_item_and_x_picks_asks() {
+        let mut inbox = Inbox { data: Some(demo(1e12)), ..Default::default() };
+        let order = inbox.lists().foryou;
+        inbox.step(&order, false);
+        assert_eq!(inbox.cursor.as_deref(), Some(order[0].key.as_str()), "k from nowhere: the first");
+        inbox.step(&order, true);
+        inbox.step(&order, true);
+        assert_eq!(inbox.cursor.as_deref(), Some(order[2].key.as_str()));
+        assert_eq!(inbox.open(&order).map(|c| c.key.clone()), Some(order[0].key.clone()), "the open item stays");
+        for _ in 0..order.len() + 3 {
+            inbox.step(&order, true);
+        }
+        assert_eq!(inbox.cursor.as_deref(), order.last().map(|c| c.key.as_str()), "j stops at the end");
+        let asks: Vec<&Card> = order.iter().filter(|c| c.kind == Kind::Ask).collect();
+        let other = order.iter().find(|c| c.kind != Kind::Ask).unwrap();
+        inbox.toggle(asks[0]);
+        inbox.toggle(other);
+        assert_eq!(inbox.picked(&order).iter().map(|c| &c.key).collect::<Vec<_>>(), vec![&asks[0].key], "x picks asks only");
+        inbox.toggle(asks[0]);
+        assert!(inbox.picked(&order).is_empty());
+        inbox.choose(&order, &order[1].key);
+        assert_eq!(inbox.cursor.as_deref(), Some(order[1].key.as_str()), "a click moves the cursor too");
+        inbox.pick(Tab::Tasks);
+        assert_eq!(inbox.cursor, None);
     }
 
     #[test]
@@ -1219,7 +1787,7 @@ mod tests {
         assert!(inbox.undo());
         assert_eq!(inbox.lists(), before, "Desfazer: back as it was");
         assert_eq!(inbox.due(t0 + UNDO * 2), None, "and nothing goes to the server");
-        assert_eq!(inbox.trace, vec![format!("hide {}", first.clear().unwrap().key()), "undo".to_string()]);
+        assert_eq!(inbox.trace, vec![format!("hide {}", first.clears()[0].key()), "undo".to_string()]);
     }
 
     #[test]
@@ -1231,11 +1799,11 @@ mod tests {
         inbox.resolve(&a, t0);
         // a second ✓ sends the first window now and opens its own
         let flushed = inbox.resolve(&b, t0 + Duration::from_secs(1)).expect("the first one goes now");
-        assert_eq!(flushed, vec![a.clear().unwrap()]);
-        assert_eq!(inbox.undoing(), 1);
+        assert_eq!(flushed, a.clears());
+        assert_eq!(inbox.undoing(), b.clears().len());
         assert_eq!(inbox.due(t0 + Duration::from_secs(5)), None);
         let sent = inbox.due(t0 + Duration::from_secs(6)).expect("5 s after the second ✓");
-        assert_eq!(sent, vec![b.clear().unwrap()]);
+        assert_eq!(sent, b.clears());
         assert!(!inbox.undo(), "too late to undo");
         // the server took a, refused b
         inbox.landed(&flushed, true, t0);
@@ -1246,9 +1814,11 @@ mod tests {
         assert!(!now.foryou.iter().any(|c| c.key == a.key), "accepted: stays hidden");
         // an answer that still has a (read before the resolve landed) keeps it hidden; one without it lets go
         inbox.answered(demo(1e12), t0 + Duration::from_secs(1));
-        assert!(inbox.hidden.contains(&a.clear().unwrap().key()));
+        assert!(inbox.hidden.contains(&a.clears()[0].clone().key()));
         let mut gone = demo(1e12);
-        gone.waits.retain(|w| format!("w:{}:{}", w.book_id, w.r#ref) != a.key);
+        let took: HashSet<String> = a.clears().iter().map(Clear::key).collect();
+        gone.waits.retain(|w| !took.contains(&format!("{}/{}", w.book_id, w.r#ref)));
+        gone.mentions.retain(|m| !took.contains(&format!("{}/d{}", m.book_id, m.msg_id)));
         inbox.answered(gone, t0 + Duration::from_secs(2));
         assert!(inbox.hidden.is_empty());
         assert_eq!(inbox.lists().foryou.len(), l.foryou.len() - 1);
@@ -1261,10 +1831,18 @@ mod tests {
         assert_eq!(inbox.open(&l.foryou).map(|c| &c.key), Some(&l.foryou[0].key), "the tab's first item");
         inbox.choose(&l.foryou, &l.foryou[2].key);
         assert_eq!(inbox.open(&l.foryou).map(|c| &c.key), Some(&l.foryou[2].key));
-        // resolved: the one under it opens
+        // resolved: it stays open (kept), with nothing to act on, until another is picked
+        let open = inbox.open(&l.foryou).cloned();
+        inbox.keep(open.as_ref(), &l.foryou);
+        assert!(!inbox.gone);
         inbox.resolve(&l.foryou[2], Instant::now());
         let after = inbox.lists();
-        assert_eq!(inbox.open(&after.foryou).map(|c| &c.key), Some(&l.foryou[3].key));
+        assert_eq!(inbox.open(&after.foryou).map(|c| &c.key), Some(&l.foryou[2].key));
+        let open = inbox.open(&after.foryou).cloned();
+        inbox.keep(open.as_ref(), &after.foryou);
+        assert!(inbox.gone);
+        inbox.choose(&after.foryou, &after.foryou[0].key);
+        assert_eq!(inbox.open(&after.foryou).map(|c| &c.key), Some(&after.foryou[0].key));
         inbox.pick(Tab::Tasks);
         let after = inbox.lists();
         assert_eq!(inbox.open(after.get(Tab::Tasks)).map(|c| c.kind), Some(Kind::Thread));
@@ -1334,9 +1912,30 @@ mod tests {
                     assert_eq!(c.said(), w["said"].as_str().unwrap(), "{at}: said");
                     let choices = c.choices.as_ref().map(|ch| json!(ch.options)).unwrap_or(Value::Null);
                     assert_eq!(choices, w["choices"], "{at}: choices");
+                    assert_eq!(json!(c.count), w["count"], "{at}: count");
+                    assert_eq!(json!(c.folded.iter().map(|f| &f.key).collect::<Vec<_>>()), w["folded"], "{at}: folded");
+                    if tab == "foryou" {
+                        let mut ours: Vec<String> = c.clears().iter().map(Clear::key).collect();
+                        let mut web: Vec<String> = w["cleared"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_string()).collect();
+                        // the web's list is before resolveLater's filter (tasks/threads never clear; e<epic> waits never)
+                        web.retain(|k| {
+                            let r = k.split('/').nth(1).unwrap_or("").as_bytes();
+                            r.first() == Some(&b'd') || r.first() == Some(&b't') || (matches!(r.first(), Some(b'm' | b'a' | b'b' | b'r')) && r.get(1).is_some_and(u8::is_ascii_digit))
+                        });
+                        web.dedup();
+                        ours.sort();
+                        web.sort();
+                        assert_eq!(ours, web, "{at}: what ✓ clears");
+                    }
                     checked += 1;
                 }
             }
+            assert_eq!(json!(inbox_count(&data.waits)), case["web"]["count"], "{name}: the Inbox's number");
+            let mut asks: Vec<String> = asks(&data, &hidden).iter().map(Clear::key).collect();
+            let mut web: Vec<String> = case["web"]["asks"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_string()).collect();
+            asks.sort();
+            web.sort();
+            assert_eq!(asks, web, "{name}: Resolver todos os pedidos");
         }
         assert!(checked > 40, "the fixture covers enough cards ({checked})");
     }
@@ -1357,6 +1956,32 @@ mod tests {
             sha2::Sha256::digest(keys.join("\n")).iter().take(6).map(|b| format!("{b:02x}")).collect::<String>()
         };
         println!("desktop: foryou {} ({}), mentions {} ({}), tasks {} ({})", l.foryou.len(), digest(&l.foryou), l.mentions.len(), digest(&l.mentions), l.tasks.len(), digest(&l.tasks));
+    }
+
+    #[test]
+    fn a_landed_check_prunes_the_thread_as_the_server_does() {
+        // web pruneResolved: the ask takes its held mention; a message with its thread sweeps the thread's older asks
+        let mut d = data(
+            vec![wait("m3", 1.0, "aaaaaa"), wait("m5", 2.0, "aaaaaa"), wait("m9", 4.0, "aaaaaa"), Wait { thread: "x".into(), ..wait("m4", 1.0, "aaaaaa") }, wait("a6", 3.0, "aaaaaa")],
+            vec![mention(5, 2.0, "aaaaaa"), mention(2, 0.5, "aaaaaa"), mention(11, 5.0, "aaaaaa")],
+            vec![],
+        );
+        prune(&mut d, &[Clear { book_id: "aaaaaa".into(), r#ref: "m5".into(), thread: Some("main".into()) }]);
+        assert_eq!(d.waits.iter().map(|w| w.r#ref.as_str()).collect::<Vec<_>>(), vec!["m9", "m4", "a6"], "older asks of main go, another thread and your Claude stay");
+        assert_eq!(d.mentions.iter().map(|m| m.msg_id).collect::<Vec<_>>(), vec![11]);
+        // a check landed: the list no longer has them even before the next read
+        let mut inbox = Inbox { data: Some(demo(1e12)), ..Default::default() };
+        let first = inbox.lists().foryou.iter().find(|c| c.count > 1).cloned().expect("demo has a thread row");
+        let items = first.clears();
+        inbox.landed(&items, true, Instant::now());
+        inbox.hidden.clear();
+        assert!(!inbox.lists().foryou.iter().any(|c| c.key == first.key));
+    }
+
+    #[test]
+    fn the_inbox_number_is_one_per_thread() {
+        let ws = vec![wait("m1", 1.0, "a"), wait("m2", 1.0, "a"), Wait { thread: "t".into(), ..wait("tq", 1.0, "a") }, Wait { thread: "t".into(), ..wait("et", 1.0, "a") }, wait("a3", 1.0, "a"), wait("b4", 1.0, "a")];
+        assert_eq!(inbox_count(&ws), 4, "main's asks, thread t's review and thread, and each Claude question");
     }
 
     #[test]

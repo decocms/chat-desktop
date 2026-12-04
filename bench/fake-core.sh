@@ -7,7 +7,37 @@
 # 9.9.9", 0 at "Procurar atualizações"; a click on check shows "Procurando…" for 1 s, then the update (or "Atualizado"
 # with FAKE_CORE_LATEST=1); a click on update shows "Instalando atualização…". LANG=en*: English labels, as the core's.
 # FAKE_CORE_QUIT_AFTER=<s>: quits by itself after s seconds.
+# `login` (the menu built in Rust, the default, runs the core's words + `login` for "Entrar no deco.chat…"):
+# writes a fake CLI session (test token, never a real one) into $VIBEBOOK_HOME, logs "login", exits.
 LOG="${FAKE_CORE_LOG:-/dev/null}"
+# As the bundled CLI (DECO_CHAT_TRAY_CLI, a wrapper that runs this): `help watch` names --app unless FAKE_CORE_APP=0
+# (a CLI before decocms/chat#909); `watch --app` prints nothing and ends with its stdin or a quit line.
+if [ "${1:-}" = help ]; then
+  echo "help $*" >> "$LOG"
+  if [ "${FAKE_CORE_APP:-1}" = 1 ]; then
+    echo "  deco-chat watch [--verbose] [--json] [--menu | --app]"
+  else
+    echo "  deco-chat watch [--verbose] [--json] [--menu]"
+  fi
+  exit 0
+fi
+[ $# -gt 0 ] && [ "$1" != login ] && echo "args: $*" >> "$LOG"
+if [ "${1:-} ${2:-}" = "watch --app" ]; then
+  echo "started --app" >> "$LOG"
+  while IFS= read -r line; do
+    echo "$line" >> "$LOG"
+    case "$line" in *'"quit"'*) exit 0 ;; esac
+  done
+  echo "stdin ended" >> "$LOG"
+  exit 0
+fi
+if [ "${1:-}" = login ]; then
+  [ -n "${VIBEBOOK_HOME:-}" ] && printf '{"access_token":"ana@example.test:fake:test","origin":"http://127.0.0.1:9"}' > "$VIBEBOOK_HOME/session.json"
+  echo "login" >> "$LOG"
+  exit 0
+fi
+# The menu built in Rust reads (and deletes) an update's app-updated.json before it starts the core.
+[ -n "${VIBEBOOK_HOME:-}" ] && [ -f "$VIBEBOOK_HOME/app-updated.json" ] && echo "app-updated.json was still there" >> "$LOG"
 case "${LANG:-}" in
   en*) CHECK="Check for updates"; LOOKING="Checking…"; LATEST="Up to date"; INSTALL="Install update · deco.chat 9.9.9"
        INSTALLING="Installing update…"; OPEN="Open deco.chat"; QUIT="Quit" ;;

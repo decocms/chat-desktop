@@ -2,11 +2,72 @@
 
 Native desktop client for deco.chat, written from zero in Rust (eframe/egui, glow, no browser engine).
 Runs on macOS (the reference), Windows (x86_64-pc-windows-msvc) and Linux (x86_64-unknown-linux-gnu, X11 or Wayland):
-it is the deco.chat app of decocms/chat's `tray-v` release on all four runners (the Tauri `tray/` is gone). macOS-only
+it is the deco.chat app (window + menu bar icon in one), released from this repo on all four runners (the Tauri `tray/` is gone). macOS-only
 code sits behind `cfg(target_os = "macos")` (`src/mac.rs`, objc2/AppKit); what Windows and Linux do instead is in
 "Known limits" → "Windows and Linux". CI (`.github/workflows/ci.yml`) builds and tests on all three, packages Windows
 and Linux with stand-in CLI/hc, and draws the Linux window once under Xvfb (`linux.png` in the run's artifacts).
 Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: decocms/chat-desktop (public, MIT).
+
+## Release / deploy (read this before shipping)
+
+Each repo deploys itself (Dex, Dec 2026): decocms/chat = the web (its Worker), the `deco-chat` CLI on npm and the
+plugins; **this repo = the deco.chat app** (the window and the menu bar icon, macOS / Windows / Linux). The old
+standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-updater) is retired: one app, deco.chat.
+
+`.github/workflows/release.yml`:
+- A merge to `main` whose `Cargo.toml` version has no tag `v<version>` yet **is the release**: four builds (macOS arm64
+  and x86_64 `deco.chat-macos-<arch>.app.tar.gz` + `.dmg`, Windows `deco.chat-windows-x86_64.msi`, Linux
+  `deco.chat-linux-x86_64.AppImage` + `.deb`, the names setup.sh and the download page use), then the GitHub release
+  `v<version>` here (marked latest) with `SHA256SUMS.txt` and `release.json` (`{version, cli, commit}`: the CLI inside),
+  in one `gh release create`. Other pushes build nothing.
+- The version is `Cargo.toml`'s, and it is the deco.chat version people see (Info.plist's CFBundleShortVersionString,
+  `DECO_CHAT_APP_VERSION` on Windows/Linux; the core compares it). It must be above the newest deco.chat
+  (`https://chat.decocms.com/api/tray/latest`), or the run fails: installed apps would never update to it. The line
+  goes on from deco.chat 1.10.59 (the last one built by decocms/chat as `tray-v1.10.59`).
+- Beside the executable: the `deco-chat` CLI (decocms/chat's npm package `@decocms/chat`, its `cli.mjs` checked
+  against the registry's sha512 and compiled with `bun build --compile` for the target) and herdr-core `hc` (pinned
+  version + SHA-256), both from `scripts/bins.ts` (`bun scripts/bins.ts [<triple>] [<CLI version>]` → `target/bins/`).
+  The CLI is npm's `latest` when the run starts (input `cli_version` picks another), the same for the four builds; the
+  release notes name it and the commit. A new CLI reaches the app's users only with an app release (on macOS the app's
+  `deco-chat` is the person's CLI), so:
+- **A new CLI on npm is a patch release by itself** (Dex, Dec 2026, "B + A"). Every 15 minutes (schedule; also a
+  `repository_dispatch` `deco-chat-cli`, and by hand with `mode` cli-patch) `scripts/plan.ts` compares npm's latest
+  `@decocms/chat` with the newest release's `release.json` `cli`. Newer: it builds the next patch (1.11.0 → 1.11.1)
+  with that CLI, commits `chore(release): <version> with deco-chat CLI <cli> (automatic)` (Cargo.toml + Cargo.lock) to
+  `main` as github-actions (GITHUB_TOKEN: that push starts no workflow) and publishes `v<version>` at that commit.
+  Guards (tested in `scripts/plan.test.ts`): nothing when the CLIs match (so no loop) or before the first release with
+  a `release.json`; a `Cargo.toml` version raised by hand and not released yet wins (its release takes npm's CLI
+  anyway; when that version is the bot's own commit whose release failed, a `cli-patch` run by hand releases it as it
+  is); a patch number already tagged is skipped; a blip (npm, the site) skips without failing; an automatic run that
+  failed holds the schedule for 6 h (then it tries again; a `cli-patch` by hand runs at once); when `main` moved during
+  the build, the commit is refused and nothing is released (the next run builds again). A merge to `main` in the
+  minute between the bot's commit and its `gh release create` starts a push run that builds that version again and
+  fails at `gh release create` (the release exists): a red run, never a second release. Automatic runs queue apart from
+  releases by version (two concurrency groups), so a schedule never cancels a pending release by version. The other
+  half (A) is decocms/chat's: the CLI inside the app sends `x-deco-chat-app`, and the server's update hint compares it
+  with `/api/tray/latest`'s `cli` (this `release.json`), so app users are never told to update before such an app
+  exists. decocms/chat's `publish-cli.yml` can send the `repository_dispatch` to cut the wait from 15 minutes to
+  one; it needs a token there that may dispatch on this repo (not set up: the schedule alone is enough).
+  `main` has no branch protection; if it gets one, the bot's commit needs a bypass (or the run fails at the push).
+- By hand: Actions → Release → Run workflow. `dry_run` (default on) only builds: the files are in the run's artifacts
+  (`app-<system>`). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
+  files (release.yml, `scripts/bins.ts`, `scripts/plan.ts` and their tests, bundle.sh, package.sh, the .wxs) or
+  `Cargo.toml` (a version bump) runs it as a dry run; its plan also prints what the schedule would do now.
+- How people get it: decocms/chat's `/api/tray/latest` (5-minute edge cache) answers the newest of this repo's
+  releases (those with `SHA256SUMS.txt`) and decocms/chat's old `tray-v*` ones, with each file's link. The core's
+  update line (the sidebar foot's "Nova versão", the menu's "Instalar atualização") reads it and runs decocms/chat's
+  `setup.sh`, which downloads from those links; new installs: `curl -fsSL https://chat.decocms.com/setup.sh | sh`
+  or chat.decocms.com/download. Those live in decocms/chat (core): changing them is a PR there.
+
+The first release from here (1.11.0) waits for decocms/chat's side (the PR that makes `/api/tray/latest` read this
+repo and `setup.sh` download from its links, and the CLI 1.10.60 it publishes): merge and deploy that first, then
+the version bump here. Published before it, the release reaches nobody (the server still reads only decocms/chat)
+and carries the older CLI.
+
+Does a release carry a fix? Its notes name `decocms/chat-desktop@<sha>`: check the fix is in that SHA's history. On a
+downloaded app: `strings deco.chat.app/Contents/MacOS/deco-chat-desktop | grep '<a string the fix added>'`.
+Never test the release on your installed app: build with `dry_run`, or locally with `scripts/bundle.sh` and a fake CLI
+(`APP_CLI` = a script running bench/fake-core.sh).
 
 ## How changes land (merge policy)
 
@@ -53,10 +114,13 @@ In this repo:
   Windows and Linux packages, one Linux window under Xvfb) and cubic. Before the PR, also run the parity bench states
   and checks of the area (`bun bench/bench.ts --only …`) and look at a `DECO_SCREENSHOT` of a visible change; put both
   in the PR.
-- Shipping: decocms/chat's `release-tray.yml` builds this repo's `main` for each chat release. A merge here ships with
-  the next chat version, so `main` must always be releasable.
-- Flags: none at run time yet. `DECO_*` variables are for scripted runs only. For a per-person flag, read the server's
-  `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
+- Shipping: this repo releases itself (`.github/workflows/release.yml`): a merge that raises `Cargo.toml`'s version
+  publishes deco.chat `v<version>` here, and installed apps offer it within minutes. A merge without a bump ships with
+  the next one, so `main` must always be releasable. How to release: "Release / deploy" above.
+- Flags: none at run time. `DECO_TRAY_MENU=0` is an escape hatch (the CLI's menu instead of the one built in Rust,
+  `src/tray_menu.rs`, which is the default). For an app the LaunchAgent or Finder opens: `launchctl setenv
+  DECO_TRAY_MENU 0`, then quit and reopen it (`launchctl unsetenv DECO_TRAY_MENU` undoes it). Other `DECO_*` variables are for scripted runs only. For a per-person flag, read the
+  server's `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
   no branch protection, so nothing stops a red merge. cubic does not review a push that rewrites the branch: after a
   rebase or force push, start a manual review from cubic's link on the PR.
@@ -151,21 +215,77 @@ In this repo:
   keycaps) match longest-first against Twemoji's names; a lone text-style symbol (↗ ▶ ☑ ©, the UI's glyphs) stays text
   unless U+FE0F follows, as in a browser. Layout stays the font's: the glyphs underneath are the full Noto Emoji
   (`assets/NotoEmoji.ttf`, OFL, after Inter and Menlo), also the fallback for an emoji Twemoji lacks.
-- `src/palette.rs`: ⌘K (rooms from the inbox at once; threads and messages from the `search` tool, 250 ms debounce).
+- `src/jump.rs`: going to a message as the web's chat viewport (chat-viewport/controller.ts): a `#m<id>` link, a link
+  to this app (`<origin>/b/<room>?t=…#m<id>`, appLinks.ts), a reply's quote, "ver na sala principal" and a banner put the
+  message in the middle and highlight it 1.8 s (`bg-accent`); not loaded, its thread's older pages are read for it (15 at
+  most, "Buscando a mensagem…", then "Não achei essa mensagem nesta sala."). The "Carregando…" line over a thread with
+  older messages loads the page before (once you scrolled up, within 150 px, or a click) and the list keeps your place
+  (`Anchor`). "Criar thread" on a main-room message offers "Thread criada · Desfazer" for 5 s (`epic.del`, then back to
+  the message). Probes: `quote_jump`, `message_link_jump` (DECO_PROBE_MSG), `older_keeps_place`, `write_thread_undo`.
+- `src/palette.rs`: ⌘K and the rail's 🔍, the web's SearchPalette: Salas and Mensagens diretas from /api/me at once (the
+  folded query inside a title or folder, 12 at most, rooms in rail order then "Você" and your DMs with their faces),
+  Threads (· feita) and Nas conversas (the snippet in two lines, room › topic) from `GET /api/search?q=` as the person
+  (the CLI's `search` tool without a person session), 250 ms after typing stops, 2+ characters; the query marked in
+  brand/30; a spinner in the field while it searches; the web's empty lines, partial-results and error rows with
+  Tentar novamente; ↑↓ (the row kept in view), ↵, Esc. A message opens its thread at it (a jump).
+- `src/links.rs`: deco.chat links read like the web's router (`applicationRoute`): a link to the person's server opens
+  in the app, `/b/<id>` with `?t=`/`#e<id>` (thread), `#m<id>` (a jump, `src/jump.rs`), `#f<id>` (the file in the viewer once a loaded message shows it), `#doc[:thread]`,
+  `#app:<conn>[/<tool>]`; `/` and `/?inbox` the home; `/settings`, `/archived` and other servers in the browser. A bare
+  hash in a message is the open room's and keeps its thread. `DECO_LINK=<link>` opens at one on launch. A link to this app
+  (its chip, or the plain URL on chat.decocms.com or this server) is `src/applinks.rs`'s first, as is `decochat://`.
+  `src/history.rs`: back/forward (⌘[ ⌘], the mouse's buttons, a two-finger swipe) over rooms, threads and the home,
+  like the browser's; a room + thread opened together is one step.
+- `src/company.rs`: the rail's grid is "Salas da empresa" (web CompanyRooms.svelte), not the home (the cube is): for a
+  company email only (shared/dm.ts corporateDomain), a popover beside it with the rooms open to your domain that you
+  did not join (`GET /api/org/rooms`), new ones first with a "Nova" pill and a red dot on the button, Entrar
+  (`POST /api/books/<id>/request`, lets you in, the room opens); opening it marks them seen (`POST /api/org/rooms/seen`).
+- The rail's 📖 (room_menu.rs `open_guide`, web RailButton book-open-01): `GET /guide` as the person, which makes or
+  updates your "deco.chat docs" room and redirects to it; the landing `/b/<id>` opens like a link. Room cache
+  (rooms.rs): every visited room on disk for 7 days (the web replica's expiry, 300 at most), `logout` deletes that account's and leaves `signed_out`, so the app (open or next launch) drops its rail, order
+  and rooms and doesn't write them back;
+  no resume yet (the replica's `room.get` with since/at/eh/rev needs `/realtime` + `/api/rpc`).
 - `src/inbox.rs`: the web's Inbox (application/homeInboxLists.ts + roomInboxModel.ts, shared/threadWait.ts), no egui:
   `GET /api/inbox` read leniently (`#[serde(default)]`, unknown fields ignored, a row that doesn't read is dropped) with
   the /api/me it came after (`Who`: names, DMs, your handles), made into the home's tabs. Pra você: asks (m), your
   Claude (a/b), answers to your home asks (r), tasks in review (t), held @mentions and your threads ready to close or
-  that @vibe called you about, newest first. Menções: the held mentions and the asks that @ your first name or email
+  that @vibe called you about, newest first, one row per thread (web homeInboxThreadRows: a thread's asks, mentions and
+  answers are one row, "· N mensagens"; its task in review and the thread itself fold under it, "· N itens"; your
+  Claude's questions stay one row each). Menções: the held mentions and the asks that @ your first name or email
   handle (folded). Tarefas: every open thread of yours, then your open tasks. `Inbox` holds the answer, the tab, the
-  open item and ✓'s Undo window: ✓ hides the card at once, `UNDO` (5 s) later `POST /api/waits/resolve` (several:
+  open item and ✓'s Undo window: ✓ hides the card (every wait and held mention it stands for, `Card::clears`, each ask
+  with its thread so the server sweeps the thread's older ones) at once, `UNDO` (5 s) later `POST /api/waits/resolve` (several:
   `resolve-many`) as the person (panels.rs `resolve_send`, Job::Resolve); Desfazer in the window sends nothing; a
-  refusal puts it back; closing the home or quitting sends what the window held. Tests port the web's room-inbox
+  refusal puts it back; an accepted one prunes the answer as the server does (`prune`, web pruneResolved); closing the
+  home or quitting sends what the window held. `Inbox::done` is HomeDesk's `done`: the cursor moves past, the rows fold
+  away (`LEAVE` 200 ms, `fold`) and then leave with Undo (`tick`); a task's ✓ (its face) and an open thread's are
+  Concluir, a room command (`command`/`Act`: `task.status done`, `epic.done`), as are the open item's Aprovar
+  (`task.status done`), Reprovar (`doing`) and your Claude's choice buttons (`msg` reply_to the question): panels.rs
+  `send_command` sends it as the person (`room.command` over /api/rpc, Job::Command), `acted` hides the item and says "Tarefa
+  aprovada"… (`NOTICE` 2.4 s, not over the Undo toast). On a live session the right side is the item's thread
+  (workspace.rs, web TaskWorkspace): `Cmd::Work` keeps a peek of its own (live.rs `Worker::work`: `room.here` with `peek`, `room.get` on
+  the item's thread; live events and `messages.getMany` as the warm rooms; no read, no presence), `Ev::Work` brings its Room
+  into `Work::ctx`, a `RoomCtx` (main.rs: room id, Room, thread, cards, scroll, toolbar, `acts`, the post on its way).
+  The pane swaps it in (`swap_room_ctx`, `elsewhere` set) and draws the room's own `composer` + `messages`: the same
+  rows, reactions, hover/pinned toolbar, quote, edit, delete, cards, polls, attachments, @ / # / emoji, the whole
+  thread, scrolled to the asked message on a muted fill (`focus_msg`). Every write goes to the ctx's room: `Cmd::Post` /
+  `Cmd::RoomCmd` carry it and live.rs `In::Send(room, cmd)` sends on the open room's or the work view's connection;
+  `Ev::Done(room, m)` / `Ev::Failed(room, e)` land on that room's ctx (`in_room`). Under `elsewhere`, navigation
+  (`go`, `open_room`, `open_room_at`: a thread card, ↩, a DM) is queued in `later` and runs after the swap back, and a
+  link goes to `link_in` for the item's room. While the home is open the room's own chat is not drawn (one composer).
+  Over the composer the item's actions (`item_actions`); your Claude's open question takes the composer's place
+  (`question`: 1–9 pick, "Outra coisa…" / Esc hand over to the composer, as a reply to the question; web ComposerAsk).
+  `Inbox::keep`: the item shown last stays open when it leaves the list (web `kept`), `gone` with no actions. The keys (panels.rs `inbox_home`): j/k ↓/↑ move a cursor apart
+  from the open item (the hover fill), Enter/o open it, r opens it with its composer focused, e resolves the x-picked asks (else the cursor's), x picks an
+  ask (the bar at its left; "{n} selecionados · Resolver selecionados"), ? the hints bar, Esc hides it, then closes
+  the item. `inbox_count` is the web's inboxCount (one per thread): the cube, the
+  Dock badge and the Caixa de entrada row. Tests port the web's room-inbox
   cases and check every card against `bench/inbox.json` (what the chat checkout's own homeInboxLists gives on
-  synthetic cases: `DECO_BENCH_WEB=<chat> bun bench/inbox-ref.ts` regenerates it when the web's model changes).
+  synthetic cases, with each row's count, folded items and what ✓ clears, the Inbox number and "Resolver todos":
+  `DECO_BENCH_WEB=<chat> bun bench/inbox-ref.ts` regenerates it when the web's model changes).
 - `src/panels.rs`: home (cube or grid on the rail; the web's HomeDesk: Caixa de entrada selected in the sidebar with
   /api/me's wait count, the ask box over Pra você / Menções / Tarefas with their counts, one card per item in the web's
-  look (face, who, where, when; the text in one line with @mentions; ✓ on hover), the item open on the right with
+  look (face, who, where, "· N mensagens", the red "new since your last visit" dot (eframe storage `home_visit`), when;
+  the text in one line with @mentions; ✓ on hover), ⋯ Mais ações with "Resolver todos os pedidos (n)", the item open on the right with
   "Abrir na sala" (open_room + its thread) and ✓ Ciente, the Undo toast; a click opens a card on the right, a double
   click or Enter goes to its room; j/k move, e resolves. Without a person session: the rooms with news and "Entrar
   para ver sua Inbox"), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
@@ -309,11 +429,13 @@ In this repo:
   room and thread. Preferences under Tema in the account menu (Banners / Som / Número no Dock) and per room on the rail's
   right click (Silenciar notificações: no banner, no sound; its waits still count), in eframe storage `notify`. Runs in
   `App::logic`, which eframe also calls while the window is minimized or covered (no `ui` pass then). Off in scripted runs.
-- `src/tray.rs`: the menu bar icon; on macOS this app IS the deco.chat app (decocms/chat's `release-tray.yml` builds it
-  into `deco.chat.app` with `scripts/bundle.sh`, in place of the Tauri tray, which stays for Windows/Linux). No logic of
+- `src/tray.rs`: the menu bar icon; this app IS the deco.chat app (`.github/workflows/release.yml` builds it into
+  `deco.chat.app` with `scripts/bundle.sh`, and the Windows/Linux packages with `scripts/package.sh`; the Tauri tray is
+  gone). The menu's logic is the CLI's `watch --menu` (decocms/chat `cli/menu.ts`, the update line included): it
+  ships inside the app but is changed and released in decocms/chat (npm), then reaches the app with its next release. No logic of
   its own: it runs the core as a child (`core_command`, the tray's: `DECO_CHAT_TRAY_CORE`, else the `deco-chat` next to
   the executable as `watch --menu` with `DECO_CHAT_HERDR_DIR` (its `hc`) and `DECO_CHAT_TRAY_VERSION` = the bundle's
-  CFBundleShortVersionString (the tray-v version the core compares); never `deco-chat tray` from PATH: a build without a
+  CFBundleShortVersionString (the release's version, which the core compares); never `deco-chat tray` from PATH: a build without a
   bundled CLI has no icon, so a dev build beside the installed app is not a second one), draws each JSON line it writes (`{"menu":[{id,label,checked?,enabled?}|{"sep":true}],
   "icon":"on"|"off"}`) with `tray-icon`/`muda` (the crates Tauri uses; the tray's icons `assets/tray-{on,off}.png`, MIT, as
   template images) and writes `{"click":id}` per click. Two changes: the core's `open` (Abrir o deco.chat) shows this
@@ -323,13 +445,48 @@ In this repo:
   (⌘H's hide, activation policy Accessory: no Dock icon) instead of quitting; opening it (the menu, or the app opened again:
   Finder, Dock, Spotlight, a second `open`, which sends the reopen event that `mac.rs` adds to winit's delegate) shows
   it with its Dock icon. `--menu-bar` / `DECO_START_HIDDEN=1` (what a login LaunchAgent passes) starts in the menu bar
-  only (first frame at alpha 0, then hidden); any other launch shows the window. ⌘Q and update.rs's reopen still quit
-  (`tray::quit`); update.rs is off in the deco.chat app (a `deco-chat` beside the exe): its updates are the core's
-  (setup.sh stops the app and opens the new one; "Reabrir para concluir" = the core opens the bundle and exits, so the
-  app quits). A click on the icon opens the panel (panel.rs), which holds every item of the core's menu. The sidebar foot's first row is the web's UpdateRow ("Nova versão · Clique pra atualizar", brand lime)
+  only (first frame at alpha 0, then hidden); any other launch shows the window. ⌘Q still quits (`tray::quit`). The
+  app's only updates are the core's (setup.sh stops the app and opens the new one; "Reabrir para concluir" = the core
+  opens the bundle and exits, so the app quits). A click on the icon opens the panel (panel.rs), which holds every item of the core's menu. The sidebar foot's first row is the web's UpdateRow ("Nova versão · Clique pra atualizar", brand lime)
   while the core's menu has an update line a click acts on (`update` enabled: install or try again; `relaunch`); a click
   sends that id to the core. Hide/show go through the app's hide/unhide, not the window's order: for an app that is not
   active, ordering the window alone did not match the window server's list (mac.rs).
+  By default (`DECO_TRAY_MENU=0`: the core's menu, as described above) the menu is built here (`Tray::own`, tray_menu.rs + app_update.rs) and the core is only the
+  agents' supervisor: it runs as `watch --app` (decocms/chat#909: no menu, nothing on stdout, it ends when our stdin
+  closes or on `{"click":"quit"}`) when the bundled CLI's `deco-chat help watch` names `--app` on watch's usage line
+  (exit 0, 3 s at most, once at start: `supports_app`), else as `watch --menu` (an older CLI) with its menu lines read
+  and ignored; `DECO_TRAY_MENU=0` always runs `--menu` and probes nothing. Either way its end still quits the app (so the agents' supervisor never stops unseen), and the clicks are ours: open shows the window, "Abrir no
+  navegador" opens the origin, `check`/`update`/`relaunch` are app_update.rs's, `login` runs the CLI's `login` (the
+  bundled `deco-chat login`, or `DECO_CHAT_TRAY_CORE`'s words + `login`), `logout` is the person's
+  (`Person::logout`, on a thread), `quit` tells the core and quits (`route`, unit-tested, maps an id to its action in
+  each mode). Before the core starts it reads (and deletes) `app-updated.json`
+  (an older core deletes it first) and on macOS links `~/.local/bin/deco-chat` and `vibebook` to the installed app's
+  CLI (the CLI's linkCli, owner apps only). The menu is redrawn when it changes (a frame every 15 s while hidden, as the
+  core's lines did) and each change is logged (`tray: menu [...]`). `Tray::set_person` (each frame) gives it the
+  window's signed-in person.
+- `src/tray_menu.rs`: the menu as the CLI's `menuCore` writes it (`tray::Item`s: panel.rs, Linux's text menu and
+  the foot's Nova versão row take it unchanged), pure and unit-tested: the person's account (the window's login) and
+  `deco.chat X` (information), "Entrar no deco.chat…" while the CLI (agents) has no `session.json` (the icon is lit
+  only with one), the update line, Abrir o deco.chat, "Sair da conta" with a person session, Sair. Update line:
+  Procurar atualizações → Procurando atualizações… → Instalar atualização · deco.chat X / Atualizado (30 s, then
+  Procurar again) / Não deu para ler a versão nova. Tentar de novo; Instalando atualização…; A instalação do app parou.
+  Tentar de novo (setup.sh ended without replacing the app); Reabrir para concluir a atualização · deco.chat X (macOS:
+  a newer Info.plist on disk). A check without a click at start and every hour only lights the install line; 5 min
+  after setup.sh started with this app still running, it checks again. No CLI steps: on macOS the app's binary is the
+  CLI, on Linux the person's npm CLI is theirs, the agents' login stays the CLI's. `DECO_TRAY_MENU=0` turns it off (the CLI's menu).
+- `src/app_update.rs`: `fetch_latest` (`GET <origin>/api/tray/latest` straight over HTTPS, 15 s, `{version}`
+  x.y.z), the install (`how`): macOS = the server's setup.sh as the CLI runs it (`setup_command`, downloaded to
+  a file first, plus curl time limits so "Instalando…" can't hang), detached with `setsid` (setup.sh kills every process under the app's Contents/MacOS), the PATH of
+  `agent_path` (the CLI's agentDirs), `DECO_CHAT_APP` = the installed app (`owner_app`, else empty), output in
+  `<cli home>/app-update.log` (emptied, then `== <time> app X -> Y: <command>` … `exit N`), `app-updated.json` {to, at}
+  for the new app's "Atualizado"; Linux = the same setup.sh only from an AppImage (`APPIMAGE`), else (a .deb, a dev
+  build) and on Windows `<origin>/download` in the browser. setup.sh runs only from an https origin (`trusted`; loopback
+  for local dev), and scripted runs only from a loopback one; one at a time (no recheck or second install while it
+  runs).
+  `relaunch` (macOS Reabrir: `open <bundle>` once this pid ended, 30 s at most, detached), `link_cli`, `cli_home` (DECO_CHAT_HOME, VIBEBOOK_HOME,
+  ~/.deco-chat or an old ~/.vibebook) and `cli_account` (the CLI session's email, read locally). Unit tests run setup.sh
+  from a loopback fake origin (temp homes; checks the PATH, DECO_CHAT_APP, the log, the exit code and its own process
+  group). `bench/tray-menu.sh` runs it all end to end with bench/fake-core.sh (also as the bundled CLI: `watch --app` / `--menu`) and the panel PNGs.
 - Herdr look (`herdr/`, `tray.rs` `install_herdr_look`): `scripts/bundle.sh` ships `herdr/` in Contents/Resources/herdr (Inter in
   Resources/assets); at launch (not scripted runs) its `install.sh` runs in the background into `~/.config/herdr-app` (or
   `$HERDR_APP_HOME`) when that folder exists (checked every 5 minutes until it does: Herdr installed later) and
@@ -353,7 +510,7 @@ In this repo:
   dot for news); "N mensagens em 14 dias" with a 14-bar sparkline (your messages counted off the main thread in the rooms
   this computer keeps: rooms.rs memory + disk; no server endpoint gives it); one grey line of numbers (rooms you're in,
   online in the rooms shown live (open or warm), agents at work, `+N @<domain>` from `GET /api/org/rooms`, ≤50); Limites when
-  your agent reported them; then the core's menu item by item (`menu_rows`: the core's order, our "Abrir no navegador"
+  your agent reported them; then the menu (the one built here; with `DECO_TRAY_MENU=0` the core's) item by item (`menu_rows`: the core's order, our "Abrir no navegador"
   after its open, separators kept, a disabled item grey, `checked` as ✓, anything the core adds later drawn the same).
   A row's click is `Action::Menu(id)` → `Tray::menu_click`, the text menu's own path (open shows this window, the
   browser item sends the core's open, the rest go to the core as `{"click":id}`). The update line is one row in every
@@ -364,22 +521,16 @@ In this repo:
   DECO_SCREENSHOT: the panel's own PNG); `DECO_TRAY_PANEL=demo` also fills it with sample waits, rooms and numbers (no
   server needed). The tray test's steps: `panel` toggles it, `left` / `right` send the icon's click events through
   `panel_click`, `panel:<id>` clicks that row.
-- `src/selfupdate.rs`: this repo's own app (`deco.chat Desktop.app`) updates itself from a click, not install.sh. At start
-  and every 4 h it reads a manifest `{version, url, sha256, notes}` (`DECO_UPDATE_FEED`, http(s) or file://; else
-  `https://github.com/decocms/chat-desktop/releases/latest/download/latest-macos-arm64.json`: the repo is public, no
-  token); a newer version than the bundle's CFBundleShortVersionString lights the foot's UpdateRow ("Nova versão ·
-  Clique pra atualizar"; hover: the version and notes). The click downloads the zip in a folder beside the bundle (same
-  volume), shows "Baixando… N%" / "Instalando…", checks the sha256, unzips with `ditto`, checks the new app (bundle id
-  `com.decocms.chat.desktop`, the manifest's version, `codesign --verify --deep --strict` of its ad hoc seal), drops the
-  quarantine, swaps it with the running bundle in one rename (`renamex_np` RENAME_SWAP) and reopens on it
-  (`update::reopen`, "Reabrindo…"); a failure before the swap leaves the app as it was and the row says "Não deu pra
-  atualizar · Tentar de novo" (hover: why); a retry reads the feed again when it changed. After the swap a reopen that
-  cannot start is logged, and update.rs's watch (which sees the new executable) tries again on the next idle. Off on Windows/Linux, under `cargo run`, in the deco.chat app (a `deco-chat` beside the
-  exe: the core's update line owns that row, as before), in a translocated or other app, with `DECO_UPDATE=0`, and in
-  scripted runs unless `DECO_UPDATE_FEED` is set; a scripted run reopens by exec'ing the new executable with its own
-  environment (never a normal launch) and logs its pid. Why not Velopack: its `vpk` packer is a .NET tool, it builds its
-  own bundle and .pkg, and asks for a signed, notarized app; this is ~300 lines on crates already in the tree. Only
-  arm64 releases are published: an x86_64 build has no default feed (off unless `DECO_UPDATE_FEED`).
+- `src/agent_browser.rs`: "Browser do agent", the live view of the Chrome tab an agent of this computer drives (decocms/chat
+  `docs/agent-browser.md`, "Live view"), view-only, in the right pane (`Side::Browser`). Read only from this computer's
+  deco-chat hub, never from deco.chat: `$DECO_CHAT_HOME/hub.json` or `~/.deco-chat/hub.json` (`~/.vibebook/hub.json`)
+  gives the port and token (`x-deco-chat-hub`, no Origin); a hub.json without `browser_live` is an older hub and gets
+  no request. One thread polls `GET /browser/live/state` every 1.5 s (5 s while no hub has it); while the pane is on
+  screen a second thread reads `GET /browser/live` (MJPEG, plain HTTP/1.1 on a TcpStream with a 500 ms read timeout,
+  chunked or not) and decodes each JPEG into one texture. The top bar's Browser pill shows only while the browser is
+  open (a green dot while an agent drives it); the pane opens by itself over the doc when an agent starts in the open
+  room and closes again when it stops (30 s after its last call); a click keeps it open until the browser closes.
+  `DECO_BROWSER_LIVE=0` turns it off; `DECO_SIDE=browser` opens on the pane (screenshots).
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt → pt-BR, anything else or
   unset → English). Every `tr("…")`/`trf("…")` literal in src/ needs its English row in `TABLE` (a test checks).
 - `src/ds/`: the design system's foundations. `tokens.rs` is generated (`bun scripts/gen-tokens.ts`) from vendored
@@ -474,17 +625,17 @@ In this repo:
   Doc-embedded apps: only `room/` markers (a connection's `[[app:<cid>/<tool>]]` is plain text), no "Carregando…" /
   "Tentar de novo" states inside the frame (a failure falls back to the button), the webview is rebuilt (page state
   lost) after another room/thread or a closed pane (scrolling out only hides it), and the size select is egui's ComboBox, not the web's Select.
-- Not yet: forward, copy link, message history (owner), task delete and due
+- Not yet: message history (owner), task delete and due
   date, the emoji picker's search (a fixed grid of 32), a pending/unconfirmed state on interactive answers.
 - Uploads, new rooms, DMs, invites and pins need the person session on the server (decocms/chat#656), like posts.
 - Arquivos lists the files of the messages read_room gives (newest 40), not the room's whole file list; People without
   a person session has no presence, org switch, agents or row actions (read_room has none). People's writes have no
   "Aguardando confirmação…" / unconfirmed state (the web's 20 s/10 s session timers): an error shows, success is the
   room's next members event.
-- Home Inbox: the right side is the item (who, what, Ciente, Abrir na sala), not the web's TaskWorkspace (its thread's
-  conversation, doc and composer); no reply, Aprovar/Reprovar, your Claude's choice buttons or 👍 from the home (open
-  the room for those), no ✓ Concluir on an open task or thread (done in its room), no "Resolver todos os pedidos" or
-  x-select, no "new since your last visit" dot, and the ask box still opens Nova sala.
+- Home Inbox workspace: the question picker is one question (no multi-select, slider, Revisar, plan or permission
+  bodies) and only 1–9 / Esc (no ↑/↓ / Enter on its options); no doc, task or file pane (the web's artifacts); a thread
+  card, ↩ or a place link inside it opens that room (the home closes) instead of moving the pane; the ask box still
+  opens Nova sala. The demo (no server) shows the item card (`inbox_detail`).
 - Agent picker: no rename/remove of an agent on hover (the web's ✎ and 🗑), no "deco-chat herdr" fix line for an offline
   computer, and a machine with two agents is one row (the web adds a line per agent). Adicionar agent: no step
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
@@ -496,11 +647,27 @@ In this repo:
 - Menu bar panel: no server endpoint for message stats (the chart counts the rooms cached on this computer, newest 400
   messages a room, 30 rooms); "online" is only the rooms shown live (open or warm); waits aren't cached, so offline it shows none;
   focus-loss close and the icon's real click rect are unverified by scripts (they can't click the menu bar).
+- `watch --app` probe: `deco-chat help watch` runs on the main thread before the first frame (3 s at most; the log
+  line has its time). The first launch of a new binary can be slower (macOS checks it); past 3 s that launch runs
+  `--menu` (works the same, its menu lines ignored).
+- Menu built in Rust: "Sair da conta" forgets the window's person session on this computer (no server revoke; the CLI's
+  agent session stays, so the icon stays lit), and a session file another process writes later (`post-me`) signs it in
+  again; an app run from outside /Applications and ~/Applications has no `DECO_CHAT_APP`, so setup.sh installs the
+  usual one and this copy says the install stopped. The core still writes (and its quiet check still
+  reads) its own menu and update state, ignored (it installs nothing without a click);
+  the language is the app's (`LANG`, no `AppleLocale` like the CLI's); "Sair da conta" leaves the window on the
+  expired session's "Entrar de novo" bar (its words say expired); a real setup.sh run was not tested (only the fake
+  one, by design: never the person's app).
 - Menu bar: the real menu bar rendering (icon, menu, clicks from the menu itself) is unverified by scripts (no OS
-  automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. `deco.chat Desktop.app`
-  (this repo's own release/dev-install) has no CLI inside, so no menu bar icon: only the deco.chat app has one. The
-  release workflow in decocms/chat that builds the deco.chat app was not run from here (only `bundle.sh` with a fake core).
+  automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. A local
+  `scripts/bundle.sh` without `APP_CLI` (and `cargo run`) has no CLI inside, so no menu bar icon: only the deco.chat app has one. The
+  release (`.github/workflows/release.yml`) is checked by its dry run on pull requests (four builds, nothing published);
+  its first publish, an update from 1.10.59 to it and an automatic CLI patch (schedule → bot commit → release) were not run before the merge (the patch rules are unit tests: `scripts/plan.test.ts`).
   An app opened by an update (setup.sh's `open`, "Reabrir") shows its window, as a first install does.
+- Browser do agent: view-only (no clicks or typing into the tab), one tab (the newest call's), no agent name (the hub
+  knows only the agent id), and a headed Chrome renders no frames for a tab behind another or a minimized window (the
+  pane keeps the last frame). The auto open/close is checked by hand (screenshots), not by a probe. Windows and Linux
+  build it but nobody ran it there.
 - Message cards: no "Abrir em tela cheia" for tables, no `#m<id>` scroll-to-message.
   The web collapses "🚀 No ar" deploy cards into a quiet line; the desktop draws them as cards.
 - Windows and Linux (what works: rooms, live, posting, cards, native apps, the tray with its core, close-to-tray,
@@ -536,16 +703,21 @@ DECO_NATIVE_APP=<name> DECO_ROOM=<id> cargo run       # a room's apps/<name>.jso
 DECO_LOCAL_FILES=<dir> DECO_ROOM=<id> DECO_EPIC=<epic> cargo run  # apps/*.json and data/*.json from <dir>, not the room
 DECO_DOC_APP=<name> DECO_ROOM=<id> DECO_EPIC=<epic> DECO_SCREENSHOT=/tmp/x.png cargo run  # the doc scrolled to that inline app
 DECO_SIDE=people DECO_ROOM=<id> cargo run              # opens on the People pane
+DECO_CHAT_HOME=<test hub home> DECO_SIDE=browser DECO_SKELETON=1 DECO_ROOM=<room> <isolated env> DECO_SCREENSHOT=/tmp/x.png cargo run  # the agent browser's pane from a test hub
 DECO_AGENTS_OPEN=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the foot's agent picker held open
 DECO_ADD_AGENT=2 <bench env> DECO_SCREENSHOT=/tmp/x.png cargo run  # "Adicionar agent" held open at step 1, 2 or other
 DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab panel held open (DECO_PROBE=room_switcher checks keys)
 DECO_HOME=1 <live env> cargo run                                # opens on the home (its Inbox read live)
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 cargo run  # the home with sample Inbox data, no account
 #   + DECO_PROBE=home_inbox_resolve (✓, Desfazer, ✓, sent once after 5 s) | home_inbox_toast | home_inbox_open, + DECO_SCREENSHOT=…
+#   DECO_HOME_VISIT=<minutes ago> (the "new" dots), DECO_HOME_MENU=1 (⋯ held open)
+# DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|Escape…>,text:<s>,wait:<n>
+#   + DECO_SCREENSHOT=…: the state as the last step leaves it (taken then: a 2.4 s notice is still up), to compare with the web's (targets are `hits` names, e.g. home_tab_tasks, home_card_0,
+#   rail_room_<title>); DECO_PROBE=write_steps does the same and its writes go out (local DECO_ORIGIN only)
 DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
 DECO_DS_GALLERY=1 DECO_THEME=dark DECO_SCREENSHOT=/tmp/ds.png cargo run  # the design system: tokens, radius, type, spacing, tooltip (1440×900)
 DECO_DS_GALLERY=components DECO_SCREENSHOT=/tmp/c.png cargo run  # the primitives: button, icon button, menu, context menu, popover, input, textarea, dialog
-HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_NOTIFY_DEMO=1 "target/deco.chat Desktop.app/Contents/MacOS/deco-chat-desktop"  # sample waits: Dock badge 3, two banners; prints both at 5 s (no account touched)
+HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_NOTIFY_DEMO=1 "target/deco.chat.app/Contents/MacOS/deco-chat-desktop"  # sample waits: Dock badge 3, two banners; prints both at 5 s (no account touched)
 DECO_SWITCH_BENCH=1 <live env> cargo run --release     # prints ms from click to messages drawn: first visit, visited, visited
 DECO_CACHE_DIR=<dir> <live env> DECO_FRAMES=20 cargo run  # writes the room cache there; then a dead DECO_ORIGIN = the offline launch
 cargo run -- post <room> <thread|main> "text"         # smoke test of the agent post path (/mcp)
@@ -556,14 +728,17 @@ bench/session-expiry.sh                               # the session expiring, ag
 #   (clicks it; the script answers the loopback callback) → live again without a relaunch. bench/out/session/<mode>-<theme>/
 DECO_PERSON_FILE=bench/out/.home/person.json cargo run  # the person session in that 0600 file (tests)
 cargo run -- --menu-bar                               # starts in the menu bar only (DECO_START_HIDDEN=1 too): what a LaunchAgent runs
-DECO_CHAT_TRAY_CORE="sh bench/fake-core.sh" FAKE_CORE_LOG=/tmp/clicks.log VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 \
-  DECO_ROOM=x DECO_SKELETON=1 DECO_SCREENSHOT=/tmp/x.png cargo run   # the foot's update row from a fake core (never run the real one in tests)
+DECO_TRAY_MENU=0 DECO_CHAT_TRAY_CORE="sh bench/fake-core.sh" FAKE_CORE_LOG=/tmp/clicks.log VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 \
+  DECO_ROOM=x DECO_SKELETON=1 DECO_SCREENSHOT=/tmp/x.png cargo run   # <fake-core env>: the core's menu (=0); the foot's update row from it (never run the real core in tests)
 DECO_TRAY_CLICK=close,open,close,reopen,desktop:browser,row,quit <fake-core env> cargo run  # one step every 3 s; the core logs clicks
 DECO_TRAY_CLICK=close,panel,wait,panel,quit <fake-core env> cargo run   # the panel over a hidden window (logs main window state)
 <bench env> DECO_TRAY_PANEL=1 DECO_THEME=dark DECO_SCREENSHOT=/tmp/p.png cargo run   # the menu bar panel's PNG
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_CHAT_TRAY_CORE="sh bench/fake-core.sh" FAKE_CORE_UPDATE=0 \
   DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo DECO_THEME=light DECO_SCREENSHOT=/tmp/p.png cargo run   # the panel with sample data, no server
 DECO_TRAY_CLICK=close,right,panel:check,wait,right,left,panel:open,close,right,panel:quit <fake-core env> cargo run  # right click = the panel
+DECO_TRAY_MENU=0 <fake-core env> cargo run              # the CLI's menu (the escape hatch); by default the one built in Rust
+DECO_CHAT_TRAY_CLI=<wrapper running bench/fake-core.sh> <scripted env> cargo run  # a fake as the bundled CLI: probed, run as watch --app/--menu
+bench/tray-menu.sh                                     # the Rust menu end to end: loopback origin, fake setup.sh, fake core, panel PNGs
 LANG=en_US.UTF-8 cargo run                            # English UI (pt-BR when the locale is Portuguese or unset)
 DECO_ORIGIN=http://127.0.0.1:8797 DECO_NO_BROWSER=1 cargo run -- post-me …  # against a local chat Worker
 DECO_PERSON_FILE=/tmp/p.json DECO_ORIGIN=… cargo run   # live as the person from that file session
@@ -583,35 +758,31 @@ Herdr's settings.json `appearance`. Check changes in a separate preview window w
 "Preview without touching your Herdr"), never in the person's Herdr. See `herdr/README.md`.
 
 ## Package
+Local builds, and what `.github/workflows/release.yml` runs (the release itself: "Release / deploy" at the top).
 macOS:
 ```bash
-scripts/bundle.sh          # cargo build --release → target/deco.chat Desktop.app (Info.plist, assets/AppIcon.icns)
-APP_NAME=deco.chat APP_VERSION=<tray-v version> APP_TARGET=<triple> APP_CLI=<deco-chat> APP_HC=<hc> \
-  APP_LICENSES=<herdr-core licenses dir> scripts/bundle.sh   # → target/deco.chat.app: the deco.chat app (decocms/chat CI)
-scripts/release.sh         # bundle + zip + manifest + `gh release create v<Cargo version>` on decocms/chat-desktop (bump Cargo.toml first)
-APP_VERSION=0.3.1 NO_PUBLISH=1 UPDATE_URL=deco.chat-0.3.1-arm64.zip scripts/release.sh  # zip + manifest in target/ only (a local feed)
-scripts/dev-install.sh     # bundle → /Applications on this Mac; the running app reopens itself on the new build (src/update.rs)
-scripts/install.sh         # a teammate's install: newest release → /Applications (needs `gh auth login`, Apple Silicon)
+scripts/bundle.sh          # cargo build --release → target/deco.chat.app (Cargo version, no CLI inside: no menu bar icon)
+bun scripts/bins.ts aarch64-apple-darwin  # → target/bins/: the CLI (npm @decocms/chat, compiled) and hc for that target
+APP_NAME=deco.chat APP_VERSION=<version> APP_TARGET=<triple> APP_CLI=<deco-chat> APP_HC=<hc> \
+  APP_LICENSES=<herdr-core licenses dir> scripts/bundle.sh   # → target/deco.chat.app: the deco.chat app (release.yml)
+scripts/dev-install.sh     # this checkout's binary into the installed deco.chat.app (~/Applications or /Applications,
+                           # DECO_CHAT_APP=<path>); quits and reopens it. Without an installed app it says to run setup.sh
 ```
-Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's tray app. No bun, no cargo-bundle. Not signed with a
-certificate and not notarized (the linker's ad hoc signature only), so macOS would block a browser download of it; nothing is
-installed by bundle.sh; `install.sh` copies the release to /Applications and drops the download quarantine (first install
-only: later versions come from the app's own update row, src/selfupdate.rs). Each release carries `latest-macos-arm64.json`
-(`{"version","url","sha256","notes"}`, url = the zip of that tag) beside the zip; the app reads it through
-`releases/latest/download/`, so a release must be marked latest (not draft or pre-release) to reach people. Test the whole
-flow against a local feed, never the real /Applications app: bundle version X into a temp folder, `NO_PUBLISH=1` X+1 into a feed folder served on loopback, run the temp app with `DECO_UPDATE_FEED=…`
-`DECO_TRAY_CLICK=wait,row` and a scripted env (temp HOME, `VIBEBOOK_HOME`, dead `DECO_ORIGIN`, `DECO_ROOM=x DECO_SKELETON=1`).
+Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's old Tauri tray app. No cargo-bundle (bun only for `scripts/bins.ts`). Not signed with a
+certificate and not notarized (ad hoc signature only); nothing is installed by bundle.sh. release.yml runs it with
+`APP_NAME=deco.chat APP_TARGET APP_CLI APP_HC APP_LICENSES` (and `APP_VERSION`) and takes `target/deco.chat.app`. `APP_NAME` defaults to
+`deco.chat` too. `scripts/install.sh` installs nothing now: it prints the setup.sh line (kept for the old one-liner).
 The deco.chat app (`APP_*`): the same exe as CFBundleExecutable, `deco-chat` and `hc` beside it in Contents/MacOS, herdr-core's
 licenses in Resources/licenses/herdr-core, no LSUIElement (tray.rs switches the activation policy), `codesign --deep` ad hoc.
-decocms/chat's `release-tray.yml` checks out this repo (public) and runs it; setup.sh puts it in ~/Applications/deco.chat.app
+setup.sh puts it in ~/Applications/deco.chat.app (or keeps it in /Applications, the .dmg's place)
 with the LaunchAgent `com.decochat.tray` (`open … --args --menu-bar`). Test it with a fake CLI (`APP_CLI` = a script that
 runs bench/fake-core.sh), never the real one.
-Windows and Linux (`scripts/package.sh`, run by decocms/chat's `release-tray.yml` on its windows-latest and ubuntu-22.04
-runners; CI runs it with stand-ins):
+Windows and Linux (`scripts/package.sh`, run by release.yml on windows-latest and ubuntu-22.04; CI runs it with
+stand-ins):
 ```bash
-APP_VERSION=<tray-v version> APP_TARGET=x86_64-unknown-linux-gnu APP_CLI=<deco-chat> APP_HC=<hc> APP_LICENSES=<dir> \
+APP_VERSION=<version> APP_TARGET=x86_64-unknown-linux-gnu APP_CLI=<deco-chat> APP_HC=<hc> APP_LICENSES=<dir> \
   scripts/package.sh
-APP_VERSION=<tray-v version> APP_TARGET=x86_64-pc-windows-msvc APP_CLI=<deco-chat.exe> APP_HC=<hc.exe> APP_LICENSES=<dir> \
+APP_VERSION=<version> APP_TARGET=x86_64-pc-windows-msvc APP_CLI=<deco-chat.exe> APP_HC=<hc.exe> APP_LICENSES=<dir> \
   APP_CONPTY=<hc's conpty dir> scripts/package.sh
 # Windows → target/deco.chat.msi (`wix` 4+, scripts/deco.chat.wxs: Program Files\deco.chat, per machine, Start menu,
 #   the Tauri tray's UpgradeCode so it replaces that app). Linux → target/deco.chat.AppImage (appimagetool) + .deb.
