@@ -59,6 +59,8 @@ pub struct Model {
     /// The core's menu as it wrote it last (tray.rs `Tray::menu`); empty without a core.
     pub menu: Vec<Item>,
     pub waits: Vec<Wait>,
+    /// The red number (/api/me `counts`, the cube's): conversations unread for you.
+    pub count: u32,
     pub rooms: Vec<RoomRef>,
     pub online: usize,
     pub busy: usize,
@@ -294,7 +296,7 @@ impl Block {
 
 fn blocks(m: &Model) -> Vec<Block> {
     let mut b = vec![Block::Header, Block::Sep];
-    let n = m.waits.len();
+    let n = m.count;
     b.push(Block::Title(tr("Esperando você").into(), if n > 0 { n.to_string() } else { String::new() }));
     let waits = top_waits(&m.waits, 3);
     if waits.is_empty() {

@@ -1,15 +1,15 @@
 //! Native notifications, fed by what the rail already knows (no count of its own): the Dock badge, banners and the
 //! chime. The outputs are AppKit / UserNotifications calls in mac.rs; this file decides.
 //!
-//! - Badge: the cube's red number, every /api/me wait (the web's Inbox count, its tab title's `(N)`); with none, "•"
-//!   while a rail room has news from people (the rail's foreground pill; not the open room, not a muted one); else
-//!   nothing. Set only when it changes.
+//! - Badge: the cube's red number (/api/me `counts`: the conversations unread for you, web appBadgeCount), nothing at
+//!   0. Set only when it changes.
 //! - What alerts you is the web's (notifications/policy.ts `notificationPolicy`) and the server's pushes (src/book.ts
 //!   `notify`): never your own lines, quiet lines, or an agent's line that is not for you.
 //!   - The open room's lines: a banner while the window is not focused; focused, the chime when the line is in
 //!     another thread or names you (the web's chime).
-//!   - What waits on you (a new /api/me wait: an ask, your agent waiting on you, an answer to your Home ask, a task
-//!     to review) and `/realtime` `alert {book}` (a mention or a DM in a room you don't have open): a banner, unless you
+//!   - A conversation that became unread for you (a new /api/me `u` wait, the web's one push: src/book.ts
+//!     pingUnread), your agent's question or block (`a`/`b`, its own title; not again as the `u` it makes) and
+//!     `/realtime` `alert {book}` (a mention or a DM in a room you don't have open): a banner, unless you
 //!     look at that very thread (then the chime). An alert takes its words from a new wait or from the room's warm
 //!     state (live.rs warm rooms), else it says "Nova mensagem pra você".
 //!   - Each message once (room + id). A muted room never banners or chimes (the number still counts its waits).
@@ -17,7 +17,7 @@
 //!
 //! Off in scripted runs (bench, screenshots, probes); `DECO_NOTIFY_DEMO=1` runs it there on sample waits.
 
-use crate::api::{Message, Room, RoomRef, Wait, display_text};
+use crate::api::{Message, Room, Wait, display_text};
 use crate::ds::radius;
 use crate::i18n::{tr, trf};
 use crate::probe::Hits;
@@ -225,8 +225,16 @@ impl Notifier {
         }
         let key = |w: &Wait| format!("{} {}", w.book_id, w.r#ref);
         let Some(seen) = self.waits.replace(list.iter().map(key).collect()) else { return };
-        for w in list.iter().filter(|w| !seen.contains(&key(w))) {
-            if let Some(line) = wait_line(w) {
+        let new: Vec<&Wait> = list.iter().filter(|w| !seen.contains(&key(w))).collect();
+        // your agent's question or block says so; the unread conversation it makes is the same news
+        let asked: HashSet<(&str, &str)> = new.iter().filter(|w| w.r#ref.starts_with(['a', 'b'])).map(|w| (w.book_id.as_str(), w.thread.as_str())).collect();
+        for w in new {
+            let told = w.r#ref.starts_with('u') && asked.contains(&(w.book_id.as_str(), w.thread.as_str()));
+            // the open room's lines are told as they come (`room`): its unread conversation is not news twice
+            let open = w.r#ref.starts_with('u') && here.room.as_deref() == Some(w.book_id.as_str());
+            // the web pushes only these (src/book.ts): mentions, answers and tasks are in the list, not a banner
+            let pushed = w.r#ref.starts_with(['u', 'a', 'b']);
+            if let Some(line) = wait_line(w).filter(|_| pushed && !told && !open) {
                 self.for_you(&w.book_id, line, here);
             }
         }
@@ -255,12 +263,12 @@ impl Notifier {
     }
 
     /// Once a frame: the badge, the alerts whose wait is over, a clicked banner's (room, thread).
-    pub fn tick(&mut self, ctx: &egui::Context, here: &Here, live: bool, waiting: u32, rooms: &[RoomRef]) -> Option<(String, String, Option<i64>)> {
+    pub fn tick(&mut self, ctx: &egui::Context, here: &Here, live: bool, waiting: u32) -> Option<(String, String, Option<i64>)> {
         if !self.on {
             return None;
         }
         let shown = (live || self.demo.is_some()) && self.prefs.badge;
-        let label = badge_label(waiting, rooms, here.room.as_deref(), &self.prefs.muted).filter(|_| shown);
+        let label = badge_label(waiting).filter(|_| shown);
         if label != self.badge {
             #[cfg(all(target_os = "macos", not(test)))]
             crate::mac::dock_badge(label.as_deref());
@@ -353,11 +361,16 @@ impl Notifier {
             text: text.into(),
             ..Default::default()
         };
-        let base = w("m1", "Ana", "primeira");
+        let base = w("umain", "Ana", "primeira");
         let t = born.elapsed();
         let out = match step {
             0 => Some(vec![base]),
-            1 if t > Duration::from_secs(2) => Some(vec![base, w("m2", "Bia", "Pode revisar o PR das notificações?"), Wait { thread: "e1".into(), ..w("a3", "Claude", "Posso rodar os testes?") }]),
+            1 if t > Duration::from_secs(2) => Some(vec![
+                base,
+                Wait { thread: "e2".into(), ..w("ue2", "Bia", "Pode revisar o PR das notificações?") },
+                Wait { thread: "e1".into(), ..w("a3", "Claude", "Posso rodar os testes?") },
+                Wait { thread: "e1".into(), ..w("ue1", "Claude", "Posso rodar os testes?") },
+            ]),
             2 if t > Duration::from_secs(5) => {
                 #[cfg(target_os = "macos")]
                 eprintln!("notify demo: dock badge {:?}, sent {:?}", crate::mac::dock_badge_label(), self.sent);
@@ -396,11 +409,9 @@ impl Notifier {
     }
 }
 
-/// The Dock's label: what waits on you, else "•" for news from people in a room on the rail, else none.
-pub fn badge_label(waiting: u32, rooms: &[RoomRef], open: Option<&str>, muted: &[String]) -> Option<String> {
-    let news = || rooms.iter().any(|r| r.unread.as_deref() == Some("human") && Some(r.room_id.as_str()) != open && !muted.contains(&r.room_id));
+/// The Dock's label: the red number (web appBadgeCount), none at 0.
+pub fn badge_label(waiting: u32) -> Option<String> {
     match waiting {
-        0 if news() => Some("•".into()),
         0 => None,
         1..=99 => Some(waiting.to_string()),
         _ => Some("99+".into()),
@@ -464,7 +475,8 @@ pub(crate) fn body(text: &str) -> String {
     }
 }
 
-/// A new wait's banner (the server's push titles, src/book.ts). Open threads of yours (e…) are state, not news.
+/// A wait's words (the server's push titles, src/book.ts; the panel lists them too). Open threads of yours (e…) are
+/// state, not news.
 pub(crate) fn wait_line(w: &Wait) -> Option<Line> {
     let kind = w.r#ref.get(..1)?;
     let id = &w.r#ref[1..];
@@ -474,6 +486,8 @@ pub(crate) fn wait_line(w: &Wait) -> Option<Line> {
         (a, None) => a.split('@').next().unwrap_or(a).to_string(),
     };
     let (what, key) = match kind {
+        // the conversation became unread for you: who wrote, once each time (web pingUnread's push)
+        "u" => (name, format!("{} u{id} {}", w.book_id, w.ts)),
         "m" => (trf("{name} espera sua resposta", &[("name", &name)]), format!("{} m{id}", w.book_id)),
         "a" | "b" => (tr("Seu agent espera você").to_string(), format!("{} m{id}", w.book_id)),
         "r" => (trf("{name} respondeu", &[("name", &name)]), format!("{} {}", w.book_id, w.r#ref)),
@@ -601,16 +615,21 @@ mod tests {
         let mut n = notifier();
         let w = |r: &str, thread: &str| Wait { book_id: "r2".into(), room: "Vendas".into(), r#ref: r.into(), thread: thread.into(), author: "bia@x.test".into(), author_name: Some("Bia".into()), text: "pode olhar?".into(), ..Default::default() };
         let away = here(true, "r1", "main");
-        n.waits(&[w("m7", "main")], &away);
+        n.waits(&[w("umain", "main")], &away);
         assert!(n.sent.is_empty(), "what waited at launch");
-        n.waits(&[w("m7", "main"), w("m8", "e2"), w("e9", "e9")], &away);
+        n.waits(&[w("umain", "main"), w("ue2", "e2"), w("m8", "e2"), w("t3", "e2"), w("e9", "e9")], &away);
         let b = banners(&n);
-        assert!(b.len() == 1 && b[0].starts_with("Bia ") && b[0].ends_with(" · Vendas"), "open threads (e…) are not news: {b:?}");
-        assert!(matches!(&n.sent[0], Sent::Banner { id, .. } if id == "r2\te2\t8"), "the click goes to its thread and message");
-        n.waits(&[w("m8", "e2")], &away);
-        n.waits(&[w("m8", "e2"), w("a8", "e2")], &away);
-        assert_eq!(n.sent.len(), 1, "the same message as an agent's wait: already told");
-        n.waits(&[w("m8", "e2"), w("m10", "main")], &here(true, "r2", "main"));
+        assert_eq!(b, ["Bia · Vendas"], "the conversation unread for you; mentions, tasks and open threads are not news");
+        assert!(matches!(&n.sent[0], Sent::Banner { id, .. } if id == "r2\te2\t"), "the click goes to its thread");
+        n.waits(&[w("ue2", "e2")], &away);
+        n.waits(&[w("ue2", "e2"), w("a8", "e5"), w("ue5", "e5")], &away);
+        assert_eq!(banners(&n)[1..], [format!("{} · Vendas", tr("Seu agent espera você"))], "your agent's ask, not again as its unread");
+        n.waits(&[], &away);
+        n.waits(&[Wait { ts: 9, ..w("ue2", "e2") }], &away);
+        assert_eq!(banners(&n).len(), 3, "unread again later: news again");
+        n.waits(&[Wait { ts: 9, ..w("ue2", "e2") }, w("ue7", "e7")], &here(true, "r2", "main"));
+        assert_eq!(banners(&n).len(), 3, "the open room tells its own lines");
+        n.waits(&[w("umain", "main"), w("a11", "main")], &here(true, "r2", "main"));
         assert_eq!(n.sent.last(), Some(&Sent::Chime), "you look at that thread: the chime only");
     }
 
@@ -628,27 +647,21 @@ mod tests {
         n.alert("r3".into(), "Produto".into(), &away);
         n.alert("r1".into(), "Aberta".into(), &away);
         n.alerts.iter_mut().for_each(|a| a.2 -= ALERT_WAIT);
-        n.tick(&ctx, &away, true, 0, &[]);
+        n.tick(&ctx, &away, true, 0);
         assert_eq!(banners(&n), ["Bia · Produto"], "its words, and no alert for the open room");
         n.alert("r3".into(), "Produto".into(), &away);
         assert!(n.alerts.is_empty(), "≤1 per room every 20 s");
         n.alert("r4".into(), "Suporte".into(), &away);
         n.alerts.iter_mut().for_each(|a| a.2 -= ALERT_WAIT);
-        n.tick(&ctx, &away, true, 0, &[]);
+        n.tick(&ctx, &away, true, 0);
         assert_eq!(banners(&n)[1], "Suporte", "no words: the room's name");
     }
 
     #[test]
-    fn badge_is_the_rails() {
-        let r = |id: &str, unread: Option<&str>| RoomRef { room_id: id.into(), unread: unread.map(Into::into), ..Default::default() };
-        let rooms = [r("a", Some("agent")), r("b", None)];
-        assert_eq!(badge_label(0, &rooms, None, &[]), None);
-        assert_eq!(badge_label(3, &rooms, None, &[]), Some("3".into()));
-        assert_eq!(badge_label(140, &rooms, None, &[]), Some("99+".into()));
-        let rooms = [r("a", Some("human"))];
-        assert_eq!(badge_label(0, &rooms, None, &[]), Some("•".into()), "people's news");
-        assert_eq!(badge_label(0, &rooms, Some("a"), &[]), None, "the open room has no pill");
-        assert_eq!(badge_label(0, &rooms, None, &["a".into()]), None, "a muted room");
+    fn badge_is_the_red_number() {
+        assert_eq!(badge_label(0), None, "nothing unread for you: no badge (no news dot, as the web's app badge)");
+        assert_eq!(badge_label(3), Some("3".into()));
+        assert_eq!(badge_label(140), Some("99+".into()));
     }
 
     #[test]

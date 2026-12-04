@@ -5,6 +5,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -298,9 +299,53 @@ pub struct Message {
     pub client_id: Option<String>,
 }
 
-/// Live (/api/me `waits`, shared/schemas.ts MeWait): something that waits on you. `ref`: m<msg> a message that asks
-/// or names you, a/b<msg> your agent waiting on you, r<msg> an answer to your Home ask, t<task> your task in review,
-/// e<epic> an open thread of yours. The cube's red number counts them all; notify.rs turns new ones into banners.
+/// Live (/api/me `waits`, shared/schemas.ts MeWait): something that waits on you. `ref`: u<thread> a conversation
+/// unread for you, m<msg> a message that asks or names you, a/b<msg> your agent waiting on you, t<task> your task in
+/// review, e<epic> an open thread of yours. The red numbers are not counted from these (a capped list): they are
+/// /api/me's `counts` (`Counts`); notify.rs turns new u, a and b rows into banners.
+/// "Pra você" per room, per thread (/api/me `counts`, web shared/needsYou.ts): the conversations unread for you, 1
+/// each. Every red number draws from it: a thread its own, a room (and a folder, a DM) the sum of its threads, the
+/// cube, the Dock and the menu bar the sum of the rooms.
+pub type Counts = HashMap<String, HashMap<String, u32>>;
+
+/// /api/me's `counts`; a server (or cache) from before them: one per conversation with a u wait (web countsOf).
+pub fn counts_of(me: &Value) -> Counts {
+    if let Some(c) = me["counts"].as_object() {
+        return c
+            .iter()
+            .map(|(room, threads)| {
+                let t = threads.as_object().map(|t| t.iter().filter_map(|(k, n)| Some((k.clone(), n.as_u64().filter(|n| *n > 0)? as u32))).collect()).unwrap_or_default();
+                (room.clone(), t)
+            })
+            .filter(|(_, t): &(String, HashMap<String, u32>)| !t.is_empty())
+            .collect();
+    }
+    let mut out = Counts::new();
+    for w in me["waits"].as_array().into_iter().flatten() {
+        let (Some(room), Some(r)) = (w["book_id"].as_str(), w["ref"].as_str()) else { continue };
+        if r.starts_with('u') {
+            let thread = w["thread"].as_str().filter(|t| !t.is_empty()).unwrap_or("main");
+            out.entry(room.to_string()).or_default().insert(thread.to_string(), 1);
+        }
+    }
+    out
+}
+
+/// A room's number: its threads summed (web roomNeedsYou).
+pub fn room_count(counts: &Counts, room: &str) -> u32 {
+    counts.get(room).map_or(0, |t| t.values().sum())
+}
+
+/// A thread's number (web threadNeedsYou).
+pub fn thread_count(counts: &Counts, room: &str, thread: &str) -> u32 {
+    counts.get(room).and_then(|t| t.get(thread)).copied().unwrap_or(0)
+}
+
+/// The tray's number: every room summed (web totalNeedsYou).
+pub fn total_count(counts: &Counts) -> u32 {
+    counts.values().flat_map(|t| t.values()).sum()
+}
+
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
 pub struct Wait {
     #[serde(default)]

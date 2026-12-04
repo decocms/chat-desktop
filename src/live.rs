@@ -8,7 +8,7 @@
 //! server's `state` shape and handed to the UI as the same `api::Room` that read_room fills, plus `Room::live`
 //! (receipts, acks, presence, paging).
 
-use crate::api::{Epic, Message, Prod, Room, RoomRef, Task};
+use crate::api::{Counts, Epic, Message, Prod, Room, RoomRef, Task, counts_of, room_count};
 use crate::person::{Person, Socket};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -618,35 +618,35 @@ pub fn contacts(me: &Value) -> Vec<(String, String)> {
     out
 }
 
-fn rooms(books: &[Value], seen: &HashMap<String, i64>, waits: &[Value]) -> Vec<RoomRef> {
+fn rooms(books: &[Value], seen: &HashMap<String, i64>, counts: &Counts) -> Vec<RoomRef> {
     let n = |b: &Value, k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
     let mut list: Vec<&Value> = books.iter().filter(|b| n(b, "dm") == 0).collect();
     list.sort_by_key(|b| (b["position"].as_f64().map_or(i64::MAX, |p| p as i64), n(b, "created_at")));
-    list.into_iter().map(|b| room_ref(b, seen, waits)).collect()
+    list.into_iter().map(|b| room_ref(b, seen, counts)).collect()
 }
 
 /// The home sidebar's DMs (web home/model.ts dmEntries): your own DM's id, then the ones you have talked in, newest
 /// first, each titled with the other person's name, with their email.
-fn dms(me: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> (String, Option<RoomRef>, Vec<(RoomRef, String)>) {
+fn dms(me: &Value, seen: &HashMap<String, i64>, counts: &Counts) -> (String, Option<RoomRef>, Vec<(RoomRef, String)>) {
     let who = crate::inbox::Who::from_me(me);
     let books = me["books"].as_array().map(Vec::as_slice).unwrap_or_default();
     let mut talked: Vec<(RoomRef, String)> = books
         .iter()
         .filter_map(|b| {
             let email = who.dms.get(b["id"].as_str()?)?;
-            let mut r = room_ref(b, seen, waits);
+            let mut r = room_ref(b, seen, counts);
             r.title = who.person_name(email);
             Some((r, email.clone()))
         })
         .collect();
     talked.sort_by_key(|(r, _)| std::cmp::Reverse(r.last_activity.parse::<i64>().unwrap_or(0)));
     // your own DM's row ("Você"): rooms() leaves every DM out, so it is built here
-    let own = books.iter().find(|b| b["id"].as_str() == Some(who.dm.as_str())).map(|b| room_ref(b, seen, waits));
+    let own = books.iter().find(|b| b["id"].as_str() == Some(who.dm.as_str())).map(|b| room_ref(b, seen, counts));
     (who.dm, own, talked)
 }
 
-/// One /api/me book as a list row: its unread state, waits, busy_until and call.
-fn room_ref(b: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> RoomRef {
+/// One /api/me book as a list row: its unread state, red number (`counts`), busy_until and call.
+fn room_ref(b: &Value, seen: &HashMap<String, i64>, counts: &Counts) -> RoomRef {
     let n = |k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
     let id = b["id"].as_str().unwrap_or("").to_string();
     let read = n("read_id").max(seen.get(&id).copied().unwrap_or(0));
@@ -659,7 +659,7 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> RoomRef 
         fresh: if unread == Some("human") { (human.max(agent) - read).max(1) as u32 } else { 0 },
         new_messages: if unread.is_some() { (human.max(agent) - read).max(1) as u64 } else { 0 },
         icon: b["icon"].as_f64().filter(|v| *v > 0.0).map(|v| v as u64),
-        waits: waits.iter().filter(|w| w["book_id"] == id.as_str() && w["ref"].as_str().is_some_and(|r| r.starts_with('m'))).count() as u32,
+        waits: room_count(counts, &id),
         busy_until: n("busy_until"),
         call: b["in_call"]
             .as_str()
@@ -709,7 +709,8 @@ pub enum Out {
     Agents(String),
     /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`) is how many; notify.rs banners
     /// the new ones.
-    Waiting(Vec<crate::api::Wait>),
+    /// /api/me's waits and its red numbers (`counts`).
+    Waiting(Vec<crate::api::Wait>, Counts),
     /// `/realtime` `alert {book}`: something in a room you don't have open is for you (a mention, a DM, your agent
     /// asks; sent with the web push, src/book.ts notify). The room's title (DMs too, which the rail leaves out).
     Alert { book: String, title: String },
@@ -1064,8 +1065,8 @@ struct Worker<F> {
     /// /api/me's books, and the newest message seen per room while it was open (the web's local `seen`).
     books: Vec<Value>,
     seen: HashMap<String, i64>,
-    /// /api/me's waits: what waits on you, per room (the rail's red numbers; all of them on the cube).
-    waits: Vec<Value>,
+    /// /api/me's red numbers, per room and thread (api::counts_of): the rail's, the DMs'.
+    counts: Counts,
     me_due: Option<Instant>,
     /// `older` pages asked for and not answered yet (thread, before).
     asked: HashSet<(String, i64)>,
@@ -1089,7 +1090,7 @@ struct Worker<F> {
 impl<F: Fn(Out)> Worker<F> {
     fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>) -> Self {
         let logins = person.logins();
-        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None }
+        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), counts: Counts::new(), me_due: Some(Instant::now()), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None }
     }
 
     fn job(&self, j: Job) {
@@ -1143,7 +1144,7 @@ impl<F: Fn(Out)> Worker<F> {
                 }
                 self.emit_room(); // a warm room draws at once, live
                 if !self.books.is_empty() {
-                    (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
+                    (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.counts)));
                 }
             }
             In::Thread(t) if self.room.as_ref().is_none_or(|v| v.thread == t) => self.emit_room(),
@@ -1618,12 +1619,13 @@ impl<F: Fn(Out)> Worker<F> {
                         (self.on)(Out::Name(n.to_string()));
                     }
                     self.books = me["books"].as_array().cloned().unwrap_or_default();
-                    self.waits = me["waits"].as_array().cloned().unwrap_or_default();
-                    (self.on)(Out::Waiting(self.waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()));
+                    self.counts = counts_of(&me);
+                    let waits = me["waits"].as_array().into_iter().flatten().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect();
+                    (self.on)(Out::Waiting(waits, self.counts.clone()));
                     (self.on)(Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()));
-                    (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
+                    (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.counts)));
                     (self.on)(Out::Contacts(contacts(&me)));
-                    let (own, own_ref, talked) = dms(&me, &self.seen, &self.waits);
+                    let (own, own_ref, talked) = dms(&me, &self.seen, &self.counts);
                     (self.on)(Out::Dms { own, own_ref, talked });
                     self.me_raw = me;
                     // what you see changed: the open home's Inbox too (the same trigger), not more often than INBOX_GAP
@@ -1879,13 +1881,13 @@ mod tests {
             json!({"id": "c", "title": "C", "position": 2, "last_human_id": 5, "last_agent_id": 5, "read_id": 5}),
             json!({"id": "d", "title": "DM", "dm": 1, "last_human_id": 5, "read_id": 0}),
         ];
-        let waits = vec![json!({"book_id": "a", "ref": "m12"}), json!({"book_id": "a", "ref": "t3"}), json!({"book_id": "a", "ref": "m13"})];
-        let r = rooms(&books, &HashMap::from([("c".to_string(), 9)]), &waits);
+        let counts = counts_of(&json!({"counts": {"a": {"main": 1, "e1": 1}, "b": {}}}));
+        let r = rooms(&books, &HashMap::from([("c".to_string(), 9)]), &counts);
         assert_eq!(r.iter().map(|r| r.room_id.as_str()).collect::<Vec<_>>(), ["b", "a", "c"]);
         assert_eq!((r[0].unread.as_deref(), r[0].fresh), (Some("agent"), 0));
         assert_eq!((r[1].unread.as_deref(), r[1].fresh), (Some("human"), 5));
         assert_eq!(r[2].unread, None);
-        assert_eq!((r[1].waits, r[0].waits), (2, 0), "a room's number counts its asks (m…), not its tasks in review");
+        assert_eq!((r[1].waits, r[0].waits), (2, 0), "a room's number is its threads' counts summed");
     }
 
     #[test]
@@ -1912,7 +1914,7 @@ mod tests {
                 {"id": "room", "title": "Vendas", "members": "ana@x.test,bia@x.test", "updated_at": 99},
             ],
         });
-        let (own, own_ref, talked) = dms(&me, &HashMap::new(), &[]);
+        let (own, own_ref, talked) = dms(&me, &HashMap::new(), &Counts::new());
         assert_eq!(own, "dself");
         assert_eq!(own_ref.map(|r| r.last_activity), Some("50".into()), "your own DM's row has its time");
         let rows: Vec<_> = talked.iter().map(|(r, e)| (r.room_id.as_str(), r.title.as_str(), e.as_str())).collect();

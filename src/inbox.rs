@@ -946,16 +946,6 @@ pub fn asks(data: &InboxResult, hidden: &HashSet<String>) -> Vec<Clear> {
         .collect()
 }
 
-/// The Inbox's number (web waits/model.ts inboxCount): one per thread for the messages, tasks in review and threads
-/// (m/r/t/e), one per wait for your Claude's questions. The Caixa de entrada row and the cube show it.
-pub fn inbox_count(waits: &[Wait]) -> usize {
-    waits
-        .iter()
-        .map(|w| if w.r#ref.starts_with(['m', 'r', 't', 'e']) { format!("{}/{}", w.book_id, w.thread) } else { format!("{}/{}", w.book_id, w.r#ref) })
-        .collect::<HashSet<_>>()
-        .len()
-}
-
 /// The answer without what the server just cleared, as the server clears it (web pruneResolved): an ask takes its held
 /// @mention, and a cleared message with its thread takes the thread's older asks, answers and mentions.
 pub fn prune(data: &mut InboxResult, cleared: &[Clear]) {
@@ -1930,7 +1920,6 @@ pub(crate) mod tests {
                     checked += 1;
                 }
             }
-            assert_eq!(json!(inbox_count(&data.waits)), case["web"]["count"], "{name}: the Inbox's number");
             let mut asks: Vec<String> = asks(&data, &hidden).iter().map(Clear::key).collect();
             let mut web: Vec<String> = case["web"]["asks"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_string()).collect();
             asks.sort();
@@ -1976,12 +1965,6 @@ pub(crate) mod tests {
         inbox.landed(&items, true, Instant::now());
         inbox.hidden.clear();
         assert!(!inbox.lists().foryou.iter().any(|c| c.key == first.key));
-    }
-
-    #[test]
-    fn the_inbox_number_is_one_per_thread() {
-        let ws = vec![wait("m1", 1.0, "a"), wait("m2", 1.0, "a"), Wait { thread: "t".into(), ..wait("tq", 1.0, "a") }, Wait { thread: "t".into(), ..wait("et", 1.0, "a") }, wait("a3", 1.0, "a"), wait("b4", 1.0, "a")];
-        assert_eq!(inbox_count(&ws), 4, "main's asks, thread t's review and thread, and each Claude question");
     }
 
     #[test]
