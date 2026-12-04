@@ -48,6 +48,9 @@ pub struct Acts {
     /// The emoji picker / the ⋯ menu open on this message's toolbar, and the popup's rect.
     picker: Option<(i64, Rect)>,
     more: Option<(i64, Rect)>,
+    /// The message a click pinned (its toolbar stays without the pointer, so the mouse can travel to it) and the
+    /// last pass its row was drawn in: a row no longer drawn (another room or thread) holds nothing.
+    pinned: Option<(i64, u64)>,
     /// What was just copied from a message's toolbar (message, from the bar itself rather than ⋯, when): its button
     /// says "Copiado" with a check for 1.5 s (web MessageActions `copied`).
     copied: Option<(i64, bool, f64)>,
@@ -436,9 +439,38 @@ impl App {
         covered
     }
 
-    /// Whether this message keeps its toolbar up without the pointer (a popup of it is open).
+    /// Whether this message keeps its toolbar up without the pointer (a click pinned it, or a popup of it is open).
     pub fn toolbar_held(&self, id: i64) -> bool {
-        self.acts.picker.is_some_and(|x| x.0 == id) || self.acts.more.is_some_and(|x| x.0 == id)
+        self.acts.pinned.is_some_and(|x| x.0 == id) || self.acts.picker.is_some_and(|x| x.0 == id) || self.acts.more.is_some_and(|x| x.0 == id)
+    }
+
+    /// Another room: message ids restart at 1 in each, so whatever names one by id (the pinned toolbar, its popups, the
+    /// reply above the composer, an edit in place) would land on another message there. Lets go of all of it.
+    pub fn forget_room_messages(&mut self) {
+        (self.acts.pinned, self.acts.picker, self.acts.more, self.acts.reply) = (None, None, None, None);
+        (self.acts.editing, self.acts.edit_emoji, self.acts.return_to_composer) = (None, None, false);
+    }
+
+    /// Whether another message's toolbar is pinned: then a hover elsewhere brings up no second bar.
+    pub fn pinned_elsewhere(&self, ctx: &egui::Context, id: i64) -> bool {
+        self.acts.pinned.is_some_and(|(x, pass)| x != id && pass + 1 >= ctx.cumulative_pass_nr())
+    }
+
+    /// A click on the message pins its toolbar; a click outside the message and its bar (and popups), or Esc, lets it
+    /// go. `over_row` / `over_bar` are the pointer tests the caller already made (a layer on top hides the row).
+    pub fn pin_toolbar(&mut self, ui: &egui::Ui, id: i64, over_row: bool, over_bar: bool) {
+        let (clicked, esc) = ui.input(|i| (i.pointer.primary_clicked(), i.key_pressed(egui::Key::Escape)));
+        let pass = ui.ctx().cumulative_pass_nr();
+        let mine = self.acts.pinned.is_some_and(|x| x.0 == id);
+        // back to a room whose pinned row went undrawn: the pin went with it
+        let stale = self.acts.pinned.is_some_and(|x| x.0 == id && x.1 + 1 < pass);
+        if clicked && over_row && !over_bar {
+            self.acts.pinned = Some((id, pass));
+        } else if mine && (stale || esc || (clicked && !over_row && !over_bar)) {
+            self.acts.pinned = None;
+        } else if mine {
+            self.acts.pinned = Some((id, pass));
+        }
     }
 
     /// "Criar thread" (Message.svelte startThread): the thread's id picked here, its title the message's start; then
@@ -1039,6 +1071,8 @@ pub fn probe_script(name: &str) -> Vec<Step> {
     let all = || keys(Key::A, Modifiers::COMMAND);
     match name {
         "write_react" => [hover("target"), at("tb_react_👍"), wait(3)].concat(),
+        // a click pins the bar: the pointer leaves the message (on the composer) and the bar is still there
+        "write_react_pinned" => [at("target"), hover("composer"), wait(3), at("tb_react_👍"), wait(3)].concat(),
         "write_react_picker" => [hover("target"), at("tb_picker"), wait(3), at("pick_🎉"), wait(3)].concat(),
         "write_reaction_chip" => [at("reaction_chip"), wait(3)].concat(),
         "write_reply" => [hover("target"), at("tb_reply"), wait(3), at("composer"), text("resposta do desktop"), enter(), wait(3)].concat(),
