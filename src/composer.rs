@@ -309,6 +309,15 @@ impl Composer {
         Some(ids)
     }
 
+    /// `text` back into the composer of `key` (room:thread) when it is empty: `draft` if that one is on screen, else
+    /// its parked draft.
+    pub fn restore(&mut self, key: &str, text: String, draft: &mut String) {
+        let d = if self.key == key { draft } else { self.drafts.entry(key.to_string()).or_default() };
+        if d.trim().is_empty() {
+            *d = text;
+        }
+    }
+
     /// Another room or thread opened: park this one's draft and files, bring back that one's.
     pub fn switch(&mut self, key: &str, draft: &mut String) {
         if self.key == key {
@@ -545,7 +554,7 @@ fn set_caret(ctx: &egui::Context, id: egui::Id, at: usize) {
 }
 
 impl App {
-    fn thread_key(&self) -> String {
+    pub(crate) fn thread_key(&self) -> String {
         let t = match &self.view {
             View::Main => "main",
             View::Epic(e) => e,
@@ -1277,6 +1286,22 @@ fn clipboard_png() -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::applinks::FoundThread;
+
+    #[test]
+    fn a_post_that_did_not_go_comes_back_to_its_own_composer_only_when_empty() {
+        let mut c = Composer::default();
+        let mut draft = String::new();
+        c.switch("r1:main", &mut draft);
+        // the item's composer (another room) on screen: the open room's text goes to its parked draft
+        c.restore("r2:e7", "do item".into(), &mut draft);
+        assert_eq!(draft, "");
+        c.restore("r1:main", "da sala".into(), &mut draft);
+        assert_eq!(draft, "da sala");
+        c.restore("r1:main", "outra".into(), &mut draft);
+        assert_eq!(draft, "da sala", "a composer with text keeps it");
+        c.switch("r2:e7", &mut draft);
+        assert_eq!(draft, "do item");
+    }
 
     #[test]
     fn hash_lists_rooms_then_threads_of_all_rooms() {

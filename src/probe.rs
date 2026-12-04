@@ -223,7 +223,7 @@ impl Probe {
             "room_search" => Some([tap("room_search"), text("aquecendo"), wait(4)].concat()),
             // `DECO_PROBE_STEPS=tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|…>,text:<s>,wait:<frames>`: a state to look
             // at (with DECO_SCREENSHOT: its picture), as the web's side of the same screen
-            "steps" => Some(script_steps(&std::env::var("DECO_PROBE_STEPS").unwrap_or_default())),
+            "steps" | "write_steps" => Some(script_steps(&std::env::var("DECO_PROBE_STEPS").unwrap_or_default())),
             "home_view" => Some([tap("rail_home"), wait(4)].concat()),
             // a message's files (bench: shots/files.ts's room): read beside, full screen, the system's app, Baixar, play
             "file_beside" => Some([tap("beside_card"), wait(4)].concat()),
