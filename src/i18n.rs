@@ -49,7 +49,7 @@ const TABLE: &[(&str, &str)] = &[
     ("offline", "offline"),
     ("online", "online"),
     ("pausado", "paused"),
-    ("Abrindo o Claude Code…", "Opening Claude Code…"),
+    ("Abrindo agente…", "Opening agent…"),
     ("Computador", "Computer"),
     ("Nuvem", "Cloud"),
     ("Sessão", "Session"),

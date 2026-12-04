@@ -202,7 +202,7 @@ In this repo:
   (copies `curl -fsSL <origin>/setup.sh | sh`, or `POST /api/books/<id>/claude {on:true}` when off), Nuvem (opens
   `/settings?room=<id>#cloud` in the browser), Sessão (copies the connect prompt). No agents: the room's computers with
   their switches. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
-  Abrindo o Claude Code…, computador offline, desligado nesta sala). `DECO_AGENTS_OPEN=1` holds it open.
+  Abrindo agente…, computador offline, desligado nesta sala). `DECO_AGENTS_OPEN=1` holds it open.
 - `src/switcher.rs`: Ctrl+Tab, the macOS ⌘Tab for rooms: hold Ctrl, Tab / Shift+Tab / arrows move, releasing Ctrl opens
   (a tap jumps back to the previous room), Esc cancels, click opens. Rooms by recency of use in this app (eframe storage
   `switcher_mru`), then by last activity. Its keys leave the raw input in `raw_input_hook`, before any widget sees them;
