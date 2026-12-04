@@ -16,11 +16,12 @@ use crate::md::semibold;
 use crate::probe::{Step, key, steps, text, wait};
 use crate::theme::Palette;
 use crate::i18n::{tr, trf};
-use crate::{App, Cmd, View, live_ui, person};
+use crate::{App, Cmd, View, live, live_ui, person};
 use crate::ds::tooltip::{DsTooltip, Side, Tip};
 use egui::{Color32, FontId, Frame, Key, Margin, Modifiers, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 /// The web's quick reactions (reactions.ts QUICK_REACTIONS); the hover toolbar keeps the first three.
 pub const QUICK: [&str; 8] = ["👍", "❤️", "😂", "🎉", "👀", "✅", "🙏", "🔥"];
@@ -34,11 +35,23 @@ const PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
 /// The room commands this module sends (an answer to one of them counts as done).
 pub const WRITES: [&str; 14] = ["msg", "react", "msg.edit", "msg.delete", "epic", "epic.del", "task.toggle", "task.add", "task.rename", "task.assign", "epic.status", "vote", "poll.close", "poll.create"];
 
+/// The open "Histórico da mensagem": its message, the last `history` answer when it asked (it shows only a newer one,
+/// never a list cached from before an edit) and when it asked (no answer in `HISTORY_WAIT`: the failure text).
+#[derive(Clone, Copy, Debug)]
+pub struct HistoryAsk {
+    pub id: i64,
+    pub after: u64,
+    pub at: Instant,
+}
+
+/// How long the history dialog waits for the room's answer (an old server, a dropped socket) before saying it failed.
+const HISTORY_WAIT: Duration = Duration::from_secs(10);
+
 /// What the room's writes keep between frames.
 #[derive(Default)]
 pub struct Acts {
-    /// "Histórico da mensagem" open on this message (the room owner's, web MessageActions `showingHistory`).
-    pub history: Option<i64>,
+    /// "Histórico da mensagem" open on a message (the room owner's, web MessageActions `showingHistory`).
+    pub history: Option<HistoryAsk>,
     /// The message the composer answers (its quote card above the field); the next send carries `reply_to`.
     pub reply: Option<i64>,
     /// Your message being edited in place, and its text.
@@ -1014,44 +1027,39 @@ impl App {
     /// Asks the room for the message's earlier versions (`msg.history`, answered to this socket only: a read, sent under
     /// the bench too) and opens the dialog, "Carregando…" until they come.
     pub fn open_history(&mut self, id: i64) {
-        self.acts.history = Some(id);
+        self.acts.history = Some(HistoryAsk { id, after: live::history_seq(), at: Instant::now() });
         self.room_cmd(json!({"t": "msg.history", "id": id}));
     }
 
     /// "Histórico da mensagem": each earlier version, oldest first: "Antes da edição de X" or "Apagada por X" · when (12,
     /// muted), its text (14, as written; "—" when it had none), the files it had (12, muted). Call once a frame.
     pub fn history_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
-        let Some(id) = self.acts.history else { return };
-        let live = self.room.as_ref().and_then(|r| r.live.clone());
-        let versions = live.as_ref().and_then(|l| l.history.get(&id).cloned());
-        let name = |by: &str| {
-            let email = by.strip_suffix("#agent").unwrap_or(by);
-            live.as_ref().map_or_else(|| email.split('@').next().unwrap_or(email).to_string(), |l| l.name(email))
-        };
+        let Some(ask) = self.acts.history else { return };
+        let rows = self.history_rows(ask);
+        let failed = rows.is_none() && ask.at.elapsed() >= HISTORY_WAIT;
+        if rows.is_none() && !failed {
+            ctx.request_repaint_after(HISTORY_WAIT.saturating_sub(ask.at.elapsed()));
+        }
         let modal = Dialog::new("message_history").title(tr("Histórico da mensagem")).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            let Some(versions) = &versions else {
-                ui.label(RichText::new(tr("Carregando…")).size(14.0).color(p.muted_fg));
+            let Some(rows) = &rows else {
+                let t = if failed { tr("Não deu para carregar o histórico.") } else { tr("Carregando…") };
+                ui.label(RichText::new(t).size(14.0).color(p.muted_fg));
                 return;
             };
             let cap = ctx.content_rect().height() * 0.6;
             // min_scrolled_height: up to the cap the list takes its own height, not the one the dialog had while loading
             egui::ScrollArea::vertical().max_height(cap).min_scrolled_height(cap).auto_shrink([false, true]).show(ui, |ui| {
-                for (i, v) in versions.iter().enumerate() {
+                for (i, (head, text, files)) in rows.iter().enumerate() {
                     if i > 0 {
                         ui.add_space(12.0); // gap-3
                     }
-                    let who = name(v["by"].as_str().unwrap_or(""));
-                    let head = if v["kind"] == "delete" { trf("Apagada por {who}", &[("who", &who)]) } else { trf("Antes da edição de {who}", &[("who", &who)]) };
-                    let when = live_ui::ago(v["ts"].as_i64().unwrap_or(0));
-                    ui.label(RichText::new(format!("{head} · {when}")).size(12.0).color(p.muted_fg));
+                    ui.label(RichText::new(head).size(12.0).color(p.muted_fg));
                     ui.add_space(4.0); // gap-1
-                    let text = v["text"].as_str().filter(|t| !t.is_empty()).unwrap_or("—");
                     ui.add(egui::Label::new(RichText::new(text).size(14.0).color(p.foreground)).wrap());
-                    let files: Vec<&str> = v["files"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).collect()).unwrap_or_default();
                     if !files.is_empty() {
                         ui.add_space(4.0);
-                        ui.add(egui::Label::new(RichText::new(files.join(", ")).size(12.0).color(p.muted_fg)).wrap());
+                        ui.add(egui::Label::new(RichText::new(files).size(12.0).color(p.muted_fg)).wrap());
                     }
                 }
             });
@@ -1060,6 +1068,29 @@ impl App {
         if modal.close {
             self.acts.history = None;
         }
+    }
+
+    /// The dialog's rows once the room answered after `ask`: "Antes da edição de X · when" (no "· when" without a ts),
+    /// the text ("—" when it had none), its files joined. Borrows the room (no copy of it each frame).
+    fn history_rows(&self, ask: HistoryAsk) -> Option<Vec<(String, String, String)>> {
+        let live = self.room.as_ref()?.live.as_ref()?;
+        let (seq, versions) = live.history.get(&ask.id)?;
+        if *seq <= ask.after {
+            return None;
+        }
+        let rows = versions.iter().map(|v| {
+            let by = v["by"].as_str().unwrap_or("");
+            let who = live.name(by.strip_suffix("#agent").unwrap_or(by));
+            let head = if v["kind"] == "delete" { trf("Apagada por {who}", &[("who", &who)]) } else { trf("Antes da edição de {who}", &[("who", &who)]) };
+            let head = match v["ts"].as_f64().filter(|t| *t > 0.0) {
+                Some(ts) => format!("{head} · {}", live_ui::ago(ts as i64)),
+                None => head,
+            };
+            let text = v["text"].as_str().filter(|t| !t.is_empty()).unwrap_or("—").to_string();
+            let files: Vec<&str> = v["files"].as_array().map(|a| a.iter().filter_map(|f| f.as_str()).collect()).unwrap_or_default();
+            (head, text, files.join(", "))
+        });
+        Some(rows.collect())
     }
 
     // ---- confirms ----

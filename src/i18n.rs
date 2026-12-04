@@ -128,6 +128,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Sair da conta", "Sign out"),
     // shell
     ("Carregando…", "Loading…"),
+    ("Não deu para carregar o histórico.", "Could not load the history."),
     // going to a message (web room-scope/controller.ts notices, chat/Chat.svelte thread undo)
     ("Buscando a mensagem…", "Finding the message…"),
     ("Não achei essa mensagem nesta sala.", "Couldn't find that message in this room."),

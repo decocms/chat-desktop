@@ -1083,6 +1083,7 @@ impl App {
         ctx.egui_wants_keyboard_input()
             || self.nav.dialog.is_some()
             || self.acts.confirm.is_some()
+            || self.acts.history.is_some()
             || self.nav.search.open
             || self.nav.home
             || !self.switcher.items.is_empty()
@@ -3097,7 +3098,9 @@ impl App {
             // actions.rs: the owner's ⋯ "Ver histórico": the dialog is up and the room sent that message's versions
             "message_history" => {
                 let id = actions::probe_msg();
-                let n = id.and_then(|id| self.room.as_ref()?.live.as_ref()?.history.get(&id).map(Vec::len));
+                // only an answer to this ask counts, never one cached from an earlier open
+                let after = self.acts.history.map_or(u64::MAX, |a| a.after);
+                let n = id.and_then(|id| self.room.as_ref()?.live.as_ref()?.history.get(&id).filter(|(seq, _)| *seq > after).map(|(_, v)| v.len()));
                 let open = self.hits.contains_key("history_dialog");
                 // and its list laid out (a scroll area learns its height on the frame after it first shows)
                 if (n.is_none() || p.running()) && self.frames_loaded <= 1500 {
