@@ -204,6 +204,7 @@ const TABLE: &[(&str, &str)] = &[
     ("um agente está trabalhando", "an agent is working"),
     ("Na call: {names}", "Call: {names}"),
     ("{n} esperando você", "{n} waiting for you"),
+    ("{name}: {n} mensagens novas", "{name}: {n} new messages"),
     ("mensagens novas de pessoas", "new messages from people"),
     ("só agents escreveram", "only agents posted"),
     ("um agent está trabalhando aqui", "an agent is working here"),
