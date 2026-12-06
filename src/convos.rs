@@ -1,6 +1,7 @@
 //! Conversas ativas: an experiment behind a local flag (off by default; desktop only for now). Under the rail's home
 //! cube, in one block with it (a facet of the inbox), 3 tiles keep the conversations (room + thread; a room's main
-//! chat is one) you opened most recently in this app, one per room, never the room on screen; hovering them opens a panel beside the
+//! chat is one), one per room in stable slots (the room on screen among them; a new room takes the least recently used
+//! slot in place, so nothing moves under a click); hovering them opens a panel beside the
 //! rail down to the window's foot with up to 30 conversations (several threads of a room are fine there), each with its
 //! latest line, who wrote it and when. Data is what the app already holds (the open room, the rooms kept in memory by rooms.rs, warm
 //! peeks included, /api/me's rail): no fetch of its own. Account menu → Experimentos → Conversas ativas.
@@ -16,6 +17,8 @@ use egui::{Color32, Rect, Sense, Stroke, Vec2, pos2, vec2};
 pub const KEY: &str = "active_convos";
 /// eframe storage: the flag.
 pub const FLAG_KEY: &str = "flag_active_convos";
+/// eframe storage: the rail tiles' rooms, in their slots (account data).
+pub const SLOTS_KEY: &str = "active_convos_slots";
 const SLOTS: usize = 3;
 /// The panel's conversations (the recency list keeps more).
 const PANEL: usize = 30;
@@ -26,6 +29,8 @@ pub type Place = (String, String);
 pub struct Convos {
     /// (room, thread) most recently opened first; thread "main" is the room's chat.
     pub recent: Vec<Place>,
+    /// The rail's tiles: one room each (at its latest conversation), in a place that never moves under a click.
+    pub slots: Vec<Place>,
     /// The account menu's switch (stored); `DECO_ACTIVE_CONVOS` turns it on without storing.
     pub on: bool,
 }
@@ -45,20 +50,23 @@ pub fn touch(list: &mut Vec<Place>, room: &str, thread: &str) {
     list.truncate(50);
 }
 
-/// Up to `n` places, one per room (a small space never shows a room twice): each room's newest place in `recent`, then
-/// `fill` (the rail's rooms by activity, for a fresh install); never the room on screen (`open`) nor a room `known`
-/// rejects (left, or another account's).
-pub fn pick(recent: &[Place], fill: &[Place], open: Option<&str>, known: impl Fn(&str) -> bool, n: usize) -> Vec<Place> {
-    let mut out: Vec<Place> = vec![];
-    for c in recent.iter().chain(fill) {
-        if out.len() == n {
-            break;
+/// `room` at `thread` was opened: its tile follows it in place (one tile per room); a room without one takes a free
+/// slot, else the slot of the least recently used room (by `recent`, newest first), in place. Nothing else moves.
+pub fn seat(slots: &mut Vec<Place>, recent: &[Place], room: &str, thread: &str) {
+    if let Some(s) = slots.iter_mut().find(|s| s.0 == room) {
+        if s.1 != thread {
+            s.1 = thread.to_string();
         }
-        if Some(c.0.as_str()) != open && known(&c.0) && !out.iter().any(|o| o.0 == c.0) {
-            out.push(c.clone());
-        }
+        return;
     }
-    out
+    let new = (room.to_string(), thread.to_string());
+    if slots.len() < SLOTS {
+        return slots.push(new);
+    }
+    let age = |s: &Place| recent.iter().position(|r| r.0 == s.0).unwrap_or(usize::MAX);
+    if let Some(i) = (0..slots.len()).max_by_key(|&i| age(&slots[i])) {
+        slots[i] = new;
+    }
 }
 
 /// The panel's places: `recent` first, then `fill` (the threads of the rooms the app holds, by activity), several of a
@@ -97,22 +105,32 @@ impl App {
                 crate::View::Epic(e) => e.as_str(),
             };
             touch(&mut self.convos.recent, room, thread);
+            seat(&mut self.convos.slots, &self.convos.recent, room, thread);
         }
-    }
-
-    /// The rail's tiles: one per room, never the room on screen.
-    fn tile_rows(&self) -> Vec<Row> {
-        let open = self.place().map(|(r, _)| r);
-        // the rail's rooms by activity, each at the thread it was left on
-        let mut fill: Vec<&crate::api::RoomRef> = self.rooms.iter().collect();
-        fill.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
-        let fill: Vec<Place> = fill.iter().map(|r| (r.room_id.clone(), self.room_views.get(&r.room_id).cloned().unwrap_or_else(|| "main".into()))).collect();
-        self.rows_of(pick(&self.convos.recent, &fill, open.as_deref(), |r| self.knows_room(r), SLOTS))
+        // once the rail is known: rooms left go, empty slots take recent rooms, then the rail's by activity
+        if !self.rooms.is_empty() {
+            let mut slots = std::mem::take(&mut self.convos.slots);
+            slots.retain(|s| self.knows_room(&s.0));
+            if slots.len() < SLOTS {
+                let mut rail: Vec<&crate::api::RoomRef> = self.rooms.iter().collect();
+                rail.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+                let views = rail.iter().map(|r| (r.room_id.clone(), self.room_views.get(&r.room_id).cloned().unwrap_or_else(|| "main".into())));
+                for f in self.convos.recent.iter().cloned().chain(views) {
+                    if slots.len() == SLOTS {
+                        break;
+                    }
+                    if self.knows_room(&f.0) && !slots.iter().any(|s| s.0 == f.0) {
+                        slots.push(f);
+                    }
+                }
+            }
+            self.convos.slots = slots;
+        }
     }
 
     /// The panel's conversations: per thread, never the one on screen; a short recency list is filled with the threads
     /// (and chats) of the rooms the app holds, newest activity first. No fetch.
-    fn panel_rows(&self) -> Vec<Row> {
+    fn panel_places(&self) -> Vec<Place> {
         let current = self.place().map(|(r, v)| (r, match v { crate::View::Main => "main".to_string(), crate::View::Epic(e) => e }));
         let mut fill: Vec<(i64, Place)> = vec![];
         for room in self.room.iter().chain(self.cache.list()) {
@@ -124,7 +142,7 @@ impl App {
         }
         fill.sort_by(|a, b| b.0.cmp(&a.0));
         let fill: Vec<Place> = fill.into_iter().map(|x| x.1).collect();
-        self.rows_of(pick_places(&self.convos.recent, &fill, current.as_ref(), |r| self.knows_room(r), PANEL))
+        pick_places(&self.convos.recent, &fill, current.as_ref(), |r| self.knows_room(r), PANEL)
     }
 
     fn rows_of(&self, places: Vec<Place>) -> Vec<Row> {
@@ -181,7 +199,7 @@ impl App {
         if !self.convos.enabled() {
             return 0.0;
         }
-        let rows = self.tile_rows();
+        let rows = self.rows_of(self.convos.slots.clone());
         let n = rows.len();
         if n == 0 {
             return 0.0;
@@ -206,9 +224,16 @@ impl App {
                 busy_until: if r.working { i64::MAX } else { 0 },
                 ..Default::default()
             };
-            live_ui::rail_badges(ui.painter(), tile, edge, &marks, false, star, p, &mut self.hits);
+            // the room on screen: the rail's selected bar
+            let selected = !self.nav.home && self.room_id.as_deref() == Some(r.place.0.as_str());
+            live_ui::rail_badges(ui.painter(), tile, edge, &marks, selected, star, p, &mut self.hits);
+            if selected {
+                live_ui::rail_mark(ui.painter(), Rect::from_min_size(pos2(edge, tile.center().y - 12.0), vec2(3.0, 24.0)), p.foreground);
+            }
             if resp.hovered() {
                 hot = Some(r.place.clone());
+            }
+            if resp.hovered() && !selected {
                 live_ui::rail_mark(ui.painter(), Rect::from_min_size(pos2(edge, tile.center().y - 4.0), vec2(4.0, 8.0)), p.muted_fg);
             }
             self.hits.insert(format!("convos_slot_{i}"), tile);
@@ -250,14 +275,19 @@ impl App {
         });
         let wait = 0.35;
         let open = held || (!shut && since.is_some_and(|s| t - s >= wait));
+        let order_id = egui::Id::new("convos_order");
         if !open {
+            ctx.data_mut(|d| d.remove::<Vec<Place>>(order_id));
             if let Some(s) = since.filter(|_| !shut) {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64((wait - (t - s)).max(0.0) + 0.01));
             }
             ctx.data_mut(|d| d.insert_temp(shut_id, shut));
             return None;
         }
-        let rows = self.panel_rows();
+        // the order taken when it opened: new activity updates a row's text, never moves a row under the pointer
+        let order = ctx.data(|d| d.get_temp::<Vec<Place>>(order_id)).unwrap_or_else(|| self.panel_places());
+        ctx.data_mut(|d| d.insert_temp(order_id, order.clone()));
+        let rows = self.rows_of(order);
         let now = live_ui::now_ms();
         let mut go = None;
         // from the tiles' top down to the window's foot, scrolling past that
@@ -380,13 +410,23 @@ mod tests {
     }
 
     #[test]
-    fn pick_is_one_per_room_never_the_open_one_then_fills() {
-        let recent = vec![pl("a", "main"), pl("b", "e2"), pl("gone", "main"), pl("b", "main"), pl("c", "e1"), pl("a", "e1")];
-        let fill = vec![pl("c", "main"), pl("d", "main"), pl("e", "main")];
-        let known = |r: &str| r != "gone";
-        // two threads of b in recency: one tile, at its newest; a is open, so none of its places
-        assert_eq!(pick(&recent, &fill, Some("a"), known, 3), vec![pl("b", "e2"), pl("c", "e1"), pl("d", "main")]);
-        assert_eq!(pick(&recent, &fill, None, known, 2), vec![pl("a", "main"), pl("b", "e2")]);
-        assert!(pick(&[], &[], None, known, 3).is_empty());
+    fn tiles_keep_their_slots_and_the_lru_one_is_replaced_in_place() {
+        let (mut slots, mut recent) = (vec![], vec![]);
+        let mut open = |room: &str, thread: &str, slots: &mut Vec<Place>| {
+            touch(&mut recent, room, thread);
+            seat(slots, &recent, room, thread);
+        };
+        for r in ["a", "b", "c"] {
+            open(r, "main", &mut slots);
+        }
+        assert_eq!(slots, vec![pl("a", "main"), pl("b", "main"), pl("c", "main")]);
+        // clicks among them never reorder; another thread of a room keeps its one tile
+        open("b", "main", &mut slots);
+        open("a", "e1", &mut slots);
+        assert_eq!(slots, vec![pl("a", "e1"), pl("b", "main"), pl("c", "main")]);
+        // a new room takes the least recently used slot (c), in place
+        open("d", "main", &mut slots);
+        assert_eq!(slots, vec![pl("a", "e1"), pl("b", "main"), pl("d", "main")]);
     }
+
 }

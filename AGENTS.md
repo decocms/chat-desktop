@@ -348,14 +348,18 @@ In this repo:
   their switches. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
   Abrindo o Claude Code…, computador offline, desligado nesta sala). `DECO_AGENTS_OPEN=1` holds it open.
 - `src/convos.rs`: Conversas ativas (local flag above): on the rail, under the home cube and in one rounded block with
-  it (an open folder's look: 48 wide, rounded 16, sidebar-accent; a facet of the inbox), up to 3 tiles, one per room
-  (never twice in that space, never the room on screen): each room's most recent conversation (room + thread, main
-  counts as one) opened in this app (eframe storage `active_convos`, account data), filled with the rail's rooms by
-  activity; a click goes to that conversation. The tiles are extra: their rooms stay in their rail places; with the
-  flag off the rail is as before. Hovering the tiles 350 ms opens a panel beside the rail, from the tiles down to the
-  window's foot (scrolls): up to 30 conversations, several threads of a room allowed, the one on screen left out,
-  filled with the threads of the rooms the app holds (rooms.rs) by activity; each with its latest line (who, when,
-  ✻ trabalhando only on a busy room's chat or a `doing` thread). No fetch of its own.
+  it (an open folder's look: 48 wide, rounded 16, sidebar-accent; a facet of the inbox), 3 tiles in stable slots, one
+  room each at its latest conversation (room + thread, main counts as one); the room on screen is among them, drawn
+  selected. Clicking or switching among them never moves a tile; a room not in them takes the least recently used
+  slot, in place (eframe storage `active_convos_slots` + the recency list `active_convos`, account data; empty slots
+  take recent rooms, then the rail's by activity). The tiles are extra: their rooms stay in their rail places; with
+  the flag off the rail is as before. Hovering the tiles 350 ms opens a panel beside the rail, from the tiles down to
+  the window's foot (scrolls): up to 30 conversations, several threads of a room allowed, the one on screen left out,
+  filled with the threads of the rooms the app holds (rooms.rs) by activity, its order fixed while it is open (rows
+  update, never move); each with its latest line (who, when, ✻ trabalhando only on a busy room's chat or a `doing`
+  thread). No fetch of its own.
+- The sidebar foot's own row ends with the app's version, small and muted (`tray::shown_version`: the bundle's
+  CFBundleShortVersionString, else the build's), the name truncated before it; the home's foot too.
 - `src/switcher.rs`: Ctrl+Tab, the macOS ⌘Tab for rooms: hold Ctrl, Tab / Shift+Tab / arrows move, releasing Ctrl opens
   (a tap jumps back to the previous room), Esc cancels, click opens. Rooms by recency of use in this app (eframe storage
   `switcher_mru`), then by last activity. Its keys leave the raw input in `raw_input_hook`, before any widget sees them;

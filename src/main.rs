@@ -461,7 +461,7 @@ const DEMO_TEXT: &str = "Mensagem de teste do envio";
 const ROOM_VIEWS_KEY: &str = "room_views";
 /// What eframe storage keeps of one account: its rail, folders open, Ctrl+Tab order, rooms' views and unsent messages
 /// (removed on a sign-out).
-const ACCOUNT_KEYS: [&str; 6] = [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY, convos::KEY];
+const ACCOUNT_KEYS: [&str; 7] = [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY];
 
 /// What the next launch draws before the network answers: the rail and which room was open, for the account they
 /// belong to (the rooms themselves are in rooms.rs's disk cache).
@@ -973,6 +973,7 @@ impl App {
             },
             convos: convos::Convos {
                 recent: kept().and_then(|s| eframe::get_value(s, convos::KEY)).unwrap_or_default(),
+                slots: kept().and_then(|s| eframe::get_value(s, convos::SLOTS_KEY)).unwrap_or_default(),
                 on: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, convos::FLAG_KEY)).unwrap_or(false),
             },
             picker: Default::default(),
@@ -2763,6 +2764,7 @@ impl eframe::App for App {
         if cache_on() {
             eframe::set_value(storage, switcher::MRU_KEY, &self.switcher.mru);
             eframe::set_value(storage, convos::KEY, &self.convos.recent);
+            eframe::set_value(storage, convos::SLOTS_KEY, &self.convos.slots);
             eframe::set_value(storage, convos::FLAG_KEY, &self.convos.on);
             let mut views = self.room_views.clone();
             if let Some(r) = &self.room_id {
@@ -2891,6 +2893,7 @@ impl App {
         (self.draft, self.acts.reply) = (String::new(), None);
         (self.switcher.mru, self.room_views, self.history) = Default::default();
         self.convos.recent.clear();
+        self.convos.slots.clear();
     }
 
     /// The menu bar's "Sair da conta" (person.rs `Person::logout` ends the session and revokes it on the server): the
