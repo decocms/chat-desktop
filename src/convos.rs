@@ -1,7 +1,8 @@
 //! Conversas ativas: an experiment behind a local flag (off by default; desktop only for now). Under the rail's home
 //! cube, in one block with it (a facet of the inbox), 3 tiles keep the conversations (room + thread; a room's main
 //! chat is one) you opened most recently in this app, one per room, never the room on screen; hovering them opens a panel beside the
-//! rail with each one's latest line, who wrote it and when. Data is what the app already holds (the open room, the rooms kept in memory by rooms.rs, warm
+//! rail down to the window's foot with up to 30 conversations (several threads of a room are fine there), each with its
+//! latest line, who wrote it and when. Data is what the app already holds (the open room, the rooms kept in memory by rooms.rs, warm
 //! peeks included, /api/me's rail): no fetch of its own. Account menu → Experimentos → Conversas ativas.
 //! `DECO_ACTIVE_CONVOS=1` turns it on for a run; `=hover` also holds the panel open (screenshots).
 
@@ -16,7 +17,8 @@ pub const KEY: &str = "active_convos";
 /// eframe storage: the flag.
 pub const FLAG_KEY: &str = "flag_active_convos";
 const SLOTS: usize = 3;
-const PANEL: usize = 5;
+/// The panel's conversations (the recency list keeps more).
+const PANEL: usize = 30;
 
 pub type Place = (String, String);
 
@@ -59,6 +61,21 @@ pub fn pick(recent: &[Place], fill: &[Place], open: Option<&str>, known: impl Fn
     out
 }
 
+/// The panel's places: `recent` first, then `fill` (the threads of the rooms the app holds, by activity), several of a
+/// room allowed; never `current` nor a room `known` rejects.
+pub fn pick_places(recent: &[Place], fill: &[Place], current: Option<&Place>, known: impl Fn(&str) -> bool, n: usize) -> Vec<Place> {
+    let mut out: Vec<Place> = vec![];
+    for c in recent.iter().chain(fill) {
+        if out.len() == n {
+            break;
+        }
+        if Some(c) != current && known(&c.0) && !out.contains(c) {
+            out.push(c.clone());
+        }
+    }
+    out
+}
+
 /// What a slot and a panel row show.
 struct Row {
     place: Place,
@@ -83,14 +100,36 @@ impl App {
         }
     }
 
-    fn convo_rows(&self, n: usize) -> Vec<Row> {
+    /// The rail's tiles: one per room, never the room on screen.
+    fn tile_rows(&self) -> Vec<Row> {
         let open = self.place().map(|(r, _)| r);
         // the rail's rooms by activity, each at the thread it was left on
         let mut fill: Vec<&crate::api::RoomRef> = self.rooms.iter().collect();
         fill.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
         let fill: Vec<Place> = fill.iter().map(|r| (r.room_id.clone(), self.room_views.get(&r.room_id).cloned().unwrap_or_else(|| "main".into()))).collect();
+        self.rows_of(pick(&self.convos.recent, &fill, open.as_deref(), |r| self.knows_room(r), SLOTS))
+    }
+
+    /// The panel's conversations: per thread, never the one on screen; a short recency list is filled with the threads
+    /// (and chats) of the rooms the app holds, newest activity first. No fetch.
+    fn panel_rows(&self) -> Vec<Row> {
+        let current = self.place().map(|(r, v)| (r, match v { crate::View::Main => "main".to_string(), crate::View::Epic(e) => e }));
+        let mut fill: Vec<(i64, Place)> = vec![];
+        for room in self.room.iter().chain(self.cache.list()) {
+            let last = |t: Option<&str>| room.messages.iter().filter(|m| m.epic_id.as_deref() == t).map(crate::msg_ms).max();
+            fill.push((last(None).unwrap_or(0), (room.room_id.clone(), "main".into())));
+            for e in room.epics.iter().filter(|e| !e.archived && !matches!(e.status.as_str(), "done" | "dismissed")) {
+                fill.push((crate::row_at(last(Some(&e.id)), e.last, e.created, None), (room.room_id.clone(), e.id.clone())));
+            }
+        }
+        fill.sort_by(|a, b| b.0.cmp(&a.0));
+        let fill: Vec<Place> = fill.into_iter().map(|x| x.1).collect();
+        self.rows_of(pick_places(&self.convos.recent, &fill, current.as_ref(), |r| self.knows_room(r), PANEL))
+    }
+
+    fn rows_of(&self, places: Vec<Place>) -> Vec<Row> {
         let now = live_ui::now_ms();
-        pick(&self.convos.recent, &fill, open.as_deref(), |r| self.knows_room(r), n)
+        places
             .into_iter()
             .map(|place| {
                 let rr = self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).chain(self.own_dm_ref.iter()).find(|r| r.room_id == place.0);
@@ -142,8 +181,8 @@ impl App {
         if !self.convos.enabled() {
             return 0.0;
         }
-        let rows = self.convo_rows(PANEL);
-        let n = rows.len().min(SLOTS);
+        let rows = self.tile_rows();
+        let n = rows.len();
         if n == 0 {
             return 0.0;
         }
@@ -153,7 +192,6 @@ impl App {
         let block = Rect::from_min_max(pos2(cube.x - 24.0, cube.y - 24.0), pos2(cube.x + 24.0, center(n - 1).y + 24.0));
         ui.painter().rect_filled(block, 16.0, p.sidebar_accent);
         let tiles = Rect::from_min_max(pos2(block.left(), cube.y + 24.0), block.max);
-        let hot_id = egui::Id::new("convos_hot");
         let mut hot = None;
         let mut go = None;
         let still = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some();
@@ -170,7 +208,7 @@ impl App {
             };
             live_ui::rail_badges(ui.painter(), tile, edge, &marks, false, star, p, &mut self.hits);
             if resp.hovered() {
-                hot = Some(i);
+                hot = Some(r.place.clone());
                 live_ui::rail_mark(ui.painter(), Rect::from_min_size(pos2(edge, tile.center().y - 4.0), vec2(4.0, 8.0)), p.muted_fg);
             }
             self.hits.insert(format!("convos_slot_{i}"), tile);
@@ -178,15 +216,10 @@ impl App {
                 go = Some(r.place.clone());
             }
         }
-        if let Some(i) = hot {
-            ui.ctx().data_mut(|d| d.insert_temp(hot_id, i));
-        } else {
-            ui.ctx().data_mut(|d| d.remove::<usize>(hot_id));
-        }
         self.hits.insert("convos_section".into(), tiles);
         // the panel beside the rail, level with the tiles
         let at = pos2(ui.max_rect().right() + 8.0, tiles.top() - 6.0);
-        if let Some(g) = self.convos_panel(ui.ctx(), tiles, at, &rows, hot, p).or(go) {
+        if let Some(g) = self.convos_panel(ui.ctx(), tiles, at, hot.as_ref(), p).or(go) {
             self.open_room_at(&g.0, &g.1);
         }
         // the rail's rule sits 20.5 under the cube's centre; now 4 under the block
@@ -195,7 +228,7 @@ impl App {
 
     /// The hover panel: opens after the pointer rests on the section a moment, stays while it moves into the panel,
     /// closes on leave, Esc or a click on a row (which returns that place).
-    fn convos_panel(&mut self, ctx: &egui::Context, section: Rect, at: egui::Pos2, rows: &[Row], hot: Option<usize>, p: &Palette) -> Option<Place> {
+    fn convos_panel(&mut self, ctx: &egui::Context, section: Rect, at: egui::Pos2, hot: Option<&Place>, p: &Palette) -> Option<Place> {
         let (at_id, rect_id, shut_id) = (egui::Id::new("convos_since"), egui::Id::new("convos_panel_rect"), egui::Id::new("convos_shut"));
         let held = std::env::var("DECO_ACTIVE_CONVOS").is_ok_and(|v| v == "hover");
         let (t, hover, esc) = ctx.input(|i| (i.time, i.pointer.hover_pos(), i.key_pressed(egui::Key::Escape)));
@@ -224,8 +257,11 @@ impl App {
             ctx.data_mut(|d| d.insert_temp(shut_id, shut));
             return None;
         }
+        let rows = self.panel_rows();
         let now = live_ui::now_ms();
         let mut go = None;
+        // from the tiles' top down to the window's foot, scrolling past that
+        let tall = (ctx.content_rect().bottom() - 8.0 - at.y - 12.0 - 26.0).max(120.0);
         let area = egui::Area::new(egui::Id::new("convos_panel")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
             egui::Frame::new()
                 .fill(p.popover)
@@ -234,14 +270,16 @@ impl App {
                 .inner_margin(6.0)
                 .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(20) })
                 .show(ui, |ui| {
-                    let w = 340.0;
+                    let w = 360.0;
                     ui.set_width(w);
                     ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                     let (h, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
                     ui.painter().text(pos2(h.left() + 8.0, h.top() + 14.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas ativas"), ds::font(12.0, ds::weight::REGULAR), p.muted_fg);
+                    egui::ScrollArea::vertical().id_salt("convos_scroll").max_height(tall).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                     for (i, r) in rows.iter().enumerate() {
                         let (cell, resp) = ui.allocate_exact_size(vec2(w, 66.0), Sense::click());
-                        if resp.hovered() || hot == Some(i) {
+                        if resp.hovered() || hot == Some(&r.place) {
                             ui.painter().rect_filled(cell, radius::MD, p.accent);
                         }
                         let tile = Rect::from_min_size(cell.min + vec2(8.0, 9.0), Vec2::splat(28.0));
@@ -282,6 +320,7 @@ impl App {
                             go = Some(r.place.clone());
                         }
                     }
+                    });
                 });
         });
         let rect = area.response.rect;
@@ -329,6 +368,15 @@ mod tests {
         touch(&mut v, "a", "main");
         // the same room twice: its chat and its thread are two conversations
         assert_eq!(v, vec![pl("a", "main"), pl("b", "main"), pl("a", "e1")]);
+    }
+
+    #[test]
+    fn panel_keeps_several_threads_of_a_room_but_not_the_one_on_screen() {
+        let recent = vec![pl("a", "e1"), pl("a", "main"), pl("gone", "main"), pl("b", "e2")];
+        let fill = vec![pl("a", "e1"), pl("a", "e3")];
+        let cur = pl("a", "e1");
+        let known = |r: &str| r != "gone";
+        assert_eq!(pick_places(&recent, &fill, Some(&cur), known, 30), vec![pl("a", "main"), pl("b", "e2"), pl("a", "e3")]);
     }
 
     #[test]
