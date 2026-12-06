@@ -237,7 +237,7 @@ impl App {
             }
         }
         self.hits.insert("convos_section".into(), tiles);
-        if let Some(g) = self.convos_panel(ui.ctx(), tiles, block, hot.as_ref(), p).or(go) {
+        if let Some(g) = self.convos_panel(ui.ctx(), block, hot.as_ref(), p).or(go) {
             self.open_room_at(&g.0, &g.1);
         }
         // the rail's rule sits 20.5 under the cube's centre; now 4 under the block
@@ -248,13 +248,14 @@ impl App {
     /// fill, one outline: `block`'s right corners squared where the panel joins, a concave fillet under it); stays
     /// while the pointer is on either, closes a moment after it leaves both, on Esc or on a click on a row (which
     /// returns that place).
-    fn convos_panel(&mut self, ctx: &egui::Context, section: Rect, block: Rect, hot: Option<&Place>, p: &Palette) -> Option<Place> {
+    fn convos_panel(&mut self, ctx: &egui::Context, block: Rect, hot: Option<&Place>, p: &Palette) -> Option<Place> {
         let (at_id, rect_id, shut_id) = (egui::Id::new("convos_left"), egui::Id::new("convos_panel_rect"), egui::Id::new("convos_shut"));
         let held = std::env::var("DECO_ACTIVE_CONVOS").is_ok_and(|v| v == "hover");
         let (t, hover, esc) = ctx.input(|i| (i.time, i.pointer.hover_pos(), i.key_pressed(egui::Key::Escape)));
         let last: Option<Rect> = ctx.data(|d| d.get_temp(rect_id));
         // the tiles open it; while it is open the panel (and the block it grows from) keep it
-        let on_tiles = hover.is_some_and(|q| section.contains(q));
+        // a tile's own hover (`hot`): egui's, so a menu or modal over the rail doesn't count
+        let on_tiles = hot.is_some();
         let inside = on_tiles || hover.is_some_and(|q| last.is_some_and(|r| r.contains(q) || block.contains(q)));
         // when the pointer left both (a grace for a pointer that cuts a corner on its way to the panel)
         let left: Option<f64> = if inside { None } else { Some(ctx.data(|d| d.get_temp::<f64>(at_id)).unwrap_or(t)) };
