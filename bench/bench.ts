@@ -359,7 +359,7 @@ const BIN = process.env.DECO_BIN ?? join(process.env.CARGO_TARGET_DIR ?? join(RO
 function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "people" | "room" | "agents" | "app" | "wizard" | "home">, extra: Record<string, string> = {}) {
   return {
     // pt-BR like the web reference (the desktop picks its words by the locale)
-    ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: s.room ?? room, DECO_THEME: s.theme,
+    ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", DECO_ACTIVE_CONVOS: "0", VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: s.room ?? room, DECO_THEME: s.theme,
     DECO_SIZE: `${s.w}x${s.h}`, ...(s.epic ? { DECO_EPIC: s.epic } : {}), ...(s.doc === false ? { DECO_DOC: "0" } : {}),
     ...(s.people ? { DECO_SIDE: "people" } : {}), ...(s.agents ? { DECO_AGENTS_OPEN: "1" } : {}), ...(s.wizard ? { DECO_ADD_AGENT: String(s.wizard) } : {}), ...(s.app ? { DECO_OPEN_APP: s.app } : {}),
     ...(s.home ? { DECO_HOME: "1" } : {}), ...extra,

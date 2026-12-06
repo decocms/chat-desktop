@@ -1,11 +1,11 @@
-//! Conversas ativas: an experiment behind a local flag (off by default; desktop only for now). Under the rail's home
+//! Conversas ativas (desktop only for now, on for everyone; `DECO_ACTIVE_CONVOS=0` turns it off for a run: the
+//! parity bench, whose web reference has none). Under the rail's home
 //! cube, in one block with it (a facet of the inbox), 3 tiles keep the conversations (room + thread; a room's main
 //! chat is one), one per room in stable slots (the room on screen among them; a new room takes the least recently used
-//! slot in place, so nothing moves under a click); hovering them opens a panel beside the
-//! rail down to the window's foot with up to 30 conversations (several threads of a room are fine there), each with its
+//! slot in place, so nothing moves under a click); hovering them opens, on that frame, a panel that grows out of the
+//! block to the right (same fill, one outline, level with the block's top) down to the window's foot with up to 30 conversations (several threads of a room are fine there), each with its
 //! latest line, who wrote it and when. Data is what the app already holds (the open room, the rooms kept in memory by rooms.rs, warm
-//! peeks included, /api/me's rail): no fetch of its own. Account menu → Experimentos → Conversas ativas.
-//! `DECO_ACTIVE_CONVOS=1` turns it on for a run; `=hover` also holds the panel open (screenshots).
+//! peeks included, /api/me's rail): no fetch of its own. `DECO_ACTIVE_CONVOS=hover` holds the panel open (screenshots).
 
 use crate::App;
 use crate::ds::{self, radius};
@@ -15,8 +15,6 @@ use egui::{Color32, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 /// eframe storage: the recency list (account data, cleared on sign-out).
 pub const KEY: &str = "active_convos";
-/// eframe storage: the flag.
-pub const FLAG_KEY: &str = "flag_active_convos";
 /// eframe storage: the rail tiles' rooms, in their slots (account data).
 pub const SLOTS_KEY: &str = "active_convos_slots";
 const SLOTS: usize = 3;
@@ -31,14 +29,11 @@ pub struct Convos {
     pub recent: Vec<Place>,
     /// The rail's tiles: one room each (at its latest conversation), in a place that never moves under a click.
     pub slots: Vec<Place>,
-    /// The account menu's switch (stored); `DECO_ACTIVE_CONVOS` turns it on without storing.
-    pub on: bool,
 }
 
-impl Convos {
-    pub fn enabled(&self) -> bool {
-        self.on || std::env::var_os("DECO_ACTIVE_CONVOS").is_some()
-    }
+/// On unless `DECO_ACTIVE_CONVOS=0` (scripted runs compared with the web, which has none).
+fn enabled() -> bool {
+    std::env::var("DECO_ACTIVE_CONVOS").map_or(true, |v| v != "0")
 }
 
 pub fn touch(list: &mut Vec<Place>, room: &str, thread: &str) {
@@ -196,7 +191,7 @@ impl App {
     /// their hover panel. `cube`: the cube's centre. Returns how much lower the rail's list starts (0 when off or empty:
     /// the rail as before). Paint it before the cube (the block is under it).
     pub(crate) fn rail_convos(&mut self, ui: &mut egui::Ui, cube: egui::Pos2, edge: f32, p: &Palette) -> f32 {
-        if !self.convos.enabled() {
+        if !enabled() {
             return 0.0;
         }
         let rows = self.rows_of(self.convos.slots.clone());
@@ -242,47 +237,52 @@ impl App {
             }
         }
         self.hits.insert("convos_section".into(), tiles);
-        // the panel beside the rail, level with the tiles
-        let at = pos2(ui.max_rect().right() + 8.0, tiles.top() - 6.0);
-        if let Some(g) = self.convos_panel(ui.ctx(), tiles, at, hot.as_ref(), p).or(go) {
+        if let Some(g) = self.convos_panel(ui.ctx(), tiles, block, hot.as_ref(), p).or(go) {
             self.open_room_at(&g.0, &g.1);
         }
         // the rail's rule sits 20.5 under the cube's centre; now 4 under the block
         block.bottom() + 4.0 - (cube.y + 20.5)
     }
 
-    /// The hover panel: opens after the pointer rests on the section a moment, stays while it moves into the panel,
-    /// closes on leave, Esc or a click on a row (which returns that place).
-    fn convos_panel(&mut self, ctx: &egui::Context, section: Rect, at: egui::Pos2, hot: Option<&Place>, p: &Palette) -> Option<Place> {
-        let (at_id, rect_id, shut_id) = (egui::Id::new("convos_since"), egui::Id::new("convos_panel_rect"), egui::Id::new("convos_shut"));
+    /// The hover panel: opens on the frame the pointer enters the tiles, no fade, as the block grown to the right (its
+    /// fill, one outline: `block`'s right corners squared where the panel joins, a concave fillet under it); stays
+    /// while the pointer is on either, closes a moment after it leaves both, on Esc or on a click on a row (which
+    /// returns that place).
+    fn convos_panel(&mut self, ctx: &egui::Context, section: Rect, block: Rect, hot: Option<&Place>, p: &Palette) -> Option<Place> {
+        let (at_id, rect_id, shut_id) = (egui::Id::new("convos_left"), egui::Id::new("convos_panel_rect"), egui::Id::new("convos_shut"));
         let held = std::env::var("DECO_ACTIVE_CONVOS").is_ok_and(|v| v == "hover");
         let (t, hover, esc) = ctx.input(|i| (i.time, i.pointer.hover_pos(), i.key_pressed(egui::Key::Escape)));
         let last: Option<Rect> = ctx.data(|d| d.get_temp(rect_id));
-        // the panel's rect grown to the rail: the pointer crosses the gap without closing it
-        let inside = hover.is_some_and(|q| section.contains(q) || last.is_some_and(|r| r.expand2(vec2(24.0, 12.0)).contains(q)));
-        let since = if inside { Some(ctx.data(|d| d.get_temp::<f64>(at_id)).unwrap_or(t)) } else { None };
-        let mut shut = inside && ctx.data(|d| d.get_temp::<bool>(shut_id)).unwrap_or(false);
+        // the tiles open it; while it is open the panel (and the block it grows from) keep it
+        let on_tiles = hover.is_some_and(|q| section.contains(q));
+        let inside = on_tiles || hover.is_some_and(|q| last.is_some_and(|r| r.contains(q) || block.contains(q)));
+        // when the pointer left both (a grace for a pointer that cuts a corner on its way to the panel)
+        let left: Option<f64> = if inside { None } else { Some(ctx.data(|d| d.get_temp::<f64>(at_id)).unwrap_or(t)) };
+        let was_open = last.is_some();
+        let mut shut = (inside || left.is_some_and(|l| t - l < GRACE)) && ctx.data(|d| d.get_temp::<bool>(shut_id)).unwrap_or(false);
         ctx.data_mut(|d| {
-            match since {
-                Some(s) => {
-                    d.insert_temp(at_id, s);
+            match left {
+                Some(l) if was_open => {
+                    d.insert_temp(at_id, l);
                 }
-                None => {
+                _ => {
                     d.remove::<f64>(at_id);
                 }
             }
             d.remove::<Rect>(rect_id);
         });
-        let wait = 0.35;
-        let open = held || (!shut && since.is_some_and(|s| t - s >= wait));
+        let open = held || (!shut && panel_open(on_tiles, was_open, left.map(|l| t - l)));
         let order_id = egui::Id::new("convos_order");
         if !open {
-            ctx.data_mut(|d| d.remove::<Vec<Place>>(order_id));
-            if let Some(s) = since.filter(|_| !shut) {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f64((wait - (t - s)).max(0.0) + 0.01));
-            }
-            ctx.data_mut(|d| d.insert_temp(shut_id, shut));
+            ctx.data_mut(|d| {
+                d.remove::<Vec<Place>>(order_id);
+                d.remove::<f64>(at_id);
+                d.insert_temp(shut_id, shut && inside);
+            });
             return None;
+        }
+        if let Some(l) = left {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((GRACE - (t - l)).max(0.0) + 0.01));
         }
         // the order taken when it opened: new activity updates a row's text, never moves a row under the pointer
         // (a place that shows up later goes at the end)
@@ -296,15 +296,22 @@ impl App {
         let rows = self.rows_of(order);
         let now = live_ui::now_ms();
         let mut go = None;
-        // from the tiles' top down to the window's foot, scrolling past that
+        // the block grown to the right: from its top down to the window's foot (the list scrolls past that)
+        let at = pos2(block.right(), block.top());
         let tall = (ctx.content_rect().bottom() - 8.0 - at.y - 12.0 - 26.0).max(120.0);
-        let area = egui::Area::new(egui::Id::new("convos_panel")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
+        let r = 16.0; // the block's corner (an open folder's)
+        let area = egui::Area::new(egui::Id::new("convos_panel")).order(egui::Order::Foreground).fixed_pos(at).fade_in(false).show(ctx, |ui| {
+            // one outline with the block: its right corners squared where the panel joins, a fillet under the join
+            let fill = p.sidebar_accent;
+            let painter = ui.painter();
+            // (the squaring pieces reach 1.5 into the block's rounded edge: its anti-aliased rim left a seam)
+            corner(painter, pos2(block.right(), block.top()), vec2(-1.0, 1.0), r, r - 1.5, fill);
+            corner(painter, pos2(block.right(), block.bottom()), vec2(-1.0, -1.0), r, r - 1.5, fill);
+            corner(painter, pos2(block.right(), block.bottom()), vec2(-1.0, 1.0), r, r, fill);
             egui::Frame::new()
-                .fill(p.popover)
-                .stroke(Stroke::new(1.0, p.border))
-                .corner_radius(radius::SURFACE)
+                .fill(fill)
+                .corner_radius(egui::CornerRadius { nw: 0, ne: r as u8, sw: r as u8, se: r as u8 })
                 .inner_margin(6.0)
-                .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(20) })
                 .show(ui, |ui| {
                     let w = 360.0;
                     ui.set_width(w);
@@ -316,7 +323,7 @@ impl App {
                     for (i, r) in rows.iter().enumerate() {
                         let (cell, resp) = ui.allocate_exact_size(vec2(w, 66.0), Sense::click());
                         if resp.hovered() || hot == Some(&r.place) {
-                            ui.painter().rect_filled(cell, radius::MD, p.accent);
+                            ui.painter().rect_filled(cell, radius::MD, p.background);
                         }
                         let tile = Rect::from_min_size(cell.min + vec2(8.0, 9.0), Vec2::splat(28.0));
                         crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.room_title, radius::MD, r.icon.map(|v| (r.place.0.as_str(), v)));
@@ -370,21 +377,27 @@ impl App {
     }
 }
 
-/// The account menu's Experimentos: a switch per local experiment (this one, for now).
-pub fn flag_ui(on: &mut bool, ui: &mut egui::Ui, p: &Palette, hits: &mut crate::probe::Hits) {
-    ui.add_space(6.0);
-    ui.label(egui::RichText::new(i18n::tr("Experimentos")).size(12.0).color(p.muted_fg));
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, radius::SM, p.sidebar_accent);
+/// Seconds the panel stays after the pointer left the tiles, the block and the panel.
+const GRACE: f64 = 0.15;
+
+/// Whether the panel shows this frame: at once with the pointer on the tiles (no delay); once open, while the pointer
+/// is on the block or the panel (`away` None) or left them less than GRACE ago.
+fn panel_open(on_tiles: bool, was_open: bool, away: Option<f64>) -> bool {
+    on_tiles || (was_open && away.is_none_or(|a| a < GRACE))
+}
+
+/// The square from `at` toward `inward` (±1, ±1) by `r`, less the disk of radius `hole` centred at its far corner:
+/// squares a rounded corner of radius `r`, or (outside a shape) fills the concave fillet where two shapes join.
+fn corner(painter: &egui::Painter, at: egui::Pos2, inward: Vec2, r: f32, hole: f32, fill: Color32) {
+    let c = at + inward * r;
+    // a fan from `at` (every point is seen from it): at, the square's side, the arc, the square's other side
+    let mut pts = vec![at, at + vec2(0.0, inward.y * r)];
+    for i in 0..=8 {
+        let a = std::f32::consts::FRAC_PI_2 * i as f32 / 8.0;
+        pts.push(c - vec2(inward.x * hole * a.cos(), inward.y * hole * a.sin()));
     }
-    ui.painter().text(pos2(r.left() + 4.0, r.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Conversas ativas"), egui::FontId::proportional(14.0), p.foreground);
-    let sw = Rect::from_min_size(pos2(r.right() - 36.0, r.center().y - 9.0), vec2(32.0, 18.0));
-    crate::people::switch(ui.painter(), sw, *on, true, p);
-    hits.insert("flag_active_convos".into(), r);
-    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        *on = !*on;
-    }
+    pts.push(at + vec2(inward.x * r, 0.0));
+    painter.add(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
 }
 
 #[cfg(test)]
@@ -393,6 +406,15 @@ mod tests {
 
     fn pl(r: &str, t: &str) -> Place {
         (r.into(), t.into())
+    }
+
+    #[test]
+    fn panel_opens_on_the_first_frame_and_closes_after_a_short_grace() {
+        assert!(panel_open(true, false, None), "the frame the pointer enters the tiles");
+        assert!(!panel_open(false, false, None), "the block alone doesn't open it");
+        assert!(panel_open(false, true, None), "open: on the block or the panel");
+        assert!(panel_open(false, true, Some(0.1)), "a corner cut on the way to the panel");
+        assert!(!panel_open(false, true, Some(0.2)));
     }
 
     #[test]

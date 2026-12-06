@@ -735,7 +735,7 @@ struct App {
     board: board::Board,
     /// Ctrl+Tab's room switcher (switcher.rs).
     switcher: switcher::Switcher,
-    /// Conversas ativas (convos.rs, a local experiment).
+    /// Conversas ativas (convos.rs).
     convos: convos::Convos,
     /// The foot's agent picker (agents.rs).
     picker: agents::Picker,
@@ -991,7 +991,6 @@ impl App {
             convos: convos::Convos {
                 recent: kept().and_then(|s| eframe::get_value(s, convos::KEY)).unwrap_or_default(),
                 slots: kept().and_then(|s| eframe::get_value(s, convos::SLOTS_KEY)).unwrap_or_default(),
-                on: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, convos::FLAG_KEY)).unwrap_or(false),
             },
             picker: Default::default(),
             notify: notify::Notifier::new(cc.storage, &cc.egui_ctx),
@@ -2782,7 +2781,6 @@ impl eframe::App for App {
             eframe::set_value(storage, switcher::MRU_KEY, &self.switcher.mru);
             eframe::set_value(storage, convos::KEY, &self.convos.recent);
             eframe::set_value(storage, convos::SLOTS_KEY, &self.convos.slots);
-            eframe::set_value(storage, convos::FLAG_KEY, &self.convos.on);
             let mut views = self.room_views.clone();
             if let Some(r) = &self.room_id {
                 views.insert(r.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
@@ -3645,7 +3643,7 @@ impl App {
                 let mut moving = self.spin.tick(working);
                 // the cube (RailCube.svelte): a 48 pt canvas around the 36 pt tile, the shader's own picture
                 let home_c = pos2(full.center().x, full.top() + 42.0);
-                // Conversas ativas (convos.rs, a flag): tiles under the cube, in one block with it; 0 when off
+                // Conversas ativas (convos.rs): tiles under the cube, in one block with it; 0 when off (DECO_ACTIVE_CONVOS=0)
                 let below = self.rail_convos(ui, home_c, full.left(), p);
                 ui.painter().add(cube::callback(egui::Rect::from_center_size(home_c, Vec2::splat(48.0)), &self.spin, ui.visuals().dark_mode));
                 if self.waiting > 0 {
@@ -4338,7 +4336,6 @@ impl App {
                 });
             }));
             Frame::new().inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| self.notify.prefs_ui(ui, p, &mut self.hits));
-            Frame::new().inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| convos::flag_ui(&mut self.convos.on, ui, p, &mut self.hits));
         });
     }
 
