@@ -132,7 +132,9 @@ impl App {
                     icon: rr.and_then(|r| r.icon),
                     last,
                     unread,
-                    working: rr.is_some_and(|r| r.busy_until > now),
+                    // /api/me says which room an agent works in, not which thread: its chat, or a thread marked doing
+                    working: rr.is_some_and(|r| r.busy_until > now)
+                        && (main || room.and_then(|r| r.epics.iter().find(|e| e.id == place.1)).is_some_and(|e| e.status == "doing")),
                     place,
                 }
             })
@@ -264,7 +266,9 @@ impl App {
                         }
                         match &r.last {
                             Some((who, text, _)) => {
-                                job.append(&format!("{who}: "), 0.0, egui::TextFormat::simple(ds::meta(), p.foreground));
+                                if !who.is_empty() {
+                                    job.append(&format!("{who}: "), 0.0, egui::TextFormat::simple(ds::meta(), p.foreground));
+                                }
                                 job.append(text, 0.0, egui::TextFormat::simple(ds::meta(), p.muted_fg));
                             }
                             None => job.append(i18n::tr("Abra para carregar"), 0.0, egui::TextFormat::simple(ds::meta(), p.muted_fg)),
