@@ -2352,6 +2352,15 @@ fn inbox_order(a: &InboxLine, b: &InboxLine) -> std::cmp::Ordering {
     b.at.cmp(&a.at)
 }
 
+/// Which chip shows a row (web inbox.ts `inboxView`): Todas is every thread, done ones too; Done only the done ones.
+fn inbox_passes(r: &InboxLine, filter: &str) -> bool {
+    match filter {
+        "you" => r.for_you,
+        "done" => r.done,
+        _ => true,
+    }
+}
+
 /// When you last sent in each of `room`'s threads, from the sends it has not echoed yet (the web's
 /// ComposerDrafts.sending): thread → ms.
 fn sending_at(outbox: &outbox::Outbox, room: &str) -> HashMap<String, i64> {
@@ -4081,11 +4090,7 @@ impl App {
                         if searching && !query.is_empty() {
                             return inbox::fold(&r.title).contains(&query);
                         }
-                        match filter {
-                            "you" => r.for_you,
-                            "done" => r.done,
-                            _ => !r.done,
-                        }
+                        inbox_passes(r, filter)
                     })
                     .collect();
                 // inboxOrder (#961): the latest interaction first, like a messenger; nothing pins a row (what waits on
@@ -6853,6 +6858,10 @@ mod tests {
         assert!(matches!(&rows[1].last, Some((super::LastWho::Name(n), _)) if n == "Bia"));
         assert_eq!(rows[2].progress, 1.0, "no tasks: the bar runs full");
         assert_eq!(rows[0].unloaded, 0, "lines loaded: the last one is the preview");
+        // Gui: "tem mais epicos no canal do que na sidebar": Todas is every thread, done ones too (web inboxView)
+        let chip = |f: &str| rows.iter().filter(|r| super::inbox_passes(r, f)).map(|r| r.id.as_str()).collect::<Vec<_>>();
+        assert_eq!(chip("all"), ["a", "b", "c", "d", "e"]);
+        assert_eq!(chip("done"), ["d"]);
     }
 
     #[test]
