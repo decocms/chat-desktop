@@ -64,15 +64,23 @@ pub fn seat(slots: &mut Vec<Place>, recent: &[Place], room: &str, thread: &str) 
     }
 }
 
+/// A tile never points at a done thread: one whose thread is `done` goes to its room's most recent conversation in
+/// `recent` that isn't, else the room's chat (never done). The slot keeps its place.
+pub fn skip_done(slots: &mut [Place], recent: &[Place], done: impl Fn(&Place) -> bool) {
+    for s in slots.iter_mut().filter(|s| done(s)) {
+        s.1 = recent.iter().find(|r| r.0 == s.0 && r.1 != "main" && !done(r)).map_or_else(|| "main".into(), |r| r.1.clone());
+    }
+}
+
 /// The panel's places: `recent` first, then `fill` (the threads of the rooms the app holds, by activity), several of a
-/// room allowed; never `current` nor a room `known` rejects.
-pub fn pick_places(recent: &[Place], fill: &[Place], current: Option<&Place>, known: impl Fn(&str) -> bool, n: usize) -> Vec<Place> {
+/// room allowed; never `current`, a `done` thread nor a room `known` rejects.
+pub fn pick_places(recent: &[Place], fill: &[Place], current: Option<&Place>, known: impl Fn(&str) -> bool, done: impl Fn(&Place) -> bool, n: usize) -> Vec<Place> {
     let mut out: Vec<Place> = vec![];
     for c in recent.iter().chain(fill) {
         if out.len() == n {
             break;
         }
-        if Some(c) != current && known(&c.0) && !out.contains(c) {
+        if Some(c) != current && known(&c.0) && !done(c) && !out.contains(c) {
             out.push(c.clone());
         }
     }
@@ -92,6 +100,18 @@ struct Row {
 }
 
 impl App {
+    /// The thread is done (or dismissed) in the rooms the app holds; a chat or an unknown status is not.
+    fn convo_done(&self, p: &Place) -> bool {
+        p.1 != "main"
+            && self
+                .room
+                .iter()
+                .chain(self.cache.list())
+                .find(|r| r.room_id == p.0)
+                .and_then(|r| r.epics.iter().find(|e| e.id == p.1))
+                .is_some_and(|e| matches!(e.status.as_str(), "done" | "dismissed"))
+    }
+
     /// Called once a frame: the place on screen goes first in the recency list.
     pub(crate) fn convos_touch(&mut self) {
         if let (false, Some(room)) = (self.nav.home, self.room_id.as_deref()) {
@@ -121,6 +141,9 @@ impl App {
             }
             self.convos.slots = slots;
         }
+        let mut slots = std::mem::take(&mut self.convos.slots);
+        skip_done(&mut slots, &self.convos.recent, |c| self.convo_done(c));
+        self.convos.slots = slots;
     }
 
     /// The panel's conversations: per thread, never the one on screen; a short recency list is filled with the threads
@@ -137,7 +160,7 @@ impl App {
         }
         fill.sort_by(|a, b| b.0.cmp(&a.0));
         let fill: Vec<Place> = fill.into_iter().map(|x| x.1).collect();
-        pick_places(&self.convos.recent, &fill, current.as_ref(), |r| self.knows_room(r), PANEL)
+        pick_places(&self.convos.recent, &fill, current.as_ref(), |r| self.knows_room(r), |c| self.convo_done(c), PANEL)
     }
 
     fn rows_of(&self, places: Vec<Place>) -> Vec<Row> {
@@ -288,6 +311,8 @@ impl App {
         // the order taken when it opened: new activity updates a row's text, never moves a row under the pointer
         // (a place that shows up later goes at the end)
         let mut order = ctx.data(|d| d.get_temp::<Vec<Place>>(order_id)).unwrap_or_default();
+        // a thread done while it is open drops out (the rest keep their order)
+        order.retain(|c| !self.convo_done(c));
         for c in self.panel_places() {
             if order.len() < PANEL && !order.contains(&c) {
                 order.push(c);
@@ -435,7 +460,19 @@ mod tests {
         let fill = vec![pl("a", "e1"), pl("a", "e3")];
         let cur = pl("a", "e1");
         let known = |r: &str| r != "gone";
-        assert_eq!(pick_places(&recent, &fill, Some(&cur), known, 30), vec![pl("a", "main"), pl("b", "e2"), pl("a", "e3")]);
+        assert_eq!(pick_places(&recent, &fill, Some(&cur), known, |_| false, 30), vec![pl("a", "main"), pl("b", "e2"), pl("a", "e3")]);
+    }
+
+    #[test]
+    fn done_threads_are_never_listed_nor_a_tiles_target() {
+        let done = |c: &Place| c.1 == "d1" || c.1 == "d2";
+        let recent = vec![pl("a", "d1"), pl("b", "d2"), pl("a", "e1"), pl("b", "main")];
+        let fill = vec![pl("c", "d1"), pl("c", "e3")];
+        assert_eq!(pick_places(&recent, &fill, None, |_| true, done, 30), vec![pl("a", "e1"), pl("b", "main"), pl("c", "e3")]);
+        // a tile at a done thread: its room's most recent other conversation, else its chat; slots stay in place
+        let mut slots = vec![pl("a", "d1"), pl("c", "e3"), pl("b", "d2")];
+        skip_done(&mut slots, &recent, done);
+        assert_eq!(slots, vec![pl("a", "e1"), pl("c", "e3"), pl("b", "main")]);
     }
 
     #[test]
