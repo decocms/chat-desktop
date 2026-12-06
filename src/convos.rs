@@ -285,7 +285,13 @@ impl App {
             return None;
         }
         // the order taken when it opened: new activity updates a row's text, never moves a row under the pointer
-        let order = ctx.data(|d| d.get_temp::<Vec<Place>>(order_id)).unwrap_or_else(|| self.panel_places());
+        // (a place that shows up later goes at the end)
+        let mut order = ctx.data(|d| d.get_temp::<Vec<Place>>(order_id)).unwrap_or_default();
+        for c in self.panel_places() {
+            if order.len() < PANEL && !order.contains(&c) {
+                order.push(c);
+            }
+        }
         ctx.data_mut(|d| d.insert_temp(order_id, order.clone()));
         let rows = self.rows_of(order);
         let now = live_ui::now_ms();
