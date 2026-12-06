@@ -1,6 +1,6 @@
 //! Conversas ativas: an experiment behind a local flag (off by default; desktop only for now). Under the rail's home
 //! cube, in one block with it (a facet of the inbox), 3 tiles keep the conversations (room + thread; a room's main
-//! chat is one) you opened most recently in this app, after the one on screen; hovering them opens a panel beside the
+//! chat is one) you opened most recently in this app, one per room, never the room on screen; hovering them opens a panel beside the
 //! rail with each one's latest line, who wrote it and when. Data is what the app already holds (the open room, the rooms kept in memory by rooms.rs, warm
 //! peeks included, /api/me's rail): no fetch of its own. Account menu → Experimentos → Conversas ativas.
 //! `DECO_ACTIVE_CONVOS=1` turns it on for a run; `=hover` also holds the panel open (screenshots).
@@ -43,15 +43,16 @@ pub fn touch(list: &mut Vec<Place>, room: &str, thread: &str) {
     list.truncate(50);
 }
 
-/// Up to `n` places: `recent` first, then `fill` (the open room's threads by activity, for a fresh install), never
-/// `current` and never a room `known` rejects (left, or another account's).
-pub fn pick(recent: &[Place], fill: &[Place], current: Option<&Place>, known: impl Fn(&str) -> bool, n: usize) -> Vec<Place> {
+/// Up to `n` places, one per room (a small space never shows a room twice): each room's newest place in `recent`, then
+/// `fill` (the rail's rooms by activity, for a fresh install); never the room on screen (`open`) nor a room `known`
+/// rejects (left, or another account's).
+pub fn pick(recent: &[Place], fill: &[Place], open: Option<&str>, known: impl Fn(&str) -> bool, n: usize) -> Vec<Place> {
     let mut out: Vec<Place> = vec![];
     for c in recent.iter().chain(fill) {
         if out.len() == n {
             break;
         }
-        if Some(c) != current && known(&c.0) && !out.contains(c) {
+        if Some(c.0.as_str()) != open && known(&c.0) && !out.iter().any(|o| o.0 == c.0) {
             out.push(c.clone());
         }
     }
@@ -83,20 +84,13 @@ impl App {
     }
 
     fn convo_rows(&self, n: usize) -> Vec<Row> {
-        let current = self.place().map(|(r, v)| (r, match v { crate::View::Main => "main".to_string(), crate::View::Epic(e) => e }));
-        // the open room's threads, newest activity first, after its chat
-        let mut fill: Vec<(i64, Place)> = vec![];
-        if let Some(room) = &self.room {
-            fill.push((i64::MAX, (room.room_id.clone(), "main".into())));
-            for e in room.epics.iter().filter(|e| !e.archived) {
-                let last = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(e.id.as_str())).map(crate::msg_ms).max();
-                fill.push((crate::row_at(last, e.last, e.created, None), (room.room_id.clone(), e.id.clone())));
-            }
-            fill.sort_by(|a, b| b.0.cmp(&a.0));
-        }
-        let fill: Vec<Place> = fill.into_iter().map(|x| x.1).collect();
+        let open = self.place().map(|(r, _)| r);
+        // the rail's rooms by activity, each at the thread it was left on
+        let mut fill: Vec<&crate::api::RoomRef> = self.rooms.iter().collect();
+        fill.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+        let fill: Vec<Place> = fill.iter().map(|r| (r.room_id.clone(), self.room_views.get(&r.room_id).cloned().unwrap_or_else(|| "main".into()))).collect();
         let now = live_ui::now_ms();
-        pick(&self.convos.recent, &fill, current.as_ref(), |r| self.knows_room(r), n)
+        pick(&self.convos.recent, &fill, open.as_deref(), |r| self.knows_room(r), n)
             .into_iter()
             .map(|place| {
                 let rr = self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).chain(self.own_dm_ref.iter()).find(|r| r.room_id == place.0);
@@ -338,13 +332,13 @@ mod tests {
     }
 
     #[test]
-    fn pick_skips_current_and_unknown_then_fills() {
-        let recent = vec![pl("a", "main"), pl("gone", "main"), pl("b", "e2"), pl("a", "e1")];
-        let fill = vec![pl("a", "e1"), pl("a", "e9")];
+    fn pick_is_one_per_room_never_the_open_one_then_fills() {
+        let recent = vec![pl("a", "main"), pl("b", "e2"), pl("gone", "main"), pl("b", "main"), pl("c", "e1"), pl("a", "e1")];
+        let fill = vec![pl("c", "main"), pl("d", "main"), pl("e", "main")];
         let known = |r: &str| r != "gone";
-        let cur = pl("a", "main");
-        assert_eq!(pick(&recent, &fill, Some(&cur), known, 3), vec![pl("b", "e2"), pl("a", "e1"), pl("a", "e9")]);
-        assert_eq!(pick(&recent, &fill, Some(&cur), known, 2), vec![pl("b", "e2"), pl("a", "e1")]);
+        // two threads of b in recency: one tile, at its newest; a is open, so none of its places
+        assert_eq!(pick(&recent, &fill, Some("a"), known, 3), vec![pl("b", "e2"), pl("c", "e1"), pl("d", "main")]);
+        assert_eq!(pick(&recent, &fill, None, known, 2), vec![pl("a", "main"), pl("b", "e2")]);
         assert!(pick(&[], &[], None, known, 3).is_empty());
     }
 }
