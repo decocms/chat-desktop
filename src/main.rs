@@ -690,8 +690,11 @@ struct App {
     msg_at_bottom: bool,
     /// Horizontal travel of the current trackpad scroll gesture (NaN once it turned vertical).
     swipe: f32,
-    /// The doc pane's width, dragged by its left edge; kept while the app runs (the web keeps it per browser).
+    /// The doc pane's width: half the room beside the sidebar until its left edge is dragged, then what was dragged,
+    /// kept while the app runs (the web keeps it per browser).
     doc_w: f32,
+    /// The doc's edge was dragged: `doc_w` no longer follows half the room.
+    doc_dragged: bool,
     /// (pointer x, width) when the drag started: the edge follows the pointer, as on the web.
     resize_from: Option<(f32, f32)>,
     /// Message list scroll offset, for the bench's scroll check.
@@ -792,8 +795,13 @@ fn web_app<'a>(pane: &'a mut Option<OpenApp>, docs: &'a mut HashMap<String, DocA
 }
 
 const DOC_MIN: f32 = 260.0;
-const DOC_DEFAULT: f32 = 380.0;
 const CHAT_MIN: f32 = 320.0;
+
+/// The doc's width before its edge is dragged: half the room right of the sidebar (`room`), never under DOC_MIN; the
+/// layout's clamp keeps CHAT_MIN for the chat.
+fn doc_default(room: f32) -> f32 {
+    (room * 0.5).max(DOC_MIN)
+}
 
 struct OpenApp {
     name: String,
@@ -953,7 +961,8 @@ impl App {
             focus_composer: false,
             msg_at_bottom: true,
             swipe: f32::NAN,
-            doc_w: DOC_DEFAULT,
+            doc_w: 0.0,
+            doc_dragged: false,
             resize_from: None,
             msg_scroll: 0.0,
             msg_content_h: 0.0,
@@ -3028,11 +3037,10 @@ impl App {
         // a DM has no doc (web RoomHeader: no Doc or Pessoas there): its pane shows only what ⋮ opens
         let dm_doc = self.dm_peer().is_some() && self.nav.side.is_none() && self.app.is_none() && self.native.is_none();
         if self.show_doc && !dm_doc {
-            // Web sizes (web/features/room-layout/model.ts): 260 ≤ doc ≤ room − sidebar − 320 of chat, 380 by default.
-            // A doc with dashboards in it starts at half the room (up to 720 pt) until the edge is dragged.
-            let wide = self.native.is_some() || self.doc_apps.values().any(|a| matches!(a, DocApp::App(_) | DocApp::Web(..)));
-            if wide && self.doc_w == DOC_DEFAULT && self.resize_from.is_none() {
-                self.doc_w = (rest.width() * 0.5).clamp(DOC_DEFAULT, 720.0);
+            // 260 ≤ doc ≤ room − sidebar − 320 of chat (web/features/room-layout/model.ts); until its edge is dragged
+            // the doc is half of what is right of the sidebar (chat and doc 50/50, dashboards and apps too).
+            if !self.doc_dragged {
+                self.doc_w = doc_default(rest.width());
             }
             let max = (rest.width() - CHAT_MIN).max(DOC_MIN);
             // ⤢ (doc_edit.rs): the doc takes the room, the chat waits behind it
@@ -3316,6 +3324,7 @@ impl App {
         let r = ui.interact(rect, egui::Id::new("doc_handle"), Sense::drag());
         let x = ui.ctx().pointer_interact_pos().map_or(0.0, |p| p.x);
         if r.drag_started() {
+            self.doc_dragged = true;
             self.resize_from = Some((x, self.doc_w.clamp(DOC_MIN, max)));
         }
         if let (true, Some((x0, w0))) = (r.dragged(), self.resize_from) {
@@ -3373,6 +3382,13 @@ impl App {
                     "home_inbox_toast" => inbox_lists.foryou.len() as f32,
                     name => live_ui::probe_before(name, self.room.as_ref(), &thread).unwrap_or(self.doc_w),
                 };
+                if p.name == "thread_back_button" {
+                    // a thread of another room before this one (the bug: ← went there, not to this room's main chat)
+                    let other = self.rooms.iter().map(|r| r.room_id.clone()).find(|r| Some(r) != self.room_id.as_ref());
+                    let other = other.or_else(|| self.room_id.clone()).map(|r| (r, View::Epic("probe-elsewhere".into())));
+                    self.history.visit(other);
+                    p.want = self.room_id.clone();
+                }
                 if p.name == "write_rail_folder" {
                     // the room dragged and the folder it is dropped on (folders.rs records them as it draws)
                     p.want = self.rail_ui.first_loose.clone().zip(self.rail_ui.first_folder.clone()).map(|(r, f)| format!("{r}>{f}"));
@@ -3415,7 +3431,10 @@ impl App {
                 format!("doc {} → {} after close/reopen (shown: {})", p.before, self.doc_w, self.show_doc),
             ),
             "doc_toggle_button" => (!self.show_doc, format!("doc shown: {}", self.show_doc)),
-            "thread_back_button" => (main, format!("view: {}", if main { "main" } else { "thread" })),
+            "thread_back_button" => {
+                let here = self.room_id == p.want && !self.nav.home;
+                (main && here, format!("view: {}, room kept: {here}", if main { "main" } else { "thread" }))
+            }
             "messages_scroll" => ((self.msg_scroll - p.before).abs() > 1.0, format!("offset {} → {}", p.before, self.msg_scroll)),
             "composer_enter_sends" => (p.sent.as_deref() == Some("enviado pelo bench"), format!("sent: {:?}, draft: {:?}", p.sent, self.draft)),
             "composer_shift_enter_newline" => (self.draft == "a\nb" && p.sent.is_none(), format!("draft: {:?}, sent: {:?}", self.draft, p.sent)),
@@ -4370,7 +4389,9 @@ impl App {
                             let back = icon_button(ui, Icon::ArrowLeft, p, i18n::tr("Voltar pra sala principal"));
                             self.hits.insert("thread_back".into(), back.rect);
                             if back.clicked() {
-                                self.back();
+                                // always this room's main chat (back() is the browser's history: it went to the place
+                                // before, a thread of another room); a step back can undo
+                                self.go(View::Main);
                             }
                             ui.add_space(4.0); // the h2's pl-1
                             face(ui, &owner, 24.0);
@@ -6697,6 +6718,13 @@ fn app_icon() -> egui::IconData {
 mod tests {
     use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, Lead, OUTBOX_KEY, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot};
     use serde_json::json;
+
+    /// The doc starts at half of the room right of the sidebar (chat and doc 50/50), never under its minimum.
+    #[test]
+    fn doc_starts_at_half_the_room() {
+        assert_eq!(super::doc_default(1088.0), 544.0);
+        assert_eq!(super::doc_default(400.0), super::DOC_MIN);
+    }
 
     /// After "Sair da conta" (signed out, the session over) a read already on its way for the old account is dropped; a
     /// new login lets everything through again, and an expiry alone (Entrar de novo) keeps the account on screen.

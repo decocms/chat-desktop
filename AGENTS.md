@@ -135,7 +135,7 @@ In this repo:
   when it is near expiry, runs `deco-chat call inbox` so the CLI refreshes it under its lock.
 - `src/main.rs`: the UI. Regions and sizes follow the web (`~/Projects/chat/web`): rail 68 px (72 on macOS: the
   traffic lights sit over it, moved to x 8 / 29 / 50 by mac.rs, 8 pt clear of the card), sidebar 272, top bar 52, one 1 px `border` line per
-  edge (the card's outline is drawn once; panels draw no strokes of their own), doc 380, composer card. One network thread; one poller (inbox every 15 s,
+  edge (the card's outline is drawn once; panels draw no strokes of their own), doc half of the room right of the sidebar (chat 50/50 doc, ≥ 260 doc, ≥ 320 chat) until its edge is dragged, composer card. One network thread; one poller (inbox every 15 s,
   reloads the open room only when its `last_activity` moved).
 - `src/person.rs`: posts go as the person, not as an agent. First post opens the login in the browser
   (loopback OAuth with PKCE, scope `person`; server side is decocms/chat#656). The session lives in the
@@ -432,7 +432,7 @@ In this repo:
   signal. In a DM the top bar shows the person (face + name) and only ⋮; no Doc pane. A right click on a row is the
   room menu's DM form (room_menu.rs). Not yet: the "Arquivadas" row (/api/me `archived_dms`).
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): the main thread shows a quiet "Sala principal"; a thread
-  ← (Voltar pra sala principal), its owner's face, the title 14/500, the status pill and "Marcar feito". At the end
+  ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill and "Marcar feito". At the end
   Doc (d/n) and Pessoas as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
   shadow while open) and ⋮ "Mais opções". Tooltips follow the web: a button that shows its text has none; an icon
   button's is its label; no delay except the inbox rows (400 ms).
@@ -636,8 +636,8 @@ In this repo:
   setup and MCP Apps bridge as the pane (displayMode `inline`); bridge calls find their app by opening (`web_app`).
   One webview per name (a second marker of the same app is a button); a frame that doesn't lay it out (room or thread
   changed, pane closed, editing, an app in the pane) drops the webview and keeps the HTML (`sweep_doc_apps`, `park`).
-  "▶ Abrir" stays only when fetching or building the embed fails. Bench states `docapp-light`/`docapp-dark`. A doc with
-  dashboards or embedded apps gets half the window (up to 720 pt). Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
+  "▶ Abrir" stays only when fetching or building the embed fails. Bench states `docapp-light`/`docapp-dark`. Every doc, with
+  dashboards or embedded apps too, opens at half the room. Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
 
 ## Known limits (v0.1)
 - Without a person session reads go through `/mcp` with the CLI session (40 newest messages, no receipts/acks/presence).
