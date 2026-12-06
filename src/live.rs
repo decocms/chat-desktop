@@ -138,6 +138,9 @@ pub struct Extra {
     pub declined: Vec<String>,
     /// People's "Pedindo pra entrar": access requests ({email, name, ts}).
     pub requests: Vec<Value>,
+    /// The room's newest files, newest first ({id, name, …}: the state's newest 12 and pinned ones, then each
+    /// `fileAdd`): a re-uploaded app shows here under a new id (main.rs `reload_changed_apps`).
+    pub files: Vec<Value>,
 }
 
 impl Extra {
@@ -245,6 +248,8 @@ struct Wire {
     acks: Vec<Ack>,
     #[serde(default)]
     pins: Vec<Value>,
+    #[serde(default)]
+    files: Vec<Value>,
     #[serde(default)]
     decisions: Vec<Value>,
     #[serde(default)]
@@ -496,6 +501,7 @@ impl Wire {
                 },
                 declined: self.declined.iter().filter(|e| !self.pending.contains(e)).cloned().collect(),
                 requests: self.requests.clone(),
+                files: self.files.clone(),
             }),
         }
     }
@@ -578,6 +584,7 @@ impl Wire {
             }
             "requests" => self.requests = get(&p["requests"]).unwrap_or_default(),
             "pins" => self.pins = get(&p["pins"]).unwrap_or_default(),
+            "fileAdd" => self.files.insert(0, p["file"].clone()),
             "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
             "reminders" => self.reminders = get(&p["reminders"]).unwrap_or_default(),
             "docVersions" => self.doc_versions = Some(p.clone()),
@@ -1937,6 +1944,11 @@ mod tests {
         assert!(w.history.contains_key(&6), "a float id still names its message");
         w.apply("history", &json!({"versions": []}), &mut done);
         assert!(!w.history.contains_key(&-1), "no id: dropped");
+        // an upload (a re-uploaded app) comes first in the room's files, which the app checks its apps against
+        w.files = vec![json!({"id": "a1", "name": "apps/x.html"})];
+        assert!(w.apply("fileAdd", &json!({"file": {"id": "a2", "name": "apps/x.html"}}), &mut done));
+        let files = w.room("r", &done, true, "main").live.unwrap().files;
+        assert_eq!(crate::apps::app_file(&files, "x").as_deref(), Some("a2"));
     }
 
     #[test]

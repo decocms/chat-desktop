@@ -656,6 +656,9 @@ struct App {
     bench: (u32, Duration),
     /// The doc's inline apps (`[[app:room/<name>]]` with an `apps/<name>.json`), by name, for the open room.
     doc_apps: HashMap<String, DocApp>,
+    /// (room, app name) → the id of the room's newest `apps/<name>.json|html` when that app was loaded (pane or doc):
+    /// a live state with another id (a re-upload) loads it again (`reload_changed_apps`).
+    app_files: HashMap<(String, String), Option<String>>,
     /// Message cards by message id, with the card they were built from (a rewritten card starts over): each keeps
     /// this viewer's own state (inputs, setState), like the web's CardView. Key `m:<id>` for their `$file` read.
     cards: HashMap<i64, (serde_json::Value, NativeApp)>,
@@ -797,6 +800,18 @@ fn web_app<'a>(pane: &'a mut Option<OpenApp>, docs: &'a mut HashMap<String, DocA
             _ => None,
         })
     })
+}
+
+/// The apps among `names` whose newest file in `files` is another than the one stamped in `stamps` when they loaded;
+/// the stamps take the current ids. A name never stamped (loaded before the room's files were known) is not reloaded,
+/// nor one the list doesn't show (the state lists the newest 12 files: an older one is not a change).
+fn changed_apps(stamps: &mut HashMap<(String, String), Option<String>>, room: &str, files: &[serde_json::Value], names: impl Iterator<Item = String>) -> Vec<String> {
+    names
+        .filter(|name| {
+            let Some(now) = apps::app_file(files, name) else { return false };
+            stamps.insert((room.into(), name.clone()), Some(now.clone())).is_some_and(|was| was.as_ref() != Some(&now))
+        })
+        .collect()
 }
 
 const DOC_MIN: f32 = 260.0;
@@ -948,6 +963,7 @@ impl App {
             native: None,
             bench: (0, Duration::ZERO),
             doc_apps: HashMap::new(),
+            app_files: HashMap::new(),
             cards: HashMap::new(),
             stash: HashMap::new(),
             doc_bench: (0, Duration::ZERO),
@@ -1536,7 +1552,39 @@ impl App {
         self.native = None;
         self.nav.side = None; // the app takes the right pane, as the web's apps panel
         self.app = Some(OpenApp::new(conn.clone(), name));
+        if conn.is_none() {
+            self.stamp_app(name);
+        }
         self.tx.send(Cmd::App { room, name: name.into(), conn }).ok();
+    }
+
+    /// The open room's live file list (None: not live or not connected yet: what files it has is unknown).
+    fn live_files(&self) -> Option<&[serde_json::Value]> {
+        let r = self.room.as_ref().filter(|r| self.room_id.as_deref() == Some(r.room_id.as_str()))?;
+        r.live.as_ref().filter(|l| l.connected).map(|l| l.files.as_slice())
+    }
+
+    /// Notes which file of the room app `name` is being loaded, when the room's files are known.
+    fn stamp_app(&mut self, name: &str) {
+        if let (Some(room), Some(files)) = (self.room_id.clone(), self.live_files()) {
+            let id = apps::app_file(files, name);
+            self.app_files.insert((room, name.into()), id);
+        }
+    }
+
+    /// Room apps whose file was re-uploaded since they loaded load again: a doc's inline app is dropped (the doc asks
+    /// for it anew, its webview rebuilt), the pane's room app reopens. Runs on each room state, no request of its own.
+    fn reload_changed_apps(&mut self) {
+        let (Some(room), Some(files)) = (self.room_id.clone(), self.live_files().map(<[_]>::to_vec)) else { return };
+        let pane = self.app.as_ref().filter(|a| a.bridge.conn.is_none()).map(|a| a.name.clone());
+        let names: Vec<String> = self.doc_apps.keys().cloned().chain(pane.clone()).collect();
+        for name in changed_apps(&mut self.app_files, &room, &files, names.into_iter()) {
+            eprintln!("app {name}: new file, loading it again");
+            self.doc_apps.remove(&name);
+            if pane.as_ref() == Some(&name) {
+                self.open_app(&name);
+            }
+        }
     }
 
     fn drain(&mut self, here: &notify::Here) {
@@ -1677,6 +1725,7 @@ impl App {
                     }
                     self.room = Some(r);
                     self.error = None;
+                    self.reload_changed_apps();
                     self.composer_demo();
                     if let Some(name) = self.auto_app.take() {
                         self.open_app(&name);
@@ -2930,7 +2979,7 @@ impl App {
         self.cache = rooms::Rooms::at(None);
         (self.room_id, self.folders, self.waits, self.waiting) = (None, vec![], vec![], 0);
         (self.contacts, self.online, self.room_connected) = Default::default();
-        (self.cards, self.stash, self.doc_apps, self.app) = Default::default();
+        (self.cards, self.stash, self.doc_apps, self.app, self.app_files) = Default::default();
         self.inbox.forget();
         self.me.clear();
         self.signed_out = true;
@@ -4664,6 +4713,7 @@ impl App {
         }
         if let Some(room) = self.room_id.clone() {
             for name in want {
+                self.stamp_app(&name);
                 self.doc_apps.insert(name.clone(), DocApp::Loading);
                 self.tx.send(Cmd::Spec { room: room.clone(), name: name.clone(), key: Some(name) }).ok();
             }
@@ -6720,7 +6770,7 @@ fn app_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
-    use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, Lead, OUTBOX_KEY, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot};
+    use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, changed_apps, Lead, OUTBOX_KEY, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot};
     use serde_json::json;
 
     /// The doc starts at half of the room right of the sidebar (chat and doc 50/50), never under its minimum.
@@ -6803,6 +6853,25 @@ mod tests {
         assert!(matches!(&rows[1].last, Some((super::LastWho::Name(n), _)) if n == "Bia"));
         assert_eq!(rows[2].progress, 1.0, "no tasks: the bar runs full");
         assert_eq!(rows[0].unloaded, 0, "lines loaded: the last one is the preview");
+    }
+
+    #[test]
+    fn a_reuploaded_app_loads_again() {
+        // Gui's "apps ficam cacheados forever": loaded as file a1, the room's newest apps/x.html is now a2
+        let file = |id: &str, name: &str| serde_json::json!({"id": id, "name": name});
+        let mut stamps = std::collections::HashMap::new();
+        let names = || ["x".to_string(), "y".to_string()].into_iter();
+        let before = [file("a1", "apps/x.html"), file("b1", "apps/y.json")];
+        stamps.insert(("r".to_string(), "x".to_string()), Some("a1".to_string()));
+        assert!(changed_apps(&mut stamps, "r", &before, names()).is_empty(), "same files: nothing reloads; y (unstamped) takes b1");
+        let after = [file("a2", "apps/x.html"), file("a1", "apps/x.html"), file("b1", "apps/y.json")];
+        assert_eq!(changed_apps(&mut stamps, "r", &after, names()), ["x"]);
+        assert!(changed_apps(&mut stamps, "r", &after, names()).is_empty(), "once");
+        // y loaded when the room listed none of its files (older than its newest 12): its upload now is a change
+        stamps.insert(("r".to_string(), "y".to_string()), None);
+        assert_eq!(changed_apps(&mut stamps, "r", &[file("b2", "apps_y.json")], names()), ["y"], "x not listed: no change");
+        assert_eq!(changed_apps(&mut stamps, "r", &[file("a3", "apps/x.json")], names()), ["x"], "x's stamp kept a2");
+        assert!(changed_apps(&mut stamps, "s", &after, names()).is_empty(), "another room's stamps are its own");
     }
 
     #[test]
