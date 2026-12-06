@@ -347,11 +347,13 @@ In this repo:
   `/settings?room=<id>#cloud` in the browser), Sessão (copies the connect prompt). No agents: the room's computers with
   their switches. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
   Abrindo o Claude Code…, computador offline, desligado nesta sala). `DECO_AGENTS_OPEN=1` holds it open.
-- `src/convos.rs`: Conversas ativas (local flag above): under the room sidebar's inbox bar, or the home/DM sidebar's
-  Caixa de entrada, up to 3 slots with the conversations (room + thread, main counts as one) opened most recently in
-  this app, the one on screen left out (eframe storage `active_convos`, account data; the open room's busiest threads
-  fill a short list). Hovering the section 350 ms opens a panel beside the sidebar: up to 5, each with its latest line
-  (who, when, ✻ while an agent works there), from the open room, the rooms in memory and /api/me; no fetch of its own.
+- `src/convos.rs`: Conversas ativas (local flag above): on the rail, under the home cube and in one rounded block with
+  it (an open folder's look: 48 wide, rounded 16, sidebar-accent; a facet of the inbox), up to 3 tiles with the
+  conversations (room + thread, main counts as one) opened most recently in this app, the one on screen left out
+  (eframe storage `active_convos`, account data; the open room's busiest threads fill a short list). The tiles are
+  extra: their rooms stay in their rail places; with the flag off the rail is as before. Hovering the tiles 350 ms opens
+  a panel beside the rail: up to 5, each with its latest line (who, when, ✻ while an agent works there), from the open
+  room, the rooms in memory and /api/me; no fetch of its own.
 - `src/switcher.rs`: Ctrl+Tab, the macOS ⌘Tab for rooms: hold Ctrl, Tab / Shift+Tab / arrows move, releasing Ctrl opens
   (a tap jumps back to the previous room), Esc cancels, click opens. Rooms by recency of use in this app (eframe storage
   `switcher_mru`), then by last activity. Its keys leave the raw input in `raw_input_hook`, before any widget sees them;

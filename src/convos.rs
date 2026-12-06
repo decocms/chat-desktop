@@ -1,7 +1,7 @@
-//! Conversas ativas: an experiment behind a local flag (off by default; desktop only for now). The top of the sidebar
-//! keeps the conversations (room + thread; a room's main chat is one) you opened most recently in this app, after the
-//! one on screen, in 3 slots; hovering the section opens a panel beside the sidebar with each one's latest line, who
-//! wrote it and when. Data is what the app already holds (the open room, the rooms kept in memory by rooms.rs, warm
+//! Conversas ativas: an experiment behind a local flag (off by default; desktop only for now). Under the rail's home
+//! cube, in one block with it (a facet of the inbox), 3 tiles keep the conversations (room + thread; a room's main
+//! chat is one) you opened most recently in this app, after the one on screen; hovering them opens a panel beside the
+//! rail with each one's latest line, who wrote it and when. Data is what the app already holds (the open room, the rooms kept in memory by rooms.rs, warm
 //! peeks included, /api/me's rail): no fetch of its own. Account menu → Experimentos → Conversas ativas.
 //! `DECO_ACTIVE_CONVOS=1` turns it on for a run; `=hover` also holds the panel open (screenshots).
 
@@ -141,64 +141,73 @@ impl App {
             .collect()
     }
 
-    /// The section, at the top of `ui` (the sidebar's list): a header and up to 3 slots; its hover panel. Returns its
-    /// height (0 when the flag is off or there is nothing to show).
-    pub(crate) fn active_convos(&mut self, ui: &mut egui::Ui, p: &Palette) -> f32 {
+    /// On the rail, under the home cube: up to 3 tiles in one rounded block with the cube (a facet of the inbox), and
+    /// their hover panel. `cube`: the cube's centre. Returns how much lower the rail's list starts (0 when off or empty:
+    /// the rail as before). Paint it before the cube (the block is under it).
+    pub(crate) fn rail_convos(&mut self, ui: &mut egui::Ui, cube: egui::Pos2, edge: f32, p: &Palette) -> f32 {
         if !self.convos.enabled() {
             return 0.0;
         }
         let rows = self.convo_rows(PANEL);
-        if rows.is_empty() {
+        let n = rows.len().min(SLOTS);
+        if n == 0 {
             return 0.0;
         }
-        let ptr = egui::CursorIcon::PointingHand;
-        let w = ui.available_width();
-        let top = ui.cursor().top();
-        let (head, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
-        ui.painter().text(pos2(head.left() + 16.0, head.center().y + 1.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas ativas"), ds::font(12.0, ds::weight::MEDIUM), p.muted_fg);
+        let step = 46.0;
+        let center = |i: usize| pos2(cube.x, cube.y + step * (i + 1) as f32);
+        // the block: an open folder's (48 wide, rounded 16, sidebar-accent), from the cube down around the tiles
+        let block = Rect::from_min_max(pos2(cube.x - 24.0, cube.y - 24.0), pos2(cube.x + 24.0, center(n - 1).y + 24.0));
+        ui.painter().rect_filled(block, 16.0, p.sidebar_accent);
+        let tiles = Rect::from_min_max(pos2(block.left(), cube.y + 24.0), block.max);
+        let hot_id = egui::Id::new("convos_hot");
+        let mut hot = None;
         let mut go = None;
-        for (i, r) in rows.iter().take(SLOTS).enumerate() {
-            let (cell, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
-            let row = cell.shrink2(vec2(8.0, 0.0));
+        let still = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some();
+        let star = if still { 0.0 } else { (ui.input(|i| i.time) % 1.0) as f32 };
+        for (i, r) in rows.iter().take(n).enumerate() {
+            let tile = Rect::from_center_size(center(i), Vec2::splat(36.0));
+            let resp = ui.interact(tile.expand(4.0), egui::Id::new(("convos_tile", i)), Sense::click());
+            crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.room_title, 11.0, r.icon.map(|v| (r.place.0.as_str(), v)));
+            // the room tile's marks for this conversation: news as the edge pill, an agent at work as the turning ✻
+            let marks = crate::api::RoomRef {
+                unread: r.unread.then(|| "human".to_string()),
+                busy_until: if r.working { i64::MAX } else { 0 },
+                ..Default::default()
+            };
+            live_ui::rail_badges(ui.painter(), tile, edge, &marks, false, star, p, &mut self.hits);
             if resp.hovered() {
-                ui.painter().rect_filled(row, radius::LG, p.sidebar_accent);
+                hot = Some(i);
+                live_ui::rail_mark(ui.painter(), Rect::from_min_size(pos2(edge, tile.center().y - 4.0), vec2(4.0, 8.0)), p.muted_fg);
             }
-            let tile = Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), Vec2::splat(20.0));
-            crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.room_title, radius::SM, r.icon.map(|v| (r.place.0.as_str(), v)));
-            let end = row.right() - if r.unread || r.working { 22.0 } else { 8.0 };
-            let f = if r.unread { ds::body(ds::weight::SEMIBOLD) } else { ds::body(ds::weight::REGULAR) };
-            let mut job = egui::text::LayoutJob::single_section(r.title.clone(), egui::TextFormat::simple(f, p.foreground));
-            job.wrap = egui::text::TextWrapping::truncate_at_width(end - (tile.right() + 10.0));
-            let g = ui.painter().layout_job(job);
-            ui.painter().galley(pos2(tile.right() + 10.0, row.center().y - g.size().y / 2.0), g, p.foreground);
-            if r.working {
-                ui.painter().text(pos2(row.right() - 14.0, row.center().y), egui::Align2::CENTER_CENTER, "✻", ds::body(ds::weight::REGULAR), p.success);
-            } else if r.unread {
-                ui.painter().circle_filled(pos2(row.right() - 14.0, row.center().y), 4.0, p.brand);
-            }
-            self.hits.insert(format!("convos_slot_{i}"), row);
-            if resp.on_hover_cursor(ptr).clicked() {
+            self.hits.insert(format!("convos_slot_{i}"), tile);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 go = Some(r.place.clone());
             }
         }
-        ui.add_space(6.0);
-        let section = Rect::from_min_max(pos2(head.left(), top), pos2(head.right(), ui.cursor().top()));
-        self.hits.insert("convos_section".into(), section);
-        if let Some(g) = self.convos_panel(ui.ctx(), section, &rows, p).or(go) {
+        if let Some(i) = hot {
+            ui.ctx().data_mut(|d| d.insert_temp(hot_id, i));
+        } else {
+            ui.ctx().data_mut(|d| d.remove::<usize>(hot_id));
+        }
+        self.hits.insert("convos_section".into(), tiles);
+        // the panel beside the rail, level with the tiles
+        let at = pos2(ui.max_rect().right() + 8.0, tiles.top() - 6.0);
+        if let Some(g) = self.convos_panel(ui.ctx(), tiles, at, &rows, hot, p).or(go) {
             self.open_room_at(&g.0, &g.1);
         }
-        section.height()
+        // the rail's rule sits 20.5 under the cube's centre; now 4 under the block
+        block.bottom() + 4.0 - (cube.y + 20.5)
     }
 
     /// The hover panel: opens after the pointer rests on the section a moment, stays while it moves into the panel,
     /// closes on leave, Esc or a click on a row (which returns that place).
-    fn convos_panel(&mut self, ctx: &egui::Context, section: Rect, rows: &[Row], p: &Palette) -> Option<Place> {
+    fn convos_panel(&mut self, ctx: &egui::Context, section: Rect, at: egui::Pos2, rows: &[Row], hot: Option<usize>, p: &Palette) -> Option<Place> {
         let (at_id, rect_id, shut_id) = (egui::Id::new("convos_since"), egui::Id::new("convos_panel_rect"), egui::Id::new("convos_shut"));
         let held = std::env::var("DECO_ACTIVE_CONVOS").is_ok_and(|v| v == "hover");
         let (t, hover, esc) = ctx.input(|i| (i.time, i.pointer.hover_pos(), i.key_pressed(egui::Key::Escape)));
         let last: Option<Rect> = ctx.data(|d| d.get_temp(rect_id));
-        // the panel's rect grown by the gap to the sidebar: the pointer crosses it without closing
-        let inside = hover.is_some_and(|q| section.contains(q) || last.is_some_and(|r| r.expand(12.0).contains(q)));
+        // the panel's rect grown to the rail: the pointer crosses the gap without closing it
+        let inside = hover.is_some_and(|q| section.contains(q) || last.is_some_and(|r| r.expand2(vec2(24.0, 12.0)).contains(q)));
         let since = if inside { Some(ctx.data(|d| d.get_temp::<f64>(at_id)).unwrap_or(t)) } else { None };
         let mut shut = inside && ctx.data(|d| d.get_temp::<bool>(shut_id)).unwrap_or(false);
         ctx.data_mut(|d| {
@@ -223,8 +232,6 @@ impl App {
         }
         let now = live_ui::now_ms();
         let mut go = None;
-        // beside the sidebar (its 1 pt hairline + a gap), level with the section
-        let at = pos2(section.right() + 10.0, section.top());
         let area = egui::Area::new(egui::Id::new("convos_panel")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
             egui::Frame::new()
                 .fill(p.popover)
@@ -240,7 +247,7 @@ impl App {
                     ui.painter().text(pos2(h.left() + 8.0, h.top() + 14.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas ativas"), ds::font(12.0, ds::weight::REGULAR), p.muted_fg);
                     for (i, r) in rows.iter().enumerate() {
                         let (cell, resp) = ui.allocate_exact_size(vec2(w, 66.0), Sense::click());
-                        if resp.hovered() {
+                        if resp.hovered() || hot == Some(i) {
                             ui.painter().rect_filled(cell, radius::MD, p.accent);
                         }
                         let tile = Rect::from_min_size(cell.min + vec2(8.0, 9.0), Vec2::splat(28.0));

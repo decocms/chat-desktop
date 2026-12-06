@@ -3615,6 +3615,8 @@ impl App {
                 let mut moving = self.spin.tick(working);
                 // the cube (RailCube.svelte): a 48 pt canvas around the 36 pt tile, the shader's own picture
                 let home_c = pos2(full.center().x, full.top() + 42.0);
+                // Conversas ativas (convos.rs, a flag): tiles under the cube, in one block with it; 0 when off
+                let below = self.rail_convos(ui, home_c, full.left(), p);
                 ui.painter().add(cube::callback(egui::Rect::from_center_size(home_c, Vec2::splat(48.0)), &self.spin, ui.visuals().dark_mode));
                 if self.waiting > 0 {
                     let tile = egui::Rect::from_center_size(home_c, Vec2::splat(36.0));
@@ -3632,7 +3634,7 @@ impl App {
                 if ui.interact(home, egui::Id::new("rail_home"), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0).clicked() {
                     self.toggle_home();
                 }
-                ui.painter().rect_filled(egui::Rect::from_center_size(pos2(full.center().x, full.top() + 62.5), vec2(24.0, 1.0)), 0.0, p.border);
+                ui.painter().rect_filled(egui::Rect::from_center_size(pos2(full.center().x, full.top() + 62.5 + below), vec2(24.0, 1.0)), 0.0, p.border);
                 // bottom: home (grid), search (⌘K), new room
                 let mut y = full.bottom() - 28.0;
                 let search = format!("{} ({MOD_KEY}K)", i18n::tr("Buscar")); // RailButton: `${label} (${hint})`
@@ -3663,7 +3665,7 @@ impl App {
                     }
                     y -= 36.0;
                 }
-                let list = egui::Rect::from_min_max(pos2(full.left(), full.top() + 68.0), pos2(full.right(), y + 4.0));
+                let list = egui::Rect::from_min_max(pos2(full.left(), full.top() + 68.0 + below), pos2(full.right(), y + 4.0));
                 let mut list_ui = ui.new_child(egui::UiBuilder::new().id_salt("rail_list").max_rect(list));
                 list_ui.set_clip_rect(list);
                 egui::ScrollArea::vertical().id_salt("rail").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut list_ui, |ui| {
@@ -3894,11 +3896,6 @@ impl App {
                 let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
                 self.sidebar_foot(ui, foot, &room, p);
                 let mut list_top = bar_y + bar_h + 7.5;
-                if !searching {
-                    // Conversas ativas (convos.rs): under the inbox's bar, over its rows
-                    let area = egui::Rect::from_min_max(pos2(full.left(), list_top), pos2(full.right(), foot.top()));
-                    list_top += self.active_convos(&mut ui.new_child(egui::UiBuilder::new().id_salt("convos").max_rect(area)), p);
-                }
                 if loading {
                     skeleton::threads(ui.painter(), l, r, list_top, skeleton::ink(ui.ctx(), p));
                     return;
@@ -4086,11 +4083,6 @@ impl App {
             }
             self.hits.insert("home_inbox_row".into(), row);
             inbox |= ir.on_hover_cursor(ptr).clicked();
-            // Conversas ativas (convos.rs): right under the Caixa de entrada
-            if self.convos.enabled() {
-                ui.add_space(4.0);
-                self.active_convos(ui, p);
-            }
             // a DM's row: its InboxRow, the face with its presence dot
             let dm_row = |ui: &mut egui::Ui, id: &str, title: &str, email: &str, r: Option<&RoomRef>, is_self: bool| {
                 let waits_here: Vec<&api::Wait> = waits.iter().filter(|w| w.book_id == id).collect();
