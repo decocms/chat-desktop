@@ -1084,6 +1084,18 @@ impl App {
                     ui.add_space(8.0);
                     ui.label(RichText::new(err).size(14.0).color(p.destructive));
                 }
+                // /api/me failing for a while (live.rs Retry); no network at all is the foot's "Offline" instead
+                if self.unreachable && !self.offline {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.label(RichText::new(format!("{} ·", tr("Sem conexão com o servidor"))).size(13.0).color(p.muted_fg));
+                        let again = ui.add(egui::Label::new(RichText::new(tr("Tentar de novo")).size(13.0).color(p.muted_fg).underline()).sense(egui::Sense::click()));
+                        if again.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            self.tx.send(crate::Cmd::Me).ok();
+                        }
+                    });
+                }
                 self.orphan_strip(ui, p);
                 crate::parity::mark(ui, "composer", card.response.rect); // web [data-composer-field]
                 let top = card.response.rect.left_top();
