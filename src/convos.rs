@@ -275,7 +275,7 @@ impl App {
                     ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                     let (h, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
                     ui.painter().text(pos2(h.left() + 8.0, h.top() + 14.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas ativas"), ds::font(12.0, ds::weight::REGULAR), p.muted_fg);
-                    egui::ScrollArea::vertical().id_salt("convos_scroll").max_height(tall).show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("convos_scroll").min_scrolled_height(tall).max_height(tall).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                     for (i, r) in rows.iter().enumerate() {
                         let (cell, resp) = ui.allocate_exact_size(vec2(w, 66.0), Sense::click());
