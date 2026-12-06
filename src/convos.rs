@@ -1,7 +1,9 @@
 //! Conversas ativas: an experiment behind a local flag (off by default; desktop only for now). Under the rail's home
 //! cube, in one block with it (a facet of the inbox), 3 tiles keep the conversations (room + thread; a room's main
-//! chat is one) you opened most recently in this app, after the one on screen; hovering them opens a panel beside the
-//! rail with each one's latest line, who wrote it and when. Data is what the app already holds (the open room, the rooms kept in memory by rooms.rs, warm
+//! chat is one), one per room in stable slots (the room on screen among them; a new room takes the least recently used
+//! slot in place, so nothing moves under a click); hovering them opens a panel beside the
+//! rail down to the window's foot with up to 30 conversations (several threads of a room are fine there), each with its
+//! latest line, who wrote it and when. Data is what the app already holds (the open room, the rooms kept in memory by rooms.rs, warm
 //! peeks included, /api/me's rail): no fetch of its own. Account menu → Experimentos → Conversas ativas.
 //! `DECO_ACTIVE_CONVOS=1` turns it on for a run; `=hover` also holds the panel open (screenshots).
 
@@ -15,8 +17,11 @@ use egui::{Color32, Rect, Sense, Stroke, Vec2, pos2, vec2};
 pub const KEY: &str = "active_convos";
 /// eframe storage: the flag.
 pub const FLAG_KEY: &str = "flag_active_convos";
+/// eframe storage: the rail tiles' rooms, in their slots (account data).
+pub const SLOTS_KEY: &str = "active_convos_slots";
 const SLOTS: usize = 3;
-const PANEL: usize = 5;
+/// The panel's conversations (the recency list keeps more).
+const PANEL: usize = 30;
 
 pub type Place = (String, String);
 
@@ -24,6 +29,8 @@ pub type Place = (String, String);
 pub struct Convos {
     /// (room, thread) most recently opened first; thread "main" is the room's chat.
     pub recent: Vec<Place>,
+    /// The rail's tiles: one room each (at its latest conversation), in a place that never moves under a click.
+    pub slots: Vec<Place>,
     /// The account menu's switch (stored); `DECO_ACTIVE_CONVOS` turns it on without storing.
     pub on: bool,
 }
@@ -43,9 +50,28 @@ pub fn touch(list: &mut Vec<Place>, room: &str, thread: &str) {
     list.truncate(50);
 }
 
-/// Up to `n` places: `recent` first, then `fill` (the open room's threads by activity, for a fresh install), never
-/// `current` and never a room `known` rejects (left, or another account's).
-pub fn pick(recent: &[Place], fill: &[Place], current: Option<&Place>, known: impl Fn(&str) -> bool, n: usize) -> Vec<Place> {
+/// `room` at `thread` was opened: its tile follows it in place (one tile per room); a room without one takes a free
+/// slot, else the slot of the least recently used room (by `recent`, newest first), in place. Nothing else moves.
+pub fn seat(slots: &mut Vec<Place>, recent: &[Place], room: &str, thread: &str) {
+    if let Some(s) = slots.iter_mut().find(|s| s.0 == room) {
+        if s.1 != thread {
+            s.1 = thread.to_string();
+        }
+        return;
+    }
+    let new = (room.to_string(), thread.to_string());
+    if slots.len() < SLOTS {
+        return slots.push(new);
+    }
+    let age = |s: &Place| recent.iter().position(|r| r.0 == s.0).unwrap_or(usize::MAX);
+    if let Some(i) = (0..slots.len()).max_by_key(|&i| age(&slots[i])) {
+        slots[i] = new;
+    }
+}
+
+/// The panel's places: `recent` first, then `fill` (the threads of the rooms the app holds, by activity), several of a
+/// room allowed; never `current` nor a room `known` rejects.
+pub fn pick_places(recent: &[Place], fill: &[Place], current: Option<&Place>, known: impl Fn(&str) -> bool, n: usize) -> Vec<Place> {
     let mut out: Vec<Place> = vec![];
     for c in recent.iter().chain(fill) {
         if out.len() == n {
@@ -79,24 +105,49 @@ impl App {
                 crate::View::Epic(e) => e.as_str(),
             };
             touch(&mut self.convos.recent, room, thread);
+            seat(&mut self.convos.slots, &self.convos.recent, room, thread);
+        }
+        // once the rail is known: rooms left go, empty slots take recent rooms, then the rail's by activity
+        if !self.rooms.is_empty() {
+            let mut slots = std::mem::take(&mut self.convos.slots);
+            slots.retain(|s| self.knows_room(&s.0));
+            if slots.len() < SLOTS {
+                let mut rail: Vec<&crate::api::RoomRef> = self.rooms.iter().collect();
+                rail.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
+                let views = rail.iter().map(|r| (r.room_id.clone(), self.room_views.get(&r.room_id).cloned().unwrap_or_else(|| "main".into())));
+                for f in self.convos.recent.iter().cloned().chain(views) {
+                    if slots.len() == SLOTS {
+                        break;
+                    }
+                    if self.knows_room(&f.0) && !slots.iter().any(|s| s.0 == f.0) {
+                        slots.push(f);
+                    }
+                }
+            }
+            self.convos.slots = slots;
         }
     }
 
-    fn convo_rows(&self, n: usize) -> Vec<Row> {
+    /// The panel's conversations: per thread, never the one on screen; a short recency list is filled with the threads
+    /// (and chats) of the rooms the app holds, newest activity first. No fetch.
+    fn panel_places(&self) -> Vec<Place> {
         let current = self.place().map(|(r, v)| (r, match v { crate::View::Main => "main".to_string(), crate::View::Epic(e) => e }));
-        // the open room's threads, newest activity first, after its chat
         let mut fill: Vec<(i64, Place)> = vec![];
-        if let Some(room) = &self.room {
-            fill.push((i64::MAX, (room.room_id.clone(), "main".into())));
-            for e in room.epics.iter().filter(|e| !e.archived) {
-                let last = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(e.id.as_str())).map(crate::msg_ms).max();
-                fill.push((crate::row_at(last, e.last, e.created, None), (room.room_id.clone(), e.id.clone())));
+        for room in self.room.iter().chain(self.cache.list()) {
+            let last = |t: Option<&str>| room.messages.iter().filter(|m| m.epic_id.as_deref() == t).map(crate::msg_ms).max();
+            fill.push((last(None).unwrap_or(0), (room.room_id.clone(), "main".into())));
+            for e in room.epics.iter().filter(|e| !e.archived && !matches!(e.status.as_str(), "done" | "dismissed")) {
+                fill.push((crate::row_at(last(Some(&e.id)), e.last, e.created, None), (room.room_id.clone(), e.id.clone())));
             }
-            fill.sort_by(|a, b| b.0.cmp(&a.0));
         }
+        fill.sort_by(|a, b| b.0.cmp(&a.0));
         let fill: Vec<Place> = fill.into_iter().map(|x| x.1).collect();
+        pick_places(&self.convos.recent, &fill, current.as_ref(), |r| self.knows_room(r), PANEL)
+    }
+
+    fn rows_of(&self, places: Vec<Place>) -> Vec<Row> {
         let now = live_ui::now_ms();
-        pick(&self.convos.recent, &fill, current.as_ref(), |r| self.knows_room(r), n)
+        places
             .into_iter()
             .map(|place| {
                 let rr = self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).chain(self.own_dm_ref.iter()).find(|r| r.room_id == place.0);
@@ -148,8 +199,8 @@ impl App {
         if !self.convos.enabled() {
             return 0.0;
         }
-        let rows = self.convo_rows(PANEL);
-        let n = rows.len().min(SLOTS);
+        let rows = self.rows_of(self.convos.slots.clone());
+        let n = rows.len();
         if n == 0 {
             return 0.0;
         }
@@ -159,7 +210,6 @@ impl App {
         let block = Rect::from_min_max(pos2(cube.x - 24.0, cube.y - 24.0), pos2(cube.x + 24.0, center(n - 1).y + 24.0));
         ui.painter().rect_filled(block, 16.0, p.sidebar_accent);
         let tiles = Rect::from_min_max(pos2(block.left(), cube.y + 24.0), block.max);
-        let hot_id = egui::Id::new("convos_hot");
         let mut hot = None;
         let mut go = None;
         let still = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some();
@@ -174,9 +224,16 @@ impl App {
                 busy_until: if r.working { i64::MAX } else { 0 },
                 ..Default::default()
             };
-            live_ui::rail_badges(ui.painter(), tile, edge, &marks, false, star, p, &mut self.hits);
+            // the room on screen: the rail's selected bar
+            let selected = !self.nav.home && self.room_id.as_deref() == Some(r.place.0.as_str());
+            live_ui::rail_badges(ui.painter(), tile, edge, &marks, selected, star, p, &mut self.hits);
+            if selected {
+                live_ui::rail_mark(ui.painter(), Rect::from_min_size(pos2(edge, tile.center().y - 12.0), vec2(3.0, 24.0)), p.foreground);
+            }
             if resp.hovered() {
-                hot = Some(i);
+                hot = Some(r.place.clone());
+            }
+            if resp.hovered() && !selected {
                 live_ui::rail_mark(ui.painter(), Rect::from_min_size(pos2(edge, tile.center().y - 4.0), vec2(4.0, 8.0)), p.muted_fg);
             }
             self.hits.insert(format!("convos_slot_{i}"), tile);
@@ -184,15 +241,10 @@ impl App {
                 go = Some(r.place.clone());
             }
         }
-        if let Some(i) = hot {
-            ui.ctx().data_mut(|d| d.insert_temp(hot_id, i));
-        } else {
-            ui.ctx().data_mut(|d| d.remove::<usize>(hot_id));
-        }
         self.hits.insert("convos_section".into(), tiles);
         // the panel beside the rail, level with the tiles
         let at = pos2(ui.max_rect().right() + 8.0, tiles.top() - 6.0);
-        if let Some(g) = self.convos_panel(ui.ctx(), tiles, at, &rows, hot, p).or(go) {
+        if let Some(g) = self.convos_panel(ui.ctx(), tiles, at, hot.as_ref(), p).or(go) {
             self.open_room_at(&g.0, &g.1);
         }
         // the rail's rule sits 20.5 under the cube's centre; now 4 under the block
@@ -201,7 +253,7 @@ impl App {
 
     /// The hover panel: opens after the pointer rests on the section a moment, stays while it moves into the panel,
     /// closes on leave, Esc or a click on a row (which returns that place).
-    fn convos_panel(&mut self, ctx: &egui::Context, section: Rect, at: egui::Pos2, rows: &[Row], hot: Option<usize>, p: &Palette) -> Option<Place> {
+    fn convos_panel(&mut self, ctx: &egui::Context, section: Rect, at: egui::Pos2, hot: Option<&Place>, p: &Palette) -> Option<Place> {
         let (at_id, rect_id, shut_id) = (egui::Id::new("convos_since"), egui::Id::new("convos_panel_rect"), egui::Id::new("convos_shut"));
         let held = std::env::var("DECO_ACTIVE_CONVOS").is_ok_and(|v| v == "hover");
         let (t, hover, esc) = ctx.input(|i| (i.time, i.pointer.hover_pos(), i.key_pressed(egui::Key::Escape)));
@@ -223,15 +275,29 @@ impl App {
         });
         let wait = 0.35;
         let open = held || (!shut && since.is_some_and(|s| t - s >= wait));
+        let order_id = egui::Id::new("convos_order");
         if !open {
+            ctx.data_mut(|d| d.remove::<Vec<Place>>(order_id));
             if let Some(s) = since.filter(|_| !shut) {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64((wait - (t - s)).max(0.0) + 0.01));
             }
             ctx.data_mut(|d| d.insert_temp(shut_id, shut));
             return None;
         }
+        // the order taken when it opened: new activity updates a row's text, never moves a row under the pointer
+        // (a place that shows up later goes at the end)
+        let mut order = ctx.data(|d| d.get_temp::<Vec<Place>>(order_id)).unwrap_or_default();
+        for c in self.panel_places() {
+            if order.len() < PANEL && !order.contains(&c) {
+                order.push(c);
+            }
+        }
+        ctx.data_mut(|d| d.insert_temp(order_id, order.clone()));
+        let rows = self.rows_of(order);
         let now = live_ui::now_ms();
         let mut go = None;
+        // from the tiles' top down to the window's foot, scrolling past that
+        let tall = (ctx.content_rect().bottom() - 8.0 - at.y - 12.0 - 26.0).max(120.0);
         let area = egui::Area::new(egui::Id::new("convos_panel")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
             egui::Frame::new()
                 .fill(p.popover)
@@ -240,14 +306,16 @@ impl App {
                 .inner_margin(6.0)
                 .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(20) })
                 .show(ui, |ui| {
-                    let w = 340.0;
+                    let w = 360.0;
                     ui.set_width(w);
                     ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                     let (h, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
                     ui.painter().text(pos2(h.left() + 8.0, h.top() + 14.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas ativas"), ds::font(12.0, ds::weight::REGULAR), p.muted_fg);
+                    egui::ScrollArea::vertical().id_salt("convos_scroll").min_scrolled_height(tall).max_height(tall).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                     for (i, r) in rows.iter().enumerate() {
                         let (cell, resp) = ui.allocate_exact_size(vec2(w, 66.0), Sense::click());
-                        if resp.hovered() || hot == Some(i) {
+                        if resp.hovered() || hot == Some(&r.place) {
                             ui.painter().rect_filled(cell, radius::MD, p.accent);
                         }
                         let tile = Rect::from_min_size(cell.min + vec2(8.0, 9.0), Vec2::splat(28.0));
@@ -288,6 +356,7 @@ impl App {
                             go = Some(r.place.clone());
                         }
                     }
+                    });
                 });
         });
         let rect = area.response.rect;
@@ -338,13 +407,32 @@ mod tests {
     }
 
     #[test]
-    fn pick_skips_current_and_unknown_then_fills() {
-        let recent = vec![pl("a", "main"), pl("gone", "main"), pl("b", "e2"), pl("a", "e1")];
-        let fill = vec![pl("a", "e1"), pl("a", "e9")];
+    fn panel_keeps_several_threads_of_a_room_but_not_the_one_on_screen() {
+        let recent = vec![pl("a", "e1"), pl("a", "main"), pl("gone", "main"), pl("b", "e2")];
+        let fill = vec![pl("a", "e1"), pl("a", "e3")];
+        let cur = pl("a", "e1");
         let known = |r: &str| r != "gone";
-        let cur = pl("a", "main");
-        assert_eq!(pick(&recent, &fill, Some(&cur), known, 3), vec![pl("b", "e2"), pl("a", "e1"), pl("a", "e9")]);
-        assert_eq!(pick(&recent, &fill, Some(&cur), known, 2), vec![pl("b", "e2"), pl("a", "e1")]);
-        assert!(pick(&[], &[], None, known, 3).is_empty());
+        assert_eq!(pick_places(&recent, &fill, Some(&cur), known, 30), vec![pl("a", "main"), pl("b", "e2"), pl("a", "e3")]);
     }
+
+    #[test]
+    fn tiles_keep_their_slots_and_the_lru_one_is_replaced_in_place() {
+        let (mut slots, mut recent) = (vec![], vec![]);
+        let mut open = |room: &str, thread: &str, slots: &mut Vec<Place>| {
+            touch(&mut recent, room, thread);
+            seat(slots, &recent, room, thread);
+        };
+        for r in ["a", "b", "c"] {
+            open(r, "main", &mut slots);
+        }
+        assert_eq!(slots, vec![pl("a", "main"), pl("b", "main"), pl("c", "main")]);
+        // clicks among them never reorder; another thread of a room keeps its one tile
+        open("b", "main", &mut slots);
+        open("a", "e1", &mut slots);
+        assert_eq!(slots, vec![pl("a", "e1"), pl("b", "main"), pl("c", "main")]);
+        // a new room takes the least recently used slot (c), in place
+        open("d", "main", &mut slots);
+        assert_eq!(slots, vec![pl("a", "e1"), pl("b", "main"), pl("d", "main")]);
+    }
+
 }

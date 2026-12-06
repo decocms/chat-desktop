@@ -2096,9 +2096,22 @@ pub(crate) fn home_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, me: &str,
     });
     let y = foot.bottom() - 30.0; // the middle of the bottom 60: where you sat before
     crate::avatar::paint(ui.ctx(), &painter, egui::Rect::from_center_size(pos2(foot.left() + 28.0, y), Vec2::splat(28.0)), me);
-    painter.text(pos2(foot.left() + 52.0, y - 8.0), Align2::LEFT_CENTER, me, FontId::proportional(14.0), p.foreground);
+    let vx = version_at(&painter, foot.right() - 12.0, y, p);
+    let mut job = egui::text::LayoutJob::simple_singleline(me.to_string(), FontId::proportional(14.0), p.foreground);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(vx - 8.0 - (foot.left() + 52.0));
+    let g = painter.layout_job(job);
+    painter.galley(pos2(foot.left() + 52.0, y - 8.0 - g.size().y / 2.0), g, p.foreground);
     painter.text(pos2(foot.left() + 52.0, y + 9.0), Align2::LEFT_CENTER, tr("Online"), FontId::proportional(12.0), p.muted_fg);
     resp
+}
+
+/// The app's version, small and muted, its right edge at `right`, centred on `y` (your row at the sidebar's foot).
+/// Its left edge: the name and status stop before it.
+pub(crate) fn version_at(painter: &egui::Painter, right: f32, y: f32, p: &Palette) -> f32 {
+    let g = painter.layout_no_wrap(crate::tray::shown_version().to_string(), FontId::proportional(10.0), p.subtle_fg);
+    let x = right - g.size().x;
+    painter.galley(pos2(x, y - g.size().y / 2.0), g, p.subtle_fg);
+    x
 }
 
 /// ✓'s request: one wait (`/api/waits/resolve {book_id, ref}`) or several (`/api/waits/resolve-many {items}`).

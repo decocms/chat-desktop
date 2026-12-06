@@ -263,6 +263,15 @@ fn app_version(exe_dir: &std::path::Path) -> String {
         .unwrap_or_else(|| option_env!("DECO_CHAT_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")).into())
 }
 
+/// The version people see (the sidebar foot's corner): `app_version` of this executable's bundle, read once.
+pub fn shown_version() -> &'static str {
+    static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    V.get_or_init(|| {
+        let dir = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf())).unwrap_or_default();
+        app_version(&dir)
+    })
+}
+
 /// The deco look for the Herdr app (herdr.dev): `herdr/` ships in the bundle's Contents/Resources/herdr (scripts/bundle.sh),
 /// and at launch it goes into ~/.config/herdr-app (or $HERDR_APP_HOME) when Herdr is set up there and the copy there is
 /// of another app version (stamp `mods/deco/.installed`). herdr/install.sh copies deco's own files only: it never
