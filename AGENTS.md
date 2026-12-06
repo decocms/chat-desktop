@@ -122,9 +122,8 @@ In this repo:
   `src/tray_menu.rs`, which is the default). For an app the LaunchAgent or Finder opens: `launchctl setenv
   DECO_TRAY_MENU 0`, then quit and reopen it (`launchctl unsetenv DECO_TRAY_MENU` undoes it). Other `DECO_*` variables are for scripted runs only. For a per-person flag, read the
   server's `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
-  One local test flag, on purpose (a desktop-only experiment before the web gets it, so not a server flag): "Conversas
-  ativas" (`src/convos.rs`), off by default, switched in the account menu → Experimentos (eframe storage
-  `flag_active_convos`); `DECO_ACTIVE_CONVOS=1` turns it on for a run, `=hover` also holds its panel open.
+  No local flags: "Conversas ativas" (`src/convos.rs`) is on for everyone; `DECO_ACTIVE_CONVOS=0` turns it off for a
+  scripted run (the parity benches set it: the web reference has none), `=hover` holds its panel open.
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
   no branch protection, so nothing stops a red merge. cubic does not review a push that rewrites the branch: after a
   rebase or force push, start a manual review from cubic's link on the PR.
@@ -350,14 +349,16 @@ In this repo:
   `/settings?room=<id>#cloud` in the browser), Sessão (copies the connect prompt). No agents: the room's computers with
   their switches. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
   Abrindo o Claude Code…, computador offline, desligado nesta sala). `DECO_AGENTS_OPEN=1` holds it open.
-- `src/convos.rs`: Conversas ativas (local flag above): on the rail, under the home cube and in one rounded block with
+- `src/convos.rs`: Conversas ativas (on for everyone, desktop only): on the rail, under the home cube and in one rounded block with
   it (an open folder's look: 48 wide, rounded 16, sidebar-accent; a facet of the inbox), 3 tiles in stable slots, one
   room each at its latest conversation (room + thread, main counts as one); the room on screen is among them, drawn
   selected. Clicking or switching among them never moves a tile; a room not in them takes the least recently used
   slot, in place (eframe storage `active_convos_slots` + the recency list `active_convos`, account data; empty slots
-  take recent rooms, then the rail's by activity). The tiles are extra: their rooms stay in their rail places; with
-  the flag off the rail is as before. Hovering the tiles 350 ms opens a panel beside the rail, from the tiles down to
-  the window's foot (scrolls): up to 30 conversations, several threads of a room allowed, the one on screen left out,
+  take recent rooms, then the rail's by activity). The tiles are extra: their rooms stay in their rail places. The
+  pointer entering the tiles opens a panel on that frame (no delay, no fade; it closes 150 ms after the pointer leaves
+  both): the block grown to the right, attached to its right edge with no gap, same sidebar-accent, one outline (the
+  block's right corners squared where it joins, a concave fillet under the join), from the block's top down to the
+  window's foot (scrolls): up to 30 conversations, several threads of a room allowed, the one on screen left out,
   filled with the threads of the rooms the app holds (rooms.rs) by activity, its order fixed while it is open (rows
   update, never move); each with its latest line (who, when, ✻ trabalhando only on a busy room's chat or a `doing`
   thread). No fetch of its own.

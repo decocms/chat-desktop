@@ -121,7 +121,7 @@ async function deskShot(c: ParityCheck, theme: string, dir: string): Promise<Sho
   rmSync(`${file}.rects.json`, { force: true });
   const p = Bun.spawn([BIN], {
     env: {
-      ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: S.home, DECO_PERSON_FILE: S.personFile, DECO_ORIGIN: base,
+      ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", DECO_ACTIVE_CONVOS: "0", VIBEBOOK_HOME: S.home, DECO_PERSON_FILE: S.personFile, DECO_ORIGIN: base,
       DECO_ROOM: S.room, DECO_SIZE: `${W}x${H}`, DECO_THEME: theme, DECO_DOC: "0", DECO_SCREENSHOT: file, DECO_PARITY: "1", ...c.deskEnv,
     },
     stdout: "pipe", stderr: "pipe",

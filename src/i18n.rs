@@ -212,7 +212,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Tema escuro", "Dark theme"),
     // notifications (notify.rs; the web's Settings → Dispositivo and the server's push titles, src/book.ts)
     ("Notificações", "Notifications"),
-    ("Experimentos", "Experiments"),
     ("Conversas ativas", "Active conversations"),
     ("Abra para carregar", "Open it to load"),
     ("Thread", "Thread"),

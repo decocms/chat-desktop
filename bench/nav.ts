@@ -176,7 +176,7 @@ async function desk(name: string, theme: string) {
   const file = join(OUT, `desk-${name}-${theme}.png`);
   rmSync(file, { force: true });
   const p = Bun.spawn([BIN], {
-    env: { ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: S.home, DECO_PERSON_FILE: S.personFile, DECO_ORIGIN: base, DECO_ROOM: S.room, DECO_SIZE: `${W}x${H}`, DECO_THEME: theme, DECO_SCREENSHOT: file, DECO_NAV: STATES[name].desk, DECO_LINK: STATES[name].link?.() ?? "", ...STATES[name].env?.() },
+    env: { ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", DECO_ACTIVE_CONVOS: "0", VIBEBOOK_HOME: S.home, DECO_PERSON_FILE: S.personFile, DECO_ORIGIN: base, DECO_ROOM: S.room, DECO_SIZE: `${W}x${H}`, DECO_THEME: theme, DECO_SCREENSHOT: file, DECO_NAV: STATES[name].desk, DECO_LINK: STATES[name].link?.() ?? "", ...STATES[name].env?.() },
     stdout: "pipe", stderr: "pipe",
   });
   const t = setTimeout(() => p.kill(), 60000);

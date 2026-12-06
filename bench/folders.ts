@@ -68,7 +68,7 @@ async function web(theme: "light" | "dark", open: boolean) {
 }
 async function run(env: Record<string, string>, ms = 60000) {
   const p = Bun.spawn([BIN], {
-    env: { ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: room, DECO_SIZE: `${W}x${H}`, ...env },
+    env: { ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", DECO_ACTIVE_CONVOS: "0", VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: room, DECO_SIZE: `${W}x${H}`, ...env },
     stdout: "pipe", stderr: "pipe",
   });
   const t = setTimeout(() => p.kill(), ms);
