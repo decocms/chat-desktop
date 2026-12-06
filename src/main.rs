@@ -555,6 +555,14 @@ fn card_key(key: &str) -> Option<(&str, i64)> {
     Some((room, id.parse().ok()?))
 }
 
+/// A doc card's key in `App::cards`: negative (message ids are not), from its thread and its index in the doc.
+fn doc_card_id(thread: &str, n: usize) -> i64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (thread, n).hash(&mut h);
+    -((h.finish() >> 1) as i64) - 1
+}
+
 /// The view of a thread id ("main" is the main room).
 fn view_of(thread: String) -> View {
     if thread == "main" { View::Main } else { View::Epic(thread) }
@@ -4498,7 +4506,37 @@ impl App {
                             let t0 = Instant::now();
                             let mut chunk = String::new();
                             let mut open = None;
+                            // a ```card fence (web DocumentCard): its opening line and source while read, the cards
+                            // seen so far (each keeps its state by thread + index), inside another fence
+                            let (mut card, mut n_cards, mut fenced) = (None::<(&str, String)>, 0, false);
                             for line in doc.lines() {
+                                let fence = line.trim_start().strip_prefix("```");
+                                if let Some((_, src)) = card.as_mut() {
+                                    if fence.is_none() {
+                                        src.push_str(line);
+                                        src.push('\n');
+                                        continue;
+                                    }
+                                    let (open_line, src) = card.take().expect("some");
+                                    if let Some(spec) = native_app::doc_card(&src) {
+                                        md::doc(ui, &std::mem::take(&mut chunk), p);
+                                        ui.add_space(6.0);
+                                        let id = doc_card_id(epic.as_ref().map_or("main", |e| e.id.as_str()), n_cards);
+                                        self.card_ui(ui, id, &spec, native_app::CardCx { actionable: false, picked: None }, p);
+                                        ui.add_space(6.0);
+                                    } else {
+                                        chunk.push_str(&format!("{open_line}\n{src}{line}\n"));
+                                    }
+                                    n_cards += 1;
+                                    continue;
+                                }
+                                if let Some(lang) = fence {
+                                    if !fenced && lang.trim().eq_ignore_ascii_case("card") {
+                                        card = Some((line, String::new()));
+                                        continue;
+                                    }
+                                    fenced = !fenced;
+                                }
                                 if let (TASKS_SLOT, Some(e)) = (line, &epic) {
                                     md::doc(ui, &std::mem::take(&mut chunk), p);
                                     ui.add_space(9.0);
@@ -4554,6 +4592,10 @@ impl App {
                                         });
                                     }
                                 }
+                            }
+                            if let Some((open_line, src)) = card {
+                                // not closed yet (still being written): the code, as Markdown draws it
+                                chunk.push_str(&format!("{open_line}\n{src}"));
                             }
                             md::doc(ui, &chunk, p);
                             settled = !self.doc_apps.is_empty()
