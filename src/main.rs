@@ -4266,8 +4266,10 @@ impl App {
         } else {
             room.live.as_ref().map(|l| l.name(&me)).filter(|n| n.contains(' ')).unwrap_or_else(|| me.clone())
         };
+        // the app's version at the row's end, the name truncated before it
+        let vx = panels::version_at(ui.painter(), you.right() - 10.0, you.center().y, p);
         let mut job = egui::text::LayoutJob::simple_singleline(name, ds::body(ds::weight::REGULAR), p.foreground);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(you.right() - c.x - 30.0);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(vx - 8.0 - (c.x + 24.0));
         let g = ui.fonts_mut(|f| f.layout_job(job));
         ui.painter().galley(pos2(c.x + 24.0, you.center().y - 8.0 - g.size().y / 2.0), g, p.foreground);
         ui.painter().text(pos2(c.x + 24.0, you.center().y + 9.0), egui::Align2::LEFT_CENTER, i18n::tr(status), ds::meta(), p.muted_fg);
