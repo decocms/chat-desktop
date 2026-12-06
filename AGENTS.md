@@ -640,6 +640,10 @@ In this repo:
   setup and MCP Apps bridge as the pane (displayMode `inline`); bridge calls find their app by opening (`web_app`).
   One webview per name (a second marker of the same app is a button); a frame that doesn't lay it out (room or thread
   changed, pane closed, editing, an app in the pane) drops the webview and keeps the HTML (`sweep_doc_apps`, `park`).
+  Kept apps (doc's, the pane's room app; the room `stash` too) are stamped with the id of the room's newest
+  `apps/<name>.json|html` when they load (`App::app_files`, from the live state's `files` + `fileAdd`: `Extra::files`);
+  a room state with another id (a re-upload) drops the doc's one (it loads anew, webview rebuilt) and reopens the pane's
+  (`reload_changed_apps`, no request of its own). Not live (/mcp polling): no file list, so no reload until reopened.
   "▶ Abrir" stays only when fetching or building the embed fails. Bench states `docapp-light`/`docapp-dark`. Every doc, with
   dashboards or embedded apps too, opens at half the room. Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
 
