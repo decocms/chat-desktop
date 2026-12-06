@@ -174,6 +174,8 @@ enum Ev {
     Online(bool),
     /// The person's session can't be renewed (true) or is back after "Entrar de novo" (false).
     Expired(bool),
+    /// /api/me can't be read for a while (live.rs Retry), or can again.
+    Unreachable(bool),
     /// "Entrar de novo" did not log in (why).
     LoginFailed(String),
     /// What waits on you in all rooms (/api/me waits): the cube's red number is how many.
@@ -273,6 +275,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Agents(b) => Ev::Agents(b),
                     live::Out::Online(on) => Ev::Online(on),
                     live::Out::Expired(on) => Ev::Expired(on),
+                    live::Out::Unreachable(on) => Ev::Unreachable(on),
                     live::Out::Waiting(w) => Ev::Waiting(w),
                     live::Out::Alert { book, title } => Ev::Alert { book, title },
                     live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
@@ -614,6 +617,8 @@ struct App {
     cache: rooms::Rooms,
     /// The live channel can't connect (no network): the foot says "Offline" and the rest is the cache.
     offline: bool,
+    /// /api/me has failed for a while though the socket is not down: "Sem conexão com o servidor · Tentar de novo".
+    unreachable: bool,
     /// The person's session can't be renewed (person::expired): the composer's bar offers "Entrar de novo", the rest
     /// is the cache. Not the network (`offline`).
     expired: bool,
@@ -921,6 +926,7 @@ impl App {
             room_connected: HashMap::new(),
             cache: rooms_cache,
             offline: false,
+            unreachable: false,
             expired: false,
             arrivals: Default::default(),
             outbox: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<outbox::Outbox>(s, OUTBOX_KEY)).unwrap_or_default().loaded(),
@@ -1583,6 +1589,7 @@ impl App {
                         self.room_connected.values_mut().for_each(|c| *c = false);
                     }
                 }
+                Ev::Unreachable(on) => self.unreachable = on,
                 Ev::Expired(true) => self.outbox.offline(),
                 Ev::Expired(false) => (self.login.waiting, self.login.error) = (false, None),
                 Ev::LoginFailed(e) => (self.login.waiting, self.login.error) = (false, Some(e)),
@@ -1596,7 +1603,7 @@ impl App {
                 Ev::HomeInbox(_) => {}
                 Ev::HomeInboxFailed(e) => {
                     eprintln!("error: {e}");
-                    self.inbox.error = Some(e);
+                    self.inbox.error = Some(outbox::readable(e));
                 }
                 Ev::Name(n) => self.my_name = n,
                 Ev::Contacts(c) => self.contacts = c,
@@ -1758,7 +1765,7 @@ impl App {
                 }
                 Ev::Failed(room, e) => {
                     self.in_room(&room, true, |a| a.sending = false);
-                    self.error = Some(e);
+                    self.error = Some(outbox::readable(e));
                 }
                 // the session is over: the composer's bar says so, not the error of each call that met it
                 Ev::Error(e) if person::expired() && e.ends_with(&person::Expired.to_string()) => self.outbox.offline(),
@@ -1780,7 +1787,7 @@ impl App {
                     if self.app.as_ref().is_some_and(|a| a.html.is_none()) {
                         self.app = None; // the app failed to load: back to the doc
                     }
-                    self.error = Some(e);
+                    self.error = Some(outbox::readable(e));
                 }
             }
         }

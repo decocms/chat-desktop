@@ -35,6 +35,35 @@ const PEEK_HOLD: Duration = Duration::from_secs(3);
 /// The home's Inbox (`/api/inbox`, a fan-out over your 30 newest rooms): read again on a `me` change at most this
 /// often while the home is open.
 const INBOX_GAP: Duration = Duration::from_secs(3);
+/// /api/me failing this long (and the socket not down: that is the foot's "Offline") says so under the composer.
+pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(30);
+
+/// A background read's failures (/api/me): when to try again (1 s doubling to BACKOFF_MAX) and whether to say so.
+#[derive(Default)]
+pub struct Retry {
+    fails: u32,
+    since: Option<Instant>,
+    shown: bool,
+}
+
+impl Retry {
+    /// A failure at `now`: when to try next, and Some(true) the first time it has failed for UNREACHABLE_AFTER.
+    pub fn fail(&mut self, now: Instant) -> (Instant, Option<bool>) {
+        let since = *self.since.get_or_insert(now);
+        let wait = Duration::from_secs(1u64 << self.fails.min(5)).min(BACKOFF_MAX);
+        self.fails += 1;
+        let show = !self.shown && now.duration_since(since) >= UNREACHABLE_AFTER;
+        self.shown |= show;
+        (now + wait, show.then_some(true))
+    }
+
+    /// A success: Some(false) when the failure was shown (take it away).
+    pub fn ok(&mut self) -> Option<bool> {
+        let shown = self.shown;
+        *self = Self::default();
+        shown.then_some(false)
+    }
+}
 
 /// `DECO_LIVE_TRACE=1`: the live thread says on stderr where its time goes (it is one thread for the open room, the
 /// warm rooms, /api/me and the Inbox, so one slow step holds up all of them): `what` when `since` is 50 ms or more ago,
@@ -743,6 +772,8 @@ pub enum Out {
     Online(bool),
     /// The person's session can't be renewed (true: nothing connects until "Entrar de novo"), or is back (false).
     Expired(bool),
+    /// /api/me has failed for UNREACHABLE_AFTER (true), or answered again (false). Never its raw error.
+    Unreachable(bool),
     /// Who you can DM at once (/api/me `people`, then `friends`): the new-message search, as (email, name).
     Contacts(Vec<(String, String)>),
     /// `/api/inbox` (the home is open), with the /api/me it was read after; or why it could not be read.
@@ -1101,6 +1132,7 @@ struct Worker<F> {
     /// /api/me's waits: what waits on you, per room (the rail's red numbers; all of them on the cube).
     waits: Vec<Value>,
     me_due: Option<Instant>,
+    me_retry: Retry,
     /// `older` pages asked for and not answered yet (thread, before).
     asked: HashSet<(String, i64)>,
     /// Warm rooms, newest first (PEEKS).
@@ -1123,7 +1155,7 @@ struct Worker<F> {
 impl<F: Fn(Out)> Worker<F> {
     fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>) -> Self {
         let logins = person.logins();
-        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None }
+        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None }
     }
 
     fn job(&self, j: Job) {
@@ -1615,7 +1647,11 @@ impl<F: Fn(Out)> Worker<F> {
                     } else if !v.peek && v.tries == 3 && !offline {
                         (self.on)(Out::Error(match crate::person::rpc_error(&e) {
                             Some(r) => format!("sala: {}", r.message),
-                            None => format!("ao vivo: {e:#} (tentando de novo)"),
+                            // the network or the server: words, not reqwest's; cleared by the room's next state
+                            None => {
+                                eprintln!("room read: {e:#}");
+                                crate::i18n::tr("Não consegui abrir a sala. Tentando de novo…").to_string()
+                            }
                         }));
                     }
                 }
@@ -1649,6 +1685,9 @@ impl<F: Fn(Out)> Worker<F> {
             trace(Some(t), || "GET /api/me".into());
             match got {
                 Ok(me) => {
+                    if let Some(u) = self.me_retry.ok() {
+                        (self.on)(Out::Unreachable(u));
+                    }
                     crate::avatar::learn_me(&me);
                     if let Some(e) = me["email"].as_str() {
                         (self.on)(Out::Me(e.to_string()));
@@ -1670,11 +1709,15 @@ impl<F: Fn(Out)> Worker<F> {
                         self.inbox_due = Some(self.inbox_at.map_or_else(Instant::now, |at| (at + INBOX_GAP).max(Instant::now())));
                     }
                 }
+                // an expired session is the composer's bar (next tick), not an error over it
+                Err(e) if crate::person::is_expired(&e) => self.me_due = Some(Instant::now() + BACKOFF_MAX),
+                // a background read: try again by itself; only a lasting failure is said, in words (Out::Unreachable)
                 Err(e) => {
-                    self.me_due = Some(Instant::now() + Duration::from_secs(30));
-                    // an expired session is the composer's bar (next tick), not an error over it
-                    if !crate::person::is_expired(&e) {
-                        (self.on)(Out::Error(format!("/api/me: {e:#}")));
+                    eprintln!("/api/me: {e:#}");
+                    let (due, show) = self.me_retry.fail(Instant::now());
+                    self.me_due = Some(due);
+                    if let Some(u) = show {
+                        (self.on)(Out::Unreachable(u));
                     }
                 }
             }
@@ -1735,6 +1778,30 @@ fn read_ids(person: &mut Person, room: &str, ids: &[i64]) -> anyhow::Result<(Vec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn api_me_failures_retry_and_clear() {
+        let t0 = Instant::now();
+        let mut r = super::Retry::default();
+        // a timeout: tried again in 1 s, nothing said yet
+        let (due, show) = r.fail(t0);
+        assert_eq!((due - t0, show), (Duration::from_secs(1), None));
+        // a later success: nothing to take away, nothing stays
+        assert_eq!(r.ok(), None);
+        // failing on: backoff doubles to 30 s; said once after 30 s, then taken away by the next success
+        let mut waits = vec![];
+        let mut said = vec![];
+        for s in [0, 1, 3, 7, 15, 31, 61, 91] {
+            let now = t0 + Duration::from_secs(s);
+            let (due, show) = r.fail(now);
+            waits.push((due - now).as_secs());
+            said.extend(show.map(|v| (s, v)));
+        }
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30, 30]);
+        assert_eq!(said, [(31, true)]);
+        assert_eq!(r.ok(), Some(false));
+        assert_eq!(r.fail(t0 + Duration::from_secs(100)).1, None, "a new outage starts counting again");
+    }
+
     use super::*;
 
     #[test]
