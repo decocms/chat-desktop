@@ -51,6 +51,7 @@ mod palette;
 mod blur;
 mod bridge;
 mod switcher;
+mod convos;
 mod panel;
 mod panels;
 mod parity;
@@ -460,7 +461,7 @@ const DEMO_TEXT: &str = "Mensagem de teste do envio";
 const ROOM_VIEWS_KEY: &str = "room_views";
 /// What eframe storage keeps of one account: its rail, folders open, Ctrl+Tab order, rooms' views and unsent messages
 /// (removed on a sign-out).
-const ACCOUNT_KEYS: [&str; 5] = [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY];
+const ACCOUNT_KEYS: [&str; 6] = [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY, convos::KEY];
 
 /// What the next launch draws before the network answers: the rail and which room was open, for the account they
 /// belong to (the rooms themselves are in rooms.rs's disk cache).
@@ -723,6 +724,8 @@ struct App {
     board: board::Board,
     /// Ctrl+Tab's room switcher (switcher.rs).
     switcher: switcher::Switcher,
+    /// Conversas ativas (convos.rs, a local experiment).
+    convos: convos::Convos,
     /// The foot's agent picker (agents.rs).
     picker: agents::Picker,
     /// The Dock badge, banners and sound (notify.rs).
@@ -967,6 +970,10 @@ impl App {
                 mru: kept().and_then(|s| eframe::get_value(s, switcher::MRU_KEY)).unwrap_or_default(),
                 pinned: std::env::var_os("DECO_SWITCHER").is_some(),
                 ..Default::default()
+            },
+            convos: convos::Convos {
+                recent: kept().and_then(|s| eframe::get_value(s, convos::KEY)).unwrap_or_default(),
+                on: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, convos::FLAG_KEY)).unwrap_or(false),
             },
             picker: Default::default(),
             notify: notify::Notifier::new(cc.storage, &cc.egui_ctx),
@@ -2755,6 +2762,8 @@ impl eframe::App for App {
         }
         if cache_on() {
             eframe::set_value(storage, switcher::MRU_KEY, &self.switcher.mru);
+            eframe::set_value(storage, convos::KEY, &self.convos.recent);
+            eframe::set_value(storage, convos::FLAG_KEY, &self.convos.on);
             let mut views = self.room_views.clone();
             if let Some(r) = &self.room_id {
                 views.insert(r.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
@@ -2788,6 +2797,7 @@ impl eframe::App for App {
             }
         }
         self.switcher_input(raw);
+        self.convos_touch();
         // DECO_TRAY_CLICK's `row` (tray_test): a click on the foot's update row
         if let Some(r) = self.hits.get("update_row").filter(|_| self.tray_row_click) {
             self.tray_row_click = false;
@@ -2880,6 +2890,7 @@ impl App {
         self.outbox = Default::default();
         (self.draft, self.acts.reply) = (String::new(), None);
         (self.switcher.mru, self.room_views, self.history) = Default::default();
+        self.convos.recent.clear();
     }
 
     /// The menu bar's "Sair da conta" (person.rs `Person::logout` ends the session and revokes it on the server): the
@@ -3883,6 +3894,11 @@ impl App {
                 let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
                 self.sidebar_foot(ui, foot, &room, p);
                 let mut list_top = bar_y + bar_h + 7.5;
+                if !searching {
+                    // Conversas ativas (convos.rs): under the inbox's bar, over its rows
+                    let area = egui::Rect::from_min_max(pos2(full.left(), list_top), pos2(full.right(), foot.top()));
+                    list_top += self.active_convos(&mut ui.new_child(egui::UiBuilder::new().id_salt("convos").max_rect(area)), p);
+                }
                 if loading {
                     skeleton::threads(ui.painter(), l, r, list_top, skeleton::ink(ui.ctx(), p));
                     return;
@@ -4070,6 +4086,11 @@ impl App {
             }
             self.hits.insert("home_inbox_row".into(), row);
             inbox |= ir.on_hover_cursor(ptr).clicked();
+            // Conversas ativas (convos.rs): right under the Caixa de entrada
+            if self.convos.enabled() {
+                ui.add_space(4.0);
+                self.active_convos(ui, p);
+            }
             // a DM's row: its InboxRow, the face with its presence dot
             let dm_row = |ui: &mut egui::Ui, id: &str, title: &str, email: &str, r: Option<&RoomRef>, is_self: bool| {
                 let waits_here: Vec<&api::Wait> = waits.iter().filter(|w| w.book_id == id).collect();
@@ -4293,6 +4314,7 @@ impl App {
                 });
             }));
             Frame::new().inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| self.notify.prefs_ui(ui, p, &mut self.hits));
+            Frame::new().inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| convos::flag_ui(&mut self.convos.on, ui, p, &mut self.hits));
         });
     }
 

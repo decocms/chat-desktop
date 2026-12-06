@@ -122,6 +122,9 @@ In this repo:
   `src/tray_menu.rs`, which is the default). For an app the LaunchAgent or Finder opens: `launchctl setenv
   DECO_TRAY_MENU 0`, then quit and reopen it (`launchctl unsetenv DECO_TRAY_MENU` undoes it). Other `DECO_*` variables are for scripted runs only. For a per-person flag, read the
   server's `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
+  One local test flag, on purpose (a desktop-only experiment before the web gets it, so not a server flag): "Conversas
+  ativas" (`src/convos.rs`), off by default, switched in the account menu → Experimentos (eframe storage
+  `flag_active_convos`); `DECO_ACTIVE_CONVOS=1` turns it on for a run, `=hover` also holds its panel open.
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
   no branch protection, so nothing stops a red merge. cubic does not review a push that rewrites the branch: after a
   rebase or force push, start a manual review from cubic's link on the PR.
@@ -344,6 +347,11 @@ In this repo:
   `/settings?room=<id>#cloud` in the browser), Sessão (copies the connect prompt). No agents: the room's computers with
   their switches. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
   Abrindo o Claude Code…, computador offline, desligado nesta sala). `DECO_AGENTS_OPEN=1` holds it open.
+- `src/convos.rs`: Conversas ativas (local flag above): under the room sidebar's inbox bar, or the home/DM sidebar's
+  Caixa de entrada, up to 3 slots with the conversations (room + thread, main counts as one) opened most recently in
+  this app, the one on screen left out (eframe storage `active_convos`, account data; the open room's busiest threads
+  fill a short list). Hovering the section 350 ms opens a panel beside the sidebar: up to 5, each with its latest line
+  (who, when, ✻ while an agent works there), from the open room, the rooms in memory and /api/me; no fetch of its own.
 - `src/switcher.rs`: Ctrl+Tab, the macOS ⌘Tab for rooms: hold Ctrl, Tab / Shift+Tab / arrows move, releasing Ctrl opens
   (a tap jumps back to the previous room), Esc cancels, click opens. Rooms by recency of use in this app (eframe storage
   `switcher_mru`), then by last activity. Its keys leave the raw input in `raw_input_hook`, before any widget sees them;
