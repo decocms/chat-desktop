@@ -1,0 +1,343 @@
+//! Conversas ativas: an experiment behind a local flag (off by default; desktop only for now). The top of the sidebar
+//! keeps the conversations (room + thread; a room's main chat is one) you opened most recently in this app, after the
+//! one on screen, in 3 slots; hovering the section opens a panel beside the sidebar with each one's latest line, who
+//! wrote it and when. Data is what the app already holds (the open room, the rooms kept in memory by rooms.rs, warm
+//! peeks included, /api/me's rail): no fetch of its own. Account menu → Experimentos → Conversas ativas.
+//! `DECO_ACTIVE_CONVOS=1` turns it on for a run; `=hover` also holds the panel open (screenshots).
+
+use crate::App;
+use crate::ds::{self, radius};
+use crate::theme::Palette;
+use crate::{i18n, live_ui};
+use egui::{Color32, Rect, Sense, Stroke, Vec2, pos2, vec2};
+
+/// eframe storage: the recency list (account data, cleared on sign-out).
+pub const KEY: &str = "active_convos";
+/// eframe storage: the flag.
+pub const FLAG_KEY: &str = "flag_active_convos";
+const SLOTS: usize = 3;
+const PANEL: usize = 5;
+
+pub type Place = (String, String);
+
+#[derive(Default)]
+pub struct Convos {
+    /// (room, thread) most recently opened first; thread "main" is the room's chat.
+    pub recent: Vec<Place>,
+    /// The account menu's switch (stored); `DECO_ACTIVE_CONVOS` turns it on without storing.
+    pub on: bool,
+}
+
+impl Convos {
+    pub fn enabled(&self) -> bool {
+        self.on || std::env::var_os("DECO_ACTIVE_CONVOS").is_some()
+    }
+}
+
+pub fn touch(list: &mut Vec<Place>, room: &str, thread: &str) {
+    if list.first().is_some_and(|(r, t)| r == room && t == thread) {
+        return;
+    }
+    list.retain(|(r, t)| !(r == room && t == thread));
+    list.insert(0, (room.to_string(), thread.to_string()));
+    list.truncate(50);
+}
+
+/// Up to `n` places: `recent` first, then `fill` (the open room's threads by activity, for a fresh install), never
+/// `current` and never a room `known` rejects (left, or another account's).
+pub fn pick(recent: &[Place], fill: &[Place], current: Option<&Place>, known: impl Fn(&str) -> bool, n: usize) -> Vec<Place> {
+    let mut out: Vec<Place> = vec![];
+    for c in recent.iter().chain(fill) {
+        if out.len() == n {
+            break;
+        }
+        if Some(c) != current && known(&c.0) && !out.contains(c) {
+            out.push(c.clone());
+        }
+    }
+    out
+}
+
+/// What a slot and a panel row show.
+struct Row {
+    place: Place,
+    title: String,
+    room_title: String,
+    icon: Option<u64>,
+    /// Who, the line (one paragraph, Markdown stripped), when (ms).
+    last: Option<(String, String, i64)>,
+    unread: bool,
+    working: bool,
+}
+
+impl App {
+    /// Called once a frame: the place on screen goes first in the recency list.
+    pub(crate) fn convos_touch(&mut self) {
+        if let (false, Some(room)) = (self.nav.home, self.room_id.as_deref()) {
+            let thread = match &self.view {
+                crate::View::Main => "main",
+                crate::View::Epic(e) => e.as_str(),
+            };
+            touch(&mut self.convos.recent, room, thread);
+        }
+    }
+
+    fn convo_rows(&self, n: usize) -> Vec<Row> {
+        let current = self.place().map(|(r, v)| (r, match v { crate::View::Main => "main".to_string(), crate::View::Epic(e) => e }));
+        // the open room's threads, newest activity first, after its chat
+        let mut fill: Vec<(i64, Place)> = vec![];
+        if let Some(room) = &self.room {
+            fill.push((i64::MAX, (room.room_id.clone(), "main".into())));
+            for e in room.epics.iter().filter(|e| !e.archived) {
+                let last = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(e.id.as_str())).map(crate::msg_ms).max();
+                fill.push((crate::row_at(last, e.last, e.created, None), (room.room_id.clone(), e.id.clone())));
+            }
+            fill.sort_by(|a, b| b.0.cmp(&a.0));
+        }
+        let fill: Vec<Place> = fill.into_iter().map(|x| x.1).collect();
+        let now = live_ui::now_ms();
+        pick(&self.convos.recent, &fill, current.as_ref(), |r| self.knows_room(r), n)
+            .into_iter()
+            .map(|place| {
+                let rr = self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).chain(self.own_dm_ref.iter()).find(|r| r.room_id == place.0);
+                let room = self.room.iter().chain(self.cache.list()).find(|r| r.room_id == place.0);
+                let room_title = room.map(|r| r.title.clone()).filter(|t| !t.is_empty()).or_else(|| rr.map(|r| r.title.clone())).unwrap_or_default();
+                let main = place.1 == "main";
+                let title = if main {
+                    room_title.clone()
+                } else {
+                    room.and_then(|r| r.epics.iter().find(|e| e.id == place.1)).map_or_else(|| i18n::tr("Thread").to_string(), |e| e.title.clone())
+                };
+                let thread = (!main).then_some(place.1.as_str());
+                let last = room
+                    .and_then(|r| r.messages.iter().filter(|m| m.epic_id.as_deref() == thread && !m.deleted && !m.text.is_empty()).max_by_key(|m| m.id))
+                    .map(|m| {
+                        let (name, email) = crate::person(&m.from);
+                        let who = if email == self.me && !m.by_agent {
+                            i18n::tr("Você").to_string()
+                        } else if m.by_agent {
+                            m.from_agent.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| "agent".into())
+                        } else {
+                            name
+                        };
+                        (who, crate::inbox::preview(&crate::display_text(&m.text)), crate::msg_ms(m))
+                    })
+                    // a room not in memory: /api/me's newest line of the room, for its chat
+                    .or_else(|| rr.filter(|r| main && !r.last_text.is_empty()).map(|r| (r.last_by_name.clone(), r.last_text.clone(), 0)));
+                let unread = room.and_then(|r| r.live.as_ref()).is_some_and(|l| l.unread.contains(&place.1))
+                    || (main && room.is_none() && rr.is_some_and(|r| r.unread.is_some()));
+                Row {
+                    title,
+                    room_title,
+                    icon: rr.and_then(|r| r.icon),
+                    last,
+                    unread,
+                    // /api/me says which room an agent works in, not which thread: its chat, or a thread marked doing
+                    working: rr.is_some_and(|r| r.busy_until > now)
+                        && (main || room.and_then(|r| r.epics.iter().find(|e| e.id == place.1)).is_some_and(|e| e.status == "doing")),
+                    place,
+                }
+            })
+            .collect()
+    }
+
+    /// The section, at the top of `ui` (the sidebar's list): a header and up to 3 slots; its hover panel. Returns its
+    /// height (0 when the flag is off or there is nothing to show).
+    pub(crate) fn active_convos(&mut self, ui: &mut egui::Ui, p: &Palette) -> f32 {
+        if !self.convos.enabled() {
+            return 0.0;
+        }
+        let rows = self.convo_rows(PANEL);
+        if rows.is_empty() {
+            return 0.0;
+        }
+        let ptr = egui::CursorIcon::PointingHand;
+        let w = ui.available_width();
+        let top = ui.cursor().top();
+        let (head, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+        ui.painter().text(pos2(head.left() + 16.0, head.center().y + 1.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas ativas"), ds::font(12.0, ds::weight::MEDIUM), p.muted_fg);
+        let mut go = None;
+        for (i, r) in rows.iter().take(SLOTS).enumerate() {
+            let (cell, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+            let row = cell.shrink2(vec2(8.0, 0.0));
+            if resp.hovered() {
+                ui.painter().rect_filled(row, radius::LG, p.sidebar_accent);
+            }
+            let tile = Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), Vec2::splat(20.0));
+            crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.room_title, radius::SM, r.icon.map(|v| (r.place.0.as_str(), v)));
+            let end = row.right() - if r.unread || r.working { 22.0 } else { 8.0 };
+            let f = if r.unread { ds::body(ds::weight::SEMIBOLD) } else { ds::body(ds::weight::REGULAR) };
+            let mut job = egui::text::LayoutJob::single_section(r.title.clone(), egui::TextFormat::simple(f, p.foreground));
+            job.wrap = egui::text::TextWrapping::truncate_at_width(end - (tile.right() + 10.0));
+            let g = ui.painter().layout_job(job);
+            ui.painter().galley(pos2(tile.right() + 10.0, row.center().y - g.size().y / 2.0), g, p.foreground);
+            if r.working {
+                ui.painter().text(pos2(row.right() - 14.0, row.center().y), egui::Align2::CENTER_CENTER, "✻", ds::body(ds::weight::REGULAR), p.success);
+            } else if r.unread {
+                ui.painter().circle_filled(pos2(row.right() - 14.0, row.center().y), 4.0, p.brand);
+            }
+            self.hits.insert(format!("convos_slot_{i}"), row);
+            if resp.on_hover_cursor(ptr).clicked() {
+                go = Some(r.place.clone());
+            }
+        }
+        ui.add_space(6.0);
+        let section = Rect::from_min_max(pos2(head.left(), top), pos2(head.right(), ui.cursor().top()));
+        self.hits.insert("convos_section".into(), section);
+        if let Some(g) = self.convos_panel(ui.ctx(), section, &rows, p).or(go) {
+            self.open_room_at(&g.0, &g.1);
+        }
+        section.height()
+    }
+
+    /// The hover panel: opens after the pointer rests on the section a moment, stays while it moves into the panel,
+    /// closes on leave, Esc or a click on a row (which returns that place).
+    fn convos_panel(&mut self, ctx: &egui::Context, section: Rect, rows: &[Row], p: &Palette) -> Option<Place> {
+        let (at_id, rect_id, shut_id) = (egui::Id::new("convos_since"), egui::Id::new("convos_panel_rect"), egui::Id::new("convos_shut"));
+        let held = std::env::var("DECO_ACTIVE_CONVOS").is_ok_and(|v| v == "hover");
+        let (t, hover, esc) = ctx.input(|i| (i.time, i.pointer.hover_pos(), i.key_pressed(egui::Key::Escape)));
+        let last: Option<Rect> = ctx.data(|d| d.get_temp(rect_id));
+        // the panel's rect grown by the gap to the sidebar: the pointer crosses it without closing
+        let inside = hover.is_some_and(|q| section.contains(q) || last.is_some_and(|r| r.expand(12.0).contains(q)));
+        let since = if inside { Some(ctx.data(|d| d.get_temp::<f64>(at_id)).unwrap_or(t)) } else { None };
+        let mut shut = inside && ctx.data(|d| d.get_temp::<bool>(shut_id)).unwrap_or(false);
+        ctx.data_mut(|d| {
+            match since {
+                Some(s) => {
+                    d.insert_temp(at_id, s);
+                }
+                None => {
+                    d.remove::<f64>(at_id);
+                }
+            }
+            d.remove::<Rect>(rect_id);
+        });
+        let wait = 0.35;
+        let open = held || (!shut && since.is_some_and(|s| t - s >= wait));
+        if !open {
+            if let Some(s) = since.filter(|_| !shut) {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64((wait - (t - s)).max(0.0) + 0.01));
+            }
+            ctx.data_mut(|d| d.insert_temp(shut_id, shut));
+            return None;
+        }
+        let now = live_ui::now_ms();
+        let mut go = None;
+        // beside the sidebar (its 1 pt hairline + a gap), level with the section
+        let at = pos2(section.right() + 10.0, section.top());
+        let area = egui::Area::new(egui::Id::new("convos_panel")).order(egui::Order::Foreground).fixed_pos(at).show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.popover)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(radius::SURFACE)
+                .inner_margin(6.0)
+                .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(20) })
+                .show(ui, |ui| {
+                    let w = 340.0;
+                    ui.set_width(w);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                    let (h, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+                    ui.painter().text(pos2(h.left() + 8.0, h.top() + 14.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas ativas"), ds::font(12.0, ds::weight::REGULAR), p.muted_fg);
+                    for (i, r) in rows.iter().enumerate() {
+                        let (cell, resp) = ui.allocate_exact_size(vec2(w, 66.0), Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(cell, radius::MD, p.accent);
+                        }
+                        let tile = Rect::from_min_size(cell.min + vec2(8.0, 9.0), Vec2::splat(28.0));
+                        crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.room_title, radius::MD, r.icon.map(|v| (r.place.0.as_str(), v)));
+                        let x = tile.right() + 10.0;
+                        // line 1: the thread, its room (when it is a thread), when
+                        let when = r.last.as_ref().filter(|l| l.2 > 0).map(|l| crate::short_ago(l.2, now)).unwrap_or_default();
+                        let wg = ui.painter().layout_no_wrap(when, ds::meta(), p.muted_fg);
+                        let wx = cell.right() - 8.0 - wg.size().x;
+                        let mut job = egui::text::LayoutJob::default();
+                        job.append(&r.title, 0.0, egui::TextFormat::simple(ds::body(ds::weight::SEMIBOLD), p.foreground));
+                        if r.place.1 != "main" && !r.room_title.is_empty() {
+                            job.append(&format!(" · {}", r.room_title), 0.0, egui::TextFormat::simple(ds::body(ds::weight::REGULAR), p.muted_fg));
+                        }
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(wx - 8.0 - x);
+                        let g = ui.painter().layout_job(job);
+                        ui.painter().galley(pos2(x, cell.top() + 8.0), g, p.foreground);
+                        ui.painter().galley(pos2(wx, cell.top() + 10.0), wg, p.muted_fg);
+                        // lines 2–3: who: the latest line (two lines at most), or the agent at work
+                        let mut job = egui::text::LayoutJob::default();
+                        if r.working {
+                            job.append(&format!("✻ {}  ", i18n::tr("trabalhando")), 0.0, egui::TextFormat::simple(ds::meta(), p.success));
+                        }
+                        match &r.last {
+                            Some((who, text, _)) => {
+                                if !who.is_empty() {
+                                    job.append(&format!("{who}: "), 0.0, egui::TextFormat::simple(ds::meta(), p.foreground));
+                                }
+                                job.append(text, 0.0, egui::TextFormat::simple(ds::meta(), p.muted_fg));
+                            }
+                            None => job.append(i18n::tr("Abra para carregar"), 0.0, egui::TextFormat::simple(ds::meta(), p.muted_fg)),
+                        }
+                        job.wrap = egui::text::TextWrapping { max_width: cell.right() - 8.0 - x, max_rows: 2, break_anywhere: false, overflow_character: Some('…') };
+                        let g = ui.painter().layout_job(job);
+                        ui.painter().galley(pos2(x, cell.top() + 28.0), g, p.foreground);
+                        self.hits.insert(format!("convos_row_{i}"), cell);
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            go = Some(r.place.clone());
+                        }
+                    }
+                });
+        });
+        let rect = area.response.rect;
+        self.hits.insert("convos_panel".into(), rect);
+        shut |= go.is_some() || (esc && !held);
+        ctx.data_mut(|d| {
+            d.insert_temp(rect_id, rect);
+            d.insert_temp(shut_id, shut);
+        });
+        go
+    }
+}
+
+/// The account menu's Experimentos: a switch per local experiment (this one, for now).
+pub fn flag_ui(on: &mut bool, ui: &mut egui::Ui, p: &Palette, hits: &mut crate::probe::Hits) {
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(i18n::tr("Experimentos")).size(12.0).color(p.muted_fg));
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(r, radius::SM, p.sidebar_accent);
+    }
+    ui.painter().text(pos2(r.left() + 4.0, r.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Conversas ativas"), egui::FontId::proportional(14.0), p.foreground);
+    let sw = Rect::from_min_size(pos2(r.right() - 36.0, r.center().y - 9.0), vec2(32.0, 18.0));
+    crate::people::switch(ui.painter(), sw, *on, true, p);
+    hits.insert("flag_active_convos".into(), r);
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        *on = !*on;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pl(r: &str, t: &str) -> Place {
+        (r.into(), t.into())
+    }
+
+    #[test]
+    fn touch_keeps_room_and_thread_newest_first() {
+        let mut v = vec![];
+        touch(&mut v, "a", "main");
+        touch(&mut v, "a", "e1");
+        touch(&mut v, "b", "main");
+        touch(&mut v, "a", "main");
+        // the same room twice: its chat and its thread are two conversations
+        assert_eq!(v, vec![pl("a", "main"), pl("b", "main"), pl("a", "e1")]);
+    }
+
+    #[test]
+    fn pick_skips_current_and_unknown_then_fills() {
+        let recent = vec![pl("a", "main"), pl("gone", "main"), pl("b", "e2"), pl("a", "e1")];
+        let fill = vec![pl("a", "e1"), pl("a", "e9")];
+        let known = |r: &str| r != "gone";
+        let cur = pl("a", "main");
+        assert_eq!(pick(&recent, &fill, Some(&cur), known, 3), vec![pl("b", "e2"), pl("a", "e1"), pl("a", "e9")]);
+        assert_eq!(pick(&recent, &fill, Some(&cur), known, 2), vec![pl("b", "e2"), pl("a", "e1")]);
+        assert!(pick(&[], &[], None, known, 3).is_empty());
+    }
+}
