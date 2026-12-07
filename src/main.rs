@@ -7268,7 +7268,7 @@ mod tests {
         assert_eq!(count[3], super::Count::Text("1/1".into()), "already done: nothing left to mark");
         let action: Vec<Option<super::RowAction>> = rows.iter().map(super::row_action).collect();
         assert_eq!(action[0], Some(super::RowAction::Done), "hover: mark done");
-        assert_eq!(action[1], None, "the ✓ under the time is already there");
+        assert_eq!(action[1], None, "complete: no icon on hover, not in place of the time nor beside the count; the green 7/7 alone marks it done");
         assert_eq!(action[2], Some(super::RowAction::Done));
         assert_eq!(action[3], Some(super::RowAction::Reopen), "Done: reopen");
         assert_eq!(action[4], None, "archived: a status does not bring it back");
