@@ -1028,7 +1028,8 @@ impl App {
             msg_content_h: 0.0,
             open_notices: HashSet::new(),
             hits: Hits::new(),
-            probe: Probe::from_env(),
+            // traffic_lights (mac.rs `lights_probe`) runs on its own: the probe loop repaints every frame
+            probe: Probe::from_env().filter(|p| p.name != "traffic_lights"),
             frames_loaded: 0,
             switch: None,
             switch_step: 0,
@@ -3134,7 +3135,12 @@ impl App {
         }
         self.browser_frame();
         #[cfg(target_os = "macos")]
-        mac::place_traffic_lights();
+        {
+            mac::place_traffic_lights();
+            if std::env::var("DECO_PROBE").is_ok_and(|p| p == "traffic_lights") {
+                mac::lights_probe();
+            }
+        }
         self.rail(ui, &p);
         // The room is a rounded card on the chrome colour, 7 px from the top and 6 from the right and bottom (web).
         let full = ui.available_rect_before_wrap();

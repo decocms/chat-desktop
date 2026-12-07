@@ -1,6 +1,6 @@
 [package]
 name = "deco-chat-desktop"
-version = "1.11.25"
+version = "1.11.26"
 license = "MIT"
 edition = "2024"
 
@@ -45,7 +45,10 @@ calls = ["dep:libwebrtc", "dep:tokio", "dep:tokio-stream"]
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication", "NSView", "NSApplication", "NSDockTile", "NSSound", "NSScreen", "NSColor", "NSColorSpace", "NSButton", "NSControl", "NSWorkspace", "NSAccessibility"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSURL", "NSString", "NSGeometry", "NSBundle", "NSError"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSURL", "NSString", "NSGeometry", "NSBundle", "NSError", "NSNotification", "NSOperation"] }
+# The main queue (mac.rs place_traffic_lights puts the window's buttons back after AppKit's layout). Already in the
+# tree through glutin; no new crate.
+dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 # Banners (src/notify.rs, mac.rs): UNUserNotificationCenter, the one non-deprecated macOS API with a click callback.
 # The same objc2 0.6 family as above (bindings only, no new transitive crate); mac-notification-sys / notify-rust
 # compile Objective-C with the deprecated NSUserNotification and only report a click by blocking a thread.
