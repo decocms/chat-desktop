@@ -3246,7 +3246,7 @@ impl App {
         }
         if let Some(href) = md::take_click() {
             match href.strip_prefix(md::DM_HREF) {
-                // a mention's click or its card's "Mandar mensagem": your DM with them (not with yourself)
+                // a mention card's "Mandar mensagem": your DM with them (not with yourself)
                 Some(email) => {
                     if email != self.me_email() {
                         self.open_dm(email);
@@ -5072,7 +5072,7 @@ impl App {
         };
         let names = panels::names(&room);
         md::set_mentions(&room.members, &names, &self.me); // who an @tag in the messages below names
-        // whom a mention link names, and whether its click opens a DM (as the author's photo does)
+        // whom a mention link names, and whether its card's "Mandar mensagem" can open a DM
         let no_uids = HashMap::new();
         md::set_ids(room.live.as_ref().map_or(&no_uids, |l| &l.uids), self.live && !self.nav.busy);
         md::set_epics(room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
