@@ -195,6 +195,25 @@ pub fn room_files(room: &Room) -> Vec<Value> {
     out
 }
 
+/// An audio's file line, "name · size" in 12 pt on one line: a long name is cut with "…" so the size still shows in
+/// `w`. The text drawn, and whether it was cut.
+fn caption(ui: &egui::Ui, name: &str, size: &str, w: f32, color: Color32) -> (std::sync::Arc<egui::Galley>, bool) {
+    let line = |t: String| ui.fonts_mut(|fo| fo.layout_no_wrap(t, FontId::proportional(12.0), color));
+    let g = line(format!("{name} · {size}"));
+    if g.size().x <= w {
+        return (g, false);
+    }
+    // ponytail: one layout per char dropped (egui caches them across frames); a binary search if names get long
+    let mut cut = name.trim_end().to_string();
+    loop {
+        cut.pop();
+        let g = line(format!("{}… · {size}", cut.trim_end()));
+        if g.size().x <= w || cut.is_empty() {
+            return (g, true);
+        }
+    }
+}
+
 fn is_image(f: &Value) -> bool {
     files::is_image(f)
 }
@@ -1744,11 +1763,15 @@ impl App {
                     ui.ctx().request_repaint_after(Duration::from_millis(250));
                 }
             }
-            // the file's line: name · KB (text-xs, underlined at 35 %, full on hover), a download
-            let label = format!("{} · {}", f["name"].as_str().unwrap_or(""), f["size"].as_f64().map(files::kb).unwrap_or_default());
-            let g = ui.painter().layout(label, FontId::proportional(12.0), p.foreground, w);
+            // the file's line: name · KB (text-xs, underlined at 35 %, full on hover), a download; one line cut with "…"
+            // at the player's width, whole on hover (wrapped in a 16 pt row, its 2nd line ran under the underline and
+            // into the text below)
+            let (name, size) = (f["name"].as_str().unwrap_or(""), f["size"].as_f64().map(files::kb).unwrap_or_default());
+            let label = format!("{name} · {size}");
+            let (g, cut) = caption(ui, name, &size, w, p.foreground);
             let (lr, lresp) = ui.allocate_exact_size(vec2(g.size().x, 16.0), Sense::click());
             let lresp = lresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let lresp = if cut { lresp.ds_tooltip(label.as_str()) } else { lresp };
             let under = if lresp.hovered() { p.foreground } else { p.foreground.gamma_multiply(0.35) };
             ui.painter().galley(pos2(lr.left(), lr.center().y - g.size().y / 2.0), g, p.foreground);
             ui.painter().hline(lr.x_range(), lr.bottom() + 1.0, Stroke::new(1.0, under));
@@ -2193,6 +2216,19 @@ fn paint_cover(ui: &egui::Ui, t: &TextureHandle, r: egui::Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_audio_caption_is_one_line_cut_at_the_player() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let (long, cut) = caption(ui, "WhatsApp Audio 2026-12-07 at 11.48.44.opus", "2.5 MB", 200.0, Color32::WHITE);
+            assert_eq!(long.rows.len(), 1, "one line, never two in the 16 pt row");
+            assert!(cut && long.size().x <= 200.0 && long.text().starts_with("WhatsApp") && long.text().ends_with("… · 2.5 MB"), "{:?}", long.text());
+            let (short, cut) = caption(ui, "nota.m4a", "22 KB", 300.0, Color32::WHITE);
+            assert!(!cut && short.text() == "nota.m4a · 22 KB");
+        });
+        out.textures_delta.clear();
+    }
 
     /// The texts painted in a pass, with their centres.
     fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Pos2)> {
