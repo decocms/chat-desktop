@@ -6217,10 +6217,22 @@ fn tasks_slot(doc: &str) -> String {
         let t = l.trim_start();
         t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") || t.split_once(". ").is_some_and(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
     };
+    // a fence's lines (its ``` lines too) are code, never a paragraph or the marker: the web looks for its first `p`
+    // node, and a slot put inside a ```card fence broke the card's JSON (drawn as code)
+    let mut open = false;
+    let code: Vec<bool> = lines
+        .iter()
+        .map(|l| {
+            let f = l.trim_start().starts_with("```");
+            let c = open || f;
+            open ^= f;
+            c
+        })
+        .collect();
     let mut out: Vec<&str> = vec![];
-    let marker = lines.iter().position(|l| {
+    let marker = lines.iter().enumerate().position(|(i, l)| {
         let t = l.trim().to_lowercase();
-        t == "## tarefas" || t == "[[tarefas]]"
+        !code[i] && (t == "## tarefas" || t == "[[tarefas]]")
     });
     if let Some(i) = marker {
         out.extend(&lines[..i]);
@@ -6240,7 +6252,7 @@ fn tasks_slot(doc: &str) -> String {
     let mut in_par = false;
     for (i, l) in lines.iter().enumerate() {
         let t = l.trim();
-        let plain = !t.is_empty() && !t.starts_with('#') && !item(l) && !t.starts_with("```") && !t.starts_with('>') && !t.starts_with('|');
+        let plain = !code[i] && !t.is_empty() && !t.starts_with('#') && !item(l) && !t.starts_with('>') && !t.starts_with('|');
         if in_par && !plain {
             out.extend(&lines[..i]);
             out.push(TASKS_SLOT);
@@ -7262,6 +7274,15 @@ mod tests {
         assert_eq!(s("# T\n\n## Tarefas\n\n- [ ] a\n- b\n\n## Fim"), "# T\n\n@\n\n## Fim");
         assert_eq!(s("oi\n[[tarefas]]\nfim"), "oi\n@\nfim");
         assert_eq!(s("# só título"), "# só título\n@");
+        // a ```card right under the title (the doc "Nome: alternativas a Safadex"): the slot goes after the first
+        // paragraph outside it, and the card's JSON stays whole
+        let card = r#"{"root":"c","elements":{"c":{"type":"Card","props":{"title":"20 nomes","subtitle":"…"},"children":["t"]},"t":{"type":"Table","props":{"headers":["Nome","Ideia"],"rows":[
+["Ownly","só seu"]]}}}}"#;
+        let doc = format!("# Nome\n\n```card\n{card}\n```\n\nTexto.\n\n## Fim");
+        assert_eq!(s(&doc), format!("# Nome\n\n```card\n{card}\n```\n\nTexto.\n@\n\n## Fim"));
+        let src = s(&doc).split("```card\n").nth(1).and_then(|r| r.split("```").next()).unwrap().to_string();
+        assert!(crate::native_app::doc_card(&src).is_some(), "the card still reads: {src}");
+        assert_eq!(s("```\n## Tarefas\n```\nfim"), "```\n## Tarefas\n```\nfim\n@");
     }
     use chrono::{Local, NaiveDate, TimeZone};
 
