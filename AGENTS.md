@@ -394,7 +394,9 @@ In this repo:
   (a tile's middle half = together, its quarters = before/after; inside an open folder's box = among its rooms) and the
   `POST /api/rail` body (the whole rail). folders.rs draws it: closed, a 36 pt tile in sidebar-accent with the first four
   rooms 2×2 (12 pt marks) and their signals summed (news pill, red number, call); open, a 48 pt block (rounded 16,
-  sidebar-accent) with the folder icon in its tint over its rooms, 200 ms open/close. Click toggles (open ids per device:
+  sidebar-accent) with the folder icon in its tint over its rooms, 200 ms open/close; open, the head shows no signals and
+  each room its own, as a loose room's (its pill on the rail's edge, outside the block: the block clips only above and
+  below, `folder_clip`, as the web's list is `overflow-visible`). Click toggles (open ids per device:
   eframe storage `rail_open`, the web's localStorage); right click: Marcar pasta como lida (`POST /api/books/<id>/read`
   each), Configurações da pasta… (name + 7 swatches → `POST /api/rail/folders/<id>`), Mover ▸ up/down, Fechar todas as
   pastas. A room's right click (room_menu.rs) has Mover ▸ up/down / each folder / Nova pasta / Tirar da pasta. Drag any tile: it
@@ -404,7 +406,8 @@ In this repo:
   (src/index.ts), so a change on the web or another device re-reads /api/me here, and vice versa. `App::rooms` is kept
   in the rail's flat order (folder rooms included: the switcher, the menu bar panel), the folders go in the `cache`
   (`folders`, serde default: an older cache or server without folders = the rail as before). `DECO_RAIL_OPEN=all` opens
-  every folder (screenshots); `bun bench/folders.ts` seeds a folder on the reference, captures web | desktop and runs
+  every folder (screenshots); `bun bench/folders.ts` seeds a folder on the reference (a person's line in its second room: news,
+  the pill on the closed folder and on that room when open), captures web | desktop and runs
   `DECO_PROBE=write_rail_folder` (drag the first lone room onto the first folder, checked on the server's /api/me).
 - `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
   TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the

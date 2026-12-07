@@ -89,6 +89,13 @@ fn signals(rooms: &[&RoomRef]) -> RoomRef {
     RoomRef { unread, waits: rooms.iter().map(|r| r.waits).sum(), call: (!names.is_empty()).then(|| names.join(", ")), ..Default::default() }
 }
 
+/// Where an open folder's rooms may paint: the block's height (they slide in and out of it while it opens or closes),
+/// the rail's whole width. Clipped to the block's 48 pt, each room's marks on the rail's edge (its unread pill, the
+/// current bar) were cut off: the web's list is `overflow-visible` once open, so RailPill's `-left-4` shows.
+fn folder_clip(block: Rect, outer: Rect) -> Rect {
+    Rect::from_x_y_ranges(outer.x_range(), block.y_range()).intersect(outer)
+}
+
 fn folder_name(f: Option<&rail::Folder>) -> String {
     f.and_then(|f| f.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| tr("Pasta").into())
 }
@@ -175,7 +182,7 @@ impl App {
                     }
                     // its rooms, under the head, clipped to the block while it opens or closes
                     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(block));
-                    inner.set_clip_rect(block.intersect(ui.clip_rect()));
+                    inner.set_clip_rect(folder_clip(block, ui.clip_rect()));
                     inner.set_opacity(t);
                     for (k, r) in members.iter().enumerate() {
                         let tile = Rect::from_center_size(pos2(row.center().x, head.bottom() + 28.0 + 46.0 * k as f32), Vec2::splat(36.0));
@@ -524,5 +531,30 @@ impl App {
             self.rail_ui.open.extend(folders.iter().map(|f| f.id.clone()));
         }
         self.folders = folders;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A room inside an open folder keeps its unread pill (and the current bar), drawn on the rail's edge outside the
+    /// folder's 48 pt block, like a loose room's; the clip still hides what is above or below the block.
+    #[test]
+    fn an_open_folders_rooms_keep_their_edge_marks() {
+        let rail = Rect::from_min_size(pos2(0.0, 0.0), vec2(RAIL_W, 800.0));
+        let row = Rect::from_min_size(pos2(0.0, 100.0), vec2(RAIL_W, 36.0 + 12.0 + 46.0 * 2.0));
+        let block = Rect::from_min_size(pos2(row.center().x - 24.0, row.top()), vec2(48.0, row.height()));
+        let clip = folder_clip(block, rail);
+        let tile = Rect::from_center_size(pos2(row.center().x, row.top() + 6.0 + 36.0 + 28.0), Vec2::splat(36.0));
+        // live_ui::rail_badges' pill and rail_room's bar, at the row's left edge
+        let pill = Rect::from_min_size(pos2(row.left(), tile.center().y - 4.0), vec2(4.0, 8.0));
+        let bar = Rect::from_min_size(pos2(row.left(), tile.center().y - 12.0), vec2(3.0, 24.0));
+        assert!(clip.contains_rect(pill) && clip.contains_rect(bar), "{clip:?} cuts {pill:?}");
+        assert!(!block.contains_rect(pill), "the pill sits outside the block");
+        assert_eq!((clip.top(), clip.bottom()), (block.top(), block.bottom()));
+        // inside a scrolled rail, never past what the rail itself shows
+        let scrolled = Rect::from_min_max(pos2(0.0, 150.0), pos2(RAIL_W, 800.0));
+        assert_eq!(folder_clip(block, scrolled).top(), 150.0);
     }
 }
