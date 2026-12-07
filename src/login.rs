@@ -34,8 +34,11 @@ pub struct State {
 /// The brand pictures from the Figma frame, decoded once per context.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Art {
-    /// The deco mark (lime on green), 192 px for a 48 pt slot.
+    /// The deco mark, positive (lime in a green outline): on white. 192 px for a 48 pt slot.
     Logo,
+    /// The negative mark (green in a lime outline, Figma `deco logo` name=d, type=outline, color=negative): on the
+    /// green and on dark surfaces.
+    LogoNegative,
     /// The bolt over the green, the frame's right side (1477 × 1800, 2×).
     Bolt,
     /// Dex, the capybara, cut as the frame shows him (1330 × 566, 2×).
@@ -46,6 +49,7 @@ impl Art {
     fn bytes(self) -> &'static [u8] {
         match self {
             Art::Logo => include_bytes!("../assets/onboarding/logo.png"),
+            Art::LogoNegative => include_bytes!("../assets/onboarding/logo-negative.png"),
             Art::Bolt => include_bytes!("../assets/onboarding/bolt.png"),
             Art::Dex => include_bytes!("../assets/onboarding/dex.webp"),
         }
@@ -54,6 +58,7 @@ impl Art {
     fn name(self) -> &'static str {
         match self {
             Art::Logo => "onboarding-logo",
+            Art::LogoNegative => "onboarding-logo-negative",
             Art::Bolt => "onboarding-bolt",
             Art::Dex => "onboarding-dex",
         }
@@ -125,11 +130,11 @@ impl Issue {
     /// The pill's words.
     pub fn message(self) -> &'static str {
         match self {
-            Issue::Offline => tr("Não conseguimos falar com o deco.chat. Confira sua internet."),
-            Issue::Cancelled => tr("O login foi cancelado no navegador."),
-            Issue::TimedOut => tr("O login no navegador demorou demais e expirou."),
-            Issue::Server => tr("O deco.chat não respondeu como devia. Tente em instantes."),
-            Issue::Unknown => tr("Não deu pra entrar agora."),
+            Issue::Offline => tr("Não consegui conectar ao deco.chat. Confira sua internet."),
+            Issue::Cancelled => tr("Você cancelou o login no navegador."),
+            Issue::TimedOut => tr("O login no navegador expirou."),
+            Issue::Server => tr("O deco.chat está com problema agora. Tente daqui a pouco."),
+            Issue::Unknown => tr("Não deu pra entrar."),
         }
     }
 }
@@ -179,7 +184,9 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
     painter.rect_filled(card, 24.0, p.card);
     let x = card.left() + pad_x;
     let mut y = card.top() + pad_y;
-    painter.image(art(&ctx, Art::Logo).id(), Rect::from_min_size(pos2(x, y), Vec2::splat(48.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    // the positive mark on the white card, the negative one on the dark card
+    let mark = if ds::is_dark(&ctx) { Art::LogoNegative } else { Art::Logo };
+    painter.image(art(&ctx, mark).id(), Rect::from_min_size(pos2(x, y), Vec2::splat(48.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     y += 48.0 + gap;
     painter.text(pos2(x, y + 16.0), Align2::LEFT_CENTER, tr("Boas-vindas ao deco.chat"), ds::font(24.0, weight::MEDIUM), p.foreground);
     y += 32.0 + 8.0;
@@ -242,7 +249,7 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
         }
         if let Some(raw) = raw {
             let rr = Rect::from_min_size(pos2(tx, fr.bottom() + 8.0), raw.size());
-            ui.interact(rr, Id::new("login_raw"), Sense::hover()).ds_tooltip(tr("O erro como veio, pra quem for te ajudar."));
+            ui.interact(rr, Id::new("login_raw"), Sense::hover()).ds_tooltip(tr("O erro original, pra mandar pra quem for te ajudar."));
             painter.galley(rr.min, raw, p.muted_fg);
         }
     }

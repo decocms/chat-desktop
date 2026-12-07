@@ -4067,7 +4067,7 @@ impl App {
                             if m.item(ds::menu::Item::new(i18n::tr("Abrir o guia")).icon(Icon::BookOpen)).clicked() {
                                 help = Some(false);
                             }
-                            if m.item(ds::menu::Item::new(i18n::tr("Fazer o tour do app")).icon(Icon::Target)).clicked() {
+                            if m.item(ds::menu::Item::new(i18n::tr("Ver o tour")).icon(Icon::Target)).clicked() {
                                 help = Some(true);
                             }
                         });

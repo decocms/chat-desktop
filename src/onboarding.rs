@@ -5,20 +5,22 @@
 //!    shared/schemas.ts; agent names are taken, shared/agentNames.ts). Saved with the web's routes: `POST /api/me
 //!    {name}` and `POST /api/me/handle {handle}` (409 `taken`, 400 `invalid`). The server has no "is it free?"
 //!    route, so a taken @ shows when Continuar saves it.
-//! 2. **Salas** (Pular): the rooms open to your company that you did not join (`GET /api/org/rooms`, as the rail's
-//!    "Salas da empresa", company.rs), several picked at once and joined on Continuar (`POST /api/books/<id>/request`);
-//!    with no room of your own, a field to create the first one (`POST /api/books/start {text}`, "Nova sala"'s).
-//!    Skipped when there is nothing to join and you have rooms already.
+//! 2. **Salas**: the rooms open to your company that you did not join (`GET /api/org/rooms`, as the rail's
+//!    "Salas da empresa", company.rs), all of them in a tall list with a search; each row's Entrar joins at once
+//!    (`POST /api/books/<id>/request`), the room goes on the rail and the row says "Na sala". "Criar uma sala" opens
+//!    a field to start one (`POST /api/books/start {text}`, "Nova sala"'s). Skipped when there is nothing to join and
+//!    you have rooms already.
 //! 3. **Tour**: a spotlight over each area of the app (the cube's inbox, the rooms, the room's topics, the composer,
 //!    the doc, Nova sala, Buscar, the guide) with a card beside it; stops that are not on screen are passed.
 //!
 //! Finished or skipped, it is kept per account (eframe storage `onboarding`, not an account key: signing out keeps
-//! it); the rail's 📖 menu has "Fazer o tour do app" to see the tour again. It starts after a login made in this
+//! it); the rail's 📖 menu has "Ver o tour" to see the tour again. It starts after a login made in this
 //! window (an update never shows it to someone already signed in) and only in a normal launch; `DECO_ONBOARDING=
-//! welcome|taken|rooms[:<id>,…]|tour|tour:<n>` opens a step in a scripted run (screenshots).
+//! welcome|taken|rooms[:<id>,…][@<scroll>]|tour|tour:<n>` opens a step in a scripted run (screenshots).
 
 use crate::App;
 use crate::Cmd;
+use crate::api::RoomRef;
 use crate::company::{OrgRoom, corporate_domain};
 use crate::ds::button::{Button, Size as BtnSize, Variant};
 use crate::ds::dialog::{self, Dialog};
@@ -34,7 +36,7 @@ use crate::theme::{Palette, mix};
 use egui::{Align2, Color32, Context, Id, Key, Order, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// eframe storage: email → how the onboarding ended.
 pub const KEY: &str = "onboarding";
@@ -171,6 +173,25 @@ fn clean_name(n: &str) -> Option<String> {
     (!n.is_empty() && n.chars().count() <= 60).then_some(n)
 }
 
+// ---- the rooms ----
+
+/// Where a room's Entrar is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Join {
+    Joining,
+    Joined,
+    Failed,
+}
+
+/// The rooms the search finds: every word of it in the title, without case or accents.
+pub fn matching<'a>(rooms: &'a [OrgRoom], search: &str) -> Vec<&'a OrgRoom> {
+    let words: Vec<String> = plain(search).split_whitespace().map(String::from).collect();
+    rooms.iter().filter(|r| {
+        let title = plain(&r.title);
+        words.iter().all(|w| title.contains(w.as_str()))
+    }).collect()
+}
+
 // ---- the tour ----
 
 pub struct Stop {
@@ -181,14 +202,14 @@ pub struct Stop {
 }
 
 pub const STOPS: [Stop; 8] = [
-    Stop { key: "rail_home", title: "Caixa de entrada", body: "O cubo junta o que espera por você em todas as salas: menções, pedidos e respostas dos agents." },
-    Stop { key: "rail_rooms", title: "Suas salas", body: "Cada quadrado é uma sala. Clique pra abrir; o botão direito tem mais opções, como pastas." },
-    Stop { key: "sidebar", title: "Os tópicos da sala", body: "Cada conversa vira um tópico, com dono e status. Os seus ficam em Meus." },
-    Stop { key: "composer", title: "Escreva aqui", body: "Mande uma mensagem pra sala. Use @ pra chamar uma pessoa ou um agent." },
-    Stop { key: "doc", title: "O doc da sala", body: "Um documento vivo que pessoas e agents escrevem juntos." },
-    Stop { key: "rail_new", title: "Nova sala", body: "Comece um projeto novo. Quem você citar é convidado." },
-    Stop { key: "rail_search", title: "Buscar", body: "Ache salas, mensagens e pessoas. Atalho: {key}K." },
-    Stop { key: "rail_guide", title: "Guia e tour", body: "O guia do deco.chat mora aqui, e este tour também, quando quiser ver de novo." },
+    Stop { key: "rail_home", title: "Caixa de entrada", body: "Menções, pedidos e respostas dos agents, de todas as salas, chegam aqui." },
+    Stop { key: "rail_rooms", title: "Suas salas", body: "Cada quadrado é uma sala. Clique com o botão direito pra editar, mover pra uma pasta ou arquivar." },
+    Stop { key: "sidebar", title: "Tópicos", body: "Cada assunto da sala vira um tópico, com dono e status." },
+    Stop { key: "composer", title: "Escreva aqui", body: "Sua mensagem vai pra sala toda. Com @, você chama uma pessoa ou um agent." },
+    Stop { key: "doc", title: "O doc da sala", body: "O que a sala decidiu fica escrito aqui. Pessoas e agents editam o mesmo doc." },
+    Stop { key: "rail_new", title: "Nova sala", body: "Um projeto novo começa aqui. Quem você citar recebe o convite." },
+    Stop { key: "rail_search", title: "Buscar", body: "Procure salas, mensagens e pessoas. Atalho: {key}K." },
+    Stop { key: "rail_guide", title: "Guia e tour", body: "Aqui ficam o guia do deco.chat e este tour, se quiser ver de novo." },
 ];
 
 /// Which stops are on screen this frame.
@@ -214,10 +235,17 @@ pub struct Onboarding {
     profile_asked: bool,
     busy: bool,
     error: Option<String>,
-    /// The company's rooms you can join (None: on their way).
+    /// The company's rooms you can join (None: on their way). Joined ones stay, marked in `joins`.
     rooms: Option<Vec<OrgRoom>>,
-    picked: BTreeSet<String>,
+    /// Each room's Entrar, by id.
+    joins: BTreeMap<String, Join>,
+    /// The rooms list's search.
+    search: String,
+    /// "Criar uma sala" opened the field.
+    creating: bool,
     new_room: String,
+    /// A scripted run's scroll of the rooms list (DECO_ONBOARDING `rooms:…@<px>`), used once.
+    scroll: Option<f32>,
     /// Frames the tour's stop has been off screen (passed after a few: a room may still be opening).
     missing: u32,
     /// DECO_ONBOARDING, until it ran.
@@ -280,7 +308,7 @@ impl App {
         }
     }
 
-    /// The rail's 📖 menu: "Fazer o tour do app".
+    /// The rail's 📖 menu: "Ver o tour".
     pub(crate) fn tour_again(&mut self) {
         let stops = stops_on(&self.hits);
         let first = stops.iter().position(|&on| on).unwrap_or(0);
@@ -336,31 +364,37 @@ impl App {
                 }
             }
             "onb_join" => {
-                self.onb.busy = false;
-                let v = match r {
-                    Ok(v) => v,
-                    Err(e) => {
-                        self.onb.error = Some(crate::outbox::readable(e));
-                        return;
+                // the job answers with the room either way (one job a row)
+                let Ok(v) = r else { return };
+                let Some(id) = v["id"].as_str().map(String::from) else { return };
+                if v["ok"].as_bool() == Some(true) {
+                    self.onb.joins.insert(id.clone(), Join::Joined);
+                    // on the rail now; /api/me brings the rest of it
+                    if let Some(room) = self.onb.rooms.as_ref().and_then(|rs| rs.iter().find(|r| r.id == id))
+                        && !self.rooms.iter().any(|r| r.room_id == id)
+                    {
+                        self.rooms.push(RoomRef { room_id: id.clone(), title: room.title.clone(), icon: room.icon, ..Default::default() });
                     }
-                };
-                let joined: Vec<String> = v["joined"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
-                if let Some(rooms) = &mut self.onb.rooms {
-                    rooms.retain(|r| !joined.contains(&r.id));
-                }
-                self.onb.picked.retain(|id| !joined.contains(id));
-                self.onb.new_room.clear();
-                self.tx.send(Cmd::Me).ok();
-                self.tx.send(Cmd::Inbox).ok();
-                if let Some(id) = v["created"].as_str().or(joined.first().map(String::as_str)) {
-                    let id = id.to_string();
-                    self.open_room(&id);
-                }
-                let failed = v["failed"].as_array().map_or(0, Vec::len);
-                if failed > 0 {
-                    self.onb.error = Some(if failed == 1 { tr("Não deu pra entrar em 1 sala. Tente de novo.").into() } else { trf("Não deu pra entrar em {n} salas. Tente de novo.", &[("n", &failed.to_string())]) });
+                    self.company.rooms.retain(|r| r.id != id);
+                    self.tx.send(Cmd::Me).ok();
+                    self.tx.send(Cmd::Inbox).ok();
                 } else {
-                    self.onboarding_go(Action::Continue);
+                    self.onb.joins.insert(id, Join::Failed);
+                }
+            }
+            "onb_create" => {
+                self.onb.busy = false;
+                match r {
+                    Ok(v) => {
+                        self.onb.new_room.clear();
+                        self.tx.send(Cmd::Me).ok();
+                        self.tx.send(Cmd::Inbox).ok();
+                        if let Some(id) = v["id"].as_str().map(String::from) {
+                            self.open_room(&id);
+                        }
+                        self.onboarding_go(Action::Continue);
+                    }
+                    Err(e) => self.onb.error = Some(crate::outbox::readable(e)),
                 }
             }
             _ => {}
@@ -395,25 +429,23 @@ impl App {
         });
     }
 
-    /// Continuar on the rooms: the picked rooms joined, the new one created.
-    fn onboarding_join(&mut self) {
-        let ids: Vec<String> = self.onb.picked.iter().cloned().collect();
+    /// A row's Entrar: that room, now.
+    fn onboarding_join(&mut self, id: String) {
+        self.onb.joins.insert(id.clone(), Join::Joining);
+        self.nav.jobs.write(Job::Write("onb_join"), Self::onb_origin(), move |pe| {
+            let ok = pe.api_post(&format!("/api/books/{id}/request"), json!({})).is_ok();
+            Ok(json!({ "id": id, "ok": ok }))
+        });
+    }
+
+    /// Continuar on the rooms: the room in the field created (if any), then the tour.
+    fn onboarding_create(&mut self) {
         let text = self.onb.new_room.trim().to_string();
-        if ids.is_empty() && text.is_empty() {
+        if text.is_empty() {
             return self.onboarding_go(Action::Continue);
         }
         (self.onb.busy, self.onb.error) = (true, None);
-        self.nav.jobs.write(Job::Write("onb_join"), Self::onb_origin(), move |pe| {
-            let (mut joined, mut failed) = (Vec::new(), Vec::new());
-            for id in ids {
-                match pe.api_post(&format!("/api/books/{id}/request"), json!({})) {
-                    Ok(_) => joined.push(id),
-                    Err(e) => failed.push(json!({ "id": id, "error": format!("{e:#}") })),
-                }
-            }
-            let created = if text.is_empty() { Value::Null } else { pe.api_post("/api/books/start", json!({ "text": text }))?["id"].clone() };
-            Ok(json!({ "joined": joined, "failed": failed, "created": created }))
-        });
+        self.nav.jobs.write(Job::Write("onb_create"), Self::onb_origin(), move |pe| pe.api_post("/api/books/start", json!({ "text": text })));
     }
 
     /// Once a frame, over everything: the step on screen.
@@ -427,8 +459,10 @@ impl App {
             self.onb.forced = None;
             match f.as_str() {
                 r if r.starts_with("rooms") => {
-                    // `rooms:<id>,<id>`: those already picked
-                    self.onb.picked = r.strip_prefix("rooms:").unwrap_or("").split(',').filter(|id| !id.is_empty()).map(String::from).collect();
+                    // `rooms:<id>,<id>@<px>`: those joined already, the list scrolled
+                    let (ids, scroll) = r.strip_prefix("rooms:").unwrap_or("").split_once('@').map_or((r.strip_prefix("rooms:").unwrap_or(""), None), |(i, s)| (i, s.parse().ok()));
+                    self.onb.joins = ids.split(',').filter(|id| !id.is_empty()).map(|id| (id.to_string(), Join::Joined)).collect();
+                    self.onb.scroll = scroll;
                     self.onboarding_start(Step::Rooms);
                 }
                 "taken" => {
@@ -453,41 +487,40 @@ impl App {
         let shown = Dialog::new("onb_welcome").alert().width(480.0).busy(self.onb.busy).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             banner(ui, 1);
-            ui.add_space(20.0);
-            let first = self.my_name.split_whitespace().next().unwrap_or("").to_string();
-            let title = if first.is_empty() { tr("Boas-vindas ao deco.chat").to_string() } else { trf("Boas-vindas, {name}!", &[("name", &first)]) };
-            heading(ui, &title, p);
-            ui.add_space(6.0);
-            para(ui, tr("O deco.chat é onde pessoas e agents trabalham juntos. Cada projeto vira uma sala, e o seu Claude entra pra ajudar."), p);
-            ui.add_space(14.0);
+            ui.add_space(24.0);
+            // no name yet: it is confirmed on this step
+            heading(ui, tr("Antes de começar"), p);
+            ui.add_space(10.0);
+            para(ui, tr("Aqui você trabalha com seu time e com os agents. Cada projeto ganha uma sala, e seu Claude trabalha nela com você."), p);
+            ui.add_space(16.0);
             for (icon, line) in [
-                (Icon::MessageCircle, tr("Salas com conversa, doc e tarefas")),
-                (Icon::AtSign, tr("Chame pessoas e agents com @")),
-                (Icon::Inbox, tr("O que espera por você chega na caixa de entrada")),
+                (Icon::MessageCircle, tr("Cada sala tem conversa, doc e tarefas")),
+                (Icon::AtSign, tr("Use @ pra chamar uma pessoa ou um agent")),
+                (Icon::Inbox, tr("O que precisa de você aparece na caixa de entrada")),
             ] {
                 feature(ui, icon, line, p);
             }
-            ui.add_space(20.0);
+            ui.add_space(24.0);
             input::label(ui, tr("Seu nome"));
             let name_bad = clean_name(&self.onb.name).is_none();
             let name_shown_bad = name_bad && !self.onb.name.is_empty();
-            let r = Input::new(&mut self.onb.name).id(Id::new("onb_name")).hint(tr("Como seus amigos te chamam?")).invalid(name_shown_bad).show(ui);
+            let r = Input::new(&mut self.onb.name).id(Id::new("onb_name")).hint(tr("Nome e sobrenome")).invalid(name_shown_bad).show(ui);
             if r.response.changed() {
                 self.onb.error = None;
             }
-            ui.add_space(14.0);
+            ui.add_space(16.0);
             input::label(ui, tr("Seu @"));
             let r = Input::new(&mut self.onb.handle).id(Id::new("onb_handle")).hint("ana-silva").invalid(self.onb.note.is_some()).show(ui);
             if r.response.changed() {
                 // the web clears its note as you type; an @ that can't be one says so at once
                 self.onb.note = check_handle(&self.onb.handle).err().filter(|n| *n == HandleNote::Invalid && !self.onb.handle.is_empty());
             }
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             let (help, color) = match self.onb.note {
                 Some(n) => (n.message().to_string(), p.destructive),
                 None => match check_handle(&self.onb.handle) {
-                    Ok(h) => (trf("Te chamam assim: @{handle}. Seu nome pode repetir; o @ é só seu.", &[("handle", &h)]), p.muted_fg),
-                    Err(_) => (tr("É como te chamam numa mensagem. Seu nome pode repetir; o @ é só seu.").to_string(), p.muted_fg),
+                    Ok(h) => (trf("Nas mensagens, te chamam de @{handle}. Esse @ é só seu.", &[("handle", &h)]), p.muted_fg),
+                    Err(_) => (tr("É como te chamam nas mensagens. Esse @ é só seu.").to_string(), p.muted_fg),
                 },
             };
             small(ui, &help, color);
@@ -521,38 +554,44 @@ impl App {
     // ---- 2. Salas ----
 
     fn rooms_step(&mut self, ctx: &Context, p: &Palette) {
-        let none_yet = self.rooms.is_empty();
-        let shown = Dialog::new("onb_rooms").alert().width(480.0).busy(self.onb.busy).show(ctx, |ui| {
+        // the list takes what the window leaves: tall on a tall window, never under five rows
+        let list_h = (ctx.content_rect().height() - 470.0).clamp(300.0, 520.0);
+        let shown = Dialog::new("onb_rooms").alert().width(520.0).busy(self.onb.busy).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             banner(ui, 2);
-            ui.add_space(20.0);
+            ui.add_space(24.0);
             let org = self.onb.rooms.clone();
             let domain = corporate_domain(&self.me).unwrap_or_default();
+            let has_org = org.as_ref().is_some_and(|r| !r.is_empty());
             match &org {
                 Some(rooms) if !rooms.is_empty() => {
-                    heading(ui, tr("Entre nas salas da sua empresa"), p);
-                    ui.add_space(6.0);
-                    para(ui, &trf("Estas salas estão abertas pra quem é da {domain}. Escolha quantas quiser.", &[("domain", &domain)]), p);
-                    ui.add_space(14.0);
-                    self.org_list(ui, rooms, p);
+                    heading(ui, tr("Salas da sua empresa"), p);
+                    ui.add_space(10.0);
+                    para(ui, &trf("Quem tem e-mail @{domain} pode entrar nestas salas. Entre nas que fazem sentido pra você.", &[("domain", &domain)]), p);
+                    ui.add_space(16.0);
+                    if rooms.len() > 6 {
+                        let _ = Input::new(&mut self.onb.search).id(Id::new("onb_room_search")).hint(tr("Buscar sala")).show(ui);
+                        ui.add_space(12.0);
+                    }
+                    self.org_list(ui, rooms, list_h, p);
                 }
                 Some(_) => {
                     heading(ui, tr("Sua primeira sala"), p);
-                    ui.add_space(6.0);
-                    para(ui, tr("Uma sala por projeto: conversa, doc e tarefas. Diga o que é e com quem; quem você citar é convidado."), p);
+                    ui.add_space(10.0);
+                    para(ui, tr("Conte o que é o projeto e com quem. Quem você citar recebe o convite."), p);
                 }
                 None => {
-                    heading(ui, tr("Salas"), p);
-                    ui.add_space(6.0);
+                    heading(ui, tr("Salas da sua empresa"), p);
+                    ui.add_space(10.0);
                     para(ui, tr("Carregando salas…"), p);
                 }
             }
-            if none_yet && org.is_some() {
+            // the field: always without company rooms, after "Criar uma sala" with them
+            let field = org.is_some() && (!has_org || self.onb.creating);
+            if field {
                 ui.add_space(16.0);
-                if org.as_ref().is_some_and(|r| !r.is_empty()) {
-                    input::label(ui, tr("Ou crie a sua"));
-                } else {
-                    input::label(ui, tr("O que é e com quem?"));
+                if has_org {
+                    input::label(ui, tr("Criar uma sala"));
                 }
                 let _ = Input::area(&mut self.onb.new_room).id(Id::new("onb_new_room")).rows(2).hint(tr("Ex.: viagem de avião pra SP com os dogs, eu e a Alexia")).show(ui);
             }
@@ -560,22 +599,19 @@ impl App {
                 ui.add_space(8.0);
                 small(ui, e, p.destructive);
             }
-            let n = self.onb.picked.len();
-            let creating = !self.onb.new_room.trim().is_empty();
-            let label = match (self.onb.busy, n, creating) {
-                (true, _, _) => tr("Entrando…").to_string(),
-                (false, 0, true) => tr("Criar a sala").to_string(),
-                (false, 0, false) => tr("Continuar").to_string(),
-                (false, 1, _) => tr("Entrar em 1 sala").to_string(),
-                (false, n, _) => trf("Entrar em {n} salas", &[("n", &n.to_string())]),
+            let creating = field && !self.onb.new_room.trim().is_empty();
+            let label = match (self.onb.busy, creating) {
+                (true, _) => tr("Criando…"),
+                (false, true) => tr("Criar e continuar"),
+                (false, false) => tr("Continuar"),
             };
             let mut act = None;
             dialog::footer(ui, |ui| {
                 if ui.add_enabled(!self.onb.busy, Button::new(label)).clicked() {
                     act = Some(Action::Continue);
                 }
-                if ui.add_enabled(!self.onb.busy, Button::new(tr("Pular")).variant(Variant::Ghost)).clicked() {
-                    act = Some(Action::Skip);
+                if has_org && !self.onb.creating && ui.add_enabled(!self.onb.busy, Button::new(tr("Criar uma sala")).variant(Variant::Outline)).clicked() {
+                    self.onb.creating = true;
                 }
                 if ui.add_enabled(!self.onb.busy, Button::new(tr("Voltar")).variant(Variant::Ghost)).clicked() {
                     act = Some(Action::Back);
@@ -585,60 +621,94 @@ impl App {
         });
         self.hits.insert("onb_rooms".into(), shown.rect);
         match shown.inner {
-            Some(Action::Continue) => self.onboarding_join(),
+            Some(Action::Continue) => self.onboarding_create(),
             Some(a @ (Action::Skip | Action::Back)) => self.onboarding_go(a),
             None if shown.close => self.onboarding_go(Action::Skip),
             None => {}
         }
     }
 
-    /// The company's rooms as the rail's list shows them (company.rs), each picked or not.
-    fn org_list(&mut self, ui: &mut egui::Ui, rooms: &[OrgRoom], p: &Palette) {
+    /// The company's rooms as the rail's list shows them (company.rs), each with its own Entrar.
+    fn org_list(&mut self, ui: &mut egui::Ui, rooms: &[OrgRoom], max_h: f32, p: &Palette) {
         let w = ui.available_width();
-        egui::ScrollArea::vertical().id_salt("onb_org").max_height(232.0).auto_shrink([false, true]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            for room in rooms {
-                let picked = self.onb.picked.contains(&room.id);
-                let (row, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
-                let hover = resp.hovered();
-                let fill = if picked { mix(p.card, p.brand, 0.18) } else if hover { p.accent } else { Color32::TRANSPARENT };
-                ui.painter().rect(row, ds::radius::LG, fill, Stroke::new(1.0, if picked { mix(p.border, p.brand, 0.6) } else { p.border }), StrokeKind::Inside);
-                let inner = row.shrink2(vec2(10.0, 0.0));
-                let face = Rect::from_min_size(pos2(inner.left(), row.center().y - 16.0), Vec2::splat(32.0));
-                crate::avatar::paint_room(ui.ctx(), ui.painter(), face, &room.title, 10.0, room.icon.map(|v| (room.id.as_str(), v)));
-                // the pick: a round check at the right
-                let dot = Rect::from_center_size(pos2(inner.right() - 10.0, row.center().y), Vec2::splat(20.0));
-                if picked {
-                    ui.painter().circle_filled(dot.center(), 10.0, p.primary);
-                    icons::paint(ui.painter(), dot, Icon::Check, 14.0, p.primary_fg);
-                } else {
-                    ui.painter().circle_stroke(dot.center(), 9.5, Stroke::new(1.0, if hover { p.foreground } else { p.subtle_fg }));
+        let shown = matching(rooms, &self.onb.search);
+        if shown.is_empty() {
+            ui.add_space(24.0);
+            small(ui, &trf("Nenhuma sala com “{q}”.", &[("q", self.onb.search.trim())]), p.muted_fg);
+            ui.add_space(24.0);
+            return;
+        }
+        let mut join = None;
+        let mut area = egui::ScrollArea::vertical().id_salt("onb_org").max_height(max_h).auto_shrink([false, true]);
+        if let Some(y) = self.onb.scroll.take() {
+            area = area.vertical_scroll_offset(y);
+        }
+        ui.scope(|ui| {
+            ui.spacing_mut().scroll.fade = crate::SIDEBAR_FADE;
+            area.show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for room in shown {
+                    let state = self.onb.joins.get(&room.id).copied();
+                    let (row, resp) = ui.allocate_exact_size(vec2(w, 60.0), Sense::hover());
+                    let joined = state == Some(Join::Joined);
+                    let fill = if joined { mix(p.card, p.brand, 0.14) } else if resp.hovered() { p.accent } else { Color32::TRANSPARENT };
+                    ui.painter().rect_filled(row, ds::radius::LG, fill);
+                    let inner = row.shrink2(vec2(10.0, 0.0));
+                    let face = Rect::from_min_size(pos2(inner.left(), row.center().y - 16.0), Vec2::splat(32.0));
+                    crate::avatar::paint_room(ui.ctx(), ui.painter(), face, &room.title, 10.0, room.icon.map(|v| (room.id.as_str(), v)));
+                    // the right side: Entrar, Entrando…, Na sala ✓ or Tentar de novo
+                    let enter = if crate::i18n::english() { "Join" } else { "Entrar" };
+                    let right_w = match state {
+                        Some(Join::Joined) => {
+                            let g = ui.painter().layout_no_wrap(tr("Na sala").into(), ds::font(13.0, weight::MEDIUM), p.foreground);
+                            let gw = g.size().x;
+                            let x = inner.right() - gw;
+                            ui.painter().galley(pos2(x, row.center().y - g.size().y / 2.0), g, p.foreground);
+                            let dot = Rect::from_center_size(pos2(x - 14.0, row.center().y), Vec2::splat(18.0));
+                            ui.painter().circle_filled(dot.center(), 9.0, p.primary);
+                            icons::paint(ui.painter(), dot, Icon::Check, 12.0, p.primary_fg);
+                            gw + 28.0
+                        }
+                        other => {
+                            let (label, on, variant) = match other {
+                                Some(Join::Joining) => (tr("Entrando…"), false, Variant::Outline),
+                                Some(Join::Failed) => (tr("Tentar de novo"), true, Variant::Outline),
+                                Some(Join::Joined) | None => (enter, true, Variant::Default),
+                            };
+                            let b = Button::new(label).size(BtnSize::Sm).variant(variant).enabled(on);
+                            let bw = b.measure(ui).x;
+                            let btn = Rect::from_min_size(pos2(inner.right() - bw, row.center().y - 16.0), vec2(bw, 32.0));
+                            // in a child: `ui.put` would move this list's cursor back up to the button
+                            if ui.new_child(egui::UiBuilder::new().max_rect(btn)).add(b).clicked() {
+                                join = Some(room.id.clone());
+                            }
+                            self.hits.entry("onb_join".into()).or_insert(btn);
+                            bw
+                        }
+                    };
+                    let text_l = face.right() + 12.0;
+                    let text_w = inner.right() - right_w - 16.0 - text_l;
+                    let mut job = egui::text::LayoutJob::simple_singleline(room.title.clone(), ds::font(14.0, weight::MEDIUM), p.foreground);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+                    let g = ui.fonts_mut(|f| f.layout_job(job));
+                    ui.painter().galley(pos2(text_l, row.center().y - 19.0), g, p.foreground);
+                    let people = if room.people == 1 { tr("1 pessoa").to_string() } else { trf("{n} pessoas", &[("n", &room.people.to_string())]) };
+                    let (sub, color) = match (state, room.opened_by_name.as_deref().or(room.opened_by.as_deref())) {
+                        (Some(Join::Failed), _) => (tr("Não deu pra entrar.").to_string(), p.destructive),
+                        (_, Some(who)) => (format!("{people} · {}", trf("aberta por {name}", &[("name", who)])), p.muted_fg),
+                        (_, None) => (people, p.muted_fg),
+                    };
+                    let mut job = egui::text::LayoutJob::simple_singleline(sub, ds::meta(), color);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+                    let g = ui.fonts_mut(|f| f.layout_job(job));
+                    ui.painter().galley(pos2(text_l, row.center().y + 3.0), g, color);
+                    self.hits.entry("onb_room".into()).or_insert(row);
                 }
-                let text_l = face.right() + 12.0;
-                let text_w = dot.left() - 12.0 - text_l;
-                let mut job = egui::text::LayoutJob::simple_singleline(room.title.clone(), ds::font(14.0, weight::MEDIUM), p.foreground);
-                job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
-                let g = ui.fonts_mut(|f| f.layout_job(job));
-                ui.painter().galley(pos2(text_l, row.center().y - 18.0), g, p.foreground);
-                let people = if room.people == 1 { tr("1 pessoa").to_string() } else { trf("{n} pessoas", &[("n", &room.people.to_string())]) };
-                let sub = match room.opened_by_name.as_deref().or(room.opened_by.as_deref()) {
-                    Some(who) => format!("{people} · {}", trf("aberta por {name}", &[("name", who)])),
-                    None => people,
-                };
-                let mut job = egui::text::LayoutJob::simple_singleline(sub, ds::meta(), p.muted_fg);
-                job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
-                let g = ui.fonts_mut(|f| f.layout_job(job));
-                ui.painter().galley(pos2(text_l, row.center().y + 2.0), g, p.muted_fg);
-                self.hits.entry("onb_room".into()).or_insert(row);
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !self.onb.busy {
-                    if picked {
-                        self.onb.picked.remove(&room.id);
-                    } else {
-                        self.onb.picked.insert(room.id.clone());
-                    }
-                }
-            }
+            });
         });
+        if let Some(id) = join {
+            self.onboarding_join(id);
+        }
     }
 
     // ---- 3. Tour ----
@@ -681,7 +751,10 @@ impl App {
             // the card: popover look, beside the area (right of the rail, over a wide area)
             let w = 300.0;
             let body = trf(stop.body, &[("key", crate::MOD_KEY)]);
-            let bg = painter.layout(body, ds::body(weight::REGULAR), p.muted_fg, w - 32.0);
+            let format = egui::TextFormat { font_id: ds::body(weight::REGULAR), color: p.muted_fg, line_height: Some(21.0), ..Default::default() };
+            let mut job = egui::text::LayoutJob::single_section(body, format);
+            job.wrap.max_width = w - 32.0;
+            let bg = ui.fonts_mut(|f| f.layout_job(job));
             let h = 16.0 + 16.0 + 8.0 + 22.0 + 6.0 + bg.size().y + 16.0 + 28.0 + 16.0;
             let side = if hole.width() > screen.width() * 0.4 { Side::Top } else if hole.center().x > screen.center().x { Side::Left } else { Side::Right };
             let placed = float::place(hole, vec2(w, h), side, Align::Start, 12.0, screen.shrink(12.0));
@@ -745,7 +818,7 @@ impl App {
     }
 }
 
-/// The steps' header: the login's green with its bolt, the deco mark, "Passo n de 2".
+/// The steps' header: the login's green with its bolt, the negative deco mark, "Passo n de 2".
 fn banner(ui: &mut egui::Ui, n: u32) {
     let ctx = ui.ctx().clone();
     let w = ui.available_width();
@@ -757,7 +830,7 @@ fn banner(ui: &mut egui::Ui, n: u32) {
     let uv = Rect::from_min_max(pos2(0.0, 0.40), pos2(1.0 - 2.0 / bw, 0.40 + vh));
     ui.painter().rect_filled(rect, ds::radius::XL, login::green(&ctx));
     egui::Image::new((bolt.id(), rect.size())).uv(uv).corner_radius(ds::radius::XL).paint_at(ui, rect);
-    let logo = login::art(&ctx, Art::Logo);
+    let logo = login::art(&ctx, Art::LogoNegative);
     ui.painter().image(logo.id(), Rect::from_min_size(pos2(rect.left() + 20.0, rect.center().y - 20.0), Vec2::splat(40.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     let c = ds::colors(&ctx);
     let step = trf("Passo {n} de 2", &[("n", &n.to_string())]);
@@ -774,9 +847,13 @@ fn heading(ui: &mut egui::Ui, text: &str, p: &Palette) {
     ui.painter().galley(r.min, g, p.foreground);
 }
 
+/// A description: muted body text with room between its lines.
 fn para(ui: &mut egui::Ui, text: &str, p: &Palette) {
     let w = ui.available_width();
-    let g = ui.painter().layout(text.to_owned(), ds::body(weight::REGULAR), p.muted_fg, w);
+    let format = egui::TextFormat { font_id: ds::body(weight::REGULAR), color: p.muted_fg, line_height: Some(22.0), ..Default::default() };
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+    job.wrap.max_width = w;
+    let g = ui.fonts_mut(|f| f.layout_job(job));
     let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
     ui.painter().galley(r.min, g, p.muted_fg);
 }
@@ -791,8 +868,8 @@ fn small(ui: &mut egui::Ui, text: &str, color: Color32) {
 /// One of the welcome's three lines: a 28 px tile with its icon, the line beside it.
 fn feature(ui: &mut egui::Ui, icon: Icon, line: &str, p: &Palette) {
     let w = ui.available_width();
-    let (r, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
-    let tile = Rect::from_min_size(pos2(r.left(), r.center().y - 14.0), Vec2::splat(28.0));
+    let (r, _) = ui.allocate_exact_size(vec2(w, 42.0), Sense::hover());
+    let tile = Rect::from_min_size(pos2(r.left(), r.center().y - 15.0), Vec2::splat(30.0));
     ui.painter().rect_filled(tile, ds::radius::MD, p.muted);
     icons::paint(ui.painter(), tile, icon, 16.0, p.foreground);
     ui.painter().text(pos2(tile.right() + 12.0, r.center().y), Align2::LEFT_CENTER, line, ds::body(weight::REGULAR), p.foreground);
@@ -866,6 +943,18 @@ mod tests {
         assert_eq!(clean_name("  Ana   Teste "), Some("Ana Teste".into()));
         assert_eq!(clean_name("   "), None);
         assert_eq!(clean_name(&"a".repeat(61)), None);
+    }
+
+    #[test]
+    fn the_rooms_search_finds_every_word_without_accents() {
+        let room = |id: &str, title: &str| serde_json::from_value::<OrgRoom>(json!({ "id": id, "title": title })).unwrap();
+        let rooms = [room("a", "Lançamento Osklen"), room("b", "Viagem pra SP"), room("c", "Osklen · QA")];
+        let ids = |q: &str| matching(&rooms, q).iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(""), ["a", "b", "c"], "no search: all of them");
+        assert_eq!(ids("osklen"), ["a", "c"]);
+        assert_eq!(ids("lancamento"), ["a"], "accents and case don't matter");
+        assert_eq!(ids("osklen qa"), ["c"], "every word");
+        assert!(ids("nada").is_empty());
     }
 
     #[test]
