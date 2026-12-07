@@ -133,7 +133,7 @@ In this repo:
   with the CLI's session in `~/.vibebook/session.json`. Reads the token, never prints or writes it;
   when it is near expiry, runs `deco-chat call inbox` so the CLI refreshes it under its lock.
 - `src/main.rs`: the UI. Regions and sizes follow the web (`~/Projects/chat/web`): rail 68 px (72 on macOS: the
-  traffic lights sit over it, moved to x 8 / 29 / 50 by mac.rs, 8 pt clear of the card), sidebar 272, top bar 52, one 1 px `border` line per
+  traffic lights sit over it, moved to x 8 / 29 / 50 by mac.rs, 8 pt clear of the card, and put back there whenever AppKit lays them out again: `DECO_PROBE=traffic_lights`), sidebar 272, top bar 52, one 1 px `border` line per
   edge (the card's outline is drawn once; panels draw no strokes of their own), doc half of the room right of the sidebar (chat 50/50 doc, ≥ 260 doc, ≥ 320 chat) until its edge is dragged, composer card. One network thread; one poller (inbox every 15 s,
   reloads the open room only when its `last_activity` moved).
 - `src/person.rs`: posts go as the person, not as an agent. First post opens the login in the browser
@@ -817,6 +817,8 @@ HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO
 # DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|Escape…>,text:<s>,wait:<n>
 #   + DECO_SCREENSHOT=…: the state as the last step leaves it (taken then: a 2.4 s notice is still up), to compare with the web's (targets are `hits` names, e.g. home_tab_tasks, home_card_0,
 #   rail_room_<title>); DECO_PROBE=write_steps does the same and its writes go out (local DECO_ORIGIN only)
+HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 DECO_PROBE=traffic_lights cargo run  # macOS: resize, zoom,
+#   unzoom, move; the traffic lights must stay at x 8 / 29 / 50 between frames (no account, no room)
 DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
 DECO_DS_GALLERY=1 DECO_THEME=dark DECO_SCREENSHOT=/tmp/ds.png cargo run  # the design system: tokens, radius, type, spacing, tooltip (1440×900)
 DECO_DS_GALLERY=components DECO_SCREENSHOT=/tmp/c.png cargo run  # the primitives: button, icon button, menu, context menu, popover, input, textarea, dialog

@@ -467,18 +467,30 @@ pub fn reduce_motion() -> bool {
 }
 
 /// The traffic lights' left edge and pitch over the rail (main.rs RAIL_W): Tahoe's own (x 9, 23 apart) reach x 69,
-/// past a narrow rail; these end 8 pt before the room card. AppKit lays them out again on a resize or a full-screen
-/// change, so this runs every frame and only moves a button that isn't there.
+/// past a narrow rail; these end 8 pt before the room card.
 pub const LIGHTS_X: f64 = 8.0;
 pub const LIGHTS_PITCH: f64 = 21.0;
 
+/// Where button `i` (close, minimize, zoom) goes.
+pub fn light_x(i: usize) -> f64 {
+    LIGHTS_X + LIGHTS_PITCH * i as f64
+}
+
+/// Moves the main window's traffic lights over the rail (see LIGHTS_X), and keeps them there. AppKit lays them out
+/// again on every resize, zoom, full-screen or key change, and that layout often comes after the egui frame that
+/// moved them; an idle window draws no frame after it, so the lights stayed at AppKit's x 9 / 32 / 55, the green one
+/// 3 pt from the room card's edge, until the next input (Thales: "o background do menu sidebar está encostando nos
+/// botões da janela"). So each button also watches its own frame (NSViewFrameDidChangeNotification) and, when AppKit
+/// moves it, goes back on the next turn of the main queue: not inside the notification, where AppKit's layout sets it
+/// again right after. Runs every frame (cheap: it only moves a button that isn't there, and watches each one once).
 pub fn place_traffic_lights() {
     let Some(mtm) = MainThreadMarker::new() else { return };
     for w in NSApplication::sharedApplication(mtm).windows().iter().filter(|w| is_main(w)) {
         for (i, k) in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton].into_iter().enumerate() {
             let Some(b) = w.standardWindowButton(k) else { continue };
+            watch_light(&b);
             let mut origin = b.frame().origin;
-            let x = LIGHTS_X + LIGHTS_PITCH * i as f64;
+            let x = light_x(i);
             if (origin.x - x).abs() > 0.1 {
                 origin.x = x;
                 b.setFrameOrigin(origin);
@@ -486,6 +498,88 @@ pub fn place_traffic_lights() {
         }
     }
 }
+
+/// Once per button: a frame change AppKit makes puts the lights back (place_traffic_lights) on the main queue.
+fn watch_light(b: &objc2_app_kit::NSButton) {
+    use objc2::rc::Retained;
+    use objc2::runtime::{NSObjectProtocol, ProtocolObject};
+    use objc2_app_kit::NSViewFrameDidChangeNotification;
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+    use std::cell::RefCell;
+    use std::ptr::NonNull;
+    type Observer = Retained<ProtocolObject<dyn NSObjectProtocol>>;
+    thread_local! {
+        /// The buttons watched (by address) and their observers, kept for the app's life (AppKit keeps the buttons).
+        static WATCHED: RefCell<Vec<(usize, Observer)>> = const { RefCell::new(vec![]) };
+    }
+    let key = b as *const _ as usize;
+    if WATCHED.with_borrow(|w| w.iter().any(|(k, _)| *k == key)) {
+        return;
+    }
+    b.setPostsFrameChangedNotifications(true);
+    let block = block2::RcBlock::new(|_: NonNull<NSNotification>| {
+        dispatch2::DispatchQueue::main().exec_async(place_traffic_lights);
+    });
+    // SAFETY: `b` is an NSView (the notification's object type); the block only queues work on the main queue, so it
+    // is fine from any thread.
+    let token = unsafe {
+        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(Some(NSViewFrameDidChangeNotification), Some(b), None, &block)
+    };
+    WATCHED.with_borrow_mut(|w| w.push((key, token)));
+}
+
+/// `DECO_PROBE=traffic_lights`: the window is resized, zoomed and moved by AppKit itself (as a drag or the green
+/// button would), and the lights are read from the main queue some time after each, between egui frames: they must be
+/// at x 8 / 29 / 50 every time (`light_x`), not where AppKit's layout puts them. Prints the probe line and exits.
+/// Needs no room or account (main.rs keeps this probe out of the probe loop, whose repaints would hide the bug).
+pub fn lights_probe() {
+    use dispatch2::DispatchQueue;
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+    use std::time::Duration;
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    fn on_main(f: impl FnOnce(&objc2_app_kit::NSWindow) + Send + 'static) {
+        DispatchQueue::main().exec_async(move || {
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            if let Some(w) = NSApplication::sharedApplication(mtm).windows().iter().find(|w| is_main(w)) {
+                f(&w);
+            }
+        });
+    }
+    ONCE.call_once(|| {
+        std::thread::spawn(|| {
+            type Step = (&'static str, fn(&objc2_app_kit::NSWindow));
+            let steps: [Step; 4] = [
+                ("resize", |w| w.setContentSize(NSSize::new(1037.0, 703.0))),
+                ("zoom", |w| w.zoom(None)),
+                ("unzoom", |w| w.zoom(None)),
+                ("move+resize", |w| w.setFrame_display(NSRect::new(NSPoint::new(40.0, 40.0), NSSize::new(960.0, 640.0)), true)),
+            ];
+            let (tx, rx) = std::sync::mpsc::channel::<String>();
+            std::thread::sleep(Duration::from_millis(1500));
+            for (name, step) in steps {
+                on_main(step);
+                std::thread::sleep(Duration::from_millis(900));
+                let tx = tx.clone();
+                on_main(move |w| {
+                    let xs: Vec<f64> = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton]
+                        .into_iter()
+                        .filter_map(|k| w.standardWindowButton(k).map(|b| b.frame().origin.x))
+                        .collect();
+                    tx.send(format!("{name}: x {xs:?}")).ok();
+                });
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            drop(tx);
+            let seen: Vec<String> = rx.iter().collect();
+            let want = format!("x {:?}", (0..3).map(light_x).collect::<Vec<_>>());
+            let pass = seen.len() == 4 && seen.iter().all(|s| s.ends_with(&want));
+            let detail = format!("want {want}; {}", seen.join("; "));
+            println!("{}", serde_json::json!({"probe": "traffic_lights", "pass": pass, "detail": detail}));
+            std::process::exit(0);
+        });
+    });
+}
+
 /// `decochat://` links (Info.plist's CFBundleURLTypes): LaunchServices sends them as a GetURL Apple Event, at launch
 /// and to the running app. winit 0.30 has no event for it, so a handler of ours takes them. Apple's rule: install it
 /// in applicationWillFinishLaunching (AppKit's own handlers are in by then and would replace an earlier one; the launch
