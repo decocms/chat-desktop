@@ -87,8 +87,8 @@ pub enum Do {
     Reply(Value),
     Ask(Ask),
     Run(Job),
-    /// Text for the composer of the open thread (nothing is posted).
-    Compose(String),
+    /// Text for the composer of the open thread (nothing is posted), and the passages it quotes (label, text): chips.
+    Compose(String, Vec<(String, String)>),
 }
 
 /// What the host knows of where the app runs, built by main.rs each frame.
@@ -308,20 +308,21 @@ impl Bridge {
         let blocks: Vec<&Value> = p["content"].as_array().into_iter().flatten().filter(|b| b["type"] == "text").collect();
         let compose = |b: &&Value| b["_meta"]["deco-chat/compose"] == true || b["_meta"]["vibebook/compose"] == true;
         if !blocks.is_empty() && blocks.iter().all(compose) {
-            // ponytail: a reference block (`deco-chat/reference {label}`) goes in as "label: text"; the web draws a chip
-            let lines: Vec<String> = blocks
-                .iter()
-                .map(|b| {
-                    let text = b["text"].as_str().unwrap_or("");
-                    let label = b["_meta"]["deco-chat/reference"]["label"].as_str().or(b["_meta"]["vibebook/reference"]["label"].as_str());
-                    label.map_or_else(|| text.to_string(), |l| format!("{l}: {}", text.trim()))
-                })
-                .collect();
+            // a reference block (`deco-chat/reference {label}`) is a quoted passage: a chip above the field, its text
+            // before the typed text on send (web drafts.ts quotes); the other blocks go in the field
+            let (mut lines, mut quotes) = (Vec::new(), Vec::new());
+            for b in &blocks {
+                let text = b["text"].as_str().unwrap_or("");
+                match b["_meta"]["deco-chat/reference"]["label"].as_str().or(b["_meta"]["vibebook/reference"]["label"].as_str()) {
+                    Some(label) if !text.trim().is_empty() => quotes.push((label.to_string(), text.trim().chars().take(4000).collect())),
+                    _ => lines.push(text),
+                }
+            }
             let text: String = lines.join("\n").trim().chars().take(4000).collect();
-            if text.is_empty() {
+            if text.is_empty() && quotes.is_empty() {
                 return vec![Do::Reply(rpc_ok(id, json!({"isError": true})))];
             }
-            return vec![Do::Compose(text), Do::Reply(rpc_ok(id, json!({})))];
+            return vec![Do::Compose(text, quotes), Do::Reply(rpc_ok(id, json!({})))];
         }
         let text = blocks.iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n");
         if text.trim().is_empty() {
@@ -498,7 +499,13 @@ impl crate::App {
                     _ => self.app_send(g, &q.cancel),
                 },
                 Do::Run(job) => self.app_run(g, job),
-                Do::Compose(text) => self.draft = text,
+                Do::Compose(text, quotes) => {
+                    // the web's: the text goes after what the field holds, each passage as its chip
+                    self.draft.push_str(&text);
+                    for (label, text) in quotes {
+                        self.comp.quote(crate::composer::Quote { label, text });
+                    }
+                }
             }
         }
     }
@@ -652,7 +659,11 @@ mod tests {
         assert!(matches!(&d[..], [Do::Ask(_)]));
         // a draft goes to the composer, no question
         let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 7, "method": "ui/message", "params": {"role": "user", "content": [{"type": "text", "text": "rascunho", "_meta": {"deco-chat/compose": true}}]}}));
-        assert!(matches!(&d[..], [Do::Compose(t), Do::Reply(_)] if t == "rascunho"));
+        assert!(matches!(&d[..], [Do::Compose(t, q), Do::Reply(_)] if t == "rascunho" && q.is_empty()));
+        // a reference block is a quoted passage (a chip), not text in the field
+        let quote = json!({"type": "text", "text": "> «trecho»\n", "_meta": {"deco-chat/compose": true, "deco-chat/reference": {"label": "§3 · Parágrafo"}}});
+        let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 9, "method": "ui/message", "params": {"role": "user", "content": [quote]}}));
+        assert!(matches!(&d[..], [Do::Compose(t, q), Do::Reply(_)] if t.is_empty() && q[..] == [("§3 · Parágrafo".to_string(), "> «trecho»".to_string())]));
         // unknown requests get Method not found; non-JSON-RPC is dropped
         let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 8, "method": "sampling/createMessage"}));
         assert!(matches!(&d[..], [Do::Reply(v)] if v["error"]["code"] == -32601));

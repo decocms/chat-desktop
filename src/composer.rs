@@ -112,9 +112,24 @@ const POLL_MIN_OPTIONS: usize = 2;
 const POLL_QUESTION_LIMIT: usize = 300;
 const POLL_OPTION_LIMIT: usize = 200;
 
+/// A passage an app quoted (the content-os reader): a chip above the field, its text before the typed text when the
+/// message is sent (web composer/drafts.ts quotes, model.ts composedText).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Quote {
+    pub label: String,
+    pub text: String,
+}
+
+/// The web's MAX_COMPOSER_QUOTES.
+const QUOTE_LIMIT: usize = 8;
+
 #[derive(Default)]
 pub struct Composer {
     pub files: Vec<Attachment>,
+    pub quotes: Vec<Quote>,
+    parked_quotes: HashMap<String, Vec<Quote>>,
+    /// Drawn floating over an expanded pane's foot (web RoomLayoutFrame `focus`): a card with a border and a shadow.
+    pub floating: bool,
     /// The formatting bar: the selection it stands over (screen rect), kept while the pointer is on the bar (a press
     /// there takes the field's focus before the click lands).
     format_at: Option<egui::Rect>,
@@ -445,6 +460,8 @@ impl Composer {
             self.drafts.remove(&old);
         }
         self.drafts = kept(std::mem::take(&mut self.drafts));
+        self.parked_quotes.insert(old.clone(), std::mem::take(&mut self.quotes));
+        self.quotes = self.parked_quotes.remove(key).unwrap_or_default();
         self.parked.insert(old, std::mem::take(&mut self.files));
         let back = self.drafts.remove(key).unwrap_or_default();
         (*draft, *reply) = (back.text, back.reply);
@@ -452,6 +469,18 @@ impl Composer {
         self.files = self.parked.remove(key).unwrap_or_default();
         self.picker = None;
         self.menu = false;
+    }
+
+    /// A passage an app quoted: one more chip, unless it is there already or there are 8 (web drafts.ts quote).
+    pub fn quote(&mut self, q: Quote) {
+        if self.quotes.len() < QUOTE_LIMIT && !self.quotes.iter().any(|x| x.text == q.text) {
+            self.quotes.push(q);
+        }
+    }
+
+    /// The message: each quoted passage, then what was typed, a blank line between them (web model.ts composedText).
+    pub fn composed(&self, typed: &str) -> String {
+        self.quotes.iter().map(|q| q.text.trim()).chain([typed.trim()]).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n")
     }
 
     /// A file to attach: checked like the web (type, size), then uploaded as the person.
@@ -797,8 +826,10 @@ impl App {
         let mut chosen: Option<usize> = None;
         let mut emoji_rect = egui::Rect::NOTHING;
         // COMPOSER_FRAME md: px-2 pt-1 pb-2, inside COMPOSER_SLOT (mr-2 px-2)
+        let floating = self.comp.floating;
+        let margin = if floating { Margin { left: 16, right: 16, top: 12, bottom: 16 } } else { Margin { left: 16, right: 24, top: 4, bottom: 8 } };
         egui::Panel::bottom("composer")
-            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 24, top: 4, bottom: 8 }))
+            .frame(Frame::new().fill(p.background).inner_margin(margin))
             .show_separator_line(false)
             .show(ui, |ui| {
                 if self.expired {
@@ -862,15 +893,23 @@ impl App {
                 }) {
                     self.send_draft();
                 }
-                // COMPOSER_BOX: rounded-xl bg-muted; focus-within: inset 0 0 0 1px var(--vb-input) (no ring at rest)
+                // COMPOSER_BOX: rounded-xl bg-muted; focus-within: inset 0 0 0 1px var(--vb-input) (no ring at rest).
+                // Floating over an expanded pane it is a card that stands out from what is under it: a border at rest
+                // and a soft shadow (web focus: shadow-[0_4px_16px_-6px_rgb(0_0_0/0.14)])
+                let dark = crate::ds::is_dark(&ctx);
+                let shadow = egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(if dark { 90 } else { 30 }) };
                 let card = Frame::new()
-                    .fill(p.muted)
+                    .fill(if floating { p.card } else { p.muted })
                     .corner_radius(radius::XL)
-                    .stroke(Stroke::new(1.0, if focused { p.input } else { Color32::TRANSPARENT }))
+                    .stroke(Stroke::new(1.0, if focused { p.input } else if floating { p.border } else { Color32::TRANSPARENT }))
+                    .shadow(if floating { shadow } else { egui::epaint::Shadow::NONE })
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 0.0;
                         self.reply_bar(ui, p);
+                        if !self.comp.quotes.is_empty() {
+                            self.quotes(ui, p);
+                        }
                         if !self.comp.files.is_empty() {
                             self.chips(ui, p);
                         }
@@ -1070,7 +1109,7 @@ impl App {
                                 field_icon(ui, Icon::Mic, tr("Ditar (em breve)"), false);
                                 // variant default, rounded-full; disabled (40 %) until there is something to send
                                 let files = self.comp.files.iter().any(|f| !matches!(f.state, Up::Failed(_)));
-                                let ready = (!self.draft.trim().is_empty() || files) && self.comp.ready_files().is_some();
+                                let ready = (!self.draft.trim().is_empty() || files || !self.comp.quotes.is_empty()) && self.comp.ready_files().is_some();
                                 let send = ui.add(crate::ds::button::Button::icon(Icon::ArrowUp, tr("Enviar")).variant(crate::ds::button::Variant::Default).size(crate::ds::button::Size::Icon).enabled(ready));
                                 self.hits.insert("composer_send".into(), send.rect);
                                 if send.clicked() {
@@ -1455,6 +1494,44 @@ impl App {
         }
     }
 
+    /// The passages an app quoted (ComposerForm `data-composer-quotes`): `px-2 pt-2 gap-1.5` above the row, one chip
+    /// each, like a reference in Notion: a quote icon, the label on one line (cut with …), a round × "Remover trecho";
+    /// hovering the chip shows the passage.
+    fn quotes(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let mut remove = None;
+        Frame::new().inner_margin(Margin { left: 8, right: 8, top: 8, bottom: 0 }).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                let max = ui.available_width();
+                for (i, q) in self.comp.quotes.iter().enumerate() {
+                    let mut job = egui::text::LayoutJob::simple_singleline(q.label.clone(), FontId::proportional(13.0), p.foreground);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width((max - 58.0).max(40.0));
+                    let label = ui.painter().layout_job(job);
+                    let (r, chip) = ui.allocate_exact_size(vec2(8.0 + 12.0 + 6.0 + label.size().x + 4.0 + 20.0 + 3.0, 26.0), Sense::hover());
+                    ui.painter().rect(r, radius::FULL, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                    icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.left() + 14.0, r.center().y), Vec2::splat(12.0)), Icon::TextQuote, 12.0, p.muted_fg);
+                    ui.painter().galley(pos2(r.left() + 26.0, r.center().y - label.size().y / 2.0), label, p.foreground);
+                    let x = egui::Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), Vec2::splat(20.0));
+                    let xr = ui.interact(x, egui::Id::new(("unquote", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Remover trecho"));
+                    if xr.hovered() {
+                        ui.painter().circle_filled(x.center(), 10.0, p.accent);
+                    }
+                    icons::paint(ui.painter(), x, Icon::X, 12.0, p.muted_fg);
+                    if xr.clicked() {
+                        remove = Some(i);
+                    }
+                    if !xr.hovered() {
+                        let _ = chip.ds_tooltip(q.text.chars().take(400).collect::<String>());
+                    }
+                    self.hits.entry("composer_quote".into()).or_insert(r);
+                }
+            });
+        });
+        if let Some(i) = remove {
+            self.comp.quotes.remove(i);
+        }
+    }
+
     /// The attachments (AttachmentCards.svelte): `px-2 pt-2 gap-2` above the row, one 128 px card each (rounded-control
     /// bg-card p-2 shadow-edge, gap-1): an image's 80 px preview (rounded-sm, cover) or a file icon, the name (text-xs,
     /// wrapping), its status (muted), and a 24 px round × at the top right (bg-card shadow-edge).
@@ -1790,6 +1867,23 @@ fn clipboard_png() -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn quotes_go_before_the_typed_text() {
+        let mut c = Composer::default();
+        let q = |label: &str, text: &str| Quote { label: label.into(), text: text.into() };
+        assert_eq!(c.composed("  oi "), "oi");
+        c.quote(q("§1", "> um\n"));
+        c.quote(q("§1 de novo", "> um\n")); // the same passage once
+        c.quote(q("§2", "> dois"));
+        assert_eq!(c.quotes.len(), 2);
+        assert_eq!(c.composed("muda isso"), "> um\n\n> dois\n\nmuda isso");
+        assert_eq!(c.composed(""), "> um\n\n> dois");
+        for n in 0..10 {
+            c.quote(q("§", &n.to_string()));
+        }
+        assert_eq!(c.quotes.len(), QUOTE_LIMIT);
+    }
     use super::*;
     use crate::applinks::FoundThread;
     use serde_json::json;
