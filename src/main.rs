@@ -2715,6 +2715,16 @@ fn row_count_rect(painter: &egui::Painter, row: egui::Rect, text: &str) -> egui:
     egui::Rect::from_min_size(pos2(row.right() - 12.0 - size.x, row.top() + 42.0 - size.y / 2.0), size)
 }
 
+/// A row's hover ✓: all tasks done, the green of its "7/7" (Rafael), pointer on it or not; else muted, foreground under
+/// the pointer.
+fn row_check_ink(complete: bool, pointed: bool, p: &Palette) -> Color32 {
+    match (complete, pointed) {
+        (true, _) => p.success,
+        (false, true) => p.foreground,
+        (false, false) => p.muted_fg,
+    }
+}
+
 /// The green "7/7"'s click target: its text and, on hover, the ✓ that takes its place (20 pt, right-aligned).
 fn row_count_hit(painter: &egui::Painter, row: egui::Rect, text: &str) -> egui::Rect {
     let r = row_count_rect(painter, row, text);
@@ -2775,7 +2785,7 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if ui.rect_contains_pointer(row) {
             let tick = egui::Rect::from_center_size(pos2(b.right() - 10.0, b.center().y), Vec2::splat(20.0));
-            icons::paint(ui.painter(), tick, Icon::CircleCheck, 16.0, if br.hovered() { p.foreground } else { p.success });
+            icons::paint(ui.painter(), tick, Icon::CircleCheck, 16.0, row_check_ink(true, br.hovered(), p));
         }
         hits.entry("epic_row_check".into()).or_insert(b);
         if br.clicked() {
@@ -2791,7 +2801,7 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
         if br.hovered() {
             ui.painter().rect_filled(b, radius::SM, p.background);
         }
-        icons::paint(ui.painter(), b, action.icon(), 16.0, if br.hovered() { p.foreground } else { p.muted_fg });
+        icons::paint(ui.painter(), b, action.icon(), 16.0, row_check_ink(false, br.hovered(), p));
         hits.entry("epic_row_action".into()).or_insert(b);
         if br.clicked() {
             return RowHit::Status(e.id.clone(), action);
@@ -7290,6 +7300,10 @@ mod tests {
         assert_eq!(action[2], Some(super::RowAction::Done));
         assert_eq!(action[3], Some(super::RowAction::Reopen), "Done: reopen");
         assert_eq!(action[4], None, "archived: a status does not bring it back");
+        // the hover ✓: green as the 7/7 on a complete thread, pointer on it or not; the usual muted / foreground otherwise
+        let p = &crate::theme::LIGHT;
+        assert_eq!((super::row_check_ink(true, false, p), super::row_check_ink(true, true, p)), (p.success, p.success));
+        assert_eq!((super::row_check_ink(false, false, p), super::row_check_ink(false, true, p)), (p.muted_fg, p.foreground));
         // the command the status pill sends (epic.status), and the web's reopen status
         assert_eq!((super::RowAction::Done.status(), super::RowAction::Reopen.status()), ("done", "doing"));
         // marked done on screen: it leaves Pra você and shows in Done
