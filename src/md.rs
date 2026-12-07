@@ -4,6 +4,7 @@
 
 use crate::applinks::{self, Mark as LinkMark, Tone};
 use crate::ds::{self, radius, weight};
+use crate::mention::{self, Entity, Who};
 use crate::theme::Palette;
 use crate::ds::tooltip::DsTooltip;
 use egui::text::{LayoutJob, TextFormat};
@@ -29,10 +30,17 @@ thread_local! {
     static EPICS: std::cell::RefCell<HashMap<String, String>> = Default::default();
     /// Links laid out in the job being built: (byte range in its text, href), taken by `label`.
     static LINKS: std::cell::RefCell<Vec<(std::ops::Range<usize>, String)>> = Default::default();
-    /// Inline chips laid out in the job being built (`code`, @mentions): (byte range, fill, pill), painted by `label`
-    /// behind the text (egui's own text background is square and as tall as the line): `code` the web's `rounded-sm`
-    /// box, a pill (an @mention) the app link chip's 24 px `rounded-lg` one.
-    static CHIPS: std::cell::RefCell<Vec<(std::ops::Range<usize>, Color32, bool)>> = Default::default();
+    /// Inline chips laid out in the job being built (`code`, @mentions): (byte range, fill), painted by `label`
+    /// behind the text (egui's own text background is square and as tall as the line): the web's `rounded-sm` box as
+    /// tall as the font (an inline span's content area); an app link's the 24 px `rounded-lg` one.
+    static CHIPS: std::cell::RefCell<Vec<(std::ops::Range<usize>, Color32)>> = Default::default();
+    /// The @mention chips laid out in the job being built: (the chip's byte range, who its card is for), taken by
+    /// `label`, which opens the card on a resting pointer (mention.rs) and a DM on a click.
+    static MENTIONS: std::cell::RefCell<Vec<(std::ops::Range<usize>, Who)>> = Default::default();
+    /// A DM can be opened from here (live, as the person): a mention's click and its card's button.
+    static DM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The mention chips drawn this frame (whose, its first box): the probes' `mention:<email>` targets.
+    static DRAWN: std::cell::RefCell<Vec<(String, egui::Rect)>> = Default::default();
     /// App link chips laid out in the job being built: (the chip's byte range, its mark's range, the mark, private),
     /// taken by `label`, which draws the mark and the hover fill.
     static MARKS: std::cell::RefCell<Vec<AppChip>> = Default::default();
@@ -54,6 +62,9 @@ pub struct AppChip {
 
 /// The web's `bg-brand-purple` (#a595ff in both themes).
 const BRAND_PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
+
+/// A mention's click (and its card's "Mandar mensagem"): the href main.rs reads as "your DM with <email>".
+pub const DM_HREF: &str = "\u{1}dm:";
 
 /// The open room's threads, for `#e<id>` links.
 pub fn set_epics(epics: impl Iterator<Item = (String, String)>) {
@@ -80,13 +91,14 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
     let chips = CHIPS.with(|c| std::mem::take(&mut *c.borrow_mut()));
     let marks = MARKS.with(|c| std::mem::take(&mut *c.borrow_mut()));
     let underlines = UNDERLINES.with(|u| std::mem::take(&mut *u.borrow_mut()));
+    let mentions = MENTIONS.with(|m| std::mem::take(&mut *m.borrow_mut()));
     if links.is_empty() && chips.is_empty() && underlines.is_empty() {
         return ui.add(egui::Label::new(job).wrap());
     }
     // the chips go under the text: a slot taken before the label draws, filled once its galley is known
     let slot = (!chips.is_empty()).then(|| ui.painter().add(egui::Shape::Noop));
     let mut again = job.clone();
-    let sense = if links.is_empty() { egui::Sense::hover() } else { egui::Sense::click() };
+    let sense = if links.is_empty() && mentions.is_empty() { egui::Sense::hover() } else { egui::Sense::click() };
     let r = ui.add(egui::Label::new(job).wrap().sense(sense));
     again.wrap.max_width = r.rect.width() + 0.5;
     let galley = ui.fonts_mut(|f| f.layout_job(again));
@@ -98,22 +110,46 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
     });
     if let Some(slot) = slot {
         let mut shapes = vec![];
-        for (range, fill, pill) in &chips {
+        for (range, fill) in &chips {
             let app = marks.iter().find(|m| m.range == *range);
-            // an app link's chip (and an @mention, drawn as one): rounded-lg, the line's 24 px box; hover:bg-brand-purple/25
-            let tall = app.is_some() || *pill;
+            // an app link's chip: rounded-lg, the line's 24 px box; hover:bg-brand-purple/25. Code and @mentions:
+            // rounded-sm, the font's box.
             let (fill, round) = match app {
                 Some(m) if !m.private && hit.as_ref().is_some_and(|(h, ..)| *h == range) => (BRAND_PURPLE.gamma_multiply(0.25), radius::LG),
                 Some(_) => (*fill, radius::LG),
-                None if tall => (*fill, radius::LG),
                 None => (*fill, radius::SM),
             };
             for rect in chip_rects(&galley, range.clone(), r.rect.min) {
-                let rect = if tall { egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 24.0)) } else { rect };
+                let rect = if app.is_some() { egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 24.0)) } else { rect };
                 shapes.push(egui::Shape::rect_filled(rect, round, fill));
             }
         }
         ui.painter().set(slot, egui::Shape::Vec(shapes));
+    }
+    // @mentions (RichNodes `hover:underline`, profile/HoverCard): the pointer on one underlines it and, resting, opens
+    // its card; a click opens your DM with them
+    let dm = DM.with(|d| d.get());
+    for (i, (range, who)) in mentions.iter().enumerate() {
+        let boxes = chip_rects(&galley, range.clone(), r.rect.min);
+        let Some(&anchor) = boxes.first() else { continue };
+        DRAWN.with(|d| d.borrow_mut().push((who.email().to_string(), anchor)));
+        let hovered = r.hover_pos().is_some_and(|at| boxes.iter().any(|b| b.contains(at)));
+        if hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            // under the text, not its padding (a no-break space each side)
+            let text = range.start + '\u{a0}'.len_utf8()..range.end - '\u{a0}'.len_utf8();
+            let color = galley.job.sections.iter().find(|s| (s.byte_range.start.0..s.byte_range.end.0).contains(&text.start)).map_or(Color32::PLACEHOLDER, |s| s.format.color);
+            for (rect, baseline) in link_runs(&galley, text, r.rect.min) {
+                let y = ui.painter().round_to_pixel_center(baseline + 2.0);
+                ui.painter().hline(rect.x_range(), y, egui::Stroke::new(1.0, color));
+            }
+            if r.clicked() && dm {
+                CLICKED.with(|c| *c.borrow_mut() = Some(format!("{DM_HREF}{}", who.email())));
+            }
+        }
+        if let Some(href) = mention::hover(ui, r.id.with(("mention", i)), anchor, hovered, who, dm) {
+            CLICKED.with(|c| *c.borrow_mut() = Some(href));
+        }
     }
     // underline decoration-1 underline-offset-2, in the text's colour
     for (range, color) in &underlines {
@@ -209,12 +245,69 @@ fn chip_rects(galley: &egui::Galley, range: std::ops::Range<usize>, origin: egui
 }
 
 /// `text` as an inline chip: a no-break space each side (the web's `px-1`, ~4 px at 14 px) and a rounded `fill` behind.
-fn chip(job: &mut LayoutJob, text: &str, fmt: &TextFormat, pad: &TextFormat, fill: Color32, pill: bool) {
+fn chip(job: &mut LayoutJob, text: &str, fmt: &TextFormat, pad: &TextFormat, fill: Color32) {
     let start = job.text.len();
     job.append("\u{a0}", 0.0, pad.clone());
     job.append(text, 0.0, fmt.clone());
     job.append("\u{a0}", 0.0, pad.clone());
-    CHIPS.with(|c| c.borrow_mut().push((start..job.text.len(), fill, pill)));
+    CHIPS.with(|c| c.borrow_mut().push((start..job.text.len(), fill)));
+}
+
+/// An @mention as the web's chip (rich-text/RichNodes.svelte): `rounded-sm bg-brand-purple/12 px-1 font-medium
+/// text-brand-purple-text`, yours `bg-brand-purple/25 font-semibold`; with `who`, the card a resting pointer opens.
+fn mention_chip(job: &mut LayoutJob, shown: &str, mine: bool, who: Option<Who>, fmt: &TextFormat, p: &Palette) {
+    let mut f = fmt.clone();
+    f.color = p.purple_text;
+    f.font_id = semibold(fmt.font_id.size);
+    let start = job.text.len();
+    chip(job, &shown.replace(' ', "\u{a0}"), &f, fmt, BRAND_PURPLE.gamma_multiply(if mine { 0.25 } else { 0.12 }));
+    if let Some(who) = who {
+        MENTIONS.with(|m| m.borrow_mut().push((start..job.text.len(), who)));
+    }
+}
+
+/// A mention link, `[@label](…/u/<uid>)` or `(…/a/<id>)` (shared/inline/mention.ts mentionLinks; the composer writes
+/// them): the chip it draws (what it reads, yours, whose card), or None (a plain link). A person by their uid, shown
+/// as their @handle today; the label is the fallback for a uid this room does not know (mention.ts: "the label is only
+/// a fallback for a reader that does not know the id"). An agent by its full form in the label, `@<handle>-<agent>`.
+fn mention_link(label: &str, href: &str) -> Option<(String, bool, Who)> {
+    let tag = label.strip_prefix('@')?.replace("\\]", "]").replace("\\[", "[").replace("\\\\", "\\");
+    if tag.is_empty() || tag.chars().count() > 63 {
+        return None;
+    }
+    match mention::entity_of(href, mention::origin())? {
+        Entity::Person(uid) => {
+            let known = KNOWN.with(|k| {
+                let k = k.borrow();
+                let email = k.uids.get(&uid)?.clone();
+                let shown = k.handles.get(&email).map_or_else(|| label.to_string(), |h| format!("@{h}"));
+                Some((shown, email == k.me, Who::Person(email)))
+            });
+            known.or_else(|| match tag_of(&tag)? {
+                Tag::Person { shown, mine, email } => Some((shown, mine, Who::Person(email))),
+                Tag::Room | Tag::Ai | Tag::Agent { .. } => None,
+            })
+        }
+        Entity::Agent(_) => {
+            let (owner, name) = agent_full(&tag)?;
+            Some((format!("@{tag}"), false, Who::Agent { owner, name }))
+        }
+    }
+}
+
+/// An agent's full form, `<handle>-<agent>` (shared/refs/format.ts agentFullName): its person (a member here) and
+/// its name; a bare agent name is the message author's.
+fn agent_full(tag: &str) -> Option<(String, String)> {
+    let h = tag.to_lowercase();
+    for (i, _) in h.match_indices('-') {
+        let (person, agent) = (&h[..i], &h[i + 1..]);
+        if agent_name(agent)
+            && let Some(email) = KNOWN.with(|k| k.borrow().who(person).map(String::from))
+        {
+            return Some((email, agent.to_string()));
+        }
+    }
+    agent_name(&h).then(|| AUTHOR.with(|a| a.borrow().as_ref().map(|(email, _)| (email.clone(), h.clone())))).flatten()
 }
 
 /// A private chip's href: its link as the tooltip, no click.
@@ -266,7 +359,7 @@ fn app_chip(job: &mut LayoutJob, url: &str, fmt: &TextFormat, p: &Palette) -> bo
     }
     job.append("\u{a0}", 0.0, pad);
     let range = start..job.text.len();
-    CHIPS.with(|c| c.borrow_mut().push((range.clone(), fill, false)));
+    CHIPS.with(|c| c.borrow_mut().push((range.clone(), fill)));
     MARKS.with(|m| m.borrow_mut().push(AppChip { range: range.clone(), slot, mark: chip.mark.clone(), private: chip.private }));
     let href = if chip.private { format!("{PRIVATE_HREF}{url}") } else { format!("{}{url}", applinks::HREF) };
     LINKS.with(|l| l.borrow_mut().push((range, href)));
@@ -280,6 +373,8 @@ pub struct People {
     /// folded tag → the members it reaches at that tier.
     tiers: [HashMap<String, Vec<String>>; 3],
     handles: HashMap<String, String>,
+    /// users.uid → email (the room's `uids`): whom a mention link `/u/<uid>` names.
+    uids: HashMap<String, String>,
     me: String,
 }
 
@@ -313,7 +408,28 @@ pub fn set_mentions(members: &[String], names: &HashMap<String, String>, me: &st
             people.handles.insert(email, handle);
         }
     }
-    KNOWN.with(|k| *k.borrow_mut() = people);
+    KNOWN.with(|k| {
+        let mut k = k.borrow_mut();
+        people.uids = std::mem::take(&mut k.uids);
+        *k = people;
+    });
+}
+
+/// The room's `uids` (email → users.uid: whom a mention link names) and whether a DM can be opened from here (live,
+/// as the person): set by main.rs with `set_mentions`, before it draws messages.
+pub fn set_ids(uids: &HashMap<String, String>, dm: bool) {
+    KNOWN.with(|k| k.borrow_mut().uids = uids.iter().map(|(email, uid)| (uid.to_lowercase(), email.to_lowercase())).collect());
+    DM.with(|d| d.set(dm));
+}
+
+/// The mention chips drawn since the last call, as probe targets (`mention:<email>`, the first one of each).
+pub fn take_drawn() -> Vec<(String, egui::Rect)> {
+    DRAWN.with(|d| std::mem::take(&mut *d.borrow_mut()))
+}
+
+/// A member's @handle in the open room, if known.
+pub fn handle_of(email: &str) -> Option<String> {
+    KNOWN.with(|k| k.borrow().handles.get(&email.to_lowercase()).cloned())
 }
 
 /// The author of the message about to be drawn (email, name): whose agent an @claude in it is.
@@ -328,10 +444,11 @@ enum Tag {
     Room,
     /// @vibe / @ai.
     Ai,
-    /// The author's agent: what its pill reads ("@claude" to its owner, "claude de Ana" to everyone else).
-    Agent(String),
+    /// The author's agent: what its pill reads ("@claude" to its owner, "claude de Ana" to everyone else), its
+    /// person (the author, when known) and its name.
+    Agent { label: String, owner: Option<String>, name: String },
     /// A member: the pill reads their @handle today; yours is bolder.
-    Person { shown: String, mine: bool },
+    Person { shown: String, mine: bool, email: String },
 }
 
 fn tag_of(raw: &str) -> Option<Tag> {
@@ -350,13 +467,14 @@ fn tag_of(raw: &str) -> Option<Tag> {
             }
             _ => format!("@{raw}"),
         });
-        return Some(Tag::Agent(label));
+        let owner = AUTHOR.with(|a| a.borrow().as_ref().map(|(email, _)| email.clone()));
+        return Some(Tag::Agent { label, owner, name: h });
     }
     KNOWN.with(|k| {
         let k = k.borrow();
         let who = k.who(&h)?;
         let shown = k.handles.get(who).map_or_else(|| format!("@{raw}"), |handle| format!("@{handle}"));
-        Some(Tag::Person { shown, mine: who == k.me })
+        Some(Tag::Person { shown, mine: who == k.me, email: who.to_string() })
     })
 }
 
@@ -487,16 +605,12 @@ fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette, www: bo
             let end = text[..end].trim_end_matches('.').len().max(i + 1);
             if let Some(tag) = (end > i + 1).then(|| tag_of(&text[i + 1..end])).flatten() {
                 job.append(&text[at..i], 0.0, fmt.clone());
-                // the composer's pill, as the app link chip: purple text on brand purple/15, 24 px, rounded-lg (yours /25)
-                let (shown, mine) = match tag {
-                    Tag::Room | Tag::Ai => (text[i..end].to_string(), false),
-                    Tag::Agent(label) => (label, false),
-                    Tag::Person { shown, mine } => (shown, mine),
+                let (shown, mine, who) = match tag {
+                    Tag::Room | Tag::Ai => (text[i..end].to_string(), false, None),
+                    Tag::Agent { label, owner, name } => (label, false, owner.map(|owner| Who::Agent { owner, name })),
+                    Tag::Person { shown, mine, email } => (shown, mine, Some(Who::Person(email))),
                 };
-                let mut f = fmt.clone();
-                f.color = p.purple_text;
-                f.font_id = semibold(fmt.font_id.size);
-                chip(job, &shown.replace(' ', "\u{a0}"), &f, fmt, BRAND_PURPLE.gamma_multiply(if mine { 0.25 } else { 0.15 }), true);
+                mention_chip(job, &shown, mine, who, fmt, p);
                 at = end;
                 i = end;
                 continue;
@@ -631,9 +745,12 @@ fn person_line(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
             // rounded-sm bg-muted px-1 font-mono, at the app's 14 px (the web's text-xs)
             Mark::Code(code) => {
                 let mono = TextFormat { font_id: FontId::monospace(14.0), ..fmt.clone() };
-                chip(job, code, &mono, fmt, p.muted, false);
+                chip(job, code, &mono, fmt, p.muted);
             }
-            Mark::Link { label, href } => link(job, label, href, fmt, p),
+            Mark::Link { label, href } => match mention_link(label, href) {
+                Some((shown, mine, who)) => mention_chip(job, &shown, mine, Some(who), fmt, p),
+                None => link(job, label, href, fmt, p),
+            },
             Mark::Wrap(style, inner) => {
                 let mut f = fmt.clone();
                 match style {
@@ -927,10 +1044,12 @@ fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32
                 plain(job, body, &f, p, true);
             }
             // the web's `rounded-sm bg-muted px-1 py-0.5 font-mono text-xs`: 12 px mono in a muted chip
-            Span::Code => chip(job, body, &base(FontId::monospace(12.0), p.foreground), &base(normal.clone(), p.foreground), p.muted, false),
+            Span::Code => chip(job, body, &base(FontId::monospace(12.0), p.foreground), &base(normal.clone(), p.foreground), p.muted),
             Span::Link => {
                 let href = &rest[inner.end + 2..end - 1];
-                if href.starts_with('#') && !room_ref(href) {
+                if let Some((shown, mine, who)) = mention_link(body, href) {
+                    mention_chip(job, &shown, mine, Some(who), &base(normal.clone(), p.foreground), p);
+                } else if href.starts_with('#') && !room_ref(href) {
                     job.append(body, 0.0, base(normal.clone(), p.foreground));
                 } else {
                     link(job, body, href, &base(normal.clone(), p.foreground), p);
@@ -1072,7 +1191,7 @@ fn table(ui: &mut Ui, id: egui::Id, rows: &[Vec<String>], aligns: &[egui::Align]
     let (pad_x, pad_y, lh) = (12.0, 8.0, 20.0);
     let avail = ui.available_width();
     // each cell's job, with the links and chips it laid out (handed back to `label` when it is drawn)
-    type Cell = (LayoutJob, Vec<(std::ops::Range<usize>, String)>, Vec<(std::ops::Range<usize>, Color32, bool)>, Vec<AppChip>);
+    type Cell = (LayoutJob, Vec<(std::ops::Range<usize>, String)>, Vec<(std::ops::Range<usize>, Color32)>, Vec<AppChip>, Vec<(std::ops::Range<usize>, Who)>);
     let cells: Vec<Vec<Cell>> = rows
         .iter()
         .enumerate()
@@ -1086,6 +1205,7 @@ fn table(ui: &mut Ui, id: egui::Id, rows: &[Vec<String>], aligns: &[egui::Align]
                         LINKS.with(|l| std::mem::take(&mut *l.borrow_mut())),
                         CHIPS.with(|l| std::mem::take(&mut *l.borrow_mut())),
                         MARKS.with(|l| std::mem::take(&mut *l.borrow_mut())),
+                        MENTIONS.with(|l| std::mem::take(&mut *l.borrow_mut())),
                     )
                 })
                 .collect()
@@ -1127,13 +1247,14 @@ fn table(ui: &mut Ui, id: egui::Id, rows: &[Vec<String>], aligns: &[egui::Align]
         let mut y = rect.top();
         for (row, h) in cells.into_iter().zip(&heights) {
             let mut x = rect.left();
-            for (((mut job, links, chips, marks), w), align) in row.into_iter().zip(&widths).zip(aligns) {
+            for (((mut job, links, chips, marks, mentions), w), align) in row.into_iter().zip(&widths).zip(aligns) {
                 let cell = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(*w, *h));
                 ui.painter().rect_stroke(cell, 0.0, stroke, egui::StrokeKind::Middle);
                 job.wrap.max_width = w - 2.0 * pad_x;
                 LINKS.with(|l| *l.borrow_mut() = links);
                 CHIPS.with(|l| *l.borrow_mut() = chips);
                 MARKS.with(|l| *l.borrow_mut() = marks);
+                MENTIONS.with(|l| *l.borrow_mut() = mentions);
                 let inner = cell.shrink2(egui::vec2(pad_x, pad_y));
                 // laid out from the left (where `label` puts its chips and link hits), the box moved for center/right
                 let gw = ui.fonts_mut(|f| f.layout_job(job.clone())).size().x;
@@ -1585,7 +1706,7 @@ mod link_style_tests {
         assert_eq!(links(&job), vec![pair("o site", "https://deco.chat/a"), pair("https://x.test/b", "https://x.test/b")]);
         // inline code is the web's <code>: its text in mono on a muted chip, the backticks gone
         assert!(job.text.contains("\u{a0}https://code.test/y\u{a0}") && !job.text.contains('`') && !job.text.contains("[o site]"));
-        assert!(chips.iter().any(|(r, fill, _)| *fill == p.muted && job.text[r.clone()].contains("https://code.test/y")));
+        assert!(chips.iter().any(|(r, fill)| *fill == p.muted && job.text[r.clone()].contains("https://code.test/y")));
         assert!(job.sections.iter().any(|s| s.format.color == p.purple_text && &job.text[s.byte_range.start.0..s.byte_range.end.0] == "@gimenes"));
         // not a web link: the text as typed
         let job = person_text("[x](javascript:alert(1))", &p);
@@ -1727,7 +1848,7 @@ mod rich_tests {
     use super::*;
     use crate::emoji::jumbo_count;
 
-    fn take_chips() -> Vec<(std::ops::Range<usize>, Color32, bool)> {
+    fn take_chips() -> Vec<(std::ops::Range<usize>, Color32)> {
         CHIPS.with(|c| std::mem::take(&mut *c.borrow_mut()))
     }
 
@@ -1757,7 +1878,50 @@ mod rich_tests {
         let job = person_text("oi @gimenes", &p);
         let chips = take_chips();
         assert_eq!(chips.iter().map(|(r, ..)| &job.text[r.clone()]).collect::<Vec<_>>(), vec!["\u{a0}@gimenes\u{a0}"]);
-        assert_eq!((chips[0].1, chips[0].2), (BRAND_PURPLE.gamma_multiply(0.15), true), "the composer's pill, as tall as the # chip");
+        assert_eq!(chips[0].1, BRAND_PURPLE.gamma_multiply(0.12), "RichNodes: rounded-sm bg-brand-purple/12 px-1");
+        assert_eq!(take_mentions(), vec![Who::Person("g@x".into())], "its card is gimenes's");
+        assert_eq!(styled(&job, "@gimenes").unwrap().color, p.purple_text);
+    }
+
+    fn take_mentions() -> Vec<Who> {
+        MENTIONS.with(|m| std::mem::take(&mut *m.borrow_mut())).into_iter().map(|(_, w)| w).collect()
+    }
+
+    #[test]
+    fn mention_links_are_chips() {
+        // the screenshot's message: `[@dex](https://chat.decocms.com/u/<uid>)` drew as a link to the profile URL
+        let names: HashMap<String, String> = [("dex@x".to_string(), "Dex".to_string())].into();
+        set_mentions(&["dex@x @dex".into(), "me@x @eu".into()], &names, "me@x");
+        set_ids(&[("dex@x".to_string(), "910d12049636899e7f29cd0131".to_string()), ("me@x".to_string(), "00000000000000000000000001".to_string())].into(), true);
+        set_author("me@x", "Eu");
+        let p = crate::theme::LIGHT;
+        let pills = |text: &str| {
+            let _ = take_chips();
+            let _ = take_mentions();
+            LINKS.with(|l| l.borrow_mut().clear());
+            let job = person_text(text, &p);
+            let links = LINKS.with(|l| std::mem::take(&mut *l.borrow_mut())).len();
+            let chips: Vec<(String, Color32)> = take_chips().into_iter().map(|(r, fill)| (job.text[r].trim_matches('\u{a0}').to_string(), fill)).collect();
+            (chips, take_mentions(), links)
+        };
+        let (chips, who, links) = pills("[@dex](https://chat.decocms.com/u/910d12049636899e7f29cd0131) eu tenho conta");
+        assert_eq!((chips, who, links), (vec![("@dex".to_string(), BRAND_PURPLE.gamma_multiply(0.12))], vec![Who::Person("dex@x".into())], 0));
+        // yours is bolder; a uid the room doesn't know falls back to the label; one nobody here answers to stays a link
+        assert_eq!(pills("[@eu](https://chat.decocms.com/u/00000000000000000000000001)").0[0].1, BRAND_PURPLE.gamma_multiply(0.25));
+        assert_eq!(pills("[@dex](https://chat.decocms.com/u/ffffffffffffffffffffffffff)").1, vec![Who::Person("dex@x".into())]);
+        let (chips, _, links) = pills("[@ninguem](https://chat.decocms.com/u/ffffffffffffffffffffffffff)");
+        assert!(chips.is_empty() && links == 1);
+        // an agent link by its full form: its person's card; a plain profile link (by handle) is no mention
+        let (chips, who, _) = pills("[@dex-claude](https://chat.decocms.com/a/a_1f2e)");
+        assert_eq!((chips[0].0.as_str(), who), ("@dex-claude", vec![Who::Agent { owner: "dex@x".into(), name: "claude".into() }]));
+        assert_eq!(pills("[@dex](https://chat.decocms.com/u/dex)").2, 1);
+        // an agent's Markdown too
+        let _ = take_mentions();
+        let mut job = LayoutJob::default();
+        inline(&mut job, "oi [@dex](https://chat.decocms.com/u/910d12049636899e7f29cd0131)", 14.0, false, None, &p);
+        assert_eq!(take_mentions(), vec![Who::Person("dex@x".into())]);
+        assert!(job.text.contains("\u{a0}@dex\u{a0}"));
+        set_ids(&HashMap::new(), false);
     }
 
     #[test]
@@ -1768,9 +1932,9 @@ mod rich_tests {
         let pills = |text: &str| {
             let _ = take_chips();
             let job = person_text(text, &p);
-            take_chips().into_iter().map(|(r, fill, _)| (job.text[r].trim_matches('\u{a0}').replace('\u{a0}', " "), fill)).collect::<Vec<_>>()
+            take_chips().into_iter().map(|(r, fill)| (job.text[r].trim_matches('\u{a0}').replace('\u{a0}', " "), fill)).collect::<Vec<_>>()
         };
-        let other = BRAND_PURPLE.gamma_multiply(0.15);
+        let other = BRAND_PURPLE.gamma_multiply(0.12);
         // @room (and @sala, @todos), the app's AI, a person by first name (shown as their @handle), you (bolder)
         assert_eq!(
             pills("@room @sala @vibe @ana @eu"),
