@@ -1,6 +1,6 @@
-//! An @mention's card, as the web's (decocms/chat web/features/profile): a mouse resting on a mention chip for 450 ms
-//! opens it under the chip, it stays while the pointer is on the chip or on the card and closes 150 ms after the pointer
-//! leaves both, or on Esc (profile/HoverCard.svelte, #938: HOVER_OPEN_MS, HOVER_CLOSE_MS). A person's is the
+//! An @mention's card, as the web's (decocms/chat web/features/profile/CardPopover.svelte, #966 "Cards on click"): a
+//! click on a mention chip opens it under the chip, a second click, Esc or a press outside it closes it; a hover opens
+//! nothing (the chip only underlines). A person's is the
 //! holographic trading card (ProfileCard.svelte: their face, name, title, @handle, a badge per axis, "Ver perfil →"),
 //! with "Mandar mensagem" under it; an agent's is its own card in the same shell (AgentCard.svelte: its mark, @full
 //! name, kind and its person). The person's numbers come from `GET /auth/profile/<email>` as the person (cached a
@@ -254,83 +254,41 @@ fn profile(ctx: &Context, email: &str) -> Option<Option<Profile>> {
     stale
 }
 
-// ---- hover: when the card is open ----
+// ---- when the card is open (CardPopover.svelte, #966) ----
 
-/// HOVER_OPEN_MS, HOVER_CLOSE_MS.
-pub const OPEN_SECS: f64 = 0.45;
-pub const CLOSE_SECS: f64 = 0.15;
-
-/// The one mention card's state: the chip it is for, since when the pointer rests there, since when it left.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Hover {
-    pub key: Option<Id>,
-    pub since: f64,
-    pub left: Option<f64>,
-    pub open: bool,
-    /// The card's rect last frame (the pointer on it keeps it open).
-    pub card: Option<Rect>,
-}
-
-impl Hover {
-    /// One frame for chip `key` at time `now`: `over` = the pointer on the chip or on its open card. Returns how long
-    /// until something changes (a repaint then), if anything is pending.
-    pub fn step(&mut self, key: Id, over: bool, now: f64) -> Option<f64> {
-        if over {
-            if self.key != Some(key) {
-                *self = Hover { key: Some(key), since: now, ..Default::default() };
-            }
-            self.left = None;
-            if !self.open {
-                let wait = OPEN_SECS - (now - self.since);
-                // a microsecond's slack: a frame at the deadline opens it (float time)
-                if wait > 1e-6 {
-                    return Some(wait);
-                }
-                self.open = true;
-            }
-            return None;
-        }
-        if self.key != Some(key) {
-            return None;
-        }
-        let left = *self.left.get_or_insert(now);
-        let wait = CLOSE_SECS - (now - left);
-        if !self.open || wait <= 1e-6 {
-            *self = Hover::default();
-            return None;
-        }
-        Some(wait)
+/// Which chip's card is open (one at a time), after this frame: a click on a chip toggles its card (another chip's
+/// closes); Esc or a press outside the card and its chip closes it (`dismissed`), as does an action in the card.
+pub fn next_open(open: Option<Id>, key: Id, clicked: bool, dismissed: bool) -> Option<Id> {
+    match (clicked, open == Some(key)) {
+        (true, true) => None,
+        (true, false) => Some(key),
+        (false, true) if dismissed => None,
+        (false, _) => open,
     }
 }
 
-fn hover_id() -> Id {
+fn open_id() -> Id {
     Id::new("mention_card")
 }
 
-/// One mention chip this frame (md::label): `anchor` its first row's box, `hovered` the pointer on its boxes, `dm`
-/// whether a DM can be opened from here. Draws its card while open; returns the href a click in the card asks for.
-pub fn hover(ui: &Ui, key: Id, anchor: Rect, hovered: bool, who: &Who, dm: bool) -> Option<String> {
+/// One mention chip this frame (md::label): `anchor` its first row's box, `clicked` a click on it, `dm` whether a DM
+/// can be opened from here. Draws its card while open, under the chip (`side=bottom align=start sideOffset=6`);
+/// returns the href a click in the card asks for.
+pub fn card_on_click(ui: &Ui, key: Id, anchor: Rect, clicked: bool, who: &Who, dm: bool) -> Option<String> {
     let ctx = ui.ctx();
-    let now = ctx.input(|i| i.time);
-    let mut s: Hover = ctx.data(|d| d.get_temp(hover_id())).unwrap_or_default();
-    let pointer = ctx.pointer_latest_pos();
-    let on_card = s.key == Some(key) && s.open && s.card.zip(pointer).is_some_and(|(c, p)| c.contains(p));
-    if let Some(wait) = s.step(key, hovered || on_card, now) {
-        ctx.request_repaint_after(Duration::from_secs_f64(wait.max(0.0)));
-    }
+    let mut open: Option<Id> = ctx.data(|d| d.get_temp(open_id())).flatten();
+    open = next_open(open, key, clicked, false);
     let mut out = None;
-    if s.key == Some(key) && s.open {
+    if open == Some(key) {
         let anchor = Anchor { rect: anchor, side: Side::Bottom, align: Align::Start, offset: 6.0 };
         // PopoverContent `w-72 border-0 bg-transparent p-0 shadow-none`: the card brings its own look
         let surface = Surface { fill: Color32::TRANSPARENT, border: None, radius: radius::XL3, pad: Vec2::ZERO, shadows: vec![], min_width: 0.0, width: Some(WIDTH) };
         let shown = float::show(ctx, Id::new(("mention_card", who)), anchor, &surface, |ui| card(ui, who, dm));
-        s.card = Some(shown.rect);
         out = shown.inner;
-        if shown.dismissed || out.is_some() {
-            s = Hover::default();
-        }
+        // a press on the chip itself is its toggle, not "outside" (float::show leaves the anchor out)
+        open = next_open(open, key, false, shown.dismissed || out.is_some());
     }
-    ctx.data_mut(|d| d.insert_temp(hover_id(), s));
+    ctx.data_mut(|d| d.insert_temp(open_id(), open));
     out
 }
 
@@ -588,34 +546,22 @@ mod tests {
     }
 
     #[test]
-    fn hover_opens_after_a_rest_and_closes_after_leaving() {
+    fn a_click_toggles_the_card_and_outside_or_esc_closes_it() {
         let (a, b) = (Id::new("a"), Id::new("b"));
-        let mut h = Hover::default();
-        // resting: nothing yet, then open at 450 ms
-        assert_eq!(h.step(a, true, 10.0), Some(OPEN_SECS));
-        assert!(!h.open);
-        assert!(h.step(a, true, 10.3).is_some() && !h.open);
-        assert_eq!(h.step(a, true, 10.0 + OPEN_SECS), None);
-        assert!(h.open);
-        // the pointer goes (to the card's gap): still open for 150 ms, back in time keeps it
-        assert!(h.step(a, false, 11.0).is_some() && h.open);
-        assert_eq!(h.step(a, true, 11.1), None);
-        assert!(h.open && h.left.is_none());
-        assert!(h.step(a, false, 12.0).is_some());
-        h.step(a, false, 12.0 + CLOSE_SECS);
-        assert_eq!(h, Hover::default());
-        // passing over a chip without resting opens nothing; another chip's frame leaves this one alone
-        h.step(a, true, 20.0);
-        h.step(a, false, 20.1);
-        assert_eq!(h, Hover::default());
-        h.step(a, true, 30.0);
-        assert_eq!(h.step(b, false, 30.1), None);
-        assert_eq!(h.key, Some(a));
-        // moving to another chip starts over there
-        h.step(a, true, 31.0);
-        assert!(h.open);
-        h.step(b, true, 31.1);
-        assert!(h.key == Some(b) && !h.open);
+        // nothing opens without a click (a hover only underlines)
+        assert_eq!(next_open(None, a, false, false), None);
+        // a click opens it; it stays open frame after frame
+        let open = next_open(None, a, true, false);
+        assert_eq!(open, Some(a));
+        assert_eq!(next_open(open, a, false, false), Some(a));
+        // another chip's frames leave it alone; a click on that chip moves the card there
+        assert_eq!(next_open(open, b, false, false), Some(a));
+        assert_eq!(next_open(open, b, true, false), Some(b));
+        // a second click on the chip closes it, as do Esc / a press outside / an action in the card
+        assert_eq!(next_open(open, a, true, false), None);
+        assert_eq!(next_open(open, a, false, true), None);
+        // another chip's dismissal doesn't close this one
+        assert_eq!(next_open(open, b, false, true), Some(a));
     }
 
     #[test]

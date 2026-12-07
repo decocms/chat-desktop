@@ -35,9 +35,9 @@ thread_local! {
     /// tall as the font (an inline span's content area); an app link's the 24 px `rounded-lg` one.
     static CHIPS: std::cell::RefCell<Vec<(std::ops::Range<usize>, Color32)>> = Default::default();
     /// The @mention chips laid out in the job being built: (the chip's byte range, who its card is for), taken by
-    /// `label`, which opens the card on a resting pointer (mention.rs) and a DM on a click.
+    /// `label`, which opens the card on a click (mention.rs).
     static MENTIONS: std::cell::RefCell<Vec<(std::ops::Range<usize>, Who)>> = Default::default();
-    /// A DM can be opened from here (live, as the person): a mention's click and its card's button.
+    /// A DM can be opened from here (live, as the person): the mention card's button.
     static DM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The mention chips drawn this frame (whose, its first box): the probes' `mention:<email>` targets.
     static DRAWN: std::cell::RefCell<Vec<(String, egui::Rect)>> = Default::default();
@@ -63,7 +63,7 @@ pub struct AppChip {
 /// The web's `bg-brand-purple` (#a595ff in both themes).
 const BRAND_PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
 
-/// A mention's click (and its card's "Mandar mensagem"): the href main.rs reads as "your DM with <email>".
+/// A mention card's "Mandar mensagem": the href main.rs reads as "your DM with <email>".
 pub const DM_HREF: &str = "\u{1}dm:";
 
 /// The open room's threads, for `#e<id>` links.
@@ -126,8 +126,8 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
         }
         ui.painter().set(slot, egui::Shape::Vec(shapes));
     }
-    // @mentions (RichNodes `hover:underline`, profile/HoverCard): the pointer on one underlines it and, resting, opens
-    // its card; a click opens your DM with them
+    // @mentions (RichNodes `hover:underline`, profile/CardPopover #966): the pointer on one underlines it; a click
+    // opens its card (whose "Mandar mensagem" opens your DM with them)
     let dm = DM.with(|d| d.get());
     for (i, (range, who)) in mentions.iter().enumerate() {
         let boxes = chip_rects(&galley, range.clone(), r.rect.min);
@@ -143,11 +143,9 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
                 let y = ui.painter().round_to_pixel_center(baseline + 2.0);
                 ui.painter().hline(rect.x_range(), y, egui::Stroke::new(1.0, color));
             }
-            if r.clicked() && dm {
-                CLICKED.with(|c| *c.borrow_mut() = Some(format!("{DM_HREF}{}", who.email())));
-            }
         }
-        if let Some(href) = mention::hover(ui, r.id.with(("mention", i)), anchor, hovered, who, dm) {
+        let clicked = hovered && r.clicked();
+        if let Some(href) = mention::card_on_click(ui, r.id.with(("mention", i)), anchor, clicked, who, dm) {
             CLICKED.with(|c| *c.borrow_mut() = Some(href));
         }
     }
