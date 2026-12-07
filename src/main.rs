@@ -6607,8 +6607,9 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
     let done = e.tasks.iter().filter(|t| t.done).count();
     let replies = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(&e.id)).count();
     let w = ui.available_width().min(560.0);
+    // the card's fill goes under its content once its hover is known (web ThreadCards.svelte: a Button variant="outline")
+    let bg = ui.painter().add(egui::Shape::Noop);
     let resp = Frame::new()
-        .fill(p.background)
         .stroke(Stroke::new(1.0, p.border))
         .corner_radius(radius::XL)
         .inner_margin(12)
@@ -6648,10 +6649,15 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
         .response
         .interact(Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if resp.hovered() {
-        ui.painter().rect_filled(resp.rect, radius::XL, p.accent.gamma_multiply(0.5));
-    }
+    let fill = thread_card_fill(resp.hovered(), p, ds::colors(ui.ctx()), ds::is_dark(ui.ctx()));
+    ui.painter().set(bg, egui::epaint::RectShape::filled(resp.rect, radius::XL, fill));
     resp
+}
+
+/// The thread card's whole background: the room's at rest, the outline button's hover
+/// (`--vb-studio-outline-hover-background`: light accent, dark input at 50 %) under the pointer.
+fn thread_card_fill(hovered: bool, p: &Palette, c: &ds::tokens::Colors, dark: bool) -> egui::Color32 {
+    if hovered { ds::button::look(ds::button::Variant::Outline, true, false, c, dark).fill } else { p.background }
 }
 
 /// A room that refused you (a link to a closed room, or to none): the web's access page in short. Asking to join stays
@@ -6861,8 +6867,20 @@ fn app_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
-    use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, changed_apps, Lead, OUTBOX_KEY, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot};
+    use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, changed_apps, Lead, OUTBOX_KEY, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot, thread_card_fill};
+    use crate::ds::tokens;
+    use crate::theme;
     use serde_json::json;
+
+    /// Hovered, the whole thread card takes the web's outline hover fill (light accent, dark input at 50 %), not a
+    /// faint wash over it.
+    #[test]
+    fn thread_card_hover_fills_like_the_web() {
+        assert_eq!(thread_card_fill(false, &theme::LIGHT, &tokens::LIGHT, false), theme::LIGHT.background);
+        assert_eq!(thread_card_fill(true, &theme::LIGHT, &tokens::LIGHT, false), tokens::LIGHT.accent);
+        assert_eq!(thread_card_fill(false, &theme::DARK, &tokens::DARK, true), theme::DARK.background);
+        assert_eq!(thread_card_fill(true, &theme::DARK, &tokens::DARK, true), tokens::DARK.input.gamma_multiply(0.5));
+    }
 
     /// The doc starts at half of the room right of the sidebar (chat and doc 50/50), never under its minimum.
     #[test]
