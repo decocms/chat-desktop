@@ -1,0 +1,115 @@
+# Calls: the `calls` cargo feature (LiveKit's libwebrtc, Google's WebRTC) on the three systems the app ships on. The
+# prebuilt libwebrtc comes from scripts/webrtc.sh (pinned SHA-256, LK_CUSTOM_WEBRTC), not from webrtc-sys's own
+# unchecked download. Runs `cargo test --features calls` (the call's state machine against a loopback server, two
+# engines carrying a file's voice to each other), builds the app and examples/call_loopback.rs with the feature in
+# release, runs the loopback headless (synthetic tone, libwebrtc's synthetic audio device: no microphone, no speaker)
+# and the APM check, and logs the binary sizes with and without the feature. A workflow of its own: CI (the required
+# checks) builds and tests without the feature.
+name: Calls (libwebrtc)
+on:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - build.rs
+      - src/**
+      - examples/call_loopback.rs
+      - scripts/webrtc.sh
+      - .github/workflows/calls.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: calls-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  loopback:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            # libwebrtc.lib is built with /MT (LiveKit's .cargo/config.toml does the same).
+            rustflags: -C target-feature=+crt-static
+          # The release's Linux runner (release-tray.yml) is ubuntu-22.04 too.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTFLAGS: -D warnings ${{ matrix.rustflags }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: calls
+      - name: Linux toolchain (clang 21 for libwebrtc's hermetic libc++, glib headers)
+        if: runner.os == 'Linux'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/llvm.sh" https://apt.llvm.org/llvm.sh
+          sudo bash "$RUNNER_TEMP/llvm.sh" 21
+          sudo apt-get install -y libglib2.0-dev
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
+          clang++-21 --version
+      - name: The prebuilt libwebrtc, pinned (scripts/webrtc.sh → LK_CUSTOM_WEBRTC)
+        run: scripts/webrtc.sh ${{ matrix.target }} "$RUNNER_TEMP/webrtc"
+      - name: Toolchain versions
+        run: |
+          rustc --version
+          if [ "$RUNNER_OS" = macOS ]; then clang --version | head -1; xcrun --show-sdk-version; fi
+          if [ "$RUNNER_OS" = Windows ]; then cmd //c "where cl" || true; ls "/c/Program Files/Microsoft Visual Studio/2022" || true; fi
+      - name: Tests with --features calls
+        timeout-minutes: 30
+        run: cargo test --features calls
+      - name: Build the app and the loopback with --features calls (release)
+        run: |
+          start=$SECONDS
+          cargo build --release --features calls --bin deco-chat-desktop --example call_loopback
+          echo "build with calls: $((SECONDS-start)) s (rust-cache may hold dependencies)"
+      - name: Where the prebuilt libwebrtc went
+        run: |
+          find target -maxdepth 6 -type d -name 'livekit_webrtc' | head
+          d=$(find target -maxdepth 6 -type d -name livekit_webrtc | head -1); [ -n "$d" ] && du -sh "$d"/livekit/* || true
+      - name: Engine in the app binary (call-engine)
+        timeout-minutes: 2
+        run: |
+          exe=target/release/deco-chat-desktop; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe
+          "$exe" call-engine
+      - name: Loopback, synthetic tone, headless
+        timeout-minutes: 2
+        run: |
+          exe=target/release/examples/call_loopback; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe
+          "$exe" --secs 30 --apm
+      - name: Loopback from a WAV
+        timeout-minutes: 2
+        run: |
+          py=python3; [ "$RUNNER_OS" = Windows ] && py=python
+          $py - <<'EOF'
+          import math, struct, wave
+          w = wave.open("tone.wav", "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+          w.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(2 * math.pi * 660 * i / 16000))) for i in range(16000)))
+          w.close()
+          EOF
+          exe=target/release/examples/call_loopback; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe
+          "$exe" --secs 30 --wav tone.wav
+      - name: Binary size, with and without calls
+        run: |
+          exe=deco-chat-desktop; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe
+          cp "target/release/$exe" "$RUNNER_TEMP/with-calls-$exe"
+          ex=call_loopback; [ "$RUNNER_OS" = Windows ] && ex=$ex.exe
+          cp "target/release/examples/$ex" "$RUNNER_TEMP/$ex"
+          cargo build --release --bin deco-chat-desktop
+          size() { wc -c < "$1" | tr -d ' '; }
+          with=$(size "$RUNNER_TEMP/with-calls-$exe"); without=$(size "target/release/$exe")
+          echo "| ${{ matrix.target }} | without calls | with calls | delta | call_loopback |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| bytes | $without | $with | $((with-without)) | $(size "$RUNNER_TEMP/$ex") |" >> "$GITHUB_STEP_SUMMARY"
+          echo "SIZE ${{ matrix.target }} without=$without with=$with delta=$((with-without)) loopback=$(size "$RUNNER_TEMP/$ex")"

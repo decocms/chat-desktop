@@ -50,6 +50,8 @@ mod outbox;
 mod palette;
 mod blur;
 mod bridge;
+mod call;
+mod call_ui;
 mod switcher;
 mod convos;
 mod panel;
@@ -137,6 +139,8 @@ enum Cmd {
     WorkOlder { thread: String, before: Option<i64> },
     /// "Sair da conta": the live thread drops its open, warm and home rooms (live.rs `In::Forget`).
     Forget,
+    /// Live only: the room of the call this app is in (its `call.get`), None when in none.
+    CallRoom(Option<String>),
 }
 
 enum Ev {
@@ -189,6 +193,13 @@ enum Ev {
     Contacts(Vec<(String, String)>),
     /// Your folders on the rail (/api/me `folders`), just before its rooms (`Inbox`).
     Folders(Vec<rail::Folder>),
+    /// A room's call (live.rs `Out::Call`).
+    Call { book: String, call: call::RoomCall },
+    /// /api/me's flags (who may use calls).
+    Flags(serde_json::Value),
+    /// The app's call engine, made with the person session (cargo feature `calls`).
+    #[cfg(feature = "calls")]
+    CallHub(call::hub::Handle),
 }
 
 /// An event about the account that was on screen when "Sair da conta" ran (signed out, the session over): dropped, so a
@@ -257,6 +268,18 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
         }
         // With a person session the open room and the rail come live over the sockets (src/live.rs); else /mcp polls.
         let start_live = |p: Person| {
+            // the app's call, on the same person session (one per process: a later login reuses it)
+            #[cfg(feature = "calls")]
+            {
+                static HUB: std::sync::Once = std::sync::Once::new();
+                let (tx, ctx, p) = (ev_tx.clone(), ctx.clone(), p.clone());
+                HUB.call_once(move || {
+                    let wake = ctx.clone();
+                    let h = call::hub::spawn(call::api::Http { person: p }, call::media::new_media(!cache_on()), Default::default(), move || wake.request_repaint());
+                    let _ = tx.send(Ev::CallHub(h));
+                    ctx.request_repaint();
+                });
+            }
             let (tx, ctx) = (ev_tx.clone(), ctx.clone());
             live::spawn(p, move |o| {
                 let _ = tx.send(match o {
@@ -282,6 +305,8 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
                     live::Out::Contacts(c) => Ev::Contacts(c),
                     live::Out::Work(r) => Ev::Work(r),
+                    live::Out::Call { book, call } => Ev::Call { book, call },
+                    live::Out::Flags(f) => Ev::Flags(f),
                 });
                 ctx.request_repaint();
             })
@@ -353,6 +378,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::CallRoom(room), l) => {
+                    if let Some(l) = l {
+                        l.call_room(room);
+                    }
+                    continue;
+                }
                 (cmd @ (Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. }), _) => {
                     let _ = fetch_tx.send(cmd);
                     continue;
@@ -408,7 +439,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     Err(e) => Ev::Failed(room, format!("{e:#}")),
                 }),
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -768,6 +799,8 @@ struct App {
     browser_auto: Option<bool>,
     /// The hub said "active" on the last frame: an agent drives the browser.
     browser_was_active: bool,
+    /// Rooms' calls and the app's own (call_ui.rs, call/).
+    calls: call_ui::Calls,
 }
 
 enum DocApp {
@@ -1032,6 +1065,7 @@ impl App {
             browser: agent_browser::Live::new(&cc.egui_ctx),
             browser_auto: None,
             browser_was_active: false,
+            calls: call_ui::Calls::new(),
         };
         #[cfg(target_os = "macos")]
         mac::watch_reopen(&cc.egui_ctx);
@@ -1628,6 +1662,9 @@ impl App {
                             self.room = self.room_id.as_deref().and_then(|id| self.cache.take(id)); // the account is known now
                         }
                     }
+                    if let Some(h) = &self.calls.hub {
+                        h.me(&e);
+                    }
                     self.me = e;
                 }
                 Ev::Online(on) => {
@@ -1669,6 +1706,15 @@ impl App {
                     }
                 }
                 Ev::Folders(f) => self.folders_arrived(f),
+                Ev::Call { book, call } => self.call_event(book, call),
+                Ev::Flags(f) => self.calls.allowed = call::allowed(&json!({"flags": f}), !cache_on()) || std::env::var_os("DECO_CALL_DEMO").is_some(),
+                #[cfg(feature = "calls")]
+                Ev::CallHub(h) => {
+                    if !self.me.is_empty() {
+                        h.me(&self.me);
+                    }
+                    self.calls.hub = Some(h);
+                }
                 Ev::Inbox(mut rooms) => {
                     // the rail's order: rooms and folders by position, a folder's rooms where it is
                     let order = rail::flat(&rail::shape_of(&rooms, &self.folders));
@@ -2767,6 +2813,7 @@ impl eframe::App for App {
                 self.jump_to(m, l.thread);
             }
         }
+        self.call_frame();
         self.tray_frame(ctx);
         self.panel_frame(ctx);
         self.inbox_frame(ctx);
@@ -2797,6 +2844,12 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.resolve_on_exit();
+        // in a call: hang up before the process goes (the room would count you in for up to 150 s)
+        if let Some(h) = &self.calls.hub
+            && !h.quit(Duration::from_secs(3))
+        {
+            eprintln!("call: TIMEOUT: quit before the hang-up was sent");
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -3409,6 +3462,8 @@ impl App {
         // composer and navigation checks (panels.rs): judged once the script is over, waiting for async state
         let nav_check = self.probe.as_ref().filter(|p| p.started() && p.left == 0).map(|p| p.name.clone());
         let nav = nav_check.map(|n| self.nav_verdict(&n, ctx));
+        // the call check (call_ui.rs) drives the call itself once its click is done
+        let call_verdict = self.probe.as_ref().is_some_and(|p| p.name == "write_call_audio" && p.started() && p.left == 0).then(|| self.call_probe()).flatten();
         let thread = match &self.view {
             View::Main => "main".to_string(),
             View::Epic(id) => id.clone(),
@@ -3654,6 +3709,10 @@ impl App {
                 None => return,
                 Some(v) => v,
             },
+            "write_call_audio" => match call_verdict {
+                None => return,
+                Some(v) => v,
+            },
             w if w.starts_with("write_") => match actions::write_verdict(&self.error, self.acts.done, p.sent.as_deref(), p.missing, self.frames_loaded > 1500) {
                 None => return,
                 Some(v) => v,
@@ -3813,7 +3872,12 @@ impl App {
                     let update_h = if self.update_row_shown() { 50.0 } else { 0.0 };
                     let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
                     self.sidebar_foot(ui, foot, &room, p);
-                    self.dm_nav(ui, egui::Rect::from_min_max(full.min, pos2(full.right(), foot.top() - 8.0)), Some(&id), p);
+                    // the call you are in, over the foot (CallPanel)
+                    let call_h = self.call_panel_height();
+                    if call_h > 0.0 {
+                        self.call_panel(ui, egui::Rect::from_min_max(pos2(l, foot.top() - call_h), pos2(r, foot.top() - 8.0)), p);
+                    }
+                    self.dm_nav(ui, egui::Rect::from_min_max(full.min, pos2(full.right(), foot.top() - call_h - 8.0)), Some(&id), p);
                     return;
                 }
                 // the room's bar: marble, name; opens the main thread
@@ -3988,6 +4052,12 @@ impl App {
                 let update_h = if self.update_row_shown() { 50.0 } else { 0.0 };
                 let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
                 self.sidebar_foot(ui, foot, &room, p);
+                // the call you are in, over the foot (CallPanel)
+                let call_h = self.call_panel_height();
+                if call_h > 0.0 {
+                    self.call_panel(ui, egui::Rect::from_min_max(pos2(l, foot.top() - call_h), pos2(r, foot.top() - 8.0)), p);
+                }
+                let foot_top = foot.top() - call_h;
                 let mut list_top = bar_y + bar_h + 7.5;
                 if loading {
                     skeleton::threads(ui.painter(), l, r, list_top, skeleton::ink(ui.ctx(), p));
@@ -4074,7 +4144,9 @@ impl App {
                         self.open_app_in(conn, &tool);
                     }
                 }
-                let mid = egui::Rect::from_min_max(pos2(full.left(), list_top), pos2(full.right(), foot.top() - 8.0));
+                // a call on in this room that you are not in: its row over the threads (CallSidebarRow)
+                list_top += self.call_sidebar_row(ui, l, r, list_top, p);
+                let mid = egui::Rect::from_min_max(pos2(full.left(), list_top), pos2(full.right(), foot_top - 8.0));
                 let mut mid_ui = ui.new_child(egui::UiBuilder::new().id_salt("sidebar_mid").max_rect(mid));
                 mid_ui.set_clip_rect(mid);
                 mid_ui.spacing_mut().scroll.fade = SIDEBAR_FADE;
@@ -4500,7 +4572,11 @@ impl App {
                             self.nav.side = None;
                             self.nav.full = false;
                         }
+                        // the room's call: "Iniciar chamada" after the tabs, the green phone before them (CallControls)
+                        let peer_name = peer.as_ref().map(|_| room_title.split_whitespace().next().unwrap_or("").to_string());
+                        self.call_start_button(ui, peer_name.as_deref(), p);
                         if peer.is_some() {
+                            self.call_controls(ui, p);
                             return;
                         }
                         let people_on = self.show_doc && self.nav.side == Some(panels::Side::People);
@@ -4540,6 +4616,7 @@ impl App {
                                 }
                             }
                         }
+                        self.call_controls(ui, p);
                     });
                 });
             });
@@ -6668,6 +6745,15 @@ fn main() -> eframe::Result {
         // or started later, drops its rail and doesn't write them back (rooms::signed_out)
         rooms::sign_out(me.as_deref());
         println!("ok");
+        return Ok(());
+    }
+    // `deco-chat-desktop call-engine` (cargo feature `calls` only): builds an SFU-shaped PeerConnection, prints its offer.
+    #[cfg(feature = "calls")]
+    if args.len() == 2 && args[1] == "call-engine" {
+        if let Err(e) = call::media::engine_check() {
+            println!("erro: {e:#}");
+            std::process::exit(1);
+        }
         return Ok(());
     }
     if args.len() == 5 && args[1] == "post" {

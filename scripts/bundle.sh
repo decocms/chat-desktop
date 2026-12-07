@@ -11,6 +11,7 @@
 # Locally, without APP_*: target/deco.chat.app too, versioned as Cargo.toml, with no CLI inside (so no menu bar icon):
 #   scripts/bundle.sh && open target/deco.chat.app
 # (scripts/dev-install.sh puts a local build into the installed deco.chat.app instead.)
+# APP_FEATURES=calls builds the call engine in (needs LK_CUSTOM_WEBRTC from scripts/webrtc.sh, AGENTS.md "Calls").
 # No LSUIElement: the window shows with its Dock icon; in the menu bar only, tray.rs switches the activation policy.
 set -eu
 cd "$(dirname "$0")/.."
@@ -18,10 +19,10 @@ NAME="${APP_NAME:-deco.chat}"
 VERSION="${APP_VERSION:-$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)}"
 case "$VERSION" in [0-9]*.[0-9]*.[0-9]*) ;; *) echo "bundle.sh: version '$VERSION' is not x.y.z" >&2; exit 1 ;; esac
 if [ -n "${APP_TARGET:-}" ]; then
-  cargo build --release --target "$APP_TARGET"
+  cargo build --release --target "$APP_TARGET" ${APP_FEATURES:+--features "$APP_FEATURES"}
   EXE="target/$APP_TARGET/release/deco-chat-desktop"
 else
-  cargo build --release
+  cargo build --release ${APP_FEATURES:+--features "$APP_FEATURES"}
   EXE=target/release/deco-chat-desktop
 fi
 APP="target/$NAME.app"
@@ -58,6 +59,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.social-networking</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSMicrophoneUsageDescription</key><string>O deco.chat usa o microfone nas calls das suas salas.</string>
   <key>CFBundleURLTypes</key><array><dict>
     <key>CFBundleURLName</key><string>com.decocms.chat.link</string>
     <key>CFBundleURLSchemes</key><array><string>decochat</string></array>

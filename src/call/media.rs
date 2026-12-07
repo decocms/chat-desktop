@@ -1,0 +1,413 @@
+//! The call's media engine (cargo feature `calls`): LiveKit's `libwebrtc` crate, Google's libwebrtc (the engine of
+//! Chrome), used only as a WebRTC peer of the Cloudflare Realtime SFU (no LiveKit server). One PeerConnection per call,
+//! as session.ts: STUN `stun.cloudflare.com:3478`, the mic as a sendonly Opus transceiver, the others' voices received
+//! on transceivers the SFU's offers add.
+//!
+//! Audio devices (phase 1: the system's default input and output): the platform ADM (CoreAudio, WASAPI,
+//! PulseAudio/ALSA). webrtc-sys builds the device track with echo cancellation, noise suppression and gain control on
+//! (AEC3/NS/AGC2, as Chrome's), and the far end that AEC needs is what the same ADM plays, so the others' voices play
+//! through it too. A scripted run never opens the microphone or the speaker: its voice is the WAV in `DECO_CALL_AUDIO`
+//! (looped) or silence, through a `NativeAudioSource`, and libwebrtc's synthetic device plays nothing.
+//!
+//! The thread rule (phase 0): libwebrtc calls its callbacks on its own threads; they only call the hub's `on`, which
+//! sends a message. The futures (offer, answer, stats) are awaited with `block_on` on the call's thread, on a runtime
+//! of the engine's own (one worker: the file source's 10 ms pump runs there).
+
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow};
+use libwebrtc::audio_source::native::NativeAudioSource;
+use libwebrtc::peer_connection::PeerConnectionState;
+use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
+use libwebrtc::prelude::*;
+use libwebrtc::stats::RtcStats;
+
+use super::hub::{Ev, Inbound, Link, Media, MicDenied, NewMedia, Stats};
+
+const STUN: &str = "stun:stun.cloudflare.com:3478";
+const RATE: u32 = 48_000;
+
+struct Engine {
+    rt: tokio::runtime::Runtime,
+    factory: PeerConnectionFactory,
+}
+
+/// One engine per process: libwebrtc's factory (its threads, the audio device) and the runtime its futures run on.
+fn engine() -> &'static Engine {
+    static ENGINE: OnceLock<Engine> = OnceLock::new();
+    ENGINE.get_or_init(|| {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).thread_name("call-rt").enable_all().build().expect("call runtime");
+        let factory = rt.block_on(async { PeerConnectionFactory::default() });
+        Engine { rt, factory }
+    })
+}
+
+/// Where the call's voice comes from.
+#[derive(Clone, Debug)]
+pub enum Source {
+    /// The system's default microphone (the platform ADM, with AEC/NS/AGC), and the others played on its default output.
+    Device,
+    /// A 16-bit PCM WAV, looped (scripted runs: `DECO_CALL_AUDIO`); nothing played.
+    File(std::path::PathBuf),
+    /// Silence (a scripted run without a file); nothing played.
+    Silence,
+}
+
+/// The engine for each call: the real devices, unless the run is scripted (never the real mic in an automated run).
+pub fn new_media(scripted: bool) -> NewMedia {
+    let source = match std::env::var_os("DECO_CALL_AUDIO") {
+        Some(f) if scripted => Source::File(f.into()),
+        _ if scripted => Source::Silence,
+        _ => Source::Device,
+    };
+    Box::new(move || Box::new(Rtc::new(source.clone())))
+}
+
+pub struct Rtc {
+    source: Source,
+    pc: Option<PeerConnection>,
+    track: Option<RtcAudioTrack>,
+    mic: Option<RtpTransceiver>,
+    /// The file/silence pump (scripted runs).
+    pump: Option<tokio::task::JoinHandle<()>>,
+    /// The platform ADM is held by this call (released on close).
+    adm: bool,
+}
+
+impl Rtc {
+    pub fn new(source: Source) -> Self {
+        Self { source, pc: None, track: None, mic: None, pump: None, adm: false }
+    }
+
+    fn pc(&self) -> Result<&PeerConnection> {
+        self.pc.as_ref().ok_or_else(|| anyhow!("no connection"))
+    }
+}
+
+impl Media for Rtc {
+    fn open_mic(&mut self) -> std::result::Result<(), MicDenied> {
+        let e = engine();
+        let track = match &self.source {
+            Source::Device => {
+                mic_permission().map_err(MicDenied)?;
+                if !e.factory.acquire_platform_adm() {
+                    return Err(MicDenied("o dispositivo de áudio não abriu".into()));
+                }
+                self.adm = true;
+                if e.factory.recording_devices() <= 0 {
+                    return Err(MicDenied("nenhum microfone".into()));
+                }
+                e.factory.set_adm_recording_enabled(true);
+                e.factory.set_adm_playout_enabled(true);
+                e.factory.create_device_audio_track("mic")
+            }
+            src => {
+                let (rate, pcm) = match src {
+                    Source::File(f) => read_wav(f).map_err(|e| MicDenied(format!("{}: {e:#}", f.display())))?,
+                    _ => (RATE, vec![0i16; RATE as usize / 100]),
+                };
+                e.factory.set_adm_recording_enabled(false);
+                let opts = AudioSourceOptions { echo_cancellation: false, noise_suppression: false, auto_gain_control: false };
+                let source = NativeAudioSource::new(opts, rate, 1, 0);
+                let feed = source.clone();
+                let per = (rate / 100) as usize;
+                self.pump = Some(e.rt.spawn(async move {
+                    let mut tick = tokio::time::interval(Duration::from_millis(10));
+                    let mut pos = 0;
+                    loop {
+                        tick.tick().await;
+                        let chunk: Vec<i16> = (0..per).map(|i| pcm[(pos + i) % pcm.len()]).collect();
+                        pos = (pos + per) % pcm.len();
+                        let frame = AudioFrame { data: chunk.into(), sample_rate: rate, num_channels: 1, samples_per_channel: per as u32 };
+                        if feed.capture_frame(&frame).await.is_err() {
+                            return;
+                        }
+                    }
+                }));
+                e.factory.create_audio_track("mic", source)
+            }
+        };
+        self.track = Some(track);
+        Ok(())
+    }
+
+    fn connect(&mut self, on: Box<dyn Fn(Ev) + Send + Sync>) -> Result<()> {
+        let mut config = RtcConfiguration::default();
+        config.ice_servers = vec![IceServer { urls: vec![STUN.into()], username: String::new(), password: String::new() }];
+        let pc = engine().factory.create_peer_connection(config).context("PeerConnection")?;
+        let on: Arc<dyn Fn(Ev) + Send + Sync> = Arc::from(on);
+        let state = on.clone();
+        pc.on_connection_state_change(Some(Box::new(move |s| match s {
+            PeerConnectionState::Connected => state(Ev::Link(Link::Up)),
+            PeerConnectionState::Disconnected => state(Ev::Link(Link::Down)),
+            PeerConnectionState::Failed => state(Ev::Link(Link::Failed)),
+            _ => {}
+        })));
+        pc.on_track(Some(Box::new(move |t: libwebrtc::peer_connection::TrackEvent| {
+            if let Some(mid) = t.transceiver.mid() {
+                on(Ev::Track(mid));
+            }
+        })));
+        self.pc = Some(pc);
+        Ok(())
+    }
+
+    fn push_mic(&mut self, muted: bool) -> Result<(String, String)> {
+        let track = self.track.clone().ok_or_else(|| anyhow!("no microphone"))?;
+        track.set_enabled(!muted);
+        let pc = self.pc()?.clone();
+        let init = RtpTransceiverInit { direction: RtpTransceiverDirection::SendOnly, stream_ids: vec!["mic".into()], send_encodings: vec![] };
+        let t = pc.add_transceiver(MediaStreamTrack::Audio(track), init).context("addTransceiver")?;
+        let rt = &engine().rt;
+        let offer = rt.block_on(pc.create_offer(OfferOptions::default())).context("createOffer")?;
+        rt.block_on(pc.set_local_description(offer.clone())).context("setLocalDescription")?;
+        let mid = t.mid().unwrap_or_default();
+        self.mic = Some(t);
+        Ok((mid, offer.to_string()))
+    }
+
+    fn remote(&mut self, kind: &str, sdp: &str) -> Result<()> {
+        let kind: SdpType = kind.parse().map_err(|e: &str| anyhow!("{e}: {kind}"))?;
+        let desc = SessionDescription::parse(sdp, kind).map_err(|e| anyhow!("{e}"))?;
+        engine().rt.block_on(self.pc()?.set_remote_description(desc)).context("setRemoteDescription")?;
+        Ok(())
+    }
+
+    fn answer(&mut self) -> Result<String> {
+        let pc = self.pc()?.clone();
+        let rt = &engine().rt;
+        let answer = rt.block_on(pc.create_answer(AnswerOptions::default())).context("createAnswer")?;
+        rt.block_on(pc.set_local_description(answer.clone())).context("setLocalDescription")?;
+        Ok(answer.to_string())
+    }
+
+    fn limit_mic(&mut self, max_bps: u64) {
+        let Some(t) = &self.mic else { return };
+        let sender = t.sender();
+        let mut p = sender.parameters();
+        if let Some(e) = p.encodings.first_mut() {
+            e.max_bitrate = Some(max_bps);
+            // a sender that refuses it sends at its own rate (the web's catch)
+            let _ = sender.set_parameters(p);
+        }
+    }
+
+    fn mute(&mut self, muted: bool) {
+        if let Some(t) = &self.track {
+            t.set_enabled(!muted);
+        }
+    }
+
+    fn stats(&mut self) -> Stats {
+        let Some(pc) = self.pc.clone() else { return Stats::default() };
+        let got = engine().rt.block_on(async { tokio::time::timeout(Duration::from_secs(2), pc.get_stats()).await });
+        let mut s = Stats::default();
+        for st in got.ok().and_then(Result::ok).unwrap_or_default() {
+            if let RtcStats::InboundRtp(i) = st
+                && i.stream.kind == "audio"
+            {
+                s.received += i.inbound.bytes_received;
+                s.inbound.push(Inbound { mid: i.inbound.mid.clone(), email: String::new(), bytes: i.inbound.bytes_received, packets: i.received.packets_received, level: i.inbound.audio_level });
+            }
+        }
+        s
+    }
+
+    fn close(&mut self) {
+        if let Some(p) = self.pump.take() {
+            p.abort();
+        }
+        if let Some(pc) = self.pc.take() {
+            pc.close();
+        }
+        self.mic = None;
+        self.track = None;
+        if std::mem::take(&mut self.adm) {
+            let f = &engine().factory;
+            f.set_adm_recording_enabled(false);
+            f.release_platform_adm();
+        }
+    }
+}
+
+impl Drop for Rtc {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// The microphone's permission (macOS TCC: AVCaptureDevice). Not asked yet: asked now (the system's prompt, with
+/// Info.plist's NSMicrophoneUsageDescription), waiting up to 2 minutes for the answer. Denied or restricted: Err, and
+/// the UI says where to allow it. Windows and Linux ask nothing per app (Windows' privacy switch shows as no device).
+#[cfg(target_os = "macos")]
+fn mic_permission() -> std::result::Result<(), String> {
+    use objc2::msg_send;
+    use objc2::runtime::{AnyClass, Bool};
+    use objc2_foundation::NSString;
+    #[link(name = "AVFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static AVMediaTypeAudio: &'static NSString;
+    }
+    let cls = AnyClass::get(c"AVCaptureDevice").ok_or("AVFoundation indisponível")?;
+    // AVAuthorizationStatus: 0 not determined, 1 restricted, 2 denied, 3 authorized
+    let status: isize = unsafe { msg_send![cls, authorizationStatusForMediaType: AVMediaTypeAudio] };
+    match status {
+        3 => Ok(()),
+        0 => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let block = block2::RcBlock::new(move |granted: Bool| {
+                let _ = tx.send(granted.as_bool());
+            });
+            let _: () = unsafe { msg_send![cls, requestAccessForMediaType: AVMediaTypeAudio, completionHandler: &*block] };
+            match rx.recv_timeout(Duration::from_secs(120)) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err("acesso ao microfone negado".into()),
+                Err(_) => Err("TIMEOUT: sem resposta ao pedido do microfone".into()),
+            }
+        }
+        _ => Err("acesso ao microfone negado nos Ajustes do Sistema".into()),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mic_permission() -> std::result::Result<(), String> {
+    Ok(())
+}
+
+/// 16-bit PCM WAV → (sample rate, mono samples). Enough for a test file; anything else is refused.
+pub fn read_wav(path: &std::path::Path) -> Result<(u32, Vec<i16>)> {
+    let b = std::fs::read(path)?;
+    anyhow::ensure!(b.len() > 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WAVE", "not a WAV");
+    let (mut i, mut fmt, mut data) = (12, None, None);
+    while i + 8 <= b.len() {
+        let len = u32::from_le_bytes(b[i + 4..i + 8].try_into()?) as usize;
+        let body = &b[i + 8..(i + 8 + len).min(b.len())];
+        match &b[i..i + 4] {
+            b"fmt " => fmt = Some(body),
+            b"data" => data = Some(body),
+            _ => {}
+        }
+        i += 8 + len + (len & 1);
+    }
+    let fmt = fmt.ok_or_else(|| anyhow!("WAV without fmt"))?;
+    anyhow::ensure!(fmt.len() >= 16, "WAV fmt too short");
+    let (format, channels) = (u16::from_le_bytes([fmt[0], fmt[1]]), u16::from_le_bytes([fmt[2], fmt[3]]) as usize);
+    let rate = u32::from_le_bytes(fmt[4..8].try_into()?);
+    let bits = u16::from_le_bytes([fmt[14], fmt[15]]);
+    anyhow::ensure!(format == 1 && bits == 16 && channels >= 1 && rate >= 8000, "only 16-bit PCM WAV");
+    let pcm: Vec<i16> = data.ok_or_else(|| anyhow!("WAV without data"))?.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+    let mono: Vec<i16> = pcm.chunks_exact(channels).map(|f| (f.iter().map(|&s| s as i32).sum::<i32>() / channels as i32) as i16).collect();
+    anyhow::ensure!(mono.len() >= (rate / 100) as usize, "WAV shorter than 10 ms");
+    Ok((rate, mono))
+}
+
+/// `deco-chat-desktop call-engine`: builds the PeerConnection session.ts builds and prints its offer's audio lines (no
+/// network, no device): the engine is in the binary and works.
+pub fn engine_check() -> Result<()> {
+    let mut m = Rtc::new(Source::Silence);
+    m.open_mic().map_err(|e| anyhow!(e.0))?;
+    m.connect(Box::new(|_| {}))?;
+    let (mid, offer) = m.push_mic(false)?;
+    println!("mic mid {mid}");
+    for line in offer.lines().filter(|l| l.starts_with("m=audio") || l.contains("opus")) {
+        println!("{line}");
+    }
+    m.close();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_test_wav() {
+        let dir = std::env::temp_dir().join(format!("deco-call-wav-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("t.wav");
+        let pcm: Vec<u8> = (0..1600i16).flat_map(|i| [i, -i]).flat_map(|s| s.to_le_bytes()).collect();
+        let mut w = vec![];
+        w.extend(b"RIFF");
+        w.extend(((36 + pcm.len()) as u32).to_le_bytes());
+        w.extend(b"WAVEfmt ");
+        w.extend(16u32.to_le_bytes());
+        w.extend(1u16.to_le_bytes());
+        w.extend(2u16.to_le_bytes());
+        w.extend(16000u32.to_le_bytes());
+        w.extend((16000u32 * 4).to_le_bytes());
+        w.extend(4u16.to_le_bytes());
+        w.extend(16u16.to_le_bytes());
+        w.extend(b"data");
+        w.extend((pcm.len() as u32).to_le_bytes());
+        w.extend(&pcm);
+        std::fs::write(&f, &w).unwrap();
+        let (rate, mono) = read_wav(&f).unwrap();
+        assert_eq!((rate, mono.len()), (16000, 1600));
+        assert!(mono.iter().all(|&s| s == 0), "stereo folded to mono");
+        std::fs::write(&f, b"RIFF....WAVEjunk").unwrap();
+        assert!(read_wav(&f).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two engines in this process, offer and answer handed over in memory as the SFU would: the file source's audio
+    /// is received (libwebrtc's synthetic device, no microphone, no speaker).
+    #[test]
+    fn the_engine_carries_a_file_source_s_voice() {
+        let mut a = Rtc::new(Source::Silence);
+        a.open_mic().unwrap();
+        a.connect(Box::new(|_| {})).unwrap();
+        // a tone for A instead of the silence: B must hear something
+        let e = engine();
+        let source = NativeAudioSource::new(AudioSourceOptions::default(), RATE, 1, 0);
+        let feed = source.clone();
+        let pump = e.rt.spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(10));
+            let mut n = 0u64;
+            loop {
+                tick.tick().await;
+                let chunk: Vec<i16> = (0..480).map(|i| (((n * 480 + i) as f32 * 2.0 * std::f32::consts::PI * 440.0 / RATE as f32).sin() * 9000.0) as i16).collect();
+                n += 1;
+                let frame = AudioFrame { data: chunk.into(), sample_rate: RATE, num_channels: 1, samples_per_channel: 480 };
+                let _ = feed.capture_frame(&frame).await;
+            }
+        });
+        a.track = Some(e.factory.create_audio_track("mic", source));
+        let (_, offer) = a.push_mic(false).unwrap();
+        let mut b = Rtc::new(Source::Silence);
+        b.connect(Box::new(|_| {})).unwrap();
+        b.remote("offer", &offer).unwrap();
+        let answer = b.answer().unwrap();
+        a.remote("answer", &super::super::with_dtx(&answer)).unwrap();
+        a.limit_mic(32_000);
+        // host candidates are in neither SDP (no trickle here): hand them over through the descriptions' local copies
+        let pa = a.pc.clone().unwrap();
+        let pb = b.pc.clone().unwrap();
+        let (ta, tb) = (std::sync::Arc::new(std::sync::Mutex::new(vec![])), std::sync::Arc::new(std::sync::Mutex::new(vec![])));
+        let (ca, cb) = (ta.clone(), tb.clone());
+        pa.on_ice_candidate(Some(Box::new(move |c| ca.lock().unwrap().push(c))));
+        pb.on_ice_candidate(Some(Box::new(move |c| cb.lock().unwrap().push(c))));
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        let heard = loop {
+            for c in std::mem::take(&mut *ta.lock().unwrap()) {
+                let _ = e.rt.block_on(pb.add_ice_candidate(c));
+            }
+            for c in std::mem::take(&mut *tb.lock().unwrap()) {
+                let _ = e.rt.block_on(pa.add_ice_candidate(c));
+            }
+            let s = b.stats();
+            if s.inbound.iter().any(|i| i.packets >= 50 && i.level > 0.01) {
+                break true;
+            }
+            if std::time::Instant::now() > end {
+                eprintln!("TIMEOUT: no audio at B: {s:?}");
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        pump.abort();
+        a.close();
+        b.close();
+        assert!(heard);
+    }
+}
