@@ -3,12 +3,13 @@
 //! cube, in one block with it (a facet of the inbox), 3 tiles keep the conversations (room + thread; a room's main
 //! chat is one), one per room in stable slots (the room on screen among them; a new room takes the least recently used
 //! slot in place, so nothing moves under a click); hovering them opens, on that frame, a panel over the sidebar
-//! (⌘K's surface, its left edge on the rail's edge, level with the block's top and as far from the window's foot) with
+//! (⌘K's surface with a soft shadow, its left edge a little inside the rail, level with the block's top and as far from the window's foot) with
 //! up to 30 conversations (several threads of a room are fine there), each with its latest line (one line, as the
 //! thread rows), who wrote it and when. Data is what the app already holds (the open room, the rooms kept in memory by rooms.rs, warm
 //! peeks included, /api/me's rail): no fetch of its own. `DECO_ACTIVE_CONVOS=hover` holds the panel open (screenshots).
 
 use crate::App;
+use crate::ds::elevation::{self, Css};
 use crate::ds::{self, radius};
 use crate::theme::Palette;
 use crate::{RAIL_W, i18n, live_ui, palette};
@@ -269,7 +270,7 @@ impl App {
     }
 
     /// The hover panel: opens on the frame the pointer enters the tiles, no fade, ⌘K's surface (`palette::frame`) over
-    /// the sidebar, its left edge on the rail's edge (`rail_edge`: the card's outline), level with `block`'s top; stays
+    /// the sidebar, its left edge OVERLAP inside the rail (`rail_edge`: the card's outline), level with `block`'s top; stays
     /// while the pointer is on the block, the panel or the gap between them, closes a moment after it leaves them, on
     /// Esc or on a click on a row (which returns that place).
     fn convos_panel(&mut self, ctx: &egui::Context, block: Rect, rail_edge: f32, hot: Option<&Place>, p: &Palette) -> Option<Place> {
@@ -280,8 +281,10 @@ impl App {
         // the tiles open it; while it is open the panel (and the block it grows from) keep it
         // a tile's own hover (`hot`): egui's, so a menu or modal over the rail doesn't count
         let on_tiles = hot.is_some();
+        // the panel's left edge: OVERLAP into the rail, past the block
+        let x = (rail_edge - OVERLAP).max(block.right());
         // the gap from the block to the panel, so a pointer crossing it slowly doesn't close it
-        let bridge = Rect::from_min_max(pos2(block.right(), block.top()), pos2(rail_edge, block.bottom()));
+        let bridge = Rect::from_min_max(pos2(block.right(), block.top()), pos2(x, block.bottom()));
         let inside = on_tiles || hover.is_some_and(|q| last.is_some_and(|r| r.contains(q) || block.contains(q) || bridge.contains(q)));
         // when the pointer left both (a grace for a pointer that cuts a corner on its way to the panel)
         let left: Option<f64> = if inside { None } else { Some(ctx.data(|d| d.get_temp::<f64>(at_id)).unwrap_or(t)) };
@@ -325,14 +328,17 @@ impl App {
         let rows = self.rows_of(order);
         let now = live_ui::now_ms();
         let mut go = None;
-        // over the sidebar from the rail's edge, level with the block's top, down to as far from the window's foot as
-        // its top is from the window's top (the list scrolls past that)
-        let at = pos2(rail_edge, block.top());
+        // over the sidebar from a little inside the rail, level with the block's top, down to as far from the window's
+        // foot as its top is from the window's top (the list scrolls past that)
+        let at = pos2(x, block.top());
         let screen = ctx.content_rect();
         let pad = 6.0;
         let tall = list_height(screen, at.y, pad);
+        let dark = ds::is_dark(ctx);
         let area = egui::Area::new(egui::Id::new("convos_panel")).order(egui::Order::Foreground).fixed_pos(at).fade_in(false).show(ctx, |ui| {
-            palette::frame(p)
+            // its shadow, under the frame once its size is known
+            let under = ui.painter().add(egui::Shape::Noop);
+            let framed = palette::frame(p)
                 .inner_margin(pad)
                 .show(ui, |ui| {
                     let w = 360.0;
@@ -374,6 +380,7 @@ impl App {
                     }
                     });
                 });
+            ui.painter().set(under, egui::Shape::Vec(elevation::outer(framed.response.rect, radius::SURFACE, &shadow(dark))));
         });
         let rect = area.response.rect;
         self.hits.insert("convos_panel".into(), rect);
@@ -384,6 +391,15 @@ impl App {
         });
         go
     }
+}
+
+/// How far the panel's left edge reaches into the rail (past the rail's edge, over the tiles' block's right margin).
+const OVERLAP: f32 = 10.0;
+
+/// The panel's shadow: the dialog's (`glass_panel`: a faint ring and a wide soft drop, stronger in dark) and `shadow-lg`
+/// under it, so it stands off the sidebar and the room in both themes.
+fn shadow(dark: bool) -> Vec<Css> {
+    elevation::glass_panel(dark).into_iter().chain(elevation::SHADOW_LG).collect()
 }
 
 /// The panel's list height when the panel starts at `top`: its foot as far from the window's foot as `top` is from

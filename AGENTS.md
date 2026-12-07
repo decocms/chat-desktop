@@ -359,7 +359,8 @@ In this repo:
   take recent rooms, then the rail's by activity). The tiles are extra: their rooms stay in their rail places. The
   pointer entering the tiles opens a panel on that frame (no delay, no fade; it closes 150 ms after the pointer leaves
   both, and the gap between the block and the panel): ⌘K's surface (`palette::frame`: card fill, radius 16, 1 px
-  border) over the sidebar, its left edge on the rail's edge (the card's outline), from the block's top down to as far
+  border, with the dialog's shadow plus shadow-lg) over the sidebar, its left edge 10 into the rail (`OVERLAP`, never
+  over the block), from the block's top down to as far
   from the window's foot (scrolls): up to 30 conversations, several threads of a room allowed, the one on screen and done ones
   left out (a thread done while it is open drops out),
   filled with the threads of the rooms the app holds (rooms.rs) by activity, its order fixed while it is open (rows
