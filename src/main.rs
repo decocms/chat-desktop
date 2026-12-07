@@ -3155,9 +3155,9 @@ impl App {
         let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("room").max_rect(surface.shrink(1.0)));
         // a file expanded (web paneFocus) takes the whole room, its sidebar and bar too
         let file_full = self.nav.full && self.show_doc && matches!(self.nav.side, Some(panels::Side::File(_))) && !self.nav.home;
-        // an app expanded keeps the room's sidebar and bar, but its chat column goes to 0: the composer goes under it
+        // an app expanded too (web RoomLayoutFrame `focus`: sidebar and header hidden, the composer at the pane's foot)
         let app_full = self.nav.full && self.show_doc && self.nav.side.is_none() && self.app.is_some() && !self.nav.home;
-        if !file_full {
+        if !file_full && !app_full {
             self.sidebar(ui, &p);
             self.top_bar(ui, &p);
         }
