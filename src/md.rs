@@ -1019,13 +1019,58 @@ fn ordered(t: &str) -> Option<(&str, &str)> {
     Some((&t[..n + 1], body))
 }
 
+/// The widest run of `glyphs` (char, x, advance width) that egui never breaks inside: the text between whitespace (a
+/// no-break space joins, as a chip's padding does), with the space after it (egui wraps a row its trailing space does
+/// not fit in, at the last punctuation: `"` alone above `Indústrias`). A cell narrower than that cuts its word.
+fn longest_word(glyphs: impl IntoIterator<Item = (char, f32, f32)>) -> f32 {
+    let mut longest: f32 = 0.0;
+    let mut word: Option<(f32, f32)> = None;
+    for (c, x, w) in glyphs {
+        if c.is_whitespace() && c != '\u{a0}' {
+            if let Some((a, _)) = word.take() {
+                longest = longest.max(x + w - a);
+            }
+        } else {
+            word = Some(word.map_or((x, x + w), |(a, _)| (a, x + w)));
+        }
+    }
+    word.map_or(longest, |(a, b)| longest.max(b - a))
+}
+
+/// A table's column widths, as a browser lays out `table-layout: auto; width: 100%` (the web's table): each column
+/// between its `mins` (its longest word) and `maxs` (its text on one line). Everything on one line fits: the columns
+/// at their one-line width, the rest of `avail` shared in proportion to it. Else, above their minimums, the room left
+/// goes to each column in proportion to what it still wants. When even the minimums do not fit, the table is wider
+/// than `avail` and scrolls sideways (never a word cut in letters); then each column is as wide as its text up to
+/// `CELL_READ` (a long text reads in lines of a few words, not one per line), or its minimum when that is more.
+fn column_widths(mins: &[f32], maxs: &[f32], avail: f32) -> Vec<f32> {
+    let maxs: Vec<f32> = maxs.iter().zip(mins).map(|(m, n)| m.max(*n)).collect();
+    let (sum_min, sum_max): (f32, f32) = (mins.iter().sum(), maxs.iter().sum());
+    if sum_max <= avail {
+        return maxs.iter().map(|m| if sum_max > 0.0 { m * avail / sum_max } else { avail / maxs.len().max(1) as f32 }).collect();
+    }
+    if sum_min >= avail {
+        return mins.iter().zip(&maxs).map(|(n, m)| n.max(m.min(CELL_READ))).collect();
+    }
+    let want = sum_max - sum_min;
+    mins.iter().zip(&maxs).map(|(n, m)| n + (m - n) * (avail - sum_min) / want).collect()
+}
+
+/// A column's width (padding included) in a table that scrolls sideways, when its text is longer.
+const CELL_READ: f32 = 200.0;
+/// A cell's text never makes its column wider than this to keep a word whole (a long URL wraps inside it instead).
+const CELL_WORD_MAX: f32 = 280.0;
+/// A column with more than a word or two is at least this wide (its text), so it never shrinks to a sliver of
+/// one-letter-wide words while another column takes the room.
+const CELL_MIN: f32 = 48.0;
+
 /// The web's table (RichNodes: `my-3 w-full border-collapse text-sm`, cells `border px-3 py-2 align-top`, `th`
-/// font-semibold): full width, columns as wide as their text asks (shrunk in proportion when it does not fit), text
-/// wrapped in its cell.
-fn table(ui: &mut Ui, rows: &[Vec<String>], aligns: &[egui::Align], p: &Palette) {
+/// font-semibold): full width, columns sized as the browser's auto layout does (`column_widths`), text wrapped
+/// between words in its cell, top-aligned; a table whose words do not fit scrolls sideways, as the web's doc does.
+fn table(ui: &mut Ui, id: egui::Id, rows: &[Vec<String>], aligns: &[egui::Align], p: &Palette) {
     let cols = aligns.len();
     let (pad_x, pad_y, lh) = (12.0, 8.0, 20.0);
-    let width = ui.available_width();
+    let avail = ui.available_width();
     // each cell's job, with the links and chips it laid out (handed back to `label` when it is drawn)
     type Cell = (LayoutJob, Vec<(std::ops::Range<usize>, String)>, Vec<(std::ops::Range<usize>, Color32, bool)>, Vec<AppChip>);
     let cells: Vec<Vec<Cell>> = rows
@@ -1046,11 +1091,22 @@ fn table(ui: &mut Ui, rows: &[Vec<String>], aligns: &[egui::Align], p: &Palette)
                 .collect()
         })
         .collect();
-    let natural: Vec<f32> = (0..cols)
-        .map(|c| cells.iter().map(|row| ui.fonts_mut(|f| f.layout_job(row[c].0.clone())).size().x).fold(0.0, f32::max) + 2.0 * pad_x)
-        .collect();
-    let sum: f32 = natural.iter().sum::<f32>().max(1.0);
-    let widths: Vec<f32> = natural.iter().map(|w| w * width / sum).collect();
+    // each column's (longest word, one-line width), its padding included
+    let (mut mins, mut maxs) = (vec![0.0_f32; cols], vec![0.0_f32; cols]);
+    for row in &cells {
+        for (c, (job, ..)) in row.iter().enumerate() {
+            let mut j = job.clone();
+            j.wrap.max_width = f32::INFINITY;
+            let g = ui.fonts_mut(|f| f.layout_job(j));
+            let word = longest_word(g.rows.iter().flat_map(|r| r.row.glyphs.iter().map(|g| (g.chr, g.pos.x, g.advance_width))));
+            let line = g.size().x;
+            // +1: egui wraps a row that is a hair over its width
+            mins[c] = mins[c].max(word.min(CELL_WORD_MAX).max(line.min(CELL_MIN)) + 2.0 * pad_x + 1.0);
+            maxs[c] = maxs[c].max(line + 2.0 * pad_x + 1.0);
+        }
+    }
+    let widths = column_widths(&mins, &maxs, avail);
+    let total: f32 = widths.iter().sum();
     let heights: Vec<f32> = cells
         .iter()
         .map(|row| {
@@ -1065,52 +1121,88 @@ fn table(ui: &mut Ui, rows: &[Vec<String>], aligns: &[egui::Align], p: &Palette)
                 + 2.0 * pad_y
         })
         .collect();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, heights.iter().sum()), egui::Sense::hover());
-    let stroke = egui::Stroke::new(1.0, p.border);
-    let mut y = rect.top();
-    for (row, h) in cells.into_iter().zip(&heights) {
-        let mut x = rect.left();
-        for (((mut job, links, chips, marks), w), align) in row.into_iter().zip(&widths).zip(aligns) {
-            let cell = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(*w, *h));
-            ui.painter().rect_stroke(cell, 0.0, stroke, egui::StrokeKind::Middle);
-            job.wrap.max_width = w - 2.0 * pad_x;
-            LINKS.with(|l| *l.borrow_mut() = links);
-            CHIPS.with(|l| *l.borrow_mut() = chips);
-            MARKS.with(|l| *l.borrow_mut() = marks);
-            let inner = cell.shrink2(egui::vec2(pad_x, pad_y));
-            // laid out from the left (where `label` puts its chips and link hits), the box moved for center/right
-            let gw = ui.fonts_mut(|f| f.layout_job(job.clone())).size().x;
-            let dx = match *align {
-                egui::Align::Center => (inner.width() - gw) / 2.0,
-                egui::Align::Max => inner.width() - gw,
-                egui::Align::Min => 0.0,
+    let draw = |ui: &mut Ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(total, heights.iter().sum()), egui::Sense::hover());
+        let stroke = egui::Stroke::new(1.0, p.border);
+        let mut y = rect.top();
+        for (row, h) in cells.into_iter().zip(&heights) {
+            let mut x = rect.left();
+            for (((mut job, links, chips, marks), w), align) in row.into_iter().zip(&widths).zip(aligns) {
+                let cell = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(*w, *h));
+                ui.painter().rect_stroke(cell, 0.0, stroke, egui::StrokeKind::Middle);
+                job.wrap.max_width = w - 2.0 * pad_x;
+                LINKS.with(|l| *l.borrow_mut() = links);
+                CHIPS.with(|l| *l.borrow_mut() = chips);
+                MARKS.with(|l| *l.borrow_mut() = marks);
+                let inner = cell.shrink2(egui::vec2(pad_x, pad_y));
+                // laid out from the left (where `label` puts its chips and link hits), the box moved for center/right
+                let gw = ui.fonts_mut(|f| f.layout_job(job.clone())).size().x;
+                let dx = match *align {
+                    egui::Align::Center => (inner.width() - gw) / 2.0,
+                    egui::Align::Max => inner.width() - gw,
+                    egui::Align::Min => 0.0,
+                }
+                .max(0.0);
+                let at = egui::Rect::from_min_max(inner.min + egui::vec2(dx, 0.0), inner.max);
+                // a child: drawing a cell never moves the parent's cursor (it stays below the table)
+                label(&mut ui.new_child(egui::UiBuilder::new().max_rect(at).layout(egui::Layout::top_down(egui::Align::LEFT))), job);
+                x += w;
             }
-            .max(0.0);
-            let at = egui::Rect::from_min_max(inner.min + egui::vec2(dx, 0.0), inner.max);
-            // a child: drawing a cell never moves the parent's cursor (it stays below the table)
-            label(&mut ui.new_child(egui::UiBuilder::new().max_rect(at).layout(egui::Layout::top_down(egui::Align::LEFT))), job);
-            x += w;
+            y += h;
         }
-        y += h;
+    };
+    if total <= avail + 0.5 {
+        draw(ui);
+    } else {
+        // a cut column is not a lost one: the bar stays (faint until hovered) and the cut edge fades out
+        let out = ui
+            .scope(|ui| {
+                ui.spacing_mut().scroll.dormant_handle_opacity = 0.5;
+                egui::ScrollArea::horizontal()
+                    .id_salt(id)
+                    .auto_shrink([false, true])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .show(ui, draw)
+            })
+            .inner;
+        let view = out.inner_rect;
+        let fade = |rect: egui::Rect, right: bool| {
+            let clear = p.background.gamma_multiply(0.0);
+            let (l, r) = if right { (clear, p.background) } else { (p.background, clear) };
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(rect.left_top(), l);
+            mesh.colored_vertex(rect.right_top(), r);
+            mesh.colored_vertex(rect.right_bottom(), r);
+            mesh.colored_vertex(rect.left_bottom(), l);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            ui.painter().add(mesh);
+        };
+        if out.content_size.x - out.state.offset.x - view.width() > 1.0 {
+            fade(egui::Rect::from_min_max(egui::pos2(view.right() - TABLE_FADE, view.top()), view.right_bottom()), true);
+        }
+        if out.state.offset.x > 1.0 {
+            fade(egui::Rect::from_min_max(view.left_top(), egui::pos2(view.left() + TABLE_FADE, view.bottom())), false);
+        }
     }
 }
+
+/// How wide the fade is at a sideways-scrolling table's cut edge.
+const TABLE_FADE: f32 = 32.0;
 
 /// A fenced block (RichNodes `pre` + CodeBlock.svelte): `rounded-control bg-muted p-3 pr-11`, 12 px mono on 20 px
 /// lines, long lines scroll sideways (`whitespace-pre overflow-x-auto`), and a copy button at the top right that fades
 /// in while the block is hovered and shows a check for 2 s after a copy.
 /// `id` is the block's own (its place in the message), so its scroll and "Copiado" survive what is drawn before it.
-/// A doc's (and a non-chat text's) block keeps its own look: radius 8, wrapped, no copy button.
-/// `plain` is that look: Some(true) for a doc (full width, 12 px padding, 20 px lines), Some(false) elsewhere (8 px).
-fn code_block(ui: &mut Ui, id: egui::Id, code: &str, lang: &str, p: &Palette, plain: Option<bool>) {
-    if let Some(doc) = plain {
-        egui::Frame::new().fill(p.muted).corner_radius(radius::MD).inner_margin(if doc { 12.0 } else { 8.0 }).show(ui, |ui| {
-            if doc {
-                ui.set_width(ui.available_width());
-            }
+/// A doc's block is the chat's (DocumentPreview draws RichNodes' CodeBlock too). A non-chat text's block keeps its
+/// own look (`plain`): radius 8, 8 px padding, wrapped, no copy button.
+fn code_block(ui: &mut Ui, id: egui::Id, code: &str, lang: &str, p: &Palette, plain: bool) {
+    if plain {
+        egui::Frame::new().fill(p.muted).corner_radius(radius::MD).inner_margin(8.0).show(ui, |ui| {
             if lang == "mermaid" {
                 ui.label(RichText::new(crate::i18n::tr("Diagrama")).size(12.0).color(p.muted_fg));
             }
-            ui.label(RichText::new(code.trim_end()).monospace().size(12.0).line_height(doc.then_some(20.0)).color(p.foreground));
+            ui.label(RichText::new(code.trim_end()).monospace().size(12.0).color(p.foreground));
         });
         return;
     }
@@ -1179,6 +1271,9 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
     let lines: Vec<&str> = text.lines().collect();
     let mut n = 0;
     let mut codes = 0usize;
+    let mut tables = 0usize;
+    // the indents of the open lists, outermost first
+    let mut lists: Vec<usize> = vec![];
     while n < lines.len() {
         let line = lines[n];
         n += 1;
@@ -1190,7 +1285,7 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
             n = close + 1;
             block(ui, &mut gap, &mut started, 12.0);
             codes += 1;
-            let plain = (doc || !chat).then_some(doc);
+            let plain = !chat;
             code_block(ui, ui.id().with(("md_code", codes)), &code, &lang, p, plain);
             prev_item = false;
             continue;
@@ -1230,7 +1325,8 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
                 }
                 n = k;
                 block(ui, &mut gap, &mut started, 12.0);
-                table(ui, &rows, &aligns, p);
+                tables += 1;
+                table(ui, ui.id().with(("md_table", tables, &rows[0])), &rows, &aligns, p);
                 prev_item = false;
                 continue;
             }
@@ -1248,17 +1344,20 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
         }
         let heading = if doc { [16.0, 18.0, 20.0] } else { [15.0, 17.0, 20.0] };
         let number = ordered(t);
-        let (size, bold, body, prefix) = if let Some(h) = t.strip_prefix("### ") {
+        let (size, bold, body, prefix) = if let Some(h) = t.strip_prefix("#### ").or(t.strip_prefix("##### ")).or(t.strip_prefix("###### ")) {
+            // h4–h6: the web's h3 size (RichNodes `text-base leading-6`)
+            (heading[0], true, h, "")
+        } else if let Some(h) = t.strip_prefix("### ") {
             (heading[0], true, h, "")
         } else if let Some(h) = t.strip_prefix("## ") {
             (heading[1], true, h, "")
         } else if let Some(h) = t.strip_prefix("# ") {
             (heading[2], true, h, "")
-        } else if let Some(b) = t.strip_prefix("- [ ] ").or(t.strip_prefix("* [ ] ")) {
+        } else if let Some(b) = ["- [ ] ", "* [ ] ", "+ [ ] "].iter().find_map(|m| t.strip_prefix(m)) {
             (14.0, false, b, "☐  ")
-        } else if let Some(b) = t.strip_prefix("- [x] ").or(t.strip_prefix("* [x] ")) {
+        } else if let Some(b) = ["- [x] ", "* [x] ", "+ [x] ", "- [X] ", "* [X] ", "+ [X] "].iter().find_map(|m| t.strip_prefix(m)) {
             (14.0, false, b, "☑  ")
-        } else if let Some(b) = t.strip_prefix("- ").or(t.strip_prefix("* ")) {
+        } else if let Some(b) = t.strip_prefix("- ").or(t.strip_prefix("* ")).or(t.strip_prefix("+ ")) {
             (14.0, false, b, "•  ")
         } else if let Some((num, b)) = number {
             (14.0, false, b, num)
@@ -1292,38 +1391,71 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
         // a doc's list items sit on 20 px lines (the web's prose there), headings on 28/24
         let lh = if head { Some(if size >= 20.0 { 28.0 } else { 24.0 }) } else if doc && item { Some(20.0) } else { lh };
         prev_item = item;
-        let indent = (line.len() - t.len()) as f32 * 4.0 + if prefix.is_empty() || number.is_some() { 0.0 } else if chat { 3.0 } else { 4.0 };
+        let lead = leading_width(line);
+        // the list an item sits in: one level deeper for each indent past its parent's (a line at the margin that is
+        // no item ends the list)
+        let depth = if item {
+            while lists.last().is_some_and(|&w| w > lead) {
+                lists.pop();
+            }
+            if lists.last() != Some(&lead) {
+                lists.push(lead);
+            }
+            lists.len() - 1
+        } else {
+            if lead == 0 {
+                lists.clear();
+            }
+            0
+        };
+        let f = TextFormat { font_id: FontId::proportional(size), color: p.foreground, line_height: lh, ..Default::default() };
+        if chat && item {
+            // the web's list-disc / list-decimal with pl-5, nested lists pl-5 more: the marker in a 20 px gutter (a
+            // bullet 3 px in, a number and its space ending at 20), the text after it and its wrapped rows under it
+            // (not under the marker); a task item's box starts the text, in mono (`mr-1 font-mono`)
+            let mut job = LayoutJob::default();
+            if let Some(task) = prefix.chars().next().filter(|c| *c != '•' && number.is_none()) {
+                let mono = TextFormat { font_id: FontId::monospace(size), ..f.clone() };
+                job.append(&task.to_string(), 0.0, mono);
+                job.append(" ", 0.0, f.clone());
+            }
+            inline(&mut job, body, size, bold, lh, p);
+            let marker = if number.is_some() { format!("{prefix} ") } else { "•".to_string() };
+            let row = lh.unwrap_or(20.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(depth as f32 * LIST_INDENT);
+                let (gutter, _) = ui.allocate_exact_size(egui::vec2(LIST_INDENT, row), egui::Sense::hover());
+                let g = ui.fonts_mut(|fo| fo.layout_job(LayoutJob::single_section(marker, f.clone())));
+                let x = if number.is_some() { gutter.right() - g.size().x } else { gutter.left() + 3.0 };
+                ui.painter().galley(egui::pos2(x, gutter.top()), g, p.foreground);
+                label(ui, job);
+            });
+            continue;
+        }
+        let indent = (line.len() - t.len()) as f32 * 4.0 + if prefix.is_empty() || number.is_some() { 0.0 } else { 4.0 };
         let mut job = LayoutJob::default();
         job.wrap.max_width = ui.available_width() - indent;
-        if chat && number.is_some() {
-            // list-decimal: the number and its space end where the text starts, 20 px in (pl-5)
-            let f = TextFormat { font_id: FontId::proportional(size), color: p.foreground, line_height: lh, ..Default::default() };
-            let marker = format!("{prefix} ");
-            let w = ui.fonts_mut(|fo| fo.layout_no_wrap(marker.clone(), f.font_id.clone(), p.foreground).size().x);
-            job.append(&marker, (20.0 - w).max(0.0), f);
-        } else if chat && item {
-            // the web's list-disc: the marker 3 px in, the text at 20 px (pl-5); a task item's box after it, in mono
-            // and the text's color (`mr-1 font-mono`: the space after it)
-            let f = TextFormat { font_id: FontId::proportional(size), color: p.foreground, line_height: lh, ..Default::default() };
-            job.append("•", 0.0, f.clone());
-            job.append(" ", 8.0, f);
-            if let Some(task) = prefix.chars().next().filter(|c| *c != '•') {
-                let mono = TextFormat { font_id: FontId::monospace(size), color: p.foreground, line_height: lh, ..Default::default() };
-                job.append(&task.to_string(), 0.0, mono);
-                job.append(" ", 0.0, TextFormat { font_id: FontId::proportional(size), color: p.foreground, line_height: lh, ..Default::default() });
-            }
-        } else if number.is_some() {
-            job.append(&format!("{prefix}  "), 0.0, TextFormat { font_id: FontId::proportional(size), color: p.muted_fg, line_height: lh, ..Default::default() });
+        if number.is_some() {
+            job.append(&format!("{prefix}  "), 0.0, TextFormat { color: p.muted_fg, ..f });
         } else if !prefix.is_empty() {
-            job.append(prefix, 0.0, TextFormat { font_id: FontId::proportional(size), color: p.muted_fg, line_height: lh, ..Default::default() });
+            job.append(prefix, 0.0, TextFormat { color: p.muted_fg, ..f });
         }
-        // a doc's headings stay as they were drawn; a chat's are Inter 500 (font-semibold)
-        inline(&mut job, body, size, bold && !(head && doc), lh, p);
+        // headings are the web's font-semibold (Inter 500), a doc's too
+        inline(&mut job, body, size, bold, lh, p);
         ui.horizontal(|ui| {
             ui.add_space(indent);
             label(ui, job);
         });
     }
+}
+
+/// A list's indent (the web's `pl-5`): the marker's gutter, and how far a nested list sits in from its parent.
+const LIST_INDENT: f32 = 20.0;
+
+/// How far `line` is indented, in columns (a tab is 4).
+fn leading_width(line: &str) -> usize {
+    line.chars().take_while(|c| c.is_whitespace()).map(|c| if c == '\t' { 4 } else { 1 }).sum()
 }
 
 #[cfg(test)]
@@ -1567,6 +1699,18 @@ mod link_style_tests {
     }
 
     #[test]
+    fn h4_to_h6_are_headings_and_nested_items_are_items() {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        let h3 = chat_height("### Título\npara");
+        for h in ["#### Título\npara", "##### Título\npara", "###### Título\npara"] {
+            assert!(near(chat_height(h), h3), "{h}");
+        }
+        // a nested item is one more item (4 apart), not a paragraph (8)
+        assert!(near(chat_height("- a\n  - b\n    - c"), chat_height("- a\n- b\n- c")));
+        assert!(near(chat_height("+ a\n+ b"), chat_height("- a\n- b")));
+    }
+
+    #[test]
     fn task_boxes_have_a_mono_glyph() {
         let ctx = egui::Context::default();
         crate::install_fonts(&ctx);
@@ -1755,5 +1899,83 @@ mod review_tests {
         let mut job = LayoutJob::default();
         inline(&mut job, &line, 14.0, false, None, &crate::theme::LIGHT);
         assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+    }
+}
+
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+
+    #[test]
+    fn a_word_runs_to_the_space_after_it() {
+        // `ab cde f`: each glyph 10 wide; `cde ` (with its space) is the widest
+        let glyphs = "ab cde f".chars().enumerate().map(|(i, c)| (c, i as f32 * 10.0, 10.0));
+        assert_eq!(longest_word(glyphs), 40.0);
+        // a no-break space (a chip's padding) joins
+        let glyphs = "a\u{a0}bc d".chars().enumerate().map(|(i, c)| (c, i as f32 * 10.0, 10.0));
+        assert_eq!(longest_word(glyphs), 50.0);
+        assert_eq!(longest_word(std::iter::empty()), 0.0);
+    }
+
+    #[test]
+    fn columns_fit_take_the_rest_in_proportion() {
+        let w = column_widths(&[40.0, 60.0], &[100.0, 300.0], 800.0);
+        assert_eq!(w, vec![200.0, 600.0]);
+    }
+
+    #[test]
+    fn columns_between_min_and_max_share_by_what_they_still_want() {
+        // 100 of room over the minimums; the first wants 60 more, the second 340
+        let w = column_widths(&[40.0, 60.0], &[100.0, 400.0], 200.0);
+        assert!((w[0] - 55.0).abs() < 0.01 && (w[1] - 145.0).abs() < 0.01, "{w:?}");
+        assert!((w.iter().sum::<f32>() - 200.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn columns_that_do_not_fit_keep_their_words_and_scroll() {
+        // the doc's six columns in a 430 px pane: never below a column's longest word
+        let mins = [44.0, 120.0, 110.0, 180.0, 110.0, 180.0];
+        let maxs = [44.0, 300.0, 160.0, 190.0, 600.0, 900.0];
+        let w = column_widths(&mins, &maxs, 430.0);
+        assert!(w.iter().zip(&mins).all(|(w, m)| w >= m), "{w:?}");
+        assert!(w.iter().sum::<f32>() > 430.0, "wider than the pane: it scrolls");
+        assert_eq!(w[0], 44.0, "a short column stays as wide as its text");
+        assert_eq!((w[1], w[4]), (CELL_READ, CELL_READ), "a long text reads in lines of a few words");
+        assert_eq!(w[3], 190.0, "a column that fits on one line in CELL_READ stays on one line");
+    }
+
+    /// `text` in a table cell as wide as its longest word: the rows egui wraps it into.
+    fn cell_rows(text: &str) -> Vec<String> {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let p = crate::theme::LIGHT;
+        let mut rows = vec![];
+        let mut frame = ctx.run_ui(Default::default(), |ui| {
+            let mut job = LayoutJob::default();
+            inline(&mut job, text, 14.0, false, Some(20.0), &p);
+            let mut one = job.clone();
+            one.wrap.max_width = f32::INFINITY;
+            let g = ui.fonts_mut(|f| f.layout_job(one));
+            let word = longest_word(g.rows.iter().flat_map(|r| r.row.glyphs.iter().map(|g| (g.chr, g.pos.x, g.advance_width))));
+            job.wrap.max_width = word + 1.0;
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            rows = g.rows.iter().map(|r| r.row.glyphs.iter().map(|g| g.chr).collect::<String>().trim_end().to_string()).collect();
+        });
+        frame.textures_delta.clear();
+        rows
+    }
+
+    #[test]
+    fn a_cell_at_its_minimum_breaks_only_between_words() {
+        // the bug: `"` alone on a row above `Indústrias`, and `/setor/fabricas` cut in letters
+        let rows = cell_rows("Word \"Indústrias / Setores — Fábricas\"");
+        assert!(rows.contains(&"\"Indústrias".to_string()), "{rows:?}");
+        let rows = cell_rows("URL `/setor/fabricas` no padrão");
+        assert!(rows.iter().any(|r| r.contains("/setor/fabricas")), "{rows:?}");
+    }
+
+    #[test]
+    fn leading_width_counts_a_tab_as_four() {
+        assert_eq!((leading_width("- a"), leading_width("  - a"), leading_width("\t- a")), (0, 2, 4));
     }
 }

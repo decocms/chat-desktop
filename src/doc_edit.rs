@@ -297,6 +297,7 @@ impl App {
             }
         }
         let r = slot(&mut x, y, 32.0);
+        self.hits.insert("doc_expand".into(), r);
         if bar_button(
             ui,
             r,
