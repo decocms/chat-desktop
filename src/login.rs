@@ -1,11 +1,24 @@
-//! The login screen (web/features/auth/LoginPage.svelte in AuthFrame): a normal launch with no person session
-//! shows only this, never a half-working app. "Entrar com a deco" runs the loopback OAuth in the browser
-//! (person.rs); the app goes live as soon as it returns.
+//! The login screen, first step of the guided onboarding (onboarding.rs). Figma "Branding Exploration Nov 26",
+//! node 410-2087: the deco green (`brand-green-dark`, #07401a) with the brand's lightning bolt at 10 % lime and a
+//! rough edge (its `feTurbulence` texture, exported from Figma as `assets/onboarding/bolt.png`), Dex at the bottom
+//! left (`dex.webp`), and a white card in the middle: the deco logo (48), "Boas-vindas ao deco.chat" (24 medium),
+//! the line under it (16 muted), 40 apart, and "Entrar com a deco" as a 56 px pill. A normal launch with no person
+//! session shows only this, never a half-working app; the button runs the loopback OAuth in the browser (person.rs)
+//! and the app goes live as soon as it returns.
+//!
+//! A failed login is a pill under the card (Figma 410-2164: `destructive` on its 6 % tint, the triangle icon, radius
+//! 20): what happened in words a person reads (`Issue`), "Tentar de novo" at its right, and "Ver detalhes" for the
+//! raw error, folded by default.
 
-use crate::ds::radius;
-use crate::{i18n::tr, md::semibold, theme::Palette};
+use crate::ds::button::{self, Button, Size as BtnSize, Variant};
+use crate::ds::motion::{COLOR_SECS, ease_out_cubic, reduce_motion};
 use crate::ds::tooltip::DsTooltip;
-use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
+use crate::ds::{self, radius, weight};
+use crate::i18n::tr;
+use crate::icons::{self, Icon};
+use crate::md::semibold;
+use crate::theme::{Palette, mix};
+use eframe::egui::{self, Align2, Color32, Context, FontId, Id, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 
 #[derive(Default)]
 pub struct State {
@@ -14,57 +27,229 @@ pub struct State {
     /// The browser login is open.
     pub waiting: bool,
     pub error: Option<String>,
-    logo: Option<TextureHandle>,
+    /// The raw error is unfolded under its message.
+    details: bool,
 }
 
-/// Draws the screen; true when "Entrar com a deco" was clicked.
-pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> bool {
+/// The brand pictures from the Figma frame, decoded once per context.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Art {
+    /// The deco mark (lime on green), 192 px for a 48 pt slot.
+    Logo,
+    /// The bolt over the green, the frame's right side (1477 × 1800, 2×).
+    Bolt,
+    /// Dex, the capybara, cut as the frame shows him (1330 × 566, 2×).
+    Dex,
+}
+
+impl Art {
+    fn bytes(self) -> &'static [u8] {
+        match self {
+            Art::Logo => include_bytes!("../assets/onboarding/logo.png"),
+            Art::Bolt => include_bytes!("../assets/onboarding/bolt.png"),
+            Art::Dex => include_bytes!("../assets/onboarding/dex.webp"),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Art::Logo => "onboarding-logo",
+            Art::Bolt => "onboarding-bolt",
+            Art::Dex => "onboarding-dex",
+        }
+    }
+}
+
+/// `a`'s texture (loaded on first use, kept in the context's memory).
+pub fn art(ctx: &Context, a: Art) -> TextureHandle {
+    let id = Id::new(("onboarding_art", a.name()));
+    if let Some(t) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
+        return t;
+    }
+    let img = image::load_from_memory(a.bytes()).expect("assets/onboarding").into_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let t = ctx.load_texture(a.name(), egui::ColorImage::from_rgba_unmultiplied(size, &img), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    t
+}
+
+/// The brand green (`--vb-brand-green-dark`), the same in both themes.
+pub fn green(ctx: &Context) -> Color32 {
+    ds::colors(ctx).brand_foreground
+}
+
+/// The green and its bolt over `rect` (the bolt's height is the rect's, at its right edge, as in the frame).
+pub fn backdrop(ui: &egui::Ui, rect: Rect) {
+    let ctx = ui.ctx();
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, 0.0, green(ctx));
+    let bolt = art(ctx, Art::Bolt);
+    let [w, h] = bolt.size().map(|v| v as f32);
+    let size = vec2(rect.height() * w / h, rect.height());
+    // the export's last column is the frame's edge, a lighter line: left out
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0 - 2.0 / w, 1.0));
+    painter.image(bolt.id(), Rect::from_min_size(pos2(rect.right() - size.x, rect.top()), size), uv, Color32::WHITE);
+}
+
+/// What a failed login means for the person, from the raw error (person.rs `login` and reqwest's words).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Issue {
+    /// No network, the server's address, a refused or timed out connection.
+    Offline,
+    /// The browser said no (`access_denied`, the person closed the consent).
+    Cancelled,
+    /// The browser login was left open for 5 minutes.
+    TimedOut,
+    /// The server answered, but not as a login needs (a 5xx, no `person` scope, a broken register).
+    Server,
+    Unknown,
+}
+
+impl Issue {
+    pub fn of(raw: &str) -> Issue {
+        let r = raw.to_lowercase();
+        let has = |words: &[&str]| words.iter().any(|w| r.contains(w));
+        if has(&["login recusado", "access_denied", "login cancelado"]) {
+            Issue::Cancelled
+        } else if has(&["não terminou em 5 minutos", "5 minutos"]) {
+            Issue::TimedOut
+        } else if has(&["connection refused", "connect error", "error sending request", "dns error", "sem endereço", "timed out", "network is unreachable", "os error"]) {
+            Issue::Offline
+        } else if has(&["escopo", "registro sem client_id", "sem access_token", " 50", "502", "503", "504", "500"]) {
+            Issue::Server
+        } else {
+            Issue::Unknown
+        }
+    }
+
+    /// The pill's words.
+    pub fn message(self) -> &'static str {
+        match self {
+            Issue::Offline => tr("Não conseguimos falar com o deco.chat. Confira sua internet."),
+            Issue::Cancelled => tr("O login foi cancelado no navegador."),
+            Issue::TimedOut => tr("O login no navegador demorou demais e expirou."),
+            Issue::Server => tr("O deco.chat não respondeu como devia. Tente em instantes."),
+            Issue::Unknown => tr("Não deu pra entrar agora."),
+        }
+    }
+}
+
+/// `pill`'s height for `msg` (and the raw error, unfolded) in `width`.
+fn pill_layout(ui: &egui::Ui, msg: &str, raw: Option<&str>, width: f32, p: &Palette) -> (std::sync::Arc<egui::Galley>, Option<std::sync::Arc<egui::Galley>>, f32) {
+    // icon 24 + gap 8 at the left, "Tentar de novo" (≈ 120) + gap 12 at the right, padding 16
+    let text_w = (width - 32.0 - 32.0 - 132.0).max(80.0);
+    let g = ui.painter().layout(msg.to_owned(), ds::font(15.0, weight::REGULAR), p.destructive, text_w);
+    let raw = raw.map(|r| ui.painter().layout(r.to_owned(), FontId::monospace(12.0), p.muted_fg, width - 32.0 - 32.0));
+    // the text row (≥ 32 for the button), the "Ver detalhes" line (20), the raw block
+    let h = 16.0 + g.size().y.max(32.0) + 4.0 + 20.0 + raw.as_ref().map_or(0.0, |r| 8.0 + r.size().y) + 12.0;
+    (g, raw, h)
+}
+
+/// What the screen asks for this frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    None,
+    /// "Entrar com a deco" or "Tentar de novo".
+    Login,
+}
+
+/// Draws the screen.
+pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
     let full = ui.max_rect();
-    ui.painter().rect_filled(full, 0.0, p.background);
+    let ctx = ui.ctx().clone();
+    backdrop(ui, full);
     crate::window_drag(ui, Rect::from_min_max(full.min, pos2(full.max.x, full.min.y + 40.0)), "login_drag");
-    let logo = s.logo.get_or_insert_with(|| {
-        let img = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("assets/icon.png").into_rgba8();
-        let size = [img.width() as usize, img.height() as usize];
-        ui.ctx().load_texture("login-logo", egui::ColorImage::from_rgba_unmultiplied(size, &img), Default::default())
-    });
-    // AuthFrame: a card, max-w-md (448), p-8, gap-6, centred
-    let (pad, gap, w) = (32.0, 24.0, 448f32.min(full.width() - 32.0));
-    let body = w - 2.0 * pad;
-    let err_h = s.error.as_ref().map_or(0.0, |_| gap + 40.0);
-    let h = pad + 32.0 + gap + 32.0 + gap + 24.0 + gap + 36.0 + err_h + pad;
-    let card = Rect::from_center_size(full.center(), vec2(w, h));
-    let painter = ui.painter();
-    painter.rect(card, 12.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    let x = card.left() + pad;
-    let mut y = card.top() + pad;
-    // brand: logo + deco.chat (text-lg semibold)
-    let img = Rect::from_min_size(pos2(x, y), Vec2::splat(32.0));
-    painter.image(logo.id(), img, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    painter.text(pos2(x + 40.0, y + 16.0), Align2::LEFT_CENTER, "deco.chat", semibold(18.0), p.foreground);
-    y += 32.0 + gap;
-    painter.text(pos2(x, y + 16.0), Align2::LEFT_CENTER, tr("Entrar"), semibold(24.0), p.foreground);
-    y += 32.0 + gap;
-    let line = if s.waiting { tr("Continue no navegador para entrar…") } else if s.checked { tr("Suas salas e seus amigos te esperando.") } else { tr("Carregando…") };
-    painter.text(pos2(x, y + 12.0), Align2::LEFT_CENTER, line, FontId::proportional(14.0), p.muted_fg);
+    // Dex at the bottom left: 665 × 283 in a 900 high frame, smaller with the window
+    let dex = art(&ctx, Art::Dex);
+    let k = (full.height() / 900.0).clamp(0.55, 1.0);
+    let dex_size = vec2(665.0, 283.0) * k;
+    ui.painter().image(dex.id(), Rect::from_min_size(pos2(full.left(), full.bottom() - dex_size.y), dex_size), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+
+    // the card: px-40 py-64, 40 between logo / words / button, radius 24
+    let w = 520f32.min(full.width() - 32.0);
+    let (pad_x, pad_y, gap) = (40.0, 64.0, 40.0);
+    let body = w - 2.0 * pad_x;
+    let card_h = pad_y + 48.0 + gap + 32.0 + 8.0 + 24.0 + gap + 56.0 + pad_y;
+    let issue = s.error.as_deref().map(Issue::of);
+    let pill = issue.map(|i| pill_layout(ui, i.message(), s.error.as_deref().filter(|_| s.details), w, p));
+    let total = card_h + pill.as_ref().map_or(0.0, |(_, _, h)| 8.0 + h);
+    let card = Rect::from_min_size(pos2(full.center().x - w / 2.0, full.center().y - total / 2.0), vec2(w, card_h));
+    let painter = ui.painter().clone();
+    crate::ds::elevation::paint_outer(&painter, card, 24.0, &crate::ds::elevation::SHADOW_LG);
+    painter.rect_filled(card, 24.0, p.card);
+    let x = card.left() + pad_x;
+    let mut y = card.top() + pad_y;
+    painter.image(art(&ctx, Art::Logo).id(), Rect::from_min_size(pos2(x, y), Vec2::splat(48.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    y += 48.0 + gap;
+    painter.text(pos2(x, y + 16.0), Align2::LEFT_CENTER, tr("Boas-vindas ao deco.chat"), ds::font(24.0, weight::MEDIUM), p.foreground);
+    y += 32.0 + 8.0;
+    let line = if s.waiting {
+        tr("Continue no navegador para entrar…")
+    } else if s.checked {
+        tr("Suas salas e seus amigos te esperando.")
+    } else {
+        tr("Carregando…")
+    };
+    painter.text(pos2(x, y + 12.0), Align2::LEFT_CENTER, line, ds::font(16.0, weight::REGULAR), p.muted_fg);
     y += 24.0 + gap;
-    let button = Rect::from_min_size(pos2(x, y), vec2(body, 36.0));
+
+    // "Entrar com a deco": the frame's 56 px pill (the DS's primary colors; Button's largest size is 48)
+    let btn = Rect::from_min_size(pos2(x, y), vec2(body, 56.0));
     let ready = s.checked && !s.waiting;
-    let r = ui.interact(button, egui::Id::new("login_button"), if ready { Sense::click() } else { Sense::hover() });
-    let fill = if !ready { p.primary.gamma_multiply(0.5) } else if r.hovered() { p.primary.gamma_multiply(0.9) } else { p.primary };
-    painter.rect_filled(button, radius::MD, fill);
-    painter.text(button.center(), Align2::CENTER_CENTER, tr("Entrar com a deco"), semibold(14.0), p.primary_fg);
+    let r = ui.interact(btn, Id::new("login_button"), if ready { Sense::click() } else { Sense::hover() });
+    let c = ds::colors(&ctx);
+    let t = ctx.animate_bool_with_time_and_easing(Id::new("login_button_hover"), ready && r.hovered(), if reduce_motion() { 0.0 } else { COLOR_SECS }, ease_out_cubic);
+    let rest = button::look(Variant::Default, false, false, c, ds::is_dark(&ctx));
+    let hover = button::look(Variant::Default, true, false, c, ds::is_dark(&ctx));
+    let fill = rest.fill.lerp_to_gamma(hover.fill, t);
+    painter.rect_filled(btn, radius::BUTTON.min(28.0), if ready { fill } else { fill.gamma_multiply(0.5) });
+    let label = if s.waiting { tr("Esperando o navegador…") } else { tr("Entrar com a deco") };
+    painter.text(btn.center(), Align2::CENTER_CENTER, label, ds::font(16.0, weight::MEDIUM), rest.fg);
     if ready {
         r.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
     }
-    if let Some(e) = &s.error {
-        let at = pos2(x, button.bottom() + gap);
-        let galley = painter.layout(e.clone(), FontId::proportional(13.0), p.bad, body);
-        painter.galley(at, galley, p.bad);
+    let mut act = if ready && r.clicked() { Act::Login } else { Act::None };
+
+    if let Some((msg, raw, h)) = pill {
+        let rect = Rect::from_min_size(pos2(card.left(), card.bottom() + 8.0), vec2(w, h));
+        let tint = mix(p.card, p.destructive, if ds::is_dark(&ctx) { 0.14 } else { 0.06 });
+        painter.rect_filled(rect, 20.0, tint);
+        let row_h = msg.size().y.max(32.0);
+        let row_c = rect.top() + 16.0 + row_h / 2.0;
+        icons::paint(&painter, Rect::from_center_size(pos2(rect.left() + 16.0 + 12.0, row_c), Vec2::splat(24.0)), Icon::AlertTriangle, 22.0, p.destructive);
+        let tx = rect.left() + 16.0 + 24.0 + 8.0;
+        painter.galley(pos2(tx, row_c - msg.size().y / 2.0), msg, p.destructive);
+        // "Tentar de novo": a small outline pill at the row's right
+        let retry = Button::new(tr("Tentar de novo")).variant(Variant::Outline).size(BtnSize::Sm);
+        let bw = retry.measure(ui).x;
+        let at = Rect::from_min_size(pos2(rect.right() - 16.0 - bw, row_c - 14.0), vec2(bw, 28.0));
+        if ui.new_child(egui::UiBuilder::new().max_rect(at)).add_enabled_ui(ready, |ui| retry.show(ui)).inner.clicked() {
+            act = Act::Login;
+        }
+        // "Ver detalhes" / "Ocultar detalhes": the raw error, for whoever helps
+        let fold = if s.details { tr("Ocultar detalhes") } else { tr("Ver detalhes") };
+        let fy = rect.top() + 16.0 + row_h + 4.0;
+        let fg = painter.layout_no_wrap(fold.to_owned(), ds::font(13.0, weight::MEDIUM), p.muted_fg);
+        let fr = Rect::from_min_size(pos2(tx, fy), vec2(fg.size().x, 20.0));
+        let fresp = ui.interact(fr, Id::new("login_details"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let fc = if fresp.hovered() { p.foreground } else { p.muted_fg };
+        painter.galley(pos2(fr.left(), fr.center().y - fg.size().y / 2.0), fg, fc);
+        if fresp.hovered() {
+            painter.hline(fr.x_range(), fr.center().y + 8.0, Stroke::new(1.0, fc));
+        }
+        if fresp.clicked() {
+            s.details = !s.details;
+        }
+        if let Some(raw) = raw {
+            let rr = Rect::from_min_size(pos2(tx, fr.bottom() + 8.0), raw.size());
+            ui.interact(rr, Id::new("login_raw"), Sense::hover()).ds_tooltip(tr("O erro como veio, pra quem for te ajudar."));
+            painter.galley(rr.min, raw, p.muted_fg);
+        }
     }
     if !s.checked || s.waiting {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
-    ready && r.clicked()
+    act
 }
 
 /// The session expired while the app was open (person.rs `Expired`): a calm bar over the composer, in the web's look
@@ -108,4 +293,25 @@ pub fn session_bar(ui: &mut egui::Ui, p: &Palette, s: &State) -> (bool, Rect) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
     (ready && r.clicked(), button)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The raw errors the login really gives (person.rs, reqwest) read as what happened, never as themselves.
+    #[test]
+    fn a_failed_login_says_what_happened() {
+        let refused = "error sending request for url (http://127.0.0.1:9/oauth/register): client error (Connect): tcp connect error: Connection refused (os error 61)";
+        assert_eq!(Issue::of(refused), Issue::Offline);
+        assert_eq!(Issue::of("chat.decocms.com: dns error: failed to lookup address"), Issue::Offline);
+        assert_eq!(Issue::of("login recusado: access_denied"), Issue::Cancelled);
+        assert_eq!(Issue::of("login não terminou em 5 minutos"), Issue::TimedOut);
+        assert_eq!(Issue::of("o servidor ainda não dá o escopo `person` (decocms/chat#656 sem deploy)"), Issue::Server);
+        assert_eq!(Issue::of("503 Service Unavailable"), Issue::Server);
+        assert_eq!(Issue::of("something odd"), Issue::Unknown);
+        for i in [Issue::Offline, Issue::Cancelled, Issue::TimedOut, Issue::Server, Issue::Unknown] {
+            assert!(!i.message().contains("error"), "{i:?} reads as a person's words");
+        }
+    }
 }

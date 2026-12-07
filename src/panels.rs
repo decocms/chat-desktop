@@ -292,6 +292,7 @@ impl App {
                 Job::Write("guide") => self.guide_opened(r),
                 Job::Write("invite_answer") => self.invite_answered(r),
                 Job::Write(kind @ ("org_rooms" | "org_join" | "org_seen")) => self.company_answered(kind, r),
+                Job::Write(kind @ ("onb_profile" | "onb_rooms" | "onb_save" | "onb_join")) => self.onboarding_answered(kind, r),
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
                 Job::Write(kind @ ("room_read" | "room_tint" | "room_icon" | "room_title" | "room_archive" | "room_leave")) => self.room_wrote(kind, r),
                 Job::App(generation) => self.app_answered(generation, r),
