@@ -5170,7 +5170,7 @@ impl App {
                             if prev.is_none() {
                                 first = Some((m.id, top - start));
                             }
-                            let row_kind = if m.tag.as_deref() == Some("call") { RowKind::Call } else if notices::kind(m) != notices::Kind::Regular { RowKind::Notice } else { RowKind::Message };
+                            let row_kind = if m.tag.as_deref() == Some("call") { RowKind::Call } else if notices::is_presence(m) { RowKind::Presence } else if notices::kind(m) != notices::Kind::Regular { RowKind::Notice } else { RowKind::Message };
                             // the message the home's item cites (web [data-inbox-target]: bg-muted), under the row
                             let lit = ui.painter().add(egui::Shape::Noop);
                             // under a call's line or a notice: where a jump's highlight goes
@@ -5187,6 +5187,13 @@ impl App {
                                         ui.add_space(if prev_faces { 24.0 } else { 12.0 });
                                         self.call_row(ui, &room, m, row_w, p);
                                         self.row_foot(ui, m.id, foot, row_w, p)
+                                    } else if row_kind == RowKind::Presence {
+                                        // who joined, whose agent started or stopped listening (web Chat.svelte
+                                        // `data-presence-line`): lines in a row sit together; no footer, as the web's
+                                        let above = if new_day { ds::sp(3.0) } else { notices::presence_above(prev.is_some_and(notices::is_presence), prev_faces) };
+                                        ui.add_space(above);
+                                        self.presence_row(ui, m, row_w, p);
+                                        false
                                     } else if row_kind == RowKind::Notice {
                                         // a reminder, an issue or a deploy: one small line (web Message.svelte `compact`)
                                         let above = if new_day { ds::sp(3.0) } else if prev_faces { ds::sp(5.0) } else { 0.0 };
@@ -5194,9 +5201,9 @@ impl App {
                                         self.notice_row(ui, row, notices::kind(m), row_w, p);
                                         self.row_foot(ui, m.id, foot, row_w, p)
                                     } else {
-                                        // a call's line or a notice ends a run: the next message starts a group (web: only a
-                                        // regular message continues one)
-                                        let run = prev.is_some_and(|pm| continues(pm, m) && pm.tag.as_deref() != Some("call") && notices::kind(pm) == notices::Kind::Regular);
+                                        // a call's line, a presence line or a notice ends a run: the next message starts a
+                                        // group (web: only a regular message continues one)
+                                        let run = prev.is_some_and(|pm| continues(pm, m) && pm.tag.as_deref() != Some("call") && !notices::is_presence(pm) && notices::kind(pm) == notices::Kind::Regular);
                                         let lead = lead_of(new_day, run, prev_faces);
                                         self.message_row(ui, &room, m, lead, foot, row_w, false, p)
                                     }
@@ -5420,6 +5427,28 @@ impl App {
                 ui.painter().galley(r.min, g, p.muted_fg);
                 self.hits.insert(format!("call_line_{}", match line { notices::CallLine::On => "on", notices::CallLine::Missed => "missed", notices::CallLine::Ended(_) => "ended" }), disc.union(r));
             });
+        });
+    }
+
+    /// A presence line (web Chat.svelte `data-presence-line`): its text and its time in 12 px muted, centred, px-3
+    /// py-1. An empty one draws nothing.
+    fn presence_row(&mut self, ui: &mut egui::Ui, m: &Message, row_w: f32, p: &Palette) {
+        if m.text.is_empty() {
+            return;
+        }
+        let hhmm = local_time(&m.at).map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
+        Frame::new().inner_margin(Margin::symmetric(12, 4)).show(ui, |ui| {
+            ui.set_width(row_w - 24.0);
+            let mut job = egui::text::LayoutJob::default();
+            let style = egui::TextFormat::simple(FontId::proportional(12.0), p.muted_fg);
+            job.append(&m.text, 0.0, style.clone());
+            job.append(&hhmm, 4.0, style);
+            job.wrap.max_width = ui.available_width();
+            job.halign = egui::Align::Center;
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
+            ui.painter().galley(pos2(r.center().x, r.top()), g, p.muted_fg);
+            self.hits.insert(format!("presence_line_{}", m.id), r);
         });
     }
 
@@ -6275,10 +6304,11 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
 /// face, "@name" and the start of their text, in one 22 px line.
 /// The jump highlight at opacity `a` over the row `row` (the list's full width): the accent's tint, and its bar on the
 /// left edge, both at `a` (Discord's look). Light: the purple at 10 %, the bar #6a58d6; dark: 16 %, the bar #a595ff.
-/// What a row of the chat is: a call's line, a notice (folded), or a message.
+/// What a row of the chat is: a call's line, a presence line, a notice (folded), or a message.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RowKind {
     Call,
+    Presence,
     Notice,
     Message,
 }

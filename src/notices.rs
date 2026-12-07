@@ -18,6 +18,25 @@ pub fn is_notice(m: &Message) -> bool {
     m.from == "@vibe" && (matches!(m.tag.as_deref(), Some("notice" | "done")) || m.text.starts_with("↩ Reabri") || m.text.starts_with("↩ I reopened"))
 }
 
+/// A presence line (web Chat.svelte `message.tag === "presence"`, shared/presenceLine.ts): @vibe's quiet line for who
+/// joined the room or whose agent started or stopped listening. One small centred line per event, no avatar or name.
+pub fn is_presence(m: &Message) -> bool {
+    m.tag.as_deref() == Some("presence")
+}
+
+/// The space above a presence line (web Chat.svelte `data-presence-line`): mt-3; none right under another presence
+/// line, so lines in a row sit together; mt-6 when the faces of the message above hang in the gap. Under a day
+/// divider its my-3 collapses into the mt-3.
+pub fn presence_above(after_presence: bool, prev_faces: bool) -> f32 {
+    if prev_faces {
+        24.0
+    } else if after_presence {
+        0.0
+    } else {
+        12.0
+    }
+}
+
 /// A deploy banner (web deployParts): a card whose root's title starts with 🚀. Its title without the rocket and how
 /// many changes (Fields) it lists.
 pub fn deploy_parts(m: &Message) -> Option<(String, usize)> {
@@ -175,6 +194,29 @@ mod tests {
         let mut m: Message = serde_json::from_value(json!({"id": id, "at": "2026-12-03T12:00:00Z", "from": from, "text": text})).unwrap();
         m.tag = tag.map(String::from);
         m
+    }
+
+    #[test]
+    fn presence_lines_are_their_own_rows_and_sit_together() {
+        let list = [
+            msg(1, "@vibe", "Leandro's ＠claude started listening.", Some("presence")),
+            msg(2, "@vibe", "Leandro's ＠claude started listening.", Some("presence")),
+            msg(3, "@vibe", "Leandro's ＠claude stopped listening.", Some("presence")),
+            msg(4, "@vibe", "Leandro's @claude started listening.", None),
+        ];
+        assert!(list[..3].iter().all(is_presence));
+        // the tag decides, not the text
+        assert!(!is_presence(&list[3]));
+        let refs: Vec<&Message> = list.iter().collect();
+        let rows = fold(&refs, |_, _| true);
+        let ids: Vec<Vec<i64>> = rows.iter().map(|r| r.group.iter().map(|m| m.id).collect()).collect();
+        // one line per event (web: no fold), never a hidden notice
+        assert_eq!(ids, vec![vec![1], vec![2], vec![3], vec![4]]);
+        assert!(rows.iter().all(|r| r.hidden.is_empty()));
+        assert_eq!(presence_above(false, false), 12.0);
+        assert_eq!(presence_above(true, false), 0.0);
+        assert_eq!(presence_above(true, true), 24.0);
+        assert_eq!(presence_above(false, true), 24.0);
     }
 
     #[test]
