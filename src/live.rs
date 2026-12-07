@@ -99,6 +99,8 @@ pub struct Extra {
     pub acks: Vec<Ack>,
     /// email → display name (the room's `names`).
     pub names: HashMap<String, String>,
+    /// email → users.uid (the room's `uids`): whom a mention link (`/u/<uid>`) names.
+    pub uids: HashMap<String, String>,
     /// Threads whose every message is here (state `full`, or an `older` page that said no more).
     pub complete: HashSet<String>,
     /// Threads with a message you have not seen (state `unread`, then new lines): the sidebar's bold rows.
@@ -228,6 +230,12 @@ struct Wire {
     online: Vec<String>,
     #[serde(default)]
     names: HashMap<String, String>,
+    /// email → @handle (users.handle): what a mention shows.
+    #[serde(default)]
+    handles: HashMap<String, String>,
+    /// email → users.uid: whom a mention link names.
+    #[serde(default)]
+    uids: HashMap<String, String>,
     /// The room's members' emails (People, @mentions).
     #[serde(default)]
     members: Vec<String>,
@@ -459,11 +467,15 @@ impl Wire {
             messages: self.messages.iter().filter(shown).map(|m| self.message(m, &by_id)).collect(),
             pins: self.pins.clone(),
             you_are: None,
-            // read_room's shape, "email @handle": the handle as the web's mentionPicks makes it (first name, else local part)
+            // read_room's shape, "email @handle": the person's own handle (the room's `handles`), else as the web's
+            // mentionPicks makes it (first name, else local part)
             members: self
                 .members
                 .iter()
                 .map(|e| {
+                    if let Some(h) = self.handles.get(e).filter(|h| !h.is_empty()) {
+                        return format!("{e} @{h}");
+                    }
                     let first = crate::composer::fold(self.names.get(e).and_then(|n| n.split_whitespace().next()).unwrap_or(""));
                     let local = e.split('@').next().unwrap_or("");
                     let handle = if first.is_empty() { crate::composer::fold(local.split(['.', '_', '+', '-']).next().unwrap_or(local)) } else { first };
@@ -476,6 +488,7 @@ impl Wire {
                 receipts: self.receipts.clone(),
                 acks: self.acks.clone(),
                 names: self.names.clone(),
+                uids: self.uids.clone(),
                 complete: complete.clone(),
                 unread: self.unread.iter().filter(|t| *t != thread).cloned().collect(),
                 thread: thread.to_string(),
@@ -574,6 +587,12 @@ impl Wire {
                 }
                 if let Some(a) = get(&p["avatars"]) {
                     self.avatars = a;
+                }
+                if let Some(h) = get(&p["handles"]) {
+                    self.handles = h;
+                }
+                if let Some(u) = get(&p["uids"]) {
+                    self.uids = u;
                 }
                 self.pending = get(&p["pending"]).unwrap_or_default();
                 self.invited = get(&p["invited"]).unwrap_or_default();

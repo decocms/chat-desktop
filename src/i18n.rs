@@ -711,6 +711,14 @@ const TABLE: &[(&str, &str)] = &[
     ("Você saiu da call (a conexão caiu ou você entrou em outro lugar).", "You left the call (the connection dropped or you joined somewhere else)."),
     ("Libere o acesso em Ajustes do Sistema", "Allow access in System Settings"),
     ("Libere o acesso nas Configurações do Windows", "Allow access in Windows Settings"),
+    // a mention's card (decocms/chat web/features/profile/copy.ts)
+    ("Tokens gastos", "Tokens spent"),
+    ("Deploys", "Deploys"),
+    ("Mensagens", "Messages"),
+    ("Limites batidos", "Limits hit"),
+    ("Ver perfil", "View profile"),
+    ("Mandar mensagem", "Send a message"),
+    ("de @{owner}", "by @{owner}"),
 ];
 
 pub fn english() -> bool {

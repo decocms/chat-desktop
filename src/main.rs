@@ -42,6 +42,7 @@ mod history;
 mod links;
 mod live_ui;
 mod md;
+mod mention;
 mod mdkeys;
 mod native_app;
 mod notices;
@@ -3228,8 +3229,19 @@ impl App {
         self.file_dialog(&ctx, &p);
         self.place_file_webs(&ctx, frame);
         // a link in a message, the inbox or a doc: `#e<id>` goes to that thread, a URL to the browser
+        for (email, rect) in md::take_drawn() {
+            self.hits.entry(format!("mention:{email}")).or_insert(rect); // a probe's hover target
+        }
         if let Some(href) = md::take_click() {
-            self.card_link(&href);
+            match href.strip_prefix(md::DM_HREF) {
+                // a mention's click or its card's "Mandar mensagem": your DM with them (not with yourself)
+                Some(email) => {
+                    if email != self.me_email() {
+                        self.open_dm(email);
+                    }
+                }
+                None => self.card_link(&href),
+            }
         }
         self.open_link_file();
         self.switcher_ui(&ctx, &p);
@@ -5048,6 +5060,9 @@ impl App {
         };
         let names = panels::names(&room);
         md::set_mentions(&room.members, &names, &self.me); // who an @tag in the messages below names
+        // whom a mention link names, and whether its click opens a DM (as the author's photo does)
+        let no_uids = HashMap::new();
+        md::set_ids(room.live.as_ref().map_or(&no_uids, |l| &l.uids), self.live && !self.nav.busy);
         md::set_epics(room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
         // links to your rooms and this room's threads draw their chip at once (applinks.rs)
         applinks::set_local(
