@@ -36,6 +36,8 @@ pub enum Icon {
     ChevronLeft,
     ChevronRight,
     Check,
+    /// A read receipt as WhatsApp draws it: two ticks almost on top of each other, the back one only a second stroke.
+    CheckCheck,
     ReplyBack,
     Copy,
     Branch,
@@ -299,6 +301,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         }
         Icon::Check => {
             line(&[(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)]);
+        }
+        Icon::CheckCheck => {
+            // the front tick whole; the back one 4.5 to its right, its short leg a stub just past the front's long stroke
+            line(&[(1.5, 12.5), (6.5, 17.5), (17.0, 6.0)]);
+            line(&[(9.75, 16.25), (11.0, 17.5), (21.5, 6.0)]);
         }
         Icon::ReplyBack => {
             line(&[(9.0, 14.0), (4.0, 9.0), (9.0, 4.0)]);

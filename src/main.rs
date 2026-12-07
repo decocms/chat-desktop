@@ -2512,8 +2512,8 @@ enum Count {
     None,
     /// "3/7", small and muted.
     Text(String),
-    /// Every task done on an open thread: a ✓ (row_count_rect) that marks it done.
-    Check,
+    /// Every task done on an open thread: "7/7" in the success green, a click (row_count_rect) marks it done.
+    Complete(String),
 }
 
 /// What a thread row shows under its time: nothing without tasks; "done/total"; a ✓ once all are done on a thread
@@ -2523,7 +2523,7 @@ fn row_count(e: &InboxLine) -> Count {
     if total == 0 {
         Count::None
     } else if done >= total && !e.done {
-        Count::Check
+        Count::Complete(format!("{done}/{total}"))
     } else {
         Count::Text(format!("{done}/{total}"))
     }
@@ -2555,7 +2555,7 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
     let h = 62.0;
     let (row, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     // the pointer on the row or on its hover action (drawn over it after, so the row itself is no longer hovered)
-    let hovered = resp.hovered() || ((it.action || it.count == Count::Check) && ui.rect_contains_pointer(row));
+    let hovered = resp.hovered() || ((it.action || matches!(it.count, Count::Complete(_))) && ui.rect_contains_pointer(row));
     if it.selected {
         ui.painter().rect_filled(row.shrink2(vec2(4.0, 2.0)), radius::LG, p.sidebar_accent);
     } else if hovered {
@@ -2591,14 +2591,12 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
     let mut pend = x1;
     match &it.count {
         Count::None => {}
-        Count::Text(t) => {
-            let g = ui.painter().layout_no_wrap(t.clone(), ds::meta(), p.muted_fg);
-            pend -= g.size().x;
-            ui.painter().galley(pos2(pend, cy - g.size().y / 2.0), g, p.muted_fg);
-            pend -= 6.0;
+        Count::Text(t) | Count::Complete(t) => {
+            let ink = if matches!(it.count, Count::Complete(_)) { p.success } else { p.muted_fg };
+            let r = row_count_rect(ui.painter(), row, t);
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, t, ds::meta(), ink);
+            pend = r.left() - 6.0;
         }
-        // inbox_row draws the ✓ there (it takes the click)
-        Count::Check => pend = row_count_rect(row).left() - 4.0,
     }
     let badge = |painter: &egui::Painter, right: f32, text: String| {
         let w = ds::badge::measure(painter, &text, ds::badge::SIZE);
@@ -2623,21 +2621,22 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
         let mut job = egui::text::LayoutJob::default();
         let small = ds::body(ds::weight::REGULAR);
         let fmt = |f: FontId, c: Color32| egui::TextFormat::simple(f, c);
+        let mut px = tx;
         match who {
             Some(LastWho::You) => {
-                // ✓✓ overlapping (web tracking-[-3px] mr-1)
-                job.append("✓✓", 0.0, egui::TextFormat { extra_letter_spacing: -3.0, ..fmt(small.clone(), p.muted_fg) });
-                job.append(" ", 0.0, fmt(small.clone(), p.muted_fg));
+                // ✓✓ as WhatsApp draws it (Rafael): the two ticks almost on top of each other, then "Você:"
+                icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(tx, cy - 8.0), Vec2::splat(16.0)), Icon::CheckCheck, 16.0, p.muted_fg);
+                px = tx + 20.0;
                 job.append(&format!("{}: ", i18n::tr("Você")), 0.0, fmt(small.clone(), p.muted_fg));
             }
             Some(LastWho::Name(n)) => job.append(&format!("{n}: "), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.foreground)),
             None => {}
         }
         job.append(&text.split_whitespace().collect::<Vec<_>>().join(" "), 0.0, fmt(small, p.muted_fg));
-        job.wrap = egui::text::TextWrapping::truncate_at_width(pend - tx);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(pend - px);
         let g = ui.painter().layout_job(job);
-        parity::mark(ui, "sidebar.row.preview", egui::Rect::from_min_size(pos2(tx, cy - g.size().y / 2.0), g.size()));
-        ui.painter().galley(pos2(tx, cy - g.size().y / 2.0), g, p.muted_fg);
+        parity::mark(ui, "sidebar.row.preview", egui::Rect::from_min_size(pos2(tx, cy - g.size().y / 2.0), g.size() + vec2(px - tx, 0.0)));
+        ui.painter().galley(pos2(px, cy - g.size().y / 2.0), g, p.muted_fg);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -2656,8 +2655,8 @@ enum RowHit {
 /// marked done; a done one (status done or dismissed) opens again as "doing". None for an archived thread: it is in Done
 /// by being archived, and a status does not bring it back.
 fn row_action(e: &InboxLine) -> Option<RowAction> {
-    if row_count(e) == Count::Check {
-        // the ✓ under the time already marks it done: no second one on hover
+    if matches!(row_count(e), Count::Complete(_)) {
+        // the green count under the time already marks it done: no ✓ on hover
         None
     } else if !e.done {
         Some(RowAction::Done)
@@ -2702,9 +2701,11 @@ impl RowAction {
     }
 }
 
-/// Where the all-tasks-done ✓ sits: a 20 pt square at the end of the last line, under the time.
-fn row_count_rect(row: egui::Rect) -> egui::Rect {
-    egui::Rect::from_center_size(pos2(row.right() - 12.0 - 10.0, row.top() + 42.0), Vec2::splat(20.0))
+/// Where a row's task count sits: its text right-aligned at the end of the last line, under the time (the hit rect of
+/// the green "7/7").
+fn row_count_rect(painter: &egui::Painter, row: egui::Rect, text: &str) -> egui::Rect {
+    let size = painter.layout_no_wrap(text.to_string(), ds::meta(), Color32::PLACEHOLDER).size();
+    egui::Rect::from_min_size(pos2(row.right() - 12.0 - size.x, row.top() + 42.0 - size.y / 2.0), size)
 }
 
 /// Where a row's hover action sits: a 24 pt square at the end of the title line, where the time was.
@@ -2751,17 +2752,13 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
     }, p);
     hits.entry("epic_row".into()).or_insert(resp.rect);
     let row = resp.rect;
-    if count == Count::Check {
-        // every task done: the ✓ under the time marks the thread done (the click stays off the row)
-        let b = row_count_rect(row);
+    if let Count::Complete(text) = &count {
+        // every task done: the green "7/7" under the time marks the thread done (the click stays off the row)
+        let b = row_count_rect(ui.painter(), row, text).expand2(vec2(4.0, 2.0));
         let br = ui
             .interact(b, egui::Id::new(("epic_row_check", &e.id)), Sense::click())
             .ds_tooltip_side(i18n::tr(RowAction::Done.label()), Side::Bottom, 0.0)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if br.hovered() {
-            ui.painter().rect_filled(b, radius::SM, p.background);
-        }
-        icons::paint(ui.painter(), b, Icon::CircleCheck, 16.0, p.success);
         hits.entry("epic_row_check".into()).or_insert(b);
         if br.clicked() {
             return RowHit::Status(e.id.clone(), RowAction::Done);
@@ -7251,7 +7248,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rows_tasks_count_then_check_then_mark_done() {
+    fn a_rows_tasks_count_turns_green_and_marks_done() {
         let room: crate::api::Room = serde_json::from_value(json!({
             "room_id": "r", "title": "R",
             "epics": [
@@ -7266,7 +7263,7 @@ mod tests {
         let rows = super::inbox_lines(&room, "ana@x.test", &[], &Default::default(), &Default::default());
         let count: Vec<super::Count> = rows.iter().map(super::row_count).collect();
         assert_eq!(count[0], super::Count::Text("1/2".into()), "mid-way: x/y under the time");
-        assert_eq!(count[1], super::Count::Check, "every task done on an open thread: the ✓");
+        assert_eq!(count[1], super::Count::Complete("1/1".into()), "every task done on an open thread: the green count marks it done");
         assert_eq!(count[2], super::Count::None, "no tasks: nothing");
         assert_eq!(count[3], super::Count::Text("1/1".into()), "already done: nothing left to mark");
         let action: Vec<Option<super::RowAction>> = rows.iter().map(super::row_action).collect();
