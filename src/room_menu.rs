@@ -234,7 +234,7 @@ impl App {
         }
     }
 
-    fn say(&mut self, text: impl Into<String>) {
+    pub(crate) fn say(&mut self, text: impl Into<String>) {
         self.room_menu.notice = Some((text.into(), Instant::now()));
     }
 

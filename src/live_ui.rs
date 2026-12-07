@@ -5,6 +5,7 @@
 
 use crate::api::{Message, Room, RoomRef};
 use crate::ds::{self, radius};
+use crate::icons::{self, Icon};
 use crate::live::{Ack, Extra, Receipt, agent_of};
 use crate::md::{bold, semibold};
 use crate::probe::Hits;
@@ -296,11 +297,9 @@ pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: 
             painter.rect_filled(r, 6.0, p.muted);
             let at = pos2(r.left() + 4.0, r.center().y - g.size().y / 2.0);
             if read {
-                // the second ✓ 0.25em into the first, as the web's negative tracking draws them
-                let one = painter.layout_no_wrap("✓".into(), bold(7.0), p.muted_fg);
-                let step = one.size().x - 1.75;
-                painter.galley(at, one.clone(), p.muted_fg);
-                painter.galley(at + vec2(step, 0.0), one, p.muted_fg);
+                // read: the two ticks almost on top of each other, as WhatsApp (and the sidebar's preview) draws them
+                let tick = Rect::from_center_size(r.center(), Vec2::splat(10.0));
+                icons::paint(painter, tick, Icon::CheckCheck, 10.0, p.muted_fg);
             } else {
                 painter.galley(at, g, p.muted_fg);
             }

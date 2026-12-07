@@ -2153,6 +2153,14 @@ impl App {
         }
     }
 
+    /// A sidebar row's ✓ / reopen: the thread's status at once on screen (the row leaves Pra você for Done, or back),
+    /// then `epic.status` on the server, as the status pill sends it; the web's notice after it (no Desfazer: the web's
+    /// thread menu has none, and Done's reopen undoes it).
+    fn row_status(&mut self, epic: &str, action: RowAction) {
+        self.task_write(epic, TaskAct::Status(action.status()));
+        self.say(i18n::tr(action.notice()));
+    }
+
     /// Applies a tasks-block action: at once on screen, then on the server (src/actions.rs).
     fn task_act(&mut self, act: TaskAct) {
         let View::Epic(epic) = self.view.clone() else { return };
@@ -2375,8 +2383,8 @@ struct InboxLine {
     at: i64,
     /// The last message: who ("Você", the agent or the person) and its line.
     last: Option<(LastWho, String)>,
-    /// Tasks done / total (1 without tasks: the bar runs full in the status color).
-    progress: f32,
+    /// Its tasks: (done, total). The row shows "done/total" under its time, a ✓ to mark the thread done once all are.
+    tasks: (usize, usize),
     /// None of its messages loaded: how many it has (state `counts`), said "N respostas" (inbox.ts `unloaded`).
     unloaded: u64,
 }
@@ -2463,7 +2471,7 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 (who, inbox::preview(&display_text(&m.text)))
             });
             let total = e.tasks.len();
-            let progress = if total == 0 { 1.0 } else { e.tasks.iter().filter(|t| t.done).count() as f32 / total as f32 };
+            let tasks = (e.tasks.iter().filter(|t| t.done).count(), total);
             InboxLine {
                 id: e.id.clone(),
                 title: e.title.clone(),
@@ -2479,7 +2487,7 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 at: row_at(msgs.last().map(|m| msg_ms(m)), e.last, e.created, sending.get(&e.id).copied()),
                 unloaded: if last.is_some() { 0 } else { room.live.as_ref().and_then(|l| l.counts.get(&e.id).copied()).unwrap_or(0) },
                 last,
-                progress,
+                tasks,
             }
         })
         .collect()
@@ -2499,6 +2507,29 @@ enum Signal {
     Dot,
 }
 
+/// A thread row's tasks under its time (Rafael, 2026-12-07: in place of the web's progress bar).
+#[derive(Clone, Debug, PartialEq)]
+enum Count {
+    None,
+    /// "3/7", small and muted.
+    Text(String),
+    /// Every task done on an open thread: "7/7" in the success green, a click (row_count_rect) marks it done.
+    Complete(String),
+}
+
+/// What a thread row shows under its time: nothing without tasks; "done/total"; a ✓ once all are done on a thread
+/// still open (a done thread keeps its "7/7": it has nothing left to mark).
+fn row_count(e: &InboxLine) -> Count {
+    let (done, total) = e.tasks;
+    if total == 0 {
+        Count::None
+    } else if done >= total && !e.done {
+        Count::Complete(format!("{done}/{total}"))
+    } else {
+        Count::Text(format!("{done}/{total}"))
+    }
+}
+
 /// What an inbox row (web room-sidebar/InboxRow.svelte) shows.
 struct Item<'a> {
     title: &'a str,
@@ -2509,9 +2540,11 @@ struct Item<'a> {
     /// The last line: who (None: the other person of a DM, the text alone) and its text.
     preview: Option<(Option<&'a LastWho>, &'a str)>,
     signal: Signal,
-    /// The 2 px bar under it: how full and its color.
-    progress: Option<(f32, Color32)>,
+    /// Under the time, at the end of the last line: the tasks ("3/7") or, all done, the ✓ that marks the thread done.
+    count: Count,
     selected: bool,
+    /// The row has a hover action (a thread's ✓ / reopen): under the pointer its time gives way to it.
+    action: bool,
 }
 
 /// InboxRow: `px-3 py-2.5 gap-2.5`, a 32 px face (`face` paints it), the title (14/20, 500; 600 when strong) and its
@@ -2520,11 +2553,13 @@ struct Item<'a> {
 fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, egui::Rect), p: &Palette) -> egui::Response {
     let w = ui.available_width();
     // 14 px text (Rafael: the web's 13/12 read small here): two 20 pt lines 2 apart, py 10; the bar 6 under
-    let h = if it.progress.is_some() { 70.0 } else { 62.0 };
+    let h = 62.0;
     let (row, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    // the pointer on the row or on its hover action (drawn over it after, so the row itself is no longer hovered)
+    let hovered = resp.hovered() || (it.action && ui.rect_contains_pointer(row));
     if it.selected {
         ui.painter().rect_filled(row.shrink2(vec2(4.0, 2.0)), radius::LG, p.sidebar_accent);
-    } else if resp.hovered() {
+    } else if hovered {
         ui.painter().rect_filled(row.shrink2(vec2(4.0, 2.0)), radius::LG, p.sidebar_accent.gamma_multiply(0.7));
     }
     let (x0, x1, top) = (row.left() + 12.0, row.right() - 12.0, row.top() + 10.0);
@@ -2552,6 +2587,22 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
     // the preview line: 20 pt, the signal at its end
     let cy = top + 22.0 + 10.0;
     let mut pend = x1;
+    // the count under the time; on the row's hover its action's ✓ takes the count's place (inbox_row draws it, the time
+    // stays)
+    let check = it.action && hovered;
+    match &it.count {
+        Count::None => {}
+        Count::Text(t) | Count::Complete(t) if !check => {
+            let ink = if matches!(it.count, Count::Complete(_)) { p.success } else { p.muted_fg };
+            let r = row_count_rect(ui.painter(), row, t);
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, t, ds::meta(), ink);
+            pend = r.left() - 6.0;
+        }
+        Count::Text(_) | Count::Complete(_) => {}
+    }
+    if check {
+        pend = row_check_rect(ui.painter(), row, &it.count).left() - 6.0;
+    }
     let badge = |painter: &egui::Painter, right: f32, text: String| {
         let w = ds::badge::measure(painter, &text, ds::badge::SIZE);
         ds::badge::paint(painter, pos2(right - w / 2.0, cy), &text, ds::badge::SIZE, None, p).left() - 6.0
@@ -2575,40 +2626,115 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
         let mut job = egui::text::LayoutJob::default();
         let small = ds::body(ds::weight::REGULAR);
         let fmt = |f: FontId, c: Color32| egui::TextFormat::simple(f, c);
+        let mut px = tx;
         match who {
             Some(LastWho::You) => {
-                // ✓✓ overlapping (web tracking-[-3px] mr-1)
-                job.append("✓✓", 0.0, egui::TextFormat { extra_letter_spacing: -3.0, ..fmt(small.clone(), p.muted_fg) });
-                job.append(" ", 0.0, fmt(small.clone(), p.muted_fg));
+                // ✓✓ as WhatsApp draws it (Rafael): the two ticks almost on top of each other, then "Você:"
+                icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(tx, cy - 8.0), Vec2::splat(16.0)), Icon::CheckCheck, 16.0, p.muted_fg);
+                px = tx + 20.0;
                 job.append(&format!("{}: ", i18n::tr("Você")), 0.0, fmt(small.clone(), p.muted_fg));
             }
             Some(LastWho::Name(n)) => job.append(&format!("{n}: "), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.foreground)),
             None => {}
         }
         job.append(&text.split_whitespace().collect::<Vec<_>>().join(" "), 0.0, fmt(small, p.muted_fg));
-        job.wrap = egui::text::TextWrapping::truncate_at_width(pend - tx);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(pend - px);
         let g = ui.painter().layout_job(job);
-        parity::mark(ui, "sidebar.row.preview", egui::Rect::from_min_size(pos2(tx, cy - g.size().y / 2.0), g.size()));
-        ui.painter().galley(pos2(tx, cy - g.size().y / 2.0), g, p.muted_fg);
-    }
-    if let Some((v, c)) = it.progress {
-        let bar = egui::Rect::from_min_size(pos2(tx, top + 48.0), vec2((x1 - tx) * v.clamp(0.0, 1.0), 2.0));
-        if bar.width() > 0.0 {
-            ui.painter().rect_filled(bar, 1.0, c);
-        }
+        parity::mark(ui, "sidebar.row.preview", egui::Rect::from_min_size(pos2(tx, cy - g.size().y / 2.0), g.size() + vec2(px - tx, 0.0)));
+        ui.painter().galley(pos2(px, cy - g.size().y / 2.0), g, p.muted_fg);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// A thread's row in the room's inbox. Its tooltip (the title) waits 400 ms. Returns the thread to open.
-fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> Option<String> {
+/// What a click on a thread's row asks for.
+#[derive(Clone, Debug, PartialEq)]
+enum RowHit {
+    None,
+    /// The row: open its thread.
+    Open(String),
+    /// The row's hover action: the thread to this status (`epic.status`, as the status pill and the web's thread menu).
+    Status(String, RowAction),
+}
+
+/// The hover action of a thread's row (web ThreadMenu.svelte's status item, `threadMenuStatus`): an open thread is
+/// marked done; a done one (status done or dismissed) opens again as "doing". None for an archived thread: it is in Done
+/// by being archived, and a status does not bring it back.
+fn row_action(e: &InboxLine) -> Option<RowAction> {
+    if !e.done {
+        Some(RowAction::Done)
+    } else if matches!(e.status.as_str(), "done" | "dismissed") {
+        Some(RowAction::Reopen)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RowAction {
+    Done,
+    Reopen,
+}
+
+impl RowAction {
+    /// The status it sets, its icon, its tooltip and the notice after it (the web's copy).
+    fn status(self) -> &'static str {
+        match self {
+            RowAction::Done => "done",
+            RowAction::Reopen => "doing",
+        }
+    }
+    fn icon(self) -> Icon {
+        match self {
+            RowAction::Done => Icon::CircleCheck,
+            RowAction::Reopen => Icon::Refresh,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            RowAction::Done => "Marcar como done",
+            RowAction::Reopen => "Reabrir thread",
+        }
+    }
+    fn notice(self) -> &'static str {
+        match self {
+            RowAction::Done => "Thread marcada como feita",
+            RowAction::Reopen => "Thread reaberta",
+        }
+    }
+}
+
+/// Where a row's task count sits: its text right-aligned at the end of the last line, under the time (the hit rect of
+/// the green "7/7").
+fn row_count_rect(painter: &egui::Painter, row: egui::Rect, text: &str) -> egui::Rect {
+    let size = painter.layout_no_wrap(text.to_string(), ds::meta(), Color32::PLACEHOLDER).size();
+    egui::Rect::from_min_size(pos2(row.right() - 12.0 - size.x, row.top() + 42.0 - size.y / 2.0), size)
+}
+
+/// A row's hover ✓: all tasks done, the green of its "7/7" (Rafael), pointer on it or not; else muted, foreground under
+/// the pointer.
+fn row_check_ink(complete: bool, pointed: bool, p: &Palette) -> Color32 {
+    match (complete, pointed) {
+        (true, _) => p.success,
+        (false, true) => p.foreground,
+        (false, false) => p.muted_fg,
+    }
+}
+
+/// Where a row's ✓ sits, always the same spot: the count's place at the end of the last line, under the time (a 20 pt
+/// square right-aligned there, spanning the count's text when it is wider). Also the green "7/7"'s click target.
+fn row_check_rect(painter: &egui::Painter, row: egui::Rect, count: &Count) -> egui::Rect {
+    let square = egui::Rect::from_center_size(pos2(row.right() - 12.0 - 10.0, row.top() + 42.0), Vec2::splat(20.0));
+    match count {
+        Count::None => square,
+        Count::Text(t) | Count::Complete(t) => square.union(row_count_rect(painter, row, t)),
+    }
+}
+
+/// A thread's row in the room's inbox. Its tooltip (the title) waits 400 ms. On hover its task count (or, without one,
+/// that spot) gives way to ✓ (mark done) or, in Done, to reopen; a click there does not open the thread.
+fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> RowHit {
     let strong = e.unread && !selected;
-    let c = match e.status.as_str() {
-        _ if e.done => p.success,
-        "doing" => p.warning,
-        "review" => p.purple_text,
-        _ => p.muted_fg,
-    };
+    let count = row_count(e);
     let signal = if e.done {
         Signal::None
     } else if e.need {
@@ -2634,15 +2760,40 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
         done: e.done,
         preview: e.last.as_ref().map(|(w, t)| (Some(w), t.as_str())).or((!replies.is_empty()).then_some((None, replies.as_str()))),
         signal,
-        progress: Some((e.progress, c)),
+        count: count.clone(),
         selected,
+        action: row_action(e).is_some(),
     };
     let resp = inbox_item(ui, &it, |painter, r| {
         avatar::paint(painter.ctx(), painter, r, &e.face);
     }, p);
     hits.entry("epic_row".into()).or_insert(resp.rect);
+    let row = resp.rect;
+    // the ✓ always in the count's place, under the time (the time stays): on the row's hover, in place of "3/7" (muted)
+    // or of the green "7/7" (green); also on a thread without tasks. The green "7/7" takes the click at rest too. A
+    // click marks the thread done (in Done: reopens it) and stays off the row.
+    let complete = matches!(count, Count::Complete(_));
+    let pointed = ui.rect_contains_pointer(row);
+    if let Some(action) = row_action(e).filter(|_| pointed || complete) {
+        let b = row_check_rect(ui.painter(), row, &count);
+        let br = ui
+            .interact(b, egui::Id::new(("epic_row_action", &e.id)), Sense::click())
+            .ds_tooltip_side(i18n::tr(action.label()), Side::Bottom, 0.0)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if pointed {
+            let tick = egui::Rect::from_center_size(pos2(b.right() - 10.0, b.center().y), Vec2::splat(20.0));
+            if br.hovered() && !complete {
+                ui.painter().rect_filled(tick, radius::SM, p.background);
+            }
+            icons::paint(ui.painter(), tick, action.icon(), 16.0, row_check_ink(complete, br.hovered(), p));
+        }
+        hits.entry(if complete { "epic_row_check" } else { "epic_row_action" }.into()).or_insert(b);
+        if br.clicked() {
+            return RowHit::Status(e.id.clone(), action);
+        }
+    }
     let resp = resp.ds_tip(Tip::new(&e.title).side(Side::Right, 6.0).max_width(256.0).delay(400));
-    resp.clicked().then(|| e.id.clone())
+    if resp.clicked() { RowHit::Open(e.id.clone()) } else { RowHit::None }
 }
 
 /// The web's shortAgo (room-sidebar/inbox.ts): agora, 5 min, 2 h, ontem, 3 d; seconds or ms.
@@ -4243,8 +4394,10 @@ impl App {
                         ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, i18n::tr(msg), ds::body(ds::weight::REGULAR), p.muted_fg);
                     }
                     for e in rows {
-                        if let Some(id) = inbox_row(ui, e, open.as_deref() == Some(e.id.as_str()), &mut self.hits, p) {
-                            self.go(View::Epic(id));
+                        match inbox_row(ui, e, open.as_deref() == Some(e.id.as_str()), &mut self.hits, p) {
+                            RowHit::None => {}
+                            RowHit::Open(id) => self.go(View::Epic(id)),
+                            RowHit::Status(id, action) => self.row_status(&id, action),
                         }
                     }
                 });
@@ -4342,7 +4495,8 @@ impl App {
                     done: false,
                     preview: r.filter(|r| !r.last_text.is_empty()).map(|r| (who.as_ref().and_then(|w| w.as_ref()), r.last_text.as_str())),
                     signal,
-                    progress: None,
+                    count: Count::None,
+                    action: false,
                     selected: here,
                 };
                 let on = is_self || online.contains(&email.to_lowercase()); // live::presence lowercases
@@ -7121,6 +7275,56 @@ mod tests {
     }
 
     #[test]
+    fn a_rows_tasks_count_turns_green_and_marks_done() {
+        let room: crate::api::Room = serde_json::from_value(json!({
+            "room_id": "r", "title": "R",
+            "epics": [
+                {"id": "a", "title": "Half", "status": "doing", "tasks": [{"id": "t1", "title": "x", "done": true}, {"id": "t2", "title": "y"}]},
+                {"id": "b", "title": "All", "status": "review", "tasks": [{"id": "t3", "title": "x", "done": true}]},
+                {"id": "c", "title": "None", "status": "todo"},
+                {"id": "d", "title": "Done", "status": "done", "tasks": [{"id": "t4", "title": "x", "done": true}]},
+                {"id": "e", "title": "Archived", "status": "todo", "archived": true}
+            ]
+        }))
+        .unwrap();
+        let rows = super::inbox_lines(&room, "ana@x.test", &[], &Default::default(), &Default::default());
+        let count: Vec<super::Count> = rows.iter().map(super::row_count).collect();
+        assert_eq!(count[0], super::Count::Text("1/2".into()), "mid-way: x/y under the time");
+        assert_eq!(count[1], super::Count::Complete("1/1".into()), "every task done on an open thread: the green count marks it done");
+        assert_eq!(count[2], super::Count::None, "no tasks: nothing");
+        assert_eq!(count[3], super::Count::Text("1/1".into()), "already done: nothing left to mark");
+        let action: Vec<Option<super::RowAction>> = rows.iter().map(super::row_action).collect();
+        assert_eq!(action[0], Some(super::RowAction::Done), "hover: mark done");
+        assert_eq!(action[1], Some(super::RowAction::Done), "complete: the ✓ in the green 7/7's place");
+        assert_eq!(action[2], Some(super::RowAction::Done));
+        assert_eq!(action[3], Some(super::RowAction::Reopen), "Done: reopen");
+        assert_eq!(action[4], None, "archived: a status does not bring it back");
+        // the ✓ always in one spot, the count's place under the time: with "3/7", "7/7" or no count alike
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        let painter = egui::Painter::new(ctx, egui::LayerId::background(), egui::Rect::EVERYTHING);
+        let row = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(272.0, 62.0));
+        let spots: Vec<egui::Rect> = [super::Count::None, super::Count::Text("3/7".into()), super::Count::Complete("7/7".into())]
+            .iter()
+            .map(|c| super::row_check_rect(&painter, row, c))
+            .collect();
+        for s in &spots {
+            assert_eq!((s.right(), s.center().y), (row.right() - 12.0, row.top() + 42.0), "right-aligned on the count line, under the time");
+        }
+        // the hover ✓: green as the 7/7 on a complete thread, pointer on it or not; the usual muted / foreground otherwise
+        let p = &crate::theme::LIGHT;
+        assert_eq!((super::row_check_ink(true, false, p), super::row_check_ink(true, true, p)), (p.success, p.success));
+        assert_eq!((super::row_check_ink(false, false, p), super::row_check_ink(false, true, p)), (p.muted_fg, p.foreground));
+        // the command the status pill sends (epic.status), and the web's reopen status
+        assert_eq!((super::RowAction::Done.status(), super::RowAction::Reopen.status()), ("done", "doing"));
+        // marked done on screen: it leaves Pra você and shows in Done
+        let mut room = room;
+        room.epics[1].status = "done".into();
+        let rows = super::inbox_lines(&room, "ana@x.test", &[], &Default::default(), &Default::default());
+        assert!(rows[1].done && super::inbox_passes(&rows[1], "done") && !super::inbox_passes(&rows[1], "you"));
+    }
+
+    #[test]
     fn inbox_rows_follow_the_webs_for_you_rule() {
         let room: crate::api::Room = serde_json::from_value(serde_json::json!({
             "room_id": "r", "title": "R",
@@ -7144,10 +7348,10 @@ mod tests {
         let you: Vec<&str> = rows.iter().filter(|r| r.for_you).map(|r| r.id.as_str()).collect();
         assert_eq!(you, ["a", "b", "e"], "wrote, @ed or waited on; a quiet one and a done one are not for you");
         assert!(rows[3].done && rows[4].need);
-        assert_eq!(rows[0].progress, 0.5);
+        assert_eq!(rows[0].tasks, (1, 2));
         assert!(matches!(rows[0].last, Some((super::LastWho::You, _))), "your own last line reads Você");
         assert!(matches!(&rows[1].last, Some((super::LastWho::Name(n), _)) if n == "Bia"));
-        assert_eq!(rows[2].progress, 1.0, "no tasks: the bar runs full");
+        assert_eq!(rows[2].tasks, (0, 0));
         assert_eq!(rows[0].unloaded, 0, "lines loaded: the last one is the preview");
         // Gui: "tem mais epicos no canal do que na sidebar": Todas is every thread, done ones too (web inboxView)
         let chip = |f: &str| rows.iter().filter(|r| super::inbox_passes(r, f)).map(|r| r.id.as_str()).collect::<Vec<_>>();

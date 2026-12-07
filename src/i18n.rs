@@ -628,6 +628,11 @@ const TABLE: &[(&str, &str)] = &[
     ("Ciente", "Got it"),
     ("Concluir", "Complete"),
     ("Desfazer", "Undo"),
+    // a sidebar thread's ✓ (all its tasks done, or on hover) and reopen (web ThreadMenu.svelte, Sidebar.svelte toggleDone)
+    ("Marcar como done", "Mark as done"),
+    ("Reabrir thread", "Reopen thread"),
+    ("Thread marcada como feita", "Thread marked as done"),
+    ("Thread reaberta", "Thread reopened"),
     ("1 pedido resolvido", "1 ask resolved"),
     ("{n} pedidos resolvidos", "{n} asks resolved"),
     ("Nada esperando você.", "Nothing waiting on you."),
