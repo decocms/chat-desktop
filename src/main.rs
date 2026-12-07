@@ -732,7 +732,7 @@ struct App {
     /// The message list ended last frame at its newest line: a line that comes in keeps it there.
     msg_at_bottom: bool,
     /// Horizontal travel of the current trackpad scroll gesture (NaN once it turned vertical).
-    swipe: f32,
+    swipe: history::Swipe,
     /// The doc pane's width: half the room beside the sidebar until its left edge is dragged, then what was dragged,
     /// kept while the app runs (the web keeps it per browser).
     doc_w: f32,
@@ -1020,7 +1020,7 @@ impl App {
             to_bottom: true,
             focus_composer: false,
             msg_at_bottom: true,
-            swipe: f32::NAN,
+            swipe: Default::default(),
             doc_w: 0.0,
             doc_dragged: false,
             resize_from: None,
@@ -1557,17 +1557,10 @@ impl App {
                     egui::Event::Key { key: Key::CloseBracket, pressed: true, modifiers, .. }
                         if modifiers.command && !modifiers.shift => fwd = true,
                     // ponytail: any horizontal swipe counts, even over a horizontally scrolling block; scope it when one exists.
-                    // One gesture = Start..End; the momentum after the fingers lift comes with no Start and ends again, so
-                    // `swipe` is NaN outside a gesture (it counted twice: back went back two places).
-                    egui::Event::MouseWheel { delta, phase, .. } => match phase {
-                        egui::TouchPhase::Start => self.swipe = 0.0,
-                        egui::TouchPhase::Move if delta.y.abs() > delta.x.abs() => self.swipe = f32::NAN,
-                        egui::TouchPhase::Move => self.swipe += delta.x,
-                        _ => {
-                            back |= self.swipe >= 120.0;
-                            fwd |= self.swipe <= -120.0;
-                            self.swipe = f32::NAN;
-                        }
+                    egui::Event::MouseWheel { delta, phase, .. } => match self.swipe.feed(*phase, *delta, i.time) {
+                        Some(true) => back = true,
+                        Some(false) => fwd = true,
+                        None => {}
                     },
                     _ => {}
                 }
