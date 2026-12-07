@@ -2555,7 +2555,7 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
     let h = 62.0;
     let (row, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     // the pointer on the row or on its hover action (drawn over it after, so the row itself is no longer hovered)
-    let hovered = resp.hovered() || ((it.action || matches!(it.count, Count::Complete(_))) && ui.rect_contains_pointer(row));
+    let hovered = resp.hovered() || (it.action && ui.rect_contains_pointer(row));
     if it.selected {
         ui.painter().rect_filled(row.shrink2(vec2(4.0, 2.0)), radius::LG, p.sidebar_accent);
     } else if hovered {
@@ -2569,10 +2569,7 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
     let tx = x0 + 42.0;
     // the title line: h-5, the time at its end
     let mut tend = x1;
-    if it.action && hovered {
-        // the time gives way to the row's action (row_action_rect), as the home's ✓ (web data-inbox-actions)
-        tend = row_action_rect(row).left() - 6.0;
-    } else if let Some(time) = &it.time {
+    if let Some(time) = &it.time {
         let t = ui.painter().layout_no_wrap(time.clone(), ds::meta(), if it.strong { p.foreground } else { p.muted_fg });
         tend = x1 - t.size().x - 6.0;
         let at = pos2(x1 - t.size().x, top + 10.0 - t.size().y / 2.0);
@@ -2589,21 +2586,21 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
     // the preview line: 20 pt, the signal at its end
     let cy = top + 22.0 + 10.0;
     let mut pend = x1;
+    // the count under the time; on the row's hover its action's ✓ takes the count's place (inbox_row draws it, the time
+    // stays)
+    let check = it.action && hovered;
     match &it.count {
         Count::None => {}
-        Count::Text(t) => {
+        Count::Text(t) | Count::Complete(t) if !check => {
+            let ink = if matches!(it.count, Count::Complete(_)) { p.success } else { p.muted_fg };
             let r = row_count_rect(ui.painter(), row, t);
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, t, ds::meta(), p.muted_fg);
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, t, ds::meta(), ink);
             pend = r.left() - 6.0;
         }
-        Count::Complete(t) => {
-            // green at rest; on hover inbox_row draws the ✓ in its place (the time stays)
-            let r = row_count_rect(ui.painter(), row, t);
-            if !hovered {
-                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, t, ds::meta(), p.success);
-            }
-            pend = row_count_hit(ui.painter(), row, t).left() - 6.0;
-        }
+        Count::Text(_) | Count::Complete(_) => {}
+    }
+    if check {
+        pend = row_check_rect(ui.painter(), row, &it.count).left() - 6.0;
     }
     let badge = |painter: &egui::Painter, right: f32, text: String| {
         let w = ds::badge::measure(painter, &text, ds::badge::SIZE);
@@ -2662,10 +2659,7 @@ enum RowHit {
 /// marked done; a done one (status done or dismissed) opens again as "doing". None for an archived thread: it is in Done
 /// by being archived, and a status does not bring it back.
 fn row_action(e: &InboxLine) -> Option<RowAction> {
-    if matches!(row_count(e), Count::Complete(_)) {
-        // its ✓ shows in place of the green count (inbox_row), not in place of the time
-        None
-    } else if !e.done {
+    if !e.done {
         Some(RowAction::Done)
     } else if matches!(e.status.as_str(), "done" | "dismissed") {
         Some(RowAction::Reopen)
@@ -2725,19 +2719,18 @@ fn row_check_ink(complete: bool, pointed: bool, p: &Palette) -> Color32 {
     }
 }
 
-/// The green "7/7"'s click target: its text and, on hover, the ✓ that takes its place (20 pt, right-aligned).
-fn row_count_hit(painter: &egui::Painter, row: egui::Rect, text: &str) -> egui::Rect {
-    let r = row_count_rect(painter, row, text);
-    r.union(egui::Rect::from_center_size(pos2(r.right() - 10.0, r.center().y), Vec2::splat(20.0)))
+/// Where a row's ✓ sits, always the same spot: the count's place at the end of the last line, under the time (a 20 pt
+/// square right-aligned there, spanning the count's text when it is wider). Also the green "7/7"'s click target.
+fn row_check_rect(painter: &egui::Painter, row: egui::Rect, count: &Count) -> egui::Rect {
+    let square = egui::Rect::from_center_size(pos2(row.right() - 12.0 - 10.0, row.top() + 42.0), Vec2::splat(20.0));
+    match count {
+        Count::None => square,
+        Count::Text(t) | Count::Complete(t) => square.union(row_count_rect(painter, row, t)),
+    }
 }
 
-/// Where a row's hover action sits: a 24 pt square at the end of the title line, where the time was.
-fn row_action_rect(row: egui::Rect) -> egui::Rect {
-    egui::Rect::from_center_size(pos2(row.right() - 12.0 - 12.0, row.top() + 20.0), Vec2::splat(24.0))
-}
-
-/// A thread's row in the room's inbox. Its tooltip (the title) waits 400 ms. On hover its time gives way to ✓ (mark
-/// done) or, in Done, to reopen; a click there does not open the thread.
+/// A thread's row in the room's inbox. Its tooltip (the title) waits 400 ms. On hover its task count (or, without one,
+/// that spot) gives way to ✓ (mark done) or, in Done, to reopen; a click there does not open the thread.
 fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> RowHit {
     let strong = e.unread && !selected;
     let count = row_count(e);
@@ -2775,34 +2768,25 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
     }, p);
     hits.entry("epic_row".into()).or_insert(resp.rect);
     let row = resp.rect;
-    if let Count::Complete(text) = &count {
-        // every task done: the green "7/7" under the time; on the row's hover a ✓ in its place (the time stays). A click
-        // marks the thread done (the click stays off the row)
-        let b = row_count_hit(ui.painter(), row, text);
-        let br = ui
-            .interact(b, egui::Id::new(("epic_row_check", &e.id)), Sense::click())
-            .ds_tooltip_side(i18n::tr(RowAction::Done.label()), Side::Bottom, 0.0)
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if ui.rect_contains_pointer(row) {
-            let tick = egui::Rect::from_center_size(pos2(b.right() - 10.0, b.center().y), Vec2::splat(20.0));
-            icons::paint(ui.painter(), tick, Icon::CircleCheck, 16.0, row_check_ink(true, br.hovered(), p));
-        }
-        hits.entry("epic_row_check".into()).or_insert(b);
-        if br.clicked() {
-            return RowHit::Status(e.id.clone(), RowAction::Done);
-        }
-    }
-    if let Some(action) = row_action(e).filter(|_| ui.rect_contains_pointer(row)) {
-        let b = row_action_rect(row);
+    // the ✓ always in the count's place, under the time (the time stays): on the row's hover, in place of "3/7" (muted)
+    // or of the green "7/7" (green); also on a thread without tasks. The green "7/7" takes the click at rest too. A
+    // click marks the thread done (in Done: reopens it) and stays off the row.
+    let complete = matches!(count, Count::Complete(_));
+    let pointed = ui.rect_contains_pointer(row);
+    if let Some(action) = row_action(e).filter(|_| pointed || complete) {
+        let b = row_check_rect(ui.painter(), row, &count);
         let br = ui
             .interact(b, egui::Id::new(("epic_row_action", &e.id)), Sense::click())
             .ds_tooltip_side(i18n::tr(action.label()), Side::Bottom, 0.0)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if br.hovered() {
-            ui.painter().rect_filled(b, radius::SM, p.background);
+        if pointed {
+            let tick = egui::Rect::from_center_size(pos2(b.right() - 10.0, b.center().y), Vec2::splat(20.0));
+            if br.hovered() && !complete {
+                ui.painter().rect_filled(tick, radius::SM, p.background);
+            }
+            icons::paint(ui.painter(), tick, action.icon(), 16.0, row_check_ink(complete, br.hovered(), p));
         }
-        icons::paint(ui.painter(), b, action.icon(), 16.0, row_check_ink(false, br.hovered(), p));
-        hits.entry("epic_row_action".into()).or_insert(b);
+        hits.entry(if complete { "epic_row_check" } else { "epic_row_action" }.into()).or_insert(b);
         if br.clicked() {
             return RowHit::Status(e.id.clone(), action);
         }
@@ -7296,10 +7280,22 @@ mod tests {
         assert_eq!(count[3], super::Count::Text("1/1".into()), "already done: nothing left to mark");
         let action: Vec<Option<super::RowAction>> = rows.iter().map(super::row_action).collect();
         assert_eq!(action[0], Some(super::RowAction::Done), "hover: mark done");
-        assert_eq!(action[1], None, "complete: the time stays on hover; the ✓ takes the green 7/7's place instead");
+        assert_eq!(action[1], Some(super::RowAction::Done), "complete: the ✓ in the green 7/7's place");
         assert_eq!(action[2], Some(super::RowAction::Done));
         assert_eq!(action[3], Some(super::RowAction::Reopen), "Done: reopen");
         assert_eq!(action[4], None, "archived: a status does not bring it back");
+        // the ✓ always in one spot, the count's place under the time: with "3/7", "7/7" or no count alike
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        let painter = egui::Painter::new(ctx, egui::LayerId::background(), egui::Rect::EVERYTHING);
+        let row = egui::Rect::from_min_size(egui::pos2(0.0, 100.0), egui::vec2(272.0, 62.0));
+        let spots: Vec<egui::Rect> = [super::Count::None, super::Count::Text("3/7".into()), super::Count::Complete("7/7".into())]
+            .iter()
+            .map(|c| super::row_check_rect(&painter, row, c))
+            .collect();
+        for s in &spots {
+            assert_eq!((s.right(), s.center().y), (row.right() - 12.0, row.top() + 42.0), "right-aligned on the count line, under the time");
+        }
         // the hover ✓: green as the 7/7 on a complete thread, pointer on it or not; the usual muted / foreground otherwise
         let p = &crate::theme::LIGHT;
         assert_eq!((super::row_check_ink(true, false, p), super::row_check_ink(true, true, p)), (p.success, p.success));
