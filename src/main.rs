@@ -5193,8 +5193,26 @@ impl App {
                         self.arrivals.see(&format!("{}:{view_epic}", room.room_id), &seen, live_now, !ds::motion::reduce_motion(), now);
                         let mut prev: Option<&Message> = None;
                         let mut prev_faces = false;
+                        // presence lines PRESENCE_RUN or more in a row: one line that opens on a click (its state in
+                        // egui's memory, per run); a folded run's other rows are not drawn
+                        let runs = notices::presence_runs(&rows, |a, b| day_of(a) == day_of(b));
+                        let mut skip_to = 0;
                         for (i, row) in rows.iter().enumerate() {
+                            if i < skip_to {
+                                continue;
+                            }
                             let m = row.m();
+                            let run = runs.iter().find(|r| r.0 == i).map(|&(_, n)| {
+                                let id = egui::Id::new(("presence_run", &room.room_id, &view_epic, row.id()));
+                                let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+                                (&rows[i..i + n], id, open)
+                            });
+                            // the rows this one stands for: a folded run's all, else its own
+                            let span = match run {
+                                Some((span, _, false)) => span,
+                                _ => &rows[i..=i],
+                            };
+                            let holds = |id: i64| span.iter().any(|r| r.holds(id));
                             let day = day_of(row.group[0]);
                             let new_day = prev.is_none_or(|pm| day_of(pm) != day);
                             if let (true, Some(d)) = (new_day, day) {
@@ -5208,7 +5226,7 @@ impl App {
                                 _ => Foot::None,
                             };
                             let top = ui.cursor().top();
-                            if self.anchor.as_ref().is_some_and(|a| a.id == m.id) {
+                            if self.anchor.as_ref().is_some_and(|a| span.iter().any(|r| r.m().id == a.id)) {
                                 anchor_seen = Some(top - start);
                             }
                             if prev.is_none() {
@@ -5236,7 +5254,17 @@ impl App {
                                         // `data-presence-line`): lines in a row sit together; no footer, as the web's
                                         let above = if new_day { ds::sp(3.0) } else { notices::presence_above(prev.is_some_and(notices::is_presence), prev_faces) };
                                         ui.add_space(above);
-                                        self.presence_row(ui, m, row_w, p);
+                                        if let Some((span, id, open)) = run {
+                                            let msgs: Vec<&Message> = span.iter().map(|r| r.m()).collect();
+                                            if self.presence_run_row(ui, &msgs, open, row_w, p) {
+                                                ui.data_mut(|d| d.insert_temp(id, !open));
+                                            }
+                                            if open {
+                                                self.presence_row(ui, m, row_w, p);
+                                            }
+                                        } else {
+                                            self.presence_row(ui, m, row_w, p);
+                                        }
                                         false
                                     } else if row_kind == RowKind::Notice {
                                         // a reminder, an issue or a deploy: one small line (web Message.svelte `compact`)
@@ -5258,14 +5286,14 @@ impl App {
                             self.arrivals.set_height(key, h);
                             // the jump's highlight on the row holding its message, when message_row doesn't draw it (a
                             // call's line, a notice, a hidden notice folded under this row)
-                            if let Some(f) = self.flash.filter(|f| row.holds(f.id) && (row_kind != RowKind::Message || f.id != m.id)) {
+                            if let Some(f) = self.flash.filter(|f| holds(f.id) && (row_kind != RowKind::Message || f.id != m.id)) {
                                 self.row_flash(ui, row_bg, f.id, top);
                             }
                             let r = egui::Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
-                            if self.focus_msg.is_some_and(|id| row.holds(id)) {
+                            if self.focus_msg.is_some_and(&holds) {
                                 ui.painter().set(lit, egui::epaint::RectShape::filled(r, 10.0, p.muted));
                             }
-                            if target == Some(i) {
+                            if target.is_some_and(|t| (i..i + span.len()).contains(&t)) {
                                 // the middle of the chat (surface.ts reveal); the jump ends, and the highlight starts,
                                 // once a pass that scrolled is shown (a discarded pass drops its scroll)
                                 self.to_bottom = false;
@@ -5275,7 +5303,8 @@ impl App {
                                 ui.scroll_to_rect(r, if self.editing(m.id) { None } else { Some(egui::Align::Center) });
                                 revealed = true;
                             }
-                            prev = Some(m);
+                            skip_to = i + span.len();
+                            prev = Some(span[span.len() - 1].m());
                         }
                         for (j, (m, item)) in unsent.iter().enumerate() {
                             let key = &keys[rows.len() + j];
@@ -5474,26 +5503,40 @@ impl App {
         });
     }
 
-    /// A presence line (web Chat.svelte `data-presence-line`): its text and its time in 12 px muted, centred, px-3
-    /// py-1. An empty one draws nothing.
+    /// A presence line (web Chat.svelte `data-presence-line`): its text and its time, centred, px-3 py-1, at the message
+    /// body's size (14 px) in a paler muted (Rafael: the 12 px line read as small print, and too strong). An empty one
+    /// draws nothing.
     fn presence_row(&mut self, ui: &mut egui::Ui, m: &Message, row_w: f32, p: &Palette) {
         if m.text.is_empty() {
             return;
         }
         let hhmm = local_time(&m.at).map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
-        Frame::new().inner_margin(Margin::symmetric(12, 4)).show(ui, |ui| {
-            ui.set_width(row_w - 24.0);
-            let mut job = egui::text::LayoutJob::default();
-            let style = egui::TextFormat::simple(FontId::proportional(12.0), p.muted_fg);
-            job.append(&m.text, 0.0, style.clone());
-            job.append(&hhmm, 4.0, style);
-            job.wrap.max_width = ui.available_width();
-            job.halign = egui::Align::Center;
-            let g = ui.fonts_mut(|f| f.layout_job(job));
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
-            ui.painter().galley(pos2(r.center().x, r.top()), g, p.muted_fg);
-            self.hits.insert(format!("presence_line_{}", m.id), r);
-        });
+        let fg = presence_fg(p);
+        let r = presence_line(ui, &m.text, &hhmm, None, row_w, fg, fg).rect;
+        self.hits.insert(format!("presence_line_{}", m.id), r);
+    }
+
+    /// A folded run of presence lines (notices::presence_runs): what happened and how many times, and the first and last
+    /// times ("Thales's ＠claude started listening 30 times · 04:40–15:50"). A click opens it, its lines under it, and
+    /// shuts it again ("ocultar" at its end while open). Returns whether it was clicked.
+    fn presence_run_row(&mut self, ui: &mut egui::Ui, run: &[&Message], open: bool, row_w: f32, p: &Palette) -> bool {
+        let hhmm = |m: Option<&&Message>| m.and_then(|m| local_time(&m.at)).map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
+        let (from, to) = (hhmm(run.first()), hhmm(run.last()));
+        let mut text = notices::presence_run_text(run, i18n::english());
+        text.push_str(" · ");
+        text.push_str(&from);
+        if to != from {
+            text.push('–');
+            text.push_str(&to);
+        }
+        let end = if open { format!("· {}", i18n::tr("ocultar")) } else { String::new() };
+        let id = egui::Id::new(("presence_run", run[0].id));
+        let r = presence_line(ui, &text, &end, Some(id), row_w, presence_fg(p), p.muted_fg);
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        self.hits.insert(format!("presence_run_{}", run[0].id), r.rect);
+        r.clicked()
     }
 
     /// The footer under a notice's or a call's line (acks, receipts, "Visto por"), in the message body's column: faces
@@ -6350,6 +6393,42 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
 /// face, "@name" and the start of their text, in one 22 px line.
 /// The jump highlight at opacity `a` over the row `row` (the list's full width): the accent's tint, and its bar on the
 /// left edge, both at `a` (Discord's look). Light: the purple at 10 %, the bar #6a58d6; dark: 16 %, the bar #a595ff.
+/// A presence line's colour: the muted text at 80 %, a step paler than the chat's other muted lines.
+fn presence_fg(p: &Palette) -> Color32 {
+    p.muted_fg.gamma_multiply(0.8)
+}
+
+/// One centred presence line: `text` and then `end` (its time) 4 px after it, at the message body's 14 px, px-3 py-1.
+/// With an `id` its text is a button (`hover_fg` under the pointer); the response covers the text.
+fn presence_line(ui: &mut egui::Ui, text: &str, end: &str, id: Option<egui::Id>, row_w: f32, fg: Color32, hover_fg: Color32) -> egui::Response {
+    Frame::new()
+        .inner_margin(Margin::symmetric(12, 4))
+        .show(ui, |ui| {
+            ui.set_width(row_w - 24.0);
+            let mut job = egui::text::LayoutJob::default();
+            let style = egui::TextFormat { font_id: FontId::proportional(14.0), color: fg, line_height: Some(20.0), ..Default::default() };
+            job.append(text, 0.0, style.clone());
+            if !end.is_empty() {
+                job.append(end, 4.0, style);
+            }
+            job.wrap.max_width = ui.available_width();
+            job.halign = egui::Align::Center;
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            let (line, row) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
+            let at = pos2(line.center().x, line.top());
+            // the text's own box (a centred galley's rect starts at -width/2)
+            let text_r = g.rect.translate(at.to_vec2());
+            let resp = match id {
+                Some(id) => ui.interact(text_r, id, Sense::click()),
+                None => row.with_new_rect(text_r),
+            };
+            let color = if id.is_some() && resp.hovered() { hover_fg } else { fg };
+            ui.painter().galley_with_override_text_color(at, g, color);
+            resp
+        })
+        .inner
+}
+
 /// What a row of the chat is: a call's line, a presence line, a notice (folded), or a message.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RowKind {
