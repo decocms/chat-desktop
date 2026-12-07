@@ -95,6 +95,8 @@ use theme::{DARK, LIGHT, Palette};
 /// The rail's width: the web's 68 px, plus 4 on macOS for the traffic lights over it (mac::place_traffic_lights puts
 /// them at x 8, 21 apart: the green one ends at 64, 8 pt before the room card).
 pub(crate) const RAIL_W: f32 = if cfg!(target_os = "macos") { 72.0 } else { 68.0 };
+/// The least the rail keeps for its rooms (py-1.5, one 36 pt tile, gap-2.5) under the unread DMs' faces.
+const RAIL_MIN_LIST: f32 = 52.0;
 
 /// The sidebars' "more below" fade: a little taller and stronger than egui's (20 pt at 50 %), Rafael's ask.
 const SIDEBAR_FADE: egui::style::ScrollFadeStyle = egui::style::ScrollFadeStyle { strength: 0.8, size: 32.0 };
@@ -617,6 +619,8 @@ struct App {
     /// titled with the other person's name, with their email.
     own_dm: String,
     dms: Vec<(RoomRef, String)>,
+    /// /api/me's DMs came at least once this run (a scripted shot of a live room waits for them: the rail's DM faces).
+    dms_known: bool,
     /// Your own DM's row (its last line, time, unread), for DmNav's "Você".
     own_dm_ref: Option<RoomRef>,
     /// The home's open item's room, live at its thread (the web's TaskWorkspace), and the (room, thread) asked for.
@@ -958,6 +962,7 @@ impl App {
             rooms: cache.rooms,
             own_dm: String::new(),
             dms: vec![],
+            dms_known: false,
             own_dm_ref: None,
             work: Default::default(),
             elsewhere: false,
@@ -1692,7 +1697,10 @@ impl App {
                 }
                 Ev::Name(n) => self.my_name = n,
                 Ev::Contacts(c) => self.contacts = c,
-                Ev::Dms(own, own_ref, talked) => (self.own_dm, self.own_dm_ref, self.dms) = (own, own_ref, talked),
+                Ev::Dms(own, own_ref, talked) => {
+                    (self.own_dm, self.own_dm_ref, self.dms) = (own, own_ref, talked);
+                    self.dms_known = true;
+                }
                 Ev::Presence(people, all) => {
                     if all {
                         self.online.clear();
@@ -3817,7 +3825,43 @@ impl App {
                     }
                     y -= 36.0;
                 }
-                let list = egui::Rect::from_min_max(pos2(full.left(), full.top() + 68.0 + below), pos2(full.right(), y + 4.0));
+                // DMs with something new, right under Home (web RailDm, like Discord): the person's face (size-9, round),
+                // the new messages as the red number inside its bottom right corner; a click opens the DM, a right
+                // click is its menu. The block: py-1.5, faces gap-2.5, then gap-2.5, a 24 × 1 line, and the parent's gap-2
+                // (46 pt a face + 21). The web never caps it (its rooms shrink, then its bottom buttons go off-screen);
+                // here the faces stop where the rooms would get less than one tile, so nothing lands on 📖/🔍/+.
+                let mut list_top = full.top() + 68.0 + below;
+                let current = if self.nav.home { None } else { self.room_id.clone() };
+                let fits = ((y + 4.0 - RAIL_MIN_LIST - list_top - 21.0) / 46.0).floor().max(0.0) as usize;
+                let fresh: Vec<(RoomRef, String)> = live::unread_dms(&self.dms, current.as_deref()).into_iter().take(fits).cloned().collect();
+                // the home's sidebar lists your DMs too (dm_nav: the home, or a DM open): a held menu (DECO_NAV) opens there
+                let side_dms = self.nav.home || current.as_deref().is_some_and(|id| id == self.own_dm || self.dms.iter().any(|(r, _)| r.room_id == id));
+                if !fresh.is_empty() {
+                    let mut open = None;
+                    let mut ty = list_top + 6.0;
+                    for (r, email) in &fresh {
+                        let tile = egui::Rect::from_min_size(pos2(full.center().x - 18.0, ty), Vec2::splat(36.0));
+                        avatar::paint(ui.ctx(), ui.painter(), tile, email);
+                        let n = r.new_messages.max(1);
+                        let count = ds::badge::corner(ui.painter(), tile.max + vec2(2.0, 2.0), n, p.sidebar, p);
+                        self.hits.insert(format!("rail_dm_{}", r.room_id), tile);
+                        self.hits.insert(format!("rail_dm_count_{}", r.room_id), count);
+                        let label = i18n::tr("{name}: {n} mensagens novas").replace("{name}", &r.title).replace("{n}", &n.to_string());
+                        let resp = ui.interact(tile, egui::Id::new(("rail_dm", &r.room_id)), Sense::click()).ds_tooltip_side(label, Side::Right, 8.0).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if resp.clicked() {
+                            open = Some(r.room_id.clone());
+                        }
+                        let held = (!side_dms && self.room_menu.held_menu(&r.room_id)).then(|| tile.center());
+                        ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, true, false, p));
+                        ty += 46.0;
+                    }
+                    ui.painter().rect_filled(egui::Rect::from_min_size(pos2(full.center().x - 12.0, ty), vec2(24.0, 1.0)), 0.0, p.border);
+                    list_top = ty + 1.0 + 6.0 + 8.0;
+                    if let Some(id) = open {
+                        self.open_room(&id);
+                    }
+                }
+                let list = egui::Rect::from_min_max(pos2(full.left(), list_top), pos2(full.right(), y + 4.0));
                 let mut list_ui = ui.new_child(egui::UiBuilder::new().id_salt("rail_list").max_rect(list));
                 list_ui.set_clip_rect(list);
                 egui::ScrollArea::vertical().id_salt("rail").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut list_ui, |ui| {
@@ -6103,6 +6147,8 @@ impl App {
         } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some() || (self.nav.home && self.inbox.data.is_some()))
             && t0.elapsed() > Duration::from_secs(6)
             && !self.room_menu.pending(&self.rooms)
+            // a live room: /api/me (the rail's DM faces) can come after the room's socket; up to 20 s
+            && (self.dms_known || !self.room.as_ref().and_then(|r| r.live.as_ref()).is_some_and(|l| l.connected) || t0.elapsed() > Duration::from_secs(20))
             // DECO_PROBE: the picture once its script has run (up to 30 s)
             && (self.probe.as_ref().is_none_or(|p| !p.running()) || t0.elapsed() > Duration::from_secs(30))
         {
