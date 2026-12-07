@@ -2,16 +2,18 @@
 //! parity bench, whose web reference has none). Under the rail's home
 //! cube, in one block with it (a facet of the inbox), 3 tiles keep the conversations (room + thread; a room's main
 //! chat is one), one per room in stable slots (the room on screen among them; a new room takes the least recently used
-//! slot in place, so nothing moves under a click); hovering them opens, on that frame, a panel that grows out of the
-//! block to the right (same fill, one outline, level with the block's top) down to the window's foot with up to 30 conversations (several threads of a room are fine there), each with its
-//! latest line, who wrote it and when. Data is what the app already holds (the open room, the rooms kept in memory by rooms.rs, warm
+//! slot in place, so nothing moves under a click); hovering them opens, on that frame, a panel over the sidebar
+//! (⌘K's surface with a soft shadow, its left edge a little inside the rail, level with the block's top and as far from the window's foot) with
+//! up to 30 conversations (several threads of a room are fine there), each with its latest line (one line, as the
+//! thread rows), who wrote it and when. Data is what the app already holds (the open room, the rooms kept in memory by rooms.rs, warm
 //! peeks included, /api/me's rail): no fetch of its own. `DECO_ACTIVE_CONVOS=hover` holds the panel open (screenshots).
 
 use crate::App;
+use crate::ds::elevation::{self, Css};
 use crate::ds::{self, radius};
 use crate::theme::Palette;
-use crate::{i18n, live_ui};
-use egui::{Color32, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use crate::{RAIL_W, i18n, live_ui, palette};
+use egui::{Rect, Sense, Vec2, pos2, vec2};
 
 /// eframe storage: the recency list (account data, cleared on sign-out).
 pub const KEY: &str = "active_convos";
@@ -260,18 +262,18 @@ impl App {
             }
         }
         self.hits.insert("convos_section".into(), tiles);
-        if let Some(g) = self.convos_panel(ui.ctx(), block, hot.as_ref(), p).or(go) {
+        if let Some(g) = self.convos_panel(ui.ctx(), block, edge + RAIL_W, hot.as_ref(), p).or(go) {
             self.open_room_at(&g.0, &g.1);
         }
         // the rail's rule sits 20.5 under the cube's centre; now 4 under the block
         block.bottom() + 4.0 - (cube.y + 20.5)
     }
 
-    /// The hover panel: opens on the frame the pointer enters the tiles, no fade, as the block grown to the right (its
-    /// fill, one outline: `block`'s right corners squared where the panel joins, a concave fillet under it); stays
-    /// while the pointer is on either, closes a moment after it leaves both, on Esc or on a click on a row (which
-    /// returns that place).
-    fn convos_panel(&mut self, ctx: &egui::Context, block: Rect, hot: Option<&Place>, p: &Palette) -> Option<Place> {
+    /// The hover panel: opens on the frame the pointer enters the tiles, no fade, ⌘K's surface (`palette::frame`) over
+    /// the sidebar, its left edge OVERLAP inside the rail (`rail_edge`: the card's outline), level with `block`'s top; stays
+    /// while the pointer is on the block, the panel or the gap between them, closes a moment after it leaves them, on
+    /// Esc or on a click on a row (which returns that place).
+    fn convos_panel(&mut self, ctx: &egui::Context, block: Rect, rail_edge: f32, hot: Option<&Place>, p: &Palette) -> Option<Place> {
         let (at_id, rect_id, shut_id) = (egui::Id::new("convos_left"), egui::Id::new("convos_panel_rect"), egui::Id::new("convos_shut"));
         let held = std::env::var("DECO_ACTIVE_CONVOS").is_ok_and(|v| v == "hover");
         let (t, hover, esc) = ctx.input(|i| (i.time, i.pointer.hover_pos(), i.key_pressed(egui::Key::Escape)));
@@ -279,7 +281,11 @@ impl App {
         // the tiles open it; while it is open the panel (and the block it grows from) keep it
         // a tile's own hover (`hot`): egui's, so a menu or modal over the rail doesn't count
         let on_tiles = hot.is_some();
-        let inside = on_tiles || hover.is_some_and(|q| last.is_some_and(|r| r.contains(q) || block.contains(q)));
+        // the panel's left edge: OVERLAP into the rail, past the block
+        let x = (rail_edge - OVERLAP).max(block.right());
+        // the gap from the block to the panel, so a pointer crossing it slowly doesn't close it
+        let bridge = Rect::from_min_max(pos2(block.right(), block.top()), pos2(x, block.bottom()));
+        let inside = on_tiles || hover.is_some_and(|q| last.is_some_and(|r| r.contains(q) || block.contains(q) || bridge.contains(q)));
         // when the pointer left both (a grace for a pointer that cuts a corner on its way to the panel)
         let left: Option<f64> = if inside { None } else { Some(ctx.data(|d| d.get_temp::<f64>(at_id)).unwrap_or(t)) };
         let was_open = last.is_some();
@@ -322,22 +328,18 @@ impl App {
         let rows = self.rows_of(order);
         let now = live_ui::now_ms();
         let mut go = None;
-        // the block grown to the right: from its top down to the window's foot (the list scrolls past that)
-        let at = pos2(block.right(), block.top());
-        let tall = (ctx.content_rect().bottom() - 8.0 - at.y - 12.0 - 26.0).max(120.0);
-        let r = 16.0; // the block's corner (an open folder's)
+        // over the sidebar from a little inside the rail, level with the block's top, down to as far from the window's
+        // foot as its top is from the window's top (the list scrolls past that)
+        let at = pos2(x, block.top());
+        let screen = ctx.content_rect();
+        let pad = 6.0;
+        let tall = list_height(screen, at.y, pad);
+        let dark = ds::is_dark(ctx);
         let area = egui::Area::new(egui::Id::new("convos_panel")).order(egui::Order::Foreground).fixed_pos(at).fade_in(false).show(ctx, |ui| {
-            // one outline with the block: its right corners squared where the panel joins, a fillet under the join
-            let fill = p.sidebar_accent;
-            let painter = ui.painter();
-            // (the squaring pieces reach 1.5 into the block's rounded edge: its anti-aliased rim left a seam)
-            corner(painter, pos2(block.right(), block.top()), vec2(-1.0, 1.0), r, r - 1.5, fill);
-            corner(painter, pos2(block.right(), block.bottom()), vec2(-1.0, -1.0), r, r - 1.5, fill);
-            corner(painter, pos2(block.right(), block.bottom()), vec2(-1.0, 1.0), r, r, fill);
-            egui::Frame::new()
-                .fill(fill)
-                .corner_radius(egui::CornerRadius { nw: 0, ne: r as u8, sw: r as u8, se: r as u8 })
-                .inner_margin(6.0)
+            // its shadow, under the frame once its size is known
+            let under = ui.painter().add(egui::Shape::Noop);
+            let framed = palette::frame(p)
+                .inner_margin(pad)
                 .show(ui, |ui| {
                     let w = 360.0;
                     ui.set_width(w);
@@ -347,11 +349,12 @@ impl App {
                     egui::ScrollArea::vertical().id_salt("convos_scroll").min_scrolled_height(tall).max_height(tall).show(ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                     for (i, r) in rows.iter().enumerate() {
-                        let (cell, resp) = ui.allocate_exact_size(vec2(w, 66.0), Sense::click());
+                        let (cell, resp) = ui.allocate_exact_size(vec2(w, 52.0), Sense::click());
+                        // ⌘K's highlighted row
                         if resp.hovered() || hot == Some(&r.place) {
-                            ui.painter().rect_filled(cell, radius::MD, p.background);
+                            ui.painter().rect_filled(cell, radius::LG, p.accent);
                         }
-                        let tile = Rect::from_min_size(cell.min + vec2(8.0, 9.0), Vec2::splat(28.0));
+                        let tile = Rect::from_min_size(cell.min + vec2(8.0, 12.0), Vec2::splat(28.0));
                         crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.room_title, radius::MD, r.icon.map(|v| (r.place.0.as_str(), v)));
                         let x = tile.right() + 10.0;
                         // line 1: the thread, its room (when it is a thread), when
@@ -367,22 +370,8 @@ impl App {
                         let g = ui.painter().layout_job(job);
                         ui.painter().galley(pos2(x, cell.top() + 8.0), g, p.foreground);
                         ui.painter().galley(pos2(wx, cell.top() + 10.0), wg, p.muted_fg);
-                        // lines 2–3: who: the latest line (two lines at most), or the agent at work
-                        let mut job = egui::text::LayoutJob::default();
-                        if r.working {
-                            job.append(&format!("✻ {}  ", i18n::tr("trabalhando")), 0.0, egui::TextFormat::simple(ds::meta(), p.success));
-                        }
-                        match &r.last {
-                            Some((who, text, _)) => {
-                                if !who.is_empty() {
-                                    job.append(&format!("{who}: "), 0.0, egui::TextFormat::simple(ds::meta(), p.foreground));
-                                }
-                                job.append(text, 0.0, egui::TextFormat::simple(ds::meta(), p.muted_fg));
-                            }
-                            None => job.append(i18n::tr("Abra para carregar"), 0.0, egui::TextFormat::simple(ds::meta(), p.muted_fg)),
-                        }
-                        job.wrap = egui::text::TextWrapping { max_width: cell.right() - 8.0 - x, max_rows: 2, break_anywhere: false, overflow_character: Some('…') };
-                        let g = ui.painter().layout_job(job);
+                        // line 2: who: the latest line, or the agent at work
+                        let g = ui.painter().layout_job(last_line(r.working, r.last.as_ref(), cell.right() - 8.0 - x, p));
                         ui.painter().galley(pos2(x, cell.top() + 28.0), g, p.foreground);
                         self.hits.insert(format!("convos_row_{i}"), cell);
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -391,6 +380,7 @@ impl App {
                     }
                     });
                 });
+            ui.painter().set(under, egui::Shape::Vec(elevation::outer(framed.response.rect, radius::SURFACE, &shadow(dark))));
         });
         let rect = area.response.rect;
         self.hits.insert("convos_panel".into(), rect);
@@ -403,6 +393,41 @@ impl App {
     }
 }
 
+/// How far the panel's left edge reaches into the rail (past the rail's edge, over the tiles' block's right margin).
+const OVERLAP: f32 = 10.0;
+
+/// The panel's shadow: the dialog's (`glass_panel`: a faint ring and a wide soft drop, stronger in dark) and `shadow-lg`
+/// under it, so it stands off the sidebar and the room in both themes.
+fn shadow(dark: bool) -> Vec<Css> {
+    elevation::glass_panel(dark).into_iter().chain(elevation::SHADOW_LG).collect()
+}
+
+/// The panel's list height when the panel starts at `top`: its foot as far from the window's foot as `top` is from
+/// the window's top, less the frame (`pad` and its 1 px outline at both ends) and the 24 px header with its 2 px gap.
+fn list_height(screen: Rect, top: f32, pad: f32) -> f32 {
+    (screen.bottom() - (top - screen.top()) - top - 2.0 * (pad + 1.0) - 26.0).max(120.0)
+}
+
+/// A row's second line: ✻ trabalhando, who and the latest line (its whitespace and newlines folded), on one line cut
+/// with … at `width`, as the thread rows' preview (main.rs `inbox_item`).
+fn last_line(working: bool, last: Option<&(String, String, i64)>, width: f32, p: &Palette) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    if working {
+        job.append(&format!("✻ {}  ", i18n::tr("trabalhando")), 0.0, egui::TextFormat::simple(ds::meta(), p.success));
+    }
+    match last {
+        Some((who, text, _)) => {
+            if !who.is_empty() {
+                job.append(&format!("{who}: "), 0.0, egui::TextFormat::simple(ds::meta(), p.foreground));
+            }
+            job.append(&text.split_whitespace().collect::<Vec<_>>().join(" "), 0.0, egui::TextFormat::simple(ds::meta(), p.muted_fg));
+        }
+        None => job.append(i18n::tr("Abra para carregar"), 0.0, egui::TextFormat::simple(ds::meta(), p.muted_fg)),
+    }
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    job
+}
+
 /// Seconds the panel stays after the pointer left the tiles, the block and the panel.
 const GRACE: f64 = 0.15;
 
@@ -410,20 +435,6 @@ const GRACE: f64 = 0.15;
 /// is on the block or the panel (`away` None) or left them less than GRACE ago.
 fn panel_open(on_tiles: bool, was_open: bool, away: Option<f64>) -> bool {
     on_tiles || (was_open && away.is_none_or(|a| a < GRACE))
-}
-
-/// The square from `at` toward `inward` (±1, ±1) by `r`, less the disk of radius `hole` centred at its far corner:
-/// squares a rounded corner of radius `r`, or (outside a shape) fills the concave fillet where two shapes join.
-fn corner(painter: &egui::Painter, at: egui::Pos2, inward: Vec2, r: f32, hole: f32, fill: Color32) {
-    let c = at + inward * r;
-    // a fan from `at` (every point is seen from it): at, the square's side, the arc, the square's other side
-    let mut pts = vec![at, at + vec2(0.0, inward.y * r)];
-    for i in 0..=8 {
-        let a = std::f32::consts::FRAC_PI_2 * i as f32 / 8.0;
-        pts.push(c - vec2(inward.x * hole * a.cos(), inward.y * hole * a.sin()));
-    }
-    pts.push(at + vec2(inward.x * r, 0.0));
-    painter.add(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
 }
 
 #[cfg(test)]
@@ -441,6 +452,29 @@ mod tests {
         assert!(panel_open(false, true, None), "open: on the block or the panel");
         assert!(panel_open(false, true, Some(0.1)), "a corner cut on the way to the panel");
         assert!(!panel_open(false, true, Some(0.2)));
+    }
+
+    #[test]
+    fn the_panel_ends_as_far_from_the_windows_foot_as_it_starts_from_its_top() {
+        let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(1200.0, 800.0));
+        let (top, pad) = (18.0, 6.0);
+        // the panel: the frame's outline and margin, the header (24 + 2), the list, the margin and outline again
+        let bottom = top + 1.0 + pad + 26.0 + list_height(screen, top, pad) + pad + 1.0;
+        assert_eq!(screen.bottom() - bottom, top - screen.top());
+    }
+
+    #[test]
+    fn a_rows_latest_line_is_one_line_cut_with_an_ellipsis() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let last = ("claude".to_string(), "Corrigido: Conversas ativas não mostram mais threads feitas.\n\nO painel pula as threads done e segue".repeat(3), 1);
+        let job = last_line(true, Some(&last), 300.0, &crate::theme::LIGHT);
+        let mut g = None;
+        let mut frame = ctx.run_ui(Default::default(), |ui| g = Some(ui.fonts_mut(|f| f.layout_job(job.clone()))));
+        frame.textures_delta.clear();
+        let g = g.unwrap();
+        assert_eq!(g.rows.len(), 1);
+        assert!(g.elided && g.rect.width() <= 300.5, "cut at the width with …: {:?}", g.rect);
     }
 
     #[test]
