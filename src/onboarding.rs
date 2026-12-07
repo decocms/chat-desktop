@@ -32,7 +32,7 @@ use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::jobs::Job;
 use crate::login::{self, Art};
-use crate::theme::{Palette, mix};
+use crate::theme::Palette;
 use egui::{Align2, Color32, Context, Id, Key, Order, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -651,7 +651,7 @@ impl App {
                     let state = self.onb.joins.get(&room.id).copied();
                     let (row, resp) = ui.allocate_exact_size(vec2(w, 60.0), Sense::hover());
                     let joined = state == Some(Join::Joined);
-                    let fill = if joined { mix(p.card, p.brand, 0.14) } else if resp.hovered() { p.accent } else { Color32::TRANSPARENT };
+                    let fill = if resp.hovered() && !joined { p.accent } else { Color32::TRANSPARENT };
                     ui.painter().rect_filled(row, ds::radius::LG, fill);
                     let inner = row.shrink2(vec2(10.0, 0.0));
                     let face = Rect::from_min_size(pos2(inner.left(), row.center().y - 16.0), Vec2::splat(32.0));
@@ -660,14 +660,14 @@ impl App {
                     let enter = if crate::i18n::english() { "Join" } else { "Entrar" };
                     let right_w = match state {
                         Some(Join::Joined) => {
-                            let g = ui.painter().layout_no_wrap(tr("Na sala").into(), ds::font(13.0, weight::MEDIUM), p.foreground);
+                            // quiet: muted text and a thin check, the row as the others
+                            let g = ui.painter().layout_no_wrap(tr("Na sala").into(), ds::body(weight::REGULAR), p.muted_fg);
                             let gw = g.size().x;
-                            let x = inner.right() - gw;
-                            ui.painter().galley(pos2(x, row.center().y - g.size().y / 2.0), g, p.foreground);
-                            let dot = Rect::from_center_size(pos2(x - 14.0, row.center().y), Vec2::splat(18.0));
-                            ui.painter().circle_filled(dot.center(), 9.0, p.primary);
-                            icons::paint(ui.painter(), dot, Icon::Check, 12.0, p.primary_fg);
-                            gw + 28.0
+                            let x = inner.right() - 4.0 - gw;
+                            ui.painter().galley(pos2(x, row.center().y - g.size().y / 2.0), g, p.muted_fg);
+                            let tick = Rect::from_center_size(pos2(x - 10.0, row.center().y), Vec2::splat(14.0));
+                            icons::paint(ui.painter(), tick, Icon::Check, 14.0, p.muted_fg);
+                            gw + 24.0
                         }
                         other => {
                             let (label, on, variant) = match other {
