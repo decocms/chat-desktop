@@ -1899,10 +1899,12 @@ impl App {
         if self.expired {
             return; // the draft stays; the bar over the composer asks to log in first
         }
-        let text = self.draft.trim().to_string();
+        // each passage an app quoted, then what was typed (web model.ts composedText)
+        let text = self.comp.composed(&self.draft);
         if let Some(p) = self.probe.as_mut().filter(|p| !actions::probe_writes(&p.name)) {
             p.sent = Some(text); // the bench never posts
             self.draft.clear();
+            self.comp.quotes.clear();
             return;
         }
         let Some(room) = self.room_id.clone() else { return };
@@ -1935,6 +1937,7 @@ impl App {
         let cmd = item.command();
         self.outbox.push(&room, item);
         self.draft.clear();
+        self.comp.quotes.clear();
         self.comp.files.retain(|f| matches!(f.state, composer::Up::Failed(_))); // a failed upload stays to retry or remove
         self.comp.error = None;
         self.acts.reply = None;
@@ -1973,7 +1976,7 @@ impl App {
         // a refusal goes back to its own thread's composer, only when that one holds nothing: the open one, or the
         // draft kept for it; otherwise it stays in the thread as failed
         let open = self.comp.open_key().to_string();
-        let open_empty = self.draft.trim().is_empty() && self.comp.files.is_empty() && self.acts.reply.is_none();
+        let open_empty = self.draft.trim().is_empty() && self.comp.files.is_empty() && self.comp.quotes.is_empty() && self.acts.reply.is_none();
         let comp = &self.comp;
         let empty = |room: &str, thread: &str| {
             let key = format!("{room}:{thread}");
@@ -3185,15 +3188,16 @@ impl App {
             }
             let mut doc = egui::Rect::from_min_max(egui::pos2(rest.max.x - w, rest.min.y), rest.max);
             rest.max.x = doc.min.x;
-            // a file or an app expanded keeps the conversation's composer in a band under it, centered (web paneFocus:
-            // max-w-3xl), the pane ending at a hairline above the band (never under the composer, nor its webview)
+            // a file or an app expanded keeps the conversation's composer floating at its foot, centered (web paneFocus:
+            // max-w-3xl): a card with a border and a shadow; the pane ends above it (a webview can't be drawn over)
             if (file_full || app_full) && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
                 let cw = (doc.width() - 64.0).min(768.0);
                 let slot = egui::Rect::from_min_max(pos2(doc.center().x - cw / 2.0, doc.min.y), pos2(doc.center().x + cw / 2.0, doc.max.y));
                 let mut under = ui.new_child(egui::UiBuilder::new().id_salt("full_composer").max_rect(slot));
+                self.comp.floating = true;
                 self.composer(&mut under, &p);
-                doc.max.y = under.available_rect_before_wrap().max.y - 8.0;
-                ui.painter().hline(doc.x_range(), doc.max.y + 0.5, Stroke::new(1.0, p.border));
+                self.comp.floating = false;
+                doc.max.y = under.available_rect_before_wrap().max.y;
             }
             self.hits.insert("doc".into(), doc);
             let mut doc_ui = ui.new_child(egui::UiBuilder::new().id_salt("doc_ui").max_rect(doc));

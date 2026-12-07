@@ -417,6 +417,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Enviar", "Send"),
     ("Enviando…", "Sending…"),
     ("Remover anexo", "Remove attachment"),
+    ("Remover trecho", "Remove passage"),
     ("Pronto", "Ready"),
     ("Mencionar alguém", "Mention someone"),
     ("todos na sala", "everyone in the room"),
