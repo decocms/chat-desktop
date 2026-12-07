@@ -1584,6 +1584,10 @@ impl App {
         self.show_doc = true;
         self.native = None;
         self.nav.side = None; // the app takes the right pane, as the web's apps panel
+        // it opens beside the chat: a file left full screen or a doc left expanded would take the room, chat and composer
+        // gone (the card's "Expandir" sets full again right after)
+        self.nav.full = false;
+        self.doc.expanded = false;
         self.app = Some(OpenApp::new(conn.clone(), name));
         if conn.is_none() {
             self.stamp_app(name);
@@ -3151,6 +3155,8 @@ impl App {
         let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("room").max_rect(surface.shrink(1.0)));
         // a file expanded (web paneFocus) takes the whole room, its sidebar and bar too
         let file_full = self.nav.full && self.show_doc && matches!(self.nav.side, Some(panels::Side::File(_))) && !self.nav.home;
+        // an app expanded keeps the room's sidebar and bar, but its chat column goes to 0: the composer goes under it
+        let app_full = self.nav.full && self.show_doc && self.nav.side.is_none() && self.app.is_some() && !self.nav.home;
         if !file_full {
             self.sidebar(ui, &p);
             self.top_bar(ui, &p);
@@ -3178,9 +3184,9 @@ impl App {
             }
             let mut doc = egui::Rect::from_min_max(egui::pos2(rest.max.x - w, rest.min.y), rest.max);
             rest.max.x = doc.min.x;
-            // a file expanded keeps the conversation's composer in a band under it, centered (web paneFocus: max-w-3xl),
-            // the file ending at a hairline above the band (never under the composer)
-            if file_full && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
+            // a file or an app expanded keeps the conversation's composer in a band under it, centered (web paneFocus:
+            // max-w-3xl), the pane ending at a hairline above the band (never under the composer, nor its webview)
+            if (file_full || app_full) && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
                 let cw = (doc.width() - 64.0).min(768.0);
                 let slot = egui::Rect::from_min_max(pos2(doc.center().x - cw / 2.0, doc.min.y), pos2(doc.center().x + cw / 2.0, doc.max.y));
                 let mut under = ui.new_child(egui::UiBuilder::new().id_salt("full_composer").max_rect(slot));
