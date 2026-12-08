@@ -8,7 +8,8 @@
 # with FAKE_CORE_LATEST=1); a click on update shows "Instalando atualização…". LANG=en*: English labels, as the core's.
 # FAKE_CORE_QUIT_AFTER=<s>: quits by itself after s seconds.
 # `login` (the menu built in Rust, the default, runs the core's words + `login` for "Entrar no deco.chat…"):
-# writes a fake CLI session (test token, never a real one) into $VIBEBOOK_HOME, logs "login", exits.
+# writes a fake CLI session (test token, never a real one) into $VIBEBOOK_HOME, deletes its needs-login.json, logs
+# "login", exits (FAKE_LOGIN_FAIL=1: exits 1, nothing written).
 LOG="${FAKE_CORE_LOG:-/dev/null}"
 # As the bundled CLI (DECO_CHAT_TRAY_CLI, a wrapper that runs this): `help watch` names --app unless FAKE_CORE_APP=0
 # (a CLI before decocms/chat#909); `watch --app` prints nothing and ends with its stdin or a quit line.
@@ -32,6 +33,10 @@ if [ "${1:-} ${2:-}" = "watch --app" ]; then
   exit 0
 fi
 if [ "${1:-}" = login ]; then
+  # FAKE_LOGIN_FAIL=1: the browser login did not finish (the card's "Não deu para reconectar")
+  [ "${FAKE_LOGIN_FAIL:-0}" = 1 ] && echo "login failed" >> "$LOG" && exit 1
+  # a login that worked deletes the CLI's needs-login.json, as the real one does
+  [ -n "${VIBEBOOK_HOME:-}" ] && rm -f "$VIBEBOOK_HOME/needs-login.json"
   [ -n "${VIBEBOOK_HOME:-}" ] && printf '{"access_token":"ana@example.test:fake:test","origin":"http://127.0.0.1:9"}' > "$VIBEBOOK_HOME/session.json"
   echo "login" >> "$LOG"
   exit 0

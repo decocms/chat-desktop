@@ -8,7 +8,7 @@ use crate::ds::{self, radius};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::{self, Palette};
-use crate::tray_menu::View;
+use crate::tray_menu::{Relogin, View};
 use egui::{Align2, Color32, Painter, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
 /// The card's height (the foot reserves it and 2 pt more); 0 when nothing shows.
@@ -116,6 +116,40 @@ pub fn card(ui: &mut egui::Ui, rect: Rect, v: &View, salt: &str, p: &Palette) ->
     }
 }
 
+/// The agents' card's height in a foot (tray_menu.rs `Relogin`), 0 when they are fine.
+pub fn relogin_height(r: Relogin) -> f32 {
+    match r {
+        Relogin::Fine => 0.0,
+        Relogin::Failed => 88.0,
+        _ => 72.0,
+    }
+}
+
+/// The agents' card ("Os agents desta máquina estão desconectados"), over your agent's row: the line, the error after a
+/// failed try, and "Reconectar" (the whole card is the button) or "Abrindo o navegador…". True = clicked.
+pub fn relogin_card(ui: &mut egui::Ui, rect: Rect, r: Relogin, salt: &str, p: &Palette) -> bool {
+    let painter = ui.painter().clone();
+    let can = matches!(r, Relogin::Needed | Relogin::Failed);
+    let resp = ui.interact(rect, egui::Id::new((salt, "relogin_card", ui.layer_id())) /* the home draws a foot over the room's: one id per layer */, if can { Sense::click() } else { Sense::hover() });
+    let resp = if can { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    painter.rect(rect, radius::MD, if resp.hovered() && can { p.sidebar_accent } else { p.background }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    let t = Rect::from_min_size(pos2(rect.left() + 10.0, rect.top() + 10.0), Vec2::splat(28.0));
+    painter.rect_filled(t, radius::MD, p.muted);
+    icons::paint(&painter, t, Icon::CircleAlert, 16.0, p.warning);
+    let (tx, w) = (rect.left() + 44.0, rect.width() - 56.0);
+    let g = painter.layout(tr("Os agents desta máquina estão desconectados").into(), ds::body(ds::weight::SEMIBOLD), p.foreground, w);
+    let mut y = rect.top() + 10.0;
+    painter.galley(pos2(tx, y), g.clone(), p.foreground);
+    y += g.size().y.min(36.0) + 4.0;
+    if r == Relogin::Failed {
+        painter.text(pos2(tx, y), Align2::LEFT_TOP, tr("Não deu para reconectar"), ds::meta(), p.destructive);
+        y += 16.0;
+    }
+    let (action, c) = if can { (tr("Reconectar"), p.link) } else { (tr("Abrindo o navegador…"), p.muted_fg) };
+    painter.text(pos2(tx, y), Align2::LEFT_TOP, action, ds::meta(), c);
+    can && resp.clicked()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,6 +198,25 @@ mod tests {
                 out.textures_delta.clear();
             }
             assert!(!ctx.has_requested_repaint(), "{v:?} keeps repainting");
+        }
+    }
+
+    /// The agents' card: room in the foot only while they are off; clicks only when "Reconectar" shows.
+    #[test]
+    fn relogin_card_states() {
+        assert_eq!(relogin_height(Relogin::Fine), 0.0);
+        assert!(relogin_height(Relogin::Failed) > relogin_height(Relogin::Needed), "the error line takes room");
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        for r in [Relogin::Needed, Relogin::Opening, Relogin::Failed] {
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(256.0, relogin_height(r)));
+                    assert!(!relogin_card(ui, rect, r, "t", &theme::LIGHT), "no click, no login");
+                });
+                out.textures_delta.clear();
+            }
+            assert!(!ctx.has_requested_repaint(), "{r:?} keeps repainting");
         }
     }
 

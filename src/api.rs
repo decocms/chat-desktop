@@ -45,12 +45,29 @@ fn read_session() -> Result<Session> {
     Ok(serde_json::from_str(&raw)?)
 }
 
+/// A call of the CLI failed saying its login is gone (an older CLI writes no needs-login.json): tray.rs reads it.
+pub static CLI_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What a `deco-chat call …` the app ran says about the CLI's login (its output is read here, never logged): failed
+/// with the CLI's "login gone" words → refused; answered → fine; anything else (no CLI, the network) changes nothing.
+pub fn cli_call_said(out: std::io::Result<std::process::Output>) {
+    let Ok(o) = out else { return };
+    if o.status.success() {
+        CLI_REFUSED.store(false, Ordering::Relaxed);
+    } else {
+        let text = format!("{}{}", String::from_utf8_lossy(&o.stderr), String::from_utf8_lossy(&o.stdout));
+        if crate::tray_menu::needs_login(false, Some(&text)) {
+            CLI_REFUSED.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 impl Client {
     pub fn from_cli_session() -> Result<Self> {
         let mut s = read_session()?;
         if s.expires_at.is_some_and(|e| e < now_ms() + 60_000) {
             // Let the CLI spend the refresh token: it takes the shared lock.
-            let _ = std::process::Command::new("deco-chat").args(["call", "inbox"]).output();
+            cli_call_said(std::process::Command::new("deco-chat").args(["call", "inbox"]).output());
             s = read_session()?;
         }
         let email = s.access_token.split(':').next().unwrap_or("").to_string();

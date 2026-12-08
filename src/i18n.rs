@@ -154,6 +154,11 @@ const TABLE: &[(&str, &str)] = &[
     ("Clique pra atualizar", "Click to update"),
     // the menu built here (tray_menu.rs: the CLI's menuCore words, trayWords)
     ("Entrar no deco.chat…", "Sign in to deco.chat…"),
+    ("Os agents desta máquina estão desconectados", "This computer's agents are disconnected"),
+    ("Reconectar", "Reconnect"),
+    ("Abrindo o navegador…", "Opening the browser…"),
+    ("Não deu para reconectar", "Couldn't reconnect"),
+    ("Clique em Reconectar no deco.chat.", "Click Reconnect in deco.chat."),
     ("Procurar atualizações", "Check for updates"),
     ("Procurando atualizações…", "Checking for updates…"),
     ("Atualizado", "Up to date"),

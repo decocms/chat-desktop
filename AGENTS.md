@@ -536,6 +536,18 @@ In this repo:
   atualização. Tentar de novo. `Menu::view` (`View`) is what the foot's card and the panel draw. A check without a click at start and every hour only lights the install line; 5 min
   after setup.sh started with this app still running, it checks again. No CLI steps: on macOS the app's binary is the
   CLI, on Linux the person's npm CLI is theirs, the agents' login stays the CLI's. `DECO_TRAY_MENU=0` turns it off (the CLI's menu).
+  The agents' login refused (Gui's Mac, 2026-12-08: the server revoked the CLI's grant, the window's person login still
+  worked, every agent went "machine off" and the runner died in a loop; only `deco-chat login` in a terminal fixed it):
+  tray.rs `read_relogin` (each 15 s read) sees the CLI's `needs-login.json` (decocms/chat's CLI writes it, `login`
+  deletes it), or, for an older CLI, a failed `deco-chat call` whose output says "Could not refresh the session" / "Not
+  logged in" / "Session expired" (`tray_menu::needs_login`, unit-tested; api.rs `cli_call_said` reads the app's own
+  calls; a session.json still expired a minute after `expires_at` is asked with `call inbox` once a minute at most).
+  Then the menu and the panel say "Os agents desta máquina estão desconectados" with "Reconectar", the icon is off,
+  the foot of every sidebar has the same card over your agent's row (update_ui.rs `relogin_card`), and one banner per
+  run (macOS). "Reconectar" runs the bundled `deco-chat login` (it opens the browser and waits on its loopback; its
+  output goes nowhere): "Abrindo o navegador…", exit 0 clears it (the CLI's watch restarts the runner on the new
+  session.json), else "Não deu para reconectar" and the button again. The browser never opens without that click.
+  `DECO_RELOGIN_DEMO=needed|opening|failed` draws the card (screenshots).
 - `src/updater.rs`: the update in place (Thales, Dec 2026: "Nova versão" flashed, closed and reopened the app: setup.sh
   killed it at once, replaced the bundle, ran its other steps and `open`ed a fresh one). Now "Instalar atualização"
   downloads the release file of `/api/tray/latest`'s `assets` (macOS `.app.tar.gz`, Linux AppImage, Windows .msi; GitHub
@@ -895,6 +907,8 @@ HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO
   DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo DECO_THEME=light DECO_SCREENSHOT=/tmp/p.png cargo run   # the panel with sample data, no server
 DECO_TRAY_CLICK=close,right,panel:check,wait,right,left,panel:open,close,right,panel:quit <fake-core env> cargo run  # right click = the panel
 DECO_TRAY_MENU=0 <fake-core env> cargo run              # the CLI's menu (the escape hatch); by default the one built in Rust
+VIBEBOOK_HOME=<dir with session.json + needs-login.json> <fake-core env> DECO_HOME=1 DECO_INBOX_DEMO=1 DECO_PROBE=steps \
+  DECO_PROBE_STEPS=wait:60,tap:relogin_card,wait:120 [FAKE_LOGIN_FAIL=1] DECO_SCREENSHOT=/tmp/r.png cargo run  # the agents' login refused → Reconectar
 DECO_CHAT_TRAY_CLI=<wrapper running bench/fake-core.sh> <scripted env> cargo run  # a fake as the bundled CLI: probed, run as watch --app/--menu
 bench/tray-menu.sh                                     # the Rust menu end to end: loopback origin, fake setup.sh, fake core, panel PNGs
 LANG=en_US.UTF-8 cargo run                            # English UI (pt-BR when the locale is Portuguese or unset)
