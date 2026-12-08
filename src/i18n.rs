@@ -525,6 +525,8 @@ const TABLE: &[(&str, &str)] = &[
     ("liberar", "let in"),
     ("Recusar", "Decline"),
     ("{who} te convidou", "{who} invited you"),
+    ("quer conversar", "wants to talk"),
+    ("Aceitar", "Accept"),
     ("Recusar {email}", "Decline {email}"),
     ("copiar", "copy"),
     ("reenviar", "resend"),

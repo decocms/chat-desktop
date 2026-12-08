@@ -203,8 +203,8 @@ enum Ev {
     LoginFailed(String),
     /// What waits on you in all rooms (/api/me waits): the cube's red number is how many.
     Waiting(Vec<api::Wait>),
-    /// Room invites waiting for your yes (/api/me invites): invites.rs, in the foot.
-    Invites(Vec<invites::Invite>),
+    /// Room invites and message requests waiting for your yes (/api/me invites, requests): invites.rs, in the foot.
+    Invites(Vec<invites::Invite>, Vec<invites::Request>),
     /// Something in a room you don't have open is for you (`/realtime` alert): notify.rs.
     Alert { book: String, title: String },
     /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
@@ -231,7 +231,7 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && expired
         && matches!(
             ev,
-            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_) | Ev::Invites(_)
+            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_) | Ev::Invites(..)
                 | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_)
         )
 }
@@ -321,7 +321,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Expired(on) => Ev::Expired(on),
                     live::Out::Unreachable(on) => Ev::Unreachable(on),
                     live::Out::Waiting(w) => Ev::Waiting(w),
-                    live::Out::Invites(l) => Ev::Invites(l),
+                    live::Out::Invites(l, q) => Ev::Invites(l, q),
                     live::Out::Alert { book, title } => Ev::Alert { book, title },
                     live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
                     live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
@@ -663,7 +663,7 @@ struct App {
     signed_out: bool,
     /// The rail's Salas da empresa (company.rs).
     company: company::Company,
-    /// Room invites waiting for your yes, in the foot (invites.rs).
+    /// Room invites and message requests waiting for your yes, in the foot (invites.rs).
     invites: invites::Invites,
     room_menu: room_menu::RoomMenuUi,
     room_id: Option<String>,
@@ -1712,7 +1712,7 @@ impl App {
                     self.notify.waits(&w, here);
                     self.waits = w;
                 }
-                Ev::Invites(l) => self.invites.set(l),
+                Ev::Invites(l, q) => self.invites.set(l, q),
                 Ev::Alert { book, title } => self.notify.alert(book, title, here),
                 Ev::HomeInbox(r) if !self.inbox.demo => self.inbox.answered(r, Instant::now()),
                 Ev::HomeInbox(_) => {}
@@ -4133,7 +4133,7 @@ impl App {
                     // no room open: the home's foot with the update card and the invites when they are up, where a
                     // room's foot has them
                     let update = self.foot_update();
-                    if update.is_some() || !self.invites.list.is_empty() {
+                    if update.is_some() || !self.invites.is_empty() {
                         let foot = panels::home_foot_rect(l, r, full.bottom(), update.as_ref(), self.invites.height());
                         let row = panels::home_foot(ui, foot, "update_row", &self.me, update.as_ref(), p);
                         self.invite_rows(ui, foot.left(), foot.right(), foot.top() + panels::update_space(update.as_ref()), p);

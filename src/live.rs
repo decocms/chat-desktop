@@ -801,8 +801,8 @@ pub enum Out {
     /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`) is how many; notify.rs banners
     /// the new ones.
     Waiting(Vec<crate::api::Wait>),
-    /// /api/me's room invites waiting for your yes (invites.rs).
-    Invites(Vec<crate::invites::Invite>),
+    /// /api/me's room invites and message requests waiting for your yes (invites.rs).
+    Invites(Vec<crate::invites::Invite>, Vec<crate::invites::Request>),
     /// `/realtime` `alert {book}`: something in a room you don't have open is for you (a mention, a DM, your agent
     /// asks; sent with the web push, src/book.ts notify). The room's title (DMs too, which the rail leaves out).
     Alert { book: String, title: String },
@@ -1775,7 +1775,8 @@ impl<F: Fn(Out)> Worker<F> {
                     self.books = me["books"].as_array().cloned().unwrap_or_default();
                     self.waits = me["waits"].as_array().cloned().unwrap_or_default();
                     (self.on)(Out::Waiting(self.waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()));
-                    (self.on)(Out::Invites(crate::invites::parse(&me)));
+                    let (invites, requests) = crate::invites::parse(&me);
+                    (self.on)(Out::Invites(invites, requests));
                     (self.on)(Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()));
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
                     (self.on)(Out::Contacts(contacts(&me)));
