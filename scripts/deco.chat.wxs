@@ -18,10 +18,13 @@
       </Directory>
     </StandardDirectory>
 
+    <!-- No Icon on the shortcut: it shows the exe's own (build.rs embeds assets/icon.ico). An Icon here lives in
+         C:\Windows\Installer\{ProductCode}\, which every upgrade deletes, and a taskbar pin copied from this shortcut
+         kept pointing there: a blank page icon after each update. -->
     <StandardDirectory Id="ProgramMenuFolder">
       <Component Id="StartMenuShortcut">
         <Shortcut Id="StartMenu" Name="deco.chat" Target="[INSTALLFOLDER]deco-chat-desktop.exe"
-                  WorkingDirectory="INSTALLFOLDER" Icon="deco.chat.ico" />
+                  WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKLM" Key="Software\decocms\deco.chat" Name="shortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </StandardDirectory>
