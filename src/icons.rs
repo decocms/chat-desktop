@@ -55,7 +55,6 @@ pub enum Icon {
     MoreH,
     Flag,
     Bell,
-    Share,
     /// The web's chevron-selector-vertical (a picker's ⌃⌄).
     ChevronsUpDown,
     /// The Tema control: automatic (contrast), light (sun), dark (moon).
@@ -92,6 +91,9 @@ pub enum Icon {
     /// untitled-ui link-01, archive, log-out-01, switch-vertical-01, camera-01 (the room menu, the edit dialog's
     /// icon badge).
     Link,
+    /// untitled-ui star-01: a room out of / in your Favoritos (web FavoriteStar, `fill` currentColor when on).
+    Star,
+    StarFilled,
     Archive,
     LogOut,
     SwitchVertical,
@@ -322,16 +324,6 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             line(&[(4.0, 2.0), (14.0, 2.0)]);
             arc(14.0, 4.0, 2.0, 270.0, 360.0);
         }
-        Icon::Share => {
-            // lucide share: an open box, an arrow up out of it
-            line(&[(4.0, 12.0), (4.0, 20.0)]);
-            arc(6.0, 20.0, 2.0, 90.0, 180.0);
-            line(&[(6.0, 22.0), (18.0, 22.0)]);
-            arc(18.0, 20.0, 2.0, 0.0, 90.0);
-            line(&[(20.0, 20.0), (20.0, 12.0)]);
-            line(&[(16.0, 6.0), (12.0, 2.0), (8.0, 6.0)]);
-            line(&[(12.0, 2.0), (12.0, 15.0)]);
-        }
         Icon::Pin => {
             // the web's pin-02: lucide's pin turned 45° (head up-right, needle down-left)
             let k = std::f32::consts::FRAC_1_SQRT_2;
@@ -558,6 +550,20 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             line(&[(12.71, 18.36), (11.29, 19.78), (9.0, 21.0), (6.0, 21.0), (4.2, 19.8), (3.0, 18.0), (3.0, 15.0), (4.22, 12.71), (5.64, 11.29)]);
             line(&[(18.36, 12.71), (19.78, 11.29), (21.0, 9.0), (21.0, 6.0), (19.8, 4.2), (18.0, 3.0), (15.0, 3.0), (12.71, 4.22), (11.29, 5.64)]);
             line(&[(8.5, 15.5), (15.5, 8.5)]);
+        }
+        Icon::Star | Icon::StarFilled => {
+            // untitled-ui star-01: five points (outer) and the five corners between them (inner)
+            let outer = [(12.0, 2.6), (21.4, 9.6), (17.9, 20.4), (6.1, 20.4), (2.6, 9.6)];
+            let inner = [(14.9, 8.1), (17.1, 14.2), (12.0, 17.4), (6.9, 14.2), (9.1, 8.1)];
+            if matches!(icon, Icon::StarFilled) {
+                // not convex as a whole: the inner pentagon, then a triangle per point
+                p.add(Shape::convex_polygon(inner.iter().map(|&(x, y)| at(x, y)).collect(), color, Stroke::NONE));
+                for i in 0..5 {
+                    let tri = [inner[(i + 4) % 5], outer[i], inner[i]];
+                    p.add(Shape::convex_polygon(tri.iter().map(|&(x, y)| at(x, y)).collect(), color, Stroke::NONE));
+                }
+            }
+            p.add(Shape::closed_line((0..5).flat_map(|i| [outer[i], inner[i]]).map(|(x, y)| at(x, y)).collect(), st));
         }
         Icon::Archive => {
             p.rect_stroke(Rect::from_min_max(at(3.0, 3.0), at(21.0, 8.0)), 1.0 * s, st, egui::StrokeKind::Middle);

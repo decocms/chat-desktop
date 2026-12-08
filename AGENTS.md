@@ -428,7 +428,15 @@ In this repo:
   link da conversa, Arquivar conversa (not "Você"). Editar sala (on another room it opens that room first, as the
   web): the icon (click → file picker, fitted into a 128×128 transparent PNG like roomIconPng, `POST /icon` raw;
   Tirar ícone = `{}`), Cor (Sem cor + six, applied on click: `POST /tint`), Nome da sala (≤ 120) and Salvar over the
-  room socket (`title`). `DECO_NAV=menu|edit|archive|leave|copied:<room>` holds a state for screenshots;
+  room socket (`title`). The share button on the room's name in the sidebar (web room-sidebar/RoomShareMenu, the
+  link icon, "Compartilhar sala") opens a dropdown: Copiar link (✓ "Copiado" for 1.5 s, the menu stays open) and
+  Editar sala (the same `ask_edit` as the rail menu's); probe hits `room_share`, `room_share_copy`, `room_share_edit`.
+  Right of it, the star (web app-navigation/FavoriteStar, untitled-ui star-01, `warning` and filled when on;
+  "Favoritar sala" / "Tirar dos favoritos"; probe hit `room_favorite`): `POST /api/books/<id>/favorite {favorite}`,
+  the same Favoritos as the web's (/api/me `favorite_at`, per person). The desktop has no Favoritos list of its own
+  yet: the star is the only place it shows. A click shows at once (`RoomMenuUi::stars`, until /api/me agrees; a
+  refusal puts it back).
+  `DECO_NAV=menu|edit|archive|leave|copied|share:<room>` holds a state for screenshots;
   `bun bench/nav.ts [--only …] [--theme light,dark]` captures web | desktop pairs into `shots/` (`DECO_BIN`: a copy of
   this branch's binary, since a shared CARGO_TARGET_DIR's may be another branch's).
 - `src/skeleton.rs`: a room never seen draws the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) while its socket
