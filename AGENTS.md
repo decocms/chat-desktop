@@ -692,7 +692,7 @@ In this repo:
   (`reload_changed_apps`, no request of its own). Not live (/mcp polling): no file list, so no reload until reopened.
   "▶ Abrir" stays only when fetching or building the embed fails. Bench states `docapp-light`/`docapp-dark`. Every doc, with
   dashboards or embedded apps too, opens at half the room. Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
-- Calls (join and leave a room's call, two-way audio, mute, the others' shared screens), as the web's web/features/call against the same
+- Calls (join and leave a room's call, two-way audio, mute, shared screens: the others' and mine), as the web's web/features/call against the same
   server: decocms/chat's `/api/books/<id>/call/{join,tracks,answer,close,leave}` as the person (src/calls.ts: the Worker
   holds the Cloudflare Realtime SFU's secret), the room's `call` event (`/realtime` live, for the rooms shown and the
   call you are in), `call.get` (every 30 s and after a reconnect/resync while in a call) and the commands `call.mute`,
@@ -717,12 +717,22 @@ In this repo:
   drawn in the last second (else none, as the web's hidden tab: every `screenaudio` still comes; drawn, only the one
   shown's), and `hub::Handle::watch` says whose ("" = the first). media.rs decodes it on the engine's runtime
   (`NativeVideoStream`, one-frame queue, I420 → RGBA) into the hub's one-frame slot; the pane takes the newest at 30 fps
-  (frames dropped, never queued). `call.usage` counts video bytes too. `src/call_ui.rs`: the top bar's phone
+  (frames dropped, never queued). `call.usage` counts video bytes too. My screen (session.ts `share`/`stopShare`): the
+  panel's share button; macOS uses the system's picker (ScreenCaptureKit; the Screen Recording permission is asked
+  first, `CGRequestScreenCaptureAccess`), Windows/Linux a list of screens and windows (`DesktopCapturer`, read on a
+  thread; Wayland lists nothing: libwebrtc's portal needs its `glib-main-loop` feature, not on). Alone in the call there is no share ("Só você está na call…"); the capture
+  thread (30 fps, BGRA → I420, down to 1080p) feeds a screencast `NativeVideoSource` pushed as `screen` with DTX'd
+  answer, 2.5 Mbps, 30 fps, `MaintainResolution`; the route's 409 = "O limite de tela deste mês acabou…" with "Abrir
+  Google Meet" (the local offer rolled back); stopped by the button, when nobody else is left, after 20 reports in a row
+  under 50 KB sent (10 minutes: "Sua tela parou…"), or when the capture ends; stopping closes its mid with the names
+  `screen`/`screenaudio`. A capture that fails = "Não consegui compartilhar a tela." (macOS: "Libere o acesso em Ajustes
+  do Sistema", Privacy_ScreenCapture). No screen sound is sent (the web excludes system audio too). Scripted runs never
+  capture a real screen: a moving test picture. `src/call_ui.rs`: the top bar's phone
   ("Iniciar chamada" / "Ligar para {name}" after the tabs while the call is empty; the green phone with the count before
   them, "Entrar na call: …" / "Voltar para a call"), the sidebar's "Na call · n" row with faces and "Entrar na call"
   above the threads (not in a DM), and the panel over the foot (Na call / Conectando… / Reconectando…, where, Sair da
-  call, the microphone, the monitor while someone shares, who is in it), or what ended the call. Built without the
-  feature, a join opens the room in the browser. Quitting hangs up (3 s at most). Ringing (web ring.ts,
+  call, the microphone, my share, the monitor while someone shares, who is in it; why a share stopped under them), or
+  what ended the call. Built without the feature, a join opens the room in the browser. Quitting hangs up (3 s at most). Ringing (web ring.ts,
   IncomingCall.svelte, CallLine.svelte): the server rings the
   other person of a DM by itself when its call starts (src/book.ts ringStart, 30 s); `/realtime` `ring {book, from?,
   until?, name?}` (no `from` = that room stopped ringing) for any room → `call::ring_notice`: one ring at a time, the
@@ -733,14 +743,15 @@ In this repo:
   focused (notify.rs `ring`; the server's own `alert` for the ring is dropped). Atender joins the DM's call through the
   hub (without the feature: the room in the browser, where it still rings) and opens the DM; Recusar is
   `POST /api/books/<id>/call/decline` (`Api::decline`; a failure only logged, as the web ignores it). All behind `flags.calls`.
-  `DECO_CALL_DEMO=joining|in|muted|reconnecting|mic|failed|dropped|screen|ring` draws a call with no call
-  (screenshots; `screen`: ana's screen, a still slide, in the pane of the room open; `ring`: ana ringing).
+  `DECO_CALL_DEMO=joining|in|muted|reconnecting|mic|failed|dropped|screen|sharing|limit|ring` draws a call with no
+  call (screenshots; `screen`: ana's screen, a still slide, in the pane of the room open; `sharing`: yours shared;
+  `limit`: the share's budget spent; `ring`: ana ringing).
   `deco-chat-desktop call-engine` builds an SFU-shaped PeerConnection and prints its
   offer; `examples/call_loopback.rs` connects two in one process (tone or `--wav`; the real mic only with `--mic`; `--apm`).
   Build: `scripts/webrtc.sh <target>` fetches the prebuilt libwebrtc of the locked crate (livekit/rust-sdks
   `webrtc-a545de4`) and checks its pinned SHA-256; give its path as `LK_CUSTOM_WEBRTC` (else webrtc-sys downloads it
   unchecked). `build.rs` adds `-ObjC` on macOS; Windows needs `RUSTFLAGS=-C target-feature=+crt-static`; Linux clang ≥ 21
-  (`CC`/`CXX`) and glib headers. `.github/workflows/calls.yml` tests and builds it on the three systems; release.yml
+  (`CC`/`CXX`) and glib headers (and links GLib/GIO for screen capture: build.rs). `.github/workflows/calls.yml` tests and builds it on the three systems; release.yml
   has the same steps behind `CALLS: "false"` (releases ship without it until it is done; `APP_FEATURES=calls` for
   bundle.sh / package.sh). `bun bench/call.ts` (needs `DECO_BENCH_SFU_APP_ID` / `DECO_BENCH_SFU_TOKEN`, else it says
   SKIP): the web (ana, a WAV for a mic) and this app (bia, `DECO_PROBE=write_call_audio`) in one call, each must hear the
@@ -800,10 +811,12 @@ In this repo:
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
   is not there, and the web's foot is an accordion now (the desktop keeps its popover).
 - Dates ("Hoje", weekdays) stay Portuguese.
-- Calls (feature `calls`, off in releases): audio and the others' screens (no camera, no sharing your own screen, no
-  people grid or full screen stage, recording consent, hold music, transcript or the call lines' "Entrar": PR
-  #57 draws the call lines); the screen pane is half the room (no ⤢, no own preview) and a minimized window keeps
-  receiving the screen until something repaints it; default devices only (no picker, no device change mid-call);
+- Calls (feature `calls`, off in releases): audio and screens (no camera, no people grid or full screen stage,
+  recording consent, hold music, transcript or the call lines' "Entrar": PR #57 draws the call lines); the
+  screen pane is half the room (no ⤢, no preview of my own share) and a minimized window keeps receiving the screen
+  until something repaints it; sharing sends no sound, the share list has no thumbnails, Wayland has nothing to share, the macOS picker and the
+  Screen Recording prompt were never run by hand (CI captures nothing real) and a permission given takes effect only
+  after the app restarts (macOS's rule); default devices only (no picker, no device change mid-call);
   "Voltar para a call" opens the call's room (the screen pane when someone shares); a call always starts recorded where the
   room records (no "Call sem gravar"); libwebrtc giving up on the connection ends the call (the web keeps it until the
   room drops it); the bench needs an SFU app's credentials, so CI checks the engine and the state machine, not a real call.

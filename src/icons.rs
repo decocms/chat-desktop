@@ -73,6 +73,8 @@ pub enum Icon {
     Laptop,
     /// Lucide monitor: a shared screen in a call (the call panel's "Ver a tela").
     Monitor,
+    /// Lucide screen-share: share my screen (the call panel's "Compartilhar a tela").
+    ScreenShare,
     Cloud,
     /// untitled-ui link-external-01 (a doc app's "Abrir no painel Apps").
     LinkExternal,
@@ -430,10 +432,14 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             p.rect_stroke(Rect::from_min_max(at(4.0, 4.0), at(20.0, 16.0)), 2.0 * s, st, egui::StrokeKind::Middle);
             line(&[(2.0, 20.0), (22.0, 20.0)]);
         }
-        Icon::Monitor => {
+        Icon::Monitor | Icon::ScreenShare => {
             p.rect_stroke(Rect::from_min_max(at(2.0, 3.0), at(22.0, 17.0)), 2.0 * s, st, egui::StrokeKind::Middle);
             line(&[(8.0, 21.0), (16.0, 21.0)]);
             line(&[(12.0, 17.0), (12.0, 21.0)]);
+            if matches!(icon, Icon::ScreenShare) {
+                line(&[(12.0, 14.0), (12.0, 7.0)]);
+                line(&[(9.0, 10.0), (12.0, 7.0), (15.0, 10.0)]);
+            }
         }
         Icon::Cloud => {
             arc(8.0, 14.0, 4.5, 90.0, 270.0);

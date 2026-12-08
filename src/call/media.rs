@@ -3,7 +3,10 @@
 //! as session.ts: STUN `stun.cloudflare.com:3478`, the mic as a sendonly Opus transceiver, the others' voices and the
 //! screen watched received on transceivers the SFU's offers add. The screen's frames are decoded on the engine's
 //! runtime (`NativeVideoStream`, a one-frame queue) to RGBA and handed to the hub's slot: never through the UI thread,
-//! dropped rather than queued.
+//! dropped rather than queued. My shared screen: libwebrtc's `DesktopCapturer` on a thread of its own (30 frames a
+//! second, BGRA → I420, down to 1080p at most: session.ts SCREEN_LIMITS) into a screencast `NativeVideoSource`; on macOS
+//! the system's picker (ScreenCaptureKit) chooses, after the Screen Recording permission is asked. A scripted run never
+//! captures a real screen: a moving test picture instead.
 //!
 //! Audio devices (phase 1: the system's default input and output): the platform ADM (CoreAudio, WASAPI,
 //! PulseAudio/ALSA). webrtc-sys builds the device track with echo cancellation, noise suppression and gain control on
@@ -15,11 +18,15 @@
 //! sends a message. The futures (offer, answer, stats) are awaited with `block_on` on the call's thread, on a runtime
 //! of the engine's own (one worker: the file source's 10 ms pump runs there).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 use libwebrtc::audio_source::native::NativeAudioSource;
+use libwebrtc::desktop_capturer::{CaptureError, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions, DesktopFrame};
+use libwebrtc::native::yuv_helper;
+use libwebrtc::video_source::native::NativeVideoSource;
 use libwebrtc::peer_connection::PeerConnectionState;
 use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
 use libwebrtc::prelude::*;
@@ -27,7 +34,7 @@ use libwebrtc::stats::RtcStats;
 use libwebrtc::video_stream::native::NativeVideoStream;
 use tokio_stream::StreamExt;
 
-use super::hub::{Ev, Frame, FrameSink, Inbound, Link, Media, MicDenied, NewMedia, Stats};
+use super::hub::{Ev, Frame, FrameSink, Inbound, Link, Media, MicDenied, NewMedia, Share, ShareRefused, ShareSource, Stats};
 
 const STUN: &str = "stun:stun.cloudflare.com:3478";
 const RATE: u32 = 48_000;
@@ -77,13 +84,24 @@ pub struct Rtc {
     pump: Option<tokio::task::JoinHandle<()>>,
     /// The screen watched: its decoder.
     video: Option<tokio::task::JoinHandle<()>>,
+    /// My shared screen.
+    out: Option<Outgoing>,
+    /// The hub's events (a capture that ended).
+    on: Option<Arc<dyn Fn(Ev) + Send + Sync>>,
     /// The platform ADM is held by this call (released on close).
     adm: bool,
 }
 
+/// My shared screen: the source its capture thread feeds (stopped by `stop`), and its transceiver once pushed.
+struct Outgoing {
+    source: NativeVideoSource,
+    stop: Arc<AtomicBool>,
+    sender: Option<RtpTransceiver>,
+}
+
 impl Rtc {
     pub fn new(source: Source) -> Self {
-        Self { source, pc: None, track: None, mic: None, pump: None, video: None, adm: false }
+        Self { source, pc: None, track: None, mic: None, pump: None, video: None, out: None, on: None, adm: false }
     }
 
     fn pc(&self) -> Result<&PeerConnection> {
@@ -143,6 +161,7 @@ impl Media for Rtc {
         config.ice_servers = vec![IceServer { urls: vec![STUN.into()], username: String::new(), password: String::new() }];
         let pc = engine().factory.create_peer_connection(config).context("PeerConnection")?;
         let on: Arc<dyn Fn(Ev) + Send + Sync> = Arc::from(on);
+        self.on = Some(on.clone());
         let state = on.clone();
         pc.on_connection_state_change(Some(Box::new(move |s| match s {
             PeerConnectionState::Connected => state(Ev::Link(Link::Up)),
@@ -209,16 +228,96 @@ impl Media for Rtc {
         let Some(pc) = self.pc.clone() else { return Stats::default() };
         let got = engine().rt.block_on(async { tokio::time::timeout(Duration::from_secs(2), pc.get_stats()).await });
         let mut s = Stats::default();
+        let shared = self.out.as_ref().and_then(|o| o.sender.as_ref()).and_then(|t| t.mid());
         for st in got.ok().and_then(Result::ok).unwrap_or_default() {
-            if let RtcStats::InboundRtp(i) = st {
-                // the budget counts every byte received, a screen's too (session.ts reportUsage)
-                s.received += i.inbound.bytes_received;
-                if i.stream.kind == "audio" {
-                    s.inbound.push(Inbound { mid: i.inbound.mid.clone(), email: String::new(), bytes: i.inbound.bytes_received, packets: i.received.packets_received, level: i.inbound.audio_level });
+            match st {
+                RtcStats::InboundRtp(i) => {
+                    // the budget counts every byte received, a screen's too (session.ts reportUsage)
+                    s.received += i.inbound.bytes_received;
+                    if i.stream.kind == "audio" {
+                        s.inbound.push(Inbound { mid: i.inbound.mid.clone(), email: String::new(), bytes: i.inbound.bytes_received, packets: i.received.packets_received, level: i.inbound.audio_level });
+                    }
                 }
+                RtcStats::OutboundRtp(o) if shared.as_deref() == Some(o.outbound.mid.as_str()) => s.screen_sent += o.sent.bytes_sent,
+                _ => {}
             }
         }
         s
+    }
+
+    fn open_screen(&mut self, what: &Share) -> std::result::Result<(), ShareRefused> {
+        self.stop_screen();
+        // never a real screen in a scripted run
+        let what = if matches!(self.source, Source::Device) { what.clone() } else { Share::Synthetic };
+        if what != Share::Synthetic {
+            screen_permission();
+        }
+        // its black keepalive is a tokio task: made inside the engine's runtime
+        let source = {
+            let _rt = engine().rt.enter();
+            NativeVideoSource::new(VideoResolution { width: MAX_W as u32, height: MAX_H as u32 }, true)
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let (first, came) = std::sync::mpsc::channel();
+        let (feed, halt, on) = (source.clone(), stop.clone(), self.on.clone());
+        std::thread::Builder::new().name("call-screen".into()).spawn(move || capture(what, feed, halt, first, on)).map_err(|e| ShareRefused(format!("thread: {e}")))?;
+        // the system's picker waits for the person
+        match came.recv_timeout(Duration::from_secs(90)) {
+            Ok(Ok(())) => {
+                self.out = Some(Outgoing { source, stop, sender: None });
+                Ok(())
+            }
+            Ok(Err(why)) => {
+                stop.store(true, Ordering::SeqCst);
+                Err(ShareRefused(why))
+            }
+            Err(_) => {
+                stop.store(true, Ordering::SeqCst);
+                Err(ShareRefused("TIMEOUT: no screen frame in 90 s".into()))
+            }
+        }
+    }
+
+    fn push_screen(&mut self) -> Result<(String, String)> {
+        let pc = self.pc()?.clone();
+        let out = self.out.as_mut().ok_or_else(|| anyhow!("no screen"))?;
+        let track = engine().factory.create_video_track("screen", out.source.clone());
+        let init = RtpTransceiverInit { direction: RtpTransceiverDirection::SendOnly, stream_ids: vec!["screen".into()], send_encodings: vec![] };
+        let t = pc.add_transceiver(MediaStreamTrack::Video(track), init).context("addTransceiver")?;
+        let rt = &engine().rt;
+        let offer = rt.block_on(pc.create_offer(OfferOptions::default())).context("createOffer")?;
+        rt.block_on(pc.set_local_description(offer.clone())).context("setLocalDescription")?;
+        let mid = t.mid().unwrap_or_default();
+        out.sender = Some(t);
+        Ok((mid, offer.to_string()))
+    }
+
+    fn rollback(&mut self) -> Result<()> {
+        let desc = SessionDescription::parse("", SdpType::Rollback).map_err(|e| anyhow!("{e}"))?;
+        engine().rt.block_on(self.pc()?.set_local_description(desc)).context("rollback")?;
+        Ok(())
+    }
+
+    fn limit_screen(&mut self, max_bps: u64) {
+        let Some(t) = self.out.as_ref().and_then(|o| o.sender.as_ref()) else { return };
+        let sender = t.sender();
+        let mut p = sender.parameters();
+        if let Some(e) = p.encodings.first_mut() {
+            e.max_bitrate = Some(max_bps);
+            e.max_framerate = Some(30.0);
+            // with little bandwidth a screen keeps its sharpness (text), not its motion
+            p.set_degradation_preference(DegradationPreference::MaintainResolution);
+            let _ = sender.set_parameters(p);
+        }
+    }
+
+    fn stop_screen(&mut self) {
+        if let Some(o) = self.out.take() {
+            // the thread ends within a frame; not joined (a capturer stuck in the system must not hold the call). The
+            // sender keeps its track, which gets no more frames (the web's track.stop()); the SFU closes the mid. Not
+            // set_track(None): webrtc-sys 0.3.55 dereferences the null track.
+            o.stop.store(true, Ordering::SeqCst);
+        }
     }
 
     fn watch(&mut self, mid: &str, sink: FrameSink) -> Result<()> {
@@ -253,6 +352,7 @@ impl Media for Rtc {
             p.abort();
         }
         self.unwatch();
+        self.stop_screen();
         if let Some(pc) = self.pc.take() {
             pc.close();
         }
@@ -309,6 +409,138 @@ fn mic_permission() -> std::result::Result<(), String> {
 fn mic_permission() -> std::result::Result<(), String> {
     Ok(())
 }
+
+/// The most a shared screen sends (session.ts SCREEN_LIMITS: 1080p, 30 frames a second).
+const MAX_W: i32 = 1920;
+const MAX_H: i32 = 1080;
+const FRAME_EVERY: Duration = Duration::from_millis(33);
+
+/// `w` × `h` fitted in 1920 × 1080, even sides (I420's chroma).
+fn fit(w: i32, h: i32) -> (i32, i32) {
+    let k = (MAX_W as f64 / w as f64).min(MAX_H as f64 / h as f64).min(1.0);
+    let even = |x: f64| ((x as i32) & !1).max(2);
+    (even(w as f64 * k), even(h as f64 * k))
+}
+
+/// What can be shared: on macOS the system's picker (ScreenCaptureKit lists nothing to an app); elsewhere each screen,
+/// then each window with a title (Wayland lists nothing: its portal needs libwebrtc's glib loop, not built here).
+pub fn share_sources() -> Vec<ShareSource> {
+    if cfg!(target_os = "macos") {
+        return vec![ShareSource { share: Share::Picker, title: String::new() }];
+    }
+    let list = |kind, share: fn(u64) -> Share| -> Vec<ShareSource> {
+        DesktopCapturer::new(DesktopCapturerOptions::new(kind)).map(|c| c.get_source_list().into_iter().map(|s| ShareSource { share: share(s.id()), title: s.title() }).collect()).unwrap_or_default()
+    };
+    let mut out = list(DesktopCaptureSourceType::Screen, Share::Screen);
+    out.extend(list(DesktopCaptureSourceType::Window, Share::Window).into_iter().filter(|s| !s.title.trim().is_empty()));
+    out
+}
+
+/// The capture thread of a share: frames into `feed` until `stop`; the first one (or why there is none) on `first`;
+/// a capture that ends by itself tells the hub (`Ev::ShareEnded`).
+fn capture(what: Share, feed: NativeVideoSource, stop: Arc<AtomicBool>, first: std::sync::mpsc::Sender<std::result::Result<(), String>>, on: Option<Arc<dyn Fn(Ev) + Send + Sync>>) {
+    if what == Share::Synthetic {
+        let _ = first.send(Ok(()));
+        let mut n = 0usize;
+        while !stop.load(Ordering::SeqCst) {
+            let mut frame = VideoFrame { rotation: VideoRotation::VideoRotation0, timestamp_us: 0, frame_metadata: None, buffer: I420Buffer::new(1280, 720) };
+            let (sy, _, _) = frame.buffer.strides();
+            let (y, u, v) = frame.buffer.data_mut();
+            // a light grey picture with a dark bar that moves: it changes, so it is never idle
+            y.fill(200);
+            u.fill(128);
+            v.fill(128);
+            let x0 = (n * 8) % 1200;
+            for row in y.chunks_mut(sy as usize) {
+                row[x0..x0 + 80].fill(40);
+            }
+            feed.capture_frame(&frame);
+            n += 1;
+            std::thread::sleep(FRAME_EVERY);
+        }
+        return;
+    }
+    let (kind, id) = match what {
+        Share::Screen(id) => (DesktopCaptureSourceType::Screen, Some(id)),
+        Share::Window(id) => (DesktopCaptureSourceType::Window, Some(id)),
+        #[cfg(target_os = "macos")]
+        _ => (DesktopCaptureSourceType::Generic, None),
+        #[cfg(not(target_os = "macos"))]
+        _ => (DesktopCaptureSourceType::Screen, None),
+    };
+    let mut opts = DesktopCapturerOptions::new(kind);
+    opts.set_include_cursor(true);
+    let Some(mut capturer) = DesktopCapturer::new(opts) else {
+        let _ = first.send(Err("no screen capturer on this system".into()));
+        return;
+    };
+    let source = match id {
+        Some(id) => match capturer.get_source_list().into_iter().find(|s| s.id() == id) {
+            Some(s) => Some(s),
+            None => {
+                let _ = first.send(Err(format!("source {id} is gone")));
+                return;
+            }
+        },
+        None => None,
+    };
+    let failed = Arc::new(AtomicBool::new(false));
+    let fail = failed.clone();
+    let mut first = Some(first);
+    capturer.start_capture(source, move |r: std::result::Result<DesktopFrame, CaptureError>| match r {
+        Ok(f) => {
+            let (w, h) = (f.width(), f.height());
+            if w < 2 || h < 2 {
+                return;
+            }
+            let mut i420 = I420Buffer::new(w as u32, h as u32);
+            let (sy, su, sv) = i420.strides();
+            let (y, u, v) = i420.data_mut();
+            yuv_helper::argb_to_i420(f.data(), f.stride(), y, sy, u, su, v, sv, w, h);
+            let (tw, th) = fit(w, h);
+            let buffer = if (tw, th) == (w, h) { i420 } else { i420.scale(tw, th) };
+            feed.capture_frame(&VideoFrame { rotation: VideoRotation::VideoRotation0, timestamp_us: 0, frame_metadata: None, buffer });
+            if let Some(tx) = first.take() {
+                let _ = tx.send(Ok(()));
+            }
+        }
+        Err(CaptureError::Temporary) => {}
+        Err(CaptureError::Permanent) => {
+            fail.store(true, Ordering::SeqCst);
+            if let Some(tx) = first.take() {
+                let _ = tx.send(Err("the screen can't be captured (permission, or the picker closed)".into()));
+            }
+        }
+    });
+    while !stop.load(Ordering::SeqCst) && !failed.load(Ordering::SeqCst) {
+        capturer.capture_frame();
+        std::thread::sleep(FRAME_EVERY);
+    }
+    if failed.load(Ordering::SeqCst) && !stop.load(Ordering::SeqCst)
+        && let Some(on) = on
+    {
+        on(Ev::ShareEnded);
+    }
+}
+
+/// The Screen Recording permission (macOS TCC): not given yet, the system is asked (its prompt points to System
+/// Settings; it counts only after the app restarts). Nothing is decided here: a capture without it fails, and the UI
+/// says where to allow it. Windows and Linux ask nothing per app.
+#[cfg(target_os = "macos")]
+fn screen_permission() {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+    }
+    if !unsafe { CGPreflightScreenCaptureAccess() } {
+        let asked = unsafe { CGRequestScreenCaptureAccess() };
+        eprintln!("call: Screen Recording permission asked: {asked}");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn screen_permission() {}
 
 /// 16-bit PCM WAV → (sample rate, mono samples). Enough for a test file; anything else is refused.
 pub fn read_wav(path: &std::path::Path) -> Result<(u32, Vec<i16>)> {
@@ -451,44 +683,21 @@ mod tests {
         }
     }
 
-    /// A screen sent by one engine is decoded by the other (offer and answer handed over in memory, as the SFU would):
-    /// `watch` gives RGBA frames of the picture sent, a light grey.
+    /// A scripted run's shared screen (the moving test picture: never a real screen) sent by one engine is decoded by
+    /// the other (offer and answer handed over in memory, as the SFU would): `watch` gives RGBA frames of it, and the
+    /// sender counts the screen's bytes.
     #[test]
-    fn the_engine_decodes_a_received_screen() {
-        use libwebrtc::video_source::native::NativeVideoSource;
-        let e = engine();
-        let (w, h) = (320u32, 180u32);
-        // its black keepalive is a tokio task: made inside the engine's runtime
-        let source = {
-            let _rt = e.rt.enter();
-            NativeVideoSource::new(VideoResolution { width: w, height: h }, true)
-        };
-        let feed = source.clone();
-        let mut frame = VideoFrame { rotation: VideoRotation::VideoRotation0, timestamp_us: 0, frame_metadata: None, buffer: I420Buffer::new(w, h) };
-        let (y, u, v) = frame.buffer.data_mut();
-        y.fill(200);
-        u.fill(128);
-        v.fill(128);
-        let pump = e.rt.spawn(async move {
-            let mut tick = tokio::time::interval(Duration::from_millis(33));
-            loop {
-                tick.tick().await;
-                feed.capture_frame(&frame);
-            }
-        });
+    fn the_engine_shares_and_decodes_a_screen() {
         let mut a = Rtc::new(Source::Silence);
         a.connect(Box::new(|_| {})).unwrap();
-        let pa = a.pc.clone().unwrap();
-        let init = RtpTransceiverInit { direction: RtpTransceiverDirection::SendOnly, stream_ids: vec!["screen".into()], send_encodings: vec![] };
-        let t = pa.add_transceiver(MediaStreamTrack::Video(e.factory.create_video_track("screen", source)), init).unwrap();
-        let offer = e.rt.block_on(pa.create_offer(OfferOptions::default())).unwrap();
-        e.rt.block_on(pa.set_local_description(offer.clone())).unwrap();
-        let mid = t.mid().unwrap();
+        a.open_screen(&Share::Screen(1)).unwrap();
+        let (mid, offer) = a.push_screen().unwrap();
         let mut b = Rtc::new(Source::Silence);
         b.connect(Box::new(|_| {})).unwrap();
-        b.remote("offer", &offer.to_string()).unwrap();
+        b.remote("offer", &offer).unwrap();
         let answer = b.answer().unwrap();
         a.remote("answer", &answer).unwrap();
+        a.limit_screen(2_500_000);
         let got: Arc<std::sync::Mutex<Option<Frame>>> = Arc::new(std::sync::Mutex::new(None));
         let g = got.clone();
         b.watch(&mid, Arc::new(move |f: Frame| *g.lock().unwrap() = Some(f))).unwrap();
@@ -499,11 +708,16 @@ mod tests {
             f.rgba.len() == fw * fh * 4 && px[..3].iter().all(|&c| (170..=250).contains(&c)) && px[3] == 255
         };
         let seen = exchange(a.pc.clone().unwrap(), b.pc.clone().unwrap(), 20, || got.lock().unwrap().as_ref().is_some_and(grey));
-        pump.abort();
+        let sent = a.stats().screen_sent;
+        a.stop_screen();
         a.close();
         b.close();
         let last = got.lock().unwrap().take();
         assert!(seen, "TIMEOUT: no grey frame decoded at B: {:?}", last.as_ref().map(|f| (f.size, f.rgba.get(..4).map(<[u8]>::to_vec))));
         assert_eq!(last.unwrap().mid, mid);
+        assert!(sent > 0, "the screen's own bytes are counted");
+        assert_eq!(fit(5120, 2880), (1920, 1080));
+        assert_eq!(fit(1280, 801), (1280, 800));
+        assert_eq!(fit(3000, 1000), (1920, 640));
     }
 }
