@@ -8,12 +8,13 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0};
+use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetKeyState, VK_CONTROL};
-use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONASTERISK, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
 
 /// The open dialog, many files. Modal on the main thread (egui's frame is there).
 pub fn pick_files() -> Vec<PathBuf> {
@@ -123,6 +124,13 @@ mod tests {
         assert_eq!(selection(&w("C:\\a\0one.png\0two.pdf\0\0")), [PathBuf::from("C:\\a\\one.png"), PathBuf::from("C:\\a\\two.pdf")]);
         assert!(selection(&w("\0\0")).is_empty());
     }
+}
+
+/// The chime (notify.rs): the sound scheme's Asterisk, played without waiting (it says nothing when sounds are off).
+#[cfg_attr(test, allow(dead_code))]
+pub fn chime() {
+    // SAFETY: plain Win32 call, no pointers.
+    unsafe { MessageBeep(MB_ICONASTERISK) };
 }
 
 /// Settings → Accessibility → Visual effects → "Animation effects" off: the web's `prefers-reduced-motion`.

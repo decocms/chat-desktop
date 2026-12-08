@@ -736,6 +736,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Você saiu da call (a conexão caiu ou você entrou em outro lugar).", "You left the call (the connection dropped or you joined somewhere else)."),
     ("Libere o acesso em Ajustes do Sistema", "Allow access in System Settings"),
     ("Libere o acesso nas Configurações do Windows", "Allow access in Windows Settings"),
+    // a DM's call ringing you (web features/call/IncomingCall.svelte, chat/CallLine.svelte; "Recusar" is People's)
+    ("Atender", "Answer"),
+    ("Ligando…", "Calling…"),
+    ("Ligando para você…", "Calling you…"),
     // a mention's card (decocms/chat web/features/profile/copy.ts)
     ("Tokens gastos", "Tokens spent"),
     ("Deploys", "Deploys"),

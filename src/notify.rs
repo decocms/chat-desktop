@@ -28,7 +28,8 @@ use std::time::{Duration, Instant};
 
 /// eframe storage key of the preferences.
 pub const KEY: &str = "notify";
-/// The chime: a system sound near the web's (two soft sine notes, notifications/audio.ts). macOS only for now.
+/// The chime: a system sound near the web's (two soft sine notes, notifications/audio.ts). macOS's Glass; Windows
+/// plays its Asterisk sound (win.rs `chime`), Linux the sound theme's "message-new-instant" (canberra-gtk-play).
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))]
 const CHIME: &str = "Glass";
@@ -241,6 +242,27 @@ impl Notifier {
         self.alerts.push((book, title, Instant::now()));
     }
 
+    /// A DM's call rings you (call_ui.rs): a banner while the window isn't focused (focused, its card says it). The
+    /// server's own `alert` for that ring (src/book.ts ringStart notifies too) says nothing more: one waiting is dropped
+    /// and the room is quiet for ROOM_QUIET. Not muted rooms' rule: a call rings like a phone (the web's card).
+    pub fn ring(&mut self, book: &str, name: &str, here: &Here) {
+        if !self.on {
+            return;
+        }
+        self.alerts.retain(|a| a.0 != book);
+        self.recent.insert(book.to_string(), Instant::now());
+        if !here.focused {
+            self.banner(book, Line { key: format!("{book} ring"), thread: "main".into(), title: name.to_string(), body: tr("Ligando para você…").into() });
+        }
+    }
+
+    /// The ring's chime (call_ui.rs, again every RING_REPEAT while it rings): the Sound switch's.
+    pub fn ring_chime(&mut self) {
+        if self.on {
+            self.chime();
+        }
+    }
+
     /// Something for you elsewhere (a wait, an alert): a banner unless you look at that thread.
     fn for_you(&mut self, room: &str, line: Line, here: &Here) {
         self.alerts.retain(|a| a.0 != room); // its words are here
@@ -330,6 +352,11 @@ impl Notifier {
         self.record(Sent::Chime);
         #[cfg(all(target_os = "macos", not(test)))]
         crate::mac::play_sound(CHIME);
+        #[cfg(all(windows, not(test)))]
+        crate::win::chime();
+        // the sound theme's through libcanberra's player, when the system has one (else silent, as before)
+        #[cfg(all(target_os = "linux", not(test)))]
+        let _ = std::thread::spawn(|| std::process::Command::new("canberra-gtk-play").args(["-i", "message-new-instant"]).status());
     }
 
     fn record(&mut self, s: Sent) {
@@ -638,6 +665,31 @@ mod tests {
         n.alerts.iter_mut().for_each(|a| a.2 -= ALERT_WAIT);
         n.tick(&ctx, &away, true, 0, &[]);
         assert_eq!(banners(&n)[1], "Suporte", "no words: the room's name");
+    }
+
+    #[test]
+    fn a_ring_banners_and_quiets_its_room_s_alert() {
+        let mut n = notifier();
+        let away = here(false, "r1", "main");
+        // the server's alert for the same ring came first: the ring's banner replaces it
+        n.alert("dm1".into(), "Bia".into(), &away);
+        n.ring("dm1", "Bia", &away);
+        assert!(n.alerts.is_empty());
+        assert_eq!(banners(&n), ["Bia"]);
+        assert!(matches!(&n.sent[0], Sent::Banner { id, body, .. } if id == "dm1\tmain\t" && body == tr("Ligando para você…")));
+        n.alert("dm1".into(), "Bia".into(), &away);
+        assert!(n.alerts.is_empty(), "and after it: the ring said it");
+        n.ring("dm2", "Caio", &here(true, "r1", "main"));
+        assert_eq!(n.sent.len(), 1, "focused: the card says it");
+        n.ring_chime();
+        assert_eq!(n.sent.last(), Some(&Sent::Chime));
+        (n.chimed, n.prefs.sound) = (None, false);
+        n.ring_chime();
+        assert_eq!(n.sent.len(), 2, "the Sound switch off: silent");
+        let mut off = Notifier::with(Prefs::default(), false, true, None);
+        off.ring("dm1", "Bia", &away);
+        off.ring_chime();
+        assert!(off.sent.is_empty(), "scripted runs ring nothing");
     }
 
     #[test]
