@@ -121,12 +121,21 @@ fn fetch_person(origin: &str, room: &str, file: &str, cap: usize) -> Result<Stri
 
 /// The id of the first (newest) file named `file` (or its flattened `a_b` name) in the room's `files` event.
 fn newest_named(events: &[serde_json::Value], file: &str) -> Option<String> {
-    let flat = file.replace('/', "_");
-    events
-        .iter()
-        .filter(|f| f["t"] == "files")
-        .flat_map(|f| f["files"].as_array().into_iter().flatten())
-        .find(|f| f["name"] == file || f["name"] == flat.as_str())
+    newest_id(events.iter().filter(|f| f["t"] == "files").flat_map(|f| f["files"].as_array().into_iter().flatten()), &[file])
+}
+
+/// The id of the room app `name`'s newest file (`apps/<name>.json` or `.html`) in a newest-first list of the room's
+/// files (live state `files`): another id than the one loaded = re-uploaded.
+pub fn app_file(files: &[serde_json::Value], name: &str) -> Option<String> {
+    newest_id(files, &[&format!("apps/{name}.json"), &format!("apps/{name}.html")])
+}
+
+/// The id of the first file in `files` with one of `names`; the server may have flattened `/` to `_`.
+fn newest_id<'a>(files: impl IntoIterator<Item = &'a serde_json::Value>, names: &[&str]) -> Option<String> {
+    let flat: Vec<String> = names.iter().map(|n| n.replace('/', "_")).collect();
+    files
+        .into_iter()
+        .find(|f| f["name"].as_str().is_some_and(|n| names.contains(&n) || flat.iter().any(|x| x == n)))
         .and_then(|f| f["id"].as_str().map(String::from))
 }
 
@@ -468,5 +477,11 @@ mod tests {
             {"id": "b", "name": "apps_x.html"}, {"id": "a", "name": "apps/x.html"}]})];
         assert_eq!(newest_named(&frames, "apps/x.html").as_deref(), Some("b"));
         assert_eq!(newest_named(&frames, "apps/y.html"), None);
+        // a re-upload of either file of the app (json or html) is the newest, whatever came before
+        let files = [serde_json::json!({"id": "n2", "name": "apps_x.html"}), serde_json::json!({"id": "d", "name": "data/x.json"}),
+            serde_json::json!({"id": "n1", "name": "apps/x.json"})];
+        assert_eq!(app_file(&files, "x").as_deref(), Some("n2"));
+        assert_eq!(app_file(&files[1..], "x").as_deref(), Some("n1"));
+        assert_eq!(app_file(&files, "y"), None);
     }
 }

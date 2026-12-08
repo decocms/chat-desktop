@@ -36,6 +36,8 @@ pub enum Icon {
     ChevronLeft,
     ChevronRight,
     Check,
+    /// A read receipt as WhatsApp draws it: two ticks almost on top of each other, the back one only a second stroke.
+    CheckCheck,
     ReplyBack,
     Copy,
     Branch,
@@ -62,6 +64,11 @@ pub enum Icon {
     Moon,
     /// untitled-ui volume-max (the call badge's speaker).
     Volume,
+    /// untitled-ui phone, phone-hang-up and microphone-off-01: a room's call (CallControls, CallSidebarRow,
+    /// CallPanel). PR #57's call lines add a `Phone` of their own: fold the two together when both are in.
+    CallPhone,
+    HangUp,
+    MicOff,
     /// untitled-ui laptop-01 and cloud-01 (the agent picker's Computador / Nuvem).
     Laptop,
     Cloud,
@@ -295,6 +302,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::Check => {
             line(&[(20.0, 6.0), (9.0, 17.0), (4.0, 12.0)]);
         }
+        Icon::CheckCheck => {
+            // the front tick whole; the back one 4.5 to its right, its short leg a stub just past the front's long stroke
+            line(&[(1.5, 12.5), (6.5, 17.5), (17.0, 6.0)]);
+            line(&[(9.75, 16.25), (11.0, 17.5), (21.5, 6.0)]);
+        }
         Icon::ReplyBack => {
             line(&[(9.0, 14.0), (4.0, 9.0), (9.0, 4.0)]);
             line(&[(4.0, 9.0), (14.5, 9.0)]);
@@ -379,6 +391,33 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::Flag => {
             line(&[(4.0, 22.0), (4.0, 3.0)]);
             line(&[(4.0, 3.0), (8.0, 2.0), (12.0, 3.5), (16.0, 5.0), (20.0, 4.0), (20.0, 15.0), (16.0, 16.0), (12.0, 14.5), (8.0, 13.0), (4.0, 14.0)]);
+        }
+        Icon::CallPhone | Icon::HangUp => {
+            // the handset; hung up = turned 135° (the web's phone-hang-up lies flat, its ends down)
+            const PHONE: &[(f32, f32)] = &[
+                (22.0, 16.9), (22.0, 20.0), (20.0, 22.0), (15.0, 20.5), (11.2, 18.9), (8.0, 16.0), (5.2, 12.9), (3.5, 9.0), (2.1, 4.1),
+                (4.1, 2.0), (7.1, 2.0), (9.1, 3.7), (9.8, 6.5), (9.4, 8.6), (8.1, 9.9), (11.0, 13.5), (14.1, 15.9), (15.4, 14.6),
+                (17.5, 14.2), (20.3, 14.9), (22.0, 16.9),
+            ];
+            let turn = if matches!(icon, Icon::HangUp) { 135f32.to_radians() } else { 0.0 };
+            let (sin, cos) = turn.sin_cos();
+            let pts: Vec<(f32, f32)> = PHONE
+                .iter()
+                .map(|&(x, y)| {
+                    let (dx, dy) = (x - 12.0, y - 12.0);
+                    let k = if turn == 0.0 { 1.0 } else { 0.86 };
+                    (12.0 + k * (dx * cos - dy * sin), 12.0 + k * (dx * sin + dy * cos) + if turn == 0.0 { 0.0 } else { 1.5 })
+                })
+                .collect();
+            line(&pts);
+        }
+        Icon::MicOff => {
+            line(&[(15.0, 9.3), (15.0, 5.0), (14.1, 2.9), (12.0, 2.0), (9.9, 2.9), (9.0, 5.0), (9.0, 9.0)]);
+            line(&[(9.0, 9.0), (9.0, 12.0), (9.9, 14.1), (12.0, 15.0), (13.9, 14.3)]);
+            line(&[(19.0, 10.0), (19.0, 12.0), (18.3, 14.7)]);
+            line(&[(5.0, 10.0), (5.0, 12.0), (7.0, 16.9), (12.0, 19.0), (16.2, 17.6)]);
+            line(&[(12.0, 19.0), (12.0, 22.0)]);
+            line(&[(2.0, 2.0), (22.0, 22.0)]);
         }
         Icon::Volume => {
             line(&[(10.0, 4.5), (6.0, 8.0), (2.5, 8.0), (2.5, 16.0), (6.0, 16.0), (10.0, 19.5), (10.0, 4.5)]);

@@ -18,6 +18,80 @@ pub fn is_notice(m: &Message) -> bool {
     m.from == "@vibe" && (matches!(m.tag.as_deref(), Some("notice" | "done")) || m.text.starts_with("↩ Reabri") || m.text.starts_with("↩ I reopened"))
 }
 
+/// A presence line (web Chat.svelte `message.tag === "presence"`, shared/presenceLine.ts): @vibe's quiet line for who
+/// joined the room or whose agent started or stopped listening. One small centred line per event, no avatar or name.
+pub fn is_presence(m: &Message) -> bool {
+    m.tag.as_deref() == Some("presence")
+}
+
+/// The space above a presence line (web Chat.svelte `data-presence-line`): mt-3; none right under another presence
+/// line, so lines in a row sit together; mt-6 when the faces of the message above hang in the gap. Under a day
+/// divider its my-3 collapses into the mt-3.
+pub fn presence_above(after_presence: bool, prev_faces: bool) -> f32 {
+    if prev_faces {
+        24.0
+    } else if after_presence {
+        0.0
+    } else {
+        12.0
+    }
+}
+
+/// How many presence lines in a row fold into one line (Rafael, 2026-12-07: an agent that restarts its listener all day
+/// left ~30 "started listening" lines in a row). The web draws one line per event; a run this long is one line here.
+pub const PRESENCE_RUN: usize = 3;
+
+/// The runs of presence rows to fold: (index of the first row, how many rows), each at least PRESENCE_RUN rows that sit
+/// one after the other in the chat. A run never goes past a day (`same_day`), so the day's divider stays.
+pub fn presence_runs(rows: &[Row], same_day: impl Fn(&Message, &Message) -> bool) -> Vec<(usize, usize)> {
+    let mut out = vec![];
+    let mut i = 0;
+    while i < rows.len() {
+        if !is_presence(rows[i].m()) {
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        while end < rows.len() && is_presence(rows[end].m()) && same_day(rows[end - 1].m(), rows[end].m()) {
+            end += 1;
+        }
+        if end - i >= PRESENCE_RUN {
+            out.push((i, end - i));
+        }
+        i = end;
+    }
+    out
+}
+
+/// The language of a presence line's text (the server writes it in the room's: shared/presenceLine.ts presenceText):
+/// Some(true) English, Some(false) Portuguese, None a text it doesn't know.
+fn presence_english(text: &str) -> Option<bool> {
+    let t = text.trim_end();
+    if t.ends_with("listening.") || t.ends_with("joined the room.") {
+        Some(true)
+    } else if t.ends_with("ouvir.") || t.ends_with("entrou na sala.") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// A folded run's line, in the language of its lines (`en` when none says): the same event every time is that event
+/// with how many times ("＠claude de Thales começou a ouvir 30 vezes"); different ones, how many ("30 avisos de presença").
+pub fn presence_run_text(run: &[&Message], en: bool) -> String {
+    let n = run.len();
+    let en = run.iter().find_map(|m| presence_english(&m.text)).unwrap_or(en);
+    let first = run.first().map_or("", |m| m.text.trim());
+    if !first.is_empty() && run.iter().all(|m| m.text.trim() == first) {
+        let event = first.trim_end_matches('.');
+        if en { format!("{event} {n} times") } else { format!("{event} {n} vezes") }
+    } else if en {
+        format!("{n} presence updates")
+    } else {
+        format!("{n} avisos de presença")
+    }
+}
+
 /// A deploy banner (web deployParts): a card whose root's title starts with 🚀. Its title without the rocket and how
 /// many changes (Fields) it lists.
 pub fn deploy_parts(m: &Message) -> Option<(String, usize)> {
@@ -175,6 +249,83 @@ mod tests {
         let mut m: Message = serde_json::from_value(json!({"id": id, "at": "2026-12-03T12:00:00Z", "from": from, "text": text})).unwrap();
         m.tag = tag.map(String::from);
         m
+    }
+
+    #[test]
+    fn presence_lines_are_their_own_rows_and_sit_together() {
+        let list = [
+            msg(1, "@vibe", "Leandro's ＠claude started listening.", Some("presence")),
+            msg(2, "@vibe", "Leandro's ＠claude started listening.", Some("presence")),
+            msg(3, "@vibe", "Leandro's ＠claude stopped listening.", Some("presence")),
+            msg(4, "@vibe", "Leandro's @claude started listening.", None),
+        ];
+        assert!(list[..3].iter().all(is_presence));
+        // the tag decides, not the text
+        assert!(!is_presence(&list[3]));
+        let refs: Vec<&Message> = list.iter().collect();
+        let rows = fold(&refs, |_, _| true);
+        let ids: Vec<Vec<i64>> = rows.iter().map(|r| r.group.iter().map(|m| m.id).collect()).collect();
+        // one line per event (web: no fold), never a hidden notice
+        assert_eq!(ids, vec![vec![1], vec![2], vec![3], vec![4]]);
+        assert!(rows.iter().all(|r| r.hidden.is_empty()));
+        assert_eq!(presence_above(false, false), 12.0);
+        assert_eq!(presence_above(true, false), 0.0);
+        assert_eq!(presence_above(true, true), 24.0);
+        assert_eq!(presence_above(false, true), 24.0);
+    }
+
+    fn runs_of(list: &[Message]) -> Vec<(usize, usize)> {
+        let refs: Vec<&Message> = list.iter().collect();
+        presence_runs(&fold(&refs, |_, _| true), |_, _| true)
+    }
+
+    fn on(id: i64) -> Message {
+        msg(id, "@vibe", "Thales's ＠claude started listening.", Some("presence"))
+    }
+
+    #[test]
+    fn presence_runs_of_three_or_more_fold() {
+        let talk = |id| msg(id, "Ana <ana@x.test>", "oi", None);
+        // one and two in a row: drawn one by one
+        assert!(runs_of(&[on(1)]).is_empty());
+        assert!(runs_of(&[on(1), on(2), talk(3)]).is_empty());
+        // three: one run
+        assert_eq!(runs_of(&[on(1), on(2), on(3)]), vec![(0, 3)]);
+        // thirty after a message
+        let mut list = vec![talk(0)];
+        list.extend((1..=30).map(on));
+        assert_eq!(runs_of(&list), vec![(1, 30)]);
+        // a message between them breaks the run: 2 + 3
+        assert_eq!(runs_of(&[on(1), on(2), talk(3), on(4), on(5), on(6), talk(7)]), vec![(3, 3)]);
+        // a hidden notice doesn't (it folds under the row above it)
+        assert_eq!(runs_of(&[on(1), msg(2, "@vibe", "x", Some("notice")), on(3), on(4)]), vec![(0, 3)]);
+        // nor across a day
+        let refs: Vec<Message> = (1..=6).map(on).collect();
+        let refs: Vec<&Message> = refs.iter().collect();
+        let rows = fold(&refs, |_, _| true);
+        assert_eq!(presence_runs(&rows, |a, b| !(a.id == 2 && b.id == 3)), vec![(2, 4)]);
+    }
+
+    #[test]
+    fn a_run_says_what_happened_how_many_times() {
+        let same: Vec<Message> = (1..=30).map(on).collect();
+        let same: Vec<&Message> = same.iter().collect();
+        assert_eq!(presence_run_text(&same, false), "Thales's ＠claude started listening 30 times");
+        let pt: Vec<Message> = (1..=3).map(|i| msg(i, "@vibe", "＠claude de Thales começou a ouvir.", Some("presence"))).collect();
+        let pt: Vec<&Message> = pt.iter().collect();
+        assert_eq!(presence_run_text(&pt, true), "＠claude de Thales começou a ouvir 3 vezes");
+        // mixed: how many, in the lines' language
+        let mixed = [on(1), msg(2, "@vibe", "Thales's ＠claude stopped listening.", Some("presence")), msg(3, "@vibe", "Ana joined the room.", Some("presence"))];
+        let mixed: Vec<&Message> = mixed.iter().collect();
+        assert_eq!(presence_run_text(&mixed, false), "3 presence updates");
+        let mixed_pt = [msg(1, "@vibe", "Ana entrou na sala.", Some("presence")), msg(2, "@vibe", "＠claude de Ana parou de ouvir.", Some("presence")), msg(3, "@vibe", "Ana entrou na sala.", Some("presence"))];
+        let mixed_pt: Vec<&Message> = mixed_pt.iter().collect();
+        assert_eq!(presence_run_text(&mixed_pt, true), "3 avisos de presença");
+        // a text it doesn't know: the app's language
+        let odd = [msg(1, "@vibe", "?", Some("presence")), msg(2, "@vibe", "!", Some("presence")), msg(3, "@vibe", "?", Some("presence"))];
+        let odd: Vec<&Message> = odd.iter().collect();
+        assert_eq!(presence_run_text(&odd, false), "3 avisos de presença");
+        assert_eq!(presence_run_text(&odd, true), "3 presence updates");
     }
 
     #[test]

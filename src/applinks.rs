@@ -51,6 +51,8 @@ pub enum Mark {
     Person(String),
     Thread,
     Lock,
+    /// A mention link in the composer (web fieldTokens.ts `mention`): no mark, the chat's purple @name.
+    Mention,
 }
 
 /// How a piece of a chip's words is set: the name (medium), the rest, or the muted bits ("em", "· Ana").

@@ -58,6 +58,8 @@ pub struct Model {
     pub offline: bool,
     /// The core's menu as it wrote it last (tray.rs `Tray::menu`); empty without a core.
     pub menu: Vec<Item>,
+    /// The update's state (tray.rs `update_view`): while it downloads, a slim bar under its line.
+    pub update: Option<crate::tray_menu::View>,
     pub waits: Vec<Wait>,
     pub rooms: Vec<RoomRef>,
     pub online: usize,
@@ -276,6 +278,8 @@ enum Block {
     Limit(usize),
     /// One of the core's menu items.
     Row(Item),
+    /// The download under the update line: its share (None: size unknown).
+    Progress(Option<f32>),
 }
 
 impl Block {
@@ -288,6 +292,7 @@ impl Block {
             Block::Empty(_) | Block::Activity | Block::Row(_) => 24.0,
             Block::Numbers => 20.0,
             Block::Limit(_) => 22.0,
+            Block::Progress(_) => 10.0,
         }
     }
 }
@@ -314,7 +319,13 @@ fn blocks(m: &Model) -> Vec<Block> {
         b.extend((0..m.limits.len()).map(Block::Limit));
     }
     b.push(Block::Sep);
-    b.extend(menu_rows(&m.menu).1.into_iter().map(|i| if i.sep { Block::Sep } else { Block::Row(i) }));
+    for i in menu_rows(&m.menu).1 {
+        let update = i.id == "update";
+        b.push(if i.sep { Block::Sep } else { Block::Row(i) });
+        if let (true, Some(crate::tray_menu::View::Downloading { frac, verifying, .. })) = (update, &m.update) {
+            b.push(Block::Progress(if *verifying { Some(1.0) } else { *frac }));
+        }
+    }
     b
 }
 
@@ -710,6 +721,11 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
                 let tone = if *pct >= 80 { k.red } else if *pct >= 60 { k.orange } else { k.secondary };
                 painter.rect_filled(bar, 2.0, k.sep);
                 painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * *pct as f32 / 100.0, bar.height())), 2.0, tone);
+            }
+            Block::Progress(frac) => {
+                let bar = Rect::from_min_max(pos2(x0, r.bottom() - 6.0), pos2(x1, r.bottom() - 3.0));
+                let p = if dark { &crate::theme::DARK } else { &crate::theme::LIGHT };
+                crate::update_ui::track(&painter, bar, *frac, p, dark);
             }
             Block::Row(item) => {
                 let enabled = item.enabled != Some(false);

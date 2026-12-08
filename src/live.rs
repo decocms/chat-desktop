@@ -35,6 +35,35 @@ const PEEK_HOLD: Duration = Duration::from_secs(3);
 /// The home's Inbox (`/api/inbox`, a fan-out over your 30 newest rooms): read again on a `me` change at most this
 /// often while the home is open.
 const INBOX_GAP: Duration = Duration::from_secs(3);
+/// /api/me failing this long (and the socket not down: that is the foot's "Offline") says so under the composer.
+pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(30);
+
+/// A background read's failures (/api/me): when to try again (1 s doubling to BACKOFF_MAX) and whether to say so.
+#[derive(Default)]
+pub struct Retry {
+    fails: u32,
+    since: Option<Instant>,
+    shown: bool,
+}
+
+impl Retry {
+    /// A failure at `now`: when to try next, and Some(true) the first time it has failed for UNREACHABLE_AFTER.
+    pub fn fail(&mut self, now: Instant) -> (Instant, Option<bool>) {
+        let since = *self.since.get_or_insert(now);
+        let wait = Duration::from_secs(1u64 << self.fails.min(5)).min(BACKOFF_MAX);
+        self.fails += 1;
+        let show = !self.shown && now.duration_since(since) >= UNREACHABLE_AFTER;
+        self.shown |= show;
+        (now + wait, show.then_some(true))
+    }
+
+    /// A success: Some(false) when the failure was shown (take it away).
+    pub fn ok(&mut self) -> Option<bool> {
+        let shown = self.shown;
+        *self = Self::default();
+        shown.then_some(false)
+    }
+}
 
 /// `DECO_LIVE_TRACE=1`: the live thread says on stderr where its time goes (it is one thread for the open room, the
 /// warm rooms, /api/me and the Inbox, so one slow step holds up all of them): `what` when `since` is 50 ms or more ago,
@@ -70,6 +99,10 @@ pub struct Extra {
     pub acks: Vec<Ack>,
     /// email → display name (the room's `names`).
     pub names: HashMap<String, String>,
+    /// email → users.uid (the room's `uids`): whom a mention link (`/u/<uid>`) names.
+    pub uids: HashMap<String, String>,
+    /// email → users.handle (the room's `handles`): an agent's full form, `@<handle>-<agent>`.
+    pub handles: HashMap<String, String>,
     /// Threads whose every message is here (state `full`, or an `older` page that said no more).
     pub complete: HashSet<String>,
     /// Threads with a message you have not seen (state `unread`, then new lines): the sidebar's bold rows.
@@ -109,6 +142,9 @@ pub struct Extra {
     pub declined: Vec<String>,
     /// People's "Pedindo pra entrar": access requests ({email, name, ts}).
     pub requests: Vec<Value>,
+    /// The room's newest files, newest first ({id, name, …}: the state's newest 12 and pinned ones, then each
+    /// `fileAdd`): a re-uploaded app shows here under a new id (main.rs `reload_changed_apps`).
+    pub files: Vec<Value>,
 }
 
 impl Extra {
@@ -196,6 +232,12 @@ struct Wire {
     online: Vec<String>,
     #[serde(default)]
     names: HashMap<String, String>,
+    /// email → @handle (users.handle): what a mention shows.
+    #[serde(default)]
+    handles: HashMap<String, String>,
+    /// email → users.uid: whom a mention link names.
+    #[serde(default)]
+    uids: HashMap<String, String>,
     /// The room's members' emails (People, @mentions).
     #[serde(default)]
     members: Vec<String>,
@@ -216,6 +258,8 @@ struct Wire {
     acks: Vec<Ack>,
     #[serde(default)]
     pins: Vec<Value>,
+    #[serde(default)]
+    files: Vec<Value>,
     #[serde(default)]
     decisions: Vec<Value>,
     #[serde(default)]
@@ -425,11 +469,15 @@ impl Wire {
             messages: self.messages.iter().filter(shown).map(|m| self.message(m, &by_id)).collect(),
             pins: self.pins.clone(),
             you_are: None,
-            // read_room's shape, "email @handle": the handle as the web's mentionPicks makes it (first name, else local part)
+            // read_room's shape, "email @handle": the person's own handle (the room's `handles`), else as the web's
+            // mentionPicks makes it (first name, else local part)
             members: self
                 .members
                 .iter()
                 .map(|e| {
+                    if let Some(h) = self.handles.get(e).filter(|h| !h.is_empty()) {
+                        return format!("{e} @{h}");
+                    }
                     let first = crate::composer::fold(self.names.get(e).and_then(|n| n.split_whitespace().next()).unwrap_or(""));
                     let local = e.split('@').next().unwrap_or("");
                     let handle = if first.is_empty() { crate::composer::fold(local.split(['.', '_', '+', '-']).next().unwrap_or(local)) } else { first };
@@ -442,6 +490,8 @@ impl Wire {
                 receipts: self.receipts.clone(),
                 acks: self.acks.clone(),
                 names: self.names.clone(),
+                uids: self.uids.clone(),
+                handles: self.handles.clone(),
                 complete: complete.clone(),
                 unread: self.unread.iter().filter(|t| *t != thread).cloned().collect(),
                 thread: thread.to_string(),
@@ -467,6 +517,7 @@ impl Wire {
                 },
                 declined: self.declined.iter().filter(|e| !self.pending.contains(e)).cloned().collect(),
                 requests: self.requests.clone(),
+                files: self.files.clone(),
             }),
         }
     }
@@ -540,6 +591,12 @@ impl Wire {
                 if let Some(a) = get(&p["avatars"]) {
                     self.avatars = a;
                 }
+                if let Some(h) = get(&p["handles"]) {
+                    self.handles = h;
+                }
+                if let Some(u) = get(&p["uids"]) {
+                    self.uids = u;
+                }
                 self.pending = get(&p["pending"]).unwrap_or_default();
                 self.invited = get(&p["invited"]).unwrap_or_default();
                 self.declined = get(&p["declined"]).unwrap_or_default();
@@ -549,6 +606,7 @@ impl Wire {
             }
             "requests" => self.requests = get(&p["requests"]).unwrap_or_default(),
             "pins" => self.pins = get(&p["pins"]).unwrap_or_default(),
+            "fileAdd" => self.files.insert(0, p["file"].clone()),
             "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
             "reminders" => self.reminders = get(&p["reminders"]).unwrap_or_default(),
             "docVersions" => self.doc_versions = Some(p.clone()),
@@ -671,6 +729,13 @@ fn dms(me: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> (String, Opt
     (who.dm, own, talked)
 }
 
+/// The DMs the rail shows under Home (web home/model.ts unreadDms, AppNavigation `freshDms`): the ones you talked in
+/// (not "Você") with something you haven't read, not the one open (`current`), newest first as `dms` orders them. Each
+/// one's number is its `new_messages` (the web's `count`: the id gap since you read it, at least 1).
+pub fn unread_dms<'a>(talked: &'a [(RoomRef, String)], current: Option<&str>) -> Vec<&'a (RoomRef, String)> {
+    talked.iter().filter(|(r, _)| r.unread.is_some() && Some(r.room_id.as_str()) != current).collect()
+}
+
 /// One /api/me book as a list row: its unread state, waits, busy_until and call.
 fn room_ref(b: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> RoomRef {
     let n = |k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
@@ -745,12 +810,19 @@ pub enum Out {
     Online(bool),
     /// The person's session can't be renewed (true: nothing connects until "Entrar de novo"), or is back (false).
     Expired(bool),
+    /// /api/me has failed for UNREACHABLE_AFTER (true), or answered again (false). Never its raw error.
+    Unreachable(bool),
     /// Who you can DM at once (/api/me `people`, then `friends`): the new-message search, as (email, name).
     Contacts(Vec<(String, String)>),
     /// `/api/inbox` (the home is open), with the /api/me it was read after; or why it could not be read.
     HomeInbox(Result<crate::inbox::InboxResult, String>),
     /// The home's open item: its room at its thread, a look of its own (`In::Work`).
     Work(Room),
+    /// A room's call (call/mod.rs): its `call` event (`/realtime` live, for the rooms shown and the call you are in),
+    /// `call.get`, or the `call` field of a `room.get` state (present only when the server has calls on).
+    Call { book: String, call: crate::call::RoomCall },
+    /// /api/me's `flags` (decocms/chat src/flags.ts): who may use calls in this app.
+    Flags(Value),
 }
 
 enum In {
@@ -774,6 +846,9 @@ enum In {
     /// "Sair da conta": the open, warm and home rooms go (the session is over: nothing to tell the server), so a next
     /// login doesn't read the last account's rooms.
     Forget,
+    /// The room of the call this app is in (None: none): its `call.get` every 30 s and after a reconnect or a resync
+    /// (the web's call hub: the room's word on who is in, wherever you are).
+    CallRoom(Option<String>),
 }
 
 pub struct Live {
@@ -828,6 +903,11 @@ impl Live {
     /// The page of the home's item's thread before message `before` (None = its newest).
     pub fn work_older(&self, thread: &str, before: Option<i64>) {
         let _ = self.tx.send(In::WorkOlder { thread: thread.into(), before });
+    }
+
+    /// The room of the call this app is in (None when it is in none): `call.get` keeps its peers current.
+    pub fn call_room(&self, room: Option<String>) {
+        let _ = self.tx.send(In::CallRoom(room));
     }
 }
 
@@ -1103,6 +1183,7 @@ struct Worker<F> {
     /// /api/me's waits: what waits on you, per room (the rail's red numbers; all of them on the cube).
     waits: Vec<Value>,
     me_due: Option<Instant>,
+    me_retry: Retry,
     /// `older` pages asked for and not answered yet (thread, before).
     asked: HashSet<(String, i64)>,
     /// Warm rooms, newest first (PEEKS).
@@ -1120,12 +1201,18 @@ struct Worker<F> {
     /// The home's open item, at its thread: a peek apart from the warm rooms (it may be one of them, or the open room,
     /// on another thread).
     work: Option<View>,
+    /// The call this app is in, and when its `call.get` is due.
+    call_room: Option<String>,
+    call_due: Option<Instant>,
 }
+
+/// The web's CALL_SYNC_MS: the call you are in is read again this often (the room's events may have been missed).
+const CALL_EVERY: Duration = Duration::from_secs(30);
 
 impl<F: Fn(Out)> Worker<F> {
     fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>) -> Self {
         let logins = person.logins();
-        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None }
+        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
     }
 
     fn job(&self, j: Job) {
@@ -1236,6 +1323,10 @@ impl<F: Fn(Out)> Worker<F> {
                 }
             }
             In::Me => self.me_due = Some(Instant::now()),
+            In::CallRoom(room) => {
+                self.call_due = room.as_ref().map(|_| Instant::now());
+                self.call_room = room;
+            }
             In::Home(open) => {
                 self.home = open;
                 self.inbox_due = open.then(Instant::now);
@@ -1513,6 +1604,7 @@ impl<F: Fn(Out)> Worker<F> {
         let mut changed = false;
         if fresh && self.rt.sock.is_some() {
             self.me_due = Some(Instant::now()); // pokes may have been missed while it was down
+            self.call_due = self.call_room.as_ref().map(|_| Instant::now()); // and the call's events
             // live events are not logged: what was read before this socket may have missed some
             for v in self.shown().filter(|v| v.wire.is_some()) {
                 v.reread();
@@ -1524,7 +1616,16 @@ impl<F: Fn(Out)> Worker<F> {
             let p = &f["params"];
             match f["method"].as_str().unwrap_or("") {
                 "room" => self.notice(p, &mut ids),
-                "live" => changed |= self.event(p["book"].as_str().unwrap_or(""), &p["event"], true),
+                "live" => {
+                    let book = p["book"].as_str().unwrap_or("");
+                    // a call event comes for a room not shown too (the call you are in): never dropped
+                    if p["event"]["t"] == "call"
+                        && let Some(call) = crate::call::parse_event(&p["event"])
+                    {
+                        (self.on)(Out::Call { book: book.to_string(), call });
+                    }
+                    changed |= self.event(book, &p["event"], true)
+                }
                 // a socket opened without since: where the log is now (one we had is kept)
                 "seq" => {
                     let s = p["seq"].as_u64().unwrap_or(0);
@@ -1535,6 +1636,7 @@ impl<F: Fn(Out)> Worker<F> {
                 // the log no longer had our gap: read every room shown again
                 "resync" => {
                     self.seq = p["seq"].as_u64();
+                    self.call_due = self.call_room.as_ref().map(|_| Instant::now());
                     for v in self.shown() {
                         v.reread();
                     }
@@ -1592,8 +1694,13 @@ impl<F: Fn(Out)> Worker<F> {
             let t = Instant::now();
             let got = self.person.rpc("room.get", json!({"room": v.id, "thread": v.thread}));
             trace(Some(t), || format!("room.get {}", v.id));
+            // the room's call (only a server with calls on has the field)
+            let call = got.as_ref().ok().and_then(crate::call::from_state);
             match got.and_then(|s| v.read(s)) {
                 Ok(()) => {
+                    if let Some(call) = call {
+                        (self.on)(Out::Call { book: v.id.clone(), call });
+                    }
                     if v.peek {
                         if let Some(r) = v.room(self.rt.sock.is_some()) {
                             (self.on)(if v.work { Out::Work(r) } else { Out::Room(r) });
@@ -1617,7 +1724,11 @@ impl<F: Fn(Out)> Worker<F> {
                     } else if !v.peek && v.tries == 3 && !offline {
                         (self.on)(Out::Error(match crate::person::rpc_error(&e) {
                             Some(r) => format!("sala: {}", r.message),
-                            None => format!("ao vivo: {e:#} (tentando de novo)"),
+                            // the network or the server: words, not reqwest's; cleared by the room's next state
+                            None => {
+                                eprintln!("room read: {e:#}");
+                                crate::i18n::tr("Não consegui abrir a sala. Tentando de novo…").to_string()
+                            }
                         }));
                     }
                 }
@@ -1651,6 +1762,9 @@ impl<F: Fn(Out)> Worker<F> {
             trace(Some(t), || "GET /api/me".into());
             match got {
                 Ok(me) => {
+                    if let Some(u) = self.me_retry.ok() {
+                        (self.on)(Out::Unreachable(u));
+                    }
                     crate::avatar::learn_me(&me);
                     if let Some(e) = me["email"].as_str() {
                         (self.on)(Out::Me(e.to_string()));
@@ -1665,6 +1779,7 @@ impl<F: Fn(Out)> Worker<F> {
                     (self.on)(Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()));
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
                     (self.on)(Out::Contacts(contacts(&me)));
+                    (self.on)(Out::Flags(me["flags"].clone()));
                     let (own, own_ref, talked) = dms(&me, &self.seen, &self.waits);
                     (self.on)(Out::Dms { own, own_ref, talked });
                     self.me_raw = me;
@@ -1673,13 +1788,29 @@ impl<F: Fn(Out)> Worker<F> {
                         self.inbox_due = Some(self.inbox_at.map_or_else(Instant::now, |at| (at + INBOX_GAP).max(Instant::now())));
                     }
                 }
+                // an expired session is the composer's bar (next tick), not an error over it
+                Err(e) if crate::person::is_expired(&e) => self.me_due = Some(Instant::now() + BACKOFF_MAX),
+                // a background read: try again by itself; only a lasting failure is said, in words (Out::Unreachable)
                 Err(e) => {
-                    self.me_due = Some(Instant::now() + Duration::from_secs(30));
-                    // an expired session is the composer's bar (next tick), not an error over it
-                    if !crate::person::is_expired(&e) {
-                        (self.on)(Out::Error(format!("/api/me: {e:#}")));
+                    eprintln!("/api/me: {e:#}");
+                    let (due, show) = self.me_retry.fail(Instant::now());
+                    self.me_due = Some(due);
+                    if let Some(u) = show {
+                        (self.on)(Out::Unreachable(u));
                     }
                 }
+            }
+        }
+        // the call you are in: the room's word on who is in it (a session it no longer lists = dropped)
+        if let Some(room) = self.call_room.clone().filter(|_| self.online != Some(false) && !self.expired && self.call_due.is_some_and(|t| Instant::now() >= t)) {
+            self.call_due = Some(Instant::now() + CALL_EVERY);
+            match self.person.rpc("call.get", json!({"room": room})) {
+                Ok(v) => {
+                    if let Some(call) = crate::call::parse_event(&v) {
+                        (self.on)(Out::Call { book: room, call });
+                    }
+                }
+                Err(e) => eprintln!("call.get: {e:#}"),
             }
         }
         // the home's Inbox (after /api/me above, when both are due: its names)
@@ -1738,6 +1869,30 @@ fn read_ids(person: &mut Person, room: &str, ids: &[i64]) -> anyhow::Result<(Vec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn api_me_failures_retry_and_clear() {
+        let t0 = Instant::now();
+        let mut r = super::Retry::default();
+        // a timeout: tried again in 1 s, nothing said yet
+        let (due, show) = r.fail(t0);
+        assert_eq!((due - t0, show), (Duration::from_secs(1), None));
+        // a later success: nothing to take away, nothing stays
+        assert_eq!(r.ok(), None);
+        // failing on: backoff doubles to 30 s; said once after 30 s, then taken away by the next success
+        let mut waits = vec![];
+        let mut said = vec![];
+        for s in [0, 1, 3, 7, 15, 31, 61, 91] {
+            let now = t0 + Duration::from_secs(s);
+            let (due, show) = r.fail(now);
+            waits.push((due - now).as_secs());
+            said.extend(show.map(|v| (s, v)));
+        }
+        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30, 30]);
+        assert_eq!(said, [(31, true)]);
+        assert_eq!(r.ok(), Some(false));
+        assert_eq!(r.fail(t0 + Duration::from_secs(100)).1, None, "a new outage starts counting again");
+    }
+
     use super::*;
 
     #[test]
@@ -1873,6 +2028,11 @@ mod tests {
         assert!(w.history.contains_key(&6), "a float id still names its message");
         w.apply("history", &json!({"versions": []}), &mut done);
         assert!(!w.history.contains_key(&-1), "no id: dropped");
+        // an upload (a re-uploaded app) comes first in the room's files, which the app checks its apps against
+        w.files = vec![json!({"id": "a1", "name": "apps/x.html"})];
+        assert!(w.apply("fileAdd", &json!({"file": {"id": "a2", "name": "apps/x.html"}}), &mut done));
+        let files = w.room("r", &done, true, "main").live.unwrap().files;
+        assert_eq!(crate::apps::app_file(&files, "x").as_deref(), Some("a2"));
     }
 
     #[test]
@@ -1996,5 +2156,25 @@ mod tests {
         let rows: Vec<_> = talked.iter().map(|(r, e)| (r.room_id.as_str(), r.title.as_str(), e.as_str())).collect();
         assert_eq!(rows, [("dcau", "cau@x.test", "cau@x.test"), ("dbia", "Bia Lima", "bia@x.test")], "newest first, named, no rooms, not yours");
         assert_eq!(talked[1].0.unread.as_deref(), Some("human"));
+    }
+
+    #[test]
+    fn unread_dms_as_the_web() {
+        let me = json!({
+            "email": "ana@x.test", "dm": "dself",
+            "books": [
+                {"id": "dself", "dm": 1, "members": "ana@x.test", "last_human_id": 9, "read_id": 1},
+                {"id": "dbia", "dm": 1, "members": "ana@x.test,bia@x.test", "updated_at": 10, "last_human_id": 7, "read_id": 2},
+                {"id": "dcau", "dm": 1, "members": "cau@x.test,ana@x.test", "updated_at": 30, "last_agent_id": 4, "read_id": 3},
+                {"id": "ddan", "dm": 1, "members": "dan@x.test,ana@x.test", "updated_at": 40, "last_human_id": 5, "read_id": 5},
+                {"id": "deva", "dm": 1, "members": "eva@x.test,ana@x.test", "updated_at": 20, "last_human_id": 6, "read_id": 1},
+            ],
+        });
+        let seen = HashMap::from([("deva".to_string(), 6)]);
+        let (_, _, talked) = dms(&me, &seen, &[]);
+        let got: Vec<_> = unread_dms(&talked, None).iter().map(|(r, _)| (r.room_id.as_str(), r.new_messages)).collect();
+        assert_eq!(got, [("dcau", 1), ("dbia", 5)], "newest first; only agents wrote = 1; read here (seen) or there = none; not Você");
+        let got: Vec<_> = unread_dms(&talked, Some("dcau")).iter().map(|(r, _)| r.room_id.as_str()).collect();
+        assert_eq!(got, ["dbia"], "not the open one");
     }
 }

@@ -59,6 +59,30 @@ enum FileStatus {
     Ready(Option<String>),
 }
 
+/// A doc's ```card block (web DocumentCard → shared/card.ts cardOf): the `{root, elements}` spec, its root a Card.
+/// Also one component given flat, `{"type":"table","title":…,"columns":[…],"rows":[[…]]}`, as a Card with that title
+/// around it (the web's cardOf refuses this form and shows the code). None: not a card, draw the code.
+pub fn doc_card(src: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(src).ok()?;
+    if let (Some(root), true) = (v["root"].as_str(), v["elements"].is_object()) {
+        return (v["elements"][root]["type"] == "Card").then_some(v);
+    }
+    const TYPES: [&str; 19] = [
+        "Section", "Text", "Fields", "Field", "Table", "Divider", "Actions", "LinkButton", "Select", "TextInput", "Toggle",
+        "Segmented", "List", "Stat", "Sparkline", "LineChart", "AreaChart", "BarChart", "Image",
+    ];
+    let key = |s: &str| s.replace(['_', '-', ' '], "").to_lowercase();
+    let want = key(v["type"].as_str()?);
+    let ty = TYPES.iter().find(|t| key(t) == want)?;
+    let mut props = v.as_object()?.clone();
+    props.remove("type");
+    let title = props.remove("title").unwrap_or_default();
+    Some(json!({"root": "c", "elements": {
+        "c": {"type": "Card", "props": {"title": title}, "children": ["b"]},
+        "b": {"type": ty, "props": props, "children": []},
+    }}))
+}
+
 /// `data/<name>.json`, `<name>` = `[\w.-]{1,60}` (the room app name rule).
 pub fn valid_file(f: &str) -> bool {
     f.strip_prefix("data/").and_then(|r| r.strip_suffix(".json")).is_some_and(crate::apps::valid_name)
@@ -825,11 +849,15 @@ fn card_table(ui: &mut Ui, heads: &[String], rows: &[(bool, Vec<Cell>)], p: &Pal
             (heads.get(i).map_or(0, |h| h.chars().count()).max(body) as f32).clamp(4.0, 40.0)
         })
         .collect();
-    // a column is never narrower than its longest word (the web breaks lines between words)
-    let word = |i: usize| {
-        let cells = heads.get(i).into_iter().chain(rows.iter().filter_map(|r| r.1.get(i)).map(|c| &c.text));
-        cells.flat_map(|t| t.split_whitespace()).map(|w| w.chars().count()).max().unwrap_or(0) as f32 * 8.0 + 26.0
-    };
+    // a column is never narrower than its longest word (the web breaks lines between words), measured in its font
+    let words: Vec<f32> = (0..n)
+        .map(|i| {
+            let head = heads.get(i).into_iter().flat_map(|t| t.split_whitespace()).map(|w| (w, semibold(14.0)));
+            let body = rows.iter().filter_map(|r| r.1.get(i)).flat_map(|c| c.text.split_whitespace()).map(|w| (w, egui::FontId::proportional(14.0)));
+            head.chain(body).map(|(w, f)| ui.painter().layout_no_wrap(w.into(), f, p.foreground).size().x).fold(0.0, f32::max) + 26.0
+        })
+        .collect();
+    let word = |i: usize| words[i];
     let sum: f32 = longest.iter().sum();
     let widths: Vec<f32> = longest.iter().enumerate().map(|(i, l)| (total * l / sum).max(word(i)).max(48.0)).collect();
     // ponytail: wider than the card when the words don't fit; scroll when real tables need it
@@ -1118,6 +1146,42 @@ mod tests {
         app.file_loaded(Ok(file));
         let t = frame(&ctx(), &mut app, cx, vec![]).0;
         assert!(has(&t, "Total no arquivo: US$ 12.5") && has(&t, "Atualizado") && has(&t, "Cloudflare"), "{t:?}");
+    }
+
+    /// A doc's ```card block: the flat form of Gui's report (a table with columns + rows), a full spec, and what isn't one.
+    #[test]
+    fn doc_card_blocks_draw() {
+        let src = r#"{"type":"table","title":"Fontes testadas hoje","columns":["Fonte","Acesso","Resultado"],"rows":[["QuintoAndar (apigw v2 search/list)","fetch comum","200, JSON com custo total"],["ZAP (glue-api)","imitando o Chrome (curl_cffi)","200, mas a lista veio vazia"]]}"#;
+        let cx = CardCx { actionable: false, picked: None };
+        let draw = |spec: Value| {
+            let (ctx, mut app) = (ctx(), NativeApp::from_card(&spec));
+            frame(&ctx, &mut app, cx, vec![]);
+            frame(&ctx, &mut app, cx, vec![]).0
+        };
+        let t = draw(doc_card(src).expect("a flat table is a card"));
+        for s in ["Fontes testadas hoje", "Fonte", "Resultado", "QuintoAndar (apigw v2 search/list)", "imitando o Chrome (curl_cffi)"] {
+            assert!(t.iter().any(|(x, _)| x == s), "{s} not drawn: {t:?}");
+        }
+        assert!(!t.iter().any(|(x, _)| x.contains("\"type\"")), "raw JSON drawn: {t:?}");
+        // the full spec as an agent writes it (bench/cards.json, raw): as the web's cardOf takes it
+        let raw: Value = serde_json::from_str(include_str!("../bench/cards.json")).unwrap();
+        let bars = raw["cards"].as_array().unwrap().iter().find(|c| c["name"] == "bars").unwrap()["card"].to_string();
+        assert!(draw(doc_card(&bars).unwrap()).iter().any(|(x, _)| x.contains("Durable Objects")));
+        // in a narrow doc pane the table's columns fit the card (word widths measured, not guessed: it ran 8 pt over)
+        let ctx = ctx();
+        let mut app = NativeApp::from_card(&doc_card(src).unwrap());
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 1400.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            ui.set_max_width(360.0);
+            app.card_ui(ui, &crate::theme::LIGHT, cx);
+        });
+        out.textures_delta.clear();
+        let right = out.shapes.iter().map(|s| s.shape.visual_bounding_rect().max.x).filter(|x| x.is_finite()).fold(0.0, f32::max);
+        assert!(right <= 360.5, "card drawn to x = {right}, past the 360 pt column");
+        // not a card: the code stays
+        for bad in ["{\"type\":", "[1,2]", r#"{"type":"nope"}"#, r#"{"root":"t","elements":{"t":{"type":"Table"}}}"#] {
+            assert!(doc_card(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

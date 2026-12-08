@@ -139,6 +139,18 @@ const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; li
   company: { web: async (p) => { await p.locator("[data-company-rooms-button]").first().click(); await p.locator("[data-company-rooms]").waitFor(); await p.waitForTimeout(600); }, desk: "company:" },
   // the rail's 📖: your "deco.chat docs" room (GET /guide makes it and redirects there)
   guide: { web: async (p) => { await p.getByRole("button", { name: "Guia do deco.chat" }).first().click(); await p.waitForURL((u) => !u.pathname.includes(S.room)); await p.waitForTimeout(2500); }, desk: "guide:" },
+  // the rail: the DM bia wrote in (unread) right under Home, her face with the red number (web RailDm)
+  // (bia writes again first, so it is unread on both sides even if an earlier run opened it)
+  "rail-dm": {
+    web: async (p) => {
+      const c = await browser.newContext();
+      await c.addCookies([{ name: "dev_as", value: BIA, url: base }]);
+      await seeder(base, await c.newPage()).commands(S.dm, [say("main", "Mais uma coisa: me avisa quando puder.")]);
+      await c.close();
+      await p.locator(`[data-rail-dm="${S.dm}"] [data-rail-dm-count]`).waitFor({ timeout: 10000 });
+    },
+    desk: "",
+  },
   // a link to a message far up a long room: the room opens there, the message lit (web: within its 1.8 s)
   "link-msg": { web: async (p) => { await p.goto(`${base}/b/${S.long}#m${MID}`); await p.locator(`[data-chat-message="${MID}"]`).waitFor(); await p.waitForTimeout(700); }, desk: "", link: () => `${base}/b/${S.long}#m${MID}` },
   // a link to a file: the room opens with the file in the viewer
@@ -176,7 +188,7 @@ async function desk(name: string, theme: string) {
   const file = join(OUT, `desk-${name}-${theme}.png`);
   rmSync(file, { force: true });
   const p = Bun.spawn([BIN], {
-    env: { ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: S.home, DECO_PERSON_FILE: S.personFile, DECO_ORIGIN: base, DECO_ROOM: S.room, DECO_SIZE: `${W}x${H}`, DECO_THEME: theme, DECO_SCREENSHOT: file, DECO_NAV: STATES[name].desk, DECO_LINK: STATES[name].link?.() ?? "", ...STATES[name].env?.() },
+    env: { ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", DECO_ACTIVE_CONVOS: "0", VIBEBOOK_HOME: S.home, DECO_PERSON_FILE: S.personFile, DECO_ORIGIN: base, DECO_ROOM: S.room, DECO_SIZE: `${W}x${H}`, DECO_THEME: theme, DECO_SCREENSHOT: file, DECO_NAV: STATES[name].desk, DECO_LINK: STATES[name].link?.() ?? "", ...STATES[name].env?.() },
     stdout: "pipe", stderr: "pipe",
   });
   const t = setTimeout(() => p.kill(), 60000);
@@ -208,6 +220,7 @@ const only = arg("--only")?.split(",") ?? Object.keys(STATES);
 const themes = arg("--theme")?.split(",") ?? ["light"];
 for (const name of only)
   for (const theme of themes) {
+    if (name === "rail-dm" && !S.dm) { console.log("rail-dm: skipped (no DM with bia was seeded)"); continue; }
     const w = await web(name, theme);
     if (process.argv.includes("--web-only")) { console.log("wrote", w); continue; }
     await pair(`${name}-${theme}`, w, await desk(name, theme));

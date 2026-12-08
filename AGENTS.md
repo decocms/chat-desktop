@@ -122,6 +122,8 @@ In this repo:
   `src/tray_menu.rs`, which is the default). For an app the LaunchAgent or Finder opens: `launchctl setenv
   DECO_TRAY_MENU 0`, then quit and reopen it (`launchctl unsetenv DECO_TRAY_MENU` undoes it). Other `DECO_*` variables are for scripted runs only. For a per-person flag, read the
   server's `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
+  No local flags: "Conversas ativas" (`src/convos.rs`) is on for everyone; `DECO_ACTIVE_CONVOS=0` turns it off for a
+  scripted run (the parity benches set it: the web reference has none), `=hover` holds its panel open.
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
   no branch protection, so nothing stops a red merge. cubic does not review a push that rewrites the branch: after a
   rebase or force push, start a manual review from cubic's link on the PR.
@@ -131,8 +133,8 @@ In this repo:
   with the CLI's session in `~/.vibebook/session.json`. Reads the token, never prints or writes it;
   when it is near expiry, runs `deco-chat call inbox` so the CLI refreshes it under its lock.
 - `src/main.rs`: the UI. Regions and sizes follow the web (`~/Projects/chat/web`): rail 68 px (72 on macOS: the
-  traffic lights sit over it, moved to x 8 / 29 / 50 by mac.rs, 8 pt clear of the card), sidebar 272, top bar 52, one 1 px `border` line per
-  edge (the card's outline is drawn once; panels draw no strokes of their own), doc 380, composer card. One network thread; one poller (inbox every 15 s,
+  traffic lights sit over it, moved to x 8 / 29 / 50 by mac.rs, 8 pt clear of the card, and put back there whenever AppKit lays them out again: `DECO_PROBE=traffic_lights`; the rail's top, the cube with its Conversas ativas block and all under it, sits `rail_lift` lower, 13 pt at zoom 1, so the block's rounded top starts 8 pt under the lights at any zoom), sidebar 272, top bar 52, one 1 px `border` line per
+  edge (the card's outline is drawn once; panels draw no strokes of their own), doc half of the room right of the sidebar (chat 50/50 doc, ≥ 260 doc, ≥ 320 chat) until its edge is dragged, composer card. One network thread; one poller (inbox every 15 s,
   reloads the open room only when its `last_activity` moved).
 - `src/person.rs`: posts go as the person, not as an agent. First post opens the login in the browser
   (loopback OAuth with PKCE, scope `person`; server side is decocms/chat#656). The session lives in the
@@ -172,7 +174,10 @@ In this repo:
   `/realtime`. Protocol: `docs/realtime.md`. `src/live_ui.rs` draws what only live gives (ack lines and readers' faces under messages,
   who is working, your online dot) and the rail's badges as the web's RailRoom (from /api/me: the news pill on the rail's
   edge, the turning ✻ while an agent works, the green call speaker, the red number of what waits on you there; the
-  cube carries every wait).
+  cube carries every wait). Under the cube, the DMs with something new (web RailDm, home/model.ts unreadDms: live.rs
+  `unread_dms`, not "Você", not the open one, newest first): the person's round face, the new messages (the id gap since
+  you read it, at least 1) as ds::badge's red number in its corner, a line, then the rooms; a click opens the DM, a right
+  click is its menu. nav.ts state `rail-dm`.
 - `src/cube.rs`: the rail's home cube, the web's own shader (`assets/cube.frag`, verbatim from cubeShader.ts) in a glow
   paint callback at the window's pixel density; still at rest, one turn every 6 s while an agent works in any of your
   rooms (it finishes the turn when that stops). While the cube or a ✻ turns the app repaints at 30 fps; scripted runs
@@ -188,12 +193,21 @@ In this repo:
   body, each Actions in a muted footer band, Fields in 2 equal columns, bordered table. Buttons: `setState` runs locally,
   `callTool` is shown off, else `reply`/`value`/label is your answer (`card_answer`); LinkButton `#e…`/`#doc`/`#app:room/…`
   go there, http opens the browser. `$file` loads with key `m:<id>` (as the person, like room apps).
+  A doc's ```card fence draws the same way (`native_app::doc_card`, the web's DocumentCard → cardOf; state per thread +
+  block index): the `{root, elements}` spec, or one component given flat (`{"type":"table","title","columns","rows"}`,
+  which the web's cardOf refuses and shows as code); anything else stays a code block.
   Fixtures: `bench/cards.json` (raw) and `bench/cards.stored.json` (what the server stores: regenerate with the chat
   checkout's `shared/card.ts` `cardOf` when the catalog changes); unit tests render them headless.
 - `src/composer.rs`: the web's composer. `+` menu (native open panel, `src/mac.rs`), drop on the window, ⌘V of an image
   (`mac.rs` watches ⌘V: egui-winit drops it when the clipboard has no text). Files upload at once as the person
   (`POST /api/books/<id>/files`, raw body + `x-filename`) and show as chips; the message carries their ids (`msg.files`).
-  `@par` (read_room's members + @room) and `:sho` suggestions, emoji picker. Drafts per room/thread (text + the reply,
+  `@par` and `:sho` suggestions, emoji picker. `@` lists as the web's mentionPicks: the room's people, then every agent
+  by its full form `@<handle>-<agent>` (yours "seu agent nesta sala" / "no sandbox", another person's "Ana · claude";
+  from People's `/api/books/<id>/agents` read: `callable` rows that are on + the `roster`'s agents of others with an
+  id, no webhook), then @room; a pick inserts the web's mentionInsert (`[@valls-claude](…/a/<id>)`, a person with a
+  uid `[@ana](…/u/<uid>)`, else `@handle`), and the field shows a mention link as its purple @name (no mark). Typed
+  agent full forms of the roster draw as mentions; a bare `@claude` names no agent (as the server).
+  `DECO_AGENTS_FILE=<json>` (scripted runs) gives the open room's agents read from a file (screenshots offline). Drafts per room/thread (text + the reply,
   64 at most, the oldest go: the web's draftStore) in eframe storage `composer_drafts`; a draft whose thread is gone
   shows under the composer as "Rascunhos de conversas removidas: N" → "Revisar rascunho" (Copiar / Descartar rascunho).
   Checks before a send as the web's submit: uploads done, the reply still there, ≤ 4000 characters; errors in the web's
@@ -344,6 +358,25 @@ In this repo:
   `/settings?room=<id>#cloud` in the browser), Sessão (copies the connect prompt). No agents: the room's computers with
   their switches. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
   Abrindo o Claude Code…, computador offline, desligado nesta sala). `DECO_AGENTS_OPEN=1` holds it open.
+- `src/convos.rs`: Conversas ativas (on for everyone, desktop only): on the rail, under the home cube and in one rounded block with
+  it (an open folder's look: 48 wide, rounded 16, sidebar-accent; a facet of the inbox), 3 tiles in stable slots, one
+  room each at its latest conversation that isn't done (room + thread, main counts as one and is never done; a done or
+  dismissed thread, by the Epic status in the rooms the app holds, unknown = not done, sends the tile to the room's
+  most recent other conversation, else its chat); the room on screen is among them, drawn
+  selected. Clicking or switching among them never moves a tile; a room not in them takes the least recently used
+  slot, in place (eframe storage `active_convos_slots` + the recency list `active_convos`, account data; empty slots
+  take recent rooms, then the rail's by activity). The tiles are extra: their rooms stay in their rail places. The
+  pointer entering the tiles opens a panel on that frame (no delay, no fade; it closes 150 ms after the pointer leaves
+  both, and the gap between the block and the panel): ⌘K's surface (`palette::frame`: card fill, radius 16, 1 px
+  border, with the dialog's shadow plus shadow-lg) over the sidebar, its left edge 10 into the rail (`OVERLAP`, never
+  over the block), from the block's top down to as far
+  from the window's foot (scrolls): up to 30 conversations, several threads of a room allowed, the one on screen and done ones
+  left out (a thread done while it is open drops out),
+  filled with the threads of the rooms the app holds (rooms.rs) by activity, its order fixed while it is open (rows
+  update, never move); each with its latest line on one line cut with … as the thread rows (who, when, ✻ trabalhando only on a busy room's chat or a `doing`
+  thread). No fetch of its own.
+- The sidebar foot's own row ends with the app's version, small and muted (`tray::shown_version`: the bundle's
+  CFBundleShortVersionString, else the build's), the name truncated before it; the home's foot too.
 - `src/switcher.rs`: Ctrl+Tab, the macOS ⌘Tab for rooms: hold Ctrl, Tab / Shift+Tab / arrows move, releasing Ctrl opens
   (a tap jumps back to the previous room), Esc cancels, click opens. Rooms by recency of use in this app (eframe storage
   `switcher_mru`), then by last activity. Its keys leave the raw input in `raw_input_hook`, before any widget sees them;
@@ -370,7 +403,9 @@ In this repo:
   (a tile's middle half = together, its quarters = before/after; inside an open folder's box = among its rooms) and the
   `POST /api/rail` body (the whole rail). folders.rs draws it: closed, a 36 pt tile in sidebar-accent with the first four
   rooms 2×2 (12 pt marks) and their signals summed (news pill, red number, call); open, a 48 pt block (rounded 16,
-  sidebar-accent) with the folder icon in its tint over its rooms, 200 ms open/close. Click toggles (open ids per device:
+  sidebar-accent) with the folder icon in its tint over its rooms, 200 ms open/close; open, the head shows no signals and
+  each room its own, as a loose room's (its pill on the rail's edge, outside the block: the block clips only above and
+  below, `folder_clip`, as the web's list is `overflow-visible`). Click toggles (open ids per device:
   eframe storage `rail_open`, the web's localStorage); right click: Marcar pasta como lida (`POST /api/books/<id>/read`
   each), Configurações da pasta… (name + 7 swatches → `POST /api/rail/folders/<id>`), Mover ▸ up/down, Fechar todas as
   pastas. A room's right click (room_menu.rs) has Mover ▸ up/down / each folder / Nova pasta / Tirar da pasta. Drag any tile: it
@@ -380,7 +415,8 @@ In this repo:
   (src/index.ts), so a change on the web or another device re-reads /api/me here, and vice versa. `App::rooms` is kept
   in the rail's flat order (folder rooms included: the switcher, the menu bar panel), the folders go in the `cache`
   (`folders`, serde default: an older cache or server without folders = the rail as before). `DECO_RAIL_OPEN=all` opens
-  every folder (screenshots); `bun bench/folders.ts` seeds a folder on the reference, captures web | desktop and runs
+  every folder (screenshots); `bun bench/folders.ts` seeds a folder on the reference (a person's line in its second room: news,
+  the pill on the closed folder and on that room when open), captures web | desktop and runs
   `DECO_PROBE=write_rail_folder` (drag the first lone room onto the first folder, checked on the server's /api/me).
 - `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
   TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the
@@ -403,7 +439,9 @@ In this repo:
   Rows: 66 pt, a 32 pt face, the title 13/500 (600 when unread) with its time, the last line ("Você:" with ✓✓, or
   "Name:"), at its end an amber dot when something waits on you, a red @ badge for an unread mention, a red dot when
   unread, ✓ when done; a 2 pt bar in the status color (full without tasks). Pra você = not done and you wrote, were
-  @ed, your agent wrote, or something waits on you there; order: waiting on you first, then the latest. The row's
+  @ed, your agent wrote, or something waits on you there; Todas = every thread, done ones too (the web's inboxView);
+  Done = done or dismissed. Order: the latest interaction first (inboxOrder); no paging, every row (the web has no
+  "Ver mais"). The row's
   tooltip (its title) waits 400 ms (`Tip::delay`). The room's search is here, not in the top bar.
 - DM sidebar (main.rs `dm_nav`, web app-navigation/DmNav): a DM's sidebar and the home's are the same: "Mensagens
   diretas" (+ Nova mensagem) over a rule, Caixa de entrada (selected at home, its count), "Você" (your own DM), then
@@ -413,7 +451,7 @@ In this repo:
   signal. In a DM the top bar shows the person (face + name) and only ⋮; no Doc pane. A right click on a row is the
   room menu's DM form (room_menu.rs). Not yet: the "Arquivadas" row (/api/me `archived_dms`).
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): the main thread shows a quiet "Sala principal"; a thread
-  ← (Voltar pra sala principal), its owner's face, the title 14/500, the status pill and "Marcar feito". At the end
+  ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill and "Marcar feito". At the end
   Doc (d/n) and Pessoas as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
   shadow while open) and ⋮ "Mais opções". Tooltips follow the web: a button that shows its text has none; an icon
   button's is its label; no delay except the inbox rows (400 ms).
@@ -491,11 +529,41 @@ In this repo:
   Procurar atualizações → Procurando atualizações… → Instalar atualização · deco.chat X / Atualizado (30 s, then
   Procurar again) / Não deu para ler a versão nova. Tentar de novo; Instalando atualização…; A instalação do app parou.
   Tentar de novo (setup.sh ended without replacing the app); Reabrir para concluir a atualização · deco.chat X (macOS:
-  a newer Info.plist on disk). A check without a click at start and every hour only lights the install line; 5 min
+  a newer Info.plist on disk). Where the app stages updates (updater.rs) the install line instead goes Baixando
+  atualização… N% → Verificando atualização… → Pronto · Reiniciar agora · deco.chat X (`restart`; stays until clicked,
+  or the next quit applies it; "Depois" = `later` hides the foot's card only) → Reiniciando…, or Não deu para baixar a
+  atualização. Tentar de novo. `Menu::view` (`View`) is what the foot's card and the panel draw. A check without a click at start and every hour only lights the install line; 5 min
   after setup.sh started with this app still running, it checks again. No CLI steps: on macOS the app's binary is the
   CLI, on Linux the person's npm CLI is theirs, the agents' login stays the CLI's. `DECO_TRAY_MENU=0` turns it off (the CLI's menu).
-- `src/app_update.rs`: `fetch_latest` (`GET <origin>/api/tray/latest` straight over HTTPS, 15 s, `{version}`
-  x.y.z), the install (`how`): macOS = the server's setup.sh as the CLI runs it (`setup_command`, downloaded to
+- `src/updater.rs`: the update in place (Thales, Dec 2026: "Nova versão" flashed, closed and reopened the app: setup.sh
+  killed it at once, replaced the bundle, ran its other steps and `open`ed a fresh one). Now "Instalar atualização"
+  downloads the release file of `/api/tray/latest`'s `assets` (macOS `.app.tar.gz`, Linux AppImage, Windows .msi; GitHub
+  https only, or loopback for a loopback origin) on a worker thread with its bytes counted (`Step`), checks it against
+  the release's `SHA256SUMS.txt`, unpacks it and checks the app (Info.plist version, both executables, `codesign --verify
+  --deep --strict`) into `.deco.chat-update/` beside the running app (same volume; `staged.json` keeps the version
+  across launches; a failure clears the folder, the running app is never touched). "Reiniciar agora": `apply` starts
+  this executable as a detached helper (`--apply-update <pid> <app> <staged> <previous> <window|menu-bar|no>`, main.rs
+  runs it before anything else), the app quits the normal way (eframe saves room, thread, window frame); the helper
+  waits for it and its core (`leftovers`: the app's Contents/MacOS programs except `hc`, which keeps the Claudes;
+  TERM, then KILL after 13 s), swaps the bundles in one `renamex_np(RENAME_SWAP)` (else two renames, undone on failure),
+  and opens the app with `--updated` (main.rs `updated_fade_in`: first frame at alpha 0, 180 ms fade in; `--menu-bar`
+  when the window was hidden). The old bundle waits as `previous.app` until nothing runs from it. A normal quit with a
+  version staged applies it without reopening (App::on_exit → `Tray::on_quit`; not on Windows: its .msi asks for an
+  administrator, so only on the click). Linux: rename over the AppImage, then it runs again; Windows: PowerShell waits
+  for the app, `msiexec /passive`, opens it. No place to stage (a dev build, an unwritable folder, a .deb): app_update.rs
+  as before. Scripted runs stage only with `DECO_UPDATE_APP=<a test bundle>` (`DECO_UPDATE_OPEN` replaces `open`).
+  Unit tests stage from a loopback release (progress, bad sum, Linux apply) and, on macOS, a real ad hoc signed tarball
+  into a temp "installed" app, then run the helper (waits, swaps, fake open).
+- `src/update_ui.rs`: the update's card at the sidebar's foot (room, DM and home feet: `panels::home_foot`,
+  `update_space`) and the panel's bar under its update line: "Nova versão" (lime), the download (48 pt like the others: title and
+  %, a slim lime bar; size unknown: the empty track and the MB counting), "Pronto · Reiniciar agora" (a ✓ tile,
+  "Depois" on the right), "Reiniciando…", "Não deu para baixar · Tentar de novo". Calm: no sprite, nothing animates on
+  its own, no frames of its own (only the download's progress wakes the app; a test checks no state asks for a
+  repaint). The capybara that walked on the bar (1.11.32) was removed: "não ficou legal" (Thales). `DECO_UPDATE_DEMO=offer|downloading[:0.42]|verifying|ready|later|failed|applying|flow`
+  draws a state with nothing downloaded (`flow`: a 10 s loop); `DECO_SCREENSHOTS=<n>` with `{n}` in DECO_SCREENSHOT
+  takes n pictures 100 ms apart (frames of an animation).
+- `src/app_update.rs`: `fetch_release` (`GET <origin>/api/tray/latest` straight over HTTPS, 15 s, `{version, assets}`
+  x.y.z), the install where nothing is staged (`how`): macOS = the server's setup.sh as the CLI runs it (`setup_command`, downloaded to
   a file first, plus curl time limits so "Instalando…" can't hang), detached with `setsid` (setup.sh kills every process under the app's Contents/MacOS), the PATH of
   `agent_path` (the CLI's agentDirs), `DECO_CHAT_APP` = the installed app (`owner_app`, else empty), output in
   `<cli home>/app-update.log` (emptied, then `== <time> app X -> Y: <command>` … `exit N`), `app-updated.json` {to, at}
@@ -617,10 +685,52 @@ In this repo:
   setup and MCP Apps bridge as the pane (displayMode `inline`); bridge calls find their app by opening (`web_app`).
   One webview per name (a second marker of the same app is a button); a frame that doesn't lay it out (room or thread
   changed, pane closed, editing, an app in the pane) drops the webview and keeps the HTML (`sweep_doc_apps`, `park`).
-  "▶ Abrir" stays only when fetching or building the embed fails. Bench states `docapp-light`/`docapp-dark`. A doc with
-  dashboards or embedded apps gets half the window (up to 720 pt). Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
+  Kept apps (doc's, the pane's room app; the room `stash` too) are stamped with the id of the room's newest
+  `apps/<name>.json|html` when they load (`App::app_files`, from the live state's `files` + `fileAdd`: `Extra::files`);
+  a room state with another id (a re-upload) drops the doc's one (it loads anew, webview rebuilt) and reopens the pane's
+  (`reload_changed_apps`, no request of its own). Not live (/mcp polling): no file list, so no reload until reopened.
+  "▶ Abrir" stays only when fetching or building the embed fails. Bench states `docapp-light`/`docapp-dark`. Every doc, with
+  dashboards or embedded apps too, opens at half the room. Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
+- Calls (phase 1: join and leave a room's call, two-way audio, mute), as the web's web/features/call against the same
+  server: decocms/chat's `/api/books/<id>/call/{join,tracks,answer,close,leave}` as the person (src/calls.ts: the Worker
+  holds the Cloudflare Realtime SFU's secret), the room's `call` event (`/realtime` live, for the rooms shown and the
+  call you are in), `call.get` (every 30 s and after a reconnect/resync while in a call) and the commands `call.mute`,
+  `call.beat` (every 30 s: the room drops a session silent for 150 s), `call.usage`, `call.leave`. Who: /api/me
+  `flags.calls` (decocms/chat `NATIVE_CALLS`, off by default; missing = off), or `DECO_CALLS=1` in a scripted run.
+  `src/call/mod.rs` (always built): the event read leniently, the view, session.ts's `planTracks` and `withDtx`.
+  `src/call/api.rs`: the routes (`Api` trait; `Http` over person.rs). `src/call/hub.rs`: the app's one call (it outlives
+  the room on screen; joining another room's call leaves the first) and session.ts's state machine (join: mic, room
+  session, PeerConnection, push the mic with DTX asked and 32 kbps, then in: mute + beat said, sync pulls the others'
+  `mic` and `screenaudio`; a pulled track the SFU didn't give is asked again in 3 s; the room no longer listing your
+  session = dropped; an epoch drops late steps; leave = the route, else `call.leave`), on a thread of its own, with
+  the commands on an ordered sender thread; libwebrtc's callbacks only send it a message. Its tests run it against a
+  loopback stand-in of the routes in every CI build. `src/call/media.rs` (cargo feature `calls`): LiveKit's `libwebrtc`
+  crate (Google libwebrtc; no LiveKit server): STUN `stun.cloudflare.com:3478`, the default microphone and output
+  through the platform ADM with AEC/NS/AGC on; macOS asks the microphone permission (AVCaptureDevice; Info.plist's
+  NSMicrophoneUsageDescription in bundle.sh), refused or no input device = the "Não consegui usar o microfone." card with
+  "Libere o acesso em Ajustes do Sistema" (Windows: Configurações). Scripted runs never open a device: the voice is
+  `DECO_CALL_AUDIO=<16-bit WAV>` (looped) or silence, nothing is played. `src/call_ui.rs`: the top bar's phone
+  ("Iniciar chamada" / "Ligar para {name}" after the tabs while the call is empty; the green phone with the count before
+  them, "Entrar na call: …" / "Voltar para a call"), the sidebar's "Na call · n" row with faces and "Entrar na call"
+  above the threads (not in a DM), and the panel over the foot (Na call / Conectando… / Reconectando…, where, Sair da
+  call, the microphone, who is in it), or what ended the call. Built without the feature, a join opens the room in the
+  browser. Quitting hangs up (3 s at most). `DECO_CALL_DEMO=joining|in|muted|reconnecting|mic|failed|dropped` draws a
+  call with no call (screenshots). `deco-chat-desktop call-engine` builds an SFU-shaped PeerConnection and prints its
+  offer; `examples/call_loopback.rs` connects two in one process (tone or `--wav`; the real mic only with `--mic`; `--apm`).
+  Build: `scripts/webrtc.sh <target>` fetches the prebuilt libwebrtc of the locked crate (livekit/rust-sdks
+  `webrtc-a545de4`) and checks its pinned SHA-256; give its path as `LK_CUSTOM_WEBRTC` (else webrtc-sys downloads it
+  unchecked). `build.rs` adds `-ObjC` on macOS; Windows needs `RUSTFLAGS=-C target-feature=+crt-static`; Linux clang ≥ 21
+  (`CC`/`CXX`) and glib headers. `.github/workflows/calls.yml` tests and builds it on the three systems; release.yml
+  has the same steps behind `CALLS: "false"` (releases ship without it until it is done; `APP_FEATURES=calls` for
+  bundle.sh / package.sh). `bun bench/call.ts` (needs `DECO_BENCH_SFU_APP_ID` / `DECO_BENCH_SFU_TOKEN`, else it says
+  SKIP): the web (ana, a WAV for a mic) and this app (bia, `DECO_PROBE=write_call_audio`) in one call, each must hear the
+  other; mute and Sair checked on `call.get`.
 
 ## Known limits (v0.1)
+- Update in place (updater.rs): verified end to end on macOS with two local bundles (1.11.31 → 1.11.99 from a loopback
+  release: download, sum, codesign, staged, restart, swap, reopened on the new version saying "Atualizado"), never
+  between two published releases; the first release that has it still updates into it the old way (setup.sh). The
+  Windows .msi and Linux AppImage apply paths compile and the AppImage rename is unit-tested; neither was run by hand.
 - Without a person session reads go through `/mcp` with the CLI session (40 newest messages, no receipts/acks/presence).
 - Live transport (`/realtime` + `/api/rpc`, docs/realtime.md): no fallback to the old room sockets when the core turns
   the data flow off (`DATAFLOW_WSME=off`: `/api/rpc` answers 404): the open room is not read, says so after 3 tries and
@@ -670,6 +780,11 @@ In this repo:
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
   is not there, and the web's foot is an accordion now (the desktop keeps its popover).
 - Dates ("Hoje", weekdays) stay Portuguese.
+- Calls (phase 1, feature `calls`, off in releases): audio only (no camera, screen, stage, recording consent, ringing,
+  hold music, transcript or the call lines' "Entrar": PR #57 draws the call lines); default devices only (no picker, no
+  device change mid-call); "Voltar para a call" opens the call's room (no stage); a call always starts recorded where the
+  room records (no "Call sem gravar"); libwebrtc giving up on the connection ends the call (the web keeps it until the
+  room drops it); the bench needs an SFU app's credentials, so CI checks the engine and the state machine, not a real call.
 - Emoji in text: a sequence the font draws as several glyphs (👨‍👩‍👧, 🇧🇷) is drawn one emoji wide and the rest of its
   line slides left, but wrapping, the caret and selection keep the font's wider spacing after it; emoji in code
   spans are sized from Inter's metrics (a few % off).
@@ -742,6 +857,8 @@ HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO
 # DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|Escape…>,text:<s>,wait:<n>
 #   + DECO_SCREENSHOT=…: the state as the last step leaves it (taken then: a 2.4 s notice is still up), to compare with the web's (targets are `hits` names, e.g. home_tab_tasks, home_card_0,
 #   rail_room_<title>); DECO_PROBE=write_steps does the same and its writes go out (local DECO_ORIGIN only)
+HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 DECO_PROBE=traffic_lights cargo run  # macOS: resize, zoom,
+#   unzoom, move; the traffic lights must stay at x 8 / 29 / 50 between frames (no account, no room)
 DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
 DECO_DS_GALLERY=1 DECO_THEME=dark DECO_SCREENSHOT=/tmp/ds.png cargo run  # the design system: tokens, radius, type, spacing, tooltip (1440×900)
 DECO_DS_GALLERY=components DECO_SCREENSHOT=/tmp/c.png cargo run  # the primitives: button, icon button, menu, context menu, popover, input, textarea, dialog
@@ -771,6 +888,11 @@ LANG=en_US.UTF-8 cargo run                            # English UI (pt-BR when t
 DECO_ORIGIN=http://127.0.0.1:8797 DECO_NO_BROWSER=1 cargo run -- post-me …  # against a local chat Worker
 DECO_PERSON_FILE=/tmp/p.json DECO_ORIGIN=… cargo run   # live as the person from that file session
 DECO_LIVE=0 cargo run                                  # force /mcp polling
+cargo run --release --features calls --example call_loopback -- --secs 15 --apm   # calls spike: two peers, audio + APM
+DECO_CALL_DEMO=in DECO_THEME=dark HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 \
+  DECO_ROOM=x DECO_SKELETON=1 DECO_SCREENSHOT=/tmp/call.png cargo run     # the call panel with no call (joining|in|muted|mic…)
+LK_CUSTOM_WEBRTC=$(scripts/webrtc.sh aarch64-apple-darwin) cargo run --features calls   # with the call engine
+cargo test --features calls                           # + the engine's own tests (two PeerConnections, a file's voice)
 cargo test
 ```
 Keep `cargo build` warning-free and `cargo test` green.

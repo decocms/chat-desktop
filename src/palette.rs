@@ -15,6 +15,11 @@ use egui::{Align2, FontId, Frame, Key, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
+/// ⌘K's surface: `card` fill, radius 16, one 1 px `border`. Conversas ativas' panel (convos.rs) wears it too.
+pub fn frame(p: &Palette) -> Frame {
+    Frame::new().fill(p.card).corner_radius(radius::SURFACE).stroke(Stroke::new(1.0, p.border))
+}
+
 #[derive(Default)]
 pub struct Search {
     pub open: bool,
@@ -261,7 +266,7 @@ impl App {
         let mut retry = false;
         let modal = egui::Modal::new(egui::Id::new("palette"))
             .area(area)
-            .frame(Frame::new().fill(p.card).corner_radius(radius::SURFACE).stroke(Stroke::new(1.0, p.border)))
+            .frame(frame(p))
             .show(ctx, |ui| {
                 ui.set_width(w);
                 ui.spacing_mut().item_spacing = Vec2::ZERO;

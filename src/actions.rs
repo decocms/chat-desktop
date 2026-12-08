@@ -94,6 +94,23 @@ pub fn message_link(origin: &str, room: &str, thread: Option<&str>, id: i64) -> 
 }
 
 /// A random id of `n` hex digits (a thread id is 8, a send's client_id 16).
+/// Items of `widths` in rows of `max` with `gap` between them, as CSS flex-wrap: each row takes what fits, an item
+/// wider than `max` gets a row of its own.
+fn wrap_rows(widths: &[f32], max: f32, gap: f32) -> Vec<std::ops::Range<usize>> {
+    let (mut rows, mut start, mut x) = (vec![], 0, 0.0);
+    for (k, w) in widths.iter().enumerate() {
+        if k > start && x + gap + w > max {
+            rows.push(start..k);
+            (start, x) = (k, 0.0);
+        }
+        x += if k > start { gap } else { 0.0 } + w;
+    }
+    if start < widths.len() {
+        rows.push(start..widths.len());
+    }
+    rows
+}
+
 fn hex_id(n: usize) -> String {
     crate::random_bytes(n.div_ceil(2)).iter().map(|x| format!("{x:02x}")).collect::<String>()[..n].to_string()
 }
@@ -792,44 +809,62 @@ impl App {
         let picked: Vec<String> = answer.as_ref().map(|a| display_text(&a.text).split(" · ").map(String::from).collect()).unwrap_or_default();
         let selected = self.acts.picks.get(&m.id).cloned().unwrap_or_default();
         let mut click = None;
-        ui.horizontal_wrapped(|ui| {
+        let mut labels: Vec<(i32, String)> = options.iter().cloned().enumerate().map(|(i, o)| (i as i32, o)).collect();
+        if answer.is_none() && actionable {
+            labels.push((-1, tr("Outro…").into()));
+        } else if answer.is_some() && !options.iter().any(|o| picked.contains(o)) {
+            labels.push((-2, tr("Outro").into()));
+        }
+        let ons: Vec<bool> = labels.iter().map(|(i, l)| if answer.is_some() { picked.contains(l) || *i == -2 } else { selected.contains(i) }).collect();
+        // the web's flex-wrap: buttons in rows within the message, a label wider than it wraps (whitespace-pre-wrap).
+        // egui's horizontal_wrapped never wraps a Frame (it is painted where the row's cursor is), so the rows are ours.
+        let (row_w, chrome, check_w) = (ui.available_width(), 26.0, 18.0); // margin 12 + stroke 1 a side; ✓ 14 + 4
+        let widths: Vec<f32> = labels
+            .iter()
+            .zip(&ons)
+            .map(|((i, l), on)| {
+                let text = ui.painter().layout_no_wrap(l.clone(), egui::FontId::proportional(14.0), p.foreground).size().x;
+                chrome + text + if *on && *i != -1 { check_w } else { 0.0 } + 1.0 // + 1: the label's own rounding
+            })
+            .collect();
+        ui.scope(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            let mut labels: Vec<(i32, String)> = options.iter().cloned().enumerate().map(|(i, o)| (i as i32, o)).collect();
-            if answer.is_none() && actionable {
-                labels.push((-1, tr("Outro…").into()));
-            } else if answer.is_some() && !options.iter().any(|o| picked.contains(o)) {
-                labels.push((-2, tr("Outro").into()));
-            }
-            for (i, label) in labels {
-                let on = if answer.is_some() { picked.contains(&label) || i == -2 } else { selected.contains(&i) };
-                let (fg, fill) = if on { (p.primary_fg, p.primary) } else if actionable || answer.is_some() { (p.foreground, p.background) } else { (p.muted_fg, p.background) };
-                let r = Frame::new()
-                    .stroke(Stroke::new(1.0, if on { p.primary } else { p.input }))
-                    .fill(fill)
-                    .corner_radius(radius::CONTROL)
-                    .inner_margin(Margin::symmetric(12, 6))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            if on && i != -1 {
-                                icons::icon(ui, Icon::Check, 14.0, fg);
-                            }
-                            ui.label(RichText::new(&label).size(14.0).color(fg));
-                        });
-                    })
-                    .response
-                    .rect;
-                // a stable id: a picked option grows a ✓, which would shift the auto ids between press and release
-                let r = ui.interact(r, egui::Id::new(("choice", m.id, i)), if actionable { Sense::click() } else { Sense::hover() });
-                if i >= 0 && actionable {
-                    self.hits.insert(format!("choice_{i}"), r.rect);
-                }
-                if r.hovered() && actionable && !on {
-                    ui.painter().rect_filled(r.rect, radius::CONTROL, p.accent.gamma_multiply(0.5));
-                }
-                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && actionable {
-                    click = Some((i, !on));
-                }
+            for row in wrap_rows(&widths, row_w, 8.0) {
+                ui.horizontal(|ui| {
+                    for k in row {
+                        let ((i, label), on) = (&labels[k], ons[k]);
+                        let i = *i;
+                        let (fg, fill) = if on { (p.primary_fg, p.primary) } else if actionable || answer.is_some() { (p.foreground, p.background) } else { (p.muted_fg, p.background) };
+                        let r = Frame::new()
+                            .stroke(Stroke::new(1.0, if on { p.primary } else { p.input }))
+                            .fill(fill)
+                            .corner_radius(radius::CONTROL)
+                            .inner_margin(Margin::symmetric(12, 6))
+                            .show(ui, |ui| {
+                                ui.set_max_width(row_w - chrome);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    if on && i != -1 {
+                                        icons::icon(ui, Icon::Check, 14.0, fg);
+                                    }
+                                    ui.add(egui::Label::new(RichText::new(label).size(14.0).color(fg)).wrap());
+                                });
+                            })
+                            .response
+                            .rect;
+                        // a stable id: a picked option grows a ✓, which would shift the auto ids between press and release
+                        let r = ui.interact(r, egui::Id::new(("choice", m.id, i)), if actionable { Sense::click() } else { Sense::hover() });
+                        if i >= 0 && actionable {
+                            self.hits.insert(format!("choice_{i}"), r.rect);
+                        }
+                        if r.hovered() && actionable && !on {
+                            ui.painter().rect_filled(r.rect, radius::CONTROL, p.accent.gamma_multiply(0.5));
+                        }
+                        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && actionable {
+                            click = Some((i, !on));
+                        }
+                    }
+                });
             }
         });
         if let Some((i, checked)) = click {
@@ -1216,6 +1251,16 @@ pub fn probe_script(name: &str) -> Vec<Step> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn choices_wrap_into_rows_within_the_message() {
+        // two long options and Outro… in a 400 pt column: one a row, Outro… fits after the second
+        assert_eq!(wrap_rows(&[300.0, 250.0, 70.0], 400.0, 8.0), [0..1, 1..3]);
+        // all short: one row; one wider than the column: a row of its own
+        assert_eq!(wrap_rows(&[100.0, 100.0, 100.0], 400.0, 8.0), [0..3]);
+        assert_eq!(wrap_rows(&[50.0, 900.0, 50.0], 400.0, 8.0), [0..1, 1..2, 2..3]);
+        assert_eq!(wrap_rows(&[], 400.0, 8.0), [] as [std::ops::Range<usize>; 0]);
+    }
 
     #[test]
     fn message_links_as_the_web() {

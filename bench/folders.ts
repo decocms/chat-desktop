@@ -26,7 +26,8 @@ const browser = await chromium.launch({ args: ["--use-fake-device-for-media-stre
 const PT = { locale: "pt-BR", timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone };
 const ctx0 = await browser.newContext(PT);
 await ctx0.addCookies([{ name: "vb_lang", value: "pt", url: base }]);
-const { newRoom, commands, agentToken, agent, writeHome } = seeder(base, ctx0.pages()[0] ?? (await ctx0.newPage()));
+const page0 = ctx0.pages()[0] ?? (await ctx0.newPage());
+const { newRoom, commands, agentToken, agent, writeHome } = seeder(base, page0);
 const post = async (p: string, body: unknown) => {
   const r = await fetch(base + p, { method: "POST", headers: { origin: base, "content-type": "application/json" }, body: JSON.stringify(body) });
   if (!r.ok) throw new Error(`${p} ${r.status} ${await r.text()}`);
@@ -45,6 +46,22 @@ await post(`/api/rail/folders/${FOLDER}`, { name: "Clientes", tint: "blue" });
 const token = await agentToken();
 // an agent line in the folder's first room: the folder's muted news pill
 await agent(token, "post", { room_id: inFolder[0], thread: "main", text: "Feito." }).catch(() => {});
+// a person's line in the second one (bia, through the local Worker's dev_as cookie): news from people, the strong pill.
+// Open, each room inside shows its own pill on the rail's edge (the folder's head then shows none, as on the web).
+const BIA = "bia@example.test";
+await post(`/api/books/${inFolder[1]}/members`, { email: BIA });
+const asBia = { origin: base, "content-type": "application/json", cookie: `dev_as=${BIA}` };
+const yes = await fetch(`${base}/api/books/${inFolder[1]}/invite`, { method: "POST", headers: asBia, body: JSON.stringify({ yes: true }) });
+if (!yes.ok) throw new Error(`${BIA} joining: ${yes.status}`);
+// ana leaves the room first (her seeding page had it open, room.here lasts 75 s): a line is read for everyone with the
+// room open (Book.readOnPost)
+await page0.goto("about:blank");
+await fetch(`${base}/api/rpc`, { method: "POST", headers: { origin: base, "content-type": "application/json" },
+  body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "room.here", params: { room: inFolder[1], here: false } }) });
+const ctxBia = await browser.newContext(PT);
+await ctxBia.addCookies([{ name: "dev_as", value: BIA, url: base }]);
+await seeder(base, await ctxBia.newPage()).commands(inFolder[1], [say("main", "Oi Ana, olha aqui.")]);
+await ctxBia.close();
 const person = (await agentToken("person offline_access").catch(() => null)) ?? { access_token: token };
 const home = join(OUT, ".home");
 const personFile = writeHome(home, token, person);
@@ -68,7 +85,7 @@ async function web(theme: "light" | "dark", open: boolean) {
 }
 async function run(env: Record<string, string>, ms = 60000) {
   const p = Bun.spawn([BIN], {
-    env: { ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: room, DECO_SIZE: `${W}x${H}`, ...env },
+    env: { ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", DECO_ACTIVE_CONVOS: "0", VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: room, DECO_SIZE: `${W}x${H}`, ...env },
     stdout: "pipe", stderr: "pipe",
   });
   const t = setTimeout(() => p.kill(), ms);

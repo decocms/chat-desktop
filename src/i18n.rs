@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
+    ("ocultar", "hide"),
     // composer: unsent messages, errors, drafts (web composer/model.ts composerError, Message.svelte, OrphanDrafts)
     // composer: the formatting shortcuts' hints (markdownShortcuts.ts shortcutHints) and an upload's retry
     ("Negrito", "Bold"),
@@ -23,6 +24,9 @@ const TABLE: &[(&str, &str)] = &[
     ("A sala não confirmou o envio.", "The room didn't confirm the message."),
     ("Você não tem acesso a esta sala.", "You don't have access to this room."),
     ("Sem conexão. Seu rascunho foi mantido.", "No connection. Your draft was kept."),
+    ("Sem conexão com o servidor. Tente de novo.", "Can't reach the server. Try again."),
+    ("Sem conexão com o servidor", "Can't reach the server"),
+    ("Não consegui abrir a sala. Tentando de novo…", "Couldn't open the room. Trying again…"),
     ("A mensagem pode ter no máximo 4000 caracteres.", "A message can have at most 4000 characters."),
     ("Anexe no máximo 10 arquivos por mensagem.", "Attach at most 10 files per message."),
     ("Espere os anexos terminarem ou remova-os.", "Wait for the attachments to finish or remove them."),
@@ -158,6 +162,15 @@ const TABLE: &[(&str, &str)] = &[
     ("Não deu para ler a versão nova", "Could not read the newest version"),
     ("A instalação do app parou", "The app install stopped"),
     ("Reabrir para concluir a atualização", "Reopen to finish the update"),
+    // the update in place (updater.rs, update_ui.rs)
+    ("Baixando atualização…", "Downloading update…"),
+    ("Verificando atualização…", "Checking update…"),
+    ("Pronto · Reiniciar agora", "Ready · Restart now"),
+    ("Reiniciando…", "Restarting…"),
+    ("Volta na mesma sala", "Back in the same room"),
+    ("Depois", "Later"),
+    ("Não deu para baixar", "Couldn't download"),
+    ("Não deu para baixar a atualização", "Couldn't download the update"),
     ("Sair da conta", "Sign out"),
     // shell
     ("Carregando…", "Loading…"),
@@ -204,6 +217,7 @@ const TABLE: &[(&str, &str)] = &[
     ("um agente está trabalhando", "an agent is working"),
     ("Na call: {names}", "Call: {names}"),
     ("{n} esperando você", "{n} waiting for you"),
+    ("{name}: {n} mensagens novas", "{name}: {n} new messages"),
     ("mensagens novas de pessoas", "new messages from people"),
     ("só agents escreveram", "only agents posted"),
     ("um agent está trabalhando aqui", "an agent is working here"),
@@ -212,6 +226,9 @@ const TABLE: &[(&str, &str)] = &[
     ("Tema escuro", "Dark theme"),
     // notifications (notify.rs; the web's Settings → Dispositivo and the server's push titles, src/book.ts)
     ("Notificações", "Notifications"),
+    ("Conversas ativas", "Active conversations"),
+    ("Abra para carregar", "Open it to load"),
+    ("Thread", "Thread"),
     ("Banners", "Banners"),
     ("Som", "Sound"),
     ("Número no Dock", "Number on the Dock"),
@@ -409,9 +426,12 @@ const TABLE: &[(&str, &str)] = &[
     ("Enviar", "Send"),
     ("Enviando…", "Sending…"),
     ("Remover anexo", "Remove attachment"),
+    ("Remover trecho", "Remove passage"),
     ("Pronto", "Ready"),
     ("Mencionar alguém", "Mention someone"),
     ("todos na sala", "everyone in the room"),
+    ("seu agent nesta sala", "your agent in this room"),
+    ("seu agent no sandbox", "your agent in the sandbox"),
     ("Tipo de arquivo não aceito.", "File type not accepted."),
     ("Arquivo grande demais.", "File too large."),
     ("Entre para enviar arquivos.", "Sign in to send files."),
@@ -621,6 +641,11 @@ const TABLE: &[(&str, &str)] = &[
     ("Ciente", "Got it"),
     ("Concluir", "Complete"),
     ("Desfazer", "Undo"),
+    // a sidebar thread's ✓ (all its tasks done, or on hover) and reopen (web ThreadMenu.svelte, Sidebar.svelte toggleDone)
+    ("Marcar como done", "Mark as done"),
+    ("Reabrir thread", "Reopen thread"),
+    ("Thread marcada como feita", "Thread marked as done"),
+    ("Thread reaberta", "Thread reopened"),
     ("1 pedido resolvido", "1 ask resolved"),
     ("{n} pedidos resolvidos", "{n} asks resolved"),
     ("Nada esperando você.", "Nothing waiting on you."),
@@ -685,6 +710,33 @@ const TABLE: &[(&str, &str)] = &[
     ("Nenhuma aba aberta.", "No tab is open."),
     ("Só visualização: a janela do Chrome continua neste computador.", "View only: the Chrome window stays on this computer."),
     ("Ver o browser do agent", "See the agent's browser"),
+    // a room's call (web features/call: CallControls, CallSidebarRow, CallPanel; session.ts's errors)
+    ("Iniciar chamada", "Start a call"),
+    ("Ligar para {name}", "Call {name}"),
+    ("Iniciar call", "Start call"),
+    ("Voltar para a call", "Back to the call"),
+    ("Entrar na call: {people}", "Join the call: {people}"),
+    ("Na call · {n}", "In the call · {n}"),
+    ("Entrar na call", "Join call"),
+    ("Na call", "In the call"),
+    ("Conectando…", "Connecting…"),
+    ("Reconectando…", "Reconnecting…"),
+    ("Sair da call", "Leave call"),
+    ("Ativar o microfone", "Unmute microphone"),
+    ("Silenciar o microfone", "Mute microphone"),
+    ("Não consegui usar o microfone.", "Could not use the microphone."),
+    ("A call falhou.", "The call failed."),
+    ("Você saiu da call (a conexão caiu ou você entrou em outro lugar).", "You left the call (the connection dropped or you joined somewhere else)."),
+    ("Libere o acesso em Ajustes do Sistema", "Allow access in System Settings"),
+    ("Libere o acesso nas Configurações do Windows", "Allow access in Windows Settings"),
+    // a mention's card (decocms/chat web/features/profile/copy.ts)
+    ("Tokens gastos", "Tokens spent"),
+    ("Deploys", "Deploys"),
+    ("Mensagens", "Messages"),
+    ("Limites batidos", "Limits hit"),
+    ("Ver perfil", "View profile"),
+    ("Mandar mensagem", "Send a message"),
+    ("de @{owner}", "by @{owner}"),
 ];
 
 pub fn english() -> bool {

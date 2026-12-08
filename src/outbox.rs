@@ -117,6 +117,14 @@ pub fn error_text(error: &str) -> String {
     }
 }
 
+/// An error for the screen: a network failure (reqwest's "error sending request for url (…): operation timed out", a
+/// socket's IO error) in words, anything else as it came.
+pub fn readable(e: String) -> String {
+    const NET: &[&str] = &["error sending request", "timed out", "dns error", "failed to lookup address", "connection refused", "connection reset", "tcp connect error", "network is unreachable", "io error", "status server error"];
+    let low = e.to_lowercase();
+    if NET.iter().any(|n| low.contains(n)) { tr("Sem conexão com o servidor. Tente de novo.").to_string() } else { e }
+}
+
 /// An upload's error on its card (AttachmentCards.svelte, composerError): "timeout" is the upload's own words there.
 pub fn upload_error_text(error: &str) -> String {
     match error {
@@ -309,6 +317,14 @@ impl Outbox {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn network_errors_read_as_words() {
+        let raw = "/api/me: error sending request for url (https://chat.decocms.com/api/me): operation timed out".to_string();
+        let shown = super::readable(raw);
+        assert!(!shown.contains("error sending request") && !shown.contains("http"), "{shown}");
+        assert_eq!(super::readable("sala: Room is full".into()), "sala: Room is full");
+    }
+
     use super::*;
     use crate::i18n::tr;
 
