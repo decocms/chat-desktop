@@ -3,7 +3,7 @@
 //! then main.rs judges the app's state and prints `{"probe":…,"pass":…,"detail":…}` and exits.
 //! Targets come from `hits`: rects the UI records under stable names while it draws.
 
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, TouchPhase, Vec2, vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, TouchPhase, Vec2, pos2, vec2};
 use std::collections::HashMap;
 
 pub type Hits = HashMap<String, Rect>;
@@ -171,6 +171,9 @@ impl Probe {
             "doc_toggle_button" => at("doc_toggle").map(click),
             "thread_back_button" => at("thread_back").map(click),
             "messages_scroll" => messages.map(|m| wheel(m, vec2(0.0, 600.0))),
+            // the wheel over the chat's side margins (outside the message column) scrolls it too
+            "messages_scroll_left" => hits.get("chat_panel").zip(messages).map(|(r, m)| wheel(pos2(r.left() + 4.0, m.y), vec2(0.0, 600.0))),
+            "messages_scroll_right" => hits.get("chat_panel").zip(messages).map(|(r, m)| wheel(pos2(r.right() - 4.0, m.y), vec2(0.0, 600.0))),
             // up past the first loaded message: the live list asks the socket for the page before it
             "older_on_scroll" => messages.map(|m| [wheel(m, vec2(0.0, 30000.0)), vec![vec![]; 4], wheel(m, vec2(0.0, 30000.0))].concat()),
             "composer_enter_sends" => at("composer").map(|c| {
