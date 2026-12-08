@@ -1802,6 +1802,7 @@ impl App {
                         }
                     }
                     self.rooms = rooms;
+                    room_menu::settle_stars(&mut self.room_menu.stars, &self.rooms);
                     if reload {
                         if let Some(id) = self.room_id.clone() {
                             self.tx.send(Cmd::Room(id)).ok();
@@ -4253,8 +4254,12 @@ impl App {
                     ui.painter().rect_filled(head, radius::MD, p.sidebar_accent);
                 }
                 let icon = self.rooms.iter().find(|x| x.room_id == room.room_id).and_then(|x| x.icon).map(|v| (room.room_id.as_str(), v));
-                // share (web room-sidebar/RoomShareMenu): a menu with "Copiar link" and "Editar sala"
-                let share = egui::Rect::from_center_size(pos2(r - 16.0, head.center().y), Vec2::splat(28.0));
+                // the star (web FavoriteStar), rightmost: the room in or out of your Favoritos; only on a room of yours
+                let listed = self.rooms.iter().find(|x| x.room_id == room.room_id);
+                let starred = listed.map(|x| room_menu::is_favorite(x, self.room_menu.stars.get(&x.room_id).copied()));
+                let star = egui::Rect::from_center_size(pos2(r - 16.0, head.center().y), Vec2::splat(28.0));
+                // share (web room-sidebar/RoomShareMenu), left of the star: a menu with "Copiar link" and "Editar sala"
+                let share = star.translate(vec2(if starred.is_some() { -28.0 } else { 0.0 }, 0.0));
                 if room.title.is_empty() {
                     let c = skeleton::ink(ui.ctx(), p);
                     ui.painter().rect_filled(egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), radius::SM, c);
@@ -4294,7 +4299,24 @@ impl App {
                     self.hits.insert("room_share_edit".into(), e.rect);
                     edit = e.clicked();
                 });
-                if edit {
+                let mut star_clicked = false;
+                if let Some(on) = starred {
+                    let (glyph, tip) = room_menu::star_look(on);
+                    let st = ui.interact(star, egui::Id::new("room_favorite"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    self.hits.insert("room_favorite".into(), star);
+                    let st = st.ds_tip(Tip::new(i18n::tr(tip)));
+                    if st.hovered() {
+                        ui.painter().rect_filled(star, radius::SM, p.sidebar_accent);
+                    }
+                    // text-warning when on (filled), muted otherwise
+                    let ink = if on { p.warning } else if st.hovered() { p.foreground } else { p.muted_fg };
+                    icons::paint(ui.painter(), star, glyph, 16.0, ink);
+                    star_clicked = st.clicked();
+                }
+                if star_clicked {
+                    let id = room.room_id.clone();
+                    self.toggle_favorite(&id);
+                } else if edit {
                     let id = room.room_id.clone();
                     self.ask_edit(&id);
                 } else if h.clicked() && !s.clicked() {

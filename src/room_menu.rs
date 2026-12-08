@@ -22,6 +22,7 @@ use crate::theme::Palette;
 use crate::{App, Cmd, avatar};
 use egui::{Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// The menu's width (`w-56`).
@@ -40,6 +41,9 @@ pub struct RoomMenuUi {
     pub hold: Option<(String, String)>,
     /// The rail's 📖 asked `/guide`, not answered yet.
     guide_wait: bool,
+    /// Stars clicked that /api/me doesn't show yet (web rooms/session `starred`): room → on. The star shows them at
+    /// once; /api/me agreeing drops them (`settle_stars`), a refusal drops them all (the star goes back).
+    pub stars: HashMap<String, bool>,
 }
 
 impl RoomMenuUi {
@@ -125,6 +129,22 @@ pub fn icon_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(png.into_inner())
 }
 
+/// Whether a room is in your Favoritos (web home/model isFavorite): a star clicked and not confirmed yet wins over
+/// /api/me's `favorite_at`.
+pub fn is_favorite(r: &RoomRef, pending: Option<bool>) -> bool {
+    pending.unwrap_or(r.favorite_at.is_some())
+}
+
+/// /api/me came: the stars it now shows as clicked are confirmed, and a room no longer listed drops its star.
+pub fn settle_stars(stars: &mut HashMap<String, bool>, rooms: &[RoomRef]) {
+    stars.retain(|id, on| rooms.iter().find(|r| r.room_id == *id).is_some_and(|r| r.favorite_at.is_some() != *on));
+}
+
+/// The star's icon and tooltip (web FavoriteStar): filled with "Tirar dos favoritos" when on.
+pub fn star_look(on: bool) -> (Icon, &'static str) {
+    if on { (Icon::StarFilled, "Tirar dos favoritos") } else { (Icon::Star, "Favoritar sala") }
+}
+
 /// How long the share menu's "Copiar link" shows ✓ "Copiado" (web RoomShareMenu: 1.5 s).
 pub const SHARE_COPIED_SECS: f64 = 1.5;
 
@@ -207,6 +227,16 @@ impl App {
         self.person_write("room_read", id.clone(), move |pe| pe.api_post(&format!("/api/books/{id}/read"), json!({})));
     }
 
+    /// The star on the room's name (web FavoriteStar): the room joins or leaves your Favoritos, `POST
+    /// /api/books/<id>/favorite {favorite}`. The star changes at once (`stars`).
+    pub(crate) fn toggle_favorite(&mut self, id: &str) {
+        let Some(r) = self.rooms.iter().find(|r| r.room_id == id) else { return };
+        let on = !is_favorite(r, self.room_menu.stars.get(id).copied());
+        self.room_menu.stars.insert(id.to_string(), on);
+        let id = id.to_string();
+        self.person_write("room_favorite", format!("{id} {on}"), move |pe| pe.api_post(&format!("/api/books/{id}/favorite"), json!({ "favorite": on })));
+    }
+
     /// "Editar sala…": its dialog; a room that isn't open opens first, as the web's (then the dialog, once `/realtime` is up).
     pub(crate) fn ask_edit(&mut self, id: &str) {
         if self.room_id.as_deref() != Some(id) || self.nav.home {
@@ -263,6 +293,13 @@ impl App {
                 // refused (403, no network): the rail goes back to the tint it had
                 if let (true, Some(r)) = (err.is_some(), self.rooms.iter_mut().find(|r| r.room_id == *id)) {
                     r.tint = tint_was.take();
+                }
+            }
+            ("room_favorite", _) => {
+                // refused: the stars go back to what /api/me says
+                if let Some(e) = &err {
+                    self.room_menu.stars.clear();
+                    self.say(e.clone());
                 }
             }
             ("room_title", Some(RoomDialog::Edit { busy, error, .. })) => (*busy, *error) = (false, err.clone()),
@@ -577,6 +614,23 @@ mod tests {
         assert!(share_copied(1.4));
         assert!(!share_copied(1.5), "back to Copiar link after 1.5 s");
         assert!(!share_copied(-1.0), "a copy time from another run");
+    }
+
+    #[test]
+    fn the_star_shows_a_click_at_once_until_api_me_agrees() {
+        let starred = RoomRef { room_id: "r1".into(), favorite_at: Some(5.0), ..Default::default() };
+        let plain = RoomRef { room_id: "r2".into(), ..Default::default() };
+        assert!(is_favorite(&starred, None) && !is_favorite(&plain, None), "/api/me's favorite_at");
+        assert!(is_favorite(&plain, Some(true)) && !is_favorite(&starred, Some(false)), "a click wins until confirmed");
+        assert!(matches!(star_look(true).0, Icon::StarFilled) && star_look(true).1 == "Tirar dos favoritos");
+        assert!(matches!(star_look(false).0, Icon::Star) && star_look(false).1 == "Favoritar sala");
+        // r2 starred, r1 unstarred; /api/me shows only r2's star so far
+        let mut stars = HashMap::from([("r1".to_string(), false), ("r2".to_string(), true)]);
+        let now = [RoomRef { favorite_at: Some(5.0), ..starred.clone() }, RoomRef { favorite_at: Some(6.0), ..plain.clone() }];
+        settle_stars(&mut stars, &now);
+        assert_eq!(stars, HashMap::from([("r1".to_string(), false)]), "r2 confirmed, r1 still pending");
+        settle_stars(&mut stars, &[plain.clone()]);
+        assert!(stars.is_empty(), "a room gone from /api/me drops its pending star");
     }
 
     fn room(owner: &str, unread: Option<&str>, waits: u32) -> RoomRef {

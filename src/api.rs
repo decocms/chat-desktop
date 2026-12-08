@@ -199,6 +199,9 @@ pub struct RoomRef {
     /// Live (/api/me `tint`): the room's colour on your list (yours only; "Editar sala…").
     #[serde(default)]
     pub tint: Option<String>,
+    /// Live (/api/me `favorite_at`): when you starred the room (yours only); none = not in your Favoritos.
+    #[serde(default)]
+    pub favorite_at: Option<f64>,
     /// Live (/api/me `folder`): the room's project folder (⌘K finds a room by it and shows it under the title).
     #[serde(default)]
     pub folder: String,

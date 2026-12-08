@@ -802,6 +802,7 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>
         owner: b["owner"].as_str().unwrap_or("").to_string(),
         folder: b["folder"].as_str().unwrap_or("").to_string(),
         tint: b["tint"].as_str().filter(|t| crate::rail::TINTS.contains(t)).map(Into::into),
+        favorite_at: b["favorite_at"].as_f64().filter(|t| *t > 0.0),
         room_id: id,
     }
 }
@@ -2224,6 +2225,14 @@ mod tests {
         assert_eq!((r[1].unread.as_deref(), r[1].fresh), (Some("human"), 5));
         assert_eq!(r[2].unread, None);
         assert_eq!((r[1].waits, r[0].waits), (2, 0), "a room's number counts its conversations unread for you (u…), not its asks or tasks");
+    }
+
+    /// The star (web FavoriteStar): /api/me's `favorite_at` (a time, or null when the room isn't a favorite).
+    #[test]
+    fn favorite_at_from_api_me() {
+        let books = vec![json!({"id": "a", "title": "A", "favorite_at": 1765000000000.0}), json!({"id": "b", "title": "B", "favorite_at": null}), json!({"id": "c", "title": "C"})];
+        let r = rooms(&books, &HashMap::new(), &HashMap::new());
+        assert_eq!(r.iter().map(|r| r.favorite_at.is_some()).collect::<Vec<_>>(), [true, false, false]);
     }
 
     /// The rail tile's number as the web's needsYou (shared/needsYou.ts): /api/me's `counts` summed per room when sent,
