@@ -53,7 +53,7 @@ fn window_visible() -> bool {
 fn demo(menu: &mut tray_menu::Menu) {
     let Ok(v) = std::env::var("DECO_UPDATE_DEMO") else { return };
     let (state, arg) = v.split_once(':').unwrap_or((&v, ""));
-    menu.latest = "1.11.31".into();
+    menu.latest = demo_version();
     menu.line = tray_menu::Line::Checked;
     match state {
         "downloading" | "verifying" | "flow" => {
@@ -66,7 +66,7 @@ fn demo(menu: &mut tray_menu::Menu) {
             }
         }
         "ready" | "later" => {
-            menu.ready("1.11.31");
+            menu.ready(&demo_version());
             if state == "later" {
                 menu.click_later();
             }
@@ -76,10 +76,19 @@ fn demo(menu: &mut tray_menu::Menu) {
             menu.download_failed();
         }
         "applying" => {
-            menu.ready("1.11.31");
+            menu.ready(&demo_version());
             menu.click_restart();
         }
         _ => {}
+    }
+}
+
+/// The demo's new version: this build's with the patch one up, so the card shows whatever the app's version is.
+fn demo_version() -> String {
+    let v = env!("CARGO_PKG_VERSION");
+    match v.rsplit_once('.').and_then(|(head, patch)| Some((head, patch.parse::<u64>().ok()?))) {
+        Some((head, patch)) => format!("{head}.{}", patch + 1),
+        None => v.into(),
     }
 }
 
@@ -100,7 +109,7 @@ pub fn demo_flow(menu: &mut tray_menu::Menu, t: f32) {
             menu.verifying();
         }
     } else if menu.line != tray_menu::Line::Staged {
-        menu.ready("1.11.31");
+        menu.ready(&demo_version());
     }
 }
 

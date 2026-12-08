@@ -4607,7 +4607,7 @@ impl App {
         let me = self.me.clone();
         let data = self.nav.agents.as_ref().filter(|(r, _)| Some(r) == self.room_id.as_ref()).map(|(_, v)| v.clone());
         let rows = data.as_ref().map(|v| people::agent_rows(v, &me, &me)).unwrap_or_default();
-        // 0: the update (web UpdateRow, first in the user center): "Nova versão", the download with the capybara,
+        // 0: the update (web UpdateRow, first in the user center): "Nova versão", the download's bar,
         // "Pronto · Reiniciar agora" (update_ui.rs; a click goes to the menu's update line)
         let mut top = foot.top();
         if let Some(v) = self.foot_update() {

@@ -555,10 +555,11 @@ In this repo:
   Unit tests stage from a loopback release (progress, bad sum, Linux apply) and, on macOS, a real ad hoc signed tarball
   into a temp "installed" app, then run the helper (waits, swaps, fake open).
 - `src/update_ui.rs`: the update's card at the sidebar's foot (room, DM and home feet: `panels::home_foot`,
-  `update_space`) and the panel's bar under its update line: "Nova versão" (lime), the download (66 pt card, title and
-  %, a slim lime bar with a capybara drawn in egui shapes walking at its head: 4-frame walk, 8 fps, still with reduced
-  motion), "Pronto · Reiniciar agora" (the capybara sitting under a yuzu, "Depois" on the right), "Reiniciando…", "Não
-  deu para baixar · Tentar de novo". `DECO_UPDATE_DEMO=offer|downloading[:0.42]|verifying|ready|later|failed|applying|flow`
+  `update_space`) and the panel's bar under its update line: "Nova versão" (lime), the download (48 pt like the others: title and
+  %, a slim lime bar; size unknown: the empty track and the MB counting), "Pronto · Reiniciar agora" (a ✓ tile,
+  "Depois" on the right), "Reiniciando…", "Não deu para baixar · Tentar de novo". Calm: no sprite, nothing animates on
+  its own, no frames of its own (only the download's progress wakes the app; a test checks no state asks for a
+  repaint). The capybara that walked on the bar (1.11.32) was removed: "não ficou legal" (Thales). `DECO_UPDATE_DEMO=offer|downloading[:0.42]|verifying|ready|later|failed|applying|flow`
   draws a state with nothing downloaded (`flow`: a 10 s loop); `DECO_SCREENSHOTS=<n>` with `{n}` in DECO_SCREENSHOT
   takes n pictures 100 ms apart (frames of an animation).
 - `src/app_update.rs`: `fetch_release` (`GET <origin>/api/tray/latest` straight over HTTPS, 15 s, `{version, assets}`
