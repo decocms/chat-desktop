@@ -1,6 +1,6 @@
 [package]
 name = "deco-chat-desktop"
-version = "1.11.45"
+version = "1.11.46"
 license = "MIT"
 edition = "2024"
 
@@ -62,6 +62,15 @@ wry = { version = "0.58", default-features = false }
 # the tree (winit's).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# build.rs: the exe's icon resource (rc.exe from the Windows SDK).
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+# The exe's VERSIONINFO: Windows names the app by FileDescription (Task Manager, Open with, the decochat:// prompt).
+[package.metadata.winresource]
+FileDescription = "deco.chat"
+ProductName = "deco.chat"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
