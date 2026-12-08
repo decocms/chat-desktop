@@ -4054,20 +4054,20 @@ impl App {
         p.report(pass, &detail);
     }
 
-    /// The web's rail (app-navigation/AppNavigation.svelte): the cube, a short rule, the rooms as 36 px marble tiles
-    /// 10 px apart (the open one marked by a 3×24 bar at the rail's edge), then grid, search and + at the bottom.
-    /// On macOS all of it sits `rail_lift` lower than the web's, clear of the traffic lights; elsewhere where the web's does.
-    /// Names on the rail, or only its icons (the rail's foot button, ⌘⇧D as Slack's sidebar). Names asked for on a
-    /// window too narrow for them: the window grows to hold them, as far as the screen lets it.
+    /// Names on the rail, or only its icons (the rail's foot button, ⌘⇧D as Slack's sidebar): flips the person's
+    /// choice. Turned on in a window too narrow for them, the window grows to hold them, as far as the screen lets it;
+    /// a screen that can't fit them keeps the icons, and the next press turns the choice off again (never stuck on).
     fn toggle_rail_names(&mut self, ctx: &egui::Context) {
-        let named = self.rail_ui.named();
-        self.rail_ui.wide = !named;
+        self.rail_ui.wide = !self.rail_ui.wide;
         let size = ctx.content_rect().size();
-        if !named && size.x < folders::WIDE_MIN_WINDOW {
+        if self.rail_ui.wide && size.x < folders::WIDE_MIN_WINDOW {
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(folders::WIDE_MIN_WINDOW, size.y)));
         }
     }
 
+    /// The web's rail (app-navigation/AppNavigation.svelte): the cube, a short rule, the rooms as 36 px marble tiles
+    /// 10 px apart (the open one marked by a 3×24 bar at the rail's edge), then grid, search and + at the bottom.
+    /// On macOS all of it sits `rail_lift` lower than the web's, clear of the traffic lights; elsewhere where the web's does.
     fn rail(&mut self, ui: &mut egui::Ui, p: &Palette) {
         if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::D)) {
             self.toggle_rail_names(ui.ctx());
@@ -4122,7 +4122,7 @@ impl App {
                 // bottom: home (grid), search (⌘K), new room
                 let mut y = full.bottom() - 28.0;
                 let search = format!("{} ({MOD_KEY}K)", i18n::tr("Buscar")); // RailButton: `${label} (${hint})`
-                let names = format!("{} ({MOD_KEY}{SHIFT_KEY}D)", i18n::tr(if named { "Esconder nomes" } else { "Mostrar nomes" }));
+                let names = format!("{} ({MOD_KEY}{SHIFT_KEY}D)", i18n::tr(if self.rail_ui.wide { "Esconder nomes" } else { "Mostrar nomes" }));
                 // bottom up, the web's order top down: … search, guide (book-open-01 → /guide), new, names
                 // the grid is Salas da empresa (company.rs), above search, for a company email only; the cube is the home
                 for (icon, tip) in [(Icon::LayoutLeft, names.as_str()), (Icon::Plus, i18n::tr("Nova sala")), (Icon::BookOpen, i18n::tr("Guia do deco.chat")), (Icon::Search, search.as_str()), (Icon::Grid, "")] {
