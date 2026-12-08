@@ -1371,6 +1371,12 @@ impl App {
         self.rooms.iter().any(|r| r.room_id == id) || self.dms.iter().any(|(r, _)| r.room_id == id) || self.own_dm == id
     }
 
+    /// `id` is a DM (yours, one you talked in, or any DM id: web AppNavigation `dmIds(me).has(id) || isDmId(id)`), so
+    /// it opens as one even before its first message puts it in /api/me's books.
+    pub(crate) fn is_dm(&self, id: &str) -> bool {
+        !id.is_empty() && (id == self.own_dm || live::is_dm_id(id) || self.dms.iter().any(|(r, _)| r.room_id == id))
+    }
+
     /// Where the window is now (None: the home, or no room yet).
     fn place(&self) -> Place {
         if self.nav.home { None } else { self.room_id.clone().map(|r| (r, self.view.clone())) }
@@ -3416,8 +3422,9 @@ impl App {
         }
         let mut rest = ui.available_rect_before_wrap();
         let mut handle = None;
-        // a DM has no doc (web RoomHeader: no Doc or Pessoas there): its pane shows only what ⋮ opens
-        let dm_doc = self.dm_peer().is_some() && self.nav.side.is_none() && self.app.is_none() && self.native.is_none();
+        // a DM has no doc (web RoomHeader: no Doc or Pessoas there): its pane shows only what ⋮ opens (People left
+        // open in a room doesn't follow you into a DM, whose bar has no button to close it)
+        let dm_doc = self.dm_peer().is_some() && matches!(self.nav.side, None | Some(panels::Side::People)) && self.app.is_none() && self.native.is_none();
         if self.show_doc && !dm_doc {
             // 260 ≤ doc ≤ room − sidebar − 320 of chat (web/features/room-layout/model.ts); until its edge is dragged
             // the doc is half of what is right of the sidebar (chat and doc 50/50, dashboards and apps too).
@@ -3891,7 +3898,7 @@ impl App {
                 Some(v) => v,
             },
             "write_people_dm" | "write_author_dm" => {
-                let dm = self.room_id.as_deref().is_some_and(|r| r.starts_with("dm"));
+                let dm = self.room_id.as_deref().is_some_and(live::is_dm_id);
                 match people::people_verdict(&self.nav, "dm", self.frames_loaded > 1500) {
                     None => return,
                     Some((ok, d)) if !ok || dm => (ok && dm, format!("{d}, open room {:?}", self.room_id)),
@@ -4126,7 +4133,7 @@ impl App {
                 let fits = ((y + 4.0 - RAIL_MIN_LIST - list_top - 21.0) / 46.0).floor().max(0.0) as usize;
                 let fresh: Vec<(RoomRef, String)> = live::unread_dms(&self.dms, current.as_deref()).into_iter().take(fits).cloned().collect();
                 // the home's sidebar lists your DMs too (dm_nav: the home, or a DM open): a held menu (DECO_NAV) opens there
-                let side_dms = self.nav.home || current.as_deref().is_some_and(|id| id == self.own_dm || self.dms.iter().any(|(r, _)| r.room_id == id));
+                let side_dms = self.nav.home || current.as_deref().is_some_and(|id| self.is_dm(id));
                 if !fresh.is_empty() {
                     let mut open = None;
                     let mut ty = list_top + 6.0;
@@ -4212,7 +4219,7 @@ impl App {
                     return;
                 };
                 // A DM: the sidebar is the home's (web Sidebar with a DM and appNavigation → DmNav), you at its foot.
-                let dm = self.room_id.clone().filter(|id| !id.is_empty() && (*id == self.own_dm || self.dms.iter().any(|(r, _)| r.room_id == *id)));
+                let dm = self.room_id.clone().filter(|id| self.is_dm(id));
                 if let Some(id) = dm {
                     let update_h = panels::update_space(self.foot_update().as_ref()) + self.invites.height();
                     let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
@@ -4828,7 +4835,14 @@ impl App {
         if id == self.own_dm {
             return Some(self.me.clone());
         }
-        self.dms.iter().find(|(r, _)| r.room_id == id).map(|(_, e)| e.clone())
+        if let Some((_, e)) = self.dms.iter().find(|(r, _)| r.room_id == id) {
+            return Some(e.clone());
+        }
+        // a DM not in your list yet (nobody wrote): the other member of the room (you, if you are alone in it)
+        let room = self.room.as_ref().filter(|r| r.room_id == id && live::is_dm_id(id))?;
+        let me = self.me_email();
+        // a member is "email @handle"
+        room.members.iter().filter_map(|m| m.split_whitespace().next()).find(|e| !e.eq_ignore_ascii_case(&me)).map(str::to_string).or(Some(me))
     }
 
     fn current_epic(&self) -> Option<&Epic> {

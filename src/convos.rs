@@ -114,9 +114,15 @@ impl App {
                 .is_some_and(|e| matches!(e.status.as_str(), "done" | "dismissed"))
     }
 
-    /// Called once a frame: the place on screen goes first in the recency list.
+    /// A room these tiles and the panel can hold: one the app knows, never a DM (a DM is a face on the rail and in
+    /// the DM list, not a room tile).
+    fn convo_room(&self, id: &str) -> bool {
+        self.knows_room(id) && !self.is_dm(id)
+    }
+
+    /// Called once a frame: the place on screen goes first in the recency list (a DM doesn't).
     pub(crate) fn convos_touch(&mut self) {
-        if let (false, Some(room)) = (self.nav.home, self.room_id.as_deref()) {
+        if let (false, Some(room)) = (self.nav.home, self.room_id.as_deref().filter(|r| !self.is_dm(r))) {
             let thread = match &self.view {
                 crate::View::Main => "main",
                 crate::View::Epic(e) => e.as_str(),
@@ -127,7 +133,7 @@ impl App {
         // once the rail is known: rooms left go, empty slots take recent rooms, then the rail's by activity
         if !self.rooms.is_empty() {
             let mut slots = std::mem::take(&mut self.convos.slots);
-            slots.retain(|s| self.knows_room(&s.0));
+            slots.retain(|s| self.convo_room(&s.0));
             if slots.len() < SLOTS {
                 let mut rail: Vec<&crate::api::RoomRef> = self.rooms.iter().collect();
                 rail.sort_by(|a, b| b.last_activity.cmp(&a.last_activity));
@@ -136,7 +142,7 @@ impl App {
                     if slots.len() == SLOTS {
                         break;
                     }
-                    if self.knows_room(&f.0) && !slots.iter().any(|s| s.0 == f.0) {
+                    if self.convo_room(&f.0) && !slots.iter().any(|s| s.0 == f.0) {
                         slots.push(f);
                     }
                 }
@@ -162,7 +168,7 @@ impl App {
         }
         fill.sort_by(|a, b| b.0.cmp(&a.0));
         let fill: Vec<Place> = fill.into_iter().map(|x| x.1).collect();
-        pick_places(&self.convos.recent, &fill, current.as_ref(), |r| self.knows_room(r), |c| self.convo_done(c), PANEL)
+        pick_places(&self.convos.recent, &fill, current.as_ref(), |r| self.convo_room(r), |c| self.convo_done(c), PANEL)
     }
 
     fn rows_of(&self, places: Vec<Place>) -> Vec<Row> {

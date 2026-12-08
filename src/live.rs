@@ -702,9 +702,17 @@ pub fn contacts(me: &Value) -> Vec<(String, String)> {
     out
 }
 
+/// A DM room id (web shared/dm.ts isDmId): "dm" + 20 hex; ordinary room ids are 12 hex, so they never start with
+/// "dm". The web opens such an id as a DM (AppNavigation's DmNav, RoomScene noSidebar) whether or not your list has it
+/// yet: a DM nobody wrote in stays out of /api/me's books until the first message (src/dm.ts).
+pub fn is_dm_id(id: &str) -> bool {
+    id.len() == 22 && id.starts_with("dm") && id[2..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn rooms(books: &[Value], seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) -> Vec<RoomRef> {
     let n = |b: &Value, k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
-    let mut list: Vec<&Value> = books.iter().filter(|b| n(b, "dm") == 0).collect();
+    // a DM is never a room (web home/model.ts `!room.dm`), its id saying so too if a row came without the flag
+    let mut list: Vec<&Value> = books.iter().filter(|b| n(b, "dm") == 0 && b["dm"] != true && !b["id"].as_str().is_some_and(is_dm_id)).collect();
     list.sort_by_key(|b| (b["position"].as_f64().map_or(i64::MAX, |p| p as i64), n(b, "created_at")));
     list.into_iter().map(|b| room_ref(b, seen, needs)).collect()
 }
@@ -2137,6 +2145,24 @@ mod tests {
             }
         }
         assert!(hits.is_empty(), "deprecated routes in code:\n{}", hits.join("\n"));
+    }
+
+    #[test]
+    fn a_dm_is_never_a_room() {
+        // the web's isDmId: "dm" + 20 lower hex; room ids are 12 hex
+        assert!(is_dm_id("dm0123456789abcdef0123"));
+        for id in ["", "dm", "0123456789ab", "dm0123456789abcdef012", "dm0123456789abcdef01234", "dm0123456789ABCDEF0123", "dmx123456789abcdef0123", "xm0123456789abcdef0123"] {
+            assert!(!is_dm_id(id), "{id}");
+        }
+        // the rail's rooms leave out every DM: the flag (a number or true) or, without it, the id
+        let books = vec![
+            json!({"id": "0123456789ab", "title": "Sala"}),
+            json!({"id": "dm0123456789abcdef0123", "title": "Pamela Lupatelli"}),
+            json!({"id": "dmaaaaaaaaaaaaaaaaaaaa", "title": "Bia", "dm": 1}),
+            json!({"id": "bbbbbbbbbbbb", "title": "Cau", "dm": true}),
+        ];
+        let r = rooms(&books, &HashMap::new(), &HashMap::new());
+        assert_eq!(r.iter().map(|r| r.room_id.as_str()).collect::<Vec<_>>(), ["0123456789ab"]);
     }
 
     #[test]
