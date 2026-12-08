@@ -4459,6 +4459,19 @@ impl App {
             });
     }
 
+    /// Who is online (lowercased), the one rule the DM rows' dots and People's Online / Offline share, so the two never
+    /// disagree: your contacts the person socket's `/realtime` presence says are online (`self.online`, the web's
+    /// DmNav `$personal.online`), and whoever has a connected room of yours open (each room's `online`, the web's
+    /// PeoplePanel `room.online`). Either alone left someone online in one view and offline in the other: presence
+    /// only knows DM contacts, a room's list only who looks at that room.
+    pub(crate) fn online_now(&self) -> HashSet<String> {
+        let mut on: HashSet<String> = self.online.iter().map(|e| e.to_lowercase()).collect();
+        for l in self.room.iter().chain(self.cache.list()).filter_map(|r| r.live.as_ref()).filter(|l| l.connected) {
+            on.extend(l.online.iter().map(|e| e.to_lowercase()));
+        }
+        on
+    }
+
     /// DmNav (web app-navigation/DmNav.svelte): the sidebar of the home and of a DM. A 52 pt header "Mensagens
     /// diretas" (14, at 16) with + (Nova mensagem) and its rule; then the Caixa de entrada row (selected at home, with
     /// what waits on you), "Você" (your own DM), "Conversas" and one InboxRow per DM you talked in, newest first: the
@@ -4493,7 +4506,7 @@ impl App {
         let own_ref = self.own_dm_ref.clone();
         let dms = self.dms.clone();
         let waits = self.waits.clone();
-        let online = self.online.clone();
+        let online = self.online_now();
         let waiting = self.waiting;
         egui::ScrollArea::vertical().id_salt("dm_nav_scroll").auto_shrink(false).show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
