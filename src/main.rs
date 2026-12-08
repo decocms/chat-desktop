@@ -1425,11 +1425,17 @@ impl App {
         }
     }
 
-    /// A link in a room drawn elsewhere (the home's workspace): a URL to the browser, a place in `room` opens that
-    /// room there (`#e<id>` its thread, `#doc` / `#doc:<epic>` its doc, `#app:room/…` the room). Never the open room's.
+    /// A link in a room drawn elsewhere (the home's workspace): a place in `room` opens that room there (`#e<id>` its
+    /// thread, `#doc` / `#doc:<epic>` its doc, `#app:room/…` the room), never the open room's; a mention card's
+    /// "Mandar mensagem" your DM; anything else as a link in the open room: a room chip or a link to this app goes to
+    /// its room and thread, another web link to the browser.
     pub(crate) fn link_in(&mut self, room: &str, url: &str) {
-        if let Some(web) = bridge::safe_link(url) {
-            let _ = open_url(&web);
+        if let Some(email) = url.strip_prefix(md::DM_HREF) {
+            if email != self.me_email() {
+                self.open_dm(email);
+            }
+        } else if !url.trim_start().starts_with('#') {
+            self.card_link_in(url, Some((room.to_string(), None)));
         } else if let Some(e) = url.strip_prefix("#e") {
             self.open_room_at(room, e);
         } else if let Some(e) = url.strip_prefix("#doc:") {
