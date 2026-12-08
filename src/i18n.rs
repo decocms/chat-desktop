@@ -646,6 +646,13 @@ const TABLE: &[(&str, &str)] = &[
     ("Reabrir thread", "Reopen thread"),
     ("Thread marcada como feita", "Thread marked as done"),
     ("Thread reaberta", "Thread reopened"),
+    // a thread's menu (web ThreadMenu.svelte): a right click on its row or title, and the top bar's ⋮
+    ("Copiar link da thread", "Copy thread link"),
+    ("Marcar como feita", "Mark as done"),
+    ("Webhooks", "Webhooks"),
+    ("Webhooks abrem no navegador", "Webhooks open in the browser"),
+    ("Não deu pra abrir o navegador.", "Couldn't open the browser."),
+    ("Não consegui copiar o link.", "Couldn't copy the link."),
     ("1 pedido resolvido", "1 ask resolved"),
     ("{n} pedidos resolvidos", "{n} asks resolved"),
     ("Nada esperando você.", "Nothing waiting on you."),
