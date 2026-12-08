@@ -39,6 +39,71 @@ struct Frame {
     icon: Option<String>,
 }
 
+/// Whether the window is on screen (a restart brings it back the same way).
+fn window_visible() -> bool {
+    #[cfg(target_os = "macos")]
+    return crate::mac::main_visible();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+/// `DECO_UPDATE_DEMO=offer|downloading[:<0..1>]|verifying|ready|later|failed|applying|flow`: the update card in that
+/// state, nothing downloaded or applied (screenshots, the visual check). `flow` walks through a download in 8 s and
+/// back, again and again.
+fn demo(menu: &mut tray_menu::Menu) {
+    let Ok(v) = std::env::var("DECO_UPDATE_DEMO") else { return };
+    let (state, arg) = v.split_once(':').unwrap_or((&v, ""));
+    menu.latest = "1.11.31".into();
+    menu.line = tray_menu::Line::Checked;
+    match state {
+        "downloading" | "verifying" | "flow" => {
+            menu.click_download();
+            let f: f32 = arg.parse().unwrap_or(0.42);
+            menu.downloaded((56_298_659.0 * f) as u64, 56_298_659);
+            if state == "verifying" {
+                menu.downloaded(56_298_659, 56_298_659);
+                menu.verifying();
+            }
+        }
+        "ready" | "later" => {
+            menu.ready("1.11.31");
+            if state == "later" {
+                menu.click_later();
+            }
+        }
+        "failed" => {
+            menu.click_download();
+            menu.download_failed();
+        }
+        "applying" => {
+            menu.ready("1.11.31");
+            menu.click_restart();
+        }
+        _ => {}
+    }
+}
+
+/// `flow`'s download at `t` seconds: 6 s of bytes, 1 s of checking, ready for 3 s, then again.
+pub fn demo_flow(menu: &mut tray_menu::Menu, t: f32) {
+    let t = t % 10.0;
+    let total = 56_298_659u64;
+    if t < 7.0 {
+        if menu.line != tray_menu::Line::Downloading {
+            menu.line = tray_menu::Line::Checked;
+            menu.click_download();
+        }
+        let f = (t / 6.0).min(1.0);
+        // a real download's pace: quick, a slow patch, quick again
+        let eased = f - 0.08 * (f * std::f32::consts::TAU).sin();
+        menu.downloaded((total as f32 * eased.clamp(0.0, 1.0)) as u64, total);
+        if t >= 6.0 {
+            menu.verifying();
+        }
+    } else if menu.line != tray_menu::Line::Staged {
+        menu.ready("1.11.31");
+    }
+}
+
 /// The core's open item (it would open the browser): here it shows the window.
 pub const OPEN: &str = "open";
 /// Ours, under it: the browser, through the core's own "open".
@@ -51,9 +116,10 @@ fn parse(line: &str) -> Option<(Vec<Item>, bool)> {
 }
 
 /// The core's update line when a click on it does something now: "Instalar atualização · <v>" (or "Tentar de novo"
-/// after a failed one), "Reabrir para concluir…". Not "Procurar atualizações", "Atualizado", "Instalando…".
+/// after a failed one), "Pronto · Reiniciar agora", "Reabrir para concluir…". Not "Procurar atualizações",
+/// "Atualizado", "Instalando…", "Baixando…".
 pub fn update_item(menu: &[Item]) -> Option<&Item> {
-    menu.iter().find(|i| !i.sep && (i.id == "update" || i.id == "relaunch") && i.enabled != Some(false))
+    menu.iter().find(|i| !i.sep && matches!(i.id.as_str(), "update" | "relaunch" | "restart") && i.enabled != Some(false))
 }
 
 /// What the menu shows: the core's items, and "Abrir no navegador" after its open item.
@@ -413,7 +479,9 @@ pub enum Act {
 /// What the menu built here hears from its threads.
 enum Event {
     /// `/api/tray/latest` answered (None: no version): for a click's check (`loud`) or the quiet one (with its count).
-    Latest { loud: bool, seen: u64, latest: Option<String> },
+    Latest { loud: bool, seen: u64, latest: Option<crate::updater::Release> },
+    /// The staging worker of download `n` (updater.rs `stage`).
+    Stage(u64, crate::updater::Step),
     /// setup.sh ended (install `n`): it stopped before it replaced this app.
     SetupEnded(u64),
     /// 5 minutes after install `n` started and this app still runs: check again.
@@ -440,6 +508,14 @@ struct Own {
     installs: u64,
     /// setup.sh still runs: no second install, no recheck over it.
     setup_running: bool,
+    /// Where this app stages updates (updater.rs); None: setup.sh / the download page, as before.
+    plan: Option<crate::updater::Plan>,
+    /// The newest release read (its files' links).
+    release: Option<crate::updater::Release>,
+    /// Downloads started (a step of an older one is dropped).
+    stages: u64,
+    /// `DECO_UPDATE_DEMO=flow`: when it started.
+    demo_flow: Option<Instant>,
 }
 
 impl Own {
@@ -451,6 +527,21 @@ impl Own {
             menu.updated(&to, at, crate::live_ui::now_ms() as u64, Instant::now());
         }
         let home = crate::app_update::cli_home();
+        // a version staged by an earlier run (its restart was put off): ready at once
+        let plan = crate::updater::Plan::here();
+        if let Some(p) = &plan {
+            let staged = p.staged_version();
+            let old = staged.as_ref().is_some_and(|v| !crate::app_update::newer(v, &menu.app));
+            if let Some(v) = staged.filter(|_| !old) {
+                eprintln!("update: deco.chat {v} is staged in {}", p.dir.display());
+                menu.ready(&v);
+            }
+            // the bundle an update left aside, once nothing runs from it; a staged version this app already is (or
+            // passed) goes too
+            let p = p.clone();
+            std::thread::spawn(move || if old { p.clear() } else { p.clear_previous() });
+        }
+        demo(&mut menu);
         // the menu redraws as time passes ("Atualizado" → "Procurar…", the CLI's session, a reopen waiting) also while
         // the window is hidden: a frame every 15 s, as the core's menu line did
         let wake = ctx.clone();
@@ -471,6 +562,10 @@ impl Own {
             logging_in: false,
             installs: 0,
             setup_running: false,
+            plan,
+            release: None,
+            stages: 0,
+            demo_flow: std::env::var("DECO_UPDATE_DEMO").is_ok_and(|v| v == "flow").then(Instant::now),
         }
     }
 
@@ -487,8 +582,8 @@ impl Own {
     fn fetch(&self, loud: bool, seen: u64) {
         let (tx, wake, origin) = (self.tx.clone(), self.wake.clone(), crate::jobs::origin());
         std::thread::spawn(move || {
-            let latest = crate::app_update::fetch_latest(&origin);
-            eprintln!("update: newest deco.chat {}", latest.as_deref().unwrap_or("not read"));
+            let latest = crate::app_update::fetch_release(&origin);
+            eprintln!("update: newest deco.chat {}", latest.as_ref().map_or("not read", |r| r.version.as_str()));
             tx.send(Event::Latest { loud, seen, latest }).ok();
             wake.request_repaint();
         });
@@ -499,8 +594,23 @@ impl Own {
         let now = Instant::now();
         while let Ok(e) = self.rx.try_recv() {
             match e {
-                Event::Latest { loud: true, latest, .. } => self.menu.checked(latest, now),
-                Event::Latest { loud: false, seen, latest } => self.menu.quiet(seen, latest, now),
+                Event::Latest { loud, seen, latest } => {
+                    let version = latest.as_ref().map(|r| r.version.clone());
+                    if latest.is_some() {
+                        self.release = latest;
+                    }
+                    if loud { self.menu.checked(version, now) } else { self.menu.quiet(seen, version, now) }
+                }
+                Event::Stage(n, step) if n == self.stages => match step {
+                    crate::updater::Step::Bytes { got, total } => self.menu.downloaded(got, total),
+                    crate::updater::Step::Verifying => self.menu.verifying(),
+                    crate::updater::Step::Ready(v) => self.menu.ready(&v),
+                    crate::updater::Step::Failed(e) => {
+                        eprintln!("update: the download failed: {e}");
+                        self.menu.download_failed();
+                    }
+                },
+                Event::Stage(..) => {}
                 Event::SetupEnded(n) if n == self.installs => {
                     self.setup_running = false;
                     self.menu.setup_ended();
@@ -521,6 +631,10 @@ impl Own {
                 self.fetch(false, seen);
             }
         }
+        if let Some(t0) = self.demo_flow {
+            demo_flow(&mut self.menu, t0.elapsed().as_secs_f32());
+            self.wake.request_repaint_after(Duration::from_millis(50));
+        }
         self.menu.tick(now);
         if now >= self.next_read {
             self.next_read = now + Duration::from_secs(15);
@@ -536,10 +650,14 @@ impl Own {
         }
     }
 
-    /// "Instalar atualização": setup.sh (macOS; Linux's AppImage) or the download page (Windows; a .deb).
+    /// "Instalar atualização": where this app stages updates, the download beside it (updater.rs); else setup.sh
+    /// (macOS; Linux's AppImage) or the download page (Windows; a .deb).
     fn update(&mut self) {
         if self.setup_running {
             return;
+        }
+        if let Some(url) = self.asset() {
+            return self.download(url);
         }
         let Some(to) = self.menu.click_update() else { return };
         let origin = crate::jobs::origin();
@@ -588,6 +706,71 @@ impl Own {
                 eprintln!("update: setup.sh did not start: {e}");
                 self.menu.setup_ended();
             }
+        }
+    }
+
+    /// The release file this app stages, when it stages updates and the newest release has one it trusts.
+    fn asset(&self) -> Option<String> {
+        let plan = self.plan.as_ref()?;
+        let release = self.release.as_ref().filter(|r| r.version == self.menu.latest)?;
+        let url = release.assets.get(plan.key)?;
+        crate::updater::trusted_asset(url, &crate::jobs::origin()).then(|| url.clone())
+    }
+
+    /// The download on a worker thread: progress, then ready (or failed), as `Event::Stage`.
+    fn download(&mut self, url: String) {
+        let (Some(plan), Some(to)) = (self.plan.clone(), self.menu.click_download()) else { return };
+        self.stages += 1;
+        let n = self.stages;
+        let (tx, wake) = (self.tx.clone(), self.wake.clone());
+        eprintln!("update: downloading deco.chat {to} from {url} into {}", plan.dir.display());
+        std::thread::spawn(move || {
+            let mut on = |step: crate::updater::Step| {
+                tx.send(Event::Stage(n, step)).ok();
+                wake.request_repaint();
+            };
+            if let Err(e) = crate::updater::stage(&plan, &to, &url, &mut on) {
+                on(crate::updater::Step::Failed(e));
+            }
+        });
+    }
+
+    /// "Reiniciar agora": the staged version goes in once this app has ended the normal way (its room, thread and
+    /// window saved by eframe), then it opens again (`reopen`). True when the caller should quit now.
+    fn restart(&mut self, reopen: crate::updater::Reopen) -> bool {
+        let Some(plan) = self.plan.clone() else { return false };
+        let Some(to) = self.menu.click_restart() else { return false };
+        let log = self.home.join("app-update.log");
+        match crate::updater::apply(&plan, reopen, &log) {
+            Ok(()) => {
+                // the new app says "Atualizado" (app-updated.json, as after setup.sh)
+                let _ = crate::app_update::write_updated(&self.home, &to, crate::live_ui::now_ms() as u64);
+                eprintln!("update: restarting into deco.chat {to}");
+                true
+            }
+            Err(e) => {
+                eprintln!("update: the restart did not start: {e}");
+                self.menu.restart_failed();
+                false
+            }
+        }
+    }
+
+    /// A normal quit with a version staged: it goes in once this app has ended (no reopen). Not on Windows (its .msi
+    /// asks for an administrator: only on a click).
+    fn apply_on_quit(&mut self) {
+        let Some(plan) = self.plan.clone() else { return };
+        if self.menu.line != tray_menu::Line::Staged || matches!(plan.target, crate::updater::Target::Msi(_)) {
+            return;
+        }
+        let to = self.menu.staged.clone();
+        match crate::updater::apply(&plan, crate::updater::Reopen::No, &self.home.join("app-update.log")) {
+            Ok(()) => {
+                let _ = crate::app_update::write_updated(&self.home, &to, crate::live_ui::now_ms() as u64);
+                self.menu.line = tray_menu::Line::Applying;
+                eprintln!("update: deco.chat {to} goes in as the app quits");
+            }
+            Err(e) => eprintln!("update: not applied on quit: {e}"),
         }
     }
 
@@ -796,6 +979,13 @@ impl Tray {
                     Route::Check => o.check(),
                     Route::Update => o.update(),
                     Route::Login => o.login(),
+                    Route::Later => o.menu.click_later(),
+                    Route::Restart => {
+                        let reopen = if window_visible() { crate::updater::Reopen::Window } else { crate::updater::Reopen::MenuBar };
+                        if o.restart(reopen) {
+                            self.pending = Some(Act::Quit);
+                        }
+                    }
                     Route::Relaunch => match o.bundle.as_deref() {
                         // the app on disk opens a second after this one quits
                         Some(b) if !o.menu.on_disk.is_empty() => match crate::app_update::relaunch(b) {
@@ -807,6 +997,22 @@ impl Tray {
                     _ => {}
                 }
             }
+        }
+    }
+
+    /// What the foot's card and the panel draw for the update (tray_menu.rs `View`); with the core's menu, its update
+    /// line as an offer.
+    pub fn update_view(&self) -> Option<tray_menu::View> {
+        match &self.own {
+            Some(o) => o.menu.view(),
+            None => update_item(&self.menu).map(|i| tray_menu::View::Offer { id: i.id.clone() }),
+        }
+    }
+
+    /// The app quits the normal way (App::on_exit): a staged version goes in once it has ended.
+    pub fn on_quit(&mut self) {
+        if let Some(o) = self.own.as_mut() {
+            o.apply_on_quit();
         }
     }
 
@@ -829,6 +1035,8 @@ enum Route {
     Check,
     Update,
     Relaunch,
+    Restart,
+    Later,
     Login,
     Logout,
     Quit,
@@ -858,6 +1066,8 @@ fn route(own: bool, id: &str) -> Route {
         "check" => Route::Check,
         "update" => Route::Update,
         "relaunch" => Route::Relaunch,
+        "restart" => Route::Restart,
+        "later" => Route::Later,
         "login" => Route::Login,
         "logout" => Route::Logout,
         "quit" => Route::Quit,
@@ -964,6 +1174,8 @@ mod tests {
         assert!(update_item(&line(r#"{"id":"check","label":"Atualizado","enabled":false}"#)).is_none());
         assert!(update_item(&line(r#"{"id":"update","label":"Instalando atualização…","enabled":false}"#)).is_none());
         assert!(update_item(&line(r#"{"id":"update","label":"O deco.chat não atualizou. Tentar de novo"}"#)).is_some());
+        assert_eq!(update_item(&line(r#"{"id":"restart","label":"Pronto · Reiniciar agora · deco.chat 9.9.9"}"#)).map(|i| i.id.as_str()), Some("restart"));
+        assert!(update_item(&line(r#"{"id":"update","label":"Baixando atualização… 40%","enabled":false}"#)).is_none());
         assert_eq!(update_item(&line(r#"{"id":"relaunch","label":"Reabrir para concluir a atualização · deco.chat 0.4.0"}"#)).map(|i| i.id.as_str()), Some("relaunch"));
     }
 
@@ -1156,6 +1368,9 @@ mod tests {
         assert_eq!(act_after(&route(true, "logout")), Some(Act::SignedOut));
         assert_eq!(act_after(&route(true, OPEN)), Some(Act::Show));
         assert_eq!(act_after(&route(true, "quit")), Some(Act::Quit));
+        assert_eq!(route(true, "restart"), Route::Restart, "Pronto · Reiniciar agora");
+        assert_eq!(route(true, "later"), Route::Later);
+        assert_eq!(act_after(&Route::Restart), None, "quits only once the helper started (Tray::click)");
         assert_eq!(act_after(&route(false, "logout")), None, "the core's menu: its click goes to the core");
         assert_eq!(act_after(&route(true, "check")), None);
     }

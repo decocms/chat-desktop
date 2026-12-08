@@ -523,11 +523,40 @@ In this repo:
   Procurar atualizações → Procurando atualizações… → Instalar atualização · deco.chat X / Atualizado (30 s, then
   Procurar again) / Não deu para ler a versão nova. Tentar de novo; Instalando atualização…; A instalação do app parou.
   Tentar de novo (setup.sh ended without replacing the app); Reabrir para concluir a atualização · deco.chat X (macOS:
-  a newer Info.plist on disk). A check without a click at start and every hour only lights the install line; 5 min
+  a newer Info.plist on disk). Where the app stages updates (updater.rs) the install line instead goes Baixando
+  atualização… N% → Verificando atualização… → Pronto · Reiniciar agora · deco.chat X (`restart`; stays until clicked,
+  or the next quit applies it; "Depois" = `later` hides the foot's card only) → Reiniciando…, or Não deu para baixar a
+  atualização. Tentar de novo. `Menu::view` (`View`) is what the foot's card and the panel draw. A check without a click at start and every hour only lights the install line; 5 min
   after setup.sh started with this app still running, it checks again. No CLI steps: on macOS the app's binary is the
   CLI, on Linux the person's npm CLI is theirs, the agents' login stays the CLI's. `DECO_TRAY_MENU=0` turns it off (the CLI's menu).
-- `src/app_update.rs`: `fetch_latest` (`GET <origin>/api/tray/latest` straight over HTTPS, 15 s, `{version}`
-  x.y.z), the install (`how`): macOS = the server's setup.sh as the CLI runs it (`setup_command`, downloaded to
+- `src/updater.rs`: the update in place (Thales, Dec 2026: "Nova versão" flashed, closed and reopened the app: setup.sh
+  killed it at once, replaced the bundle, ran its other steps and `open`ed a fresh one). Now "Instalar atualização"
+  downloads the release file of `/api/tray/latest`'s `assets` (macOS `.app.tar.gz`, Linux AppImage, Windows .msi; GitHub
+  https only, or loopback for a loopback origin) on a worker thread with its bytes counted (`Step`), checks it against
+  the release's `SHA256SUMS.txt`, unpacks it and checks the app (Info.plist version, both executables, `codesign --verify
+  --deep --strict`) into `.deco.chat-update/` beside the running app (same volume; `staged.json` keeps the version
+  across launches; a failure clears the folder, the running app is never touched). "Reiniciar agora": `apply` starts
+  this executable as a detached helper (`--apply-update <pid> <app> <staged> <previous> <window|menu-bar|no>`, main.rs
+  runs it before anything else), the app quits the normal way (eframe saves room, thread, window frame); the helper
+  waits for it and its core (`leftovers`: the app's Contents/MacOS programs except `hc`, which keeps the Claudes;
+  TERM, then KILL after 13 s), swaps the bundles in one `renamex_np(RENAME_SWAP)` (else two renames, undone on failure),
+  and opens the app with `--updated` (main.rs `updated_fade_in`: first frame at alpha 0, 180 ms fade in; `--menu-bar`
+  when the window was hidden). The old bundle waits as `previous.app` until nothing runs from it. A normal quit with a
+  version staged applies it without reopening (App::on_exit → `Tray::on_quit`; not on Windows: its .msi asks for an
+  administrator, so only on the click). Linux: rename over the AppImage, then it runs again; Windows: PowerShell waits
+  for the app, `msiexec /passive`, opens it. No place to stage (a dev build, an unwritable folder, a .deb): app_update.rs
+  as before. Scripted runs stage only with `DECO_UPDATE_APP=<a test bundle>` (`DECO_UPDATE_OPEN` replaces `open`).
+  Unit tests stage from a loopback release (progress, bad sum, Linux apply) and, on macOS, a real ad hoc signed tarball
+  into a temp "installed" app, then run the helper (waits, swaps, fake open).
+- `src/update_ui.rs`: the update's card at the sidebar's foot (room, DM and home feet: `panels::home_foot`,
+  `update_space`) and the panel's bar under its update line: "Nova versão" (lime), the download (66 pt card, title and
+  %, a slim lime bar with a capybara drawn in egui shapes walking at its head: 4-frame walk, 8 fps, still with reduced
+  motion), "Pronto · Reiniciar agora" (the capybara sitting under a yuzu, "Depois" on the right), "Reiniciando…", "Não
+  deu para baixar · Tentar de novo". `DECO_UPDATE_DEMO=offer|downloading[:0.42]|verifying|ready|later|failed|applying|flow`
+  draws a state with nothing downloaded (`flow`: a 10 s loop); `DECO_SCREENSHOTS=<n>` with `{n}` in DECO_SCREENSHOT
+  takes n pictures 100 ms apart (frames of an animation).
+- `src/app_update.rs`: `fetch_release` (`GET <origin>/api/tray/latest` straight over HTTPS, 15 s, `{version, assets}`
+  x.y.z), the install where nothing is staged (`how`): macOS = the server's setup.sh as the CLI runs it (`setup_command`, downloaded to
   a file first, plus curl time limits so "Instalando…" can't hang), detached with `setsid` (setup.sh kills every process under the app's Contents/MacOS), the PATH of
   `agent_path` (the CLI's agentDirs), `DECO_CHAT_APP` = the installed app (`owner_app`, else empty), output in
   `<cli home>/app-update.log` (emptied, then `== <time> app X -> Y: <command>` … `exit N`), `app-updated.json` {to, at}
@@ -691,6 +720,10 @@ In this repo:
   other; mute and Sair checked on `call.get`.
 
 ## Known limits (v0.1)
+- Update in place (updater.rs): verified end to end on macOS with two local bundles (1.11.31 → 1.11.99 from a loopback
+  release: download, sum, codesign, staged, restart, swap, reopened on the new version saying "Atualizado"), never
+  between two published releases; the first release that has it still updates into it the old way (setup.sh). The
+  Windows .msi and Linux AppImage apply paths compile and the AppImage rename is unit-tested; neither was run by hand.
 - Without a person session reads go through `/mcp` with the CLI session (40 newest messages, no receipts/acks/presence).
 - Live transport (`/realtime` + `/api/rpc`, docs/realtime.md): no fallback to the old room sockets when the core turns
   the data flow off (`DATAFLOW_WSME=off`: `/api/rpc` answers 404): the open room is not read, says so after 3 tries and

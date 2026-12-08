@@ -68,6 +68,8 @@ mod skeleton;
 mod theme;
 mod tray;
 mod tray_menu;
+mod update_ui;
+mod updater;
 mod viewer;
 mod workspace;
 
@@ -802,6 +804,8 @@ struct App {
     tray: Option<tray::Tray>,
     /// Started from the menu bar (`--menu-bar`): the window is hidden from the first frames.
     start_hidden: bool,
+    /// Opened by an update (`--updated`, updater.rs): the window fades in once its first frame is drawn.
+    fade_in: Option<Instant>,
     /// DECO_TRAY_CLICK (tray_test): steps done, and a click on the update row to inject.
     tray_steps: usize,
     tray_row_click: bool,
@@ -1077,6 +1081,7 @@ impl App {
                 (cache_on() || std::env::var_os("DECO_CHAT_TRAY_CORE").is_some() || std::env::var_os("DECO_CHAT_TRAY_CLI").is_some()).then(|| tray::Tray::start(&cc.egui_ctx)).flatten()
             },
             start_hidden: start_hidden(),
+            fade_in: None,
             tray_steps: 0,
             tray_row_click: false,
             panel: panel::Panel::new(),
@@ -2989,6 +2994,7 @@ impl eframe::App for App {
         }
         self.call_frame();
         self.tray_frame(ctx);
+        self.updated_fade_in(ctx);
         self.panel_frame(ctx);
         self.inbox_frame(ctx);
         // The live stream of the agent browser stops while the window is minimized, covered or hidden: `ui`, which keeps
@@ -3018,6 +3024,10 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.resolve_on_exit();
+        // a version staged and not restarted into ("Depois"): it goes in once this app has ended (updater.rs)
+        if let Some(t) = self.tray.as_mut() {
+            t.on_quit();
+        }
         // in a call: hang up before the process goes (the room would count you in for up to 150 s)
         if let Some(h) = &self.calls.hub
             && !h.quit(Duration::from_secs(3))
@@ -3136,6 +3146,32 @@ impl App {
             println!("frames: {} · median {:?} · p90 {:?} · max {:?}", t.len(), at(0.5), at(0.9), t[t.len() - 1]);
             tray::quit(ctx); // a normal close: eframe saves the cache
         }
+    }
+
+    /// Opened by an update with its window (`--updated` without `--menu-bar`): the first frame at alpha 0, then 180 ms
+    /// to 1, so the window comes back already on its room (restored from eframe storage), with no blank frame.
+    fn updated_fade_in(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        {
+            const FADE: f32 = 0.18;
+            if ctx.cumulative_frame_nr() == 0 && !self.start_hidden && std::env::args().any(|a| a == "--updated") {
+                mac::window_alpha(0.0);
+                self.fade_in = Some(Instant::now() + Duration::from_millis(60));
+                ctx.request_repaint();
+                return;
+            }
+            let Some(at) = self.fade_in else { return };
+            let t = Instant::now().saturating_duration_since(at).as_secs_f32() / FADE;
+            let a = if ds::motion::reduce_motion() { 1.0 } else { t.clamp(0.0, 1.0) };
+            mac::window_alpha(f64::from(a * a * (3.0 - 2.0 * a)));
+            if a >= 1.0 {
+                self.fade_in = None;
+            } else {
+                ctx.request_repaint();
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (ctx, &mut self.fade_in);
     }
 
     /// The menu bar (tray.rs): its core's menu and clicks; closing the window hides it while the core runs; opening
@@ -3541,6 +3577,7 @@ impl App {
         m.name = self.my_name.clone();
         m.offline = self.offline;
         m.menu = menu;
+        m.update = self.tray.as_ref().and_then(|t| t.update_view());
         m.waits = self.waits.clone();
         m.rooms = self.rooms.clone();
         m.online = online.len();
@@ -4085,11 +4122,11 @@ impl App {
                     Some(Room { room_id: id, title, ..Default::default() })
                 }) else {
                     // no room open: the home's foot with the update card when it is up, where a room's foot has it
-                    if let Some(id) = self.foot_update() {
-                        let foot = panels::home_foot_rect(l, r, full.bottom(), true);
-                        if let Some(row) = panels::home_foot(ui, foot, "update_row", &self.me, true, p) {
-                            self.hits.insert("update_row".into(), row.rect);
-                            if row.clicked() {
+                    if let Some(v) = self.foot_update() {
+                        let foot = panels::home_foot_rect(l, r, full.bottom(), Some(&v));
+                        if let Some((rect, clicked)) = panels::home_foot(ui, foot, "update_row", &self.me, Some(&v), p) {
+                            self.hits.insert("update_row".into(), rect);
+                            if let Some(id) = clicked {
                                 self.foot_update_click(&id);
                             }
                         }
@@ -4099,7 +4136,7 @@ impl App {
                 // A DM: the sidebar is the home's (web Sidebar with a DM and appNavigation → DmNav), you at its foot.
                 let dm = self.room_id.clone().filter(|id| !id.is_empty() && (*id == self.own_dm || self.dms.iter().any(|(r, _)| r.room_id == *id)));
                 if let Some(id) = dm {
-                    let update_h = if self.update_row_shown() { 50.0 } else { 0.0 };
+                    let update_h = panels::update_space(self.foot_update().as_ref());
                     let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
                     self.sidebar_foot(ui, foot, &room, p);
                     // the call you are in, over the foot (CallPanel)
@@ -4279,7 +4316,7 @@ impl App {
                 });
                 // the foot: your agent and you, in a muted card
                 // the update row (tray.rs) goes on top of it: 48 + 2
-                let update_h = if self.update_row_shown() { 50.0 } else { 0.0 };
+                let update_h = panels::update_space(self.foot_update().as_ref());
                 let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
                 self.sidebar_foot(ui, foot, &room, p);
                 // the call you are in, over the foot (CallPanel)
@@ -4562,12 +4599,6 @@ impl App {
     /// The sidebar's foot (web UserCenter: room-sidebar/Sidebar.svelte): a card with your agent (agents/AgentFoot.svelte:
     /// its mark and status dot, "Seu agent" over how it is, ⌃⌄ lists your agents) and you (app-navigation/AccountRow:
     /// photo, full name, Online; the web's row opens Settings, here the Tema control).
-    /// The foot's update row is up: the core's menu has an update line a click acts on (the app's only updates are the
-    /// core's: this repo's release, .github/workflows/release.yml).
-    fn update_row_shown(&self) -> bool {
-        self.tray.as_ref().and_then(|t| tray::update_item(&t.menu)).is_some()
-    }
-
     fn sidebar_foot(&mut self, ui: &mut egui::Ui, foot: egui::Rect, room: &Room, p: &Palette) {
         ui.painter().rect_filled(foot, radius::XL, theme::mix(p.sidebar, p.sidebar_accent, 0.5));
         if let Some(id) = self.room_id.clone() {
@@ -4576,29 +4607,18 @@ impl App {
         let me = self.me.clone();
         let data = self.nav.agents.as_ref().filter(|(r, _)| Some(r) == self.room_id.as_ref()).map(|(_, v)| v.clone());
         let rows = data.as_ref().map(|v| people::agent_rows(v, &me, &me)).unwrap_or_default();
-        // 0: a new version (web UpdateRow, first in the user center): the core's update line (a click goes to the core)
+        // 0: the update (web UpdateRow, first in the user center): "Nova versão", the download with the capybara,
+        // "Pronto · Reiniciar agora" (update_ui.rs; a click goes to the menu's update line)
         let mut top = foot.top();
-        let core_line = self.tray.as_ref().and_then(|t| tray::update_item(&t.menu)).map(|i| i.id.clone());
-        if let Some(id) = core_line {
-            let row = egui::Rect::from_min_max(pos2(foot.left() + 4.0, top + 4.0), pos2(foot.right() - 4.0, top + 52.0));
-            top += 50.0;
-            let resp = ui.interact(row, egui::Id::new("update_row"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if let Some(v) = self.foot_update() {
+            let h = update_ui::card_height(&v);
+            let row = egui::Rect::from_min_size(pos2(foot.left() + 4.0, top + 4.0), vec2(foot.width() - 8.0, h));
+            top += h + 2.0;
             self.hits.insert("update_row".into(), row);
-            let fg = Color32::from_rgb(0x07, 0x40, 0x1a); // --vb-brand-foreground
-            let b = p.brand;
-            let dim = |c: u8| (c as f32 * 0.95) as u8; // hover:brightness-95
-            let bg = if resp.hovered() { Color32::from_rgb(dim(b.r()), dim(b.g()), dim(b.b())) } else { b };
-            ui.painter().rect_filled(row, radius::MD, bg);
-            let tile = egui::Rect::from_center_size(pos2(row.left() + 10.0 + 14.0, row.center().y), Vec2::splat(28.0));
-            ui.painter().rect_filled(tile, radius::MD, fg);
-            icons::paint(ui.painter(), tile, Icon::Refresh, 16.0, p.brand);
-            let tx = tile.right() + 10.0;
-            ui.painter().text(pos2(tx, row.center().y - 8.0), egui::Align2::LEFT_CENTER, i18n::tr("Nova versão"), ds::body(ds::weight::SEMIBOLD), fg);
-            ui.painter().text(pos2(tx, row.center().y + 9.0), egui::Align2::LEFT_CENTER, i18n::tr("Clique pra atualizar"), ds::meta(), fg);
-            if resp.clicked() {
-                if let Some(t) = self.tray.as_mut() {
-                    t.click(&id);
-                }
+            if let Some(id) = update_ui::card(ui, row, &v, "update_row", p)
+                && let Some(t) = self.tray.as_mut()
+            {
+                t.click(&id);
             }
         }
         // 1: your agent (AgentFoot's `foot`): none / off / down / working / listening
@@ -6319,6 +6339,9 @@ impl App {
 
     fn maybe_screenshot(&mut self, ctx: &egui::Context) {
         let Some((path, t0)) = self.screenshot.clone() else { return };
+        static SHOT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let frames = std::env::var("DECO_SCREENSHOTS").ok().and_then(|v| v.parse::<usize>().ok()).filter(|_| path.contains("{n}"));
+        let started = frames.is_some() && SHOT.load(std::sync::atomic::Ordering::Relaxed) > 0;
         if self.panel.lock().pinned {
             return; // DECO_TRAY_PANEL: the panel takes its own (panel.rs)
         }
@@ -6352,12 +6375,29 @@ impl App {
                         paste_png(&mut image, &png, a.rect * ctx.pixels_per_point(), a.visible * ctx.pixels_per_point());
                     }
                 }
+                // DECO_SCREENSHOTS=<n>: n pictures 100 ms apart, `{n}` in the path numbered (frames of an animation)
+                if let Some(frames) = frames {
+                    let n = SHOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    save_png(&path.replace("{n}", &format!("{n:03}")), &image);
+                    if n + 1 < frames {
+                        let ctx = ctx.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(100));
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                            ctx.request_repaint();
+                        });
+                        return;
+                    }
+                    std::process::exit(0);
+                }
                 save_png(&path, &image);
                 parity::dump(ctx, &path, &self.hits);
                 std::process::exit(0);
             }
         }
-        if let Some(n) = &self.native {
+        if started {
+            ctx.request_repaint_after(Duration::from_millis(50)); // the next picture is on its way (above)
+        } else if let Some(n) = &self.native {
             // drawn by egui itself: its own screenshot works, once the first tool call is back
             if n.loaded && self.room.is_some() && t0.elapsed() > Duration::from_secs(1) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
@@ -7088,10 +7128,14 @@ fn log_to_file() {
 }
 
 fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().collect();
+    // `deco-chat-desktop --apply-update …`: the update's helper (updater.rs), started by the app it replaces; no window
+    if args.get(1).is_some_and(|a| a == "--apply-update") {
+        std::process::exit(updater::run_helper(&args[2..]));
+    }
     #[cfg(unix)]
     log_to_file();
     // `deco-chat-desktop post <room> <thread> <text>`: smoke test of the post path, no window.
-    let args: Vec<String> = std::env::args().collect();
     // `deco-chat-desktop post-me <room> <thread> <text>`: the same, as the person (logs in on first use).
     if args.len() == 5 && args[1] == "post-me" {
         let origin = person_origin(&Client::from_cli_session().map(|c| c.origin).unwrap_or_else(|_| "https://chat.decocms.com".into()));

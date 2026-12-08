@@ -4,8 +4,11 @@
 //! - the account (the person's: the window's login), the version (`deco.chat X`), both information only;
 //! - "Entrar no deco.chat…" while the CLI has no session (the agents' login: tray.rs runs the bundled `deco-chat login`);
 //! - the update line: Procurar atualizações → Procurando atualizações… → Instalar atualização · deco.chat X / Atualizado
-//!   (30 s, then Procurar again) / Não deu para ler a versão nova. Tentar de novo; Instalando atualização…; A instalação
-//!   do app parou. Tentar de novo; Reabrir para concluir a atualização · deco.chat X (macOS: a newer app on disk);
+//!   (30 s, then Procurar again) / Não deu para ler a versão nova. Tentar de novo; then, where the app stages updates
+//!   (updater.rs): Baixando atualização… N% → Verificando atualização… → Pronto · Reiniciar agora · deco.chat X →
+//!   Reiniciando… (or Não deu para baixar a atualização. Tentar de novo); where it can't (setup.sh, app_update.rs):
+//!   Instalando atualização…; A instalação do app parou. Tentar de novo; Reabrir para concluir a atualização · deco.chat X
+//!   (macOS: a newer app on disk);
 //! - Abrir o deco.chat, then "Sair da conta" (the person's logout) with a person session, then Sair.
 //! No CLI steps (decisions of Dec 2026): on macOS the app's binary is the CLI; on Linux the person's npm CLI is theirs.
 //! Pure: tray.rs feeds it reads and clicks and does the work (app_update.rs).
@@ -36,6 +39,8 @@ pub enum Why {
     Unknown,
     /// setup.sh ended before it replaced this app (or did not start).
     Stopped,
+    /// The staged download failed (network, checksum, a damaged app): nothing changed.
+    Download,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,8 +49,29 @@ pub enum Line {
     Checking,
     /// A check answered (or the quiet one found a newer version, or this app was just updated).
     Checked,
+    /// setup.sh runs (no place to stage here).
     Updating,
+    /// The new version downloads beside this app (updater.rs), `Menu::got` of `Menu::total` bytes.
+    Downloading,
+    /// Staged: "Pronto · Reiniciar agora" (applied on the click, or on the next quit).
+    Staged,
+    /// Restarting into the staged version.
+    Applying,
     Failed(Why),
+}
+
+/// What the foot's card and the panel draw for the update (main.rs `update_card`), from the menu's state.
+#[derive(Clone, Debug, PartialEq)]
+pub enum View {
+    /// A newer version: "Nova versão · Clique pra atualizar" (`id`: the item a click sends).
+    Offer { id: String },
+    /// Downloading: `frac` of it (None while the size is unknown), `verifying` once all of it is here.
+    Downloading { version: String, frac: Option<f32>, got: u64, total: u64, verifying: bool },
+    /// "Pronto · Reiniciar agora", `later` once "Depois" was clicked (the foot's card steps aside; the menu keeps it).
+    Ready { version: String, later: bool },
+    Applying,
+    /// The download failed: "Tentar de novo".
+    Failed,
 }
 
 /// Who is signed in: the person (the window's session, /api/me) and the CLI (the agents' session.json).
@@ -66,6 +92,15 @@ pub struct Menu {
     rest_at: Option<Instant>,
     /// Checks a click started: a quiet result older than one is dropped.
     scans: u64,
+    /// The download's bytes so far and in all (0: unknown).
+    pub got: u64,
+    pub total: u64,
+    /// The download is all here: its sum and the app are being checked.
+    pub verifying: bool,
+    /// The version staged ("" while none).
+    pub staged: String,
+    /// "Depois" was clicked on the ready card.
+    pub later: bool,
 }
 
 fn item(id: &str, label: impl Into<String>) -> Item {
@@ -82,7 +117,19 @@ fn sep() -> Item {
 
 impl Menu {
     pub fn new(app: &str) -> Menu {
-        Menu { app: app.into(), latest: String::new(), line: Line::Idle, on_disk: String::new(), rest_at: None, scans: 0 }
+        Menu {
+            app: app.into(),
+            latest: String::new(),
+            line: Line::Idle,
+            on_disk: String::new(),
+            rest_at: None,
+            scans: 0,
+            got: 0,
+            total: 0,
+            verifying: false,
+            staged: String::new(),
+            later: false,
+        }
     }
 
     /// A newer release than this app was read.
@@ -101,6 +148,17 @@ impl Menu {
 
     /// The update line in its state.
     pub fn update_line(&self) -> Item {
+        match self.line {
+            Line::Downloading if self.verifying => return off("update", tr("Verificando atualização…")),
+            Line::Downloading => {
+                let pct = self.frac().map(|f| format!(" {}%", (f * 20.0).floor() as u32 * 5)).unwrap_or_default();
+                return off("update", format!("{}{pct}", tr("Baixando atualização…")));
+            }
+            Line::Staged => return item("restart", format!("{} · deco.chat {}", tr("Pronto · Reiniciar agora"), self.staged)),
+            Line::Applying => return off("restart", tr("Reiniciando…")),
+            Line::Failed(Why::Download) => return item("update", format!("{}. {}", tr("Não deu para baixar a atualização"), tr("Tentar de novo"))),
+            _ => {}
+        }
         if !self.on_disk.is_empty() && self.line != Line::Updating {
             return item("relaunch", format!("{} · deco.chat {}", tr("Reabrir para concluir a atualização"), self.on_disk));
         }
@@ -109,6 +167,7 @@ impl Menu {
             Line::Checking => off("check", tr("Procurando atualizações…")),
             Line::Failed(Why::Unknown) => item("check", format!("{}. {}", tr("Não deu para ler a versão nova"), tr("Tentar de novo"))),
             Line::Failed(Why::Stopped) => item("update", format!("{}. {}", tr("A instalação do app parou"), tr("Tentar de novo"))),
+            Line::Downloading | Line::Staged | Line::Applying | Line::Failed(Why::Download) => unreachable!("drawn above"),
             Line::Checked if self.behind() => item("update", format!("{} · deco.chat {}", tr("Instalar atualização"), self.latest)),
             Line::Checked => off("check", tr("Atualizado")),
             Line::Idle => item("check", tr("Procurar atualizações")),
@@ -227,6 +286,93 @@ impl Menu {
             self.latest = to.into();
             self.line = Line::Checked;
             self.rest_at = Some(now + REST);
+        }
+    }
+
+    /// The download's share, None while its size is unknown.
+    pub fn frac(&self) -> Option<f32> {
+        (self.total > 0).then(|| (self.got as f32 / self.total as f32).clamp(0.0, 1.0))
+    }
+
+    /// A click on "Instalar atualização" (or "Tentar de novo") where this app stages updates: the version to download,
+    /// or None (nothing newer, or a download, a staged version or a restart is on).
+    pub fn click_download(&mut self) -> Option<String> {
+        if matches!(self.line, Line::Updating | Line::Downloading | Line::Staged | Line::Applying) || !self.behind() {
+            return None;
+        }
+        self.line = Line::Downloading;
+        (self.got, self.total, self.verifying, self.later) = (0, 0, false, false);
+        self.rest_at = None;
+        Some(self.latest.clone())
+    }
+
+    /// The download's progress.
+    pub fn downloaded(&mut self, got: u64, total: u64) {
+        if self.line == Line::Downloading {
+            (self.got, self.total) = (got, total);
+        }
+    }
+
+    /// All of it is here: checking.
+    pub fn verifying(&mut self) {
+        if self.line == Line::Downloading {
+            self.verifying = true;
+        }
+    }
+
+    /// `version` is staged (now, or by an earlier run of this app): "Pronto · Reiniciar agora".
+    pub fn ready(&mut self, version: &str) {
+        if !crate::app_update::newer(version, &self.app) {
+            return;
+        }
+        self.staged = version.into();
+        if !crate::app_update::newer(&self.latest, version) {
+            self.latest = version.into();
+        }
+        self.line = Line::Staged;
+        self.verifying = false;
+        self.rest_at = None;
+    }
+
+    /// The download (or its checks) failed: nothing is staged.
+    pub fn download_failed(&mut self) {
+        if self.line == Line::Downloading {
+            self.line = Line::Failed(Why::Download);
+            self.verifying = false;
+        }
+    }
+
+    /// "Reiniciar agora": the staged version to restart into, or None.
+    pub fn click_restart(&mut self) -> Option<String> {
+        if self.line != Line::Staged {
+            return None;
+        }
+        self.line = Line::Applying;
+        Some(self.staged.clone())
+    }
+
+    /// The restart could not start (the helper did not run): the ready line again.
+    pub fn restart_failed(&mut self) {
+        if self.line == Line::Applying {
+            self.line = Line::Staged;
+        }
+    }
+
+    /// "Depois": the foot's card steps aside; the version stays staged (applied on the next quit).
+    pub fn click_later(&mut self) {
+        if self.line == Line::Staged {
+            self.later = true;
+        }
+    }
+
+    /// What the foot's card and the panel draw for the update now, or None (nothing a click acts on, nothing going on).
+    pub fn view(&self) -> Option<View> {
+        match self.line {
+            Line::Downloading => Some(View::Downloading { version: self.latest.clone(), frac: self.frac(), got: self.got, total: self.total, verifying: self.verifying }),
+            Line::Staged => Some(View::Ready { version: self.staged.clone(), later: self.later }),
+            Line::Applying => Some(View::Applying),
+            Line::Failed(Why::Download) => Some(View::Failed),
+            _ => crate::tray::update_item(std::slice::from_ref(&self.update_line())).map(|i| View::Offer { id: i.id.clone() }),
         }
     }
 
@@ -419,6 +565,84 @@ mod tests {
         m.click_update();
         m.setup_ended();
         assert!(m.quiet_start().is_none());
+    }
+
+    /// The update in place (updater.rs): idle → offer → downloading (progress) → verifying → ready → applying, the
+    /// failures in between, and what the foot's card (`view`) and the menu show at each step.
+    #[test]
+    fn staged_update_states() {
+        let t0 = Instant::now();
+        let mut m = Menu::new("1.11.0");
+        assert_eq!(m.view(), None, "nothing newer: no card");
+        assert_eq!(m.click_download(), None, "nothing newer: nothing to download");
+        m.click_check();
+        m.checked(Some("1.11.2".into()), t0);
+        assert_eq!(m.view(), Some(View::Offer { id: "update".into() }), "Nova versão");
+        // downloading, size unknown, then with progress
+        assert_eq!(m.click_download().as_deref(), Some("1.11.2"));
+        assert_eq!(m.click_download(), None, "one download at a time");
+        assert_eq!(m.view(), Some(View::Downloading { version: "1.11.2".into(), frac: None, got: 0, total: 0, verifying: false }));
+        m.downloaded(21_000_000, 50_000_000);
+        let l = m.update_line();
+        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("update", format!("{} 40%", tr("Baixando atualização…")).as_str(), Some(false)));
+        assert!(crate::tray::update_item(&m.items(&both())).is_none(), "nothing to click while it downloads");
+        assert!(matches!(m.view(), Some(View::Downloading { frac: Some(f), .. }) if (f - 0.42).abs() < 1e-6));
+        assert!(m.quiet_start().is_none(), "a quiet check leaves a download alone");
+        m.downloaded(50_000_000, 50_000_000);
+        m.verifying();
+        assert_eq!(m.update_line().label, tr("Verificando atualização…"));
+        assert!(matches!(m.view(), Some(View::Downloading { verifying: true, .. })));
+        // ready: "Pronto · Reiniciar agora", which stays (no "Atualizado" timer)
+        m.ready("1.11.2");
+        let l = m.update_line();
+        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("restart", format!("{} · deco.chat 1.11.2", tr("Pronto · Reiniciar agora")).as_str(), None));
+        assert_eq!(crate::tray::update_item(&m.items(&both())).map(|i| i.id.as_str()), Some("restart"));
+        m.tick(t0 + REST * 10);
+        assert_eq!(m.view(), Some(View::Ready { version: "1.11.2".into(), later: false }));
+        assert!(m.quiet_start().is_none() && m.click_download().is_none(), "staged: no other download");
+        // Depois: the foot's card steps aside, the menu keeps the line
+        m.click_later();
+        assert_eq!(m.view(), Some(View::Ready { version: "1.11.2".into(), later: true }));
+        assert_eq!(m.update_line().id, "restart");
+        // Reiniciar agora → applying; a helper that didn't start puts the ready line back
+        assert_eq!(m.click_restart().as_deref(), Some("1.11.2"));
+        assert_eq!(m.view(), Some(View::Applying));
+        assert_eq!(m.update_line().enabled, Some(false), "Reiniciando… is not clickable");
+        assert_eq!(m.click_restart(), None, "once");
+        m.restart_failed();
+        assert_eq!(m.line, Line::Staged);
+        // a version staged by an earlier run, found at start (Own::new): ready at once; an older or equal one is not
+        let mut m = Menu::new("1.11.0");
+        m.ready("1.11.0");
+        assert_eq!(m.line, Line::Idle, "not newer than this app: ignored");
+        m.ready("1.11.3");
+        assert_eq!((m.line, m.latest.as_str()), (Line::Staged, "1.11.3"));
+    }
+
+    #[test]
+    fn a_failed_download_offers_a_retry() {
+        let t0 = Instant::now();
+        let mut m = Menu::new("1.11.0");
+        m.click_check();
+        m.checked(Some("1.11.2".into()), t0);
+        m.click_download();
+        m.downloaded(10, 100);
+        m.download_failed();
+        let l = m.update_line();
+        assert_eq!((l.id.as_str(), l.label.as_str(), l.enabled), ("update", format!("{}. {}", tr("Não deu para baixar a atualização"), tr("Tentar de novo")).as_str(), None));
+        assert_eq!(m.view(), Some(View::Failed));
+        assert!(m.quiet_start().is_none(), "the retry line stays until clicked");
+        // late steps of the failed download change nothing
+        m.downloaded(50, 100);
+        m.verifying();
+        assert_eq!(m.view(), Some(View::Failed));
+        // Tentar de novo: a new download from zero
+        assert_eq!(m.click_download().as_deref(), Some("1.11.2"));
+        assert_eq!(m.view(), Some(View::Downloading { version: "1.11.2".into(), frac: None, got: 0, total: 0, verifying: false }));
+        // a ready that comes without a download (an earlier run's) still counts; a failure after it doesn't undo it
+        m.ready("1.11.2");
+        m.download_failed();
+        assert_eq!(m.line, Line::Staged);
     }
 
     #[test]

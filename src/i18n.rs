@@ -162,6 +162,15 @@ const TABLE: &[(&str, &str)] = &[
     ("Não deu para ler a versão nova", "Could not read the newest version"),
     ("A instalação do app parou", "The app install stopped"),
     ("Reabrir para concluir a atualização", "Reopen to finish the update"),
+    // the update in place (updater.rs, update_ui.rs)
+    ("Baixando atualização…", "Downloading update…"),
+    ("Verificando atualização…", "Checking update…"),
+    ("Pronto · Reiniciar agora", "Ready · Restart now"),
+    ("Reiniciando…", "Restarting…"),
+    ("Volta na mesma sala", "Back in the same room"),
+    ("Depois", "Later"),
+    ("Não deu para baixar", "Couldn't download"),
+    ("Não deu para baixar a atualização", "Couldn't download the update"),
     ("Sair da conta", "Sign out"),
     // shell
     ("Carregando…", "Loading…"),
