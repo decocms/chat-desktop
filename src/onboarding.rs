@@ -1,0 +1,973 @@
+//! The guided onboarding (Rafael, Dec 2026): after the login (login.rs), once per account,
+//!
+//! 1. **Boas-vindas**: what deco.chat is, in three lines, and who you are: your name (filled with /api/me's) and your
+//!    @ (filled with the one the server made, `GET /auth/profile/<email>`), by the web's rules (`HANDLE_RE`,
+//!    shared/schemas.ts; agent names are taken, shared/agentNames.ts). Saved with the web's routes: `POST /api/me
+//!    {name}` and `POST /api/me/handle {handle}` (409 `taken`, 400 `invalid`). The server has no "is it free?"
+//!    route, so a taken @ shows when Continuar saves it.
+//! 2. **Salas**: the rooms open to your company that you did not join (`GET /api/org/rooms`, as the rail's
+//!    "Salas da empresa", company.rs), all of them in a tall list with a search; each row's Entrar joins at once
+//!    (`POST /api/books/<id>/request`), the room goes on the rail and the row says "Na sala". "Criar uma sala" opens
+//!    a field to start one (`POST /api/books/start {text}`, "Nova sala"'s). Skipped when there is nothing to join and
+//!    you have rooms already.
+//! 3. **Tour**: a spotlight over each area of the app (the cube's inbox, the rooms, the room's topics, the composer,
+//!    the doc, Nova sala, Buscar, the guide) with a card beside it; stops that are not on screen are passed.
+//!
+//! Finished or skipped, it is kept per account (eframe storage `onboarding`, not an account key: signing out keeps
+//! it); the rail's 📖 menu has "Ver o tour" to see the tour again. It starts after a login made in this
+//! window (an update never shows it to someone already signed in) and only in a normal launch; `DECO_ONBOARDING=
+//! welcome|taken|rooms[:<id>,…][@<scroll>]|tour|tour:<n>` opens a step in a scripted run (screenshots).
+
+use crate::App;
+use crate::Cmd;
+use crate::api::RoomRef;
+use crate::company::{OrgRoom, corporate_domain};
+use crate::ds::button::{Button, Size as BtnSize, Variant};
+use crate::ds::dialog::{self, Dialog};
+use crate::ds::elevation::{self, SHADOW_LG};
+use crate::ds::float::{self, Align, Side};
+use crate::ds::input::{self, Input};
+use crate::ds::{self, weight};
+use crate::i18n::{tr, trf};
+use crate::icons::{self, Icon};
+use crate::jobs::Job;
+use crate::login::{self, Art};
+use crate::theme::Palette;
+use egui::{Align2, Color32, Context, Id, Key, Order, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// eframe storage: email → how the onboarding ended.
+pub const KEY: &str = "onboarding";
+
+/// Where the onboarding is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Welcome,
+    Rooms,
+    /// The tour at stop `n` of `STOPS`.
+    Tour(usize),
+}
+
+/// What the person did on a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Continue,
+    Skip,
+    Back,
+}
+
+/// How it ended (kept per account).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outcome {
+    Completed,
+    Skipped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    Go(Step),
+    Finish(Outcome),
+}
+
+/// The flow. `rooms_step`: there is something to join, or no room yet. `stops[i]`: tour stop `i` is on screen.
+pub fn advance(step: Step, action: Action, rooms_step: bool, stops: &[bool]) -> Next {
+    let tour = || stops.iter().position(|&on| on).map_or(Next::Finish(Outcome::Completed), |i| Next::Go(Step::Tour(i)));
+    match (step, action) {
+        (Step::Welcome, Action::Continue | Action::Skip) if rooms_step => Next::Go(Step::Rooms),
+        (Step::Welcome, Action::Continue | Action::Skip) => tour(),
+        (Step::Welcome, Action::Back) => Next::Go(Step::Welcome),
+        (Step::Rooms, Action::Continue | Action::Skip) => tour(),
+        (Step::Rooms, Action::Back) => Next::Go(Step::Welcome),
+        (Step::Tour(i), Action::Continue) => {
+            (i + 1..stops.len()).find(|&j| stops[j]).map_or(Next::Finish(Outcome::Completed), |j| Next::Go(Step::Tour(j)))
+        }
+        (Step::Tour(i), Action::Back) => Next::Go(Step::Tour((0..i).rev().find(|&j| stops[j]).unwrap_or(i))),
+        (Step::Tour(_), Action::Skip) => Next::Finish(Outcome::Skipped),
+    }
+}
+
+// ---- the @ (the web's rules) ----
+
+/// Why an @ can't be yours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandleNote {
+    /// Not 2–24 of a-z, 0-9, ".", "_", "-" starting with a letter or digit.
+    Invalid,
+    /// Someone has it (the server's 409), or it is an agent's name.
+    Taken,
+}
+
+impl HandleNote {
+    pub fn message(self) -> &'static str {
+        match self {
+            HandleNote::Invalid => tr("Use 2 a 24 letras, números, ponto, _ ou -."),
+            HandleNote::Taken => tr("Alguém já usa esse @."),
+        }
+    }
+}
+
+/// What the server makes of what you typed (src/profile.ts setHandle): trimmed, no leading @, lowercase, no accents.
+pub fn normalize_handle(typed: &str) -> String {
+    plain(typed.trim().trim_start_matches('@'))
+}
+
+/// Lowercase without the accents (the server's NFD and dropping U+0300–U+036F), every other character kept.
+fn plain(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            'ý' | 'ÿ' => 'y',
+            c => c,
+        })
+        .collect()
+}
+
+/// shared/agentNames.ts `AGENT_HANDLE`: `agent`, `claude`, `codex`, alone or with `-<1 to 3 digits>`.
+fn agent_handle(h: &str) -> bool {
+    ["agent", "claude", "codex"].iter().any(|base| {
+        h.strip_prefix(base).is_some_and(|rest| rest.is_empty() || rest.strip_prefix('-').is_some_and(|n| (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())))
+    })
+}
+
+/// shared/schemas.ts `HANDLE_RE` (`^[a-z0-9][a-z0-9._-]{1,23}$`) on the normalized @, and the agents' names.
+pub fn check_handle(typed: &str) -> Result<String, HandleNote> {
+    let h = normalize_handle(typed);
+    let lead = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let ok = (2..=24).contains(&h.len()) && h.bytes().next().is_some_and(lead) && h.bytes().all(|b| lead(b) || matches!(b, b'.' | b'_' | b'-'));
+    match (ok, agent_handle(&h)) {
+        (false, _) => Err(HandleNote::Invalid),
+        (true, true) => Err(HandleNote::Taken),
+        (true, false) => Ok(h),
+    }
+}
+
+/// The server's default @ (src/profile.ts `slug`), for when the profile can't be read: the name (or the email's
+/// user) without accents, every other run of characters a "-", at most 24, "pessoa" when nothing is left.
+pub fn suggest_handle(name: &str, email: &str) -> String {
+    let base = if name.trim().is_empty() { email.split('@').next().unwrap_or("") } else { name };
+    let mut out = String::new();
+    for c in plain(base).chars() {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let s: String = out.trim_matches('-').chars().take(24).collect();
+    let s = s.trim_end_matches('-').to_string();
+    if s.is_empty() { "pessoa".into() } else { s }
+}
+
+/// The name as POST /api/me keeps it: one line, at most 60.
+fn clean_name(n: &str) -> Option<String> {
+    let n = n.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!n.is_empty() && n.chars().count() <= 60).then_some(n)
+}
+
+// ---- the rooms ----
+
+/// Where a room's Entrar is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Join {
+    Joining,
+    Joined,
+    Failed,
+}
+
+/// The rooms the search finds: every word of it in the title, without case or accents.
+pub fn matching<'a>(rooms: &'a [OrgRoom], search: &str) -> Vec<&'a OrgRoom> {
+    let words: Vec<String> = plain(search).split_whitespace().map(String::from).collect();
+    rooms.iter().filter(|r| {
+        let title = plain(&r.title);
+        words.iter().all(|w| title.contains(w.as_str()))
+    }).collect()
+}
+
+// ---- the tour ----
+
+pub struct Stop {
+    /// The area's rect in `App::hits`.
+    pub key: &'static str,
+    pub title: &'static str,
+    pub body: &'static str,
+}
+
+pub const STOPS: [Stop; 8] = [
+    Stop { key: "rail_home", title: "Caixa de entrada", body: "Menções, pedidos e respostas dos agents, de todas as salas, chegam aqui." },
+    Stop { key: "rail_rooms", title: "Suas salas", body: "Cada quadrado é uma sala. Clique com o botão direito pra editar, mover pra uma pasta ou arquivar." },
+    Stop { key: "sidebar", title: "Tópicos", body: "Cada assunto da sala vira um tópico, com dono e status." },
+    Stop { key: "composer", title: "Escreva aqui", body: "Sua mensagem vai pra sala toda. Com @, você chama uma pessoa ou um agent." },
+    Stop { key: "doc", title: "O doc da sala", body: "O que a sala decidiu fica escrito aqui. Pessoas e agents editam o mesmo doc." },
+    Stop { key: "rail_new", title: "Nova sala", body: "Um projeto novo começa aqui. Quem você citar recebe o convite." },
+    Stop { key: "rail_search", title: "Buscar", body: "Procure salas, mensagens e pessoas. Atalho: {key}K." },
+    Stop { key: "rail_guide", title: "Guia e tour", body: "Aqui ficam o guia do deco.chat e este tour, se quiser ver de novo." },
+];
+
+/// Which stops are on screen this frame.
+pub fn stops_on(hits: &crate::probe::Hits) -> Vec<bool> {
+    STOPS.iter().map(|s| hits.get(s.key).is_some_and(|r| r.is_positive())).collect()
+}
+
+#[derive(Default)]
+pub struct Onboarding {
+    pub step: Option<Step>,
+    /// A login just happened in this window: the account's onboarding starts once /api/me says who it is.
+    pub pending: bool,
+    /// /api/me answered in this process (the email on screen before it may be the cache's).
+    pub me_seen: bool,
+    /// How it ended, per account.
+    pub seen: BTreeMap<String, Outcome>,
+    name: String,
+    name_was: String,
+    handle: String,
+    handle_was: String,
+    note: Option<HandleNote>,
+    /// /auth/profile was asked (its @ fills the field).
+    profile_asked: bool,
+    busy: bool,
+    error: Option<String>,
+    /// The company's rooms you can join (None: on their way). Joined ones stay, marked in `joins`.
+    rooms: Option<Vec<OrgRoom>>,
+    /// Each room's Entrar, by id.
+    joins: BTreeMap<String, Join>,
+    /// The rooms list's search.
+    search: String,
+    /// "Criar uma sala" opened the field.
+    creating: bool,
+    new_room: String,
+    /// A scripted run's scroll of the rooms list (DECO_ONBOARDING `rooms:…@<px>`), used once.
+    scroll: Option<f32>,
+    /// Frames the tour's stop has been off screen (passed after a few: a room may still be opening).
+    missing: u32,
+    /// DECO_ONBOARDING, until it ran.
+    forced: Option<String>,
+}
+
+impl Onboarding {
+    pub fn new(seen: BTreeMap<String, Outcome>) -> Self {
+        Onboarding { seen, forced: std::env::var("DECO_ONBOARDING").ok().filter(|v| !v.is_empty()), ..Default::default() }
+    }
+
+    /// Whether onboarding may run in this process: a normal launch, or a scripted one that asked for it.
+    pub fn allowed(cache_on: bool) -> bool {
+        cache_on || std::env::var_os("DECO_ONBOARDING").is_some()
+    }
+}
+
+impl App {
+    fn onb_origin() -> String {
+        crate::jobs::origin()
+    }
+
+    /// Opens the onboarding at `step` (the welcome fills itself from /api/me and the profile).
+    pub(crate) fn onboarding_start(&mut self, step: Step) {
+        let o = &mut self.onb;
+        (o.step, o.busy, o.error, o.missing) = (Some(step), false, None, 0);
+        if matches!(step, Step::Welcome | Step::Rooms) {
+            o.name = self.my_name.clone();
+            o.name_was = self.my_name.clone();
+            if o.handle.is_empty() {
+                o.handle = suggest_handle(&self.my_name, &self.me);
+            }
+            if !o.profile_asked && !self.me.is_empty() {
+                o.profile_asked = true;
+                let path = format!("/auth/profile/{}", crate::person::url_encode(&self.me));
+                self.nav.jobs.write(Job::Write("onb_profile"), Self::onb_origin(), move |pe| pe.get(&path));
+            }
+            if self.onb.rooms.is_none() {
+                self.onboarding_read_rooms();
+            }
+        }
+    }
+
+    fn onboarding_read_rooms(&mut self) {
+        if corporate_domain(&self.me).is_none() {
+            self.onb.rooms = Some(Vec::new()); // no company: nothing to join
+            return;
+        }
+        self.nav.jobs.write(Job::Write("onb_rooms"), Self::onb_origin(), |pe| pe.get("/api/org/rooms"));
+    }
+
+    /// Once /api/me said who you are: a login made here starts this account's onboarding, once.
+    fn onboarding_me(&mut self) {
+        if self.onb.pending && self.onb.me_seen && self.live && !self.me.is_empty() {
+            self.onb.pending = false;
+            if self.onb.seen.contains_key(&self.me) || self.onb.step.is_some() {
+                return;
+            }
+            self.onboarding_start(Step::Welcome);
+        }
+    }
+
+    /// The rail's 📖 menu: "Ver o tour".
+    pub(crate) fn tour_again(&mut self) {
+        let stops = stops_on(&self.hits);
+        let first = stops.iter().position(|&on| on).unwrap_or(0);
+        self.onboarding_start(Step::Tour(first));
+    }
+
+    fn onboarding_go(&mut self, action: Action) {
+        let Some(step) = self.onb.step else { return };
+        let rooms_step = self.rooms.is_empty() || self.onb.rooms.as_ref().is_none_or(|r| !r.is_empty());
+        match advance(step, action, rooms_step, &stops_on(&self.hits)) {
+            Next::Go(s) => self.onboarding_start(s),
+            Next::Finish(outcome) => {
+                self.onb.step = None;
+                if !self.me.is_empty() {
+                    self.onb.seen.insert(self.me.clone(), outcome);
+                }
+            }
+        }
+    }
+
+    /// An onboarding job answered (panels.rs nav_frame).
+    pub(crate) fn onboarding_answered(&mut self, kind: &str, r: Result<Value, String>) {
+        match kind {
+            "onb_profile" => {
+                // the server's @ (made on this read if you had none); a failed read keeps the suggestion
+                if let Some(h) = r.ok().and_then(|v| v["handle"].as_str().map(String::from)).filter(|h| !h.is_empty()) {
+                    if self.onb.handle == suggest_handle(&self.my_name, &self.me) || self.onb.handle.is_empty() {
+                        self.onb.handle = h.clone();
+                    }
+                    self.onb.handle_was = h;
+                }
+            }
+            "onb_rooms" => {
+                let rooms = r.ok().and_then(|v| serde_json::from_value::<Vec<OrgRoom>>(v["rooms"].clone()).ok()).unwrap_or_default();
+                self.onb.rooms = Some(rooms);
+            }
+            "onb_save" => {
+                self.onb.busy = false;
+                match r {
+                    Ok(v) => {
+                        if let Some(n) = v["name"].as_str() {
+                            (self.my_name, self.onb.name_was) = (n.to_string(), n.to_string());
+                        }
+                        if let Some(h) = v["handle"].as_str() {
+                            (self.onb.handle, self.onb.handle_was) = (h.to_string(), h.to_string());
+                        }
+                        self.tx.send(Cmd::Me).ok();
+                        self.onboarding_go(Action::Continue);
+                    }
+                    Err(e) if e.contains("taken") => self.onb.note = Some(HandleNote::Taken),
+                    Err(e) if e.contains("invalid") => self.onb.note = Some(HandleNote::Invalid),
+                    Err(e) => self.onb.error = Some(crate::outbox::readable(e)),
+                }
+            }
+            "onb_join" => {
+                // the job answers with the room either way (one job a row)
+                let Ok(v) = r else { return };
+                let Some(id) = v["id"].as_str().map(String::from) else { return };
+                if v["ok"].as_bool() == Some(true) {
+                    self.onb.joins.insert(id.clone(), Join::Joined);
+                    // on the rail now; /api/me brings the rest of it
+                    if let Some(room) = self.onb.rooms.as_ref().and_then(|rs| rs.iter().find(|r| r.id == id))
+                        && !self.rooms.iter().any(|r| r.room_id == id)
+                    {
+                        self.rooms.push(RoomRef { room_id: id.clone(), title: room.title.clone(), icon: room.icon, ..Default::default() });
+                    }
+                    self.company.rooms.retain(|r| r.id != id);
+                    self.tx.send(Cmd::Me).ok();
+                    self.tx.send(Cmd::Inbox).ok();
+                } else {
+                    self.onb.joins.insert(id, Join::Failed);
+                }
+            }
+            "onb_create" => {
+                self.onb.busy = false;
+                match r {
+                    Ok(v) => {
+                        self.onb.new_room.clear();
+                        self.tx.send(Cmd::Me).ok();
+                        self.tx.send(Cmd::Inbox).ok();
+                        if let Some(id) = v["id"].as_str().map(String::from) {
+                            self.open_room(&id);
+                        }
+                        self.onboarding_go(Action::Continue);
+                    }
+                    Err(e) => self.onb.error = Some(crate::outbox::readable(e)),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Continuar on the welcome: the name and @ that changed are saved, then the next step.
+    fn onboarding_save(&mut self) {
+        let Some(name) = clean_name(&self.onb.name) else { return };
+        let handle = match check_handle(&self.onb.handle) {
+            Ok(h) => h,
+            Err(n) => {
+                self.onb.note = Some(n);
+                return;
+            }
+        };
+        let name = (name != self.onb.name_was).then_some(name);
+        let handle = (handle != self.onb.handle_was).then_some(handle);
+        if name.is_none() && handle.is_none() {
+            return self.onboarding_go(Action::Continue);
+        }
+        (self.onb.busy, self.onb.error) = (true, None);
+        self.nav.jobs.write(Job::Write("onb_save"), Self::onb_origin(), move |pe| {
+            let mut out = json!({});
+            if let Some(n) = name {
+                out["name"] = pe.api_post("/api/me", json!({ "name": n }))?["name"].clone();
+            }
+            if let Some(h) = handle {
+                out["handle"] = pe.api_post("/api/me/handle", json!({ "handle": h }))?["handle"].clone();
+            }
+            Ok(out)
+        });
+    }
+
+    /// A row's Entrar: that room, now.
+    fn onboarding_join(&mut self, id: String) {
+        self.onb.joins.insert(id.clone(), Join::Joining);
+        self.nav.jobs.write(Job::Write("onb_join"), Self::onb_origin(), move |pe| {
+            let ok = pe.api_post(&format!("/api/books/{id}/request"), json!({})).is_ok();
+            Ok(json!({ "id": id, "ok": ok }))
+        });
+    }
+
+    /// Continuar on the rooms: the room in the field created (if any), then the tour.
+    fn onboarding_create(&mut self) {
+        let text = self.onb.new_room.trim().to_string();
+        if text.is_empty() {
+            return self.onboarding_go(Action::Continue);
+        }
+        (self.onb.busy, self.onb.error) = (true, None);
+        self.nav.jobs.write(Job::Write("onb_create"), Self::onb_origin(), move |pe| pe.api_post("/api/books/start", json!({ "text": text })));
+    }
+
+    /// Once a frame, over everything: the step on screen.
+    pub(crate) fn onboarding_frame(&mut self, ctx: &Context, p: &Palette) {
+        self.onboarding_me();
+        // /api/me's name can come a moment after the welcome opened
+        if self.onb.step == Some(Step::Welcome) && self.onb.name.is_empty() && self.onb.name_was.is_empty() && !self.my_name.is_empty() {
+            (self.onb.name, self.onb.name_was) = (self.my_name.clone(), self.my_name.clone());
+        }
+        if let Some(f) = self.onb.forced.clone().filter(|_| self.live && !self.me.is_empty() && !self.my_name.is_empty()) {
+            self.onb.forced = None;
+            match f.as_str() {
+                r if r.starts_with("rooms") => {
+                    // `rooms:<id>,<id>@<px>`: those joined already, the list scrolled
+                    let (ids, scroll) = r.strip_prefix("rooms:").unwrap_or("").split_once('@').map_or((r.strip_prefix("rooms:").unwrap_or(""), None), |(i, s)| (i, s.parse().ok()));
+                    self.onb.joins = ids.split(',').filter(|id| !id.is_empty()).map(|id| (id.to_string(), Join::Joined)).collect();
+                    self.onb.scroll = scroll;
+                    self.onboarding_start(Step::Rooms);
+                }
+                "taken" => {
+                    self.onboarding_start(Step::Welcome);
+                    (self.onb.handle, self.onb.note) = ("ana".into(), Some(HandleNote::Taken));
+                }
+                t if t.starts_with("tour") => self.onboarding_start(Step::Tour(t.strip_prefix("tour:").and_then(|n| n.parse().ok()).unwrap_or(0))),
+                _ => self.onboarding_start(Step::Welcome),
+            }
+        }
+        match self.onb.step {
+            None => {}
+            Some(Step::Welcome) => self.welcome(ctx, p),
+            Some(Step::Rooms) => self.rooms_step(ctx, p),
+            Some(Step::Tour(i)) => self.tour(ctx, p, i),
+        }
+    }
+
+    // ---- 1. Boas-vindas ----
+
+    fn welcome(&mut self, ctx: &Context, p: &Palette) {
+        let shown = Dialog::new("onb_welcome").alert().width(480.0).busy(self.onb.busy).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            banner(ui, 1);
+            ui.add_space(24.0);
+            // no name yet: it is confirmed on this step
+            heading(ui, tr("Antes de começar"), p);
+            ui.add_space(10.0);
+            para(ui, tr("Aqui você trabalha com seu time e com os agents. Cada projeto ganha uma sala, e seu Claude trabalha nela com você."), p);
+            ui.add_space(16.0);
+            for (icon, line) in [
+                (Icon::MessageCircle, tr("Cada sala tem conversa, doc e tarefas")),
+                (Icon::AtSign, tr("Use @ pra chamar uma pessoa ou um agent")),
+                (Icon::Inbox, tr("O que precisa de você aparece na caixa de entrada")),
+            ] {
+                feature(ui, icon, line, p);
+            }
+            ui.add_space(24.0);
+            input::label(ui, tr("Seu nome"));
+            let name_bad = clean_name(&self.onb.name).is_none();
+            let name_shown_bad = name_bad && !self.onb.name.is_empty();
+            let r = Input::new(&mut self.onb.name).id(Id::new("onb_name")).hint(tr("Nome e sobrenome")).invalid(name_shown_bad).show(ui);
+            if r.response.changed() {
+                self.onb.error = None;
+            }
+            ui.add_space(16.0);
+            input::label(ui, tr("Seu @"));
+            let r = Input::new(&mut self.onb.handle).id(Id::new("onb_handle")).hint("ana-silva").invalid(self.onb.note.is_some()).show(ui);
+            if r.response.changed() {
+                // the web clears its note as you type; an @ that can't be one says so at once
+                self.onb.note = check_handle(&self.onb.handle).err().filter(|n| *n == HandleNote::Invalid && !self.onb.handle.is_empty());
+            }
+            ui.add_space(8.0);
+            let (help, color) = match self.onb.note {
+                Some(n) => (n.message().to_string(), p.destructive),
+                None => match check_handle(&self.onb.handle) {
+                    Ok(h) => (trf("Nas mensagens, te chamam de @{handle}. Esse @ é só seu.", &[("handle", &h)]), p.muted_fg),
+                    Err(_) => (tr("É como te chamam nas mensagens. Esse @ é só seu.").to_string(), p.muted_fg),
+                },
+            };
+            small(ui, &help, color);
+            if let Some(e) = &self.onb.error {
+                ui.add_space(8.0);
+                small(ui, e, p.destructive);
+            }
+            let ok = !name_bad && check_handle(&self.onb.handle).is_ok() && !self.onb.busy;
+            let mut act = None;
+            dialog::footer(ui, |ui| {
+                let label = if self.onb.busy { tr("Salvando…") } else { tr("Continuar") };
+                if ui.add_enabled(ok, Button::new(label)).clicked() {
+                    act = Some(Action::Continue);
+                }
+                if ui.add_enabled(!self.onb.busy, Button::new(tr("Pular")).variant(Variant::Ghost)).clicked() {
+                    act = Some(Action::Skip);
+                }
+            });
+            let enter = ok && ui.input(|i| i.key_pressed(Key::Enter));
+            if enter { Some(Action::Continue) } else { act }
+        });
+        self.hits.insert("onb_welcome".into(), shown.rect);
+        match shown.inner {
+            Some(Action::Continue) => self.onboarding_save(),
+            Some(a @ (Action::Skip | Action::Back)) => self.onboarding_go(a),
+            None if shown.close => self.onboarding_go(Action::Skip),
+            None => {}
+        }
+    }
+
+    // ---- 2. Salas ----
+
+    fn rooms_step(&mut self, ctx: &Context, p: &Palette) {
+        // the list takes what the window leaves: tall on a tall window, never under five rows
+        let list_h = (ctx.content_rect().height() - 470.0).clamp(300.0, 520.0);
+        let shown = Dialog::new("onb_rooms").alert().width(520.0).busy(self.onb.busy).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            banner(ui, 2);
+            ui.add_space(24.0);
+            let org = self.onb.rooms.clone();
+            let domain = corporate_domain(&self.me).unwrap_or_default();
+            let has_org = org.as_ref().is_some_and(|r| !r.is_empty());
+            match &org {
+                Some(rooms) if !rooms.is_empty() => {
+                    heading(ui, tr("Salas da sua empresa"), p);
+                    ui.add_space(10.0);
+                    para(ui, &trf("Quem tem e-mail @{domain} pode entrar nestas salas. Entre nas que fazem sentido pra você.", &[("domain", &domain)]), p);
+                    ui.add_space(16.0);
+                    if rooms.len() > 6 {
+                        let _ = Input::new(&mut self.onb.search).id(Id::new("onb_room_search")).hint(tr("Buscar sala")).show(ui);
+                        ui.add_space(12.0);
+                    }
+                    self.org_list(ui, rooms, list_h, p);
+                }
+                Some(_) => {
+                    heading(ui, tr("Sua primeira sala"), p);
+                    ui.add_space(10.0);
+                    para(ui, tr("Conte o que é o projeto e com quem. Quem você citar recebe o convite."), p);
+                }
+                None => {
+                    heading(ui, tr("Salas da sua empresa"), p);
+                    ui.add_space(10.0);
+                    para(ui, tr("Carregando salas…"), p);
+                }
+            }
+            // the field: always without company rooms, after "Criar uma sala" with them
+            let field = org.is_some() && (!has_org || self.onb.creating);
+            if field {
+                ui.add_space(16.0);
+                if has_org {
+                    input::label(ui, tr("Criar uma sala"));
+                }
+                let _ = Input::area(&mut self.onb.new_room).id(Id::new("onb_new_room")).rows(2).hint(tr("Ex.: viagem de avião pra SP com os dogs, eu e a Alexia")).show(ui);
+            }
+            if let Some(e) = &self.onb.error {
+                ui.add_space(8.0);
+                small(ui, e, p.destructive);
+            }
+            let creating = field && !self.onb.new_room.trim().is_empty();
+            let label = match (self.onb.busy, creating) {
+                (true, _) => tr("Criando…"),
+                (false, true) => tr("Criar e continuar"),
+                (false, false) => tr("Continuar"),
+            };
+            let mut act = None;
+            dialog::footer(ui, |ui| {
+                if ui.add_enabled(!self.onb.busy, Button::new(label)).clicked() {
+                    act = Some(Action::Continue);
+                }
+                if has_org && !self.onb.creating && ui.add_enabled(!self.onb.busy, Button::new(tr("Criar uma sala")).variant(Variant::Outline)).clicked() {
+                    self.onb.creating = true;
+                }
+                if ui.add_enabled(!self.onb.busy, Button::new(tr("Voltar")).variant(Variant::Ghost)).clicked() {
+                    act = Some(Action::Back);
+                }
+            });
+            act
+        });
+        self.hits.insert("onb_rooms".into(), shown.rect);
+        match shown.inner {
+            Some(Action::Continue) => self.onboarding_create(),
+            Some(a @ (Action::Skip | Action::Back)) => self.onboarding_go(a),
+            None if shown.close => self.onboarding_go(Action::Skip),
+            None => {}
+        }
+    }
+
+    /// The company's rooms as the rail's list shows them (company.rs), each with its own Entrar.
+    fn org_list(&mut self, ui: &mut egui::Ui, rooms: &[OrgRoom], max_h: f32, p: &Palette) {
+        let w = ui.available_width();
+        let shown = matching(rooms, &self.onb.search);
+        if shown.is_empty() {
+            ui.add_space(24.0);
+            small(ui, &trf("Nenhuma sala com “{q}”.", &[("q", self.onb.search.trim())]), p.muted_fg);
+            ui.add_space(24.0);
+            return;
+        }
+        let mut join = None;
+        let mut area = egui::ScrollArea::vertical().id_salt("onb_org").max_height(max_h).auto_shrink([false, true]);
+        if let Some(y) = self.onb.scroll.take() {
+            area = area.vertical_scroll_offset(y);
+        }
+        ui.scope(|ui| {
+            ui.spacing_mut().scroll.fade = crate::SIDEBAR_FADE;
+            area.show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for room in shown {
+                    let state = self.onb.joins.get(&room.id).copied();
+                    let (row, resp) = ui.allocate_exact_size(vec2(w, 60.0), Sense::hover());
+                    let joined = state == Some(Join::Joined);
+                    let fill = if resp.hovered() && !joined { p.accent } else { Color32::TRANSPARENT };
+                    ui.painter().rect_filled(row, ds::radius::LG, fill);
+                    let inner = row.shrink2(vec2(10.0, 0.0));
+                    let face = Rect::from_min_size(pos2(inner.left(), row.center().y - 16.0), Vec2::splat(32.0));
+                    crate::avatar::paint_room(ui.ctx(), ui.painter(), face, &room.title, 10.0, room.icon.map(|v| (room.id.as_str(), v)));
+                    // the right side: Entrar, Entrando…, Na sala ✓ or Tentar de novo
+                    let enter = if crate::i18n::english() { "Join" } else { "Entrar" };
+                    let right_w = match state {
+                        Some(Join::Joined) => {
+                            // quiet: muted text and a thin check, the row as the others
+                            let g = ui.painter().layout_no_wrap(tr("Na sala").into(), ds::body(weight::REGULAR), p.muted_fg);
+                            let gw = g.size().x;
+                            let x = inner.right() - 4.0 - gw;
+                            ui.painter().galley(pos2(x, row.center().y - g.size().y / 2.0), g, p.muted_fg);
+                            let tick = Rect::from_center_size(pos2(x - 10.0, row.center().y), Vec2::splat(14.0));
+                            icons::paint(ui.painter(), tick, Icon::Check, 14.0, p.muted_fg);
+                            gw + 24.0
+                        }
+                        other => {
+                            let (label, on, variant) = match other {
+                                Some(Join::Joining) => (tr("Entrando…"), false, Variant::Outline),
+                                Some(Join::Failed) => (tr("Tentar de novo"), true, Variant::Outline),
+                                Some(Join::Joined) | None => (enter, true, Variant::Default),
+                            };
+                            let b = Button::new(label).size(BtnSize::Sm).variant(variant).enabled(on);
+                            let bw = b.measure(ui).x;
+                            let btn = Rect::from_min_size(pos2(inner.right() - bw, row.center().y - 16.0), vec2(bw, 32.0));
+                            // in a child: `ui.put` would move this list's cursor back up to the button
+                            if ui.new_child(egui::UiBuilder::new().max_rect(btn)).add(b).clicked() {
+                                join = Some(room.id.clone());
+                            }
+                            self.hits.entry("onb_join".into()).or_insert(btn);
+                            bw
+                        }
+                    };
+                    let text_l = face.right() + 12.0;
+                    let text_w = inner.right() - right_w - 16.0 - text_l;
+                    let mut job = egui::text::LayoutJob::simple_singleline(room.title.clone(), ds::font(14.0, weight::MEDIUM), p.foreground);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+                    let g = ui.fonts_mut(|f| f.layout_job(job));
+                    ui.painter().galley(pos2(text_l, row.center().y - 19.0), g, p.foreground);
+                    let people = if room.people == 1 { tr("1 pessoa").to_string() } else { trf("{n} pessoas", &[("n", &room.people.to_string())]) };
+                    let (sub, color) = match (state, room.opened_by_name.as_deref().or(room.opened_by.as_deref())) {
+                        (Some(Join::Failed), _) => (tr("Não deu pra entrar.").to_string(), p.destructive),
+                        (_, Some(who)) => (format!("{people} · {}", trf("aberta por {name}", &[("name", who)])), p.muted_fg),
+                        (_, None) => (people, p.muted_fg),
+                    };
+                    let mut job = egui::text::LayoutJob::simple_singleline(sub, ds::meta(), color);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+                    let g = ui.fonts_mut(|f| f.layout_job(job));
+                    ui.painter().galley(pos2(text_l, row.center().y + 3.0), g, color);
+                    self.hits.entry("onb_room".into()).or_insert(row);
+                }
+            });
+        });
+        if let Some(id) = join {
+            self.onboarding_join(id);
+        }
+    }
+
+    // ---- 3. Tour ----
+
+    fn tour(&mut self, ctx: &Context, p: &Palette, i: usize) {
+        let stops = stops_on(&self.hits);
+        let Some(target) = self.hits.get(STOPS.get(i).map_or("", |s| s.key)).copied().filter(|r| r.is_positive()) else {
+            // not on screen (no room open, a company-less rail): passed once it stayed away a few frames
+            self.onb.missing += 1;
+            if self.onb.missing > 3 {
+                self.onb.missing = 0;
+                self.onboarding_go(Action::Continue);
+            }
+            ctx.request_repaint();
+            return;
+        };
+        self.onb.missing = 0;
+        let stop = &STOPS[i];
+        let shown: Vec<usize> = (0..STOPS.len()).filter(|&j| stops[j]).collect();
+        let pos = shown.iter().position(|&j| j == i).unwrap_or(0);
+        let screen = ctx.content_rect();
+        let hole = target.expand(6.0).intersect(screen.shrink(2.0));
+        let dark = ds::is_dark(ctx);
+        let mut act = None;
+        egui::Area::new(Id::new("onb_tour")).order(Order::Foreground).fixed_pos(screen.min).show(ctx, |ui| {
+            ui.set_min_size(screen.size());
+            // everything under the scrim waits: one click-eater over the window
+            let _ = ui.interact(screen, Id::new("onb_tour_scrim"), Sense::click_and_drag());
+            let scrim = Color32::from_black_alpha(if dark { 150 } else { 110 });
+            let painter = ui.painter();
+            for r in [
+                Rect::from_min_max(screen.min, pos2(screen.max.x, hole.min.y)),
+                Rect::from_min_max(pos2(screen.min.x, hole.max.y), screen.max),
+                Rect::from_min_max(pos2(screen.min.x, hole.min.y), pos2(hole.min.x, hole.max.y)),
+                Rect::from_min_max(pos2(hole.max.x, hole.min.y), pos2(screen.max.x, hole.max.y)),
+            ] {
+                painter.rect_filled(r, 0.0, scrim);
+            }
+            painter.rect_stroke(hole, ds::radius::LG, Stroke::new(2.0, p.brand), StrokeKind::Outside);
+            // the card: popover look, beside the area (right of the rail, over a wide area)
+            let w = 300.0;
+            let body = trf(stop.body, &[("key", crate::MOD_KEY)]);
+            let format = egui::TextFormat { font_id: ds::body(weight::REGULAR), color: p.muted_fg, line_height: Some(21.0), ..Default::default() };
+            let mut job = egui::text::LayoutJob::single_section(body, format);
+            job.wrap.max_width = w - 32.0;
+            let bg = ui.fonts_mut(|f| f.layout_job(job));
+            let h = 16.0 + 16.0 + 8.0 + 22.0 + 6.0 + bg.size().y + 16.0 + 28.0 + 16.0;
+            let side = if hole.width() > screen.width() * 0.4 { Side::Top } else if hole.center().x > screen.center().x { Side::Left } else { Side::Right };
+            let placed = float::place(hole, vec2(w, h), side, Align::Start, 12.0, screen.shrink(12.0));
+            let card = placed.rect;
+            elevation::paint_outer(painter, card, 16.0, &SHADOW_LG);
+            painter.rect(card, 16.0, p.popover, Stroke::new(1.0, p.border), StrokeKind::Inside);
+            let x = card.left() + 16.0;
+            let mut y = card.top() + 16.0;
+            let count = trf("{n} de {total}", &[("n", &(pos + 1).to_string()), ("total", &shown.len().to_string())]);
+            painter.text(pos2(x, y + 8.0), Align2::LEFT_CENTER, count, ds::meta(), p.muted_fg);
+            // the progress: one short bar a stop
+            let seg = 14.0;
+            for k in 0..shown.len() {
+                let sx = card.right() - 16.0 - (shown.len() - k) as f32 * (seg + 4.0) + 4.0;
+                let c = if k <= pos { p.foreground } else { p.border };
+                painter.rect_filled(Rect::from_min_size(pos2(sx, y + 7.0), vec2(seg, 3.0)), 1.5, c);
+            }
+            y += 16.0 + 8.0;
+            painter.text(pos2(x, y + 11.0), Align2::LEFT_CENTER, tr(stop.title), ds::font(16.0, weight::MEDIUM), p.foreground);
+            y += 22.0 + 6.0;
+            let bh = bg.size().y;
+            painter.galley(pos2(x, y), bg, p.muted_fg);
+            y += bh + 16.0;
+            // Pular tour at the left; Voltar, Próximo / Concluir at the right
+            let last = pos + 1 == shown.len();
+            let next = Button::new(if last { tr("Concluir") } else { tr("Próximo") }).size(BtnSize::Sm);
+            let nw = next.measure(ui).x;
+            let nr = Rect::from_min_size(pos2(card.right() - 16.0 - nw, y), vec2(nw, 28.0));
+            if ui.put(nr, next).clicked() {
+                act = Some(Action::Continue);
+            }
+            self.hits.insert("onb_tour_next".into(), nr);
+            if pos > 0 {
+                let back = Button::new(tr("Voltar")).size(BtnSize::Sm).variant(Variant::Ghost);
+                let bw = back.measure(ui).x;
+                if ui.put(Rect::from_min_size(pos2(nr.left() - 6.0 - bw, y), vec2(bw, 28.0)), back).clicked() {
+                    act = Some(Action::Back);
+                }
+            }
+            let skip = Button::new(tr("Pular tour")).size(BtnSize::Sm).variant(Variant::Ghost);
+            let sw = skip.measure(ui).x;
+            if !last && ui.put(Rect::from_min_size(pos2(card.left() + 10.0, y), vec2(sw, 28.0)), skip).clicked() {
+                act = Some(Action::Skip);
+            }
+            self.hits.insert("onb_tour_card".into(), card);
+        });
+        let keys = ctx.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::NONE, Key::Escape) {
+                Some(Action::Skip)
+            } else if i.consume_key(egui::Modifiers::NONE, Key::ArrowRight) || i.consume_key(egui::Modifiers::NONE, Key::Enter) {
+                Some(Action::Continue)
+            } else if i.consume_key(egui::Modifiers::NONE, Key::ArrowLeft) {
+                Some(Action::Back)
+            } else {
+                None
+            }
+        });
+        if let Some(a) = act.or(keys) {
+            self.onboarding_go(a);
+        }
+    }
+}
+
+/// The steps' header: the login's green with its bolt, the negative deco mark, "Passo n de 2".
+fn banner(ui: &mut egui::Ui, n: u32) {
+    let ctx = ui.ctx().clone();
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 104.0), Sense::hover());
+    let bolt = login::art(&ctx, Art::Bolt);
+    let [bw, bh] = bolt.size().map(|v| v as f32);
+    // the bolt's middle bar across the band, at the band's aspect
+    let vh = (bw * rect.height() / rect.width()) / bh;
+    let uv = Rect::from_min_max(pos2(0.0, 0.40), pos2(1.0 - 2.0 / bw, 0.40 + vh));
+    ui.painter().rect_filled(rect, ds::radius::XL, login::green(&ctx));
+    egui::Image::new((bolt.id(), rect.size())).uv(uv).corner_radius(ds::radius::XL).paint_at(ui, rect);
+    let logo = login::art(&ctx, Art::LogoNegative);
+    ui.painter().image(logo.id(), Rect::from_min_size(pos2(rect.left() + 20.0, rect.center().y - 20.0), Vec2::splat(40.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    let c = ds::colors(&ctx);
+    let step = trf("Passo {n} de 2", &[("n", &n.to_string())]);
+    let g = ui.painter().layout_no_wrap(step, ds::font(12.0, weight::MEDIUM), c.brand_foreground);
+    let pill = Rect::from_min_size(pos2(rect.right() - 20.0 - g.size().x - 20.0, rect.top() + 16.0), vec2(g.size().x + 20.0, 24.0));
+    ui.painter().rect_filled(pill, 12.0, c.brand);
+    ui.painter().galley(pill.center() - g.size() / 2.0, g, c.brand_foreground);
+}
+
+fn heading(ui: &mut egui::Ui, text: &str, p: &Palette) {
+    let w = ui.available_width();
+    let g = ui.painter().layout(text.to_owned(), ds::font(dialog::TITLE_SIZE, weight::MEDIUM), p.foreground, w);
+    let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
+    ui.painter().galley(r.min, g, p.foreground);
+}
+
+/// A description: muted body text with room between its lines.
+fn para(ui: &mut egui::Ui, text: &str, p: &Palette) {
+    let w = ui.available_width();
+    let format = egui::TextFormat { font_id: ds::body(weight::REGULAR), color: p.muted_fg, line_height: Some(22.0), ..Default::default() };
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+    job.wrap.max_width = w;
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
+    ui.painter().galley(r.min, g, p.muted_fg);
+}
+
+fn small(ui: &mut egui::Ui, text: &str, color: Color32) {
+    let w = ui.available_width();
+    let g = ui.painter().layout(text.to_owned(), ds::meta(), color, w);
+    let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
+    ui.painter().galley(r.min, g, color);
+}
+
+/// One of the welcome's three lines: a 28 px tile with its icon, the line beside it.
+fn feature(ui: &mut egui::Ui, icon: Icon, line: &str, p: &Palette) {
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(vec2(w, 42.0), Sense::hover());
+    let tile = Rect::from_min_size(pos2(r.left(), r.center().y - 15.0), Vec2::splat(30.0));
+    ui.painter().rect_filled(tile, ds::radius::MD, p.muted);
+    icons::paint(ui.painter(), tile, icon, 16.0, p.foreground);
+    ui.painter().text(pos2(tile.right() + 12.0, r.center().y), Align2::LEFT_CENTER, line, ds::body(weight::REGULAR), p.foreground);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: [bool; 8] = [true; 8];
+
+    #[test]
+    fn the_steps_go_in_order_and_skip_what_has_nothing() {
+        assert_eq!(advance(Step::Welcome, Action::Continue, true, &ALL), Next::Go(Step::Rooms));
+        assert_eq!(advance(Step::Welcome, Action::Skip, true, &ALL), Next::Go(Step::Rooms), "Pular passes one step, not the onboarding");
+        // nothing to join and rooms of your own: straight to the tour
+        assert_eq!(advance(Step::Welcome, Action::Continue, false, &ALL), Next::Go(Step::Tour(0)));
+        assert_eq!(advance(Step::Rooms, Action::Continue, true, &ALL), Next::Go(Step::Tour(0)));
+        assert_eq!(advance(Step::Rooms, Action::Back, true, &ALL), Next::Go(Step::Welcome));
+        assert_eq!(advance(Step::Welcome, Action::Back, true, &ALL), Next::Go(Step::Welcome));
+    }
+
+    #[test]
+    fn the_tour_passes_stops_off_screen_and_ends() {
+        let mut on = ALL;
+        on[0] = false; // no inbox cube?
+        on[3] = false; // no room open: no composer
+        on[4] = false; // nor its doc
+        assert_eq!(advance(Step::Rooms, Action::Skip, true, &on), Next::Go(Step::Tour(1)));
+        assert_eq!(advance(Step::Tour(2), Action::Continue, true, &on), Next::Go(Step::Tour(5)));
+        assert_eq!(advance(Step::Tour(5), Action::Back, true, &on), Next::Go(Step::Tour(2)));
+        assert_eq!(advance(Step::Tour(1), Action::Back, true, &on), Next::Go(Step::Tour(1)), "the first stop has no Voltar");
+        assert_eq!(advance(Step::Tour(7), Action::Continue, true, &on), Next::Finish(Outcome::Completed));
+        assert_eq!(advance(Step::Tour(3), Action::Skip, true, &on), Next::Finish(Outcome::Skipped));
+        assert_eq!(advance(Step::Rooms, Action::Continue, true, &[false; 8]), Next::Finish(Outcome::Completed), "nothing to show: done");
+    }
+
+    #[test]
+    fn handles_follow_the_webs_rules() {
+        assert_eq!(check_handle("ana"), Ok("ana".into()));
+        assert_eq!(check_handle("  @Ana.Silva_2 "), Ok("ana.silva_2".into()), "trimmed, no @, lowercase");
+        assert_eq!(check_handle("joão"), Ok("joao".into()), "accents go, as the server's NFD");
+        assert_eq!(check_handle("a"), Err(HandleNote::Invalid), "2 at least");
+        assert_eq!(check_handle(&"a".repeat(24)), Ok("a".repeat(24)));
+        assert_eq!(check_handle(&"a".repeat(25)), Err(HandleNote::Invalid), "24 at most");
+        assert_eq!(check_handle("-ana"), Err(HandleNote::Invalid), "starts with a letter or digit");
+        assert_eq!(check_handle("ana silva"), Err(HandleNote::Invalid));
+        assert_eq!(check_handle("ana+1"), Err(HandleNote::Invalid));
+        assert_eq!(check_handle(""), Err(HandleNote::Invalid));
+        // the agents' names are taken (shared/agentNames.ts AGENT_HANDLE)
+        for h in ["claude", "agent", "codex", "claude-2", "agent-123"] {
+            assert_eq!(check_handle(h), Err(HandleNote::Taken), "{h}");
+        }
+        for h in ["claude-1234", "claudette", "agent-x", "my-claude"] {
+            assert!(check_handle(h).is_ok(), "{h}");
+        }
+    }
+
+    #[test]
+    fn the_suggested_handle_is_the_servers_slug() {
+        assert_eq!(suggest_handle("Ana Teste", "x@y.z"), "ana-teste");
+        assert_eq!(suggest_handle("  João  da Silva!! ", "x@y.z"), "joao-da-silva");
+        assert_eq!(suggest_handle("", "rafael.valls@deco.cx"), "rafael-valls");
+        assert_eq!(suggest_handle("@@@", ""), "pessoa");
+        assert_eq!(suggest_handle(&"abc ".repeat(10), ""), "abc-abc-abc-abc-abc-abc");
+        assert!(check_handle(&suggest_handle("Maria Clara", "m@c.d")).is_ok());
+    }
+
+    #[test]
+    fn names_are_kept_as_the_server_keeps_them() {
+        assert_eq!(clean_name("  Ana   Teste "), Some("Ana Teste".into()));
+        assert_eq!(clean_name("   "), None);
+        assert_eq!(clean_name(&"a".repeat(61)), None);
+    }
+
+    #[test]
+    fn the_rooms_search_finds_every_word_without_accents() {
+        let room = |id: &str, title: &str| serde_json::from_value::<OrgRoom>(json!({ "id": id, "title": title })).unwrap();
+        let rooms = [room("a", "Lançamento Osklen"), room("b", "Viagem pra SP"), room("c", "Osklen · QA")];
+        let ids = |q: &str| matching(&rooms, q).iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(""), ["a", "b", "c"], "no search: all of them");
+        assert_eq!(ids("osklen"), ["a", "c"]);
+        assert_eq!(ids("lancamento"), ["a"], "accents and case don't matter");
+        assert_eq!(ids("osklen qa"), ["c"], "every word");
+        assert!(ids("nada").is_empty());
+    }
+
+    #[test]
+    fn every_stop_has_a_place_and_words() {
+        let mut keys: Vec<_> = STOPS.iter().map(|s| s.key).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), STOPS.len());
+        let mut hits = crate::probe::Hits::new();
+        hits.insert("composer".into(), Rect::from_min_size(pos2(0.0, 0.0), vec2(10.0, 10.0)));
+        hits.insert("doc".into(), Rect::NOTHING);
+        let on = stops_on(&hits);
+        assert_eq!(on.iter().filter(|&&b| b).count(), 1, "an empty rect is not on screen");
+        assert!(on[3]);
+    }
+}

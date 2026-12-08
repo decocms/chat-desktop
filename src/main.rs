@@ -39,6 +39,7 @@ use mac as os;
 use win as os;
 mod live;
 mod login;
+mod onboarding;
 mod history;
 mod links;
 mod live_ui;
@@ -665,6 +666,8 @@ struct App {
     company: company::Company,
     /// Room invites waiting for your yes, in the foot (invites.rs).
     invites: invites::Invites,
+    /// The guided onboarding after a login (onboarding.rs).
+    onb: onboarding::Onboarding,
     room_menu: room_menu::RoomMenuUi,
     room_id: Option<String>,
     room: Option<Room>,
@@ -997,6 +1000,7 @@ impl App {
             room_menu: room_menu::RoomMenuUi::new(),
             company: Default::default(),
             invites: invites::Invites::demo().unwrap_or_default(),
+            onb: onboarding::Onboarding::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, onboarding::KEY)).unwrap_or_default()),
             signed_out,
             rail_ui: folders::RailUi::new(kept().and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default()),
             room_id,
@@ -1667,6 +1671,10 @@ impl App {
             match ev {
                 Ev::Live(on) => {
                     eprintln!("live: {on}");
+                    // the login screen's own login: this account's onboarding may start (once /api/me says who it is)
+                    if on && self.login.waiting && onboarding::Onboarding::allowed(cache_on()) {
+                        self.onb.pending = true;
+                    }
                     (self.login.checked, self.login.waiting, self.login.error) = (true, false, None);
                     let was = std::mem::replace(&mut self.live, on);
                     self.home_told = false; // a new live worker: tell it whether the home is open
@@ -1677,6 +1685,7 @@ impl App {
                     }
                 }
                 Ev::Me(e) => {
+                    self.onb.me_seen = true;
                     // signed in again (/api/me answered a session): the cache is this account's again
                     if std::mem::take(&mut self.signed_out) && self.me == e {
                         self.cache = rooms::Rooms::new(&e, cache_on());
@@ -3045,6 +3054,10 @@ impl eframe::App for App {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // the onboarding is per account and outlives a sign-out (it is not an account key)
+        if cache_on() {
+            eframe::set_value(storage, onboarding::KEY, &self.onb.seen);
+        }
         // `logout` ran (now, or before this launch): its account's rail, order and rooms go and aren't written back
         if let Some(who) = rooms::signed_out() {
             for k in ACCOUNT_KEYS {
@@ -3343,10 +3356,13 @@ impl App {
         if gate && !self.live && (self.login.checked || self.rooms.is_empty()) {
             // the session ended: the login takes the window, and no file page or PDF stays on top of its form
             self.nav.viewer.drop_webs();
-            if login::screen(ui, &p, &mut self.login) {
-                self.login.waiting = true;
-                self.login.error = None;
-                self.tx.send(Cmd::Login).ok();
+            match login::screen(ui, &p, &mut self.login) {
+                login::Act::Login => {
+                    self.login.waiting = true;
+                    self.login.error = None;
+                    self.tx.send(Cmd::Login).ok();
+                }
+                login::Act::None => {}
             }
             return;
         }
@@ -3453,6 +3469,8 @@ impl App {
         // the large file viewer / image stage, then every file webview where this frame drew it
         self.file_dialog(&ctx, &p);
         self.place_file_webs(&ctx, frame);
+        // the onboarding over all of it (its tour reads the areas' rects drawn above)
+        self.onboarding_frame(&ctx, &p);
         // a link in a message, the inbox or a doc: `#e<id>` goes to that thread, a URL to the browser
         for (email, rect) in md::take_drawn() {
             self.hits.entry(format!("mention:{email}")).or_insert(rect); // a probe's hover target
@@ -4042,6 +4060,23 @@ impl App {
                         continue;
                     }
                     let resp = ui.interact(r, egui::Id::new(("rail_btn", y as i32)), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0);
+                    // 📖: the guide room or the app's tour again (onboarding.rs)
+                    let mut help = None;
+                    if matches!(icon, Icon::BookOpen) {
+                        ds::menu::Dropdown::new(&resp).side(Side::Right, 8.0).align(ds::float::Align::End).show(|m| {
+                            if m.item(ds::menu::Item::new(i18n::tr("Abrir o guia")).icon(Icon::BookOpen)).clicked() {
+                                help = Some(false);
+                            }
+                            if m.item(ds::menu::Item::new(i18n::tr("Ver o tour")).icon(Icon::Target)).clicked() {
+                                help = Some(true);
+                            }
+                        });
+                    }
+                    match help {
+                        Some(true) => self.tour_again(),
+                        Some(false) => self.open_guide(),
+                        None => {}
+                    }
                     if resp.hovered() {
                         ui.painter().rect_filled(r, radius::MD, p.sidebar_accent);
                     }
@@ -4051,7 +4086,7 @@ impl App {
                         match icon {
                             Icon::Plus => self.nav.dialog = Some(panels::Dialog::NewRoom { text: String::new() }),
                             Icon::Search => self.nav.search.open(),
-                            Icon::BookOpen => self.open_guide(),
+                            // its menu above
                             _ => {}
                         }
                     }
@@ -4094,6 +4129,11 @@ impl App {
                     }
                 }
                 let list = egui::Rect::from_min_max(pos2(full.left(), list_top), pos2(full.right(), y + 4.0));
+                // the tour's "Suas salas" (onboarding.rs): the tiles' column, as far as it has tiles
+                if !self.rooms.is_empty() {
+                    let tiles = (self.rooms.len() as f32 * 46.0 + 6.0).min(list.height());
+                    self.hits.insert("rail_rooms".into(), egui::Rect::from_min_size(list.min + vec2(10.0, 0.0), vec2(list.width() - 20.0, tiles)));
+                }
                 let mut list_ui = ui.new_child(egui::UiBuilder::new().id_salt("rail_list").max_rect(list));
                 list_ui.set_clip_rect(list);
                 egui::ScrollArea::vertical().id_salt("rail").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut list_ui, |ui| {
@@ -4120,6 +4160,7 @@ impl App {
                 // web w-[272px] border-r: 271 of content and one hairline after it (the card's outline is the other
                 // edges); painted on the layer, past the content's clip
                 let full = ui.max_rect();
+                self.hits.insert("sidebar".into(), full);
                 ui.ctx().layer_painter(ui.layer_id()).vline(full.right() + 0.5, full.y_range(), Stroke::new(1.0, p.border));
                 let (l, r) = (full.left() + 9.0, full.right() - 8.0);
                 window_drag(ui, egui::Rect::from_min_size(full.min - vec2(0.0, 8.0), vec2(full.width(), 8.0)), "sidebar_drag");
