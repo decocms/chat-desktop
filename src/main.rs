@@ -3068,6 +3068,7 @@ impl eframe::App for App {
             panel::register(ui.ctx(), &self.panel.model);
         }
         ds::elevation::track_keyboard_focus(ui.ctx()); // :focus-visible, read by every DS button this pass
+        md::clear_on_click(ui.ctx()); // a click clears the text selected in messages, as on any desktop app
         self.frame(ui, frame);
         ds::motion::paint_exits(ui.ctx()); // menus, popovers and dialogs closed this pass leave in their own time
         self.sweep_doc_apps(ui.ctx().cumulative_frame_nr());
@@ -3898,6 +3899,7 @@ impl App {
                 let pass = first.starts_with("hide ") && inbox_trace == want && sent == 1;
                 (pass, format!("trace {inbox_trace:?}, write {:?}", self.nav.swallowed))
             }
+            "message_click_no_pin" => { let t = self.hits.contains_key("msg_toolbar"); (!t, if t { "the clicked message kept its toolbar" } else { "nothing held after the click" }.to_string()) }
             "message_hover_toolbar" => { let t = self.hits.contains_key("msg_toolbar"); (t, if t { "toolbar drawn over the hovered message" } else { "no hover toolbar drawn" }.to_string()) }
             "write_open_org" => match people::org_verdict(&self.nav, self.frames_loaded > 1500) {
                 None => return,
@@ -6280,12 +6282,7 @@ impl App {
         }
         // a popover, menu or card over the row (web: their own layer) takes the hover: no grey, no bar under it
         let under_float = pointer.and_then(|q| ui.ctx().layer_id_at(q)).is_some_and(|l| l.order >= egui::Order::Foreground);
-        let over_row = ui.rect_contains_pointer(r.rect) && !under_float;
-        if !origin && !self.editing(m.id) && m.id > 0 {
-            self.pin_toolbar(ui, m.id, over_row, in_bar);
-        }
-        // one bar at a time: while a click pins another message's, hovering this one brings up none
-        let hovered = over_row && !self.pinned_elsewhere(ui.ctx(), m.id);
+        let hovered = ui.rect_contains_pointer(r.rect) && !under_float;
         // no toolbar before the room has the message (an unsent row's id is negative), as the web's
         if (hovered || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) && m.id > 0 {
             // the jump's highlight wins over the hover's grey while it shows
