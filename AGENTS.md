@@ -50,7 +50,8 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   one; it needs a token there that may dispatch on this repo (not set up: the schedule alone is enough).
   `main` has no branch protection; if it gets one, the bot's commit needs a bypass (or the run fails at the push).
 - By hand: Actions → Release → Run workflow. `dry_run` (default on) only builds: the files are in the run's artifacts
-  (`app-<system>`). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
+  (`app-<system>`); `calls` on with it builds with `--features calls` (a private build to try calls, never a
+  release). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
   files (release.yml, `scripts/bins.ts`, `scripts/plan.ts` and their tests, bundle.sh, package.sh, the .wxs) or
   `Cargo.toml` (a version bump) runs it as a dry run; its plan also prints what the schedule would do now.
 - How people get it: decocms/chat's `/api/tray/latest` (5-minute edge cache) answers the newest of this repo's
