@@ -724,7 +724,7 @@ In this repo:
   and every 3 s while it rings (the Som switch's; a muted room rings too, as the web), a banner while the window isn't
   focused (notify.rs `ring`; the server's own `alert` for the ring is dropped). Atender joins the DM's call through the
   hub (without the feature: the room in the browser, where it still rings) and opens the DM; Recusar is
-  `POST /api/books/<id>/call/decline` (`Api::decline`, a `person_write`). All behind `flags.calls`.
+  `POST /api/books/<id>/call/decline` (`Api::decline`; a failure only logged, as the web ignores it). All behind `flags.calls`.
   `DECO_CALL_DEMO=ring` draws ana ringing. `deco-chat-desktop call-engine` builds an SFU-shaped PeerConnection and prints its
   offer; `examples/call_loopback.rs` connects two in one process (tone or `--wav`; the real mic only with `--mic`; `--apm`).
   Build: `scripts/webrtc.sh <target>` fetches the prebuilt libwebrtc of the locked crate (livekit/rust-sdks

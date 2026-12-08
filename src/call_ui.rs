@@ -461,10 +461,11 @@ impl App {
         });
     }
 
-    /// CallLine.svelte: a DM's call line while that call rings you is the ringing block (mx-3 mt-3, bg-muted), drawn in
-    /// its place; true when it was.
+    /// CallLine.svelte: a DM's call line while that call rings you (and has people in it: an old line of a call that
+    /// never ended doesn't ring) is the ringing block (mx-3 mt-3, bg-muted), drawn in its place; true when it was.
     pub(crate) fn ring_row(&mut self, ui: &mut egui::Ui, room: &str, author: &str, row_w: f32, p: &Palette) -> bool {
-        let Some(ring) = self.calls.ring.clone().filter(|r| self.calls.allowed && r.book == room && r.from.eq_ignore_ascii_case(author)) else { return false };
+        let on = self.calls.rooms.get(room).is_some_and(|c| !people(c).is_empty());
+        let Some(ring) = self.calls.ring.clone().filter(|r| on && self.calls.allowed && r.book == room && r.from.eq_ignore_ascii_case(author)) else { return false };
         ui.add_space(12.0);
         let (rect, _) = ui.allocate_exact_size(vec2(row_w, 64.0), Sense::hover());
         self.ring_block(ui, rect.shrink2(vec2(12.0, 0.0)), &ring, tr("Ligando para você…"), p.muted, p.foreground, p.muted_fg);
@@ -516,11 +517,14 @@ impl App {
     }
 
     /// Recusar: the ring stops here and the server is told (src/calls.ts decline: the ring stops on every device of
-    /// yours; the caller stays in the call until they hang up). A failure is the write's notice.
+    /// yours; the caller stays in the call until they hang up). A failure is only logged, as the web ignores it.
     fn ring_decline(&mut self) {
         let Some(r) = self.calls.ring.take().filter(|_| self.calls.demo.is_none()) else { return };
-        let book = r.book.clone();
-        self.person_write("call_decline", r.book, move |pe| call::api::Http { person: pe.clone() }.decline(&book).map(|_| serde_json::Value::Null));
+        let _ = std::thread::spawn(move || {
+            if let Err(e) = crate::person::saved(crate::mention::origin(), |pe| call::api::Http { person: pe.clone() }.decline(&r.book)) {
+                eprintln!("call decline: {e:#}");
+            }
+        });
     }
 }
 
