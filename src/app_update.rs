@@ -65,6 +65,7 @@ fn is_version(v: &str) -> bool {
 }
 
 /// The newest release's version from `/api/tray/latest`'s answer (`{version, tag, assets}`), or None.
+#[cfg(test)]
 pub fn latest_of(body: &str) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(body).ok()?;
     let version = v["version"].as_str()?.trim();
@@ -73,7 +74,13 @@ pub fn latest_of(body: &str) -> Option<String> {
 
 /// GET `<origin>/api/tray/latest` (the server's 5-minute cached read of the releases): the newest version, or None
 /// (offline, or the server could not tell).
+#[cfg(test)]
 pub fn fetch_latest(origin: &str) -> Option<String> {
+    fetch_release(origin).map(|r| r.version)
+}
+
+/// The same read, with the release's files (updater.rs downloads the one for this computer).
+pub fn fetch_release(origin: &str) -> Option<crate::updater::Release> {
     let url = format!("{}/api/tray/latest", origin.trim_end_matches('/'));
     let client = reqwest::blocking::Client::builder().timeout(FEED_TIMEOUT).build().ok()?;
     let res = client.get(&url).send().map_err(|e| eprintln!("update: {url}: {e}")).ok()?;
@@ -81,7 +88,7 @@ pub fn fetch_latest(origin: &str) -> Option<String> {
         eprintln!("update: {url}: {}", res.status());
         return None;
     }
-    latest_of(&res.text().ok()?)
+    crate::updater::release_of(&res.text().ok()?)
 }
 
 /// The shell command that runs the server's setup.sh (cli/cliUpdate.ts setupCommand, plus curl's time limits: a stalled
@@ -196,7 +203,6 @@ fn write_private(f: &Path, text: &str) -> std::io::Result<()> {
     o.write(true).create(true).truncate(true).open(f)?.write_all(text.as_bytes())
 }
 
-#[cfg_attr(not(unix), allow(dead_code))] // setup.sh's: Setup::start (unix)
 pub fn write_updated(home: &Path, to: &str, at_ms: u64) -> std::io::Result<()> {
     write_private(&home.join("app-updated.json"), &serde_json::json!({ "to": to, "at": at_ms }).to_string())
 }
