@@ -644,6 +644,7 @@ impl<A: Api> Machine<A> {
             let _ = self.api.close(&self.room, &self.session, &mids, &[]);
         }
         if plan.pull.is_empty() || !self.live(at) {
+            self.ensure_watch(at);
             return Ok(());
         }
         let pull: Vec<Value> = plan.pull.iter().map(|w| json!({"session": w.session, "name": w.name})).collect();
@@ -654,18 +655,13 @@ impl<A: Api> Machine<A> {
         }
         // a track with an error is not kept, so the next change in the call asks for it again
         let mut failed = false;
-        let mut screen = None;
         let tracks = sfu.tracks.clone().unwrap_or_default();
         for (i, want) in plan.pull.iter().enumerate() {
             match tracks.get(i) {
                 Some(t) if t.error_code.is_none() && t.mid.as_deref().is_some_and(|m| !m.is_empty()) => {
                     let mid = t.mid.clone().unwrap_or_default();
-                    let email = self.email_of(want);
-                    if want.name == "screen" {
-                        screen = Some(Screen { email: email.clone(), mid: mid.clone() });
-                    }
                     self.pulled.push((want.key(), mid.clone()));
-                    self.owners.insert(mid, (email, want.key()));
+                    self.owners.insert(mid, (self.email_of(want), want.key()));
                 }
                 _ => failed = true,
             }
@@ -679,13 +675,22 @@ impl<A: Api> Machine<A> {
             self.api.answer(&self.room, &self.session, &answer)?;
         }
         // the screen pulled: its transceiver is there since the SFU's offer, its picture decoded for the pane
-        if let Some(s) = screen {
-            self.watch(at, s);
-        }
+        self.ensure_watch(at);
         if failed {
             self.retry_at = Some(Instant::now() + self.timing.retry);
         }
         Ok(())
+    }
+
+    /// The screen pulled (one at a time) is the one the engine decodes; one whose decoding never started (the answer
+    /// or the engine failed) is tried again on the next sync, in 3 s at the latest.
+    fn ensure_watch(&mut self, at: u64) {
+        let Some(mid) = self.pulled.iter().find(|(k, _)| k.ends_with("/screen")).map(|(_, m)| m.clone()) else { return };
+        if self.shown.as_ref() == Some(&mid) {
+            return;
+        }
+        let email = self.owners.get(&mid).map(|o| o.0.clone()).unwrap_or_default();
+        self.watch(at, Screen { email, mid });
     }
 
     fn watch(&mut self, at: u64, s: Screen) {
@@ -694,6 +699,7 @@ impl<A: Api> Machine<A> {
         let sink: FrameSink = Arc::new(move |f: Frame| *shared.frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(f));
         if let Err(e) = media.watch(&s.mid, sink) {
             eprintln!("call: screen {}: {e:#}", s.mid);
+            self.retry_at = Some(Instant::now() + self.timing.retry);
             return;
         }
         eprintln!("call: watching {}'s screen ({})", s.email, s.mid);

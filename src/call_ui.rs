@@ -42,7 +42,7 @@ pub struct Calls {
     pub probe: CallProbe,
     /// The screen pane: whose screen was picked in it ("" = the first that shares), when it was last drawn (the screen
     /// is received only while it is on show), the newest frame's texture with its mid, someone shares (the pane opens
-    /// and closes on a change), and what the doc was when the pane opened by itself (put back when it closes).
+    /// and closes on a change), and what the doc was when the pane opened (put back when it closes).
     pick: String,
     pane_seen: Option<Instant>,
     screen_tex: Option<(String, egui::TextureHandle)>,
@@ -148,11 +148,11 @@ impl App {
                 self.show_doc = true;
             }
             if !sharing && self.nav.side == Some(Side::Screen) {
-                self.nav.side = None;
-                if let Some(was) = self.calls.auto.take() {
-                    self.show_doc = was;
-                }
+                self.call_hide_screen();
             }
+        }
+        if !v.active() {
+            self.calls.pick.clear(); // the next call starts on the first that shares
         }
         if v.screen.is_none() {
             self.calls.screen_tex = None;
@@ -168,8 +168,19 @@ impl App {
         if self.nav.home || self.room_id.as_deref() != Some(room) {
             self.open_room(room);
         }
+        if self.nav.side != Some(Side::Screen) {
+            self.calls.auto = Some(self.show_doc);
+        }
         self.nav.side = Some(Side::Screen);
         self.show_doc = true;
+    }
+
+    /// Closes the screen pane: the doc as it was before it opened.
+    fn call_hide_screen(&mut self) {
+        self.nav.side = None;
+        if let Some(was) = self.calls.auto.take() {
+            self.show_doc = was;
+        }
     }
 
     /// The screen pane (the web's stage with a screen on it): whose screen, a pick when several share (only that one
@@ -477,7 +488,7 @@ impl App {
             self.hits.insert("call_screen".into(), b);
             if r.clicked() {
                 if on {
-                    self.nav.side = None;
+                    self.call_hide_screen();
                 } else {
                     self.call_show_screen(&v.room);
                 }

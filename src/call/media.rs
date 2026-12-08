@@ -458,7 +458,11 @@ mod tests {
         use libwebrtc::video_source::native::NativeVideoSource;
         let e = engine();
         let (w, h) = (320u32, 180u32);
-        let source = NativeVideoSource::new(VideoResolution { width: w, height: h }, true);
+        // its black keepalive is a tokio task: made inside the engine's runtime
+        let source = {
+            let _rt = e.rt.enter();
+            NativeVideoSource::new(VideoResolution { width: w, height: h }, true)
+        };
         let feed = source.clone();
         let mut frame = VideoFrame { rotation: VideoRotation::VideoRotation0, timestamp_us: 0, frame_metadata: None, buffer: I420Buffer::new(w, h) };
         let (y, u, v) = frame.buffer.data_mut();
