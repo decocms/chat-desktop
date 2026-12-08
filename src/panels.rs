@@ -1064,10 +1064,13 @@ impl App {
         painter.galley(pos2(x + 44.0, head_c + 2.0), sg, p.muted_fg);
         painter.hline(right.x_range(), right.top() + 136.0, Stroke::new(1.0, p.border));
         // the item
-        let body = egui::Rect::from_min_max(pos2(x, right.top() + 136.0 + 20.0), pos2(end, right.bottom() - 16.0));
+        // the scroll spans the pane, its side gutters a content margin: the wheel scrolls it over them too
+        let body = egui::Rect::from_min_max(pos2(right.left(), right.top() + 136.0 + 20.0), pos2(right.right(), right.bottom() - 16.0));
         let mut bui = ui.new_child(egui::UiBuilder::new().id_salt(("home_detail", &c.key)).max_rect(body));
         bui.set_clip_rect(body);
-        egui::ScrollArea::vertical().id_salt(("home_detail_scroll", &c.key)).auto_shrink(false).show(&mut bui, |ui| {
+        let gutters = Margin { left: (x - right.left()) as i8, right: (right.right() - end) as i8, top: 0, bottom: 0 };
+        egui::ScrollArea::vertical().id_salt(("home_detail_scroll", &c.key)).auto_shrink(false).content_margin(gutters).show(&mut bui, |ui| {
+            ui.shrink_clip_rect(ui.clip_rect().intersect(egui::Rect::from_x_y_ranges(x..=end, ui.clip_rect().y_range())));
             let w = ui.available_width();
             // who and when, as a chat message's head
             let (head, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
@@ -1340,16 +1343,22 @@ impl App {
             return true;
         }
         // People: the web's p-2 member list; the others keep the pane's 16 × 12 margins
-        let inner = if side == Side::People { full.shrink(8.0) } else { full.shrink2(vec2(16.0, 12.0)) };
+        // the scroll spans the pane's width, its side margins a content margin: the wheel scrolls it over them too
+        let (mx, my) = if side == Side::People { (8.0, 8.0) } else { (16.0, 12.0) };
+        let inner = full.shrink2(vec2(0.0, my));
         let mut sui = ui.new_child(egui::UiBuilder::new().id_salt("side").max_rect(inner));
-        egui::ScrollArea::vertical().id_salt(("side_scroll", format!("{side:?}").len())).auto_shrink(false).show(&mut sui, |ui| match side {
-            Side::People => self.people(ui, p),
-            Side::Files => self.files_pane(ui, p),
-            Side::Pins => self.pins_pane(ui, p),
-            Side::Decisions => self.decisions_pane(ui, p),
-            Side::Reminders => self.reminders_pane(ui, p),
-            Side::File(_) | Side::Screen => {}
-            Side::Browser => self.browser_pane(ui, p),
+        let area = egui::ScrollArea::vertical().id_salt(("side_scroll", format!("{side:?}").len())).auto_shrink(false);
+        area.content_margin(Margin::symmetric(mx as i8, 0)).show(&mut sui, |ui| {
+            ui.shrink_clip_rect(ui.clip_rect().shrink2(vec2(mx, 0.0))); // what it paints stays inside the margins, as before
+            match side {
+                Side::People => self.people(ui, p),
+                Side::Files => self.files_pane(ui, p),
+                Side::Pins => self.pins_pane(ui, p),
+                Side::Decisions => self.decisions_pane(ui, p),
+                Side::Reminders => self.reminders_pane(ui, p),
+                Side::File(_) | Side::Screen => {}
+                Side::Browser => self.browser_pane(ui, p),
+            }
         });
         true
     }

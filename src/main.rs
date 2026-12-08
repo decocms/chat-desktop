@@ -881,6 +881,8 @@ fn changed_apps(stamps: &mut HashMap<(String, String), Option<String>>, room: &s
 
 const DOC_MIN: f32 = 260.0;
 const CHAT_MIN: f32 = 320.0;
+/// The conversation's side gutters: inside its ScrollArea (a content margin), so the wheel scrolls it over them too.
+const CHAT_GUTTER: f32 = 24.0;
 
 /// The doc's width before its edge is dragged: half the room right of the sidebar (`room`), never under DOC_MIN; the
 /// layout's clamp keeps CHAT_MIN for the chat.
@@ -3477,6 +3479,7 @@ impl App {
         // under the home (an Area over the room), the room's conversation is not drawn: the home's workspace draws
         // the same composer and messages for its item (one "composer", one message list on screen)
         if rest.width() > 1.0 && !self.nav.home {
+            self.hits.insert("chat_panel".into(), rest);
             let mut chat = ui.new_child(egui::UiBuilder::new().id_salt("chat_ui").max_rect(rest));
             chat.set_clip_rect(rest);
             // a room that refuses you takes no messages: no_access_ui instead of a composer that can't post; an expired
@@ -3785,7 +3788,7 @@ impl App {
         if !p.started() {
             if self.frames_loaded > 30 && p.start(&self.hits) {
                 p.before = match p.name.as_str() {
-                    "messages_scroll" => self.msg_scroll,
+                    "messages_scroll" | "messages_scroll_left" | "messages_scroll_right" => self.msg_scroll,
                     "older_keeps_place" => self.room.as_ref().map_or(0, |r| r.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == thread).count()) as f32,
                     "task_toggle" => task_done as u8 as f32,
                     "home_inbox_toast" => inbox_lists.foryou.len() as f32,
@@ -3844,7 +3847,7 @@ impl App {
                 let here = self.room_id == p.want && !self.nav.home;
                 (main && here, format!("view: {}, room kept: {here}", if main { "main" } else { "thread" }))
             }
-            "messages_scroll" => ((self.msg_scroll - p.before).abs() > 1.0, format!("offset {} → {}", p.before, self.msg_scroll)),
+            "messages_scroll" | "messages_scroll_left" | "messages_scroll_right" => ((self.msg_scroll - p.before).abs() > 1.0, format!("offset {} → {}", p.before, self.msg_scroll)),
             "composer_enter_sends" => (p.sent.as_deref() == Some("enviado pelo bench"), format!("sent: {:?}, draft: {:?}", p.sent, self.draft)),
             "composer_shift_enter_newline" => (self.draft == "a\nb" && p.sent.is_none(), format!("draft: {:?}, sent: {:?}", self.draft, p.sent)),
             "epic_open_from_sidebar" | "thread_card_opens" => (!main, format!("view: {}", if main { "main" } else { "thread" })),
@@ -5437,22 +5440,30 @@ impl App {
             }
         }
         let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == view_epic).collect();
+        // The list's ScrollArea spans the whole panel, its 24 px gutters a content margin, so the wheel scrolls it over
+        // the gutters too and its bar sits at the panel's edge; the rows keep their place and width.
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.background).inner_margin(Margin::symmetric(24, 0)))
+            .frame(Frame::new().fill(p.background))
             .show(ui, |ui| {
-                self.hits.insert("messages".into(), ui.max_rect());
+                self.hits.insert("messages".into(), ui.max_rect().shrink2(vec2(CHAT_GUTTER, 0.0)));
                 let anchor_key = (room.room_id.clone(), view_epic.clone());
                 let mut anchor_seen = None;
                 let mut older_near = false;
                 let mut first: Option<(i64, f32)> = None;
                 let jumping = reveal.is_some() || self.to_bottom;
                 let mut revealed = false;
-                let mut area = egui::ScrollArea::vertical().id_salt("messages").auto_shrink(false).stick_to_bottom(true);
+                let mut area = egui::ScrollArea::vertical()
+                    .id_salt("messages")
+                    .auto_shrink(false)
+                    .stick_to_bottom(true)
+                    .content_margin(Margin::symmetric(CHAT_GUTTER as i8, 0));
                 if let Some(y) = self.msg_offset.take() {
                     area = area.vertical_scroll_offset(y);
                 }
                 let out = area
                     .show(ui, |ui| {
+                        // what the rows paint (a jump's flash spans it) stays between the gutters, as before
+                        ui.shrink_clip_rect(ui.clip_rect().shrink2(vec2(CHAT_GUTTER, 0.0)));
                         let row_w = ui.available_width() - 12.0;
                         ui.set_max_width(row_w);
                         ui.spacing_mut().item_spacing.y = 0.0;
