@@ -8,14 +8,20 @@
 //! Only for who may (call/mod.rs `allowed`: /api/me flags `calls`), and only in a room whose state has a `call` (the
 //! server has calls on). Built without the `calls` feature, a join opens the room in the browser.
 //!
-//! `DECO_CALL_DEMO=joining|in|muted|reconnecting|row|mic|failed` draws a call with no call (screenshots): the open
-//! room with ana and bia in its call, you joining / in it / muted / reconnecting, the row of a call you are not in, or
-//! an error.
+//! A DM's call ringing you (ring.ts, IncomingCall.svelte): a card in the window's top-right corner with the caller,
+//! Recusar and Atender, wherever you are; in that DM, its call line is the ringing block instead (CallLine.svelte).
+//! The chime again every 3 s while it rings, a banner when the window isn't focused (notify.rs).
+//!
+//! `DECO_CALL_DEMO=joining|in|muted|reconnecting|row|mic|failed|ring` draws a call with no call (screenshots): the open
+//! room with ana and bia in its call, you joining / in it / muted / reconnecting, the row of a call you are not in, an
+//! error, or ana ringing you.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
+use crate::call::api::Api as _;
 use crate::call::{self, CallError, CallPeer, CallView, Phase, RoomCall, hub};
 use crate::ds::radius;
 use crate::ds::tooltip::DsTooltip;
@@ -36,6 +42,9 @@ pub struct Calls {
     /// The room the live worker reads `call.get` for.
     told: Option<String>,
     pub probe: CallProbe,
+    /// A DM's call ringing you now (`/realtime` `ring`), and when its chime last played.
+    pub ring: Option<call::Ring>,
+    rang: Option<Instant>,
 }
 
 impl Calls {
@@ -54,7 +63,8 @@ impl Calls {
             }
             v
         });
-        Self { allowed: demo.is_some(), demo, ..Default::default() }
+        let ring = (std::env::var("DECO_CALL_DEMO").as_deref() == Ok("ring")).then(|| call::Ring { book: "demo-dm".into(), from: "ana@example.test".into(), name: "Ana".into(), until: i64::MAX });
+        Self { allowed: demo.is_some(), demo, ring, ..Default::default() }
     }
 
     /// The app's call as the UI draws it.
@@ -118,21 +128,26 @@ impl App {
         full.split_whitespace().next().unwrap_or(&full).to_string()
     }
 
-    /// Join the open room's call (Iniciar chamada, Entrar na call). Built without the engine: the room in the browser.
+    /// Join the open room's call (Iniciar chamada, Entrar na call).
     fn call_join(&mut self) {
         let Some(room) = self.room_id.clone() else { return };
+        let title = self.room.as_ref().map(|r| r.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| self.rooms.iter().find(|r| r.room_id == room).map(|r| r.title.clone()).unwrap_or_default());
+        let thread = match &self.view {
+            crate::View::Epic(e) => e.clone(),
+            _ => "main".to_string(),
+        };
+        self.join_call(&room, &title, &thread);
+    }
+
+    /// Join `room`'s call. Built without the engine: the room in the browser.
+    fn join_call(&self, room: &str, title: &str, thread: &str) {
         let Some(h) = self.calls.hub.clone().filter(|_| call::NATIVE) else {
             if self.calls.demo.is_none() {
                 let _ = crate::open_url(&format!("{}/b/{room}", crate::jobs::origin()));
             }
             return;
         };
-        let title = self.room.as_ref().map(|r| r.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| self.rooms.iter().find(|r| r.room_id == room).map(|r| r.title.clone()).unwrap_or_default());
-        let thread = match &self.view {
-            crate::View::Epic(e) => e.clone(),
-            _ => "main".to_string(),
-        };
-        h.join(&room, &title, &thread, true);
+        h.join(room, title, thread, true);
     }
 
     /// Is the app in (or joining) this room's call?
@@ -392,6 +407,120 @@ impl App {
                 let _ = crate::open_url(url);
             }
         }
+    }
+}
+
+// ---- a DM's call ringing you (web/features/call: ring.ts, IncomingCall.svelte; chat/CallLine.svelte's ringing block) ----
+
+impl App {
+    /// `/realtime`'s `ring` (call/mod.rs `ring_notice`), for who may use calls: a new ring chimes at once and banners
+    /// while the window isn't focused (notify.rs).
+    pub(crate) fn ring_event(&mut self, notice: &serde_json::Value, here: &crate::notify::Here) {
+        if !self.calls.allowed {
+            return;
+        }
+        let was = self.calls.ring.clone();
+        call::ring_notice(&mut self.calls.ring, notice, crate::live_ui::now_ms());
+        if let Some(r) = self.calls.ring.clone().filter(|r| was.as_ref() != Some(r)) {
+            self.calls.rang = None;
+            self.notify.ring(&r.book, &r.name, here);
+        }
+    }
+
+    /// Each frame (also while the window is hidden): a ring ends at its time (a lost stop notice); while it rings,
+    /// the chime again every RING_REPEAT (the Sound switch's: notify.rs).
+    pub(crate) fn ring_frame(&mut self, ctx: &egui::Context) {
+        let Some(until) = self.calls.ring.as_ref().map(|r| r.until) else { return };
+        let left = until - crate::live_ui::now_ms();
+        if left <= 0 {
+            self.calls.ring = None;
+            ctx.request_repaint(); // the card goes
+            return;
+        }
+        if self.calls.rang.is_none_or(|t| t.elapsed() >= call::RING_REPEAT) {
+            self.calls.rang = Some(Instant::now());
+            self.notify.ring_chime();
+        }
+        let next = call::RING_REPEAT.saturating_sub(self.calls.rang.map_or(Duration::ZERO, |t| t.elapsed()));
+        ctx.request_repaint_after(next.min(Duration::from_millis(left as u64)));
+    }
+
+    /// IncomingCall.svelte: the ring's card in the window's top-right corner, over everything, wherever you are (Home
+    /// too); not while that DM is open (its chat shows the ring: `ring_row`).
+    pub(crate) fn ring_card(&mut self, ctx: &egui::Context, p: &Palette) {
+        let open = |book: &str| !self.nav.home && self.room_id.as_deref() == Some(book);
+        let Some(ring) = self.calls.ring.clone().filter(|r| self.calls.allowed && !open(&r.book)) else { return };
+        let screen = ctx.content_rect();
+        let w = (screen.width() - 32.0).min(320.0);
+        egui::Area::new(egui::Id::new("ring_card")).order(egui::Order::Foreground).fixed_pos(pos2(screen.right() - 16.0 - w, screen.top() + 16.0)).show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(w, 64.0), Sense::hover());
+            ds::elevation::paint_outer(ui.painter(), rect, radius::XL, &ds::elevation::SHADOW_LG);
+            self.hits.insert("ring_card".into(), rect);
+            // bg-foreground text-background, the line under the name at /70
+            self.ring_block(ui, rect, &ring, tr("Ligando…"), p.foreground, p.background, p.background.gamma_multiply(0.7));
+        });
+    }
+
+    /// CallLine.svelte: a DM's call line while that call rings you is the ringing block (mx-3 mt-3, bg-muted), drawn in
+    /// its place; true when it was.
+    pub(crate) fn ring_row(&mut self, ui: &mut egui::Ui, room: &str, author: &str, row_w: f32, p: &Palette) -> bool {
+        let Some(ring) = self.calls.ring.clone().filter(|r| self.calls.allowed && r.book == room && r.from.eq_ignore_ascii_case(author)) else { return false };
+        ui.add_space(12.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(row_w, 64.0), Sense::hover());
+        self.ring_block(ui, rect.shrink2(vec2(12.0, 0.0)), &ring, tr("Ligando para você…"), p.muted, p.foreground, p.muted_fg);
+        true
+    }
+
+    /// The ring in `rect` (64 pt tall): the caller's face, name and `sub`, then Recusar (red) and Atender (green), round
+    /// 40 pt buttons. `bg`, `ink`, `dim`: the card's inverted colours or the chat row's muted ones.
+    #[allow(clippy::too_many_arguments)]
+    fn ring_block(&mut self, ui: &mut egui::Ui, rect: Rect, ring: &call::Ring, sub: &str, bg: Color32, ink: Color32, dim: Color32) {
+        ui.painter().rect_filled(rect, radius::XL, bg);
+        let face = Rect::from_center_size(pos2(rect.left() + 14.0 + 16.0, rect.center().y), Vec2::splat(32.0));
+        crate::avatar::paint(ui.ctx(), ui.painter(), face, &ring.from);
+        let answer = Rect::from_center_size(pos2(rect.right() - 12.0 - 20.0, rect.center().y), Vec2::splat(40.0));
+        let decline = answer.translate(vec2(-52.0, 0.0));
+        let tx = face.right() + 12.0;
+        let line = |text: &str, font: egui::FontId, color: Color32| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width((decline.left() - 12.0 - tx).max(20.0));
+            ui.painter().layout_job(job)
+        };
+        let (name, sub) = (line(&ring.name, ds::body(ds::weight::MEDIUM), ink), line(sub, ds::meta(), dim));
+        let top = rect.center().y - (name.size().y + sub.size().y) / 2.0;
+        let below = top + name.size().y;
+        ui.painter().galley(pos2(tx, top), name, ink);
+        ui.painter().galley(pos2(tx, below), sub, dim);
+        let (cx, dark) = (ds::colors(ui.ctx()), ds::is_dark(ui.ctx()));
+        for (r, variant, icon, label, key, answers) in [
+            (decline, ds::button::Variant::Destructive, Icon::HangUp, tr("Recusar"), "ring_decline", false),
+            (answer, ds::button::Variant::Success, Icon::CallPhone, tr("Atender"), "ring_answer", true),
+        ] {
+            let resp = ui.interact(r, ui.make_persistent_id(key), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(label);
+            let look = ds::button::look(variant, resp.hovered(), false, cx, dark);
+            ui.painter().circle_filled(r.center(), 20.0, look.fill);
+            icons::paint(ui.painter(), r, icon, 18.0, look.fg);
+            self.hits.insert(key.into(), r);
+            if resp.clicked() {
+                if answers { self.ring_answer() } else { self.ring_decline() }
+            }
+        }
+    }
+
+    /// Atender: the ring stops here, the app joins that DM's call (wherever you are) and opens the DM. Built without
+    /// the engine, the call opens in the browser (where it still rings, until answered there).
+    fn ring_answer(&mut self) {
+        let Some(r) = self.calls.ring.take().filter(|_| self.calls.demo.is_none()) else { return };
+        self.join_call(&r.book, &r.name, "main");
+        self.open_room(&r.book);
+    }
+
+    /// Recusar: the ring stops here and the server is told (src/calls.ts decline: the ring stops on every device of
+    /// yours; the caller stays in the call until they hang up). A failure is the write's notice.
+    fn ring_decline(&mut self) {
+        let Some(r) = self.calls.ring.take().filter(|_| self.calls.demo.is_none()) else { return };
+        let book = r.book.clone();
+        self.person_write("call_decline", r.book, move |pe| call::api::Http { person: pe.clone() }.decline(&book).map(|_| serde_json::Value::Null));
     }
 }
 

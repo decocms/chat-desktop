@@ -856,6 +856,9 @@ pub enum Out {
     /// A room's call (call/mod.rs): its `call` event (`/realtime` live, for the rooms shown and the call you are in),
     /// `call.get`, or the `call` field of a `room.get` state (present only when the server has calls on).
     Call { book: String, call: crate::call::RoomCall },
+    /// `/realtime` `ring` (shared/person.ts): a DM's call rings you, or that room's ring stopped (call/mod.rs
+    /// `ring_notice` reads it), whichever room it is.
+    Ring(Value),
     /// /api/me's `flags` (decocms/chat src/flags.ts): who may use calls in this app.
     Flags(Value),
 }
@@ -1629,7 +1632,7 @@ impl<F: Fn(Out)> Worker<F> {
         changed && open
     }
 
-    /// `/realtime`'s frames: room notices, live events, and the person's own (me, agents, alert).
+    /// `/realtime`'s frames: room notices, live events, and the person's own (me, agents, alert, ring).
     fn realtime(&mut self) -> bool {
         let fresh = self.rt.sock.is_none();
         let t = Instant::now();
@@ -1692,6 +1695,7 @@ impl<F: Fn(Out)> Worker<F> {
                     (self.on)(Out::Alert { book, title });
                     self.me_due = Some(Instant::now()); // its wait (an ask), if any, is in /api/me now: the banner's words
                 }
+                "ring" => (self.on)(Out::Ring(p.clone())),
                 _ => {}
             }
         }

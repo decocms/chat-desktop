@@ -467,8 +467,8 @@ In this repo:
   (NSDockTile, set only when it changes): the cube's red number (every /api/me wait, the web tab title's `(N)`), else "•"
   while a rail room has news from people (not the open room, not a muted one). What alerts is the web's
   (notifications/policy.ts) and the server's pushes (src/book.ts `notify`): never your own lines, quiet lines or an agent's
-  line not for you. The open room's lines → a banner while the window is not focused; focused, the chime (NSSound "Glass")
-  when the line is in another thread or names you. A new /api/me wait (m ask, a/b your agent, r answer to your Home ask,
+  line not for you. The open room's lines → a banner while the window is not focused; focused, the chime (NSSound "Glass";
+  Windows MessageBeep's Asterisk, Linux `canberra-gtk-play -i message-new-instant` when installed) when the line is in another thread or names you. A new /api/me wait (m ask, a/b your agent, r answer to your Home ask,
   t task to review; e… open threads are not news) and `/realtime` `alert {book}` (a mention or DM in a room you don't have
   open) → a banner unless you look at that very thread (then the chime); an alert takes its words from a new wait or the
   room's warm state, else "Nova mensagem pra você" after 2.5 s. Each message once (room + id); what was there at launch,
@@ -715,7 +715,17 @@ In this repo:
   above the threads (not in a DM), and the panel over the foot (Na call / Conectando… / Reconectando…, where, Sair da
   call, the microphone, who is in it), or what ended the call. Built without the feature, a join opens the room in the
   browser. Quitting hangs up (3 s at most). `DECO_CALL_DEMO=joining|in|muted|reconnecting|mic|failed|dropped` draws a
-  call with no call (screenshots). `deco-chat-desktop call-engine` builds an SFU-shaped PeerConnection and prints its
+  call with no call (screenshots). Ringing (web ring.ts, IncomingCall.svelte, CallLine.svelte): the server rings the
+  other person of a DM by itself when its call starts (src/book.ts ringStart, 30 s); `/realtime` `ring {book, from?,
+  until?, name?}` (no `from` = that room stopped ringing) for any room → `call::ring_notice`: one ring at a time, the
+  newest wins, gone at `until`, on its stop notice, or on Atender/Recusar. A card in the window's top-right corner
+  (bg-foreground: the face, the name, "Ligando…", Recusar red and Atender green), over everything, Home too; in that DM
+  (open, not under Home) its call line is the ringing block instead ("Ligando para você…", bg-muted). The chime at once
+  and every 3 s while it rings (the Som switch's; a muted room rings too, as the web), a banner while the window isn't
+  focused (notify.rs `ring`; the server's own `alert` for the ring is dropped). Atender joins the DM's call through the
+  hub (without the feature: the room in the browser, where it still rings) and opens the DM; Recusar is
+  `POST /api/books/<id>/call/decline` (`Api::decline`, a `person_write`). All behind `flags.calls`.
+  `DECO_CALL_DEMO=ring` draws ana ringing. `deco-chat-desktop call-engine` builds an SFU-shaped PeerConnection and prints its
   offer; `examples/call_loopback.rs` connects two in one process (tone or `--wav`; the real mic only with `--mic`; `--apm`).
   Build: `scripts/webrtc.sh <target>` fetches the prebuilt libwebrtc of the locked crate (livekit/rust-sdks
   `webrtc-a545de4`) and checks its pinned SHA-256; give its path as `LK_CUSTOM_WEBRTC` (else webrtc-sys downloads it
@@ -780,7 +790,7 @@ In this repo:
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
   is not there, and the web's foot is an accordion now (the desktop keeps its popover).
 - Dates ("Hoje", weekdays) stay Portuguese.
-- Calls (phase 1, feature `calls`, off in releases): audio only (no camera, screen, stage, recording consent, ringing,
+- Calls (phase 1, feature `calls`, off in releases): audio only (no camera, screen, stage, recording consent,
   hold music, transcript or the call lines' "Entrar": PR #57 draws the call lines); default devices only (no picker, no
   device change mid-call); "Voltar para a call" opens the call's room (no stage); a call always starts recorded where the
   room records (no "Call sem gravar"); libwebrtc giving up on the connection ends the call (the web keeps it until the
@@ -816,7 +826,8 @@ In this repo:
 - Windows and Linux (what works: rooms, live, posting, cards, native apps, the tray with its core, close-to-tray,
   `--menu-bar`; verified by CI builds/tests, packaging, and on Linux one Xvfb frame; the GUI was never run by hand there):
   - Without a menu bar icon (the tray refused it) closing the window quits and `--menu-bar` shows the window.
-  - No-ops: notifications (no banners, chime or taskbar badge: notify.rs decides, nothing draws), the window's titlebar
+  - No-ops: notifications (no banners or taskbar badge: notify.rs decides, nothing draws; the chime plays, in a banner's
+    place too), the window's titlebar
     is the system's (no full-size content view). Agent marks/arrows come from the system's symbols font
     (`install_fonts`: Segoe UI Symbol, DejaVu Sans). The tray icon is the app icon, grey when signed out (the macOS
     template PNGs are black and nothing tints them).

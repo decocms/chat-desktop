@@ -218,6 +218,8 @@ enum Ev {
     Folders(Vec<rail::Folder>),
     /// A room's call (live.rs `Out::Call`).
     Call { book: String, call: call::RoomCall },
+    /// A DM's call rings you, or that ring stopped (live.rs `Out::Ring`).
+    Ring(serde_json::Value),
     /// /api/me's flags (who may use calls).
     Flags(serde_json::Value),
     /// The app's call engine, made with the person session (cargo feature `calls`).
@@ -234,7 +236,7 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && matches!(
             ev,
             Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_) | Ev::Invites(_)
-                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_)
+                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_)
         )
 }
 
@@ -330,6 +332,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Contacts(c) => Ev::Contacts(c),
                     live::Out::Work(r) => Ev::Work(r),
                     live::Out::Call { book, call } => Ev::Call { book, call },
+                    live::Out::Ring(v) => Ev::Ring(v),
                     live::Out::Flags(f) => Ev::Flags(f),
                 });
                 ctx.request_repaint();
@@ -1765,6 +1768,7 @@ impl App {
                 }
                 Ev::Folders(f) => self.folders_arrived(f),
                 Ev::Call { book, call } => self.call_event(book, call),
+                Ev::Ring(v) => self.ring_event(&v, here),
                 Ev::Flags(f) => self.calls.allowed = call::allowed(&json!({"flags": f}), !cache_on()) || std::env::var_os("DECO_CALL_DEMO").is_some(),
                 #[cfg(feature = "calls")]
                 Ev::CallHub(h) => {
@@ -3043,6 +3047,7 @@ impl eframe::App for App {
             }
         }
         self.call_frame();
+        self.ring_frame(ctx);
         self.tray_frame(ctx);
         self.updated_fade_in(ctx);
         self.panel_frame(ctx);
@@ -3500,6 +3505,7 @@ impl App {
         self.history_dialog(&ctx, &p);
         self.home_over(&ctx, surface, &p);
         self.overlays(&ctx, &p);
+        self.ring_card(&ctx, &p);
         // the large file viewer / image stage, then every file webview where this frame drew it
         self.file_dialog(&ctx, &p);
         self.place_file_webs(&ctx, frame);
@@ -5786,6 +5792,10 @@ impl App {
             return;
         };
         let (author_name, author) = person(&m.from);
+        // a DM's call ringing you: its line is the ringing block, Atender and Recusar (call_ui.rs)
+        if line == notices::CallLine::On && self.ring_row(ui, &room.room_id, &author, row_w, p) {
+            return;
+        }
         let me = self.me_email();
         let live = room.live.as_ref();
         let first = |email: &str, fallback: &str| {
