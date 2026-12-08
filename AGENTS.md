@@ -691,7 +691,7 @@ In this repo:
   (`reload_changed_apps`, no request of its own). Not live (/mcp polling): no file list, so no reload until reopened.
   "▶ Abrir" stays only when fetching or building the embed fails. Bench states `docapp-light`/`docapp-dark`. Every doc, with
   dashboards or embedded apps too, opens at half the room. Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
-- Calls (phase 1: join and leave a room's call, two-way audio, mute), as the web's web/features/call against the same
+- Calls (join and leave a room's call, two-way audio, mute, the others' shared screens), as the web's web/features/call against the same
   server: decocms/chat's `/api/books/<id>/call/{join,tracks,answer,close,leave}` as the person (src/calls.ts: the Worker
   holds the Cloudflare Realtime SFU's secret), the room's `call` event (`/realtime` live, for the rooms shown and the
   call you are in), `call.get` (every 30 s and after a reconnect/resync while in a call) and the commands `call.mute`,
@@ -701,7 +701,7 @@ In this repo:
   `src/call/api.rs`: the routes (`Api` trait; `Http` over person.rs). `src/call/hub.rs`: the app's one call (it outlives
   the room on screen; joining another room's call leaves the first) and session.ts's state machine (join: mic, room
   session, PeerConnection, push the mic with DTX asked and 32 kbps, then in: mute + beat said, sync pulls the others'
-  `mic` and `screenaudio`; a pulled track the SFU didn't give is asked again in 3 s; the room no longer listing your
+  `mic`, `screenaudio` and the one `screen` watched; a pulled track the SFU didn't give is asked again in 3 s; the room no longer listing your
   session = dropped; an epoch drops late steps; leave = the route, else `call.leave`), on a thread of its own, with
   the commands on an ordered sender thread; libwebrtc's callbacks only send it a message. Its tests run it against a
   loopback stand-in of the routes in every CI build. `src/call/media.rs` (cargo feature `calls`): LiveKit's `libwebrtc`
@@ -709,13 +709,21 @@ In this repo:
   through the platform ADM with AEC/NS/AGC on; macOS asks the microphone permission (AVCaptureDevice; Info.plist's
   NSMicrophoneUsageDescription in bundle.sh), refused or no input device = the "Não consegui usar o microfone." card with
   "Libere o acesso em Ajustes do Sistema" (Windows: Configurações). Scripted runs never open a device: the voice is
-  `DECO_CALL_AUDIO=<16-bit WAV>` (looped) or silence, nothing is played. `src/call_ui.rs`: the top bar's phone
+  `DECO_CALL_AUDIO=<16-bit WAV>` (looped) or silence, nothing is played. Shared screens (session.ts's one-screen rule):
+  the room's right pane `Side::Screen` ("Tela de {name}", a pick of whose when several share, the picture fitted on
+  black) opens by itself when a share starts while you look at the call's room with nothing beside the chat, from the
+  panel's monitor or the green phone, and closes when nobody shares; the `screen` track is pulled only while the pane was
+  drawn in the last second (else none, as the web's hidden tab: every `screenaudio` still comes; drawn, only the one
+  shown's), and `hub::Handle::watch` says whose ("" = the first). media.rs decodes it on the engine's runtime
+  (`NativeVideoStream`, one-frame queue, I420 → RGBA) into the hub's one-frame slot; the pane takes the newest at 30 fps
+  (frames dropped, never queued). `call.usage` counts video bytes too. `src/call_ui.rs`: the top bar's phone
   ("Iniciar chamada" / "Ligar para {name}" after the tabs while the call is empty; the green phone with the count before
   them, "Entrar na call: …" / "Voltar para a call"), the sidebar's "Na call · n" row with faces and "Entrar na call"
   above the threads (not in a DM), and the panel over the foot (Na call / Conectando… / Reconectando…, where, Sair da
-  call, the microphone, who is in it), or what ended the call. Built without the feature, a join opens the room in the
-  browser. Quitting hangs up (3 s at most). `DECO_CALL_DEMO=joining|in|muted|reconnecting|mic|failed|dropped` draws a
-  call with no call (screenshots). `deco-chat-desktop call-engine` builds an SFU-shaped PeerConnection and prints its
+  call, the microphone, the monitor while someone shares, who is in it), or what ended the call. Built without the
+  feature, a join opens the room in the browser. Quitting hangs up (3 s at most).
+  `DECO_CALL_DEMO=joining|in|muted|reconnecting|mic|failed|dropped|screen` draws a call with no call (screenshots;
+  `screen`: ana's screen, a still slide, in the pane of the room open). `deco-chat-desktop call-engine` builds an SFU-shaped PeerConnection and prints its
   offer; `examples/call_loopback.rs` connects two in one process (tone or `--wav`; the real mic only with `--mic`; `--apm`).
   Build: `scripts/webrtc.sh <target>` fetches the prebuilt libwebrtc of the locked crate (livekit/rust-sdks
   `webrtc-a545de4`) and checks its pinned SHA-256; give its path as `LK_CUSTOM_WEBRTC` (else webrtc-sys downloads it
@@ -780,9 +788,11 @@ In this repo:
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
   is not there, and the web's foot is an accordion now (the desktop keeps its popover).
 - Dates ("Hoje", weekdays) stay Portuguese.
-- Calls (phase 1, feature `calls`, off in releases): audio only (no camera, screen, stage, recording consent, ringing,
-  hold music, transcript or the call lines' "Entrar": PR #57 draws the call lines); default devices only (no picker, no
-  device change mid-call); "Voltar para a call" opens the call's room (no stage); a call always starts recorded where the
+- Calls (feature `calls`, off in releases): audio and the others' screens (no camera, no sharing your own screen, no
+  people grid or full screen stage, recording consent, ringing, hold music, transcript or the call lines' "Entrar": PR
+  #57 draws the call lines); the screen pane is half the room (no ⤢, no own preview) and a minimized window keeps
+  receiving the screen until something repaints it; default devices only (no picker, no device change mid-call);
+  "Voltar para a call" opens the call's room (the screen pane when someone shares); a call always starts recorded where the
   room records (no "Call sem gravar"); libwebrtc giving up on the connection ends the call (the web keeps it until the
   room drops it); the bench needs an SFU app's credentials, so CI checks the engine and the state machine, not a real call.
 - Emoji in text: a sequence the font draws as several glyphs (👨‍👩‍👧, 🇧🇷) is drawn one emoji wide and the rest of its

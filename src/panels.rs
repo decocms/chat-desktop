@@ -47,6 +47,8 @@ pub enum Side {
     File(Value),
     /// The agent browser's live view (agent_browser.rs).
     Browser,
+    /// A screen shared in the app's call (call_ui.rs; the web's call stage with a screen on it).
+    Screen,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -1333,6 +1335,10 @@ impl App {
             self.file_side(ui, f, p);
             return true;
         }
+        if side == Side::Screen {
+            self.call_screen_pane(ui, full.shrink2(vec2(16.0, 12.0)), p);
+            return true;
+        }
         // People: the web's p-2 member list; the others keep the pane's 16 × 12 margins
         let inner = if side == Side::People { full.shrink(8.0) } else { full.shrink2(vec2(16.0, 12.0)) };
         let mut sui = ui.new_child(egui::UiBuilder::new().id_salt("side").max_rect(inner));
@@ -1342,7 +1348,7 @@ impl App {
             Side::Pins => self.pins_pane(ui, p),
             Side::Decisions => self.decisions_pane(ui, p),
             Side::Reminders => self.reminders_pane(ui, p),
-            Side::File(_) => {}
+            Side::File(_) | Side::Screen => {}
             Side::Browser => self.browser_pane(ui, p),
         });
         true

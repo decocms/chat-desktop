@@ -3,24 +3,28 @@
 //! row with its faces and "Entrar na call" while a call is on and you are not in it (CallSidebarRow, above the
 //! threads), and the call you are in at the sidebar's foot (CallPanel: "Na call" / "Conectando…", where, Sair da
 //! call; the microphone; who is in it), over your agent and you. What ended a call (the microphone refused, a
-//! failure, a drop) takes the panel's place until closed.
+//! failure, a drop) takes the panel's place until closed. A screen someone shares shows in the room's right pane
+//! (`Side::Screen`, the web's stage with a screen on it): it opens by itself when a share starts while you look at the
+//! call's room, the panel's monitor (and the green phone) open it, a pick says whose when several share.
 //!
 //! Only for who may (call/mod.rs `allowed`: /api/me flags `calls`), and only in a room whose state has a `call` (the
 //! server has calls on). Built without the `calls` feature, a join opens the room in the browser.
 //!
-//! `DECO_CALL_DEMO=joining|in|muted|reconnecting|row|mic|failed` draws a call with no call (screenshots): the open
-//! room with ana and bia in its call, you joining / in it / muted / reconnecting, the row of a call you are not in, or
-//! an error.
+//! `DECO_CALL_DEMO=joining|in|muted|reconnecting|row|mic|failed|screen` draws a call with no call (screenshots): the
+//! open room with ana and bia in its call, you joining / in it / muted / reconnecting, the row of a call you are not in,
+//! an error, or ana's screen in the pane.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
-use crate::call::{self, CallError, CallPeer, CallView, Phase, RoomCall, hub};
+use crate::call::{self, CallError, CallPeer, CallView, Phase, RoomCall, Screen, hub};
 use crate::ds::radius;
 use crate::ds::tooltip::DsTooltip;
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
+use crate::panels::Side;
 use crate::theme::{self, Palette};
 use crate::{App, Cmd, ds};
 
@@ -36,6 +40,16 @@ pub struct Calls {
     /// The room the live worker reads `call.get` for.
     told: Option<String>,
     pub probe: CallProbe,
+    /// The screen pane: whose screen was picked in it ("" = the first that shares), when it was last drawn (the screen
+    /// is received only while it is on show), the newest frame's texture with its mid, someone shares (the pane opens
+    /// and closes on a change), and what the doc was when the pane opened by itself (put back when it closes).
+    pick: String,
+    pane_seen: Option<Instant>,
+    screen_tex: Option<(String, egui::TextureHandle)>,
+    sharing: bool,
+    auto: Option<bool>,
+    /// DECO_CALL_DEMO=screen: the still picture shown as ana's screen.
+    demo_frame: Option<hub::Frame>,
 }
 
 impl Calls {
@@ -50,11 +64,18 @@ impl Calls {
                 "mic" => v.error = Some(CallError::Mic),
                 "failed" => v.error = Some(CallError::Failed),
                 "dropped" => v.error = Some(CallError::Dropped),
+                "screen" => {
+                    v.phase = Phase::In;
+                    v.sharers = v.people.clone();
+                    v.watching = Some(String::new());
+                    v.screen = Some(Screen { email: v.people[0].clone(), mid: "demo".into() });
+                }
                 _ => {}
             }
             v
         });
-        Self { allowed: demo.is_some(), demo, ..Default::default() }
+        let demo_frame = demo.as_ref().filter(|v| v.screen.is_some()).map(|_| demo_screen());
+        Self { allowed: demo.is_some(), demo, demo_frame, ..Default::default() }
     }
 
     /// The app's call as the UI draws it.
@@ -82,9 +103,8 @@ impl App {
     }
 
     /// Each frame (also while the window is hidden): the live worker reads `call.get` for the call's room; the demo
-    /// puts its call in the open room.
+    /// puts its call in the open room; the screen pane follows the call.
     pub(crate) fn call_frame(&mut self) {
-        let v = self.calls.view();
         if self.calls.demo.is_some() {
             if let Some(id) = self.room_id.clone() {
                 let title = self.room.as_ref().map(|r| r.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Sala de teste".into());
@@ -96,12 +116,122 @@ impl App {
                 }
                 self.calls.rooms.insert(id, RoomCall { peers, ..Default::default() });
             }
+        }
+        let v = self.calls.view();
+        self.screen_frame(&v);
+        if self.calls.demo.is_some() {
             return;
         }
         let want = v.active().then(|| v.room.clone());
         if want != self.calls.told {
             self.calls.told = want.clone();
             self.tx.send(Cmd::CallRoom(want)).ok();
+        }
+    }
+
+    /// The screen pane follows the call (session.ts's stage): it opens by itself when someone starts sharing while you
+    /// look at the call's room with nothing else beside the chat, and closes when nobody shares any more. The screen is
+    /// received only while the pane is on show (drawn in the last second: a minimized window draws nothing), the one
+    /// picked in it.
+    fn screen_frame(&mut self, v: &CallView) {
+        // (the demo's call has no room until one is open)
+        let sharing = v.phase == Phase::In && !v.sharers.is_empty() && !v.room.is_empty();
+        if self.nav.side != Some(Side::Screen) {
+            self.calls.auto = None;
+        }
+        if sharing != self.calls.sharing {
+            self.calls.sharing = sharing;
+            let here = !self.nav.home && self.room_id.as_deref() == Some(v.room.as_str());
+            if sharing && here && self.nav.side.is_none() {
+                self.calls.auto = Some(self.show_doc);
+                self.nav.side = Some(Side::Screen);
+                self.show_doc = true;
+            }
+            if !sharing && self.nav.side == Some(Side::Screen) {
+                self.nav.side = None;
+                if let Some(was) = self.calls.auto.take() {
+                    self.show_doc = was;
+                }
+            }
+        }
+        if v.screen.is_none() {
+            self.calls.screen_tex = None;
+        }
+        let shown = self.calls.pane_seen.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
+        if let Some(h) = &self.calls.hub {
+            h.watch(shown.then_some(self.calls.pick.as_str()));
+        }
+    }
+
+    /// The screen pane, in the call's room (the panel's monitor, the green phone while in the call).
+    fn call_show_screen(&mut self, room: &str) {
+        if self.nav.home || self.room_id.as_deref() != Some(room) {
+            self.open_room(room);
+        }
+        self.nav.side = Some(Side::Screen);
+        self.show_doc = true;
+    }
+
+    /// The screen pane (the web's stage with a screen on it): whose screen, a pick when several share (only that one
+    /// is received), and the picture fitted to the pane on black. Repaints at 30 fps while open (frames come at most
+    /// that fast; one that came between two paints is dropped).
+    pub(crate) fn call_screen_pane(&mut self, ui: &mut egui::Ui, rect: Rect, p: &Palette) {
+        self.calls.pane_seen = Some(Instant::now());
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+        let v = self.calls.view();
+        let frame = match &self.calls.hub {
+            Some(h) => h.frame(),
+            None => self.calls.demo_frame.take(),
+        };
+        if let (Some(f), Some(s)) = (frame, &v.screen)
+            && f.mid == s.mid
+        {
+            let img = egui::ColorImage::from_rgba_unmultiplied(f.size, &f.rgba);
+            match &mut self.calls.screen_tex {
+                Some((mid, t)) => {
+                    t.set(img, egui::TextureOptions::LINEAR);
+                    *mid = f.mid;
+                }
+                None => self.calls.screen_tex = Some((f.mid, ui.ctx().load_texture("call-screen", img, egui::TextureOptions::LINEAR))),
+            }
+        }
+        let who = v.screen.as_ref().map(|s| s.email.clone()).or_else(|| v.sharers.first().cloned());
+        let names: Vec<(String, String)> = v.sharers.iter().map(|e| (e.clone(), self.call_name(e))).collect();
+        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("call_screen").max_rect(rect));
+        let title = match &who {
+            Some(e) => trf("Tela de {name}", &[("name", &self.call_name(e))]),
+            None => tr("Tela compartilhada").to_string(),
+        };
+        crate::panels::pane_header(&mut ui, &title, None, p);
+        let mut picked = None;
+        if names.len() > 1 {
+            ui.horizontal(|ui| {
+                for (email, name) in &names {
+                    if crate::panels::button(ui, name, who.as_deref() == Some(email.as_str()), p).clicked() {
+                        picked = Some(email.clone());
+                    }
+                }
+            });
+            ui.add_space(8.0);
+        }
+        if let Some(e) = picked {
+            self.calls.pick = e;
+        }
+        let area = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(area, radius::LG, Color32::BLACK);
+        self.hits.insert("call_screen_frame".into(), area);
+        let tex = self.calls.screen_tex.as_ref().filter(|(mid, _)| v.screen.as_ref().is_some_and(|s| &s.mid == mid));
+        match tex {
+            Some((_, t)) => {
+                let s = t.size_vec2();
+                let k = (area.width() / s.x.max(1.0)).min(area.height() / s.y.max(1.0));
+                let r = Rect::from_center_size(area.center(), s * k);
+                egui::Image::new((t.id(), r.size())).paint_at(&ui, r);
+            }
+            None => {
+                let text = if v.sharers.is_empty() { tr("Ninguém está compartilhando a tela.") } else { tr("Carregando a tela…") };
+                ui.painter().text(area.center(), Align2::CENTER_CENTER, text, ds::body(ds::weight::MEDIUM), Color32::from_gray(190));
+            }
         }
     }
 
@@ -183,9 +313,13 @@ impl App {
             icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), Vec2::splat(14.0)), Icon::CallPhone, 14.0, c.success_foreground);
             ui.painter().galley(ds::text_pos(rect.left() + 28.0, rect.center().y, &n), n, c.success_foreground);
             self.hits.insert("call_pill".into(), rect);
-            // no stage in this app yet: in the call, the panel at the foot is the call
-            if resp.clicked() && !here {
-                self.call_join();
+            // in the call: the shared screen, when there is one (the panel at the foot is the rest of the call)
+            if resp.clicked() {
+                if !here {
+                    self.call_join();
+                } else if !v.sharers.is_empty() {
+                    self.call_show_screen(&v.room);
+                }
             }
         }
         // the divider between the title's side and the view's controls
@@ -326,10 +460,34 @@ impl App {
                 h.toggle_mute();
             }
         }
+        // someone shares a screen: the monitor opens (or closes) the screen pane, in the call's room
+        let mut faces = mic.right() + 10.0;
+        if let Some(first) = v.sharers.first() {
+            let b = Rect::from_center_size(pos2(mic.right() + 8.0 + 16.0, y), Vec2::splat(32.0));
+            let on = self.show_doc && self.nav.side == Some(Side::Screen);
+            let tip = trf("Ver a tela de {name}", &[("name", &self.call_name(first))]);
+            let r = ui.interact(b, egui::Id::new("call_screen"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tip);
+            let (fill, ink) = match (on, r.hovered()) {
+                (true, _) => (cx.success, cx.success_foreground),
+                (false, true) => (p.sidebar_accent, p.foreground),
+                (false, false) => (p.background, p.foreground),
+            };
+            ui.painter().circle_filled(b.center(), 16.0, fill);
+            icons::paint(ui.painter(), b, Icon::Monitor, 16.0, ink);
+            self.hits.insert("call_screen".into(), b);
+            if r.clicked() {
+                if on {
+                    self.nav.side = None;
+                } else {
+                    self.call_show_screen(&v.room);
+                }
+            }
+            faces = b.right() + 10.0;
+        }
         // the faces of who is in it (the room's word), ringed in the panel's colour; how many more after four
         let ppl: Vec<String> = self.calls.rooms.get(&v.room).map(|c| people(c).into_iter().map(|x| x.email).collect()).unwrap_or_else(|| v.people.clone());
         let ring = theme::mix(p.sidebar, p.sidebar_accent, 0.5);
-        let mut x = mic.right() + 10.0;
+        let mut x = faces;
         for e in ppl.iter().take(4) {
             let f = Rect::from_min_size(pos2(x, y - 12.0), Vec2::splat(24.0));
             ui.painter().circle_filled(f.center(), 14.0, ring);
@@ -341,7 +499,7 @@ impl App {
         }
         if !ppl.is_empty() {
             let who: Vec<String> = ppl.iter().map(|e| self.call_name(e)).collect();
-            let faces = Rect::from_min_max(pos2(mic.right() + 10.0, y - 12.0), pos2(rect.right() - 8.0, y + 12.0));
+            let faces = Rect::from_min_max(pos2(faces, y - 12.0), pos2(rect.right() - 8.0, y + 12.0));
             ui.interact(faces, egui::Id::new("call_faces"), Sense::hover()).ds_tooltip(who.join(", "));
         }
     }
@@ -393,6 +551,31 @@ impl App {
             }
         }
     }
+}
+
+/// The demo's shared screen (DECO_CALL_DEMO=screen): a slide, a dark title bar over grey lines and a lime block.
+fn demo_screen() -> hub::Frame {
+    let (w, h) = (1280usize, 720usize);
+    let mut rgba = vec![255u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let line = (220..560).contains(&y) && (y - 220) % 60 < 24 && (96..96 + 760 - (y - 220) / 60 * 90).contains(&x);
+            let c: [u8; 3] = if y < 72 {
+                [24, 24, 27]
+            } else if (130..170).contains(&y) && (96..820).contains(&x) {
+                [39, 39, 42]
+            } else if line {
+                [212, 212, 216]
+            } else if (220..560).contains(&y) && (900..1180).contains(&x) {
+                [208, 240, 100]
+            } else {
+                [250, 250, 250]
+            };
+            let i = (y * w + x) * 4;
+            rgba[i..i + 3].copy_from_slice(&c);
+        }
+    }
+    hub::Frame { mid: "demo".into(), size: [w, h], rgba }
 }
 
 /// `DECO_PROBE=write_call_audio` (bench/call.ts): this app joins the room's call from its sidebar row while the web is
