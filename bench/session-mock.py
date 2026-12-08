@@ -4,6 +4,8 @@ mode refuse : every refresh is 400 invalid_grant (the refresh token is dead); ev
 mode down   : the token endpoint is 503 (a server error, not an expired session); everything else 401.
 mode relogin: like refuse, plus a working login (register, authorization_code) whose token opens /api/me, /realtime and
               the content API (POST /api/rpc: room.get, room.here, room.command).
+mode rail   : the person's token (fake-new-access) is already good: /api/me lists rooms with news, waits on you (`u`
+              waits and their `counts`), a busy agent, a call and a closed folder, for a picture of the rail's badges.
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
@@ -111,10 +113,40 @@ class H(BaseHTTPRequestHandler):
             self.close_connection = True
             return
         if self.path.startswith("/api/me"):
-            return self.send(200, {"email": "ana@example.test", "name": "Ana Teste", "books": [], "waits": []})
+            return self.send(200, RAIL_ME if mode == "rail" else {"email": "ana@example.test", "name": "Ana Teste", "books": [], "waits": []})
         self.send(404, {"error": "not found"})
 
 
+def rail_me():
+    """/api/me for mode rail: the open room (room-expiry, the bar), rooms with a red number (one per conversation unread
+    for you, as the server counts them), news without a number (the edge dot), and a closed folder that sums its rooms."""
+    now = int(time.time() * 1000)
+    # id, title, position, last_human_id, last_agent_id, read_id, folder, busy, call, unread threads for you
+    rooms = [
+        ("room-expiry", "Sala de teste", 1, 3, 0, 3, None, False, None, []),
+        ("r-suporte", "Suporte", 2, 40, 12, 31, None, False, None, ["main", "e4", "e9"]),
+        ("r-design", "Design", 3, 18, 22, 10, None, True, None, ["e2"]),
+        ("r-infra", "Infra", 4, 9, 30, 9, None, False, None, []),
+        ("r-vendas", "Vendas", 5, 77, 0, 70, None, False, '["Bia"]', ["main", "e1", "e3"]),
+        ("r-geral", "Geral", 6, 500, 0, 2, None, False, None, [f"e{n}" for n in range(120)]),
+        ("r-rh", "RH", 7, 5, 0, 5, None, False, None, []),
+        ("r-acme", "Acme", 8, 14, 0, 6, "f-clientes", False, None, ["main", "e5"]),
+        ("r-globex", "Globex", 9, 8, 0, 8, "f-clientes", False, None, []),
+        ("r-initech", "Initech", 10, 31, 0, 20, "f-clientes", False, None, ["e8", "e11", "main", "e12"]),
+    ]
+    books, waits, counts = [], [], {}
+    for rid, title, pos, human, agent, read, folder, busy, call, threads in rooms:
+        books.append({"id": rid, "title": title, "position": pos, "created_at": pos, "updated_at": now - pos * 60000,
+                      "last_human_id": human, "last_agent_id": agent, "read_id": read, "rail_folder": folder,
+                      "busy_until": now + 3600000 if busy else 0, "in_call": call, "owner": "ana@example.test"})
+        for t in threads:
+            waits.append({"book_id": rid, "thread": t, "ref": f"u{t}", "text": "", "author": "bia@example.test", "ts": now})
+            counts.setdefault(rid, {})[t] = 1
+    return {"email": "ana@example.test", "name": "Ana Teste", "books": books, "waits": waits, "counts": counts,
+            "folders": [{"id": "f-clientes", "name": "Clientes", "tint": None, "position": 7.5}]}
+
+
+RAIL_ME = rail_me() if mode == "rail" else None
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
 srv.daemon_threads = True
 with open(port_file, "w") as f:

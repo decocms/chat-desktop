@@ -702,30 +702,30 @@ pub fn contacts(me: &Value) -> Vec<(String, String)> {
     out
 }
 
-fn rooms(books: &[Value], seen: &HashMap<String, i64>, waits: &[Value]) -> Vec<RoomRef> {
+fn rooms(books: &[Value], seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) -> Vec<RoomRef> {
     let n = |b: &Value, k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
     let mut list: Vec<&Value> = books.iter().filter(|b| n(b, "dm") == 0).collect();
     list.sort_by_key(|b| (b["position"].as_f64().map_or(i64::MAX, |p| p as i64), n(b, "created_at")));
-    list.into_iter().map(|b| room_ref(b, seen, waits)).collect()
+    list.into_iter().map(|b| room_ref(b, seen, needs)).collect()
 }
 
 /// The home sidebar's DMs (web home/model.ts dmEntries): your own DM's id, then the ones you have talked in, newest
 /// first, each titled with the other person's name, with their email.
-fn dms(me: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> (String, Option<RoomRef>, Vec<(RoomRef, String)>) {
+fn dms(me: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) -> (String, Option<RoomRef>, Vec<(RoomRef, String)>) {
     let who = crate::inbox::Who::from_me(me);
     let books = me["books"].as_array().map(Vec::as_slice).unwrap_or_default();
     let mut talked: Vec<(RoomRef, String)> = books
         .iter()
         .filter_map(|b| {
             let email = who.dms.get(b["id"].as_str()?)?;
-            let mut r = room_ref(b, seen, waits);
+            let mut r = room_ref(b, seen, needs);
             r.title = who.person_name(email);
             Some((r, email.clone()))
         })
         .collect();
     talked.sort_by_key(|(r, _)| std::cmp::Reverse(r.last_activity.parse::<i64>().unwrap_or(0)));
     // your own DM's row ("Você"): rooms() leaves every DM out, so it is built here
-    let own = books.iter().find(|b| b["id"].as_str() == Some(who.dm.as_str())).map(|b| room_ref(b, seen, waits));
+    let own = books.iter().find(|b| b["id"].as_str() == Some(who.dm.as_str())).map(|b| room_ref(b, seen, needs));
     (who.dm, own, talked)
 }
 
@@ -736,8 +736,35 @@ pub fn unread_dms<'a>(talked: &'a [(RoomRef, String)], current: Option<&str>) ->
     talked.iter().filter(|(r, _)| r.unread.is_some() && Some(r.room_id.as_str()) != current).collect()
 }
 
-/// One /api/me book as a list row: its unread state, waits, busy_until and call.
-fn room_ref(b: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> RoomRef {
+/// "Precisa de você" per room (web shared/needsYou.ts, waits/model.ts countsOf): the number on a rail tile and, summed,
+/// on a closed folder. /api/me's `counts` ({room: {thread: n}}, never capped) when the server sends them; else, from an
+/// older server, one per conversation unread for you: each thread with a `u<thread>` wait counts 1 (needsYouCounts).
+/// Asks (m), tasks (t), your Claude (a, b) and threads (e) are "Pra fazer" in the Inbox, not this number.
+pub fn needs_you(counts: &Value, waits: &[Value]) -> HashMap<String, u32> {
+    if let Some(rooms) = counts.as_object() {
+        return rooms
+            .iter()
+            .map(|(room, threads)| (room.clone(), threads.as_object().into_iter().flatten().filter_map(|(_, n)| n.as_u64()).sum::<u64>() as u32))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+    }
+    let mut threads: HashSet<(&str, &str)> = HashSet::new();
+    for w in waits {
+        if let (Some(room), Some(r)) = (w["book_id"].as_str(), w["ref"].as_str())
+            && r.starts_with('u')
+        {
+            threads.insert((room, w["thread"].as_str().unwrap_or("main")));
+        }
+    }
+    let mut out: HashMap<String, u32> = HashMap::new();
+    for (room, _) in threads {
+        *out.entry(room.to_string()).or_default() += 1;
+    }
+    out
+}
+
+/// One /api/me book as a list row: its unread state, waits (`needs`, needs_you), busy_until and call.
+fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) -> RoomRef {
     let n = |k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
     let id = b["id"].as_str().unwrap_or("").to_string();
     let read = n("read_id").max(seen.get(&id).copied().unwrap_or(0));
@@ -750,7 +777,7 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, waits: &[Value]) -> RoomRef 
         fresh: if unread == Some("human") { (human.max(agent) - read).max(1) as u32 } else { 0 },
         new_messages: if unread.is_some() { (human.max(agent) - read).max(1) as u64 } else { 0 },
         icon: b["icon"].as_f64().filter(|v| *v > 0.0).map(|v| v as u64),
-        waits: waits.iter().filter(|w| w["book_id"] == id.as_str() && w["ref"].as_str().is_some_and(|r| r.starts_with('m'))).count() as u32,
+        waits: needs.get(&id).copied().unwrap_or(0),
         busy_until: n("busy_until"),
         call: b["in_call"]
             .as_str()
@@ -1182,6 +1209,8 @@ struct Worker<F> {
     seen: HashMap<String, i64>,
     /// /api/me's waits: what waits on you, per room (the rail's red numbers; all of them on the cube).
     waits: Vec<Value>,
+    /// What waits on you per room (needs_you: /api/me's `counts`, else its `u` waits): the rail tiles' red numbers.
+    needs: HashMap<String, u32>,
     me_due: Option<Instant>,
     me_retry: Retry,
     /// `older` pages asked for and not answered yet (thread, before).
@@ -1212,7 +1241,7 @@ const CALL_EVERY: Duration = Duration::from_secs(30);
 impl<F: Fn(Out)> Worker<F> {
     fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>) -> Self {
         let logins = person.logins();
-        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), waits: vec![], me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
+        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
     }
 
     fn job(&self, j: Job) {
@@ -1266,7 +1295,7 @@ impl<F: Fn(Out)> Worker<F> {
                 }
                 self.emit_room(); // a warm room draws at once, live
                 if !self.books.is_empty() {
-                    (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
+                    (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.needs)));
                 }
             }
             In::Thread(t) if self.room.as_ref().is_none_or(|v| v.thread == t) => self.emit_room(),
@@ -1309,7 +1338,7 @@ impl<F: Fn(Out)> Worker<F> {
             In::Forget => {
                 (self.room, self.work) = (None, None);
                 self.peeks.clear();
-                (self.books, self.waits) = (vec![], vec![]);
+                (self.books, self.waits, self.needs) = (vec![], vec![], HashMap::new());
             }
             In::Work(at) if at.as_ref().is_some_and(|(id, t)| self.work.as_ref().is_some_and(|v| &v.id == id && &v.thread == t)) => self.emit_work(),
             In::Work(at) => {
@@ -1774,13 +1803,14 @@ impl<F: Fn(Out)> Worker<F> {
                     }
                     self.books = me["books"].as_array().cloned().unwrap_or_default();
                     self.waits = me["waits"].as_array().cloned().unwrap_or_default();
+                    self.needs = needs_you(&me["counts"], &self.waits);
                     (self.on)(Out::Waiting(self.waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()));
                     (self.on)(Out::Invites(crate::invites::parse(&me)));
                     (self.on)(Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()));
-                    (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.waits)));
+                    (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.needs)));
                     (self.on)(Out::Contacts(contacts(&me)));
                     (self.on)(Out::Flags(me["flags"].clone()));
-                    let (own, own_ref, talked) = dms(&me, &self.seen, &self.waits);
+                    let (own, own_ref, talked) = dms(&me, &self.seen, &self.needs);
                     (self.on)(Out::Dms { own, own_ref, talked });
                     self.me_raw = me;
                     // what you see changed: the open home's Inbox too (the same trigger), not more often than INBOX_GAP
@@ -2117,13 +2147,36 @@ mod tests {
             json!({"id": "c", "title": "C", "position": 2, "last_human_id": 5, "last_agent_id": 5, "read_id": 5}),
             json!({"id": "d", "title": "DM", "dm": 1, "last_human_id": 5, "read_id": 0}),
         ];
-        let waits = vec![json!({"book_id": "a", "ref": "m12"}), json!({"book_id": "a", "ref": "t3"}), json!({"book_id": "a", "ref": "m13"})];
-        let r = rooms(&books, &HashMap::from([("c".to_string(), 9)]), &waits);
+        let waits = vec![
+            json!({"book_id": "a", "ref": "m12", "thread": "main"}),
+            json!({"book_id": "a", "ref": "t3", "thread": "e3"}),
+            json!({"book_id": "a", "ref": "umain", "thread": "main"}),
+            json!({"book_id": "a", "ref": "ue5", "thread": "e5"}),
+        ];
+        let r = rooms(&books, &HashMap::from([("c".to_string(), 9)]), &needs_you(&Value::Null, &waits));
         assert_eq!(r.iter().map(|r| r.room_id.as_str()).collect::<Vec<_>>(), ["b", "a", "c"]);
         assert_eq!((r[0].unread.as_deref(), r[0].fresh), (Some("agent"), 0));
         assert_eq!((r[1].unread.as_deref(), r[1].fresh), (Some("human"), 5));
         assert_eq!(r[2].unread, None);
-        assert_eq!((r[1].waits, r[0].waits), (2, 0), "a room's number counts its asks (m…), not its tasks in review");
+        assert_eq!((r[1].waits, r[0].waits), (2, 0), "a room's number counts its conversations unread for you (u…), not its asks or tasks");
+    }
+
+    /// The rail tile's number as the web's needsYou (shared/needsYou.ts): /api/me's `counts` summed per room when sent,
+    /// else one per thread with a `u` wait (two `u` in a thread still count 1); m, t, a, b, e never count.
+    #[test]
+    fn needs_you_as_the_web() {
+        let counts = json!({"a": {"main": 1, "e2": 1, "e9": 1}, "b": {"main": 0}, "c": {"e1": 140}});
+        let got = needs_you(&counts, &[json!({"book_id": "z", "ref": "umain", "thread": "main"})]);
+        assert_eq!(got, HashMap::from([("a".to_string(), 3), ("c".to_string(), 140)]), "the server's counts win, uncapped");
+        let waits = [
+            json!({"book_id": "a", "ref": "umain", "thread": "main"}),
+            json!({"book_id": "a", "ref": "umain", "thread": "main"}),
+            json!({"book_id": "a", "ref": "ue2", "thread": "e2"}),
+            json!({"book_id": "b", "ref": "m4", "thread": "main"}),
+            json!({"book_id": "b", "ref": "e7", "thread": "e7"}),
+            json!({"book_id": "b", "ref": "a8", "thread": "e7"}),
+        ];
+        assert_eq!(needs_you(&Value::Null, &waits), HashMap::from([("a".to_string(), 2)]));
     }
 
     #[test]
@@ -2150,7 +2203,7 @@ mod tests {
                 {"id": "room", "title": "Vendas", "members": "ana@x.test,bia@x.test", "updated_at": 99},
             ],
         });
-        let (own, own_ref, talked) = dms(&me, &HashMap::new(), &[]);
+        let (own, own_ref, talked) = dms(&me, &HashMap::new(), &HashMap::new());
         assert_eq!(own, "dself");
         assert_eq!(own_ref.map(|r| r.last_activity), Some("50".into()), "your own DM's row has its time");
         let rows: Vec<_> = talked.iter().map(|(r, e)| (r.room_id.as_str(), r.title.as_str(), e.as_str())).collect();
@@ -2171,7 +2224,7 @@ mod tests {
             ],
         });
         let seen = HashMap::from([("deva".to_string(), 6)]);
-        let (_, _, talked) = dms(&me, &seen, &[]);
+        let (_, _, talked) = dms(&me, &seen, &HashMap::new());
         let got: Vec<_> = unread_dms(&talked, None).iter().map(|(r, _)| (r.room_id.as_str(), r.new_messages)).collect();
         assert_eq!(got, [("dcau", 1), ("dbia", 5)], "newest first; only agents wrote = 1; read here (seen) or there = none; not Você");
         let got: Vec<_> = unread_dms(&talked, Some("dcau")).iter().map(|(r, _)| r.room_id.as_str()).collect();
