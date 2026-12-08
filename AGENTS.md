@@ -422,7 +422,7 @@ In this repo:
 - `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
   TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the
   dot goes at once), Editar sala…, Mover ▸ (folders.rs), Copiar link da sala (`<origin>/b/<id>`, then the web's
-  "Copiado" pill at the window's foot, 2.5 s), the desktop's Silenciar notificações, Arquivar and, when someone else
+  "Copiado" pill at the window's foot, 2.5 s), the desktop's Notificações ▸ Tudo / Só @menções / Nada (src/mute.rs, Discord's levels: per room and per rail folder, kept on this device since the server has no mute; also in a folder's menu; `DECO_MUTE=<room>=mentions,folder:<id>=nothing,all=on` and `DECO_NAV=menu-notify:<room>` for screenshots), Arquivar and, when someone else
   made the room (/api/me `owner`), Sair da sala (both red, solid on hover, each behind the web's confirm:
   `POST /archive {archived:true}`, `POST /leave`; leaving the open room goes home). A DM row: Marcar como lido, Copiar
   link da conversa, Arquivar conversa (not "Você"). Editar sala (on another room it opens that room first, as the
