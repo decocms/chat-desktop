@@ -80,6 +80,9 @@ pub struct Pick {
     /// `#sal`: the room this pick links to (its mark), and for a thread the room's title shown before it.
     pub room: Option<String>,
     pub parent: Option<String>,
+    /// An agent: its kind (the tile), and its @name in the room (`@cla` finds `@thales-claude` by it).
+    pub agent: Option<String>,
+    pub name: Option<String>,
 }
 
 /// A thread `#sal` can name: its room (id, title) and its own (id, title).
@@ -213,9 +216,111 @@ pub fn fold(s: &str) -> String {
         .collect()
 }
 
-/// `@par` before the caret (the web's mentionPicks): after a space or the start. People of the room but you
-/// (read_room's members, "email @handle"), then @room. Returns where the `@` sits (char index) and up to 8 picks.
-pub fn mention_picks(text: &str, caret: usize, members: &[String], names: &HashMap<String, String>, me: &str) -> Option<(usize, Vec<Pick>)> {
+/// An agent the `@` list offers (web composer/types.ts ComposerAgent, from TaskWorkspace's composerAgents).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MentionAgent {
+    /// Its @name in this room (claude, claude-2).
+    pub name: String,
+    /// Its person.
+    pub email: String,
+    /// One of your sandboxes (callable's `source: "sandbox"`).
+    pub sandbox: bool,
+    /// claude, codex…: the tile the list shows.
+    pub kind: String,
+    /// Its `a_` id: a pick inserts the link to it. A sandbox has none.
+    pub agent_id: Option<String>,
+}
+
+/// The webhook bot's kind (shared/webhookBot.ts WEBHOOK_KIND): never offered nor tinted as a callable agent.
+const WEBHOOK_KIND: &str = "webhook";
+
+/// The room's agents the `@` list offers, from `GET /api/books/<id>/agents` (TaskWorkspace composerAgents): every
+/// `callable` row that is on (yours and the running sandboxes), then the roster's agents of other people that have an
+/// id (a webhook's bot is no one to call).
+pub fn mention_agents(data: &Value, me: &str) -> Vec<MentionAgent> {
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let mut out: Vec<MentionAgent> = data["callable"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["on"].as_bool() == Some(true))
+        .map(|r| {
+            let sandbox = r["source"] == "sandbox";
+            MentionAgent { name: s(&r["name"]), email: s(&r["email"]), sandbox, kind: s(&r["kind"]), agent_id: (r["source"] == "agent").then(|| s(&r["id"])).filter(|id| !id.is_empty()) }
+        })
+        .collect();
+    out.extend(data["roster"].as_array().into_iter().flatten().filter(|r| r["email"] != me && r["agent_id"].as_str().is_some_and(|id| !id.is_empty()) && r["kind"] != WEBHOOK_KIND).map(|r| MentionAgent {
+        name: s(&r["name"]),
+        email: s(&r["email"]),
+        sandbox: false,
+        kind: s(&r["kind"]),
+        agent_id: Some(s(&r["agent_id"])),
+    }));
+    out
+}
+
+/// The @handle a person is written as in their agent's full form (shared/refs/format.ts ownerHandle): their
+/// users.handle, else their email's local part, folded.
+pub fn owner_handle(email: &str, handles: &HashMap<String, String>) -> String {
+    fold(handles.get(email).filter(|h| !h.is_empty()).map_or_else(|| email.split('@').next().unwrap_or(""), |h| h.as_str()))
+}
+
+/// An agent's full form, `<handle>-<agent>` (agentTagOf): how everyone names it, its own human too.
+pub fn agent_tag(name: &str, email: &str, handles: &HashMap<String, String>) -> String {
+    fold(&format!("{}-{name}", owner_handle(email, handles)))
+}
+
+/// The full forms a typed `@tag` names a live agent of the room by (chat/model.ts rosterAgents → agentsByFull): the
+/// roster's agents, not removed, not a webhook's bot.
+pub fn agent_full_forms(data: &Value, handles: &HashMap<String, String>) -> Vec<String> {
+    data["roster"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["removed"] != true && r["kind"] != WEBHOOK_KIND && r["agent_id"].as_str().is_some_and(|id| !id.is_empty()))
+        .filter_map(|r| {
+            let name = r["name"].as_str().filter(|n| !n.trim().is_empty())?;
+            Some(agent_tag(name, r["email"].as_str().unwrap_or(""), handles))
+        })
+        .collect()
+}
+
+/// A mention link (shared/inline/mention.ts link): `[@label](<app>/a/<id>)` for an agent, `(<app>/u/<uid>)` for a
+/// person, the label's `\`, `[` and `]` escaped.
+pub fn mention_link(agent: bool, id: &str, label: &str) -> String {
+    let label = if label.starts_with('@') { label.to_string() } else { format!("@{label}") };
+    let escaped: String = label.chars().flat_map(|c| if matches!(c, '\\' | '[' | ']') { vec!['\\', c] } else { vec![c] }).collect();
+    format!("[{escaped}]({}/{}/{})", crate::mention::APP_ORIGIN, if agent { "a" } else { "u" }, crate::person::url_encode(id))
+}
+
+/// A member as read_room gives it, "email @handle" (live) or "Name <email> @handle" (over /mcp): (email, handle or "").
+pub fn member_parts(m: &str) -> (&str, &str) {
+    let (who, handle) = m.rsplit_once(" @").filter(|(_, h)| !h.contains(char::is_whitespace)).unwrap_or((m, ""));
+    let email = match (who.find('<'), who.rfind('>')) {
+        (Some(a), Some(b)) if a < b => &who[a + 1..b],
+        _ => who.trim(),
+    };
+    (email, handle.trim())
+}
+
+/// Who the `@` list can name in the open room: read_room's members ("email @handle"), their names, you, the room's
+/// agents, its `handles` (email → users.handle) and `uids` (email → users.uid, what a person's link carries).
+#[derive(Clone, Copy)]
+pub struct Mentionable<'a> {
+    pub members: &'a [String],
+    pub names: &'a HashMap<String, String>,
+    pub me: &'a str,
+    pub agents: &'a [MentionAgent],
+    pub handles: &'a HashMap<String, String>,
+    pub uids: &'a HashMap<String, String>,
+}
+
+/// `@par` before the caret (the web's mentionPicks): after a space or the start. People of the room but you (by
+/// name, their @handle), then every agent by its full form `@<handle>-<agent>` (yours: "seu agent nesta sala";
+/// another person's: "Ana · claude"), then @room; found by @handle, agent name, label or email. Returns where the `@`
+/// sits (char index) and up to 8 picks; each inserts what the web's mentionInsert does: the link to an agent with an
+/// id or a person with a uid, else `@handle`.
+pub fn mention_picks(text: &str, caret: usize, who: &Mentionable) -> Option<(usize, Vec<Pick>)> {
     let before: Vec<char> = text.chars().take(caret).collect();
     let mut i = before.len();
     while i > 0 && (before[i - 1].is_alphanumeric() || "._-".contains(before[i - 1])) {
@@ -225,22 +330,65 @@ pub fn mention_picks(text: &str, caret: usize, members: &[String], names: &HashM
         return None;
     }
     let query = fold(&before[i..].iter().collect::<String>());
-    let mut people: Vec<Pick> = members
+    let local = |email: &str| email.split('@').next().unwrap_or("").to_string();
+    let name_of = |email: &str| who.names.get(email).cloned().unwrap_or_else(|| local(email));
+    let mut people: Vec<Pick> = who
+        .members
         .iter()
         .filter_map(|m| {
-            let (email, handle) = m.split_once(' ').map_or((m.as_str(), ""), |(e, h)| (e, h.trim_start_matches('@')));
-            (email != me).then(|| {
-                let handle = if handle.is_empty() { fold(email.split('@').next().unwrap_or("")) } else { handle.to_string() };
-                let name = names.get(email).cloned().unwrap_or_else(|| email.split('@').next().unwrap_or("").to_string());
+            let (email, handle) = member_parts(m);
+            (email != who.me).then(|| {
+                let handle = if handle.is_empty() { fold(&local(email)) } else { handle.to_string() };
+                let name = name_of(email);
                 let label = if fold(&name) == handle { email.to_string() } else { name };
-                Pick { insert: format!("@{handle} "), label, detail: format!("@{handle}"), email: email.to_string(), ..Default::default() }
+                let insert = match who.uids.get(email) {
+                    Some(uid) => mention_link(false, uid, &handle),
+                    None => format!("@{handle}"),
+                };
+                Pick { insert: format!("{insert} "), label, detail: format!("@{handle}"), email: email.to_string(), ..Default::default() }
             })
         })
         .collect();
+    let mut seen: Vec<String> = vec![];
+    for a in who.agents {
+        let mine = a.email == who.me;
+        if a.name.trim().is_empty() || (!mine && a.agent_id.is_none()) {
+            continue;
+        }
+        let handle = agent_tag(&a.name, &a.email, who.handles);
+        if seen.contains(&handle) {
+            continue;
+        }
+        seen.push(handle.clone());
+        let label = if mine {
+            tr(if a.sandbox { "seu agent no sandbox" } else { "seu agent nesta sala" }).to_string()
+        } else {
+            format!("{} · {}", name_of(&a.email), a.name)
+        };
+        let insert = match &a.agent_id {
+            Some(id) => mention_link(true, id, &handle),
+            None => format!("@{handle}"),
+        };
+        people.push(Pick {
+            insert: format!("{insert} "),
+            label,
+            detail: format!("@{handle}"),
+            email: a.email.clone(),
+            agent: Some(a.kind.clone()),
+            name: Some(a.name.clone()),
+            ..Default::default()
+        });
+    }
     people.push(Pick { insert: "@room ".into(), label: tr("todos na sala").into(), detail: "@room".into(), ..Default::default() });
     let items: Vec<Pick> = people
         .into_iter()
-        .filter(|p| query.is_empty() || p.detail[1..].starts_with(&query) || fold(&p.label).contains(&query))
+        .filter(|p| {
+            query.is_empty()
+                || p.detail[1..].starts_with(&query)
+                || p.name.as_deref().is_some_and(|n| fold(n).starts_with(&query))
+                || fold(&p.label).contains(&query)
+                || (!p.email.is_empty() && fold(&p.email).starts_with(&query))
+        })
         .take(8)
         .collect();
     Some((i - 1, items))
@@ -286,23 +434,20 @@ pub fn room_picks(text: &str, caret: usize, places: &Places) -> Option<(usize, V
     (!items.is_empty()).then(|| (i - 1, items))
 }
 
-/// The handles the field draws as mentions (the web's knownMention): the room's people, @room, and agents
-/// (`agent`, `claude`, `codex`, with an optional `-N`).
-pub fn known_handles(members: &[String]) -> Vec<String> {
+/// The handles the field draws as mentions (the web's knownMention + the composer's agentsByFull): the room's
+/// people, @vibe/@ai, @room/@sala/@todos, and the room's agents by their full form (`agents`, agent_full_forms: a
+/// bare `@claude` names no agent).
+pub fn known_handles(members: &[String], agents: &[String]) -> Vec<String> {
     let mut known: Vec<String> = members
         .iter()
-        .map(|m| match m.split_once(' ') {
-            Some((_, h)) if !h.trim().is_empty() => h.trim().trim_start_matches('@').to_lowercase(),
-            _ => fold(m.split('@').next().unwrap_or("")),
+        .map(|m| match member_parts(m) {
+            (_, h) if !h.is_empty() => h.to_lowercase(),
+            (email, _) => fold(email.split('@').next().unwrap_or("")),
         })
         .collect();
-    known.extend(["room", "sala", "todos"].map(String::from));
+    known.extend(["vibe", "ai", "room", "sala", "todos"].map(String::from));
+    known.extend(agents.iter().cloned());
     known
-}
-
-fn agent_handle(h: &str) -> bool {
-    let (base, n) = h.split_once('-').map_or((h, None), |(b, n)| (b, Some(n)));
-    matches!(base, "agent" | "claude" | "codex") && n.is_none_or(|n| (1..=3).contains(&n.len()) && n.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// The `@handle` spans (char ranges, the `@` included) of `text` that name someone known: after a space or the start.
@@ -322,7 +467,7 @@ pub fn mention_spans(text: &str, known: &[String]) -> Vec<(usize, usize)> {
                 end -= 1;
             }
             let h: String = chars[i + 1..end].iter().collect::<String>().to_lowercase();
-            if !h.is_empty() && (known.contains(&h) || agent_handle(&h)) {
+            if !h.is_empty() && known.contains(&h) {
                 out.push((i, end));
             }
             i = j.max(i + 1);
@@ -550,11 +695,11 @@ impl Composer {
     }
 
     /// The `@`/`:` suggestions at the caret, unless Esc closed them for this text.
-    fn picks(&self, draft: &str, members: &[String], names: &HashMap<String, String>, me: &str, places: &Places) -> Option<(usize, Vec<Pick>)> {
+    fn picks(&self, draft: &str, who: &Mentionable, places: &Places) -> Option<(usize, Vec<Pick>)> {
         if self.closed_for.as_deref() == Some(draft) {
             return None;
         }
-        mention_picks(draft, self.caret, members, names, me).or_else(|| room_picks(draft, self.caret, places)).or_else(|| {
+        mention_picks(draft, self.caret, who).or_else(|| room_picks(draft, self.caret, places)).or_else(|| {
             emoji::typed(draft, self.caret).map(|(at, items)| {
                 (at, items.into_iter().map(|(e, n)| Pick { insert: format!("{e} "), label: format!(":{n}:"), emoji: Some(e), ..Default::default() }).collect())
             })
@@ -591,11 +736,60 @@ pub struct Token {
     pub private: bool,
 }
 
-/// The draft's links that draw as chips: one of your rooms at once, a thread of the open room as "Room › Thread",
-/// any other link to this app once its answer comes (its plain link until then).
-fn field_links(draft: &str) -> Vec<(usize, usize, String, Mark, bool)> {
+/// The draft's mention links (shared/inline/mention.ts mentionLinks): `[@label](url)` to an agent (`/a/<id>`) or a
+/// person (`/u/<uid>`) of this app, not an image's, not escaped; as (start, end, the label unescaped), chars.
+pub fn mention_links(draft: &str) -> Vec<(usize, usize, String)> {
+    let chars: Vec<char> = draft.chars().collect();
     let mut out = vec![];
+    let mut i = 0;
+    while i + 1 < chars.len() {
+        if chars[i] != '[' || chars[i + 1] != '@' || (i > 0 && chars[i - 1] == '!') || chars[..i].iter().rev().take_while(|&&c| c == '\\').count() % 2 == 1 {
+            i += 1;
+            continue;
+        }
+        // the label: 1 to 64 of a char that is not `]`, `\` or a line break, or `\` and any char
+        let (mut j, mut label, mut n) = (i + 1, String::new(), 0);
+        while j < chars.len() && chars[j] != ']' && chars[j] != '\n' && n < 64 {
+            if chars[j] == '\\' {
+                let Some(&next) = chars.get(j + 1) else { break };
+                label.push(next);
+                j += 2;
+            } else {
+                label.push(chars[j]);
+                j += 1;
+            }
+            n += 1;
+        }
+        let url_at = j + 2;
+        if n == 0 || chars.get(j) != Some(&']') || chars.get(j + 1) != Some(&'(') {
+            i += 1;
+            continue;
+        }
+        let mut k = url_at;
+        while k < chars.len() && chars[k] != ')' && !chars[k].is_whitespace() {
+            k += 1;
+        }
+        let url: String = chars[url_at..k.min(chars.len())].iter().collect();
+        if chars.get(k) == Some(&')') && (url.starts_with("https://") || url.starts_with("http://")) && crate::mention::entity_of(&url, crate::mention::origin()).is_some() {
+            out.push((i, k + 1, label));
+            i = k + 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The draft's links that draw as chips: a mention link as its purple @name (no mark), one of your rooms at once, a
+/// thread of the open room as "Room › Thread", any other link to this app once its answer comes (its plain link until
+/// then).
+fn field_links(draft: &str) -> Vec<(usize, usize, String, Mark, bool)> {
+    let mentions = mention_links(draft);
+    let mut out: Vec<(usize, usize, String, Mark, bool)> = mentions.iter().map(|(a, b, label)| (*a, *b, label.clone(), Mark::Mention, false)).collect();
     for (start, end, link) in applinks::links_in(draft) {
+        if mentions.iter().any(|(a, b, _)| start < *b && *a < end) {
+            continue;
+        }
         if link.message.is_none() {
             if let Some(label) = applinks::local_thread_label(&link) {
                 out.push((start, end, label, Mark::Thread, false));
@@ -607,6 +801,7 @@ fn field_links(draft: &str) -> Vec<(usize, usize, String, Mark, bool)> {
             out.push((start, end, chip.label(), chip.mark, chip.private));
         }
     }
+    out.sort_by_key(|l| l.0);
     out
 }
 
@@ -620,7 +815,9 @@ pub fn view_of(draft: &str, links: &[(usize, usize, String, Mark, bool)]) -> (St
         }
         out.extend(&chars[at..*start]);
         n += start - at;
-        let token = format!("{TOKEN_MARK}{}", label.replace(char::is_whitespace, "\u{a0}"));
+        // a mention has no mark (fieldTokens.ts tokenLabel)
+        let mark_slot = if *mark == Mark::Mention { "" } else { TOKEN_MARK };
+        let token = format!("{mark_slot}{}", label.replace(char::is_whitespace, "\u{a0}"));
         let len = token.chars().count();
         tokens.push(Token { start: *start, end: *end, from: n, to: n + len, mark: mark.clone(), private: *private });
         out.push_str(&token);
@@ -821,8 +1018,39 @@ impl App {
             .collect();
         let origin = jobs::origin();
         let places = Places { rooms: &rooms, threads: &threads, search: &crate::applinks::search_threads, origin: &origin };
-        let picks = if focused { self.comp.picks(&self.draft, &members, &names, &self.me, &places) } else { None };
-        let known = known_handles(&members);
+        // the room's agents (People's read of /api/books/<id>/agents) and its handles and uids
+        // (read over /mcp, no socket: the members' "email @handle" carry the server's handles)
+        let live_room = self.room.as_ref().and_then(|r| r.live.as_ref());
+        // the room's names first (web room.names), then who wrote, then "Name <email>" of a member read over /mcp
+        let mut names = names;
+        if let Some(l) = live_room {
+            names.extend(l.names.iter().filter(|(_, n)| !n.is_empty()).map(|(e, n)| (e.clone(), n.clone())));
+        }
+        for m in &members {
+            if let Some((name, rest)) = m.split_once(" <") {
+                let email = member_parts(m).0;
+                if !name.trim().is_empty() && rest.contains('>') {
+                    names.entry(email.to_string()).or_insert_with(|| name.trim().to_string());
+                }
+            }
+        }
+        let (handles, uids) = match live_room {
+            Some(l) => (l.handles.clone(), l.uids.clone()),
+            None => (members.iter().map(|m| member_parts(m)).filter(|(_, h)| !h.is_empty()).map(|(e, h)| (e.to_string(), h.to_string())).collect(), HashMap::new()),
+        };
+        // DECO_AGENTS_FILE (scripted runs, screenshots): the room's agents read from that file instead of as the person
+        if let (Some(path), Some(room)) = (std::env::var_os("DECO_AGENTS_FILE"), self.room_id.clone()) {
+            if self.nav.agents.as_ref().is_none_or(|(r, _)| *r != room) {
+                let v = std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+                self.nav.agents = Some((room, v));
+            }
+        }
+        let agent_data = self.nav.agents.as_ref().filter(|(r, _)| Some(r) == self.room_id.as_ref()).map(|(_, v)| v);
+        let agents = agent_data.map(|v| mention_agents(v, &self.me)).unwrap_or_default();
+        let full_forms = agent_data.map(|v| agent_full_forms(v, &handles)).unwrap_or_default();
+        let who = Mentionable { members: &members, names: &names, me: &self.me, agents: &agents, handles: &handles, uids: &uids };
+        let picks = if focused { self.comp.picks(&self.draft, &who, &places) } else { None };
+        let known = known_handles(&members, &full_forms);
         let mut chosen: Option<usize> = None;
         let mut emoji_rect = egui::Rect::NOTHING;
         // COMPOSER_FRAME md: px-2 pt-1 pb-2, inside COMPOSER_SLOT (mr-2 px-2)
@@ -1043,7 +1271,8 @@ impl App {
                                     ((ra.center().y - rb.center().y).abs() < 1.0).then(|| egui::Rect::from_min_max(ra.left_top(), rb.right_bottom()).translate(out.galley_pos.to_vec2()))
                                 };
                                 // a mention is drawn as the # chip: the same 3 px out and rounding
-                                for (a, b) in mention_spans(&view, &known) {
+                                // (a mention link's chip is a token below: one pill, not two)
+                                for (a, b) in mention_spans(&view, &known).into_iter().filter(|&(a, b)| !tokens.iter().any(|t| a < t.to && t.from < b)) {
                                     if let Some(r) = galley_rect(a, b) {
                                         shapes.push(egui::Shape::rect_filled(r.expand(3.0), radius::SM + 3.0, fill));
                                     }
@@ -1053,7 +1282,7 @@ impl App {
                                     if let Some(r) = galley_rect(t.from, t.to) {
                                         shapes.push(egui::Shape::rect_filled(r.expand(3.0), radius::SM + 3.0, if t.private { p.secondary } else { fill }));
                                     }
-                                    if let Some(r) = galley_rect(t.from, t.from + 2) {
+                                    if let Some(r) = galley_rect(t.from, t.from + 2).filter(|_| t.mark != Mark::Mention) {
                                         marks.push((pos2(r.left() + 2.0 + 8.0, r.center().y), t.mark.clone(), t.private));
                                     }
                                 }
@@ -1194,6 +1423,8 @@ impl App {
                                 _ if pick.parent.is_some() => ((pick.parent.clone().unwrap_or_default(), font(500, 14.0), p.muted_fg), Some((pick.label.clone(), font(500, 14.0), p.foreground))),
                                 _ if pick.room.is_some() => ((pick.label.clone(), font(500, 14.0), p.foreground), None),
                                 (Some(_), _) => ((pick.label.clone(), font(400, 14.0), p.muted_fg), None),
+                                // an agent: "@<handle>-<agent>" (bold) then whose it is (muted), as @room
+                                _ if pick.agent.is_some() => ((pick.detail.clone(), font(700, 14.0), p.foreground), Some((pick.label.clone(), font(400, 14.0), p.muted_fg))),
                                 (None, false) => ((pick.label.clone(), font(500, 14.0), p.foreground), Some((pick.detail.clone(), font(400, 14.0), p.muted_fg))),
                                 (None, true) => ((pick.detail.clone(), font(700, 14.0), p.foreground), Some((pick.label.clone(), font(400, 14.0), p.muted_fg))),
                             };
@@ -1254,6 +1485,13 @@ impl App {
                                             } else {
                                                 crate::avatar::paint_room(ui.ctx(), ui.painter(), r16, &pick.label, 4.0, None);
                                             }
+                                        }
+                                        // AgentMark xs: its kind's tile (Claude orange, Codex black…), a rounded square
+                                        None if pick.agent.is_some() => {
+                                            let kind = pick.agent.as_deref().unwrap_or("");
+                                            let (glyph, bg, fg) = crate::theme::agent_glyph(kind);
+                                            ui.painter().rect_filled(lead_rect, 6.0, bg);
+                                            ui.painter().text(lead_rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(12.0), fg);
                                         }
                                         // Avatar xs circle, fallback "@": the solid tone of "@" (bg-brand text-brand-green-dark)
                                         None if pick.email.is_empty() => {
@@ -1911,13 +2149,15 @@ mod tests {
     fn mentions_like_the_web() {
         let members = vec!["ana@x.test @ana".to_string(), "joao.silva@x.test @joao".to_string()];
         let names = HashMap::from([("joao.silva@x.test".to_string(), "João Silva".to_string())]);
-        let (at, items) = mention_picks("oi @jo", 6, &members, &names, "ana@x.test").unwrap();
+        let none = HashMap::new();
+        let who = |me: &'static str| Mentionable { members: &members, names: &names, me, agents: &[], handles: &none, uids: &none };
+        let (at, items) = mention_picks("oi @jo", 6, &who("ana@x.test")).unwrap();
         assert_eq!(at, 3);
         assert_eq!(items[0].insert, "@joao ");
         assert_eq!(items[0].label, "João Silva");
-        let (_, all) = mention_picks("@", 1, &members, &names, "ana@x.test").unwrap();
+        let (_, all) = mention_picks("@", 1, &who("ana@x.test")).unwrap();
         assert_eq!(all.iter().map(|p| p.detail.as_str()).collect::<Vec<_>>(), ["@joao", "@room"]); // not you
-        assert!(mention_picks("a@jo", 4, &members, &names, "").is_none()); // an email, not a mention
+        assert!(mention_picks("a@jo", 4, &who("")).is_none()); // an email, not a mention
         let mut s = "oi @jo".to_string();
         assert_eq!(splice(&mut s, 3, 6, "@joao "), 9);
         assert_eq!(s, "oi @joao ");
@@ -1929,6 +2169,119 @@ mod tests {
         assert_eq!(file_issue("a.png", MAX_BYTES + 1), Some("size"));
         assert_eq!(file_issue("a.mp3", MAX_BYTES + 1), None);
         assert_eq!(crate::outbox::error_text("file-size: a.png"), format!("a.png: {}", tr("Arquivo maior que o limite: 10MB, ou 50MB para áudio.")));
+    }
+
+    /// The room of Thales's report: he and Rafael Valls, each with a Claude; a running sandbox of Thales's too.
+    fn agents_room() -> (Vec<String>, HashMap<String, String>, HashMap<String, String>, Value) {
+        let members = vec!["thales@deco.cx @thales".to_string(), "rafael.valls@deco.cx @valls".to_string(), "ana@deco.cx @ana".to_string()];
+        let names = HashMap::from([("rafael.valls@deco.cx".to_string(), "Rafael Valls".to_string()), ("ana@deco.cx".to_string(), "Ana Claudia".to_string())]);
+        let handles = HashMap::from([("thales@deco.cx".to_string(), "thales".to_string()), ("rafael.valls@deco.cx".to_string(), "valls".to_string())]);
+        let data = json!({
+            "callable": [
+                {"id": "a_t1", "name": "claude", "email": "thales@deco.cx", "source": "agent", "kind": "claude", "on": true},
+                {"id": "a_t2", "name": "codex", "email": "thales@deco.cx", "source": "agent", "kind": "codex", "on": false},
+                {"id": "sb1", "name": "box", "email": "thales@deco.cx", "source": "sandbox", "kind": "claude", "on": true}
+            ],
+            "roster": [
+                {"email": "thales@deco.cx", "name": "claude", "agent_id": "a_t1", "kind": "claude"},
+                {"email": "rafael.valls@deco.cx", "name": "claude", "agent_id": "a_v1", "kind": "claude"},
+                {"email": "rafael.valls@deco.cx", "name": "hook", "agent_id": "a_v2", "kind": "webhook"},
+                {"email": "ana@deco.cx", "name": "sandbox-1"}
+            ],
+            "roster_removed": [{"email": "ana@deco.cx", "name": "old", "agent_id": "a_a9", "kind": "claude"}]
+        });
+        (members, names, handles, data)
+    }
+
+    #[test]
+    fn at_lists_the_rooms_agents_like_the_web() {
+        let (members, names, handles, data) = agents_room();
+        let me = "thales@deco.cx";
+        let agents = mention_agents(&data, me);
+        // callable rows that are on (the codex is switched off), then other people's roster agents with an id, no webhook
+        let names_of: Vec<(&str, &str, Option<&str>)> = agents.iter().map(|a| (a.email.as_str(), a.name.as_str(), a.agent_id.as_deref())).collect();
+        assert_eq!(names_of, [("thales@deco.cx", "claude", Some("a_t1")), ("thales@deco.cx", "box", None), ("rafael.valls@deco.cx", "claude", Some("a_v1"))]);
+        assert!(agents[1].sandbox && !agents[0].sandbox);
+
+        let none = HashMap::new();
+        let who = Mentionable { members: &members, names: &names, me, agents: &agents, handles: &handles, uids: &none };
+        // Thales's screenshot: "@clau" → his agent, then Rafael's, and Ana Claudia by her name; no @room
+        let (at, items) = mention_picks("@clau", 5, &who).unwrap();
+        assert_eq!(at, 0);
+        let rows: Vec<(&str, &str)> = items.iter().map(|p| (p.detail.as_str(), p.label.as_str())).collect();
+        assert_eq!(rows, [("@ana", "Ana Claudia"), ("@thales-claude", tr("seu agent nesta sala")), ("@valls-claude", "Rafael Valls · claude")]);
+        assert_eq!(items[1].agent.as_deref(), Some("claude"));
+        assert!(items[0].agent.is_none());
+        // a pick inserts the link to the agent by id (mentionInsert), as the web sends it
+        assert_eq!(items[1].insert, "[@thales-claude](https://chat.decocms.com/a/a_t1) ");
+        assert_eq!(items[2].insert, "[@valls-claude](https://chat.decocms.com/a/a_v1) ");
+        // a bare "@" lists people, then agents (your sandbox: no id, so its plain tag), then @room
+        let (_, all) = mention_picks("@", 1, &who).unwrap();
+        let order: Vec<&str> = all.iter().map(|p| p.detail.as_str()).collect();
+        assert_eq!(order, ["@valls", "@ana", "@thales-claude", "@thales-box", "@valls-claude", "@room"]);
+        assert_eq!(all[3].label, tr("seu agent no sandbox"));
+        assert_eq!(all[3].insert, "@thales-box ");
+        // found by the person's handle, by the agent's own name, by the owner's name in the label
+        let found = |q: &str| mention_picks(q, q.chars().count(), &who).unwrap().1.into_iter().map(|p| p.detail).collect::<Vec<_>>();
+        assert_eq!(found("@valls-"), ["@valls-claude"]);
+        assert_eq!(found("@box"), ["@thales-box"]);
+        assert_eq!(found("@rafael"), ["@valls", "@valls-claude"]);
+        assert!(found("@zzz").is_empty());
+        // at most 8 rows
+        let many: Vec<MentionAgent> = (0..12).map(|n| MentionAgent { name: format!("claude-{n}"), email: me.into(), kind: "claude".into(), agent_id: Some(format!("a_{n}")), ..Default::default() }).collect();
+        let who_many = Mentionable { agents: &many, ..who };
+        assert_eq!(mention_picks("@thales-", 8, &who_many).unwrap().1.len(), 8);
+    }
+
+    #[test]
+    fn members_read_live_or_over_mcp() {
+        assert_eq!(member_parts("ana@x.test @ana"), ("ana@x.test", "ana"));
+        assert_eq!(member_parts("Rafael Valls <valls@deco.cx> @valls"), ("valls@deco.cx", "valls"));
+        assert_eq!(member_parts("bia@x.test"), ("bia@x.test", ""));
+        assert_eq!(member_parts("Bia <bia@x.test>"), ("bia@x.test", ""));
+    }
+
+    #[test]
+    fn a_person_with_a_uid_is_inserted_as_their_link() {
+        let (members, names, handles, _) = agents_room();
+        let uids = HashMap::from([("ana@deco.cx".to_string(), "0123456789abcdef0123456789".to_string())]);
+        let who = Mentionable { members: &members, names: &names, me: "thales@deco.cx", agents: &[], handles: &handles, uids: &uids };
+        let (_, items) = mention_picks("@an", 3, &who).unwrap();
+        assert_eq!(items[0].insert, "[@ana](https://chat.decocms.com/u/0123456789abcdef0123456789) ");
+        assert_eq!(mention_link(true, "a_1", "@a[b]"), "[@a\\[b\\]](https://chat.decocms.com/a/a_1)");
+    }
+
+    #[test]
+    fn agent_full_names_are_drawn_as_mentions() {
+        let (members, _, handles, data) = agents_room();
+        let full = agent_full_forms(&data, &handles);
+        // the live roster's agents (by id): not a webhook's bot, a removed agent or a sandbox
+        assert_eq!(full, ["thales-claude", "valls-claude"]);
+        let no_handles = agent_full_forms(&json!({"roster": [{"email": "joao.silva@x.test", "name": "claude", "agent_id": "a_j"}]}), &HashMap::new());
+        assert_eq!(no_handles, ["joao.silva-claude"]); // no users.handle: the email's local part
+        let known = known_handles(&members, &full);
+        let text = "oi @valls-claude e @thales-claude, @claude e @ana.";
+        let spans: Vec<String> = mention_spans(text, &known).into_iter().map(|(a, b)| text.chars().skip(a).take(b - a).collect()).collect();
+        // a bare @claude names no agent (shared/refs/resolve.ts: no short aliases)
+        assert_eq!(spans, ["@valls-claude", "@thales-claude", "@ana"]);
+    }
+
+    #[test]
+    fn a_mention_link_is_its_purple_name_in_the_field() {
+        let draft = "oi [@valls-claude](https://chat.decocms.com/a/a_v1) e ![@x](https://chat.decocms.com/a/a_2) \\[@y](https://chat.decocms.com/a/a_3) [@z](https://example.com/a/a_4)";
+        let links = mention_links(draft);
+        // only the first: an image's, an escaped one and another site's are plain text
+        assert_eq!(links.len(), 1);
+        let (a, b, label) = &links[0];
+        assert_eq!((*a, label.as_str()), (3, "@valls-claude"));
+        assert_eq!(draft.chars().skip(*a).take(b - a).collect::<String>(), "[@valls-claude](https://chat.decocms.com/a/a_v1)");
+        let (view, tokens) = view_of("oi [@valls-claude](https://chat.decocms.com/a/a_v1) ok", &field_links("oi [@valls-claude](https://chat.decocms.com/a/a_v1) ok"));
+        // no mark's slot before it (fieldTokens.ts): the field reads as typed
+        assert_eq!(view, "oi @valls-claude ok");
+        assert_eq!(tokens[0].mark, Mark::Mention);
+        // the caret after the chip in the view is after the link in the draft
+        assert_eq!(to_stored(&tokens, 16), *b);
+        assert_eq!(to_view(&tokens, *b), 16);
     }
 
     #[test]

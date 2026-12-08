@@ -101,6 +101,8 @@ pub struct Extra {
     pub names: HashMap<String, String>,
     /// email → users.uid (the room's `uids`): whom a mention link (`/u/<uid>`) names.
     pub uids: HashMap<String, String>,
+    /// email → users.handle (the room's `handles`): an agent's full form, `@<handle>-<agent>`.
+    pub handles: HashMap<String, String>,
     /// Threads whose every message is here (state `full`, or an `older` page that said no more).
     pub complete: HashSet<String>,
     /// Threads with a message you have not seen (state `unread`, then new lines): the sidebar's bold rows.
@@ -489,6 +491,7 @@ impl Wire {
                 acks: self.acks.clone(),
                 names: self.names.clone(),
                 uids: self.uids.clone(),
+                handles: self.handles.clone(),
                 complete: complete.clone(),
                 unread: self.unread.iter().filter(|t| *t != thread).cloned().collect(),
                 thread: thread.to_string(),

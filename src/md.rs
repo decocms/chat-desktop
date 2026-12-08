@@ -325,6 +325,7 @@ pub fn paint_mark(ui: &Ui, c: egui::Pos2, mark: &LinkMark, color: Color32) {
         }
         LinkMark::Thread => crate::icons::paint(ui.painter(), r16, crate::icons::Icon::MessageCircle, 16.0, color.gamma_multiply(0.7)),
         LinkMark::Lock => crate::icons::paint(ui.painter(), r16, crate::icons::Icon::Lock, 14.0, color),
+        LinkMark::Mention => {}
     }
 }
 

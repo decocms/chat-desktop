@@ -201,7 +201,13 @@ In this repo:
 - `src/composer.rs`: the web's composer. `+` menu (native open panel, `src/mac.rs`), drop on the window, ⌘V of an image
   (`mac.rs` watches ⌘V: egui-winit drops it when the clipboard has no text). Files upload at once as the person
   (`POST /api/books/<id>/files`, raw body + `x-filename`) and show as chips; the message carries their ids (`msg.files`).
-  `@par` (read_room's members + @room) and `:sho` suggestions, emoji picker. Drafts per room/thread (text + the reply,
+  `@par` and `:sho` suggestions, emoji picker. `@` lists as the web's mentionPicks: the room's people, then every agent
+  by its full form `@<handle>-<agent>` (yours "seu agent nesta sala" / "no sandbox", another person's "Ana · claude";
+  from People's `/api/books/<id>/agents` read: `callable` rows that are on + the `roster`'s agents of others with an
+  id, no webhook), then @room; a pick inserts the web's mentionInsert (`[@valls-claude](…/a/<id>)`, a person with a
+  uid `[@ana](…/u/<uid>)`, else `@handle`), and the field shows a mention link as its purple @name (no mark). Typed
+  agent full forms of the roster draw as mentions; a bare `@claude` names no agent (as the server).
+  `DECO_AGENTS_FILE=<json>` (scripted runs) gives the open room's agents read from a file (screenshots offline). Drafts per room/thread (text + the reply,
   64 at most, the oldest go: the web's draftStore) in eframe storage `composer_drafts`; a draft whose thread is gone
   shows under the composer as "Rascunhos de conversas removidas: N" → "Revisar rascunho" (Copiar / Descartar rascunho).
   Checks before a send as the web's submit: uploads done, the reply still there, ≤ 4000 characters; errors in the web's
