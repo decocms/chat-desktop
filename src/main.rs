@@ -96,6 +96,19 @@ use theme::{DARK, LIGHT, Palette};
 /// The rail's width: the web's 68 px, plus 4 on macOS for the traffic lights over it (mac::place_traffic_lights puts
 /// them at x 8, 21 apart: the green one ends at 64, 8 pt before the room card).
 pub(crate) const RAIL_W: f32 = if cfg!(target_os = "macos") { 72.0 } else { 68.0 };
+/// How far the rail's top (the cube, the Conversas ativas block around it, the rule and everything under them) moves
+/// down on macOS so the block's rounded top starts 8 pt under the traffic lights (they end 23 pt from the window's top,
+/// LIGHTS_BOTTOM), not against them (Thales' screenshot: the block's grey top touched the three buttons). The
+/// lights are AppKit points and don't follow egui's zoom, so the gap is kept at any zoom. 0 elsewhere (no lights).
+pub(crate) fn rail_lift(zoom: f32) -> f32 {
+    if !cfg!(target_os = "macos") {
+        return 0.0;
+    }
+    // the block's top is 18 pt from the rail's top (cube centre 42, block 24 above it)
+    ((LIGHTS_BOTTOM + 8.0) / zoom.max(0.1) - 18.0).max(0.0)
+}
+/// Where the macOS traffic lights end, in points from the window's top (AppKit: 14 pt buttons, 9 pt down).
+const LIGHTS_BOTTOM: f32 = 23.0;
 /// The least the rail keeps for its rooms (py-1.5, one 36 pt tile, gap-2.5) under the unread DMs' faces.
 const RAIL_MIN_LIST: f32 = 52.0;
 
@@ -3929,7 +3942,7 @@ impl App {
 
     /// The web's rail (app-navigation/AppNavigation.svelte): the cube, a short rule, the rooms as 36 px marble tiles
     /// 10 px apart (the open one marked by a 3×24 bar at the rail's edge), then grid, search and + at the bottom.
-    /// The cube sits a little lower than the web's, under the macOS traffic lights; the tiles start where the web's do.
+    /// On macOS all of it sits `rail_lift` lower than the web's, clear of the traffic lights; elsewhere where the web's does.
     fn rail(&mut self, ui: &mut egui::Ui, p: &Palette) {
         egui::Panel::left("rail")
             .exact_size(RAIL_W)
@@ -3938,7 +3951,8 @@ impl App {
             .frame(Frame::new().fill(p.sidebar))
             .show(ui, |ui| {
                 let full = ui.max_rect();
-                window_drag(ui, egui::Rect::from_min_size(full.min, vec2(RAIL_W, 62.0)), "rail_drag");
+                let lift = rail_lift(ui.ctx().zoom_factor());
+                window_drag(ui, egui::Rect::from_min_size(full.min, vec2(RAIL_W, 62.0 + lift)), "rail_drag");
                 // The web's motion runs on a clock; scripted runs (screenshots, probes) stay still, as the bench's web
                 // does (reduced motion).
                 let still = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some();
@@ -3946,7 +3960,7 @@ impl App {
                 let working = !still && self.rooms.iter().any(|r| r.busy_until > now);
                 let mut moving = self.spin.tick(working);
                 // the cube (RailCube.svelte): a 48 pt canvas around the 36 pt tile, the shader's own picture
-                let home_c = pos2(full.center().x, full.top() + 42.0);
+                let home_c = pos2(full.center().x, full.top() + lift + 42.0);
                 // Conversas ativas (convos.rs): tiles under the cube, in one block with it; 0 when off (DECO_ACTIVE_CONVOS=0)
                 let below = self.rail_convos(ui, home_c, full.left(), p);
                 ui.painter().add(cube::callback(egui::Rect::from_center_size(home_c, Vec2::splat(48.0)), &self.spin, ui.visuals().dark_mode));
@@ -3966,7 +3980,7 @@ impl App {
                 if ui.interact(home, egui::Id::new("rail_home"), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0).clicked() {
                     self.toggle_home();
                 }
-                ui.painter().rect_filled(egui::Rect::from_center_size(pos2(full.center().x, full.top() + 62.5 + below), vec2(24.0, 1.0)), 0.0, p.border);
+                ui.painter().rect_filled(egui::Rect::from_center_size(pos2(full.center().x, full.top() + lift + 62.5 + below), vec2(24.0, 1.0)), 0.0, p.border);
                 // bottom: home (grid), search (⌘K), new room
                 let mut y = full.bottom() - 28.0;
                 let search = format!("{} ({MOD_KEY}K)", i18n::tr("Buscar")); // RailButton: `${label} (${hint})`
@@ -4002,7 +4016,7 @@ impl App {
                 // click is its menu. The block: py-1.5, faces gap-2.5, then gap-2.5, a 24 × 1 line, and the parent's gap-2
                 // (46 pt a face + 21). The web never caps it (its rooms shrink, then its bottom buttons go off-screen);
                 // here the faces stop where the rooms would get less than one tile, so nothing lands on 📖/🔍/+.
-                let mut list_top = full.top() + 68.0 + below;
+                let mut list_top = full.top() + lift + 68.0 + below;
                 let current = if self.nav.home { None } else { self.room_id.clone() };
                 let fits = ((y + 4.0 - RAIL_MIN_LIST - list_top - 21.0) / 46.0).floor().max(0.0) as usize;
                 let fresh: Vec<(RoomRef, String)> = live::unread_dms(&self.dms, current.as_deref()).into_iter().take(fits).cloned().collect();
@@ -7216,6 +7230,23 @@ mod tests {
     use crate::ds::tokens;
     use crate::theme;
     use serde_json::json;
+
+    /// Thales' screenshot: the Conversas ativas block's rounded top (18 pt down the rail) touched the traffic lights
+    /// (9..23 pt). On macOS it now starts 8 pt under them, at any zoom (the lights don't scale); elsewhere nothing moves.
+    #[test]
+    fn rail_block_clears_the_traffic_lights() {
+        for zoom in [0.5_f32, 0.8, 1.0, 1.25, 2.0] {
+            let block_top = (18.0 + super::rail_lift(zoom)) * zoom; // in window points
+            if cfg!(target_os = "macos") {
+                assert!(block_top >= super::LIGHTS_BOTTOM + 8.0 - 0.01, "zoom {zoom}: block at {block_top}");
+            } else {
+                assert_eq!(super::rail_lift(zoom), 0.0);
+            }
+        }
+        if cfg!(target_os = "macos") {
+            assert_eq!(super::rail_lift(1.0), 13.0); // at Thales' zoom (1.0): the cube 13 pt lower, spacing unchanged
+        }
+    }
 
     /// Hovered, the whole thread card takes the web's outline hover fill (light accent, dark input at 50 %), not a
     /// faint wash over it.
