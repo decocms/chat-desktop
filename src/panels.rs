@@ -619,18 +619,25 @@ impl App {
         }
         icons::paint(&painter, more, Icon::MoreH, 15.0, if mr.hovered() || held { p.foreground } else { p.muted_fg });
         self.hits.insert("home_more".into(), more);
-        let asks = self.inbox.data.as_ref().map(|d| inbox::asks(d, &self.inbox.hidden)).unwrap_or_default();
+        // everything ✓ clears on Pra você's rows, not only the asks (inbox::resolve_all); n: the rows it empties
+        let (everything, rows) = inbox::resolve_all(&lists.foryou);
+        let hits = &mut self.hits;
         let all = crate::ds::menu::Dropdown::new(&mr)
             .align(crate::ds::float::Align::End)
             .width(224.0)
             .open(std::env::var_os("DECO_HOME_MENU").is_some())
             .show(|m| {
-                let label = if asks.is_empty() { tr("Resolver todos os pedidos").to_string() } else { trf("Resolver todos os pedidos ({n})", &[("n", &asks.len().to_string())]) };
-                m.item(Item::new(label).icon(Icon::CircleCheck).enabled(!asks.is_empty())).clicked()
+                let label = if rows == 0 { tr("Resolver todos os pedidos").to_string() } else { trf("Resolver todos os pedidos ({n})", &[("n", &rows.to_string())]) };
+                let item = m.item(Item::new(label).icon(Icon::CircleCheck).enabled(rows > 0));
+                hits.insert("home_resolve_all".into(), item.rect);
+                item.clicked()
             })
             .unwrap_or(false);
-        if all && let Some(items) = self.inbox.resolve_later(asks, std::time::Instant::now()) {
-            self.resolve_send(items);
+        if all {
+            let now = std::time::Instant::now();
+            if let Some(items) = self.inbox.resolve_later(everything, now) {
+                self.resolve_send(items);
+            }
         }
         let order = lists.get(self.inbox.tab).to_vec();
         // the keys (web HomeDesk `keys`), with nothing focused: j/k (↓/↑) move the cursor, Enter / o open its item,
@@ -665,7 +672,9 @@ impl App {
             if down || up {
                 self.inbox.step(&order, down);
             }
-            if let Some(c) = self.inbox.current(&order).cloned() {
+            // e on nothing picked by the keyboard: the item open on the right (what you are reading is what e takes)
+            let on = self.inbox.current(&order).cloned().or_else(|| if e { self.inbox.open(&order).filter(|c| order.iter().any(|o| o.key == c.key)).cloned() } else { None });
+            if let Some(c) = on {
                 if enter || reply {
                     self.inbox.choose(&order, &c.key);
                     self.inbox.ring = true;
@@ -854,6 +863,7 @@ impl App {
             painter.rect_filled(egui::Rect::from_min_max(pos2(row.left(), row.top() + 10.0), pos2(row.left() + 2.0, row.bottom() - 10.0)), 1.0, p.foreground);
         }
         let (l1, l2) = (row.top() + 20.0, row.top() + 42.0);
+        // the face (web HomeDesk `face`): a thread's bubble, your Claude's mark, a review's check, @vibe's cube, a person
         let face = egui::Rect::from_center_size(pos2(row.left() + 26.0, l1), Vec2::splat(24.0));
         match c.kind {
             Kind::Thread => icons::paint(painter, face, Icon::MessageCircle, 16.0, p.muted_fg),
@@ -863,10 +873,11 @@ impl App {
                 icons::paint(painter, face, Icon::CircleCheck, 14.0, p.muted_fg);
             }
             _ if c.your_claude(who) => {
-                // web AgentMark (size sm, muted, untinted): a 32 pt muted square, radius 10, the ✻ at 12
-                let mark = egui::Rect::from_min_size(pos2(row.left() + 12.0, l1 - 16.0), Vec2::splat(32.0));
-                painter.rect_filled(mark, 10.0, p.muted);
-                painter.text(mark.center(), Align2::CENTER_CENTER, crate::theme::agent_glyph("claude").0, FontId::proportional(12.0), p.muted_fg);
+                // web AgentMark: the agent's square in its color, its glyph in white
+                let (glyph, bg, fg) = crate::theme::agent_glyph("claude");
+                let mark = egui::Rect::from_center_size(face.center(), Vec2::splat(28.0));
+                painter.rect_filled(mark, 8.0, bg);
+                painter.text(mark.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(13.0), fg);
             }
             _ if c.author == "ai" => {
                 painter.rect_filled(face, 8.0, p.foreground);
@@ -884,8 +895,9 @@ impl App {
             job.wrap = egui::text::TextWrapping::truncate_at_width(w.max(8.0));
             ui.fonts_mut(|f| f.layout_job(job))
         };
-        // first line: the time (or a task's / thread's state) at the end, hidden on hover where ✓ shows; before it
-        // the "new since your last visit" dot (web data-home-fresh)
+        // the row is the room sidebar's (web InboxRow): the place on top, its red count and time at the end; then who
+        // said what, WhatsApp style, with the conversation's red number. New since your last visit: the title is bold.
+        let fresh = fresh && c.kind != Kind::Task && c.ts > 0.0;
         let when = match (c.kind, &c.task, &c.open) {
             (Kind::Task, Some(t), _) => match t.status.as_str() {
                 "review" => tr("revisar").to_string(),
@@ -896,66 +908,77 @@ impl App {
             _ if c.ts > 0.0 => inbox::since(c.ts, now),
             _ => String::new(),
         };
-        let tg = line(when, FontId::proportional(12.0), p.muted_fg, 120.0);
-        let fresh = fresh && c.kind != Kind::Task && c.ts > 0.0;
-        let tw = if tg.size().x > 0.0 { tg.size().x + 8.0 } else { 0.0 } + if fresh { 12.0 } else { 0.0 };
-        if !((hovered || focused) && can_check) {
-            painter.galley(pos2(right - tg.size().x, l1 - tg.size().y / 2.0 + 1.0), tg.clone(), p.muted_fg);
-            if fresh {
-                let gap = if tg.size().x > 0.0 { 6.0 } else { 0.0 };
-                painter.circle_filled(pos2(right - tg.size().x - gap - 3.0, l1 + 1.0), 3.0, p.destructive);
-            }
+        let tg = line(when, FontId::proportional(12.0), if fresh { p.foreground } else { p.muted_fg }, 120.0);
+        // the time gives way to ✓ on hover and on the keyboard's row (web: ✓ over the row's top right)
+        let checking = (hovered || focused) && can_check;
+        let tw = if checking { 28.0 } else if tg.size().x > 0.0 { tg.size().x + 6.0 } else { 0.0 };
+        if !checking {
+            painter.galley(pos2(right - tg.size().x, l1 - tg.size().y / 2.0), tg.clone(), if fresh { p.foreground } else { p.muted_fg });
         }
-        let titled = matches!(c.kind, Kind::Task | Kind::Thread);
-        let name = if titled { c.text.clone() } else { c.who(who) };
-        // "· 2 mensagens" (a thread's messages as one row), "· 3 itens" (with what it folds)
-        let count = (c.count > 1).then(|| {
+        // "3 mensagens" / "3 itens" as a red number beside the time (web data-inbox-count: every count is red)
+        let pill = (c.count > 1).then(|| {
+            let n = badge::label(c.count as u64);
+            let w = badge::measure(painter, &n, badge::SMALL);
+            (n, w)
+        });
+        let pw = pill.as_ref().map_or(0.0, |(_, w)| w + 6.0);
+        if let Some((n, w)) = &pill {
+            let cx = right - tw - w / 2.0;
+            let r = badge::paint(painter, pos2(cx, l1), n, badge::SMALL, None, p);
             let n = c.count.to_string();
             let words = if c.folded.is_empty() { trf("{n} mensagens", &[("n", &n)]) } else { trf("{n} itens", &[("n", &n)]) };
-            line(format!("· {words}"), FontId::proportional(12.0), p.muted_fg, 200.0)
-        });
-        let cw = count.as_ref().map_or(0.0, |g| g.size().x + 6.0);
-        let ng = line(name, semibold(14.0), p.foreground, right - x - tw - cw);
-        let nw = ng.size().x;
+            if !leaving && ui.rect_contains_pointer(r) {
+                ui.interact(r, egui::Id::new(("home_count", &c.key)), Sense::hover()).ds_tooltip(words);
+            }
+        }
+        let title = match c.kind {
+            Kind::Task | Kind::Thread => c.text.clone(),
+            _ if !c.place.is_empty() => c.place.clone(),
+            _ => c.room.clone(),
+        };
+        let tfont = if fresh { semibold(14.0) } else { FontId::proportional(14.0) };
+        let ng = line(title, tfont, p.foreground, right - x - tw - pw - 6.0);
         painter.galley(pos2(x, l1 - ng.size().y / 2.0), ng, p.foreground);
-        let mut after = x + nw;
-        if !titled {
-            let place = if c.place.is_empty() { c.room.clone() } else { c.place.clone() };
-            let pg = line(place, FontId::proportional(12.0), p.muted_fg, right - after - 6.0 - tw - cw);
-            painter.galley(pos2(after + 6.0, l1 - pg.size().y / 2.0 + 1.0), pg.clone(), p.muted_fg);
-            after += 6.0 + pg.size().x;
+        // second line: a thread's room · tasks, a task's room › thread, else "Who: what" (the text as the chat writes
+        // it: one line, @mentions in purple, yours bold); the red number at its end when the conversation is unread
+        // for you (web StateBadge)
+        let red = c.needs_you();
+        let bw = if red > 0 { badge::measure(painter, &badge::label(red), badge::SIZE) + 6.0 } else { 0.0 };
+        if red > 0 {
+            let w = bw - 6.0;
+            badge::paint(painter, pos2(right - w / 2.0, l2), &badge::label(red), badge::SIZE, None, p);
         }
-        if let Some(g) = count {
-            painter.galley(pos2(after + 6.0, l1 - g.size().y / 2.0 + 1.0), g, p.muted_fg);
-        }
-        // second line: what (as the chat writes it: one line, @mentions in purple, yours bold); a task's room › thread
-        let mut job = egui::text::LayoutJob { wrap: egui::text::TextWrapping::truncate_at_width((right - x).max(8.0)), ..Default::default() };
+        let mut job = egui::text::LayoutJob { wrap: egui::text::TextWrapping::truncate_at_width((right - bw - x).max(8.0)), ..Default::default() };
         let plain = |job: &mut egui::text::LayoutJob, t: &str, size: f32, color: Color32| job.append(t, 0.0, egui::TextFormat::simple(FontId::proportional(size), color));
         match c.kind {
-            Kind::Thread => plain(&mut job, &format!("{} · {}", c.room, c.place), 12.0, p.muted_fg),
+            Kind::Thread => plain(&mut job, &format!("{} · {}", c.room, c.place), 13.0, p.muted_fg),
             Kind::Task => {
-                plain(&mut job, &c.room, 12.0, p.muted_fg);
+                plain(&mut job, &c.room, 13.0, p.muted_fg);
                 if !c.place.is_empty() {
-                    plain(&mut job, "  ›  ", 12.0, p.subtle_fg);
-                    plain(&mut job, &c.place, 12.0, p.muted_fg);
+                    plain(&mut job, " › ", 13.0, p.muted_fg);
+                    plain(&mut job, &c.place, 13.0, p.muted_fg);
                 }
                 if let Some(due) = c.task.as_ref().and_then(|t| t.due.as_deref()) {
-                    plain(&mut job, &format!(" · {due}"), 12.0, p.muted_fg);
+                    plain(&mut job, &format!(" · {due}"), 13.0, p.muted_fg);
                 }
             }
             _ => {
+                let name = c.who(who);
+                if !name.is_empty() {
+                    job.append(&format!("{name}: "), 0.0, egui::TextFormat::simple(semibold(13.0), p.foreground));
+                }
                 let text = inbox::preview(c.said());
                 let handles = who.handles();
                 let mut at = 0;
                 for (a, b) in inbox::mention_spans(&text) {
-                    plain(&mut job, &text[at..a], 14.0, p.muted_fg);
+                    plain(&mut job, &text[at..a], 13.0, p.muted_fg);
                     let mine = handles.contains(&inbox::fold(&text[a + 1..b]));
-                    let mut f = egui::TextFormat::simple(if mine { semibold(14.0) } else { FontId::proportional(14.0) }, p.purple_text);
+                    let mut f = egui::TextFormat::simple(if mine { semibold(13.0) } else { FontId::proportional(13.0) }, p.purple_text);
                     f.background = p.purple_text.gamma_multiply(if mine { 0.25 } else { 0.12 });
                     job.append(&text[a..b], 0.0, f);
                     at = b;
                 }
-                plain(&mut job, &text[at..], 14.0, p.muted_fg);
+                plain(&mut job, &text[at..], 13.0, p.muted_fg);
             }
         }
         let g = ui.fonts_mut(|f| f.layout_job(job));
@@ -1274,10 +1297,13 @@ impl App {
                 return;
             }
         }
-        let (path, body) = resolve_request(&items);
-        let origin = jobs::origin();
-        // the saved session only: the Inbox exists only live, so there is one (never a login from here)
-        self.nav.jobs.run(Job::Resolve(items), move || crate::person::saved(&origin, |pe| pe.api_post(path, body)));
+        // at most RESOLVE_MANY_MAX a request: a longer list in one was refused whole, and every row came back
+        for part in items.chunks(inbox::RESOLVE_MANY_MAX) {
+            let (path, body) = resolve_request(part);
+            let origin = jobs::origin();
+            // the saved session only: the Inbox exists only live, so there is one (never a login from here)
+            self.nav.jobs.run(Job::Resolve(part.to_vec()), move || crate::person::saved(&origin, |pe| pe.api_post(path, body)));
+        }
     }
 
     /// Quitting inside ✓'s Undo window: what it held goes to the server now, before the process ends (the web's
@@ -1287,9 +1313,11 @@ impl App {
         if self.inbox.demo || self.probe.is_some() {
             return;
         }
-        let (path, body) = resolve_request(&items);
-        if let Err(e) = crate::person::saved(&jobs::origin(), |pe| pe.api_post(path, body)) {
-            eprintln!("error: resolve on quit: {e:#}");
+        for part in items.chunks(inbox::RESOLVE_MANY_MAX) {
+            let (path, body) = resolve_request(part);
+            if let Err(e) = crate::person::saved(&jobs::origin(), |pe| pe.api_post(path, body)) {
+                eprintln!("error: resolve on quit: {e:#}");
+            }
         }
     }
 

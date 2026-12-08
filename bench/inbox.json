@@ -2120,6 +2120,475 @@
     "count": 0,
     "asks": []
    }
+  },
+  {
+   "name": "thread news (u)",
+   "me": {
+    "email": "rafa@example.test",
+    "name": "Rafa Valls",
+    "avatar": null,
+    "dm": "dmself",
+    "books": [
+     {
+      "id": "rdesk",
+      "title": "deco.chat desktop (Rust)",
+      "dm": 0,
+      "members": ""
+     },
+     {
+      "id": "rheroi",
+      "title": "Herói do Bairro",
+      "dm": 0,
+      "members": ""
+     },
+     {
+      "id": "rcarrier",
+      "title": "Carrier",
+      "dm": 0,
+      "members": ""
+     },
+     {
+      "id": "rstudio",
+      "title": "Studio",
+      "dm": 0,
+      "members": ""
+     }
+    ],
+    "friends": [
+     {
+      "email": "marcos@example.test",
+      "name": "Marcos Hollmann"
+     },
+     {
+      "email": "gui@example.test",
+      "name": "Guilherme Rodrigues"
+     }
+    ],
+    "requests": [],
+    "people": [],
+    "waits": []
+   },
+   "inbox": {
+    "waits": [
+     {
+      "book_id": "rdesk",
+      "room": "deco.chat desktop (Rust)",
+      "ref": "ue1",
+      "thread": "e1",
+      "topic": "Nome da pessoa: abre sala em vez de DM",
+      "author": "rafa@example.test",
+      "author_name": "Rafa Valls",
+      "text": "Vou passar por todo lugar que abre conversa com alguém",
+      "ts": 10000
+     },
+     {
+      "book_id": "rdesk",
+      "room": "deco.chat desktop (Rust)",
+      "ref": "ue2",
+      "thread": "e2",
+      "topic": "Rail de salas: faltam badges",
+      "author": "rafa@example.test",
+      "author_name": "Rafa Valls",
+      "text": "Subiu na 1.11.40: https://github.com/decocms/chat-desktop/pull/120",
+      "ts": 9000
+     },
+     {
+      "book_id": "rdesk",
+      "room": "deco.chat desktop (Rust)",
+      "ref": "ee2",
+      "thread": "e2",
+      "topic": "Rail de salas: faltam badges",
+      "author": "",
+      "author_name": "",
+      "text": "review|3/3",
+      "ts": 8990
+     },
+     {
+      "book_id": "rdesk",
+      "room": "deco.chat desktop (Rust)",
+      "ref": "ue3",
+      "thread": "e3",
+      "topic": "Prints do onboarding do deco.chat desktop",
+      "author": "rafa@example.test",
+      "author_name": "Rafa Valls",
+      "text": "PR na web: https://github.com/decocms/chat/pull/1",
+      "ts": 8000
+     },
+     {
+      "book_id": "rdesk",
+      "room": "deco.chat desktop (Rust)",
+      "ref": "te3a",
+      "thread": "e3",
+      "topic": "Prints do onboarding do deco.chat desktop",
+      "author": "rafa@example.test",
+      "author_name": "Rafa Valls",
+      "text": "PR na web com prints lado a lado desktop × web",
+      "ts": 7990
+     },
+     {
+      "book_id": "rdesk",
+      "room": "deco.chat desktop (Rust)",
+      "ref": "te3b",
+      "thread": "e3",
+      "topic": "Prints do onboarding do deco.chat desktop",
+      "author": "rafa@example.test",
+      "author_name": "Rafa Valls",
+      "text": "Prints do desktop",
+      "ts": 7980
+     },
+     {
+      "book_id": "rdesk",
+      "room": "deco.chat desktop (Rust)",
+      "ref": "ee4",
+      "thread": "e4",
+      "topic": "Thread: falta copiar link e clique direito",
+      "author": "",
+      "author_name": "",
+      "text": "review|3/3",
+      "ts": 7000
+     },
+     {
+      "book_id": "rstudio",
+      "room": "Studio",
+      "ref": "ue5",
+      "thread": "e5",
+      "topic": "Channels first class no Studio: hub, ingestão e banco",
+      "author": "marcos@example.test",
+      "author_name": "Marcos Hollmann",
+      "text": "bora fazer um par pra cada grupo?!\nacho que esse é o caminho",
+      "ts": 6000
+     },
+     {
+      "book_id": "rheroi",
+      "room": "Herói do Bairro",
+      "ref": "ue6",
+      "thread": "e6",
+      "topic": "Landing Slydex: mais dinâmica com imagens",
+      "author": "gui@example.test",
+      "author_name": "Guilherme Rodrigues",
+      "text": "",
+      "ts": 5000
+     },
+     {
+      "book_id": "rheroi",
+      "room": "Herói do Bairro",
+      "ref": "ee6",
+      "thread": "e6",
+      "topic": "Landing Slydex: mais dinâmica com imagens",
+      "author": "",
+      "author_name": "",
+      "text": "review|4/4",
+      "ts": 4990
+     },
+     {
+      "book_id": "rcarrier",
+      "room": "Carrier",
+      "ref": "te7a",
+      "thread": "e7",
+      "topic": "Carrier Institucional",
+      "author": "rafa@example.test",
+      "author_name": "Rafa Valls",
+      "text": "sitemap.xml, robots.txt e redirects 301 das URLs antigas",
+      "ts": 4000
+     },
+     {
+      "book_id": "rcarrier",
+      "room": "Carrier",
+      "ref": "te7b",
+      "thread": "e7",
+      "topic": "Carrier Institucional",
+      "author": "rafa@example.test",
+      "author_name": "Rafa Valls",
+      "text": "Página de contato",
+      "ts": 3990
+     },
+     {
+      "book_id": "rcarrier",
+      "room": "Carrier",
+      "ref": "te7c",
+      "thread": "e7",
+      "topic": "Carrier Institucional",
+      "author": "rafa@example.test",
+      "author_name": "Rafa Valls",
+      "text": "Formulário",
+      "ts": 3980
+     },
+     {
+      "book_id": "rstudio",
+      "room": "Studio",
+      "ref": "m51",
+      "thread": "main",
+      "topic": null,
+      "author": "marcos@example.test",
+      "author_name": "Marcos Hollmann",
+      "text": "@rafa dá uma olhada no deploy?",
+      "ts": 3000
+     },
+     {
+      "book_id": "rstudio",
+      "room": "Studio",
+      "ref": "umain",
+      "thread": "main",
+      "topic": null,
+      "author": "marcos@example.test",
+      "author_name": "Marcos Hollmann",
+      "text": "@rafa dá uma olhada no deploy?",
+      "ts": 3000
+     },
+     {
+      "book_id": "rdesk",
+      "room": "deco.chat desktop (Rust)",
+      "ref": "a77",
+      "thread": "e1",
+      "topic": "Nome da pessoa: abre sala em vez de DM",
+      "author": "rafa@example.test",
+      "author_name": "Rafa Valls",
+      "text": "⏸ Seu Claude pede permissão: rodar cargo test?",
+      "ts": 2000,
+      "about": "{\"options\":[\"Permitir\",\"Negar\"]}"
+     }
+    ],
+    "mentions": [],
+    "tasks": [],
+    "threads": []
+   },
+   "web": {
+    "foryou": [
+     {
+      "key": "th:rdesk:e1",
+      "kind": "reply",
+      "room": "deco.chat desktop (Rust)",
+      "where": "Nome da pessoa: abre sala em vez de DM",
+      "author": "rafa@example.test",
+      "text": "Vou passar por todo lugar que abre conversa com alguém",
+      "about": "",
+      "ts": 10000,
+      "who": "Seu Claude",
+      "said": "Vou passar por todo lugar que abre conversa com alguém",
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "rdesk/ue1"
+      ]
+     },
+     {
+      "key": "th:rdesk:e2",
+      "kind": "reply",
+      "room": "deco.chat desktop (Rust)",
+      "where": "Rail de salas: faltam badges",
+      "author": "rafa@example.test",
+      "text": "Subiu na 1.11.40: https://github.com/decocms/chat-desktop/pull/120",
+      "about": "",
+      "ts": 9000,
+      "who": "Seu Claude",
+      "said": "Subiu na 1.11.40: https://github.com/decocms/chat-desktop/pull/120",
+      "choices": null,
+      "count": 2,
+      "folded": [
+       "e:rdesk:ee2"
+      ],
+      "cleared": [
+       "rdesk/ue2"
+      ]
+     },
+     {
+      "key": "th:rdesk:e3",
+      "kind": "reply",
+      "room": "deco.chat desktop (Rust)",
+      "where": "Prints do onboarding do deco.chat desktop",
+      "author": "rafa@example.test",
+      "text": "PR na web: https://github.com/decocms/chat/pull/1",
+      "about": "",
+      "ts": 8000,
+      "who": "Seu Claude",
+      "said": "PR na web: https://github.com/decocms/chat/pull/1",
+      "choices": null,
+      "count": 3,
+      "folded": [
+       "w:rdesk:te3a",
+       "w:rdesk:te3b"
+      ],
+      "cleared": [
+       "rdesk/ue3",
+       "rdesk/te3a",
+       "rdesk/te3b"
+      ]
+     },
+     {
+      "key": "e:rdesk:ee4",
+      "kind": "thread",
+      "room": "deco.chat desktop (Rust)",
+      "where": "3/3 tarefas",
+      "author": "",
+      "text": "Thread: falta copiar link e clique direito",
+      "about": "",
+      "ts": 7000,
+      "who": "",
+      "said": "Thread: falta copiar link e clique direito",
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
+     },
+     {
+      "key": "th:rstudio:e5",
+      "kind": "reply",
+      "room": "Studio",
+      "where": "Channels first class no Studio: hub, ingestão e banco",
+      "author": "marcos@example.test",
+      "text": "bora fazer um par pra cada grupo?!\nacho que esse é o caminho",
+      "about": "",
+      "ts": 6000,
+      "who": "Marcos Hollmann",
+      "said": "bora fazer um par pra cada grupo?!\nacho que esse é o caminho",
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "rstudio/ue5"
+      ]
+     },
+     {
+      "key": "th:rheroi:e6",
+      "kind": "reply",
+      "room": "Herói do Bairro",
+      "where": "Landing Slydex: mais dinâmica com imagens",
+      "author": "gui@example.test",
+      "text": "",
+      "about": "",
+      "ts": 5000,
+      "who": "Guilherme Rodrigues",
+      "said": "",
+      "choices": null,
+      "count": 2,
+      "folded": [
+       "e:rheroi:ee6"
+      ],
+      "cleared": [
+       "rheroi/ue6"
+      ]
+     },
+     {
+      "key": "th:rcarrier:e7",
+      "kind": "review",
+      "room": "Carrier",
+      "where": "Carrier Institucional",
+      "author": "rafa@example.test",
+      "text": "sitemap.xml, robots.txt e redirects 301 das URLs antigas",
+      "about": "",
+      "ts": 4000,
+      "who": "Sua tarefa",
+      "said": "sitemap.xml, robots.txt e redirects 301 das URLs antigas",
+      "choices": null,
+      "count": 3,
+      "folded": [
+       "w:rcarrier:te7b",
+       "w:rcarrier:te7c"
+      ],
+      "cleared": [
+       "rcarrier/te7a",
+       "rcarrier/te7b",
+       "rcarrier/te7c"
+      ]
+     },
+     {
+      "key": "th:rstudio:main",
+      "kind": "reply",
+      "room": "Studio",
+      "where": "",
+      "author": "marcos@example.test",
+      "text": "@rafa dá uma olhada no deploy?",
+      "about": "",
+      "ts": 3000,
+      "who": "Marcos Hollmann",
+      "said": "@rafa dá uma olhada no deploy?",
+      "choices": null,
+      "count": 2,
+      "folded": [],
+      "cleared": [
+       "rstudio/umain",
+       "rstudio/m51"
+      ]
+     },
+     {
+      "key": "w:rdesk:a77",
+      "kind": "claude",
+      "room": "deco.chat desktop (Rust)",
+      "where": "Nome da pessoa: abre sala em vez de DM",
+      "author": "rafa@example.test",
+      "text": "⏸ Seu Claude pede permissão: rodar cargo test?",
+      "about": "",
+      "ts": 2000,
+      "who": "Seu Claude",
+      "said": "rodar cargo test?",
+      "choices": [
+       "Permitir",
+       "Negar"
+      ],
+      "count": 1,
+      "folded": [],
+      "cleared": [
+       "rdesk/a77"
+      ]
+     }
+    ],
+    "mentions": [],
+    "tasks": [
+     {
+      "key": "e:rdesk:ee2",
+      "kind": "thread",
+      "room": "deco.chat desktop (Rust)",
+      "where": "3/3 tarefas",
+      "author": "",
+      "text": "Rail de salas: faltam badges",
+      "about": "",
+      "ts": 8990,
+      "who": "",
+      "said": "Rail de salas: faltam badges",
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
+     },
+     {
+      "key": "e:rdesk:ee4",
+      "kind": "thread",
+      "room": "deco.chat desktop (Rust)",
+      "where": "3/3 tarefas",
+      "author": "",
+      "text": "Thread: falta copiar link e clique direito",
+      "about": "",
+      "ts": 7000,
+      "who": "",
+      "said": "Thread: falta copiar link e clique direito",
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
+     },
+     {
+      "key": "e:rheroi:ee6",
+      "kind": "thread",
+      "room": "Herói do Bairro",
+      "where": "4/4 tarefas",
+      "author": "",
+      "text": "Landing Slydex: mais dinâmica com imagens",
+      "about": "",
+      "ts": 4990,
+      "who": "",
+      "said": "Landing Slydex: mais dinâmica com imagens",
+      "choices": null,
+      "count": 1,
+      "folded": [],
+      "cleared": []
+     }
+    ],
+    "count": 13,
+    "asks": [
+     "rstudio/m51"
+    ]
+   }
   }
  ]
 }

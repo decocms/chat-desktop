@@ -9,7 +9,12 @@ import { join, resolve } from "node:path";
 const ROOT = resolve(import.meta.dir, "..");
 const WEB = process.env.DECO_BENCH_WEB ?? join(process.env.HOME ?? "", "Projects/chat");
 const lib = await import(join(WEB, "web/features/application/homeInboxLists.ts"));
-const { inboxCount } = await import(join(WEB, "web/features/waits/model.ts"));
+// The web dropped inboxCount (its Inbox row now reads needsYou); the desktop's tray still counts as it did (src/inbox.rs
+// inbox_count): one per thread for m/r/t/e, one per wait for the rest, kept here when the checkout no longer has it.
+const waitsModel = await import(join(WEB, "web/features/waits/model.ts"));
+const inboxCount: (waits: any[]) => number =
+  waitsModel.inboxCount ??
+  ((waits) => new Set(waits.map((w) => (/^[mrte]/.test(w.ref) ? `${w.book_id}/${w.thread}` : `${w.book_id}/${w.ref}`))).size);
 const { inboxAsks, roomInboxModel } = await import(join(WEB, "web/features/application/roomInboxModel.ts"));
 const { createApplicationCopy } = await import(join(WEB, "web/features/application/copy.ts"));
 const t = createApplicationCopy("pt");
