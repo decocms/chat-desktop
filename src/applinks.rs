@@ -150,6 +150,12 @@ pub fn parse_at(href: &str, origin: &str) -> Option<AppLink> {
     Some(AppLink { room: room.to_string(), thread: thread.filter(|t| t != "main"), message })
 }
 
+/// The web address of a thread of `room` on the app's own server (`/b/<room>?t=<thread>`): what an in-room `#e<id>`
+/// names, so its chip opens and reads like the URL's (`parse` takes it back).
+pub fn thread_url(room: &str, thread: &str) -> String {
+    format!("{}/b/{room}?t={thread}", own_origin().trim_end_matches('/'))
+}
+
 /// Answers the open screen already has (your rooms, the open room's threads), set each frame by main.rs.
 #[derive(Default)]
 struct Local {

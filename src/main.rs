@@ -1445,6 +1445,9 @@ impl App {
             self.card_link_in(url, Some((room.to_string(), None)));
         } else if let Some(e) = url.strip_prefix("#e") {
             self.open_room_at(room, e);
+        } else if url.starts_with("#m") {
+            // a message of that room: its thread, at the message
+            self.card_link_in(url, Some((room.to_string(), None)));
         } else if let Some(e) = url.strip_prefix("#doc:") {
             self.open_room_at(room, e);
             self.show_doc = true;
@@ -5384,7 +5387,7 @@ impl App {
         // whom a mention link names, and whether its card's "Mandar mensagem" can open a DM
         let no_uids = HashMap::new();
         md::set_ids(room.live.as_ref().map_or(&no_uids, |l| &l.uids), self.live && !self.nav.busy);
-        md::set_epics(room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
+        md::set_epics(&room.room_id, room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
         // links to your rooms and this room's threads draw their chip at once (applinks.rs)
         applinks::set_local(
             ui.ctx(),

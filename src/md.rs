@@ -28,6 +28,8 @@ thread_local! {
     static AUTHOR: std::cell::RefCell<Option<(String, String)>> = Default::default();
     /// The open room's threads (id → title): `#e<id>` in a message links to them (rich-text/project.ts references).
     static EPICS: std::cell::RefCell<HashMap<String, String>> = Default::default();
+    /// The room those threads are in: a `#e<id>` chip names `/b/<room>?t=<id>`.
+    static EPICS_ROOM: std::cell::RefCell<String> = Default::default();
     /// Links laid out in the job being built: (byte range in its text, href), taken by `label`.
     static LINKS: std::cell::RefCell<Vec<(std::ops::Range<usize>, String)>> = Default::default();
     /// Inline chips laid out in the job being built (`code`, @mentions): (byte range, fill), painted by `label`
@@ -66,8 +68,9 @@ const BRAND_PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
 /// A mention card's "Mandar mensagem": the href main.rs reads as "your DM with <email>".
 pub const DM_HREF: &str = "\u{1}dm:";
 
-/// The open room's threads, for `#e<id>` links.
-pub fn set_epics(epics: impl Iterator<Item = (String, String)>) {
+/// The open room (`room`) and its threads, for `#e<id>` links.
+pub fn set_epics(room: &str, epics: impl Iterator<Item = (String, String)>) {
+    EPICS_ROOM.with(|r| *r.borrow_mut() = room.to_string());
     EPICS.with(|e| *e.borrow_mut() = epics.collect());
 }
 
@@ -330,7 +333,7 @@ pub fn paint_mark(ui: &Ui, c: egui::Pos2, mark: &LinkMark, color: Color32) {
 }
 
 /// A link to this app as the web's AppLinkChip, once its answer is known (else None: the plain link). The words never
-/// wrap (no-break spaces); the mark's slot is two figure spaces and a narrow one, filled by `label`.
+/// wrap (no-break spaces); the mark's slot is two spaced-out no-break spaces, filled by `label`.
 fn app_chip(job: &mut LayoutJob, url: &str, fmt: &TextFormat, p: &Palette) -> bool {
     let Some(res) = applinks::parse(url).and_then(|l| applinks::read(&l)) else { return false };
     let chip = applinks::chip(&res);
@@ -341,10 +344,12 @@ fn app_chip(job: &mut LayoutJob, url: &str, fmt: &TextFormat, p: &Palette) -> bo
     let pad = TextFormat { extra_letter_spacing: 2.0, ..fmt.clone() };
     job.append("\u{a0}", 0.0, pad.clone());
     let slot = job.text.len();
-    job.append("\u{2007}\u{2007}", 0.0, fmt.clone());
+    // egui breaks a row at any space but U+00A0 (a figure space let the mark wrap away from its words): two no-break
+    // spaces, spaced out to the mark's 16 px
+    job.append("\u{a0}\u{a0}", 0.0, TextFormat { extra_letter_spacing: 4.5, ..fmt.clone() });
     let slot = slot..job.text.len();
     // gap-1.5
-    job.append("\u{202f}", 0.0, TextFormat { extra_letter_spacing: 3.0, ..fmt.clone() });
+    job.append("\u{a0}", 0.0, TextFormat { extra_letter_spacing: 2.0, ..fmt.clone() });
     for (words, tone) in &chip.parts {
         let mut f = fmt.clone();
         f.color = match tone {
@@ -363,6 +368,39 @@ fn app_chip(job: &mut LayoutJob, url: &str, fmt: &TextFormat, p: &Palette) -> bo
     let href = if chip.private { format!("{PRIVATE_HREF}{url}") } else { format!("{}{url}", applinks::HREF) };
     LINKS.with(|l| l.borrow_mut().push((range, href)));
     true
+}
+
+/// `#e<id>` of a thread of the open room as the thread's chip (`app_chip` of `/b/<room>?t=<id>`: its bubble, its title
+/// and owner, purple; a click opens it). The chat's `#` picker writes the URL; an agent writes `#e<id>` or
+/// `[title](#e<id>)` (start_thread's `link`): Rafael wants both to read the same. A thread this room doesn't have: false.
+fn thread_chip(job: &mut LayoutJob, id: &str, fmt: &TextFormat, p: &Palette) -> bool {
+    epic_url(id).is_some_and(|url| app_chip(job, &url, fmt, p))
+}
+
+/// The URL of thread `id` of the open room, if the room has it.
+fn epic_url(id: &str) -> Option<String> {
+    let room = EPICS_ROOM.with(|r| r.borrow().clone());
+    (!room.is_empty() && EPICS.with(|e| e.borrow().contains_key(id))).then(|| applinks::thread_url(&room, id))
+}
+
+/// Whether `[label](href)` draws as a chip, and which URL it names: a thread (`#e<id>` of this room, or a link to a
+/// thread on this app) always, under its real title; a room or a message only when the label is the link itself
+/// (rich-text/links.ts `chip: !label || label === href`), as the web keeps `[the buttons above](#m1)` a link.
+fn chip_url(label: &str, href: &str) -> Option<String> {
+    if let Some(id) = href.strip_prefix("#e") {
+        return epic_url(id);
+    }
+    let link = applinks::parse(href)?;
+    let thread = link.thread.is_some() && link.message.is_none();
+    (thread || label.trim().is_empty() || label.trim() == href).then(|| href.to_string())
+}
+
+/// `[label](href)`: its chip when it names one (`chip_url`) and the answer is known, else the link.
+fn labeled_link(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p: &Palette) {
+    if chip_url(label, href).is_some_and(|url| app_chip(job, &url, fmt, p)) {
+        return;
+    }
+    link(job, label, href, fmt, p);
 }
 
 /// Who an @tag names in the open room (shared/mention.ts): the members by tier, their @handles, and you.
@@ -483,11 +521,17 @@ fn agent_name(h: &str) -> bool {
     ["claude", "codex", "agy", "opencode", "gemini", "vibe", "ai"].contains(&base)
 }
 
-/// An in-room href a message may link to: `#e<8 hex>` (a thread), `#doc`, `#doc:<8 hex>` or `#app:…`; any other
-/// `#…` (`[x](#example)`) is not a place and stays text.
+/// An in-room href a message may link to: `#e<8 hex>` (a thread), `#m<id>` (a message: links.ts, the agent rules'
+/// `[the buttons above](#m<id>)`), `#doc`, `#doc:<8 hex>` or `#app:…`; any other `#…` (`[x](#example)`) is not a
+/// place and stays text.
 fn room_ref(href: &str) -> bool {
     let id = |s: &str| s.len() == 8 && s.bytes().all(|b| b.is_ascii_hexdigit());
-    href == "#doc" || href.strip_prefix("#e").is_some_and(id) || href.strip_prefix("#doc:").is_some_and(id) || href.starts_with("#app:")
+    let message = |s: &str| (1..=15).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    href == "#doc"
+        || href.strip_prefix("#e").is_some_and(id)
+        || href.strip_prefix("#m").is_some_and(message)
+        || href.strip_prefix("#doc:").is_some_and(id)
+        || href.starts_with("#app:")
 }
 
 /// `shown` in the link colour and clickable to `href` (`label` takes it). A URL has no underline until hovered (the
@@ -593,7 +637,9 @@ fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette, www: bo
             && EPICS.with(|e| e.borrow().contains_key(&text[i + 2..i + 10]))
         {
             job.append(&text[at..i], 0.0, fmt.clone());
-            link(job, &text[i..i + 10], &text[i..i + 10], fmt, p);
+            if !thread_chip(job, &text[i + 2..i + 10], fmt, p) {
+                link(job, &text[i..i + 10], &text[i..i + 10], fmt, p);
+            }
             at = i + 10;
             i = at;
             continue;
@@ -748,7 +794,7 @@ fn person_line(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
             }
             Mark::Link { label, href } => match mention_link(label, href) {
                 Some((shown, mine, who)) => mention_chip(job, &shown, mine, Some(who), fmt, p),
-                None => link(job, label, href, fmt, p),
+                None => labeled_link(job, label, href, fmt, p),
             },
             Mark::Wrap(style, inner) => {
                 let mut f = fmt.clone();
@@ -1051,7 +1097,7 @@ fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32
                 } else if href.starts_with('#') && !room_ref(href) {
                     job.append(body, 0.0, base(normal.clone(), p.foreground));
                 } else {
-                    link(job, body, href, &base(normal.clone(), p.foreground), p);
+                    labeled_link(job, body, href, &base(normal.clone(), p.foreground), p);
                 }
             }
         }
@@ -1640,7 +1686,7 @@ mod epic_ref_tests {
 
     #[test]
     fn thread_refs_link_when_the_room_has_them() {
-        set_epics([("86f0a8a7".to_string(), "Domínios".to_string())].into_iter());
+        set_epics("", [("86f0a8a7".to_string(), "Domínios".to_string())].into_iter());
         let p = crate::theme::LIGHT;
         let job = person_text("é esta: #e86f0a8a7 (ok), não #eabcdef12 nem a#e86f0a8a7", &p);
         let links = LINKS.with(|l| std::mem::take(&mut *l.borrow_mut()));
@@ -1662,7 +1708,7 @@ mod link_style_tests {
 
     #[test]
     fn urls_have_no_underline_until_hovered() {
-        set_epics([("86f0a8a7".to_string(), "Domínios".to_string())].into_iter());
+        set_epics("", [("86f0a8a7".to_string(), "Domínios".to_string())].into_iter());
         let p = crate::theme::LIGHT;
         let job = person_text("veja https://a.test/x e #e86f0a8a7", &p);
         let _ = links(&job);
@@ -2140,5 +2186,109 @@ mod table_tests {
     #[test]
     fn leading_width_counts_a_tab_as_four() {
         assert_eq!((leading_width("- a"), leading_width("  - a"), leading_width("\t- a")), (0, 2, 4));
+    }
+}
+
+#[cfg(test)]
+mod thread_chip_tests {
+    use super::*;
+
+    const ROOM: &str = "room123";
+    const ID: &str = "86f0a8a7";
+
+    /// The open room `room123` with its thread `86f0a8a7`, "Construção do Dex", owned by Ana Souza.
+    fn room() {
+        set_epics(ROOM, [(ID.to_string(), "Construção do Dex".to_string())].into_iter());
+        applinks::set_local(
+            &egui::Context::default(),
+            [(ROOM.to_string(), "Deco".to_string(), None)].into_iter(),
+            [(ROOM.to_string(), ID.to_string(), "Construção do Dex".to_string(), Some("Ana Souza".to_string()))].into_iter(),
+        );
+        LINKS.with(|l| l.borrow_mut().clear());
+        MARKS.with(|m| m.borrow_mut().clear());
+    }
+
+    /// The links laid out (their text, with no-break spaces as spaces, and href) and how many were chips.
+    fn drawn(job: &LayoutJob) -> (Vec<(String, String)>, usize) {
+        let links = LINKS.with(|l| std::mem::take(&mut *l.borrow_mut()));
+        let chips = MARKS.with(|m| std::mem::take(&mut *m.borrow_mut())).len();
+        (links.into_iter().map(|(r, h)| (job.text[r].replace(['\u{a0}', '\u{2007}', '\u{202f}'], " ").trim().to_string(), h)).collect(), chips)
+    }
+
+    fn chip_href() -> String {
+        format!("{}{}", applinks::HREF, applinks::thread_url(ROOM, ID))
+    }
+
+    #[test]
+    fn an_in_room_thread_ref_is_its_chip() {
+        room();
+        let p = crate::theme::LIGHT;
+        let job = person_text("Está aqui: #e86f0a8a7, e #eabcdef12 não", &p);
+        let (links, chips) = drawn(&job);
+        assert_eq!(links, vec![("Construção do Dex · Ana".to_string(), chip_href())]);
+        assert_eq!(chips, 1);
+        assert!(job.sections.iter().any(|s| s.format.color == p.purple_text), "the chip's purple");
+        assert!(job.text.contains("#eabcdef12"), "a thread this room doesn't have stays text");
+    }
+
+    #[test]
+    fn a_labeled_thread_ref_reads_the_threads_title() {
+        room();
+        let p = crate::theme::LIGHT;
+        let mut job = LayoutJob::default();
+        inline(&mut job, "Está aqui: [Construção](#e86f0a8a7) e [velho](#eabcdef12)", 14.0, false, None, &p);
+        let (links, chips) = drawn(&job);
+        assert_eq!(links, vec![("Construção do Dex · Ana".to_string(), chip_href()), ("velho".to_string(), "#eabcdef12".to_string())]);
+        assert_eq!(chips, 1);
+    }
+
+    #[test]
+    fn a_thread_url_chips_with_or_without_a_label() {
+        room();
+        let p = crate::theme::LIGHT;
+        let url = "https://chat.decocms.com/b/room123?t=86f0a8a7";
+        for text in [url.to_string(), format!("[Dex]({url})"), format!("[{url}]({url})")] {
+            let mut job = LayoutJob::default();
+            inline(&mut job, &text, 14.0, false, None, &p);
+            let (links, chips) = drawn(&job);
+            assert_eq!(links, vec![("Construção do Dex · Ana".to_string(), format!("{}{url}", applinks::HREF))], "{text}");
+            assert_eq!(chips, 1);
+            // a person's message too
+            let job = person_text(&text, &p);
+            assert_eq!(drawn(&job).1, 1, "{text}");
+        }
+    }
+
+    #[test]
+    fn rooms_and_messages_chip_only_as_the_bare_link() {
+        room();
+        let p = crate::theme::LIGHT;
+        let room_url = "https://chat.decocms.com/b/room123";
+        let mut job = LayoutJob::default();
+        inline(&mut job, &format!("[a sala]({room_url}) [{room_url}]({room_url}) [os botões](#m12)"), 14.0, false, None, &p);
+        let (links, chips) = drawn(&job);
+        assert_eq!(
+            links,
+            vec![
+                ("a sala".to_string(), room_url.to_string()),
+                ("Deco".to_string(), format!("{}{room_url}", applinks::HREF)),
+                ("os botões".to_string(), "#m12".to_string()),
+            ]
+        );
+        assert_eq!(chips, 1);
+    }
+
+    #[test]
+    fn which_links_chip() {
+        room();
+        let thread = applinks::thread_url(ROOM, ID);
+        assert_eq!(chip_url("x", "#e86f0a8a7"), Some(thread));
+        assert_eq!(chip_url("x", "#eabcdef12"), None);
+        assert_eq!(chip_url("x", "https://chat.decocms.com/b/other1?t=abc"), Some("https://chat.decocms.com/b/other1?t=abc".into()));
+        assert_eq!(chip_url("x", "https://chat.decocms.com/b/other1#ebe7c4b3e"), Some("https://chat.decocms.com/b/other1#ebe7c4b3e".into()));
+        assert_eq!(chip_url("x", "https://chat.decocms.com/b/other1?t=abc#m4"), None, "a message keeps its label");
+        assert_eq!(chip_url("x", "https://chat.decocms.com/b/other1"), None);
+        assert_eq!(chip_url("x", "https://example.com/b/other1?t=abc"), None);
+        assert!(room_ref("#m12") && !room_ref("#m") && !room_ref("#mx"));
     }
 }
