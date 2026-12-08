@@ -49,7 +49,7 @@ pub enum Entity {
 }
 
 /// The app's own origin (shared/inline/urls.ts APP_ORIGINS): a link there, or on the server this app talks to, is ours.
-const APP_ORIGIN: &str = "https://chat.decocms.com";
+pub(crate) const APP_ORIGIN: &str = "https://chat.decocms.com";
 
 /// The server this app talks to (jobs::origin reads a file: once per run).
 pub fn origin() -> &'static str {

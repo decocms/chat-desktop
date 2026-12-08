@@ -430,6 +430,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Pronto", "Ready"),
     ("Mencionar alguém", "Mention someone"),
     ("todos na sala", "everyone in the room"),
+    ("seu agent nesta sala", "your agent in this room"),
+    ("seu agent no sandbox", "your agent in the sandbox"),
     ("Tipo de arquivo não aceito.", "File type not accepted."),
     ("Arquivo grande demais.", "File too large."),
     ("Entre para enviar arquivos.", "Sign in to send files."),
