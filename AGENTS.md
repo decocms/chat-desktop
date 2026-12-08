@@ -719,7 +719,7 @@ In this repo:
   (frames dropped, never queued). `call.usage` counts video bytes too. My screen (session.ts `share`/`stopShare`): the
   panel's share button; macOS uses the system's picker (ScreenCaptureKit; the Screen Recording permission is asked
   first, `CGRequestScreenCaptureAccess`), Windows/Linux a list of screens and windows (`DesktopCapturer`, read on a
-  thread; Wayland: the portal's picker). Alone in the call there is no share ("Só você está na call…"); the capture
+  thread; Wayland lists nothing: libwebrtc's portal needs its `glib-main-loop` feature, not on). Alone in the call there is no share ("Só você está na call…"); the capture
   thread (30 fps, BGRA → I420, down to 1080p) feeds a screencast `NativeVideoSource` pushed as `screen` with DTX'd
   answer, 2.5 Mbps, 30 fps, `MaintainResolution`; the route's 409 = "O limite de tela deste mês acabou…" with "Abrir
   Google Meet" (the local offer rolled back); stopped by the button, when nobody else is left, after 20 reports in a row
@@ -803,7 +803,7 @@ In this repo:
 - Calls (feature `calls`, off in releases): audio and screens (no camera, no people grid or full screen stage,
   recording consent, ringing, hold music, transcript or the call lines' "Entrar": PR #57 draws the call lines); the
   screen pane is half the room (no ⤢, no preview of my own share) and a minimized window keeps receiving the screen
-  until something repaints it; sharing sends no sound, the share list has no thumbnails, the macOS picker and the
+  until something repaints it; sharing sends no sound, the share list has no thumbnails, Wayland has nothing to share, the macOS picker and the
   Screen Recording prompt were never run by hand (CI captures nothing real) and a permission given takes effect only
   after the app restarts (macOS's rule); default devices only (no picker, no device change mid-call);
   "Voltar para a call" opens the call's room (the screen pane when someone shares); a call always starts recorded where the

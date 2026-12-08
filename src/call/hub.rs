@@ -811,6 +811,8 @@ impl<A: Api> Machine<A> {
             return;
         }
         self.patch(at, |v| v.notice = None);
+        // the system's picker can hold this thread a while: the room hears from this session first
+        self.command(json!({"t": "call.beat"}));
         let opened = self.media.as_mut().map(|m| m.open_screen(&what));
         if let Some(Err(ShareRefused(why))) = opened {
             eprintln!("call: screen share: {why}");
@@ -1422,9 +1424,7 @@ mod tests {
         assert_eq!(pushes(&t.srv)[1], json!([{"mid": "s", "name": "screen"}]));
         let log = t.log.all();
         let at = log.iter().position(|l| l == "open_screen Screen(7)").unwrap();
-        assert_eq!(log[at..at + 4], ["open_screen Screen(7)", "push_screen", "remote answer v=0
-a=fmtp:111 minptime=10;useinbandfec=1;usedtx=1
-", "limit_screen 2500000"]);
+        assert_eq!(log[at..at + 4], ["open_screen Screen(7)", "push_screen", "remote answer v=0\r\na=fmtp:111 minptime=10;useinbandfec=1;usedtx=1\r\n", "limit_screen 2500000"]);
         t.h.share(Share::Screen(7)); // already sharing: nothing
         // stopped: the capture, then the server told with the names
         t.h.stop_share();
@@ -1459,7 +1459,7 @@ a=fmtp:111 minptime=10;useinbandfec=1;usedtx=1
         assert!(wait_view(&t.h, 5, |v| v.others == 1));
         t.h.share(Share::Screen(1));
         assert!(wait_view(&t.h, 5, |v| v.notice == Some(ShareNotice::Limit) && !v.sharing));
-        assert!(t.log.all().ends_with(&["push_screen".to_string(), "rollback".to_string(), "stop_screen".to_string()]), "{:?}", t.log.all());
+        assert!(t.srv.wait(5, |_| t.log.all().ends_with(&["push_screen".to_string(), "rollback".to_string(), "stop_screen".to_string()])), "{:?}", t.log.all());
         assert_eq!(t.h.view().phase, Phase::In, "the call goes on");
     }
 

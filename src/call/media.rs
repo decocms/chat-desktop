@@ -262,7 +262,7 @@ impl Media for Rtc {
         let (feed, halt, on) = (source.clone(), stop.clone(), self.on.clone());
         std::thread::Builder::new().name("call-screen".into()).spawn(move || capture(what, feed, halt, first, on)).map_err(|e| ShareRefused(format!("thread: {e}")))?;
         // the system's picker waits for the person
-        match came.recv_timeout(Duration::from_secs(120)) {
+        match came.recv_timeout(Duration::from_secs(90)) {
             Ok(Ok(())) => {
                 self.out = Some(Outgoing { source, stop, sender: None });
                 Ok(())
@@ -273,7 +273,7 @@ impl Media for Rtc {
             }
             Err(_) => {
                 stop.store(true, Ordering::SeqCst);
-                Err(ShareRefused("TIMEOUT: no screen frame in 2 minutes".into()))
+                Err(ShareRefused("TIMEOUT: no screen frame in 90 s".into()))
             }
         }
     }
@@ -424,7 +424,7 @@ fn fit(w: i32, h: i32) -> (i32, i32) {
 }
 
 /// What can be shared: on macOS the system's picker (ScreenCaptureKit lists nothing to an app); elsewhere each screen,
-/// then each window with a title, and the system's picker where neither is listed (Wayland's portal).
+/// then each window with a title (Wayland lists nothing: its portal needs libwebrtc's glib loop, not built here).
 pub fn share_sources() -> Vec<ShareSource> {
     if cfg!(target_os = "macos") {
         return vec![ShareSource { share: Share::Picker, title: String::new() }];
@@ -434,9 +434,6 @@ pub fn share_sources() -> Vec<ShareSource> {
     };
     let mut out = list(DesktopCaptureSourceType::Screen, Share::Screen);
     out.extend(list(DesktopCaptureSourceType::Window, Share::Window).into_iter().filter(|s| !s.title.trim().is_empty()));
-    if out.is_empty() && cfg!(target_os = "linux") {
-        out.push(ShareSource { share: Share::Picker, title: String::new() });
-    }
     out
 }
 
@@ -467,9 +464,9 @@ fn capture(what: Share, feed: NativeVideoSource, stop: Arc<AtomicBool>, first: s
     let (kind, id) = match what {
         Share::Screen(id) => (DesktopCaptureSourceType::Screen, Some(id)),
         Share::Window(id) => (DesktopCaptureSourceType::Window, Some(id)),
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(target_os = "macos")]
         _ => (DesktopCaptureSourceType::Generic, None),
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(not(target_os = "macos"))]
         _ => (DesktopCaptureSourceType::Screen, None),
     };
     let mut opts = DesktopCapturerOptions::new(kind);
