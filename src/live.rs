@@ -1188,8 +1188,27 @@ impl View {
         self.reads += 1;
         w.state_no = self.reads;
         self.wire = Some(w);
+        self.read_shown();
         (self.read_at, self.tries) = (None, 0);
         Ok(())
+    }
+
+    /// One event into this room's copy (`Wire::apply`); true when it changed.
+    fn apply(&mut self, t: &str, e: &Value) -> bool {
+        let Some(w) = self.wire.as_mut() else { return false };
+        let changed = w.apply(t, e, &mut self.complete);
+        self.read_shown();
+        changed
+    }
+
+    /// The web's readThread (root-room/session.ts, after every event and on selectThread): the open room's thread is
+    /// on screen, so it is read and what arrives in it is no news (the Book reads it for you after `thread.open`). A
+    /// warm room (peek, the home's item) is not read. Without this the thread kept a line that came while you read it
+    /// (or a state read before `thread.open` landed), and was bold again once you left it.
+    fn read_shown(&mut self) {
+        if let Some(w) = self.wire.as_mut().filter(|_| !self.peek) {
+            w.unread.retain(|u| *u != self.thread);
+        }
     }
 
     /// A failed read: again after 1 s, doubling to 30 s (the web's resync).
@@ -1318,10 +1337,8 @@ impl<F: Fn(Out)> Worker<F> {
                     if t != "main" && !v.wire.as_ref().is_some_and(|w| w.docs.contains_key(&t)) {
                         let _ = self.jobs.send(Job::Command { room: v.id.clone(), cmd: json!({"t": "doc.get", "epic": t}), report: false });
                     }
-                    if let Some(w) = v.wire.as_mut() {
-                        w.unread.retain(|u| u != &t);
-                    }
                     v.thread = t;
+                    v.read_shown();
                 }
                 self.emit_room();
             }
@@ -1526,8 +1543,7 @@ impl<F: Fn(Out)> Worker<F> {
             let _ = self.jobs.send(Job::Command { room, cmd: json!({"t": "doc.get", "epic": epic}), report: false });
         }
         let Some(v) = self.view(book) else { return false };
-        let Some(w) = v.wire.as_mut() else { return false };
-        let changed = w.apply(&t, e, &mut v.complete);
+        let changed = v.apply(&t, e);
         if changed && !open {
             self.emit_peek(book);
         }
@@ -2022,6 +2038,25 @@ mod tests {
         assert_eq!(r.epics[0].from_message_id, Some(1));
         assert_eq!(r.epics[0].tasks[0].owner.as_deref(), Some("Ana <ana@x.test>"));
         assert!(r.live.as_ref().unwrap().complete.contains("e1"));
+    }
+
+    #[test]
+    fn the_thread_you_read_stays_read_after_you_leave_it() {
+        let mut v = View::new("r1".into(), false);
+        v.wire = Some(wire());
+        v.thread = "e1".into(); // opened (In::Thread)
+        let line = |id: i64| json!({"t": "msg", "m": {"id": id, "thread": "e1", "author": "bia@x.test", "ts": 1700000002000.0, "text": "nova"}});
+        assert!(v.apply("msg", &line(4)));
+        v.read(json!({"me": "ana@x.test", "book": {"title": "Sala"}, "unread": ["e1"]})).unwrap();
+        v.thread = "main".into(); // left for another thread
+        v.read_shown();
+        let r = v.room(true).unwrap();
+        assert!(!r.live.unwrap().unread.contains("e1"), "a line that came while e1 was on screen, or a state read before thread.open, is no news after you leave it");
+        // a warm room is not read: its lines stay news
+        let mut p = View::new("r2".into(), true);
+        p.wire = Some(wire());
+        p.apply("msg", &line(5));
+        assert!(p.room(true).unwrap().live.unwrap().unread.contains("e1"));
     }
 
     #[test]
