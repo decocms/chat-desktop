@@ -2094,7 +2094,7 @@ pub(crate) fn update_space(update: Option<&crate::tray_menu::View>) -> f32 {
 }
 
 /// The home's foot card: 60 pt for you at the bottom, and the update card's room over it when it is up (as a room's
-/// foot: 50 for "Nova versão", 68 while it downloads).
+/// foot: 50 for each state).
 pub(crate) fn home_foot_rect(l: f32, r: f32, bottom: f32, update: Option<&crate::tray_menu::View>) -> egui::Rect {
     egui::Rect::from_min_max(pos2(l, bottom - 8.0 - 60.0 - update_space(update)), pos2(r, bottom - 8.0))
 }

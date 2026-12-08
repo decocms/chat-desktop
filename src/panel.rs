@@ -58,7 +58,7 @@ pub struct Model {
     pub offline: bool,
     /// The core's menu as it wrote it last (tray.rs `Tray::menu`); empty without a core.
     pub menu: Vec<Item>,
-    /// The update's state (tray.rs `update_view`): while it downloads, a bar with the capybara under its line.
+    /// The update's state (tray.rs `update_view`): while it downloads, a slim bar under its line.
     pub update: Option<crate::tray_menu::View>,
     pub waits: Vec<Wait>,
     pub rooms: Vec<RoomRef>,
@@ -292,7 +292,7 @@ impl Block {
             Block::Empty(_) | Block::Activity | Block::Row(_) => 24.0,
             Block::Numbers => 20.0,
             Block::Limit(_) => 22.0,
-            Block::Progress(_) => 20.0,
+            Block::Progress(_) => 10.0,
         }
     }
 }
@@ -725,11 +725,7 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
             Block::Progress(frac) => {
                 let bar = Rect::from_min_max(pos2(x0, r.bottom() - 6.0), pos2(x1, r.bottom() - 3.0));
                 let p = if dark { &crate::theme::DARK } else { &crate::theme::LIGHT };
-                let still = crate::ds::motion::reduce_motion();
-                crate::update_ui::track(&painter, bar, *frac, ctx.input(|i| i.time), still, 0.62, p, dark);
-                if !still {
-                    ctx.request_repaint_after(Duration::from_millis(80));
-                }
+                crate::update_ui::track(&painter, bar, *frac, p, dark);
             }
             Block::Row(item) => {
                 let enabled = item.enabled != Some(false);
