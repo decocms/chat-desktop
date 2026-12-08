@@ -258,8 +258,7 @@ impl App {
                         Some(id.clone())
                     }
                     Key::Dm(email) => {
-                        self.invites.requests.retain(|q| q.email != *email);
-                        self.tx.send(crate::Cmd::Inbox).ok(); // the DM joins your conversations
+                        self.invites.requests.retain(|q| q.email != *email); // Cmd::Me brings the new DM
                         v["id"].as_str().map(str::to_string)
                     }
                 };
