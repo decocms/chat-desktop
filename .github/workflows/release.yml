@@ -53,6 +53,10 @@ on:
         description: "deco-chat CLI version (npm @decocms/chat, x.y.z); empty = npm's latest"
         required: false
         default: ""
+      calls:
+        description: "Build with native calls (--features calls). Only with dry_run: a private build, never a release"
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read # plan.ts: did an automatic run fail lately
@@ -119,8 +123,9 @@ jobs:
       APP_VERSION: ${{ needs.plan.outputs.version }}
       DECO_CLI_VERSION: ${{ needs.plan.outputs.cli }}
       # Native calls (AGENTS.md "Calls"): off in releases until the feature is done. "true" fetches the pinned
-      # libwebrtc and builds with --features calls (bundle.sh / package.sh read APP_FEATURES).
-      CALLS: "false"
+      # libwebrtc and builds with --features calls (bundle.sh / package.sh read APP_FEATURES). The `calls` input turns it
+      # on for a dry run only (a private build in the run's artifacts); pushes, schedules and publishing runs stay off.
+      CALLS: ${{ (inputs.calls && inputs.dry_run) && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -134,6 +139,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: release-${{ matrix.target }}
+          # a calls build compiles with other flags (RUSTFLAGS, clang): it must not fill the releases' cache
+          save-if: ${{ env.CALLS != 'true' }}
       - name: Packaging tools (Windows WiX, Linux appimagetool)
         if: runner.os != 'macOS'
         run: |

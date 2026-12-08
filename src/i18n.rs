@@ -752,6 +752,10 @@ const TABLE: &[(&str, &str)] = &[
     ("O limite de tela deste mês acabou. Abra um Google Meet e mande o link na sala.", "This month's screen limit is used up. Open a Google Meet and send the link in the room."),
     ("Não consegui compartilhar a tela.", "Could not share the screen."),
     ("Abrir Google Meet", "Open Google Meet"),
+    // a DM's call ringing you (web features/call/IncomingCall.svelte, chat/CallLine.svelte; "Recusar" is People's)
+    ("Atender", "Answer"),
+    ("Ligando…", "Calling…"),
+    ("Ligando para você…", "Calling you…"),
     // a mention's card (decocms/chat web/features/profile/copy.ts)
     ("Tokens gastos", "Tokens spent"),
     ("Deploys", "Deploys"),

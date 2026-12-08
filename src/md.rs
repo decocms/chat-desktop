@@ -8,7 +8,8 @@ use crate::mention::{self, Entity, Who};
 use crate::theme::Palette;
 use crate::ds::tooltip::DsTooltip;
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Color32, FontId, RichText, Ui};
+use egui::text_selection::LabelSelectionState;
+use egui::{Color32, FontId, PointerButton, RichText, Ui};
 use std::collections::HashMap;
 
 /// The web's `font-semibold` (and `font-medium`): Inter 500, as the web redefines it (src/ds).
@@ -82,6 +83,21 @@ pub fn click(href: String) {
 /// The link clicked in a message since the last call.
 pub fn take_click() -> Option<String> {
     CLICKED.with(|c| c.borrow_mut().take())
+}
+
+/// A plain click (not a drag, not a double or triple click, no Shift) clears the text selected in labels, as a click
+/// does in any desktop app. Called at the start of each pass. Without it egui keeps a caret where the click landed, and
+/// ⌘C then copies that whole message as if the click had selected it; a click that lands in the few points over a
+/// line, or whose label stops holding the pointer during the click (the hover toolbar coming up over it), selected the
+/// text from its start to the click.
+pub fn clear_on_click(ctx: &egui::Context) {
+    let plain = ctx.input(|i| {
+        let p = &i.pointer;
+        p.button_clicked(PointerButton::Primary) && !p.button_double_clicked(PointerButton::Primary) && !p.button_triple_clicked(PointerButton::Primary) && !i.modifiers.shift
+    });
+    if plain {
+        ctx.plugin::<LabelSelectionState>().lock().clear_selection();
+    }
 }
 
 /// `job` as a wrapped, selectable label whose links (`#e<id>`, URLs) take a click: the link under the pointer is found
@@ -2290,5 +2306,98 @@ mod thread_chip_tests {
         assert_eq!(chip_url("x", "https://chat.decocms.com/b/other1"), None);
         assert_eq!(chip_url("x", "https://example.com/b/other1?t=abc"), None);
         assert!(room_ref("#m12") && !room_ref("#m") && !room_ref("#mx"));
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
+
+    const TEXT: &str = "Me conta se o login segura depois de uma hora.";
+
+    /// A message as the chat draws it (its name, then its text in md::label, in a scroll area), one pass at `t`, with
+    /// `clear_on_click` first as App::ui calls it. The text's rect and what a ⌘C in `events` copied.
+    fn pass(ctx: &egui::Context, t: f64, events: Vec<Event>) -> (Rect, Option<String>) {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0))), time: Some(t), events, ..Default::default() };
+        let mut text = Rect::NOTHING;
+        let mut out = ctx.run_ui(input, |ui| {
+            clear_on_click(ui.ctx());
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                ui.add(egui::Label::new(RichText::new("Bia Teste").size(14.0)));
+                text = label(ui, person_text(TEXT, &crate::theme::LIGHT)).rect;
+                ui.add_space(300.0);
+            });
+        });
+        out.textures_delta.clear();
+        let copied = out.platform_output.commands.iter().find_map(|c| match c {
+            egui::OutputCommand::CopyText(s) => Some(s.clone()),
+            _ => None,
+        });
+        (text, copied)
+    }
+
+    fn button(at: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+    }
+
+    /// Presses at `from`, moves to `to` (the same point: a click) and lets go; then ⌘C. What it copied.
+    fn press_and_copy(ctx: &egui::Context, t: &mut f64, from: Pos2, to: Pos2) -> Option<String> {
+        let mut step = |events| {
+            *t += 0.05;
+            pass(ctx, *t, events).1
+        };
+        step(vec![Event::PointerMoved(from)]);
+        step(vec![button(from, true)]);
+        step(vec![Event::PointerMoved(to)]);
+        step(vec![button(to, false)]);
+        step(vec![]);
+        step(vec![Event::Copy])
+    }
+
+    #[test]
+    fn a_click_on_a_message_leaves_nothing_selected() {
+        let ctx = egui::Context::default();
+        let mut t = 0.0;
+        let (text, _) = pass(&ctx, t, vec![]);
+        let row = text.top() + text.height() / 2.0;
+        // a drag selects (and ⌘C copies) what it went over
+        let dragged = press_and_copy(&ctx, &mut t, pos2(text.left() + 1.0, row), pos2(text.left() + 60.0, row));
+        assert!(dragged.as_deref().is_some_and(|s| !s.is_empty() && TEXT.starts_with(s) && s.len() < TEXT.len()), "{dragged:?}");
+        // a click on the message clears it: nothing left to copy (egui alone kept a caret there, and ⌘C copied the
+        // whole message, as if the click had selected it)
+        t += 1.0;
+        let at = pos2(text.left() + 120.0, row);
+        assert_eq!(press_and_copy(&ctx, &mut t, at, at), None);
+        // a click just over its first line (the gap under the name) selects nothing either
+        t += 1.0;
+        let at = pos2(text.left() + 120.0, text.top() - 2.0);
+        assert_eq!(press_and_copy(&ctx, &mut t, at, at), None);
+        // a click in the empty area clears a selection too
+        t += 1.0;
+        press_and_copy(&ctx, &mut t, pos2(text.left() + 1.0, row), pos2(text.left() + 60.0, row));
+        t += 1.0;
+        let empty = pos2(text.left() + 120.0, text.bottom() + 80.0);
+        assert_eq!(press_and_copy(&ctx, &mut t, empty, empty), None);
+    }
+
+    #[test]
+    fn a_double_click_still_selects_a_word() {
+        let ctx = egui::Context::default();
+        let (text, _) = pass(&ctx, 0.0, vec![]);
+        let at = pos2(text.left() + 4.0, text.top() + text.height() / 2.0);
+        let mut t = 1.0;
+        let mut step = |events| {
+            t += 0.05;
+            pass(&ctx, t, events).1
+        };
+        step(vec![Event::PointerMoved(at)]);
+        for _ in 0..2 {
+            step(vec![button(at, true)]);
+            step(vec![button(at, false)]);
+        }
+        step(vec![]);
+        assert_eq!(step(vec![Event::Copy]).as_deref(), Some("Me"));
     }
 }

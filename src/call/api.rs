@@ -65,6 +65,8 @@ pub trait Api: Clone + Send + 'static {
     fn command(&mut self, room: &str, cmd: Value) -> Result<()>;
     /// `call.get`: the room's call now (its `call` event).
     fn get(&mut self, room: &str) -> Result<Value>;
+    /// A DM's call rings me: no (the ring stops; the caller stays in the call until they hang up).
+    fn decline(&mut self, room: &str) -> Result<()>;
 }
 
 /// The routes over HTTP as the person.
@@ -123,6 +125,10 @@ impl Api for Http {
 
     fn get(&mut self, room: &str) -> Result<Value> {
         self.person.rpc("call.get", json!({"room": room}))
+    }
+
+    fn decline(&mut self, room: &str) -> Result<()> {
+        self.ok(room, "decline", json!({})).map(drop)
     }
 }
 
@@ -241,7 +247,7 @@ mod tests {
             "join" => (200, json!({"session": "sess-1"})),
             "tracks" if r.body["push"].is_array() => (200, json!({"sessionDescription": {"type": "answer", "sdp": "v=0"}, "tracks": [{"mid": "0", "trackName": "mic"}]})),
             "tracks" => (409, json!({"error": "call screen limit"})),
-            "answer" | "close" => (200, json!({"ok": true})),
+            "answer" | "close" | "decline" => (200, json!({"ok": true})),
             "leave" => (403, json!({"error": "forbidden"})),
             "rpc:call.get" => rpc_ok(json!({"t": "call", "call": []})),
             s if s.starts_with("rpc:") => rpc_ok(json!({"events": []})),
@@ -260,7 +266,9 @@ mod tests {
         assert!(e.contains("403") && e.contains("forbidden"), "{e}");
         api.command("room1", json!({"t": "call.mute", "muted": true})).unwrap();
         assert_eq!(api.get("room1").unwrap()["t"], "call");
+        api.decline("dm 1").unwrap();
         let reqs = srv.reqs();
+        assert_eq!(reqs[8].path, "/api/books/dm%201/call/decline", "the room's id encoded");
         assert_eq!(reqs[0].path, "/api/books/room1/call/join?thread=main&norec=1");
         assert!(reqs.iter().all(|r| r.auth == "Bearer tok-test"), "every call is the person's");
         assert_eq!(reqs[3].body, json!({"session": "sess-1", "answer": {"type": "answer", "sdp": "a"}}));
