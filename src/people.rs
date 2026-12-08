@@ -357,7 +357,8 @@ impl App {
         // ---- the people: Online / Offline / Convidados ----
         let invited: Vec<String> = live.map(|l| l.invited.clone()).unwrap_or_default();
         let joined: Vec<String> = room.members.iter().map(|m| m.split(' ').next().unwrap_or(m).to_string()).filter(|e| !invited.contains(e)).collect();
-        let here = |e: &String| *e == me || live.is_some_and(|l| l.online.contains(e));
+        let online = self.online_now(); // the DM rows' rule too (App::online_now)
+        let here = |e: &String| *e == me || online.contains(&e.to_lowercase());
         let groups = [
             ("online", tr("Online"), joined.iter().filter(|e| here(e)).cloned().collect::<Vec<_>>()),
             ("offline", tr("Offline"), joined.iter().filter(|e| !here(e)).cloned().collect()),
