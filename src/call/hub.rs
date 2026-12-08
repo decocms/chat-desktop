@@ -1,7 +1,9 @@
 //! The app's call: one at a time, it belongs to the app and not to the room on screen (web/features/call/hub.ts: it
 //! goes on while you read another room, and ends only on Sair or when the app quits), and its state machine, a port of
-//! session.ts's `join`, `push`, `sync`, `setPeers`, `leave`, `toggleMute`, `watch` and `reportUsage`: audio, and the
-//! others' screens (one received at a time, decoded by the engine straight into a one-frame slot the UI reads).
+//! session.ts's `join`, `push`, `sync`, `setPeers`, `leave`, `toggleMute`, `watch`, `share`, `stopShare` and
+//! `reportUsage`: audio, the others' screens (one received at a time, decoded by the engine straight into a one-frame
+//! slot the UI reads) and my own screen (pushed as `screen`, 2.5 Mbps keeping its resolution, stopped when nobody else
+//! is in the call or when it did not change for 10 minutes).
 //!
 //! Threads: the UI talks to a `Handle` (never blocks); the call's own thread (`Machine`) runs the negotiation one step
 //! after the other (the SFU takes one change to a session at a time: the web's `enqueue`), blocking on HTTP and on the
@@ -23,7 +25,7 @@ use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 
 use super::api::{Api, Tracks};
-use super::{CallError, CallPeer, CallView, Phase, RoomCall, Screen, Wanted, is_recorder, plan_tracks, with_dtx};
+use super::{CallError, CallPeer, CallView, Phase, RoomCall, Screen, ShareNotice, Wanted, is_recorder, plan_tracks, with_dtx};
 
 /// How the connection to the SFU is doing (libwebrtc's PeerConnectionState, folded).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +43,8 @@ pub enum Ev {
     /// A remote track arrived on this transceiver mid (its voice plays on the default output).
     Track(String),
     Link(Link),
+    /// My shared screen can no longer be captured (the window closed, the system stopped it).
+    ShareEnded,
 }
 
 /// A decoded picture of the screen received now, RGBA. Only the newest is kept: one the UI did not take yet is
@@ -56,6 +60,27 @@ pub struct Frame {
 /// Where the engine puts each decoded frame (from its own thread).
 pub type FrameSink = Arc<dyn Fn(Frame) + Send + Sync>;
 
+/// What to share: a screen or a window by the capturer's id, the system's own picker (macOS's ScreenCaptureKit, a
+/// Wayland portal), or a moving test picture (scripted runs never capture a real screen).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Share {
+    Screen(u64),
+    Window(u64),
+    Picker,
+    Synthetic,
+}
+
+/// A choice of the share picker; `title` is empty for a screen without a name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareSource {
+    pub share: Share,
+    pub title: String,
+}
+
+/// The screen could not be captured (why, for the log).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareRefused(pub String);
+
 /// The microphone could not be opened: the permission is denied (or not given), or there is no input device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MicDenied(pub String);
@@ -66,6 +91,8 @@ pub struct Stats {
     /// Bytes received over all inbound streams, audio and video (the month's budget: `call.usage`).
     pub received: u64,
     pub inbound: Vec<Inbound>,
+    /// Bytes my shared screen sent (its own track only: the idle check).
+    pub screen_sent: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -102,6 +129,16 @@ pub trait Media: Send {
     fn watch(&mut self, mid: &str, sink: FrameSink) -> Result<()>;
     /// Stop decoding the screen.
     fn unwatch(&mut self);
+    /// Starts capturing what to share, and waits for its first frame (the system's picker: until the person chose).
+    fn open_screen(&mut self, what: &Share) -> std::result::Result<(), ShareRefused>;
+    /// The screen as a sendonly video transceiver and the offer for it set as local description: its mid and SDP.
+    fn push_screen(&mut self) -> Result<(String, String)>;
+    /// Takes back the local offer the SFU did not answer (the web's `rollback`).
+    fn rollback(&mut self) -> Result<()>;
+    /// The screen's ceiling after its negotiation (session.ts SCREEN_MAX_BPS, 30 fps, resolution kept).
+    fn limit_screen(&mut self, max_bps: u64);
+    /// Stops the capture and the screen's sender.
+    fn stop_screen(&mut self);
     /// Closes the connection and lets the microphone go.
     fn close(&mut self);
 }
@@ -117,16 +154,23 @@ pub struct Timing {
     pub retry: Duration,
     /// How often the engine's stats are read for the UI and the probe.
     pub stats: Duration,
+    /// My shared screen stops after this many `usage` reports in a row with less than SCREEN_IDLE_BYTES sent
+    /// (SCREEN_IDLE_REPORTS: 10 minutes).
+    pub idle: u32,
 }
 
 impl Default for Timing {
     fn default() -> Self {
-        Self { usage: Duration::from_secs(30), retry: Duration::from_secs(3), stats: Duration::from_secs(1) }
+        Self { usage: Duration::from_secs(30), retry: Duration::from_secs(3), stats: Duration::from_secs(1), idle: 20 }
     }
 }
 
 /// The voice's ceiling (session.ts MIC_MAX_BPS).
 pub const MIC_MAX_BPS: u64 = 32_000;
+/// A shared screen's ceiling (session.ts SCREEN_MAX_BPS).
+pub const SCREEN_MAX_BPS: u64 = 2_500_000;
+/// A shared screen that sends less than this in a report did not change (session.ts SCREEN_IDLE_BYTES).
+pub const SCREEN_IDLE_BYTES: u64 = 50_000;
 
 enum Cmd {
     Join { room: String, title: String, thread: String, record: bool, at: u64 },
@@ -134,6 +178,8 @@ enum Cmd {
     Mute { muted: bool, at: u64 },
     /// The screen to receive changed (the view's `watching`).
     Watch { at: u64 },
+    Share { what: Share, at: u64 },
+    StopShare { at: u64 },
     Peers { room: String, call: RoomCall },
     Me(String),
     /// The app quits: hang up, and say when the sender has sent it.
@@ -261,6 +307,33 @@ impl Handle {
         let _ = self.tx.send(Msg::Cmd(Cmd::Me(email.into())));
     }
 
+    /// Share my screen (session.ts `share`): in the call and not sharing yet.
+    pub fn share(&self, what: Share) {
+        let v = self.shared.view();
+        if v.phase != Phase::In || v.sharing {
+            return;
+        }
+        let at = self.shared.epoch.load(Ordering::SeqCst);
+        drop(v);
+        let _ = self.tx.send(Msg::Cmd(Cmd::Share { what, at }));
+    }
+
+    pub fn stop_share(&self) {
+        if self.shared.view().sharing {
+            let at = self.shared.epoch.load(Ordering::SeqCst);
+            let _ = self.tx.send(Msg::Cmd(Cmd::StopShare { at }));
+        }
+    }
+
+    /// The share's notice closed.
+    pub fn dismiss_notice(&self) {
+        let mut v = self.shared.view();
+        if v.notice.take().is_some() {
+            drop(v);
+            (self.shared.repaint)();
+        }
+    }
+
     /// The error's notice closed.
     pub fn dismiss(&self) {
         let mut v = self.shared.view();
@@ -298,7 +371,7 @@ pub fn spawn<A: Api>(api: A, media: NewMedia, timing: Timing, repaint: impl Fn()
     let handle_jobs = jobs.clone();
     let sender_api = api.clone();
     std::thread::Builder::new().name("call-sender".into()).spawn(move || send_jobs(sender_api, job_rx)).expect("call sender thread");
-    let mut m = Machine { api, new_media: media, media: None, timing, tx: tx.clone(), jobs, shared: shared.clone(), room: String::new(), title: String::new(), session: String::new(), me: String::new(), peers: vec![], all: vec![], pulled: vec![], owners: HashMap::new(), shown: None, retry_at: None, usage_at: None, stats_at: None, reported: 0 };
+    let mut m = Machine { api, new_media: media, media: None, timing, tx: tx.clone(), jobs, shared: shared.clone(), room: String::new(), title: String::new(), session: String::new(), me: String::new(), peers: vec![], all: vec![], pulled: vec![], owners: HashMap::new(), shown: None, share_mid: String::new(), screen_sent: 0, idle_reports: 0, retry_at: None, usage_at: None, stats_at: None, reported: 0 };
     std::thread::Builder::new().name("call".into()).spawn(move || m.run(rx)).expect("call thread");
     Handle { tx, jobs: handle_jobs, shared }
 }
@@ -353,6 +426,11 @@ struct Machine<A: Api> {
     owners: HashMap<String, (String, String)>,
     /// The mid of the screen the engine decodes now.
     shown: Option<String>,
+    /// My shared screen's mid ("" = not sharing), what it had sent at the last report, and how many reports in a row
+    /// it sent almost nothing.
+    share_mid: String,
+    screen_sent: u64,
+    idle_reports: u32,
     retry_at: Option<Instant>,
     usage_at: Option<Instant>,
     stats_at: Option<Instant>,
@@ -456,6 +534,9 @@ impl<A: Api> Machine<A> {
                 }
             }
             Cmd::Watch { .. } => {}
+            Cmd::Share { what, at } if self.live(at) => self.share(at, what),
+            Cmd::StopShare { at } if self.live(at) => self.stop_share(at, None),
+            Cmd::Share { .. } | Cmd::StopShare { .. } => {}
             Cmd::Peers { room, call } => {
                 if room != self.room || room.is_empty() {
                     return;
@@ -476,6 +557,9 @@ impl<A: Api> Machine<A> {
                 }
                 if !self.all.contains(&self.session) {
                     self.teardown(CallError::Dropped);
+                } else if !self.share_mid.is_empty() && self.peers.len() < 2 {
+                    // nobody is left to see my screen (it syncs too)
+                    self.stop_share(at, Some(ShareNotice::Alone));
                 } else if let Err(e) = self.sync(at) {
                     self.sync_failed(at, e);
                 }
@@ -716,6 +800,96 @@ impl<A: Api> Machine<A> {
         self.patch(at, |v| v.screen = None);
     }
 
+    /// session.ts `share`: alone in the call there is no share; else the capture (the picker, the permission), then the
+    /// push of `screen`, its ceiling, and a sync. Refused, or the month's budget spent: said, nothing is sent.
+    fn share(&mut self, at: u64, what: Share) {
+        if self.shared.view().phase != Phase::In || !self.share_mid.is_empty() || self.media.is_none() {
+            return;
+        }
+        if self.peers.len() < 2 {
+            self.patch(at, |v| v.notice = Some(ShareNotice::Alone));
+            return;
+        }
+        self.patch(at, |v| v.notice = None);
+        let opened = self.media.as_mut().map(|m| m.open_screen(&what));
+        if let Some(Err(ShareRefused(why))) = opened {
+            eprintln!("call: screen share: {why}");
+            self.stop_screen();
+            self.patch(at, |v| v.notice = Some(ShareNotice::Refused));
+            return;
+        }
+        // hung up while the person picked: the call's own teardown closes the rest
+        if !self.live(at) {
+            self.stop_screen();
+            return;
+        }
+        match self.push_screen(at) {
+            Ok(Some(mid)) => {
+                eprintln!("call: sharing my screen (mid {mid})");
+                (self.share_mid, self.screen_sent, self.idle_reports) = (mid, 0, 0);
+                self.patch(at, |v| v.sharing = true);
+                if let Err(e) = self.sync(at) {
+                    self.sync_failed(at, e);
+                }
+            }
+            Ok(None) => self.stop_screen(),
+            Err(e) => {
+                self.stop_screen();
+                self.sync_failed(at, e);
+            }
+        }
+    }
+
+    /// session.ts `push` of the screen. None: the SFU gave no answer, or refused it (409: the budget, said); the local
+    /// offer is taken back either way, as on a failure of the route.
+    fn push_screen(&mut self, at: u64) -> Result<Option<String>> {
+        let media = self.media.as_mut().ok_or_else(|| anyhow!("no media"))?;
+        let (mid, offer) = media.push_screen()?;
+        let out = self.api.tracks(&self.room, json!({"session": self.session, "offer": {"type": "offer", "sdp": offer}, "push": [{"mid": mid, "name": "screen"}]}));
+        let answer = match &out {
+            Ok(Tracks::Sfu(sfu)) => sfu.session_description.clone(),
+            _ => None,
+        };
+        let media = self.media.as_mut().ok_or_else(|| anyhow!("no media"))?;
+        let Some(answer) = answer.filter(|_| self.shared.epoch.load(Ordering::SeqCst) == at) else {
+            if let Err(e) = media.rollback() {
+                eprintln!("call: rollback: {e:#}");
+            }
+            if matches!(out, Ok(Tracks::Limit)) {
+                self.patch(at, |v| v.notice = Some(ShareNotice::Limit));
+            }
+            return out.map(|_| None);
+        };
+        media.remote(&answer.kind, &with_dtx(&answer.sdp))?;
+        media.limit_screen(SCREEN_MAX_BPS);
+        Ok(Some(mid))
+    }
+
+    fn stop_screen(&mut self) {
+        if let Some(m) = self.media.as_mut() {
+            m.stop_screen();
+        }
+    }
+
+    /// session.ts `stopShare`: the capture stops, the server is told (`close` with the names), a sync.
+    fn stop_share(&mut self, at: u64, notice: Option<ShareNotice>) {
+        if self.share_mid.is_empty() {
+            return;
+        }
+        let mid = std::mem::take(&mut self.share_mid);
+        self.idle_reports = 0;
+        self.stop_screen();
+        eprintln!("call: stopped sharing my screen ({notice:?})");
+        self.patch(at, |v| {
+            v.sharing = false;
+            v.notice = notice;
+        });
+        let _ = self.api.close(&self.room, &self.session, &[mid], &["screen".into(), "screenaudio".into()]);
+        if let Err(e) = self.sync(at) {
+            self.sync_failed(at, e);
+        }
+    }
+
     fn email_of(&self, w: &Wanted) -> String {
         self.peers.iter().find(|p| p.session == w.session).map(|p| p.email.clone()).unwrap_or_default()
     }
@@ -743,6 +917,7 @@ impl<A: Api> Machine<A> {
             }
             // libwebrtc gave up on the SFU: the call failed (the web keeps a dead connection until the room drops it)
             Ev::Link(Link::Failed) => self.fail(at, CallError::Failed),
+            Ev::ShareEnded => self.stop_share(at, None),
         }
     }
 
@@ -762,12 +937,20 @@ impl<A: Api> Machine<A> {
         // session.ts reportUsage: the beat, and the bytes received since the last report
         if self.usage_at.is_some_and(|t| t <= now) {
             self.usage_at = Some(now + self.timing.usage);
-            let total = self.read_stats().received;
+            let s = self.read_stats();
+            let total = s.received;
             self.command(json!({"t": "call.beat"}));
             if total > self.reported {
                 self.command(json!({"t": "call.usage", "bytes": total - self.reported}));
             }
             self.reported = total;
+            // my screen did not change for a long time: stopped, the others see a still picture for nothing
+            let sharing = !self.share_mid.is_empty();
+            self.idle_reports = if sharing && s.screen_sent.saturating_sub(self.screen_sent) < SCREEN_IDLE_BYTES { self.idle_reports + 1 } else { 0 };
+            self.screen_sent = s.screen_sent;
+            if self.idle_reports >= self.timing.idle {
+                self.stop_share(at, Some(ShareNotice::Idle));
+            }
         }
     }
 
@@ -812,6 +995,7 @@ impl<A: Api> Machine<A> {
         self.pulled.clear();
         self.owners.clear();
         self.shown = None;
+        (self.share_mid, self.screen_sent, self.idle_reports) = (String::new(), 0, 0);
         (self.retry_at, self.usage_at, self.stats_at, self.reported) = (None, None, None, 0);
         *self.shared.stats.lock().unwrap_or_else(|e| e.into_inner()) = Stats::default();
         *self.shared.frame.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -884,6 +1068,24 @@ pub mod fake {
             self.log.push("unwatch");
             *self.sink.lock().unwrap() = None;
         }
+        fn open_screen(&mut self, what: &Share) -> std::result::Result<(), ShareRefused> {
+            self.log.push(format!("open_screen {what:?}"));
+            if self.deny { Err(ShareRefused("denied".into())) } else { Ok(()) }
+        }
+        fn push_screen(&mut self) -> Result<(String, String)> {
+            self.log.push("push_screen");
+            Ok(("s".into(), "screen-offer".into()))
+        }
+        fn rollback(&mut self) -> Result<()> {
+            self.log.push("rollback");
+            Ok(())
+        }
+        fn limit_screen(&mut self, max_bps: u64) {
+            self.log.push(format!("limit_screen {max_bps}"));
+        }
+        fn stop_screen(&mut self) {
+            self.log.push("stop_screen");
+        }
         fn close(&mut self) {
             self.log.push("close");
         }
@@ -941,7 +1143,7 @@ mod tests {
         let sink: Arc<Mutex<Option<FrameSink>>> = Arc::new(Mutex::new(None));
         let (l, o, s, k) = (log.clone(), on.clone(), stats.clone(), sink.clone());
         let media: NewMedia = Box::new(move || Box::new(Fake { log: l.clone(), deny, on: o.clone(), stats: s.clone(), sink: k.clone() }));
-        let timing = Timing { usage: Duration::from_millis(400), retry: Duration::from_millis(300), stats: Duration::from_millis(100) };
+        let timing = Timing { usage: Duration::from_millis(400), retry: Duration::from_millis(300), stats: Duration::from_millis(100), idle: 2 };
         let h = spawn(Http { person: Person::for_test(&srv.base, "tok") }, media, timing, || {});
         h.me("me@x.test");
         T { srv, h, log, on, stats, sink }
@@ -990,7 +1192,7 @@ mod tests {
         assert!(t.log.all().contains(&"remote offer sfu-offer".to_string()));
         assert!(wait_view(&t.h, 2, |v| v.others == 1 && v.people == ["me@x.test", "bia@x.test"]));
         // bia's stream measured: the stats carry her email by the pull's mid
-        *t.stats.lock().unwrap() = Stats { received: 5000, inbound: vec![Inbound { mid: "1".into(), bytes: 5000, packets: 60, level: 0.3, ..Default::default() }] };
+        *t.stats.lock().unwrap() = Stats { received: 5000, inbound: vec![Inbound { mid: "1".into(), bytes: 5000, packets: 60, level: 0.3, ..Default::default() }], ..Default::default() };
         let end = Instant::now() + Duration::from_secs(3);
         while t.h.stats().inbound.first().is_none_or(|i| i.email != "bia@x.test") && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(20));
@@ -1186,6 +1388,79 @@ mod tests {
         // hanging up drops the frame slot and the screen
         t.h.leave();
         assert!(wait_view(&t.h, 2, |v| v.screen.is_none() && v.sharers.is_empty()));
+    }
+
+    /// The server for a share: `screen_limit` answers the screen's push with the budget's 409.
+    fn share_server(screen_limit: bool) -> Server {
+        serve(Box::new(move |r: &Req| match step(r).as_str() {
+            "join" => (200, json!({"session": "mine"})),
+            "tracks" if r.body["push"][0]["name"] == "screen" && screen_limit => (409, json!({"error": "call screen limit"})),
+            "tracks" if r.body["push"].is_array() => (200, json!({"sessionDescription": {"type": "answer", "sdp": SDP_ANSWER}, "tracks": [{"mid": r.body["push"][0]["mid"], "trackName": r.body["push"][0]["name"]}]})),
+            "tracks" => (200, json!({"tracks": []})),
+            s if s.starts_with("rpc:") => rpc_ok(json!({"events": []})),
+            _ => (200, json!({"ok": true})),
+        }))
+    }
+
+    #[test]
+    fn my_screen_is_shared_and_stopped_as_the_web() {
+        let t = start_with(share_server(false), false);
+        let pushes = |srv: &Server| -> Vec<Value> { srv.reqs().iter().filter(|r| step(r) == "tracks" && r.body["push"].is_array()).map(|r| r.body["push"].clone()).collect() };
+        t.h.join("room1", "Sala", "main", true);
+        assert!(wait_view(&t.h, 5, |v| v.phase == Phase::In));
+        // alone: nobody to see it, nothing captured
+        t.h.peers("room1", call(&[("me@x.test", "mine", &["mic"])]));
+        t.h.share(Share::Screen(7));
+        assert!(wait_view(&t.h, 5, |v| v.notice == Some(ShareNotice::Alone) && !v.sharing));
+        assert!(!t.log.all().iter().any(|l| l.starts_with("open_screen")));
+        t.h.dismiss_notice();
+        assert_eq!(t.h.view().notice, None);
+        // bia is in: captured, pushed as `screen`, its answer set (DTX asked on any Opus line), then its ceiling
+        t.h.peers("room1", call(&[("me@x.test", "mine", &["mic"]), ("bia@x.test", "bia", &["mic"])]));
+        t.h.share(Share::Screen(7));
+        assert!(wait_view(&t.h, 5, |v| v.sharing));
+        assert_eq!(pushes(&t.srv)[1], json!([{"mid": "s", "name": "screen"}]));
+        let log = t.log.all();
+        let at = log.iter().position(|l| l == "open_screen Screen(7)").unwrap();
+        assert_eq!(log[at..at + 4], ["open_screen Screen(7)", "push_screen", "remote answer v=0
+a=fmtp:111 minptime=10;useinbandfec=1;usedtx=1
+", "limit_screen 2500000"]);
+        t.h.share(Share::Screen(7)); // already sharing: nothing
+        // stopped: the capture, then the server told with the names
+        t.h.stop_share();
+        assert!(wait_view(&t.h, 5, |v| !v.sharing && v.notice.is_none()));
+        assert!(t.srv.wait(5, |r| r.iter().any(|r| step(r) == "close")));
+        assert_eq!(t.srv.reqs().into_iter().find(|r| step(r) == "close").unwrap().body, json!({"session": "mine", "mids": ["s"], "names": ["screen", "screenaudio"]}));
+        assert_eq!(t.log.all().iter().filter(|l| *l == "open_screen Screen(7)").count(), 1);
+        // again, and bia leaves: nobody is left to see it
+        t.h.share(Share::Window(9));
+        assert!(wait_view(&t.h, 5, |v| v.sharing));
+        t.h.peers("room1", call(&[("me@x.test", "mine", &["mic", "screen"])]));
+        assert!(wait_view(&t.h, 5, |v| !v.sharing && v.notice == Some(ShareNotice::Alone)));
+        // again, and it sends nothing for `idle` reports (2 here): stopped by itself
+        t.h.peers("room1", call(&[("me@x.test", "mine", &["mic"]), ("bia@x.test", "bia", &["mic"])]));
+        t.h.share(Share::Synthetic);
+        assert!(wait_view(&t.h, 5, |v| v.sharing));
+        assert!(wait_view(&t.h, 5, |v| !v.sharing && v.notice == Some(ShareNotice::Idle)));
+        // the capture ends by itself (the window closed): stopped, no notice
+        t.h.share(Share::Synthetic);
+        assert!(wait_view(&t.h, 5, |v| v.sharing));
+        (t.on.lock().unwrap().as_ref().unwrap())(Ev::ShareEnded);
+        assert!(wait_view(&t.h, 5, |v| !v.sharing && v.notice.is_none()));
+    }
+
+    #[test]
+    fn a_refused_or_over_budget_share_sends_nothing() {
+        // the budget spent: the offer taken back, said
+        let t = start_with(share_server(true), false);
+        t.h.join("room1", "Sala", "main", true);
+        assert!(wait_view(&t.h, 5, |v| v.phase == Phase::In));
+        t.h.peers("room1", call(&[("me@x.test", "mine", &["mic"]), ("bia@x.test", "bia", &["mic"])]));
+        assert!(wait_view(&t.h, 5, |v| v.others == 1));
+        t.h.share(Share::Screen(1));
+        assert!(wait_view(&t.h, 5, |v| v.notice == Some(ShareNotice::Limit) && !v.sharing));
+        assert!(t.log.all().ends_with(&["push_screen".to_string(), "rollback".to_string(), "stop_screen".to_string()]), "{:?}", t.log.all());
+        assert_eq!(t.h.view().phase, Phase::In, "the call goes on");
     }
 
     #[test]

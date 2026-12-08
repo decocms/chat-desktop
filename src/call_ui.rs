@@ -5,21 +5,23 @@
 //! call; the microphone; who is in it), over your agent and you. What ended a call (the microphone refused, a
 //! failure, a drop) takes the panel's place until closed. A screen someone shares shows in the room's right pane
 //! (`Side::Screen`, the web's stage with a screen on it): it opens by itself when a share starts while you look at the
-//! call's room, the panel's monitor (and the green phone) open it, a pick says whose when several share.
+//! call's room, the panel's monitor (and the green phone) open it, a pick says whose when several share. The panel's
+//! share button shares my screen (macOS: the system's picker; elsewhere a list of screens and windows) or stops it;
+//! why a share stopped or did not start shows under the panel's rows until closed.
 //!
 //! Only for who may (call/mod.rs `allowed`: /api/me flags `calls`), and only in a room whose state has a `call` (the
 //! server has calls on). Built without the `calls` feature, a join opens the room in the browser.
 //!
-//! `DECO_CALL_DEMO=joining|in|muted|reconnecting|row|mic|failed|screen` draws a call with no call (screenshots): the
-//! open room with ana and bia in its call, you joining / in it / muted / reconnecting, the row of a call you are not in,
-//! an error, or ana's screen in the pane.
+//! `DECO_CALL_DEMO=joining|in|muted|reconnecting|row|mic|failed|screen|sharing|limit` draws a call with no call
+//! (screenshots): the open room with ana and bia in its call, you joining / in it / muted / reconnecting, the row of a
+//! call you are not in, an error, ana's screen in the pane, yours shared, or the share's budget spent.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, Vec2, pos2, vec2};
 
-use crate::call::{self, CallError, CallPeer, CallView, Phase, RoomCall, Screen, hub};
+use crate::call::{self, CallError, CallPeer, CallView, Phase, RoomCall, Screen, ShareNotice, hub};
 use crate::ds::radius;
 use crate::ds::tooltip::DsTooltip;
 use crate::i18n::{tr, trf};
@@ -50,6 +52,9 @@ pub struct Calls {
     auto: Option<bool>,
     /// DECO_CALL_DEMO=screen: the still picture shown as ana's screen.
     demo_frame: Option<hub::Frame>,
+    /// The share picker's list (None: not read yet), while it is read on its thread.
+    sources: Option<Vec<hub::ShareSource>>,
+    reading: Option<std::sync::mpsc::Receiver<Vec<hub::ShareSource>>>,
 }
 
 impl Calls {
@@ -70,6 +75,8 @@ impl Calls {
                     v.watching = Some(String::new());
                     v.screen = Some(Screen { email: v.people[0].clone(), mid: "demo".into() });
                 }
+                "sharing" => (v.phase, v.sharing) = (Phase::In, true),
+                "limit" => (v.phase, v.notice) = (Phase::In, Some(ShareNotice::Limit)),
                 _ => {}
             }
             v
@@ -394,7 +401,7 @@ impl App {
         }
         let v = self.calls.view();
         match (v.active(), v.error) {
-            (true, _) => 92.0 + 8.0,
+            (true, _) => 92.0 + if v.notice.is_some() { 72.0 } else { 0.0 } + 8.0,
             (false, Some(_)) => 84.0 + 8.0,
             _ => 0.0,
         }
@@ -471,10 +478,26 @@ impl App {
                 h.toggle_mute();
             }
         }
-        // someone shares a screen: the monitor opens (or closes) the screen pane, in the call's room
         let mut faces = mic.right() + 10.0;
+        // my screen: shared from here, or stopped (live, with the engine)
+        if live && (self.calls.hub.is_some() || self.calls.demo.is_some()) {
+            let b = Rect::from_center_size(pos2(faces - 2.0 + 16.0, y), Vec2::splat(32.0));
+            let tip = if v.sharing { tr("Parar de compartilhar a tela") } else { tr("Compartilhar a tela") };
+            let r = ui.interact(b, egui::Id::new("call_share"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tip);
+            let (fill, ink) = match (v.sharing, r.hovered()) {
+                (true, _) => (cx.success, cx.success_foreground),
+                (false, true) => (p.sidebar_accent, p.foreground),
+                (false, false) => (p.background, p.foreground),
+            };
+            ui.painter().circle_filled(b.center(), 16.0, fill);
+            icons::paint(ui.painter(), b, Icon::ScreenShare, 16.0, ink);
+            self.hits.insert("call_share".into(), b);
+            self.call_share_click(&r, v.sharing);
+            faces = b.right() + 10.0;
+        }
+        // someone shares a screen: the monitor opens (or closes) the screen pane, in the call's room
         if let Some(first) = v.sharers.first() {
-            let b = Rect::from_center_size(pos2(mic.right() + 8.0 + 16.0, y), Vec2::splat(32.0));
+            let b = Rect::from_center_size(pos2(faces - 2.0 + 16.0, y), Vec2::splat(32.0));
             let on = self.show_doc && self.nav.side == Some(Side::Screen);
             let tip = trf("Ver a tela de {name}", &[("name", &self.call_name(first))]);
             let r = ui.interact(b, egui::Id::new("call_screen"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tip);
@@ -513,6 +536,79 @@ impl App {
             let faces = Rect::from_min_max(pos2(faces, y - 12.0), pos2(rect.right() - 8.0, y + 12.0));
             ui.interact(faces, egui::Id::new("call_faces"), Sense::hover()).ds_tooltip(who.join(", "));
         }
+        // row 3: why my share stopped or did not start (session.ts notices, CallStage's limit card)
+        if let Some(n) = v.notice {
+            let text = match n {
+                ShareNotice::Alone => tr("Só você está na call: não há ninguém para ver a sua tela."),
+                ShareNotice::Idle => tr("Sua tela parou de ser compartilhada: ela ficou 10 minutos sem mudar."),
+                ShareNotice::Limit => tr("O limite de tela deste mês acabou. Abra um Google Meet e mande o link na sala."),
+                ShareNotice::Refused => tr("Não consegui compartilhar a tela."),
+            };
+            let link = match n {
+                ShareNotice::Limit => Some((tr("Abrir Google Meet"), "https://meet.new")),
+                ShareNotice::Refused if cfg!(target_os = "macos") => Some((tr("Libere o acesso em Ajustes do Sistema"), "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")),
+                _ => None,
+            };
+            let area = Rect::from_min_max(pos2(rect.left() + 10.0, rect.top() + 88.0), pos2(rect.right() - 10.0, rect.bottom() - 8.0));
+            if self.call_card(ui, area, "call_notice", text, ds::meta(), 3, link, p) {
+                if let Some(h) = &self.calls.hub {
+                    h.dismiss_notice();
+                }
+                if let Some(d) = self.calls.demo.as_mut() {
+                    d.notice = None;
+                }
+            }
+        }
+    }
+
+    /// The share button's click: stops my share; or shares at once where the system picks (macOS); else opens the list
+    /// of screens and windows above it (read on a thread of its own: listing windows can take a moment).
+    fn call_share_click(&mut self, r: &egui::Response, sharing: bool) {
+        let Some(h) = self.calls.hub.clone() else { return };
+        if sharing || cfg!(target_os = "macos") {
+            if r.clicked() {
+                if sharing { h.stop_share() } else { h.share(hub::Share::Picker) }
+            }
+            return;
+        }
+        if r.clicked() && self.calls.reading.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(call::share_sources());
+            });
+            (self.calls.reading, self.calls.sources) = (Some(rx), None);
+        }
+        if let Some(list) = self.calls.reading.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            (self.calls.reading, self.calls.sources) = (None, Some(list));
+        }
+        if self.calls.reading.is_some() {
+            r.ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        let sources = self.calls.sources.clone();
+        let mut chosen = None;
+        let _ = ds::menu::Dropdown::new(r).side(crate::ds::tooltip::Side::Top, 8.0).min_width(240.0).show(|m| match &sources {
+            None => m.label_muted(tr("Carregando…")),
+            Some(list) if list.is_empty() => m.label_muted(tr("Nada para compartilhar.")),
+            Some(list) => {
+                let mut n = 0;
+                for s in list {
+                    let label = match &s.share {
+                        hub::Share::Screen(_) => {
+                            n += 1;
+                            if s.title.trim().is_empty() { trf("Tela {n}", &[("n", &n.to_string())]) } else { s.title.clone() }
+                        }
+                        hub::Share::Picker => tr("Escolher o que compartilhar…").to_string(),
+                        _ => s.title.clone(),
+                    };
+                    if m.item(ds::menu::Item::new(label)).clicked() {
+                        chosen = Some(s.share.clone());
+                    }
+                }
+            }
+        });
+        if let Some(s) = chosen {
+            h.share(s);
+        }
     }
 
     /// Why the last call ended (session.ts's errors), with the way to fix a refused microphone, and ×.
@@ -522,19 +618,13 @@ impl App {
             CallError::Failed => tr("A call falhou."),
             CallError::Dropped => tr("Você saiu da call (a conexão caiu ou você entrou em outro lugar)."),
         };
-        let inner = rect.shrink(10.0);
-        let close = Rect::from_center_size(pos2(inner.right() - 10.0, inner.top() + 10.0), Vec2::splat(22.0));
-        let mut job = egui::text::LayoutJob::simple(text.to_string(), ds::body(ds::weight::MEDIUM), p.foreground, inner.width() - 28.0);
-        job.wrap.max_rows = 2;
-        let g = ui.painter().layout_job(job);
-        ui.painter().galley(inner.min, g, p.foreground);
-        let c = ui.interact(close, egui::Id::new("call_error_close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Fechar"));
-        if c.hovered() {
-            ui.painter().rect_filled(close, radius::MD, p.sidebar_accent);
-        }
-        icons::paint(ui.painter(), close, Icon::X, 14.0, p.muted_fg);
-        self.hits.insert("call_error_close".into(), close);
-        if c.clicked() {
+        // where to allow the microphone (the system's privacy settings), as the web points at the browser's
+        let link = match e {
+            CallError::Mic if cfg!(target_os = "macos") => Some((tr("Libere o acesso em Ajustes do Sistema"), "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")),
+            CallError::Mic if cfg!(windows) => Some((tr("Libere o acesso nas Configurações do Windows"), "ms-settings:privacy-microphone")),
+            _ => None,
+        };
+        if self.call_card(ui, rect.shrink(10.0), "call_error", text, ds::body(ds::weight::MEDIUM), 2, link, p) {
             if let Some(h) = &self.calls.hub {
                 h.dismiss();
             }
@@ -542,25 +632,37 @@ impl App {
                 d.error = None;
             }
         }
-        // where to allow the microphone (the system's privacy settings), as the web points at the browser's
-        let link = match e {
-            CallError::Mic if cfg!(target_os = "macos") => Some((tr("Libere o acesso em Ajustes do Sistema"), "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")),
-            CallError::Mic if cfg!(windows) => Some((tr("Libere o acesso nas Configurações do Windows"), "ms-settings:privacy-microphone")),
-            _ => None,
-        };
+    }
+
+    /// A notice of the call in `inner`: its text (at most `rows` lines), × at the top right, and where to fix it at the
+    /// bottom (a link, opened in the browser or the system's settings). True when × was clicked.
+    #[allow(clippy::too_many_arguments)]
+    fn call_card(&mut self, ui: &mut egui::Ui, inner: Rect, id: &str, text: &str, font: egui::FontId, rows: usize, link: Option<(&str, &str)>, p: &Palette) -> bool {
+        let close = Rect::from_center_size(pos2(inner.right() - 10.0, inner.top() + 10.0), Vec2::splat(22.0));
+        let mut job = egui::text::LayoutJob::simple(text.to_string(), font, p.foreground, inner.width() - 28.0);
+        job.wrap.max_rows = rows;
+        let g = ui.painter().layout_job(job);
+        ui.painter().galley(inner.min, g, p.foreground);
+        let c = ui.interact(close, egui::Id::new(format!("{id}_close")), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Fechar"));
+        if c.hovered() {
+            ui.painter().rect_filled(close, radius::MD, p.sidebar_accent);
+        }
+        icons::paint(ui.painter(), close, Icon::X, 14.0, p.muted_fg);
+        self.hits.insert(format!("{id}_close"), close);
         if let Some((label, url)) = link {
             let g = ui.painter().layout_no_wrap(label.to_string(), ds::meta(), p.link);
             let r = Rect::from_min_size(pos2(inner.left(), inner.bottom() - g.size().y), g.size());
-            let l = ui.interact(r, egui::Id::new("call_error_link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let l = ui.interact(r, egui::Id::new(format!("{id}_link")), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if l.hovered() {
                 ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, p.link));
             }
             ui.painter().galley(r.min, g, p.link);
-            self.hits.insert("call_error_link".into(), r);
+            self.hits.insert(format!("{id}_link"), r);
             if l.clicked() {
                 let _ = crate::open_url(url);
             }
         }
+        c.clicked()
     }
 }
 

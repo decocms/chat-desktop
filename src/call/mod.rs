@@ -1,4 +1,4 @@
-//! A room's call (join and leave, two-way audio, mute, the others' shared screens), as the web's web/features/call (session.ts, hub.ts,
+//! A room's call (join and leave, two-way audio, mute, shared screens: the others' and mine), as the web's web/features/call (session.ts, hub.ts,
 //! callApi.ts) against the same server: the Cloudflare Realtime SFU behind decocms/chat's `/api/books/:id/call/*`
 //! routes (src/calls.ts), who is in the call from the room's `call` event (`/realtime` live, `call.get`, `room.get`),
 //! and the call's commands (`call.mute`, `call.beat` every 30 s, `call.usage`, `call.leave`) as `room.command`.
@@ -116,6 +116,19 @@ pub enum CallError {
     Dropped,
 }
 
+/// Why my screen share stopped or did not start (session.ts `notice` and `limit`), shown until closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShareNotice {
+    /// Nobody else is in the call: nobody to see it.
+    Alone,
+    /// It did not change for 10 minutes: stopped by itself.
+    Idle,
+    /// The month's screen traffic budget is spent (the route's 409).
+    Limit,
+    /// The screen could not be captured (macOS: Screen Recording not allowed; the picker closed; the source went away).
+    Refused,
+}
+
 /// A screen received now: whose, and the transceiver it comes on (each decoded frame carries that mid).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Screen {
@@ -145,6 +158,9 @@ pub struct CallView {
     pub watching: Option<String>,
     /// The screen received now (one at a time, as the web, to spare traffic).
     pub screen: Option<Screen>,
+    /// I share my screen now.
+    pub sharing: bool,
+    pub notice: Option<ShareNotice>,
 }
 
 impl CallView {
@@ -231,6 +247,14 @@ pub fn allowed(me: &Value, scripted: bool) -> bool {
 
 /// The app can join a call itself (built with the `calls` feature); without it a join opens the room in the browser.
 pub const NATIVE: bool = cfg!(feature = "calls");
+
+/// What this computer can share (media.rs; blocking: the screens and windows are listed): none without the engine.
+pub fn share_sources() -> Vec<hub::ShareSource> {
+    #[cfg(feature = "calls")]
+    return media::share_sources();
+    #[cfg(not(feature = "calls"))]
+    vec![]
+}
 
 #[cfg(test)]
 mod tests {
