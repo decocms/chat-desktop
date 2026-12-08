@@ -290,6 +290,7 @@ impl App {
                 }
                 Job::Write("reminder") => self.reminder_saved(r),
                 Job::Write("guide") => self.guide_opened(r),
+                Job::Write("invite_answer") => self.invite_answered(r),
                 Job::Write(kind @ ("org_rooms" | "org_join" | "org_seen")) => self.company_answered(kind, r),
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
                 Job::Write(kind @ ("room_read" | "room_tint" | "room_icon" | "room_title" | "room_archive" | "room_leave")) => self.room_wrote(kind, r),
@@ -440,10 +441,12 @@ impl App {
         let (l, r) = (side.left() + 9.0, side.right() - 8.0);
         // the foot: you, and over you in the same card the update card when there is one (the room foot's place)
         let update = self.foot_update();
-        let foot = home_foot_rect(l, r, full.bottom(), update.as_ref());
+        let foot = home_foot_rect(l, r, full.bottom(), update.as_ref(), self.invites.height());
         // DmNav: the same sidebar a DM shows (main.rs `dm_nav`), the Caixa de entrada selected
         self.dm_nav(ui, egui::Rect::from_min_max(side.min, pos2(side.right(), foot.top() - 8.0)), None, p);
-        if let Some((rect, clicked)) = home_foot(ui, foot, "home_update_row", &self.me, update.as_ref(), p) {
+        let row = home_foot(ui, foot, "home_update_row", &self.me, update.as_ref(), p);
+        self.invite_rows(ui, foot.left(), foot.right(), foot.top() + update_space(update.as_ref()), p);
+        if let Some((rect, clicked)) = row {
             self.hits.insert("update_row".into(), rect);
             if let Some(id) = clicked {
                 self.foot_update_click(&id);
@@ -2093,10 +2096,10 @@ pub(crate) fn update_space(update: Option<&crate::tray_menu::View>) -> f32 {
     update.map(crate::update_ui::card_height).filter(|h| *h > 0.0).map_or(0.0, |h| h + 2.0)
 }
 
-/// The home's foot card: 60 pt for you at the bottom, and the update card's room over it when it is up (as a room's
-/// foot: 50 for each state).
-pub(crate) fn home_foot_rect(l: f32, r: f32, bottom: f32, update: Option<&crate::tray_menu::View>) -> egui::Rect {
-    egui::Rect::from_min_max(pos2(l, bottom - 8.0 - 60.0 - update_space(update)), pos2(r, bottom - 8.0))
+/// The home's foot card: 60 pt for you at the bottom, the update card's room over it when it is up (as a room's
+/// foot: 50 for each state), and `invites` (invites.rs rows, under the update card).
+pub(crate) fn home_foot_rect(l: f32, r: f32, bottom: f32, update: Option<&crate::tray_menu::View>, invites: f32) -> egui::Rect {
+    egui::Rect::from_min_max(pos2(l, bottom - 8.0 - 60.0 - update_space(update) - invites), pos2(r, bottom - 8.0))
 }
 
 /// Draws the home's foot in `foot` (home_foot_rect): the muted card, the update card first when `update` is up
@@ -2241,7 +2244,7 @@ mod tests {
         let view = update.clone().map(|id| crate::tray_menu::View::Offer { id });
         let ctx = egui::Context::default();
         crate::install_fonts(&ctx);
-        let foot = home_foot_rect(9.0, 264.0, 800.0, view.as_ref());
+        let foot = home_foot_rect(9.0, 264.0, 800.0, view.as_ref(), 0.0);
         let mut drawn = false;
         let mut out = ctx.run_ui(Default::default(), |ui| {
             drawn = home_foot(ui, foot, "home_update_row", "ana@x.test", view.as_ref(), &crate::theme::LIGHT).is_some();

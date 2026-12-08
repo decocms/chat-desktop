@@ -24,6 +24,7 @@ mod folders;
 mod i18n;
 mod icons;
 mod inbox;
+mod invites;
 mod jobs;
 mod jump;
 #[cfg(target_os = "macos")]
@@ -202,6 +203,8 @@ enum Ev {
     LoginFailed(String),
     /// What waits on you in all rooms (/api/me waits): the cube's red number is how many.
     Waiting(Vec<api::Wait>),
+    /// Room invites waiting for your yes (/api/me invites): invites.rs, in the foot.
+    Invites(Vec<invites::Invite>),
     /// Something in a room you don't have open is for you (`/realtime` alert): notify.rs.
     Alert { book: String, title: String },
     /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
@@ -228,7 +231,7 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && expired
         && matches!(
             ev,
-            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_)
+            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_) | Ev::Invites(_)
                 | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_)
         )
 }
@@ -318,6 +321,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Expired(on) => Ev::Expired(on),
                     live::Out::Unreachable(on) => Ev::Unreachable(on),
                     live::Out::Waiting(w) => Ev::Waiting(w),
+                    live::Out::Invites(l) => Ev::Invites(l),
                     live::Out::Alert { book, title } => Ev::Alert { book, title },
                     live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
                     live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
@@ -659,6 +663,8 @@ struct App {
     signed_out: bool,
     /// The rail's Salas da empresa (company.rs).
     company: company::Company,
+    /// Room invites waiting for your yes, in the foot (invites.rs).
+    invites: invites::Invites,
     room_menu: room_menu::RoomMenuUi,
     room_id: Option<String>,
     room: Option<Room>,
@@ -990,6 +996,7 @@ impl App {
             folders: cache.folders,
             room_menu: room_menu::RoomMenuUi::new(),
             company: Default::default(),
+            invites: invites::Invites::demo().unwrap_or_default(),
             signed_out,
             rail_ui: folders::RailUi::new(kept().and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default()),
             room_id,
@@ -1705,6 +1712,7 @@ impl App {
                     self.notify.waits(&w, here);
                     self.waits = w;
                 }
+                Ev::Invites(l) => self.invites.set(l),
                 Ev::Alert { book, title } => self.notify.alert(book, title, here),
                 Ev::HomeInbox(r) if !self.inbox.demo => self.inbox.answered(r, Instant::now()),
                 Ev::HomeInbox(_) => {}
@@ -3230,6 +3238,7 @@ impl App {
         self.room = None;
         self.my_name.clear();
         self.notify.forget();
+        self.invites.forget();
         // its unsent messages never go as the next account (a live room would resend them), nor its composer's reply,
         // its Ctrl+Tab order, rooms' last views, back/forward
         self.outbox = Default::default();
@@ -4121,10 +4130,14 @@ impl App {
                     let title = self.rooms.iter().find(|r| r.room_id == id).map(|r| r.title.clone()).unwrap_or_default();
                     Some(Room { room_id: id, title, ..Default::default() })
                 }) else {
-                    // no room open: the home's foot with the update card when it is up, where a room's foot has it
-                    if let Some(v) = self.foot_update() {
-                        let foot = panels::home_foot_rect(l, r, full.bottom(), Some(&v));
-                        if let Some((rect, clicked)) = panels::home_foot(ui, foot, "update_row", &self.me, Some(&v), p) {
+                    // no room open: the home's foot with the update card and the invites when they are up, where a
+                    // room's foot has them
+                    let update = self.foot_update();
+                    if update.is_some() || !self.invites.list.is_empty() {
+                        let foot = panels::home_foot_rect(l, r, full.bottom(), update.as_ref(), self.invites.height());
+                        let row = panels::home_foot(ui, foot, "update_row", &self.me, update.as_ref(), p);
+                        self.invite_rows(ui, foot.left(), foot.right(), foot.top() + panels::update_space(update.as_ref()), p);
+                        if let Some((rect, clicked)) = row {
                             self.hits.insert("update_row".into(), rect);
                             if let Some(id) = clicked {
                                 self.foot_update_click(&id);
@@ -4136,7 +4149,7 @@ impl App {
                 // A DM: the sidebar is the home's (web Sidebar with a DM and appNavigation → DmNav), you at its foot.
                 let dm = self.room_id.clone().filter(|id| !id.is_empty() && (*id == self.own_dm || self.dms.iter().any(|(r, _)| r.room_id == *id)));
                 if let Some(id) = dm {
-                    let update_h = panels::update_space(self.foot_update().as_ref());
+                    let update_h = panels::update_space(self.foot_update().as_ref()) + self.invites.height();
                     let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
                     self.sidebar_foot(ui, foot, &room, p);
                     // the call you are in, over the foot (CallPanel)
@@ -4316,7 +4329,7 @@ impl App {
                 });
                 // the foot: your agent and you, in a muted card
                 // the update row (tray.rs) goes on top of it: 48 + 2
-                let update_h = panels::update_space(self.foot_update().as_ref());
+                let update_h = panels::update_space(self.foot_update().as_ref()) + self.invites.height();
                 let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
                 self.sidebar_foot(ui, foot, &room, p);
                 // the call you are in, over the foot (CallPanel)
@@ -4621,6 +4634,8 @@ impl App {
                 t.click(&id);
             }
         }
+        // then the room invites waiting for your yes (web Requests `center`, next in the user center)
+        top += self.invite_rows(ui, foot.left(), foot.right(), top, p);
         // 1: your agent (AgentFoot's `foot`): none / off / down / working / listening
         let agent = egui::Rect::from_min_max(pos2(foot.left() + 4.0, top + 4.0), pos2(foot.right() - 4.0, top + 52.0));
         let resp = ui.interact(agent, egui::Id::new("agent_foot"), Sense::click());
