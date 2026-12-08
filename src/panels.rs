@@ -2111,6 +2111,7 @@ impl App {
                 let ok = tip.as_ref().is_some_and(|t| t.text == want && t.side == tooltip::Side::Right) && gap.is_some_and(|g| (g - 18.0).abs() < 0.5);
                 out(ok, format!("tooltip: {:?}, gap: {gap:?}", tip.map(|t| (t.text, t.side))))
             }
+            "rail_names" => out(self.rail_ui.named(), format!("rail: wide {}, {} pt", self.rail_ui.wide, self.rail_ui.width)),
             "agent_hover_card" => out(self.hits.contains_key("agent_card"), format!("hover card drawn: {}", self.hits.contains_key("agent_card"))),
             "people_panel" => out(self.nav.side == Some(Side::People) && self.hits.contains_key("member"), format!("side: {:?}", self.nav.side)),
             "notices_open" => out(self.open_notices.len() >= 2, format!("notices open: {}", self.open_notices.len())),

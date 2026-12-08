@@ -111,6 +111,8 @@ pub enum Icon {
     FileText,
     /// A box with its right third split off (layout-right): open beside.
     LayoutRight,
+    /// The same box with its left third split off (layout-left): the rail's names.
+    LayoutLeft,
     Play,
     Pause,
     /// Lucide triangle-alert, rocket and phone: a notice row's issue and deploy, a call line.
@@ -541,6 +543,10 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::LayoutRight => {
             p.rect_stroke(Rect::from_min_max(at(3.0, 3.0), at(21.0, 21.0)), 4.5 * s, st, egui::StrokeKind::Middle);
             line(&[(15.0, 3.0), (15.0, 21.0)]);
+        }
+        Icon::LayoutLeft => {
+            p.rect_stroke(Rect::from_min_max(at(3.0, 3.0), at(21.0, 21.0)), 4.5 * s, st, egui::StrokeKind::Middle);
+            line(&[(9.0, 3.0), (9.0, 21.0)]);
         }
         Icon::Play => {
             // Untitled UI play: a rounded triangle, filled

@@ -419,6 +419,15 @@ In this repo:
   every folder (screenshots); `bun bench/folders.ts` seeds a folder on the reference (a person's line in its second room: news,
   the pill on the closed folder and on that room when open), captures web | desktop and runs
   `DECO_PROBE=write_rail_folder` (drag the first lone room onto the first folder, checked on the server's /api/me).
+- The rail with names (Slack's sidebar, Hugo Dec 2026; the web has it too): the rail's foot button (layout-left, under +,
+  hit `rail_names`) or ⌘⇧D / Ctrl+Shift+D widens it to 232 pt (`folders::WIDE_W`) with each room's, folder's and new
+  DM's name beside its tile (`live_ui::rail_name`: news from people semibold, the open one on the inbox rows' highlight,
+  the rest muted; a tooltip only when it says more than the name). The tiles stay in the 68/72 icon column
+  (`folders::column`), so the badges, the edge marks, drag and drop and the Conversas ativas block don't move. Per
+  device (eframe storage `rail_wide`, kept across sign-outs, as the theme). The sidebar never closes for it: under
+  `WIDE_MIN_WINDOW` (rail + sidebar 272 + chat 320 + doc 260) the rail draws its icons and the choice waits for a wider
+  window; turning names on in such a window asks it to grow to that width. `DECO_PROBE=rail_names` clicks the button
+  (+ DECO_SCREENSHOT for the picture). Without names: the cube, the Conversas ativas tiles and the foot buttons.
 - `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
   TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the
   dot goes at once), Editar sala…, Mover ▸ (folders.rs), Copiar link da sala (`<origin>/b/<id>`, then the web's

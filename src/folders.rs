@@ -29,11 +29,33 @@ use std::time::{Duration, Instant};
 /// eframe storage: the folders open on this device.
 // ponytail: one list for every account on this device; folder ids are random per person, so they never collide.
 pub const OPEN_KEY: &str = "rail_open";
+/// eframe storage: the rail shows the rooms' names (Slack's sidebar), per device, every account: a width is the
+/// screen's call, not the account's.
+pub const WIDE_KEY: &str = "rail_wide";
+/// The rail with names: the icon column (RAIL_W) and the names beside it.
+pub const WIDE_W: f32 = 232.0;
+/// The window the wide rail needs: it, the 272 sidebar and the room's own least (chat 320 + doc 260). Narrower, the
+/// rail draws its icons and the person's choice waits for a wider window (the sidebar never closes on its own).
+pub const WIDE_MIN_WINDOW: f32 = WIDE_W + 272.0 + 320.0 + 260.0;
+
+/// A rail row's tile centre: the icon column at the row's left (the row's centre while the rail is only icons).
+pub(crate) fn column(row: Rect) -> egui::Pos2 {
+    pos2(row.left() + RAIL_W / 2.0, row.center().y)
+}
+
+/// The rail's width for the person's choice and the window's width.
+pub fn rail_width(wide: bool, window: f32) -> f32 {
+    if wide && window >= WIDE_MIN_WINDOW { WIDE_W } else { RAIL_W }
+}
 
 #[derive(Default)]
 pub struct RailUi {
     /// The folders open on this device.
     pub open: HashSet<String>,
+    /// The person's choice: names on the rail (⌘⇧D, the rail's foot button).
+    pub wide: bool,
+    /// The rail's width as drawn this frame (`rail_width`).
+    pub width: f32,
     /// A change drawn before the server has it (cleared once /api/me agrees, a failure, or after 10 s, as the web's).
     pub local: Option<(Shape, Instant)>,
     drag: Option<Drag>,
@@ -47,8 +69,13 @@ pub struct RailUi {
 }
 
 impl RailUi {
-    pub fn new(open: HashSet<String>) -> Self {
-        Self { open, ..Default::default() }
+    pub fn new(open: HashSet<String>, wide: bool) -> Self {
+        Self { open, wide, width: RAIL_W, ..Default::default() }
+    }
+
+    /// Names drawn beside the tiles this frame.
+    pub fn named(&self) -> bool {
+        self.width > RAIL_W
     }
 }
 
@@ -135,11 +162,11 @@ impl App {
             match item {
                 Item::Room(id) => {
                     let Some(r) = by_id.get(id.as_str()) else { continue };
-                    let (row, _) = ui.allocate_exact_size(vec2(RAIL_W, 36.0), Sense::hover());
+                    let (row, _) = ui.allocate_exact_size(vec2(self.rail_ui.width, 36.0), Sense::hover());
                     if dragging.as_deref() == Some(id) {
                         continue; // its place, left empty while it follows the pointer
                     }
-                    let tile = Rect::from_center_size(row.center(), Vec2::splat(36.0));
+                    let tile = Rect::from_center_size(column(row), Vec2::splat(36.0));
                     moving |= self.rail_room(ui, r, row, star, still, p);
                     if into.as_deref() == Some(id) {
                         outline(ui, tile, 12.0);
@@ -158,12 +185,18 @@ impl App {
                     let open = self.rail_ui.open.contains(id);
                     let t = if still { open as u8 as f32 } else { ui.ctx().animate_bool_with_time(Id::new(("rail_folder_open", id)), open, 0.2) };
                     let h = 36.0 + t * (12.0 + 46.0 * members.len() as f32);
-                    let (row, _) = ui.allocate_exact_size(vec2(RAIL_W, h), Sense::hover());
+                    let (row, _) = ui.allocate_exact_size(vec2(self.rail_ui.width, h), Sense::hover());
                     if dragging.as_deref() == Some(id) {
                         continue;
                     }
-                    let block = Rect::from_min_size(pos2(row.center().x - 24.0, row.top()), vec2(48.0, h));
-                    let head = Rect::from_center_size(pos2(row.center().x, row.top() + 6.0 * t + 18.0), Vec2::splat(36.0));
+                    let x = column(row).x;
+                    // the open block: 48 around the icon column; with names, the row's width (the name band's)
+                    let block = if self.rail_ui.named() {
+                        Rect::from_min_max(pos2(row.left() + 8.0, row.top()), pos2(row.right() - 8.0, row.top() + h))
+                    } else {
+                        Rect::from_min_size(pos2(x - 24.0, row.top()), vec2(48.0, h))
+                    };
+                    let head = Rect::from_center_size(pos2(x, row.top() + 6.0 * t + 18.0), Vec2::splat(36.0));
                     if t > 0.0 {
                         ui.painter().rect_filled(block, radius::SURFACE, p.sidebar_accent.gamma_multiply(t));
                     }
@@ -185,7 +218,7 @@ impl App {
                     inner.set_clip_rect(folder_clip(block, ui.clip_rect()));
                     inner.set_opacity(t);
                     for (k, r) in members.iter().enumerate() {
-                        let tile = Rect::from_center_size(pos2(row.center().x, head.bottom() + 28.0 + 46.0 * k as f32), Vec2::splat(36.0));
+                        let tile = Rect::from_center_size(pos2(x, head.bottom() + 28.0 + 46.0 * k as f32), Vec2::splat(36.0));
                         if dragging.as_deref() == Some(r.room_id.as_str()) {
                             continue;
                         }
@@ -208,11 +241,16 @@ impl App {
     /// One room tile (RailRoom): its icon or marble, the edge marks, its tooltip; a click opens it, a right click is
     /// its menu, a drag moves it. True while its ✻ turns.
     fn rail_room(&mut self, ui: &mut egui::Ui, r: &RoomRef, row: Rect, star: f32, still: bool, p: &Palette) -> bool {
-        let tile = Rect::from_center_size(row.center(), Vec2::splat(36.0));
+        let tile = Rect::from_center_size(column(row), Vec2::splat(36.0));
         let selected = !self.nav.home && self.room_id.as_deref() == Some(&r.room_id);
         let resp = ui.interact(row, Id::new(("rail_room", &r.room_id)), Sense::click_and_drag());
         self.hits.insert(format!("rail_room_{}", r.title), tile);
+        let named = self.rail_ui.named();
         let painter = ui.painter();
+        if named {
+            let strong = r.unread.as_deref() == Some("human") || r.waits > 0;
+            live_ui::rail_name(painter, row, tile, &r.title, strong && !selected, selected, resp.hovered() && self.rail_ui.drag.is_none(), p);
+        }
         if avatar::paint_room(ui.ctx(), painter, tile, &r.title, 11.0, r.icon.map(|v| (r.room_id.as_str(), v))) {
             self.hits.insert("rail_icon".into(), tile);
         }
@@ -226,7 +264,10 @@ impl App {
         }
         let muted = self.notify.muted(&r.room_id);
         let tip = if muted { format!("{}\n{}", live_ui::rail_tip(r), tr("Notificações silenciadas")) } else { live_ui::rail_tip(r) };
-        let resp = if self.rail_ui.drag.is_none() { resp.ds_tip(Tip::stack(&tip).side(Side::Right, 8.0)).on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+        // with its name beside it, a tooltip of the name alone says nothing new
+        let resp = if self.rail_ui.drag.is_none() && named && tip == r.title {
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        } else if self.rail_ui.drag.is_none() { resp.ds_tip(Tip::stack(&tip).side(Side::Right, 8.0)).on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
         if resp.drag_started_by(egui::PointerButton::Primary) {
             self.rail_grab(ui.ctx(), &r.room_id, false, tile);
         }
@@ -279,9 +320,20 @@ impl App {
     /// its colour. A click opens or closes it, a right click is its menu, a drag moves it. True while ✻ turns.
     #[allow(clippy::too_many_arguments)]
     fn rail_folder_head(&mut self, ui: &mut egui::Ui, id: &str, folder: Option<&rail::Folder>, rooms: &[&RoomRef], edge: f32, head: Rect, open: bool, star: f32, p: &Palette) -> bool {
-        let resp = ui.interact(head, Id::new(("rail_folder", id)), Sense::click_and_drag());
+        // with names, the whole row is the head's (its name beside the tile)
+        let named = self.rail_ui.named();
+        let row = Rect::from_min_max(pos2(edge, head.top()), pos2(edge + self.rail_ui.width, head.bottom()));
+        let resp = ui.interact(if named { row } else { head }, Id::new(("rail_folder", id)), Sense::click_and_drag());
         let hover = resp.hovered() && self.rail_ui.drag.is_none();
         let painter = ui.painter();
+        let name = folder_name(folder);
+        let sig = signals(rooms);
+        let selected = !self.nav.home && rooms.iter().any(|r| Some(r.room_id.as_str()) == self.room_id.as_deref());
+        if named {
+            // under the tile; open, its rooms carry their own signals and the block is the highlight
+            let strong = !open && (sig.unread.as_deref() == Some("human") || sig.waits > 0);
+            live_ui::rail_name(painter, row, head, &name, strong, false, hover && !open, p);
+        }
         let fill = match (open, hover) {
             (true, true) => p.sidebar,
             (true, false) => Color32::TRANSPARENT,
@@ -289,9 +341,6 @@ impl App {
             (false, false) => p.sidebar_accent,
         };
         painter.rect_filled(head, 12.0, fill);
-        let name = folder_name(folder);
-        let sig = signals(rooms);
-        let selected = !self.nav.home && rooms.iter().any(|r| Some(r.room_id.as_str()) == self.room_id.as_deref());
         if open {
             let color = rail::tint_color(folder.and_then(|f| f.tint.as_deref())).unwrap_or(p.muted_fg);
             icons::paint(painter, head, Icon::Folder, 20.0, color);
@@ -556,5 +605,19 @@ mod tests {
         // inside a scrolled rail, never past what the rail itself shows
         let scrolled = Rect::from_min_max(pos2(0.0, 150.0), pos2(RAIL_W, 800.0));
         assert_eq!(folder_clip(block, scrolled).top(), 150.0);
+    }
+
+    /// Names on the rail only when chosen and the window holds them beside the sidebar and the room; the tiles stay
+    /// in the icon column either way, so a toggle never moves them.
+    #[test]
+    fn the_wide_rail_needs_the_choice_and_the_room() {
+        assert_eq!(rail_width(false, 2000.0), RAIL_W);
+        assert_eq!(rail_width(true, 2000.0), WIDE_W);
+        assert_eq!(rail_width(true, WIDE_MIN_WINDOW), WIDE_W);
+        assert_eq!(rail_width(true, WIDE_MIN_WINDOW - 1.0), RAIL_W, "a narrow window draws icons");
+        let narrow = Rect::from_min_size(pos2(0.0, 10.0), vec2(RAIL_W, 36.0));
+        let wide = Rect::from_min_size(pos2(0.0, 10.0), vec2(WIDE_W, 36.0));
+        assert_eq!(column(narrow), narrow.center());
+        assert_eq!(column(wide), column(narrow));
     }
 }
