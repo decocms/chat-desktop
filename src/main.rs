@@ -4253,7 +4253,7 @@ impl App {
                     ui.painter().rect_filled(head, radius::MD, p.sidebar_accent);
                 }
                 let icon = self.rooms.iter().find(|x| x.room_id == room.room_id).and_then(|x| x.icon).map(|v| (room.room_id.as_str(), v));
-                // share: copies the room's link (the web's URL)
+                // share (web room-sidebar/RoomShareMenu): a menu with "Copiar link" and "Editar sala"
                 let share = egui::Rect::from_center_size(pos2(r - 16.0, head.center().y), Vec2::splat(28.0));
                 if room.title.is_empty() {
                     let c = skeleton::ink(ui.ctx(), p);
@@ -4267,18 +4267,37 @@ impl App {
                     ui.painter().galley(pos2(l + 40.0, head.center().y - galley.size().y / 2.0), galley, p.foreground);
                 }
                 let s = ui.interact(share, egui::Id::new("room_share"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                let copied_id = egui::Id::new("room_share_copied");
-                let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|t| ui.input(|i| i.time) - t < 1.5);
-                let s = s.ds_tip(Tip::new(i18n::tr(if copied { "Link copiado" } else { "Copiar link da sala" })).keep_on_click());
-                if s.hovered() {
-                    ui.painter().rect_filled(share, radius::SM, p.muted);
+                self.hits.insert("room_share".into(), share);
+                let open = ds::menu::is_open(ui.ctx(), s.id);
+                let s = s.ds_tip(Tip::new(i18n::tr("Compartilhar sala")));
+                if s.hovered() || open {
+                    ui.painter().rect_filled(share, radius::SM, p.sidebar_accent);
                 }
-                icons::paint(ui.painter(), share, Icon::Share, 16.0, if s.hovered() { p.foreground } else { p.muted_fg });
-                if s.clicked() {
-                    ui.ctx().copy_text(format!("{}/b/{}", jobs::origin(), room.room_id));
-                    let now = ui.input(|i| i.time);
-                    ui.ctx().data_mut(|d| d.insert_temp(copied_id, now));
-                } else if h.clicked() {
+                icons::paint(ui.painter(), share, Icon::Link, 16.0, if s.hovered() || open { p.foreground } else { p.muted_fg });
+                let copied_id = egui::Id::new("room_share_copied");
+                let now = ui.input(|i| i.time);
+                let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|t| room_menu::share_copied(now - t));
+                if copied {
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                let held = self.room_menu.hold.as_ref().is_some_and(|(k, _)| k == "share");
+                let mut edit = false;
+                ds::menu::Dropdown::new(&s).align(ds::float::Align::End).width(192.0).open(held).show(|m| {
+                    let (icon, label) = room_menu::share_copy_item(copied);
+                    let c = m.item(ds::menu::Item::new(i18n::tr(label)).icon(icon).keep_open());
+                    self.hits.insert("room_share_copy".into(), c.rect);
+                    if c.clicked() {
+                        m.ctx().copy_text(room_menu::room_link(&jobs::origin(), &room.room_id));
+                        m.ctx().data_mut(|d| d.insert_temp(copied_id, now));
+                    }
+                    let e = m.item(ds::menu::Item::new(i18n::tr("Editar sala")).icon(Icon::Pencil));
+                    self.hits.insert("room_share_edit".into(), e.rect);
+                    edit = e.clicked();
+                });
+                if edit {
+                    let id = room.room_id.clone();
+                    self.ask_edit(&id);
+                } else if h.clicked() && !s.clicked() {
                     self.go(View::Main);
                 }
                 ui.painter().rect_filled(egui::Rect::from_min_max(pos2(full.left(), full.top() + 51.0), pos2(full.right(), full.top() + 52.0)), 0.0, p.border);

@@ -55,7 +55,6 @@ pub enum Icon {
     MoreH,
     Flag,
     Bell,
-    Share,
     /// The web's chevron-selector-vertical (a picker's ⌃⌄).
     ChevronsUpDown,
     /// The Tema control: automatic (contrast), light (sun), dark (moon).
@@ -321,16 +320,6 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             arc(4.0, 4.0, 2.0, 180.0, 270.0);
             line(&[(4.0, 2.0), (14.0, 2.0)]);
             arc(14.0, 4.0, 2.0, 270.0, 360.0);
-        }
-        Icon::Share => {
-            // lucide share: an open box, an arrow up out of it
-            line(&[(4.0, 12.0), (4.0, 20.0)]);
-            arc(6.0, 20.0, 2.0, 90.0, 180.0);
-            line(&[(6.0, 22.0), (18.0, 22.0)]);
-            arc(18.0, 20.0, 2.0, 0.0, 90.0);
-            line(&[(20.0, 20.0), (20.0, 12.0)]);
-            line(&[(16.0, 6.0), (12.0, 2.0), (8.0, 6.0)]);
-            line(&[(12.0, 2.0), (12.0, 15.0)]);
         }
         Icon::Pin => {
             // the web's pin-02: lucide's pin turned 45° (head up-right, needle down-left)
