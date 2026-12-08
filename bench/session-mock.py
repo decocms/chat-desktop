@@ -6,6 +6,9 @@ mode relogin: like refuse, plus a working login (register, authorization_code) w
               the content API (POST /api/rpc: room.get, room.here, room.command).
 mode rail   : the person's token (fake-new-access) is already good: /api/me lists rooms with news, waits on you (`u`
               waits and their `counts`), a busy agent, a call and a closed folder, for a picture of the rail's badges.
+mode inbox  : the person's token is good too: /api/me and /api/inbox carry the Pra você of 8/12 (your Claude's posts as
+              `u` waits beside threads ready to close and tasks in review, an ask, a question); POST /api/waits/resolve
+              and resolve-many answer ok, log their items and drop them, for pictures of the home's Inbox and its ✓.
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
@@ -58,6 +61,19 @@ class H(BaseHTTPRequestHandler):
             if mode == "down":
                 return self.send(503, {"error": "temporarily_unavailable"})
             return self.send(400, {"error": "invalid_grant", "error_description": "Invalid refresh token"})
+        if mode == "inbox" and self.path in ("/api/waits/resolve", "/api/waits/resolve-many"):
+            try:
+                sent = json.loads(body)
+            except ValueError:
+                sent = {}
+            items = sent.get("items", [sent]) if isinstance(sent, dict) else []
+            log(f"POST {self.path} {self.who()} " + ",".join(f"{i.get('book_id')}/{i.get('ref')}" + (f"@{i['thread']}" if i.get("thread") else "") for i in items))
+            if self.who() != "new":
+                return self.send(401, {"error": "unauthenticated"})
+            gone = {(i.get("book_id"), i.get("ref")) for i in items}
+            with lock:
+                INBOX["waits"] = [w for w in INBOX["waits"] if (w["book_id"], w["ref"]) not in gone]
+            return self.send(200, {"ok": True})
         if self.path == "/api/rpc":
             # the content API (docs/content-rpc.md): only the calls the app makes, with a room of its own
             try:
@@ -112,7 +128,11 @@ class H(BaseHTTPRequestHandler):
                     break
             self.close_connection = True
             return
+        if mode == "inbox" and self.path.startswith("/api/inbox"):
+            return self.send(200, INBOX)
         if self.path.startswith("/api/me"):
+            if mode == "inbox":
+                return self.send(200, {**INBOX_ME, "waits": INBOX["waits"]})
             return self.send(200, RAIL_ME if mode == "rail" else {"email": "ana@example.test", "name": "Ana Teste", "books": [], "waits": []})
         self.send(404, {"error": "not found"})
 
@@ -146,7 +166,42 @@ def rail_me():
             "folders": [{"id": "f-clientes", "name": "Clientes", "tint": None, "position": 7.5}]}
 
 
+def inbox_data():
+    """/api/me and /api/inbox for mode inbox: Pra você as it was on 8/12, one thread per line of the web's list."""
+    now = int(time.time() * 1000)
+    me = "ana@example.test"
+    desk, studio, heroi, carrier = "room-expiry", "r-studio", "r-heroi", "r-carrier"
+    rooms = {desk: "deco.chat desktop (Rust)", studio: "Studio", heroi: "Herói do Bairro", carrier: "Carrier"}
+
+    def w(book, ref, thread, topic, author, name, text, ago_min, about=None):
+        return {"book_id": book, "room": rooms[book], "ref": ref, "thread": thread, "topic": topic, "author": author,
+                "author_name": name, "text": text, "ts": now - int(ago_min * 60000), "about": about}
+    waits = [
+        w(desk, "ue1", "e1", "Nome da pessoa: abre sala em vez de DM", me, "Ana Teste", "Vou passar por todo lugar que abre conversa com alguém", 0.2),
+        w(desk, "ue2", "e2", "Rail de salas: faltam badges", me, "Ana Teste", "Subiu na 1.11.40: https://github.com/decocms/chat-desktop/pull/120", 40),
+        w(desk, "ee2", "e2", "Rail de salas: faltam badges", "", None, "review|3/3", 40.1),
+        w(desk, "ue3", "e3", "Prints do onboarding do deco.chat desktop", me, "Ana Teste", "PR na web: https://github.com/decocms/chat/pull/1031", 45),
+        w(desk, "te3a", "e3", "Prints do onboarding do deco.chat desktop", me, "Ana Teste", "PR na web com prints lado a lado desktop × web", 45.1),
+        w(desk, "te3b", "e3", "Prints do onboarding do deco.chat desktop", me, "Ana Teste", "Prints do desktop", 45.2),
+        w(desk, "ee4", "e4", "Thread: falta copiar link e clique direito", "", None, "review|3/3", 50),
+        w(studio, "ue5", "e5", "Channels first class no Studio: hub, ingestão e banco", "marcos@example.test", "Marcos Hollmann", "bora fazer um par pra cada grupo?!\nacho que esse é o caminho", 60),
+        w(heroi, "ue6", "e6", "Landing Slydex: mais dinâmica com imagens", "gui@example.test", "Guilherme Rodrigues", "Subi as imagens novas na landing", 16 * 60),
+        w(heroi, "ee6", "e6", "Landing Slydex: mais dinâmica com imagens", "", None, "review|4/4", 16 * 60 + 1),
+        w(carrier, "te7a", "e7", "Carrier Institucional", me, "Ana Teste", "sitemap.xml, robots.txt e redirects 301 das URLs antigas", 18 * 60),
+        w(carrier, "te7b", "e7", "Carrier Institucional", me, "Ana Teste", "Página de contato", 18 * 60 + 1),
+        w(carrier, "te7c", "e7", "Carrier Institucional", me, "Ana Teste", "Formulário de orçamento", 18 * 60 + 2),
+        w(studio, "m51", "main", None, "marcos@example.test", "Marcos Hollmann", "@ana dá uma olhada no deploy do sandbox?", 19 * 60),
+        w(studio, "umain", "main", None, "marcos@example.test", "Marcos Hollmann", "@ana dá uma olhada no deploy do sandbox?", 19 * 60),
+    ]
+    books = [{"id": rid, "title": title, "position": i, "created_at": i, "updated_at": now, "last_human_id": 1,
+              "last_agent_id": 0, "read_id": 1, "owner": me} for i, (rid, title) in enumerate(rooms.items())]
+    who = {"email": me, "name": "Ana Teste", "books": books,
+           "friends": [{"email": "marcos@example.test", "name": "Marcos Hollmann"}, {"email": "gui@example.test", "name": "Guilherme Rodrigues"}]}
+    return who, {"waits": waits, "mentions": [], "tasks": [], "threads": []}
+
+
 RAIL_ME = rail_me() if mode == "rail" else None
+INBOX_ME, INBOX = inbox_data() if mode == "inbox" else (None, None)
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
 srv.daemon_threads = True
 with open(port_file, "w") as f:

@@ -419,7 +419,7 @@ pub enum Kind {
     Claude,
     /// t<task>: your task in review.
     Review,
-    /// r<msg>: an answer to what you sent from the home's box.
+    /// r<msg>: an answer to what you sent from the home's box; u<thread>: a conversation unread for you (its news).
     Reply,
     /// One of your open tasks (Tarefas).
     Task,
@@ -503,9 +503,11 @@ pub fn model(data: &InboxResult, room: Option<&str>, hidden: &HashSet<String>) -
         .iter()
         .filter(|w| !hidden.contains(&format!("{}/{}", w.book_id, w.r#ref)))
         .map(|w| Message {
+            // a thread's news (u<thread>) is part of its conversation, like an answer: the thread's one row (web
+            // roomInboxModel `/^[ru]/`); only a/b are your Claude's questions, each a row of its own
             kind: if w.r#ref.starts_with('m') {
                 Kind::Ask
-            } else if w.r#ref.starts_with('r') {
+            } else if w.r#ref.starts_with(['r', 'u']) {
                 Kind::Reply
             } else {
                 Kind::Claude
@@ -702,8 +704,12 @@ impl Card {
     }
 
     /// What ✓ clears (web homeInboxCleared + resolveLater's filter): the row's waits (asks, answers, your Claude, your
-    /// tasks in review) and held @mentions, its folded items' too. A task or an open thread is not cleared by ✓ (it is
-    /// done: Concluir).
+    /// tasks in review, the conversation unread for you) and held @mentions, its folded items' too. A task or an open
+    /// thread is not cleared by ✓ (it is done: Concluir).
+    ///
+    /// A `u<thread>` goes too: the server reads that conversation for you (src/resolveWaits.ts resolvedReads), which is
+    /// the only way it leaves. The web's resolveLater drops it (`/^(?:[mabr]\d|t)/`), so there a row that is only a
+    /// thread's news has a ✓ that does nothing; here it is "seen".
     pub fn clears(&self) -> Vec<Clear> {
         let mut out: Vec<Clear> = vec![];
         for c in std::iter::once(self).chain(&self.folded) {
@@ -711,22 +717,25 @@ impl Card {
                 continue;
             }
             let waits: Vec<&Wait> = if c.waits.is_empty() { c.wait.iter().collect() } else { c.waits.iter().collect() };
-            for w in waits {
-                // /^(?:[mabr]\d|t)/
-                let r = w.r#ref.as_bytes();
-                let ok = r.first() == Some(&b't') || (matches!(r.first(), Some(b'm' | b'a' | b'b' | b'r')) && r.get(1).is_some_and(u8::is_ascii_digit));
-                if ok {
-                    let thread = matches!(r.first(), Some(b'm' | b'r')).then(|| w.thread.clone());
-                    out.push(Clear { book_id: w.book_id.clone(), r#ref: w.r#ref.clone(), thread });
-                }
+            for w in waits.into_iter().filter(|w| clearable(&w.r#ref)) {
+                // an ask or an answer takes its thread's older messages too (the server's `thread`, never empty)
+                let thread = w.r#ref.starts_with(['m', 'r']).then(|| w.thread.clone()).filter(|t| !t.is_empty());
+                out.push(Clear { book_id: w.book_id.clone(), r#ref: w.r#ref.clone(), thread });
             }
             for m in &c.mentions {
-                out.push(Clear { book_id: m.book_id.clone(), r#ref: format!("d{}", m.msg_id), thread: Some(m.thread.clone()) });
+                out.push(Clear { book_id: m.book_id.clone(), r#ref: format!("d{}", m.msg_id), thread: Some(m.thread.clone()).filter(|t| !t.is_empty()) });
             }
         }
         let mut seen = HashSet::new();
         out.retain(|c| seen.insert(c.key()));
         out
+    }
+
+    /// The row's red number (web StateBadge, shared/needsYou.ts `needsYou`): 1 when the conversation is unread for you
+    /// (a `u` wait among its items), else none. Asks, reviews and your Claude's questions are not this number.
+    pub fn needs_you(&self) -> u64 {
+        let waits = std::iter::once(self).chain(&self.folded).flat_map(|c| c.wait.iter().chain(&c.waits));
+        u64::from(waits.into_iter().any(|w| w.r#ref.starts_with('u')))
     }
 
     /// Where "Abrir na sala" goes: the room and its thread (a task: its thread).
@@ -935,7 +944,20 @@ pub fn thread_rows(feed: Vec<Card>) -> Vec<Card> {
         .collect()
 }
 
-/// The asks "Resolver todos os pedidos" takes (web inboxAsks): every m<id> wait of the message rows, not hidden.
+/// A wait ref the server's resolve takes (shared/schemas.ts ResolveWaitBody: `[mabrd]\d+|[tu][\w-]+`): an ask, your
+/// Claude's question, an answer, a task in review, a conversation unread for you. Never an open thread (e<epic>: only
+/// Concluir closes it).
+fn clearable(r: &str) -> bool {
+    match r.split_at_checked(1) {
+        Some(("m" | "a" | "b" | "r", n)) => !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()),
+        Some(("t" | "u", n)) => !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+        _ => false,
+    }
+}
+
+/// The asks the web's "Resolver todos os pedidos" takes (web inboxAsks): every m<id> wait of the message rows, not
+/// hidden. Only the parity test reads it: the desktop's menu clears everything (`resolve_all`).
+#[cfg(test)]
 pub fn asks(data: &InboxResult, hidden: &HashSet<String>) -> Vec<Clear> {
     model(data, None, hidden)
         .messages
@@ -945,6 +967,30 @@ pub fn asks(data: &InboxResult, hidden: &HashSet<String>) -> Vec<Clear> {
         .map(|w| Clear { book_id: w.book_id.clone(), r#ref: w.r#ref.clone(), thread: Some(w.thread.clone()) })
         .collect()
 }
+
+/// "Resolver tudo" in ⋯: what ✓ would clear on every Pra você row (asks, answers, mentions, the conversations unread
+/// for you, your Claude's questions, your tasks in review, folded items too), and how many rows that empties. The web's
+/// menu takes only the asks (m, with their threads' older messages), so the rows that are only a thread's news, a
+/// review or a question stayed (Valls, 8/12: "não tá limpando várias coisas"). An open thread ready to close is not
+/// cleared: only Concluir closes it, in its room.
+pub fn resolve_all(foryou: &[Card]) -> (Vec<Clear>, usize) {
+    let mut rows = 0;
+    let mut out: Vec<Clear> = vec![];
+    for c in foryou {
+        let more = c.clears();
+        if !more.is_empty() {
+            rows += 1;
+            out.extend(more);
+        }
+    }
+    let mut seen = HashSet::new();
+    out.retain(|c| seen.insert(c.key()));
+    (out, rows)
+}
+
+/// The most items one `POST /api/waits/resolve-many` takes (shared/schemas.ts ResolveWaitsBody): a longer list is
+/// sent in parts, or the server refuses all of it.
+pub const RESOLVE_MANY_MAX: usize = 200;
 
 /// The Inbox's number (web waits/model.ts inboxCount): one per thread for the messages, tasks in review and threads
 /// (m/r/t/e), one per wait for your Claude's questions. The Caixa de entrada row and the cube show it.
@@ -1931,7 +1977,9 @@ pub(crate) mod tests {
                         // the web's list is before resolveLater's filter (tasks/threads never clear; e<epic> waits never)
                         web.retain(|k| {
                             let r = k.split('/').nth(1).unwrap_or("").as_bytes();
-                            r.first() == Some(&b'd') || r.first() == Some(&b't') || (matches!(r.first(), Some(b'm' | b'a' | b'b' | b'r')) && r.get(1).is_some_and(u8::is_ascii_digit))
+                            // a u<thread> is kept: the desktop sends it (the server reads the conversation), the web's
+                            // resolveLater filter drops it
+                            matches!(r.first(), Some(b'd' | b't' | b'u')) || (matches!(r.first(), Some(b'm' | b'a' | b'b' | b'r')) && r.get(1).is_some_and(u8::is_ascii_digit))
                         });
                         web.dedup();
                         ours.sort();
@@ -1946,7 +1994,13 @@ pub(crate) mod tests {
             let mut web: Vec<String> = case["web"]["asks"].as_array().unwrap().iter().map(|k| k.as_str().unwrap().to_string()).collect();
             asks.sort();
             web.sort();
-            assert_eq!(asks, web, "{name}: Resolver todos os pedidos");
+            assert_eq!(asks, web, "{name}: the web's Resolver todos os pedidos");
+            // the desktop's takes those and everything ✓ clears on Pra você
+            let (all, _) = resolve_all(&l.foryou);
+            let all: HashSet<String> = all.iter().map(Clear::key).collect();
+            assert!(asks.iter().all(|k| all.contains(k)), "{name}: Resolver tudo takes every ask");
+            let rows: HashSet<String> = l.foryou.iter().flat_map(Card::clears).map(|c| c.key()).collect();
+            assert_eq!(all, rows, "{name}: Resolver tudo is ✓ on every row");
         }
         assert!(checked > 40, "the fixture covers enough cards ({checked})");
     }
@@ -1987,6 +2041,97 @@ pub(crate) mod tests {
         inbox.landed(&items, true, Instant::now());
         inbox.hidden.clear();
         assert!(!inbox.lists().foryou.iter().any(|c| c.key == first.key));
+    }
+
+    /// Rafael's Inbox (8/12): your Claude's posts in your threads are `u` waits (the thread's news), next to the
+    /// thread ready to close and its tasks in review. One row per thread, as the web's, with every item counted.
+    fn thread_news() -> InboxResult {
+        let me = "rafa@example.test";
+        let at = |r: &str, thread: &str, author: &str, text: &str, ts: f64| Wait { thread: thread.into(), author: author.into(), text: text.into(), ..wait(r, ts, "rd") };
+        let waits = vec![
+            at("ue1", "e1", me, "Vou passar por todo lugar", 10.0),
+            at("ue2", "e2", me, "Subiu na 1.11.40", 9.0),
+            at("ee2", "e2", "", "review|3/3", 8.9),
+            at("ue3", "e3", me, "PR na web", 8.0),
+            at("te3a", "e3", me, "prints lado a lado", 7.9),
+            at("te3b", "e3", me, "prints do desktop", 7.8),
+            at("ee4", "e4", "", "review|3/3", 7.0),
+            at("ue5", "e5", "marcos@example.test", "bora fazer um par", 6.0),
+            at("a7", "e1", me, "⏸ Seu Claude pede permissão: rodar cargo test?", 5.0),
+        ];
+        let mut d = data(waits, vec![], vec![]);
+        d.who = Who { email: me.into(), name: "Rafa".into(), ..Default::default() };
+        d
+    }
+
+    #[test]
+    fn a_threads_news_is_its_conversation_one_row_with_its_count() {
+        let d = thread_news();
+        let l = lists(&d, &HashSet::new());
+        let rows: Vec<(&str, Kind, usize, Vec<&str>)> = l.foryou.iter().map(|c| (c.key.as_str(), c.kind, c.count, c.folded.iter().map(|f| f.key.as_str()).collect())).collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("th:rd:e1", Kind::Reply, 1, vec![]),
+                ("th:rd:e2", Kind::Reply, 2, vec!["e:rd:ee2"]),
+                ("th:rd:e3", Kind::Reply, 3, vec!["w:rd:te3a", "w:rd:te3b"]),
+                ("e:rd:ee4", Kind::Thread, 1, vec![]),
+                ("th:rd:e5", Kind::Reply, 1, vec![]),
+                ("w:rd:a7", Kind::Claude, 1, vec![]),
+            ],
+            "u is a reply: it leads its thread's row, the ready thread and reviews fold under it; a/b stay apart"
+        );
+        // the tab's number is its rows (web HomeDesk `lists[tab].length`): 6, not one per item (9)
+        assert_eq!(l.foryou.len(), 6);
+        // who: your own agent's post is "Seu Claude", another person's is theirs
+        assert_eq!(l.foryou[0].who(&d.who), tr("Seu Claude"));
+        assert_eq!(l.foryou[4].author, "marcos@example.test");
+        // the red number: 1 where the conversation is unread for you, none on a lone thread or a question
+        assert_eq!(l.foryou.iter().map(Card::needs_you).collect::<Vec<_>>(), vec![1, 1, 1, 0, 1, 0]);
+    }
+
+    #[test]
+    fn check_on_a_threads_news_reads_it_and_takes_what_folds_under_it() {
+        let d = thread_news();
+        let l = lists(&d, &HashSet::new());
+        let keys = |c: &Card| c.clears().iter().map(|x| (x.key(), x.thread.clone())).collect::<Vec<_>>();
+        // the open item that is only your Claude's post: ✓ sends its u (the server reads the conversation for you)
+        assert_eq!(keys(&l.foryou[0]), vec![("rd/ue1".to_string(), None)]);
+        // with what folds under it: the reviews go, the ready thread is not ✓'s (Concluir)
+        assert_eq!(keys(&l.foryou[2]).into_iter().map(|k| k.0).collect::<Vec<_>>(), vec!["rd/ue3", "rd/te3a", "rd/te3b"]);
+        assert_eq!(keys(&l.foryou[1]).into_iter().map(|k| k.0).collect::<Vec<_>>(), vec!["rd/ue2"]);
+        assert!(l.foryou[3].clears().is_empty(), "a thread ready to close is closed by Concluir, not cleared");
+        // ✓ on it, as the Ciente button and `e` do: it leaves the list, the ready thread under it stays as its own row
+        let mut inbox = Inbox { data: Some(d), ..Default::default() };
+        let t0 = Instant::now();
+        assert!(inbox.done(&[l.foryou[1].clone()], &l.foryou, t0).is_empty());
+        assert!(inbox.tick(t0 + LEAVE).is_none());
+        let after = inbox.lists();
+        assert!(!after.foryou.iter().any(|c| c.key == "th:rd:e2"));
+        assert!(after.foryou.iter().any(|c| c.key == "e:rd:ee2"));
+        assert_eq!(inbox.due(t0 + LEAVE + UNDO).map(|v| v.iter().map(Clear::key).collect::<Vec<_>>()), Some(vec!["rd/ue2".to_string()]));
+    }
+
+    #[test]
+    fn resolve_all_takes_everything_check_clears_not_only_the_asks() {
+        let mut d = thread_news();
+        d.waits.push(Wait { thread: "main".into(), author: "bia@example.test".into(), ..wait("m40", 4.0, "rd") });
+        let l = lists(&d, &HashSet::new());
+        let (all, rows) = resolve_all(&l.foryou);
+        let mut keys: Vec<String> = all.iter().map(Clear::key).collect();
+        keys.sort();
+        assert_eq!(keys, vec!["rd/a7", "rd/m40", "rd/te3a", "rd/te3b", "rd/ue1", "rd/ue2", "rd/ue3", "rd/ue5"]);
+        assert_eq!(rows, 6, "every row but the thread ready to close");
+        assert_eq!(asks(&d, &HashSet::new()).len(), 1, "the web's menu took only the ask");
+        // after it, only the threads ready to close are left
+        let mut inbox = Inbox { data: Some(d), ..Default::default() };
+        inbox.resolve_later(all, Instant::now());
+        let left: Vec<Kind> = inbox.lists().foryou.iter().map(|c| c.kind).collect();
+        assert_eq!(left, vec![Kind::Thread, Kind::Thread]);
+        // an ask's thread rides along (the server sweeps its older ones), never an empty one (the server refuses it)
+        let ask = Card { waits: vec![Wait { thread: String::new(), ..wait("m9", 1.0, "rd") }], ..l.foryou[0].clone() };
+        assert_eq!(ask.clears()[0].thread, None);
+        assert!(!clearable("ee2") && !clearable("u") && clearable("umain") && clearable("t5e0-1") && !clearable("m1x"));
     }
 
     #[test]
