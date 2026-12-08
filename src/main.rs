@@ -68,6 +68,7 @@ mod room_menu;
 mod rooms;
 mod skeleton;
 mod theme;
+mod thread_menu;
 mod tray;
 mod tray_menu;
 mod update_ui;
@@ -2704,9 +2705,18 @@ enum RowHit {
 /// marked done; a done one (status done or dismissed) opens again as "doing". None for an archived thread: it is in Done
 /// by being archived, and a status does not bring it back.
 fn row_action(e: &InboxLine) -> Option<RowAction> {
-    if !e.done {
+    status_action(e.done, &e.status)
+}
+
+/// The same for the open thread (its title's menu): done as the row says it (archived, or status done or dismissed).
+fn epic_action(e: &Epic) -> Option<RowAction> {
+    status_action(e.archived || matches!(e.status.as_str(), "done" | "dismissed"), &e.status)
+}
+
+fn status_action(done: bool, status: &str) -> Option<RowAction> {
+    if !done {
         Some(RowAction::Done)
-    } else if matches!(e.status.as_str(), "done" | "dismissed") {
+    } else if matches!(status, "done" | "dismissed") {
         Some(RowAction::Reopen)
     } else {
         None
@@ -2736,6 +2746,13 @@ impl RowAction {
     fn label(self) -> &'static str {
         match self {
             RowAction::Done => "Marcar como done",
+            RowAction::Reopen => "Reabrir thread",
+        }
+    }
+    /// Its item in the thread's menu (ThreadMenu.svelte: "Marcar como feita", the row's tooltip says "done").
+    fn menu_label(self) -> &'static str {
+        match self {
+            RowAction::Done => "Marcar como feita",
             RowAction::Reopen => "Reabrir thread",
         }
     }
@@ -2776,7 +2793,7 @@ fn row_check_rect(painter: &egui::Painter, row: egui::Rect, count: &Count) -> eg
 
 /// A thread's row in the room's inbox. Its tooltip (the title) waits 400 ms. On hover its task count (or, without one,
 /// that spot) gives way to ✓ (mark done) or, in Done, to reopen; a click there does not open the thread.
-fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> RowHit {
+fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> (RowHit, egui::Response) {
     let strong = e.unread && !selected;
     let count = row_count(e);
     let signal = if e.done {
@@ -2833,11 +2850,11 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
         }
         hits.entry(if complete { "epic_row_check" } else { "epic_row_action" }.into()).or_insert(b);
         if br.clicked() {
-            return RowHit::Status(e.id.clone(), action);
+            return (RowHit::Status(e.id.clone(), action), resp);
         }
     }
     let resp = resp.ds_tip(Tip::new(&e.title).side(Side::Right, 6.0).max_width(256.0).delay(400));
-    if resp.clicked() { RowHit::Open(e.id.clone()) } else { RowHit::None }
+    (if resp.clicked() { RowHit::Open(e.id.clone()) } else { RowHit::None }, resp)
 }
 
 /// The web's shortAgo (room-sidebar/inbox.ts): agora, 5 min, 2 h, ontem, 3 d; seconds or ms.
@@ -2976,7 +2993,7 @@ fn status_pill(ui: &mut egui::Ui, e: &Epic, hits: &mut Hits, p: &Palette) -> Opt
 
 /// Empty chrome drags the window (the title bar is hidden); a double-click zooms, as macOS title bars do.
 /// Call before the area's widgets: those drawn after it win the pointer.
-pub(crate) fn window_drag(ui: &mut egui::Ui, rect: egui::Rect, id: &str) {
+pub(crate) fn window_drag(ui: &mut egui::Ui, rect: egui::Rect, id: &str) -> egui::Response {
     let r = ui.interact(rect, egui::Id::new(id), Sense::click_and_drag());
     if r.drag_started_by(egui::PointerButton::Primary) {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -2985,6 +3002,7 @@ pub(crate) fn window_drag(ui: &mut egui::Ui, rect: egui::Rect, id: &str) {
         let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
     }
+    r
 }
 
 // ---- the frame ----
@@ -4509,11 +4527,15 @@ impl App {
                         ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, i18n::tr(msg), ds::body(ds::weight::REGULAR), p.muted_fg);
                     }
                     for e in rows {
-                        match inbox_row(ui, e, open.as_deref() == Some(e.id.as_str()), &mut self.hits, p) {
+                        let (hit, resp) = inbox_row(ui, e, open.as_deref() == Some(e.id.as_str()), &mut self.hits, p);
+                        match hit {
                             RowHit::None => {}
                             RowHit::Open(id) => self.go(View::Epic(id)),
                             RowHit::Status(id, action) => self.row_status(&id, action),
                         }
+                        // a right click: the thread's menu at the pointer (web ThreadMenu)
+                        let action = row_action(e);
+                        ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room.room_id, &e.id, action));
                     }
                 });
             });
@@ -4859,6 +4881,12 @@ impl App {
                             let g = ui.fonts_mut(|f| f.layout_job(job));
                             let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                             ui.painter().galley(r.min, g, p.foreground);
+                            // a right click on the title: the thread's menu; a drag still moves the window
+                            let title = window_drag(ui, r, "thread_title");
+                            self.hits.insert("thread_title".into(), r);
+                            if let Some(room) = self.room_id.clone() {
+                                ds::menu::ContextMenu::new(&title).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room, &e.id, epic_action(e)));
+                            }
                             act = status_pill(ui, e, &mut self.hits, p);
                         }
                         None if peer.is_some() => {

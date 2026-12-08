@@ -1,0 +1,92 @@
+//! A thread's menu, as the web's (room-sidebar/ThreadMenu.svelte, Sidebar.svelte): a right click on a thread's row in
+//! the sidebar (or on the open thread's title in the top bar) opens it at the pointer. Copiar link da thread, then
+//! Marcar como feita (Reabrir thread when it is done), then Webhooks, each with the web's icon.
+//!
+//! The link is the web's `threadLink`: `<origin>/b/<room>?t=<thread>` (targetHref). The status item sends the same
+//! `epic.status` as the row's ✓ (`RowAction`). Webhooks: the web opens its HooksDialog over the thread; the desktop has
+//! no such dialog, so it opens the thread in the browser, where its menu has Webhooks.
+
+use crate::ds::menu::{Item, MenuUi};
+use crate::i18n::tr;
+use crate::icons::Icon;
+use crate::person::url_encode;
+use crate::{App, RowAction, jobs, open_url};
+
+/// The menu's width (`w-56`).
+pub const WIDTH: f32 = 224.0;
+
+/// The web's threadLink: the room with `?t=<thread>`, as every link to a thread in the app (targetHref). The main
+/// conversation has no `?t=`.
+pub fn thread_link(origin: &str, room: &str, thread: &str) -> String {
+    let origin = origin.trim_end_matches('/');
+    let room = url_encode(room);
+    if thread.is_empty() || thread == "main" {
+        format!("{origin}/b/{room}")
+    } else {
+        format!("{origin}/b/{room}?t={}", url_encode(thread))
+    }
+}
+
+impl App {
+    /// The thread menu's items (ThreadMenu.svelte), into an open menu. `action`: its status item (none for an archived
+    /// thread, which no status brings back).
+    pub(crate) fn thread_menu_items(&mut self, m: &mut MenuUi, room: &str, epic: &str, action: Option<RowAction>) {
+        let link = m.item(Item::new(tr("Copiar link da thread")).icon(Icon::Link));
+        self.hits.insert("thread_menu_link".into(), link.rect);
+        if link.clicked() {
+            self.copy_thread_link(room, epic);
+        }
+        if let Some(action) = action {
+            let status = m.item(Item::new(tr(action.menu_label())).icon(action.icon()));
+            self.hits.insert("thread_menu_status".into(), status.rect);
+            if status.clicked() {
+                self.row_status(epic, action);
+            }
+        }
+        let hooks = m.item(Item::new(tr("Webhooks")).icon(Icon::Link));
+        self.hits.insert("thread_menu_hooks".into(), hooks.rect);
+        if hooks.clicked() {
+            self.open_thread_hooks(room, epic);
+        }
+    }
+
+    /// "Copiar link da thread": the web's link on the clipboard, and the foot's pill says so.
+    pub(crate) fn copy_thread_link(&mut self, room: &str, epic: &str) {
+        let link = thread_link(&jobs::origin(), room, epic);
+        let ok = arboard::Clipboard::new().and_then(|mut c| c.set_text(link)).is_ok();
+        self.say(tr(if ok { "Link copiado" } else { "Não consegui copiar o link." }));
+    }
+
+    /// "Webhooks": the thread in the browser, where its menu opens the web's HooksDialog (no such dialog here).
+    fn open_thread_hooks(&mut self, room: &str, epic: &str) {
+        let ok = open_url(&thread_link(&jobs::origin(), room, epic)).is_ok();
+        self.say(tr(if ok { "Webhooks abrem no navegador" } else { "Não deu pra abrir o navegador." }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::thread_link;
+    use crate::api::Epic;
+    use crate::{RowAction, epic_action};
+    use serde_json::json;
+
+    #[test]
+    fn the_link_is_the_webs_thread_link() {
+        assert_eq!(thread_link("https://chat.decocms.com", "e557920a4fe6", "be7c4b3e"), "https://chat.decocms.com/b/e557920a4fe6?t=be7c4b3e");
+        assert_eq!(thread_link("https://chat.decocms.com/", "e557920a4fe6", "main"), "https://chat.decocms.com/b/e557920a4fe6");
+        assert_eq!(thread_link("http://127.0.0.1:8811", "r1", ""), "http://127.0.0.1:8811/b/r1");
+        assert_eq!(thread_link("https://c.x", "r1", "a b"), "https://c.x/b/r1?t=a%20b");
+    }
+
+    #[test]
+    fn the_status_item_is_the_webs() {
+        let epic = |status: &str, archived: bool| -> Epic { serde_json::from_value(json!({"id": "e1", "title": "t", "status": status, "archived": archived})).unwrap() };
+        assert_eq!(epic_action(&epic("doing", false)), Some(RowAction::Done));
+        assert_eq!(epic_action(&epic("", false)), Some(RowAction::Done));
+        assert_eq!(epic_action(&epic("done", false)), Some(RowAction::Reopen));
+        assert_eq!(epic_action(&epic("dismissed", true)), Some(RowAction::Reopen));
+        assert_eq!(epic_action(&epic("doing", true)), None, "archived: no status brings it back");
+        assert_eq!((RowAction::Done.menu_label(), RowAction::Reopen.menu_label()), ("Marcar como feita", "Reabrir thread"));
+    }
+}

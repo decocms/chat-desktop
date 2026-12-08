@@ -1832,7 +1832,8 @@ impl App {
         (resp.clicked(), clicked)
     }
 
-    /// The ⋮ of the room bar (web data-desktop-more): the panes that aren't buttons in the bar. Here: Arquivos.
+    /// The ⋮ of the room bar (web data-desktop-more): the panes that aren't buttons in the bar (Arquivos, Fixados,
+    /// Decisões, Lembretes) and, in a thread, Copiar link da thread.
     pub(crate) fn more_menu(&mut self, ui: &egui::Ui, anchor: egui::Rect, _p: &Palette) {
         if !self.nav.more {
             return;
@@ -1850,6 +1851,15 @@ impl App {
                 if resp.clicked() {
                     self.show_doc = true;
                     self.nav.side = Some(side);
+                }
+            }
+            // in a thread: its link, as the thread's menu copies it (thread_menu.rs)
+            if let (View::Epic(epic), Some(room)) = (self.view.clone(), self.room_id.clone()) {
+                m.separator();
+                let resp = m.item(Item::new(tr("Copiar link da thread")).icon(Icon::Link));
+                self.hits.insert("more_thread_link".into(), resp.rect);
+                if resp.clicked() {
+                    self.copy_thread_link(&room, &epic);
                 }
             }
         });
