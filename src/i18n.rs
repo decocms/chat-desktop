@@ -742,6 +742,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Tela compartilhada", "Shared screen"),
     ("Carregando a tela…", "Loading the screen…"),
     ("Ninguém está compartilhando a tela.", "Nobody is sharing a screen."),
+    // a DM's call ringing you (web features/call/IncomingCall.svelte, chat/CallLine.svelte; "Recusar" is People's)
+    ("Atender", "Answer"),
+    ("Ligando…", "Calling…"),
+    ("Ligando para você…", "Calling you…"),
     // a mention's card (decocms/chat web/features/profile/copy.ts)
     ("Tokens gastos", "Tokens spent"),
     ("Deploys", "Deploys"),

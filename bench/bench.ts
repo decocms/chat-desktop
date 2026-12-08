@@ -905,15 +905,6 @@ CHECKS.push(
   W("write_react", "Toolbar 👍 reacts to a message as you", { seed: own,
     web: async (page, c) => (await hoverMsg(page, c.id), msgEl(page, c.id).locator('[data-quick-react="👍"]').first().click()),
     verify: async (c) => { const m = await msgOf(c.id); return [reacted(m, "👍"), `reactions ${JSON.stringify(m?.reactions ?? {})}`]; } }),
-  W("write_react_pinned", "A click on a message pins its toolbar: 👍 still reacts after the pointer leaves it", { seed: own,
-    web: async (page, c) => {
-      await msgEl(page, c.id).waitFor({ timeout: 15000 });
-      await msgEl(page, c.id).click({ position: { x: 4, y: 4 } });
-      await page.locator("[data-composer-field]").first().hover();
-      await page.waitForTimeout(300);
-      await msgEl(page, c.id).locator('[data-quick-react="👍"]').first().click();
-    },
-    verify: async (c) => { const m = await msgOf(c.id); return [reacted(m, "👍"), `reactions ${JSON.stringify(m?.reactions ?? {})}`]; } }),
   W("write_react_picker", "The toolbar's emoji picker reacts with any emoji", { seed: own,
     web: async (page, c) => {
       await hoverMsg(page, c.id);

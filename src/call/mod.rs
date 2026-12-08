@@ -4,7 +4,8 @@
 //! and the call's commands (`call.mute`, `call.beat` every 30 s, `call.usage`, `call.leave`) as `room.command`.
 //!
 //! - this file: what is always built (no libwebrtc): the `call` event read leniently, the view the UI draws, the web's
-//!   `planTracks` and `withDtx`, and who may join (`/api/me` flags `calls`, or `DECO_CALLS=1` in a scripted run);
+//!   `planTracks` and `withDtx`, who may join (`/api/me` flags `calls`, or `DECO_CALLS=1` in a scripted run), and a
+//!   DM's call ringing you (ring.ts);
 //! - `api.rs`: the call routes and commands as the person (person.rs: one token store, a 401 renewed and retried);
 //! - `hub.rs`: the call of the app (one at a time, it outlives the room on screen) and its state machine, a port of
 //!   session.ts's join/push/sync/leave, generic over the media engine so tests run it without libwebrtc;
@@ -232,6 +233,37 @@ pub fn allowed(me: &Value, scripted: bool) -> bool {
 /// The app can join a call itself (built with the `calls` feature); without it a join opens the room in the browser.
 pub const NATIVE: bool = cfg!(feature = "calls");
 
+/// A DM's call ringing me (web/features/call/ring.ts `IncomingRing`), from `/realtime`'s `ring` notice (decocms/chat
+/// src/book.ts ringStart: the server rings the other person by itself when a DM's call starts, for RING_MS = 30 s).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ring {
+    pub book: String,
+    pub from: String,
+    /// The caller's name (the email's name when the notice has none).
+    pub name: String,
+    /// When it stops ringing (ms).
+    pub until: i64,
+}
+
+/// The ring's chime again while it rings (ring.ts RING_REPEAT_MS).
+pub const RING_REPEAT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// ring.ts `ringNotice`: a notice with `from` and an `until` still ahead starts a ring (one at a time, the newest
+/// wins); any other notice is that room's ring stopping (declined, answered, hung up, out of time), and only its.
+pub fn ring_notice(ring: &mut Option<Ring>, notice: &Value, now_ms: i64) {
+    let book = notice["book"].as_str().unwrap_or("");
+    let from = notice["from"].as_str().filter(|f| !f.is_empty());
+    let until = notice["until"].as_f64().map(|u| u as i64).filter(|u| *u > now_ms);
+    match (from, until) {
+        (Some(from), Some(until)) if !book.is_empty() => {
+            let name = notice["name"].as_str().filter(|n| !n.is_empty()).unwrap_or_else(|| from.split('@').next().unwrap_or(from));
+            *ring = Some(Ring { book: book.into(), from: from.into(), name: name.into(), until });
+        }
+        _ if ring.as_ref().is_some_and(|r| r.book == book) => *ring = None,
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,6 +341,27 @@ mod tests {
         assert_eq!(with_dtx("a=fmtp:111 useinbandfec=1\nx"), "a=fmtp:111 useinbandfec=1;usedtx=1\nx");
         assert_eq!(with_dtx("a=fmtp:111 useinbandfec=1"), "a=fmtp:111 useinbandfec=1;usedtx=1");
         assert_eq!(with_dtx("a=fmtp:x1 useinbandfec=1"), "a=fmtp:x1 useinbandfec=1", "not a payload type");
+    }
+
+    #[test]
+    fn rings_as_the_web() {
+        let now = 1_000_000;
+        let mut ring = None;
+        ring_notice(&mut ring, &json!({"t": "ring", "book": "dm1", "from": "bia@x.test", "until": now + 30_000, "name": "Bia", "avatar": 3}), now);
+        assert_eq!(ring, Some(Ring { book: "dm1".into(), from: "bia@x.test".into(), name: "Bia".into(), until: now + 30_000 }));
+        // the newest wins; no name: the email's
+        ring_notice(&mut ring, &json!({"t": "ring", "book": "dm2", "from": "caio@x.test", "until": now + 30_000, "avatar": null}), now);
+        assert_eq!((ring.as_ref().unwrap().book.as_str(), ring.as_ref().unwrap().name.as_str()), ("dm2", "caio"));
+        // another room's stop leaves it; its own ends it
+        ring_notice(&mut ring, &json!({"t": "ring", "book": "dm1"}), now);
+        assert_eq!(ring.as_ref().unwrap().book, "dm2");
+        ring_notice(&mut ring, &json!({"t": "ring", "book": "dm2"}), now);
+        assert!(ring.is_none());
+        // a ring whose time is over, or without one, starts nothing
+        ring_notice(&mut ring, &json!({"t": "ring", "book": "dm3", "from": "a@x.test", "until": now}), now);
+        ring_notice(&mut ring, &json!({"t": "ring", "book": "dm3", "from": "a@x.test"}), now);
+        ring_notice(&mut ring, &json!({"t": "ring", "from": "a@x.test", "until": now + 1}), now);
+        assert!(ring.is_none());
     }
 
     #[test]

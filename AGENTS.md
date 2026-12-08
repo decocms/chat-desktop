@@ -50,7 +50,8 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   one; it needs a token there that may dispatch on this repo (not set up: the schedule alone is enough).
   `main` has no branch protection; if it gets one, the bot's commit needs a bypass (or the run fails at the push).
 - By hand: Actions → Release → Run workflow. `dry_run` (default on) only builds: the files are in the run's artifacts
-  (`app-<system>`). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
+  (`app-<system>`); `calls` on with it builds with `--features calls` (a private build to try calls, never a
+  release). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
   files (release.yml, `scripts/bins.ts`, `scripts/plan.ts` and their tests, bundle.sh, package.sh, the .wxs) or
   `Cargo.toml` (a version bump) runs it as a dry run; its plan also prints what the schedule would do now.
 - How people get it: decocms/chat's `/api/tray/latest` (5-minute edge cache) answers the newest of this repo's
@@ -467,8 +468,8 @@ In this repo:
   (NSDockTile, set only when it changes): the cube's red number (every /api/me wait, the web tab title's `(N)`), else "•"
   while a rail room has news from people (not the open room, not a muted one). What alerts is the web's
   (notifications/policy.ts) and the server's pushes (src/book.ts `notify`): never your own lines, quiet lines or an agent's
-  line not for you. The open room's lines → a banner while the window is not focused; focused, the chime (NSSound "Glass")
-  when the line is in another thread or names you. A new /api/me wait (m ask, a/b your agent, r answer to your Home ask,
+  line not for you. The open room's lines → a banner while the window is not focused; focused, the chime (NSSound "Glass";
+  Windows MessageBeep's Asterisk, Linux `canberra-gtk-play -i message-new-instant` when installed) when the line is in another thread or names you. A new /api/me wait (m ask, a/b your agent, r answer to your Home ask,
   t task to review; e… open threads are not news) and `/realtime` `alert {book}` (a mention or DM in a room you don't have
   open) → a banner unless you look at that very thread (then the chime); an alert takes its words from a new wait or the
   room's warm state, else "Nova mensagem pra você" after 2.5 s. Each message once (room + id); what was there at launch,
@@ -721,9 +722,20 @@ In this repo:
   them, "Entrar na call: …" / "Voltar para a call"), the sidebar's "Na call · n" row with faces and "Entrar na call"
   above the threads (not in a DM), and the panel over the foot (Na call / Conectando… / Reconectando…, where, Sair da
   call, the microphone, the monitor while someone shares, who is in it), or what ended the call. Built without the
-  feature, a join opens the room in the browser. Quitting hangs up (3 s at most).
-  `DECO_CALL_DEMO=joining|in|muted|reconnecting|mic|failed|dropped|screen` draws a call with no call (screenshots;
-  `screen`: ana's screen, a still slide, in the pane of the room open). `deco-chat-desktop call-engine` builds an SFU-shaped PeerConnection and prints its
+  feature, a join opens the room in the browser. Quitting hangs up (3 s at most). Ringing (web ring.ts,
+  IncomingCall.svelte, CallLine.svelte): the server rings the
+  other person of a DM by itself when its call starts (src/book.ts ringStart, 30 s); `/realtime` `ring {book, from?,
+  until?, name?}` (no `from` = that room stopped ringing) for any room → `call::ring_notice`: one ring at a time, the
+  newest wins, gone at `until`, on its stop notice, or on Atender/Recusar. A card in the window's top-right corner
+  (bg-foreground: the face, the name, "Ligando…", Recusar red and Atender green), over everything, Home too; in that DM
+  (open, not under Home) its call line is the ringing block instead ("Ligando para você…", bg-muted). The chime at once
+  and every 3 s while it rings (the Som switch's; a muted room rings too, as the web), a banner while the window isn't
+  focused (notify.rs `ring`; the server's own `alert` for the ring is dropped). Atender joins the DM's call through the
+  hub (without the feature: the room in the browser, where it still rings) and opens the DM; Recusar is
+  `POST /api/books/<id>/call/decline` (`Api::decline`; a failure only logged, as the web ignores it). All behind `flags.calls`.
+  `DECO_CALL_DEMO=joining|in|muted|reconnecting|mic|failed|dropped|screen|ring` draws a call with no call
+  (screenshots; `screen`: ana's screen, a still slide, in the pane of the room open; `ring`: ana ringing).
+  `deco-chat-desktop call-engine` builds an SFU-shaped PeerConnection and prints its
   offer; `examples/call_loopback.rs` connects two in one process (tone or `--wav`; the real mic only with `--mic`; `--apm`).
   Build: `scripts/webrtc.sh <target>` fetches the prebuilt libwebrtc of the locked crate (livekit/rust-sdks
   `webrtc-a545de4`) and checks its pinned SHA-256; give its path as `LK_CUSTOM_WEBRTC` (else webrtc-sys downloads it
@@ -789,7 +801,7 @@ In this repo:
   is not there, and the web's foot is an accordion now (the desktop keeps its popover).
 - Dates ("Hoje", weekdays) stay Portuguese.
 - Calls (feature `calls`, off in releases): audio and the others' screens (no camera, no sharing your own screen, no
-  people grid or full screen stage, recording consent, ringing, hold music, transcript or the call lines' "Entrar": PR
+  people grid or full screen stage, recording consent, hold music, transcript or the call lines' "Entrar": PR
   #57 draws the call lines); the screen pane is half the room (no ⤢, no own preview) and a minimized window keeps
   receiving the screen until something repaints it; default devices only (no picker, no device change mid-call);
   "Voltar para a call" opens the call's room (the screen pane when someone shares); a call always starts recorded where the
@@ -826,7 +838,8 @@ In this repo:
 - Windows and Linux (what works: rooms, live, posting, cards, native apps, the tray with its core, close-to-tray,
   `--menu-bar`; verified by CI builds/tests, packaging, and on Linux one Xvfb frame; the GUI was never run by hand there):
   - Without a menu bar icon (the tray refused it) closing the window quits and `--menu-bar` shows the window.
-  - No-ops: notifications (no banners, chime or taskbar badge: notify.rs decides, nothing draws), the window's titlebar
+  - No-ops: notifications (no banners or taskbar badge: notify.rs decides, nothing draws; the chime plays, in a banner's
+    place too), the window's titlebar
     is the system's (no full-size content view). Agent marks/arrows come from the system's symbols font
     (`install_fonts`: Segoe UI Symbol, DejaVu Sans). The tray icon is the app icon, grey when signed out (the macOS
     template PNGs are black and nothing tints them).

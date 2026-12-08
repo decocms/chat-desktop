@@ -218,6 +218,8 @@ enum Ev {
     Folders(Vec<rail::Folder>),
     /// A room's call (live.rs `Out::Call`).
     Call { book: String, call: call::RoomCall },
+    /// A DM's call rings you, or that ring stopped (live.rs `Out::Ring`).
+    Ring(serde_json::Value),
     /// /api/me's flags (who may use calls).
     Flags(serde_json::Value),
     /// The app's call engine, made with the person session (cargo feature `calls`).
@@ -234,7 +236,7 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && matches!(
             ev,
             Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_) | Ev::Invites(_)
-                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_)
+                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_)
         )
 }
 
@@ -330,6 +332,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Contacts(c) => Ev::Contacts(c),
                     live::Out::Work(r) => Ev::Work(r),
                     live::Out::Call { book, call } => Ev::Call { book, call },
+                    live::Out::Ring(v) => Ev::Ring(v),
                     live::Out::Flags(f) => Ev::Flags(f),
                 });
                 ctx.request_repaint();
@@ -1767,6 +1770,7 @@ impl App {
                 }
                 Ev::Folders(f) => self.folders_arrived(f),
                 Ev::Call { book, call } => self.call_event(book, call),
+                Ev::Ring(v) => self.ring_event(&v, here),
                 Ev::Flags(f) => self.calls.allowed = call::allowed(&json!({"flags": f}), !cache_on()) || std::env::var_os("DECO_CALL_DEMO").is_some(),
                 #[cfg(feature = "calls")]
                 Ev::CallHub(h) => {
@@ -3045,6 +3049,7 @@ impl eframe::App for App {
             }
         }
         self.call_frame();
+        self.ring_frame(ctx);
         self.tray_frame(ctx);
         self.updated_fade_in(ctx);
         self.panel_frame(ctx);
@@ -3068,6 +3073,7 @@ impl eframe::App for App {
             panel::register(ui.ctx(), &self.panel.model);
         }
         ds::elevation::track_keyboard_focus(ui.ctx()); // :focus-visible, read by every DS button this pass
+        md::clear_on_click(ui.ctx()); // a click clears the text selected in messages, as on any desktop app
         self.frame(ui, frame);
         ds::motion::paint_exits(ui.ctx()); // menus, popovers and dialogs closed this pass leave in their own time
         self.sweep_doc_apps(ui.ctx().cumulative_frame_nr());
@@ -3503,6 +3509,7 @@ impl App {
         self.history_dialog(&ctx, &p);
         self.home_over(&ctx, surface, &p);
         self.overlays(&ctx, &p);
+        self.ring_card(&ctx, &p);
         // the large file viewer / image stage, then every file webview where this frame drew it
         self.file_dialog(&ctx, &p);
         self.place_file_webs(&ctx, frame);
@@ -3898,6 +3905,7 @@ impl App {
                 let pass = first.starts_with("hide ") && inbox_trace == want && sent == 1;
                 (pass, format!("trace {inbox_trace:?}, write {:?}", self.nav.swallowed))
             }
+            "message_click_no_pin" => { let t = self.hits.contains_key("msg_toolbar"); (!t, if t { "the clicked message kept its toolbar" } else { "nothing held after the click" }.to_string()) }
             "message_hover_toolbar" => { let t = self.hits.contains_key("msg_toolbar"); (t, if t { "toolbar drawn over the hovered message" } else { "no hover toolbar drawn" }.to_string()) }
             "write_open_org" => match people::org_verdict(&self.nav, self.frames_loaded > 1500) {
                 None => return,
@@ -5797,6 +5805,10 @@ impl App {
             return;
         };
         let (author_name, author) = person(&m.from);
+        // a DM's call ringing you: its line is the ringing block, Atender and Recusar (call_ui.rs)
+        if line == notices::CallLine::On && self.ring_row(ui, &room.room_id, &author, row_w, p) {
+            return;
+        }
         let me = self.me_email();
         let live = room.live.as_ref();
         let first = |email: &str, fallback: &str| {
@@ -6280,12 +6292,7 @@ impl App {
         }
         // a popover, menu or card over the row (web: their own layer) takes the hover: no grey, no bar under it
         let under_float = pointer.and_then(|q| ui.ctx().layer_id_at(q)).is_some_and(|l| l.order >= egui::Order::Foreground);
-        let over_row = ui.rect_contains_pointer(r.rect) && !under_float;
-        if !origin && !self.editing(m.id) && m.id > 0 {
-            self.pin_toolbar(ui, m.id, over_row, in_bar);
-        }
-        // one bar at a time: while a click pins another message's, hovering this one brings up none
-        let hovered = over_row && !self.pinned_elsewhere(ui.ctx(), m.id);
+        let hovered = ui.rect_contains_pointer(r.rect) && !under_float;
         // no toolbar before the room has the message (an unsent row's id is negative), as the web's
         if (hovered || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) && m.id > 0 {
             // the jump's highlight wins over the hover's grey while it shows

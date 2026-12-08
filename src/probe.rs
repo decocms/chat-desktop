@@ -281,6 +281,8 @@ impl Probe {
             "people_panel" => Some([tap("people_button"), wait(4)].concat()),
             "people_copy_invite" => Some([tap("people_button"), wait(3), tap("target_copy"), wait(3)].concat()),
             // the rail's search button hovered: its tooltip (ds/tooltip.rs: right, 8, "Buscar (⌘K)")
+            // a click on a message holds nothing once the pointer leaves it: no toolbar, no tint (it read as selected)
+            "message_click_no_pin" => Some([wait(30), vec![Step::Hover("message")], wait(4), tap("message"), wait(3), vec![Step::Hover("composer")], wait(6)].concat()),
             "rail_search_tooltip" => Some([vec![Step::Hover("rail_search")], wait(4)].concat()),
             // the last message's seen faces hovered: "Visto por" (live_ui.rs seen_popover)
             "seen_popover" => Some([vec![Step::Hover("receipt")], wait(6)].concat()),
