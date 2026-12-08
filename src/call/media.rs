@@ -1,7 +1,9 @@
 //! The call's media engine (cargo feature `calls`): LiveKit's `libwebrtc` crate, Google's libwebrtc (the engine of
 //! Chrome), used only as a WebRTC peer of the Cloudflare Realtime SFU (no LiveKit server). One PeerConnection per call,
-//! as session.ts: STUN `stun.cloudflare.com:3478`, the mic as a sendonly Opus transceiver, the others' voices received
-//! on transceivers the SFU's offers add.
+//! as session.ts: STUN `stun.cloudflare.com:3478`, the mic as a sendonly Opus transceiver, the others' voices and the
+//! screen watched received on transceivers the SFU's offers add. The screen's frames are decoded on the engine's
+//! runtime (`NativeVideoStream`, a one-frame queue) to RGBA and handed to the hub's slot: never through the UI thread,
+//! dropped rather than queued.
 //!
 //! Audio devices (phase 1: the system's default input and output): the platform ADM (CoreAudio, WASAPI,
 //! PulseAudio/ALSA). webrtc-sys builds the device track with echo cancellation, noise suppression and gain control on
@@ -22,8 +24,10 @@ use libwebrtc::peer_connection::PeerConnectionState;
 use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
 use libwebrtc::prelude::*;
 use libwebrtc::stats::RtcStats;
+use libwebrtc::video_stream::native::NativeVideoStream;
+use tokio_stream::StreamExt;
 
-use super::hub::{Ev, Inbound, Link, Media, MicDenied, NewMedia, Stats};
+use super::hub::{Ev, Frame, FrameSink, Inbound, Link, Media, MicDenied, NewMedia, Stats};
 
 const STUN: &str = "stun:stun.cloudflare.com:3478";
 const RATE: u32 = 48_000;
@@ -71,13 +75,15 @@ pub struct Rtc {
     mic: Option<RtpTransceiver>,
     /// The file/silence pump (scripted runs).
     pump: Option<tokio::task::JoinHandle<()>>,
+    /// The screen watched: its decoder.
+    video: Option<tokio::task::JoinHandle<()>>,
     /// The platform ADM is held by this call (released on close).
     adm: bool,
 }
 
 impl Rtc {
     pub fn new(source: Source) -> Self {
-        Self { source, pc: None, track: None, mic: None, pump: None, adm: false }
+        Self { source, pc: None, track: None, mic: None, pump: None, video: None, adm: false }
     }
 
     fn pc(&self) -> Result<&PeerConnection> {
@@ -204,20 +210,49 @@ impl Media for Rtc {
         let got = engine().rt.block_on(async { tokio::time::timeout(Duration::from_secs(2), pc.get_stats()).await });
         let mut s = Stats::default();
         for st in got.ok().and_then(Result::ok).unwrap_or_default() {
-            if let RtcStats::InboundRtp(i) = st
-                && i.stream.kind == "audio"
-            {
+            if let RtcStats::InboundRtp(i) = st {
+                // the budget counts every byte received, a screen's too (session.ts reportUsage)
                 s.received += i.inbound.bytes_received;
-                s.inbound.push(Inbound { mid: i.inbound.mid.clone(), email: String::new(), bytes: i.inbound.bytes_received, packets: i.received.packets_received, level: i.inbound.audio_level });
+                if i.stream.kind == "audio" {
+                    s.inbound.push(Inbound { mid: i.inbound.mid.clone(), email: String::new(), bytes: i.inbound.bytes_received, packets: i.received.packets_received, level: i.inbound.audio_level });
+                }
             }
         }
         s
+    }
+
+    fn watch(&mut self, mid: &str, sink: FrameSink) -> Result<()> {
+        self.unwatch();
+        let t = self.pc()?.transceivers().into_iter().find(|t| t.mid().as_deref() == Some(mid)).ok_or_else(|| anyhow!("no transceiver {mid}"))?;
+        let Some(MediaStreamTrack::Video(track)) = t.receiver().track() else { return Err(anyhow!("{mid} carries no video")) };
+        let mid = mid.to_string();
+        self.video = Some(engine().rt.spawn(async move {
+            let mut frames = NativeVideoStream::new(track);
+            while let Some(f) = frames.next().await {
+                let (w, h) = (f.buffer.width(), f.buffer.height());
+                if w == 0 || h == 0 {
+                    continue;
+                }
+                // libyuv's ABGR is R, G, B, A in memory: egui's RGBA
+                let mut rgba = vec![0u8; w as usize * h as usize * 4];
+                f.buffer.to_argb(VideoFormatType::ABGR, &mut rgba, w * 4, w as i32, h as i32);
+                sink(Frame { mid: mid.clone(), size: [w as usize, h as usize], rgba });
+            }
+        }));
+        Ok(())
+    }
+
+    fn unwatch(&mut self) {
+        if let Some(v) = self.video.take() {
+            v.abort();
+        }
     }
 
     fn close(&mut self) {
         if let Some(p) = self.pump.take() {
             p.abort();
         }
+        self.unwatch();
         if let Some(pc) = self.pc.take() {
             pc.close();
         }
@@ -380,34 +415,95 @@ mod tests {
         let answer = b.answer().unwrap();
         a.remote("answer", &super::super::with_dtx(&answer)).unwrap();
         a.limit_mic(32_000);
-        // host candidates are in neither SDP (no trickle here): hand them over through the descriptions' local copies
-        let pa = a.pc.clone().unwrap();
-        let pb = b.pc.clone().unwrap();
-        let (ta, tb) = (std::sync::Arc::new(std::sync::Mutex::new(vec![])), std::sync::Arc::new(std::sync::Mutex::new(vec![])));
+        let heard = exchange(a.pc.clone().unwrap(), b.pc.clone().unwrap(), 20, || b.stats().inbound.iter().any(|i| i.packets >= 50 && i.level > 0.01));
+        if !heard {
+            eprintln!("TIMEOUT: no audio at B: {:?}", b.stats());
+        }
+        pump.abort();
+        a.close();
+        b.close();
+        assert!(heard);
+    }
+
+    /// Host candidates are in neither SDP (no trickle here): hands them over between the two connections until `done`
+    /// (polled every 200 ms), for `secs` at most.
+    fn exchange(pa: PeerConnection, pb: PeerConnection, secs: u64, mut done: impl FnMut() -> bool) -> bool {
+        let e = engine();
+        let (ta, tb) = (Arc::new(std::sync::Mutex::new(vec![])), Arc::new(std::sync::Mutex::new(vec![])));
         let (ca, cb) = (ta.clone(), tb.clone());
         pa.on_ice_candidate(Some(Box::new(move |c| ca.lock().unwrap().push(c))));
         pb.on_ice_candidate(Some(Box::new(move |c| cb.lock().unwrap().push(c))));
-        let end = std::time::Instant::now() + Duration::from_secs(20);
-        let heard = loop {
+        let end = std::time::Instant::now() + Duration::from_secs(secs);
+        loop {
             for c in std::mem::take(&mut *ta.lock().unwrap()) {
                 let _ = e.rt.block_on(pb.add_ice_candidate(c));
             }
             for c in std::mem::take(&mut *tb.lock().unwrap()) {
                 let _ = e.rt.block_on(pa.add_ice_candidate(c));
             }
-            let s = b.stats();
-            if s.inbound.iter().any(|i| i.packets >= 50 && i.level > 0.01) {
-                break true;
+            if done() {
+                return true;
             }
             if std::time::Instant::now() > end {
-                eprintln!("TIMEOUT: no audio at B: {s:?}");
-                break false;
+                return false;
             }
             std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// A screen sent by one engine is decoded by the other (offer and answer handed over in memory, as the SFU would):
+    /// `watch` gives RGBA frames of the picture sent, a light grey.
+    #[test]
+    fn the_engine_decodes_a_received_screen() {
+        use libwebrtc::video_source::native::NativeVideoSource;
+        let e = engine();
+        let (w, h) = (320u32, 180u32);
+        // its black keepalive is a tokio task: made inside the engine's runtime
+        let source = {
+            let _rt = e.rt.enter();
+            NativeVideoSource::new(VideoResolution { width: w, height: h }, true)
         };
+        let feed = source.clone();
+        let mut frame = VideoFrame { rotation: VideoRotation::VideoRotation0, timestamp_us: 0, frame_metadata: None, buffer: I420Buffer::new(w, h) };
+        let (y, u, v) = frame.buffer.data_mut();
+        y.fill(200);
+        u.fill(128);
+        v.fill(128);
+        let pump = e.rt.spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(33));
+            loop {
+                tick.tick().await;
+                feed.capture_frame(&frame);
+            }
+        });
+        let mut a = Rtc::new(Source::Silence);
+        a.connect(Box::new(|_| {})).unwrap();
+        let pa = a.pc.clone().unwrap();
+        let init = RtpTransceiverInit { direction: RtpTransceiverDirection::SendOnly, stream_ids: vec!["screen".into()], send_encodings: vec![] };
+        let t = pa.add_transceiver(MediaStreamTrack::Video(e.factory.create_video_track("screen", source)), init).unwrap();
+        let offer = e.rt.block_on(pa.create_offer(OfferOptions::default())).unwrap();
+        e.rt.block_on(pa.set_local_description(offer.clone())).unwrap();
+        let mid = t.mid().unwrap();
+        let mut b = Rtc::new(Source::Silence);
+        b.connect(Box::new(|_| {})).unwrap();
+        b.remote("offer", &offer.to_string()).unwrap();
+        let answer = b.answer().unwrap();
+        a.remote("answer", &answer).unwrap();
+        let got: Arc<std::sync::Mutex<Option<Frame>>> = Arc::new(std::sync::Mutex::new(None));
+        let g = got.clone();
+        b.watch(&mid, Arc::new(move |f: Frame| *g.lock().unwrap() = Some(f))).unwrap();
+        // the source's first frames may be black (its keepalive before the first capture): wait for the grey
+        let grey = |f: &Frame| {
+            let [fw, fh] = f.size;
+            let px = &f.rgba[(fh / 2 * fw + fw / 2) * 4..][..4];
+            f.rgba.len() == fw * fh * 4 && px[..3].iter().all(|&c| (170..=250).contains(&c)) && px[3] == 255
+        };
+        let seen = exchange(a.pc.clone().unwrap(), b.pc.clone().unwrap(), 20, || got.lock().unwrap().as_ref().is_some_and(grey));
         pump.abort();
         a.close();
         b.close();
-        assert!(heard);
+        let last = got.lock().unwrap().take();
+        assert!(seen, "TIMEOUT: no grey frame decoded at B: {:?}", last.as_ref().map(|f| (f.size, f.rgba.get(..4).map(<[u8]>::to_vec))));
+        assert_eq!(last.unwrap().mid, mid);
     }
 }

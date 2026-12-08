@@ -71,6 +71,8 @@ pub enum Icon {
     MicOff,
     /// untitled-ui laptop-01 and cloud-01 (the agent picker's Computador / Nuvem).
     Laptop,
+    /// Lucide monitor: a shared screen in a call (the call panel's "Ver a tela").
+    Monitor,
     Cloud,
     /// untitled-ui link-external-01 (a doc app's "Abrir no painel Apps").
     LinkExternal,
@@ -427,6 +429,11 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
         Icon::Laptop => {
             p.rect_stroke(Rect::from_min_max(at(4.0, 4.0), at(20.0, 16.0)), 2.0 * s, st, egui::StrokeKind::Middle);
             line(&[(2.0, 20.0), (22.0, 20.0)]);
+        }
+        Icon::Monitor => {
+            p.rect_stroke(Rect::from_min_max(at(2.0, 3.0), at(22.0, 17.0)), 2.0 * s, st, egui::StrokeKind::Middle);
+            line(&[(8.0, 21.0), (16.0, 21.0)]);
+            line(&[(12.0, 17.0), (12.0, 21.0)]);
         }
         Icon::Cloud => {
             arc(8.0, 14.0, 4.5, 90.0, 270.0);

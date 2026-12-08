@@ -736,6 +736,12 @@ const TABLE: &[(&str, &str)] = &[
     ("Você saiu da call (a conexão caiu ou você entrou em outro lugar).", "You left the call (the connection dropped or you joined somewhere else)."),
     ("Libere o acesso em Ajustes do Sistema", "Allow access in System Settings"),
     ("Libere o acesso nas Configurações do Windows", "Allow access in Windows Settings"),
+    // a shared screen in the call (web CallStage)
+    ("Ver a tela de {name}", "See {name}'s screen"),
+    ("Tela de {name}", "{name}'s screen"),
+    ("Tela compartilhada", "Shared screen"),
+    ("Carregando a tela…", "Loading the screen…"),
+    ("Ninguém está compartilhando a tela.", "Nobody is sharing a screen."),
     // a DM's call ringing you (web features/call/IncomingCall.svelte, chat/CallLine.svelte; "Recusar" is People's)
     ("Atender", "Answer"),
     ("Ligando…", "Calling…"),

@@ -1,4 +1,4 @@
-//! A room's call (phase 1: join and leave, two-way audio, mute), as the web's web/features/call (session.ts, hub.ts,
+//! A room's call (join and leave, two-way audio, mute, the others' shared screens), as the web's web/features/call (session.ts, hub.ts,
 //! callApi.ts) against the same server: the Cloudflare Realtime SFU behind decocms/chat's `/api/books/:id/call/*`
 //! routes (src/calls.ts), who is in the call from the room's `call` event (`/realtime` live, `call.get`, `room.get`),
 //! and the call's commands (`call.mute`, `call.beat` every 30 s, `call.usage`, `call.leave`) as `room.command`.
@@ -11,7 +11,7 @@
 //!   session.ts's join/push/sync/leave, generic over the media engine so tests run it without libwebrtc;
 //! - `media.rs` (cargo feature `calls`): that engine, LiveKit's `libwebrtc` crate (Google libwebrtc): one
 //!   PeerConnection, the microphone through the platform audio device (AEC3/NS/AGC on), the others' voices played on
-//!   the default output.
+//!   the default output, the screen watched decoded to RGBA for the UI.
 //!
 //! Built without the feature, the app still reads the room's call (the top bar's green phone, "Na call · n") and a
 //! join opens the room in the browser.
@@ -117,7 +117,14 @@ pub enum CallError {
     Dropped,
 }
 
-/// What the UI draws of the app's call (session.ts CallView, audio only).
+/// A screen received now: whose, and the transceiver it comes on (each decoded frame carries that mid).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Screen {
+    pub email: String,
+    pub mid: String,
+}
+
+/// What the UI draws of the app's call (session.ts CallView: audio, and the others' screens).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CallView {
     pub phase: Phase,
@@ -132,6 +139,13 @@ pub struct CallView {
     pub others: usize,
     /// The people in it, for the panel's faces (you too).
     pub people: Vec<String>,
+    /// Who shares a screen now (emails, each once, in the room's order; not this session).
+    pub sharers: Vec<String>,
+    /// Whose screen to receive (session.ts `watching`; "" = the first that shares), while the screen pane is on show.
+    /// None: no picture (the web's hidden tab), a shared screen's sound still comes.
+    pub watching: Option<String>,
+    /// The screen received now (one at a time, as the web, to spare traffic).
+    pub screen: Option<Screen>,
 }
 
 impl CallView {
@@ -162,7 +176,7 @@ pub struct Plan {
 }
 
 /// session.ts `planTracks`, line by line. `screen_from`: None = every screen (the web's `undefined`); Some(None) =
-/// no screen, but a shared screen's sound still comes (a hidden tab: what phase 1 is, it draws no screen); Some(Some(s))
+/// no screen, but a shared screen's sound still comes (a hidden tab; here: the screen pane not on show); Some(Some(s))
 /// = only session `s`'s screen. `cams`: receive cameras.
 pub fn plan_tracks<'a>(peers: &[CallPeer], my_session: &str, pulled: impl IntoIterator<Item = &'a String>, screen_from: Option<Option<&str>>, cams: bool) -> Plan {
     let mut wanted: Vec<Wanted> = vec![];

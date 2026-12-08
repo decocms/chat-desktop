@@ -4948,7 +4948,7 @@ impl App {
                             Some(panels::Side::Decisions) => Some(i18n::tr("Decisões").to_string()),
                             Some(panels::Side::Reminders) => Some(i18n::tr("Lembretes").to_string()),
                             Some(panels::Side::File(f)) => Some(f["name"].as_str().unwrap_or("").to_string()),
-                            Some(panels::Side::People | panels::Side::Browser) | None => None,
+                            Some(panels::Side::People | panels::Side::Browser | panels::Side::Screen) | None => None,
                         };
                         if let Some(label) = chip
                             && pane_chip(ui, &label, &mut self.hits, p)
