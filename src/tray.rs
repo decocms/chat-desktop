@@ -307,16 +307,30 @@ fn names_app(help: &str) -> bool {
 /// The agents' login ("Entrar no deco.chat…" of the menu built here): the bundled CLI's `login` (its own loopback OAuth,
 /// `session.json`), or DECO_CHAT_TRAY_CORE's words + `login` (tests: bench/fake-core.sh writes a fake session).
 fn login_command() -> Option<Command> {
-    let mut cmd = match cli()? {
+    let mut cmd = cli_command()?;
+    // nothing of it reaches the log (the browser's link, whatever it prints): its exit code says how it went
+    cmd.arg("login").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    Some(no_window(cmd))
+}
+
+/// The bundled CLI (or DECO_CHAT_TRAY_CORE's words), no arguments yet.
+fn cli_command() -> Option<Command> {
+    Some(match cli()? {
         Cli::Spec(words) => {
             let mut cmd = Command::new(&words[0]);
             cmd.args(&words[1..]);
             cmd
         }
         Cli::Bundled(bin) => Command::new(bin),
-    };
-    cmd.arg("login").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::inherit());
-    Some(no_window(cmd))
+    })
+}
+
+/// The CLI's session ran out (`expires_at`, ms, passed): its runner refreshes it well before, so a session still out
+/// after a minute is one the CLI could not refresh.
+fn cli_session_stale(home: &std::path::Path, now_ms: u64) -> bool {
+    let Ok(raw) = std::fs::read_to_string(home.join("session.json")) else { return false };
+    let v: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+    v["expires_at"].as_u64().is_some_and(|e| e + 60_000 < now_ms)
 }
 
 /// Windows: a console program started from this (windowed) app would open a console window; CREATE_NO_WINDOW.
@@ -495,8 +509,8 @@ enum Event {
     SetupEnded(u64),
     /// 5 minutes after install `n` started and this app still runs: check again.
     Recheck(u64),
-    /// The agents' login ended (`deco-chat login`): read the CLI's session again.
-    LoginEnded,
+    /// The agents' login ended (`deco-chat login`), true = exit 0: read the CLI's session again.
+    LoginEnded(bool),
 }
 
 /// The menu built here (tray_menu.rs) and the work behind its clicks (app_update.rs).
@@ -513,6 +527,10 @@ struct Own {
     next_quiet: Instant,
     next_read: Instant,
     logging_in: bool,
+    /// A `deco-chat call inbox` (an older CLI's way to say its login is gone) ran last then.
+    probed: Option<Instant>,
+    /// The banner "the agents are disconnected" was posted (once a run).
+    told: bool,
     /// Installs started (a Recheck of an older one is dropped).
     installs: u64,
     /// setup.sh still runs: no second install, no recheck over it.
@@ -560,7 +578,7 @@ impl Own {
         });
         Own {
             menu,
-            who: tray_menu::Who { person: None, cli: crate::app_update::cli_account(&home) },
+            who: tray_menu::Who { person: None, cli: crate::app_update::cli_account(&home), relogin: tray_menu::Relogin::Fine },
             home,
             bundle: if cfg!(target_os = "macos") { crate::app_update::bundle_of(&exe) } else { None },
             tx,
@@ -569,6 +587,8 @@ impl Own {
             next_quiet: Instant::now(),
             next_read: Instant::now(),
             logging_in: false,
+            probed: None,
+            told: false,
             installs: 0,
             setup_running: false,
             plan,
@@ -627,9 +647,16 @@ impl Own {
                 // 5 minutes on and this app still runs: check again, unless setup.sh is still at it (its end says)
                 Event::Recheck(n) if n == self.installs && !self.setup_running => self.check(),
                 Event::SetupEnded(_) | Event::Recheck(_) => {}
-                Event::LoginEnded => {
+                Event::LoginEnded(ok) => {
                     self.logging_in = false;
                     self.next_read = now;
+                    if self.who.relogin != tray_menu::Relogin::Fine {
+                        // a new session.json: the CLI's watch restarts the runner by itself
+                        if ok {
+                            crate::api::CLI_REFUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        self.who.relogin = if ok { tray_menu::Relogin::Fine } else { tray_menu::Relogin::Failed };
+                    }
                 }
             }
         }
@@ -648,6 +675,7 @@ impl Own {
         if now >= self.next_read {
             self.next_read = now + Duration::from_secs(15);
             self.who.cli = crate::app_update::cli_account(&self.home);
+            self.read_relogin(now);
             self.menu.on_disk = self.bundle.as_deref().map(|b| crate::app_update::on_disk(b, &self.menu.app)).unwrap_or_default();
         }
         (self.menu.items(&self.who), tray_menu::Menu::icon_on(&self.who))
@@ -783,24 +811,84 @@ impl Own {
         }
     }
 
-    /// "Entrar no deco.chat…": the agents' login, the bundled `deco-chat login` (not the window's person login).
+    /// "Entrar no deco.chat…" / "Reconectar": the agents' login, the bundled `deco-chat login` (not the window's person
+    /// login). It opens the browser itself and waits on its loopback callback; only a click starts it.
     fn login(&mut self) {
         if self.logging_in {
             return;
         }
-        let Some(mut cmd) = login_command() else { return };
+        let failed = |o: &mut Own| {
+            if o.who.relogin != tray_menu::Relogin::Fine {
+                o.who.relogin = tray_menu::Relogin::Failed;
+            }
+        };
+        let Some(mut cmd) = login_command() else { return failed(self) };
         match cmd.spawn() {
             Ok(mut child) => {
                 self.logging_in = true;
+                if self.who.relogin != tray_menu::Relogin::Fine {
+                    self.who.relogin = tray_menu::Relogin::Opening;
+                }
                 let (tx, wake) = (self.tx.clone(), self.wake.clone());
                 std::thread::spawn(move || {
                     let status = child.wait();
                     eprintln!("tray: deco-chat login ended ({status:?})");
-                    tx.send(Event::LoginEnded).ok();
+                    tx.send(Event::LoginEnded(status.is_ok_and(|s| s.success()))).ok();
                     wake.request_repaint();
                 });
             }
-            Err(e) => eprintln!("tray: deco-chat login did not start: {e}"),
+            Err(e) => {
+                eprintln!("tray: deco-chat login did not start: {e}");
+                failed(self);
+            }
+        }
+    }
+
+    /// Every read (15 s): is the agents' login refused? The CLI's `needs-login.json`, else (an older CLI) what its
+    /// last failed call said; a session that ran out unrefreshed is asked once a minute with `deco-chat call inbox`
+    /// (on a thread; it also clears the state when the CLI answers again).
+    fn read_relogin(&mut self, now: Instant) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let marker = self.home.join("needs-login.json").exists();
+        let stale = !marker && cli_session_stale(&self.home, crate::live_ui::now_ms() as u64);
+        if (stale || crate::api::CLI_REFUSED.load(Relaxed)) && !self.logging_in && self.probed.is_none_or(|t| now >= t + Duration::from_secs(60)) {
+            self.probed = Some(now);
+            if let Some(mut cmd) = cli_command() {
+                cmd.args(["call", "inbox"]).stdin(Stdio::null());
+                let mut cmd = no_window(cmd);
+                let wake = self.wake.clone();
+                std::thread::spawn(move || {
+                    crate::api::cli_call_said(cmd.output());
+                    wake.request_repaint();
+                });
+            }
+        }
+        let refused = marker || crate::api::CLI_REFUSED.load(Relaxed);
+        match (refused, self.who.relogin) {
+            (true, tray_menu::Relogin::Fine) => {
+                eprintln!("tray: the CLI's login was refused; its agents are off until Reconectar");
+                self.who.relogin = tray_menu::Relogin::Needed;
+                self.tell();
+            }
+            (false, tray_menu::Relogin::Needed | tray_menu::Relogin::Failed) => self.who.relogin = tray_menu::Relogin::Fine,
+            _ => {}
+        }
+    }
+
+    /// One banner, the first time a run sees the agents' login refused (never the browser: that takes a click).
+    fn tell(&mut self) {
+        if std::mem::replace(&mut self.told, true) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if crate::mac::banners_supported() {
+            crate::mac::banner(crate::mac::Banner {
+                id: "cli-relogin".into(),
+                group: "cli-relogin".into(),
+                title: crate::i18n::tr("Os agents desta máquina estão desconectados").into(),
+                body: crate::i18n::tr("Clique em Reconectar no deco.chat.").into(),
+                sound: false,
+            });
         }
     }
 }
@@ -1016,6 +1104,11 @@ impl Tray {
             Some(o) => o.menu.view(),
             None => update_item(&self.menu).map(|i| tray_menu::View::Offer { id: i.id.clone() }),
         }
+    }
+
+    /// The agents' login, for the foot's card (main.rs); Fine without the menu built here.
+    pub fn relogin(&self) -> tray_menu::Relogin {
+        self.own.as_ref().map_or(tray_menu::Relogin::Fine, |o| o.who.relogin)
     }
 
     /// The app quits the normal way (App::on_exit): a staged version goes in once it has ended.

@@ -419,6 +419,40 @@ impl App {
         self.tray.as_ref().and_then(|t| t.update_view()).filter(|v| crate::update_ui::card_height(v) > 0.0)
     }
 
+    /// The agents' login, refused (tray.rs): its card's state (Fine without a menu bar).
+    pub(crate) fn relogin(&self) -> crate::tray_menu::Relogin {
+        if let Ok(v) = std::env::var("DECO_RELOGIN_DEMO") {
+            // scripted pictures of the card: needed | opening | failed
+            use crate::tray_menu::Relogin::*;
+            return match v.as_str() { "opening" => Opening, "failed" => Failed, _ => Needed };
+        }
+        self.tray.as_ref().map_or(crate::tray_menu::Relogin::Fine, |t| t.relogin())
+    }
+
+    /// What the foot holds under the update card: the invites, then the agents' card.
+    pub(crate) fn foot_cards_height(&self) -> f32 {
+        let h = crate::update_ui::relogin_height(self.relogin());
+        self.invites.height() + if h > 0.0 { h + 2.0 } else { 0.0 }
+    }
+
+    /// Draws `foot_cards_height`'s cards from `top`; the height used. A click on "Reconectar" runs the CLI's login.
+    pub(crate) fn foot_cards(&mut self, ui: &mut egui::Ui, l: f32, r: f32, top: f32, p: &Palette) -> f32 {
+        let mut h = self.invite_rows(ui, l, r, top, p);
+        let state = self.relogin();
+        let rh = crate::update_ui::relogin_height(state);
+        if rh > 0.0 {
+            let rect = egui::Rect::from_min_size(pos2(l + 4.0, top + h + 4.0), vec2(r - l - 8.0, rh - 2.0));
+            self.hits.insert("relogin_card".into(), rect);
+            if crate::update_ui::relogin_card(ui, rect, state, "relogin", p)
+                && let Some(t) = self.tray.as_mut()
+            {
+                t.click("login");
+            }
+            h += rh + 2.0;
+        }
+        h
+    }
+
     /// A click on the update card outside a room's foot: as main.rs `sidebar_foot`'s, the core's update line.
     pub(crate) fn foot_update_click(&mut self, id: &str) {
         if let Some(t) = self.tray.as_mut() {
@@ -442,11 +476,11 @@ impl App {
         let (l, r) = (side.left() + 9.0, side.right() - 8.0);
         // the foot: you, and over you in the same card the update card when there is one (the room foot's place)
         let update = self.foot_update();
-        let foot = home_foot_rect(l, r, full.bottom(), update.as_ref(), self.invites.height());
+        let foot = home_foot_rect(l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
         // DmNav: the same sidebar a DM shows (main.rs `dm_nav`), the Caixa de entrada selected
         self.dm_nav(ui, egui::Rect::from_min_max(side.min, pos2(side.right(), foot.top() - 8.0)), None, p);
         let row = home_foot(ui, foot, "home_update_row", &self.me, update.as_ref(), p);
-        self.invite_rows(ui, foot.left(), foot.right(), foot.top() + update_space(update.as_ref()), p);
+        self.foot_cards(ui, foot.left(), foot.right(), foot.top() + update_space(update.as_ref()), p);
         if let Some((rect, clicked)) = row {
             self.hits.insert("update_row".into(), rect);
             if let Some(id) = clicked {

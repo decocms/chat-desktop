@@ -79,6 +79,34 @@ pub enum View {
 pub struct Who {
     pub person: Option<String>,
     pub cli: Option<String>,
+    /// The CLI's login was refused (its agents are off): "Reconectar".
+    pub relogin: Relogin,
+}
+
+/// The agents' login, refused by the server (the grant revoked): the person's window still works, every agent of this
+/// computer is off until `deco-chat login` runs again.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Relogin {
+    #[default]
+    Fine,
+    /// "Os agents desta máquina estão desconectados · Reconectar".
+    Needed,
+    /// The bundled `deco-chat login` runs (it opens the browser itself): "Abrindo o navegador…".
+    Opening,
+    /// It ended without a session: the error line, and "Reconectar" again.
+    Failed,
+}
+
+/// The CLI's own words when its login is gone (an older CLI writes no needs-login.json): a refused refresh, no
+/// session, an expired one.
+pub fn refused(out: &str) -> bool {
+    let o = out.to_ascii_lowercase();
+    ["could not refresh the session", "not logged in", "session expired"].iter().any(|m| o.contains(m))
+}
+
+/// The agents need a new login: the CLI's marker (`needs-login.json`) is there, or a failed call of the CLI said so.
+pub fn needs_login(marker: bool, failed_call: Option<&str>) -> bool {
+    marker || failed_call.is_some_and(refused)
 }
 
 pub struct Menu {
@@ -143,7 +171,7 @@ impl Menu {
 
     /// The icon is lit while this computer's agents are connected (the CLI has a session), as before.
     pub fn icon_on(who: &Who) -> bool {
-        who.cli.is_some()
+        who.cli.is_some() && who.relogin == Relogin::Fine
     }
 
     /// The update line in its state.
@@ -182,8 +210,17 @@ impl Menu {
         }
         m.push(off("version", format!("deco.chat {}", self.app)));
         m.push(sep());
-        if who.cli.is_none() {
-            m.push(item("login", tr("Entrar no deco.chat…")));
+        match who.relogin {
+            Relogin::Fine if who.cli.is_none() => m.push(item("login", tr("Entrar no deco.chat…"))),
+            Relogin::Fine => {}
+            r => {
+                m.push(off("relogin_line", tr("Os agents desta máquina estão desconectados")));
+                if r == Relogin::Failed {
+                    m.push(off("relogin_error", tr("Não deu para reconectar")));
+                }
+                m.push(if r == Relogin::Opening { off("login", tr("Abrindo o navegador…")) } else { item("login", tr("Reconectar")) });
+                m.push(sep());
+            }
         }
         m.push(self.update_line());
         m.push(item(crate::tray::OPEN, tr("Abrir o deco.chat")));
@@ -403,7 +440,7 @@ mod tests {
     }
 
     fn both() -> Who {
-        Who { person: Some("ana@example.test".into()), cli: Some("ana@example.test".into()) }
+        Who { person: Some("ana@example.test".into()), cli: Some("ana@example.test".into()), relogin: Relogin::Fine }
     }
 
     #[test]
@@ -437,6 +474,43 @@ mod tests {
         let (info, rows) = crate::panel::menu_rows(&all);
         assert_eq!(info, ["ana@example.test", "deco.chat 1.11.0"]);
         assert_eq!(ids(&rows), ["check", "open", crate::tray::BROWSER, "-", "logout", "quit"]);
+    }
+
+    #[test]
+    fn a_refused_cli_login_is_seen() {
+        // the marker alone (a CLI from decocms/chat's needs-login change), whatever a call said
+        assert!(needs_login(true, None));
+        // an older CLI: only its failed call tells
+        assert!(needs_login(false, Some("Error: Could not refresh the session (invalid_grant). Run `deco-chat login`.")));
+        assert!(needs_login(false, Some("Not logged in. Run deco-chat login")));
+        assert!(needs_login(false, Some("session expired")));
+        // other failures are not a login to redo
+        assert!(!needs_login(false, None));
+        assert!(!needs_login(false, Some("fetch failed: ECONNREFUSED")));
+        assert!(!needs_login(false, Some("HTTP 503")));
+    }
+
+    #[test]
+    fn a_refused_cli_login_offers_reconnect() {
+        let m = Menu::new("1.11.0");
+        let at = |relogin| Who { relogin, ..both() };
+        // the line and the button, before the update line; the icon off (the agents are off)
+        let needed = m.items(&at(Relogin::Needed));
+        assert_eq!(ids(&needed), ["who", "version", "-", "relogin_line", "login", "-", "check", "open", "-", "logout", "quit"]);
+        assert_eq!(needed[3].enabled, Some(false));
+        assert_eq!(needed[4].label, tr("Reconectar"));
+        assert_eq!(needed[4].enabled, None);
+        assert!(!Menu::icon_on(&at(Relogin::Needed)));
+        // while the CLI's login runs: no second click
+        let opening = m.items(&at(Relogin::Opening));
+        assert_eq!(opening[4].label, tr("Abrindo o navegador…"));
+        assert_eq!(opening[4].enabled, Some(false));
+        // it failed: the error line, and the button again
+        let failed = m.items(&at(Relogin::Failed));
+        assert_eq!(ids(&failed)[3..6], ["relogin_line", "relogin_error", "login"]);
+        assert_eq!(failed[5].enabled, None);
+        // fine again: as before
+        assert_eq!(ids(&m.items(&at(Relogin::Fine))), ["who", "version", "-", "check", "open", "-", "logout", "quit"]);
     }
 
     #[test]

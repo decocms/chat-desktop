@@ -4219,10 +4219,10 @@ impl App {
                     // no room open: the home's foot with the update card and the invites when they are up, where a
                     // room's foot has them
                     let update = self.foot_update();
-                    if update.is_some() || !self.invites.list.is_empty() {
-                        let foot = panels::home_foot_rect(l, r, full.bottom(), update.as_ref(), self.invites.height());
+                    if update.is_some() || self.foot_cards_height() > 0.0 {
+                        let foot = panels::home_foot_rect(l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
                         let row = panels::home_foot(ui, foot, "update_row", &self.me, update.as_ref(), p);
-                        self.invite_rows(ui, foot.left(), foot.right(), foot.top() + panels::update_space(update.as_ref()), p);
+                        self.foot_cards(ui, foot.left(), foot.right(), foot.top() + panels::update_space(update.as_ref()), p);
                         if let Some((rect, clicked)) = row {
                             self.hits.insert("update_row".into(), rect);
                             if let Some(id) = clicked {
@@ -4235,7 +4235,7 @@ impl App {
                 // A DM: the sidebar is the home's (web Sidebar with a DM and appNavigation → DmNav), you at its foot.
                 let dm = self.room_id.clone().filter(|id| self.is_dm(id));
                 if let Some(id) = dm {
-                    let update_h = panels::update_space(self.foot_update().as_ref()) + self.invites.height();
+                    let update_h = panels::update_space(self.foot_update().as_ref()) + self.foot_cards_height();
                     let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
                     self.sidebar_foot(ui, foot, &room, p);
                     // the call you are in, over the foot (CallPanel)
@@ -4415,7 +4415,7 @@ impl App {
                 });
                 // the foot: your agent and you, in a muted card
                 // the update row (tray.rs) goes on top of it: 48 + 2
-                let update_h = panels::update_space(self.foot_update().as_ref()) + self.invites.height();
+                let update_h = panels::update_space(self.foot_update().as_ref()) + self.foot_cards_height();
                 let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
                 self.sidebar_foot(ui, foot, &room, p);
                 // the call you are in, over the foot (CallPanel)
@@ -4738,7 +4738,7 @@ impl App {
             }
         }
         // then the room invites waiting for your yes (web Requests `center`, next in the user center)
-        top += self.invite_rows(ui, foot.left(), foot.right(), top, p);
+        top += self.foot_cards(ui, foot.left(), foot.right(), top, p);
         // 1: your agent (AgentFoot's `foot`): none / off / down / working / listening
         let agent = egui::Rect::from_min_max(pos2(foot.left() + 4.0, top + 4.0), pos2(foot.right() - 4.0, top + 52.0));
         let resp = ui.interact(agent, egui::Id::new("agent_foot"), Sense::click());
