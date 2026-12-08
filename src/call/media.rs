@@ -313,11 +313,10 @@ impl Media for Rtc {
 
     fn stop_screen(&mut self) {
         if let Some(o) = self.out.take() {
-            // the thread ends within a frame; not joined (a capturer stuck in the system must not hold the call)
+            // the thread ends within a frame; not joined (a capturer stuck in the system must not hold the call). The
+            // sender keeps its track, which gets no more frames (the web's track.stop()); the SFU closes the mid. Not
+            // set_track(None): webrtc-sys 0.3.55 dereferences the null track.
             o.stop.store(true, Ordering::SeqCst);
-            if let Some(t) = o.sender {
-                let _ = t.sender().set_track(None);
-            }
         }
     }
 
