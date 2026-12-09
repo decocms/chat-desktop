@@ -4,8 +4,22 @@
 
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, vec2};
 
-#[derive(Clone, Copy)]
-pub enum Icon {
+/// Declares `Icon` and `Icon::ALL` from one list, so ALL always holds every variant (the gallery and the tests walk it).
+macro_rules! icons {
+    ($($(#[doc = $doc:literal])* $v:ident,)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Icon {
+            $($(#[doc = $doc])* $v,)*
+        }
+
+        impl Icon {
+            /// Every icon, in declaration order.
+            pub const ALL: &'static [Icon] = &[$(Icon::$v,)*];
+        }
+    };
+}
+
+icons! {
     /// Lucide bold / italic / underline / strikethrough / text-quote / code / square-code: the composer's
     /// formatting bar.
     Bold,
@@ -123,6 +137,96 @@ pub enum Icon {
     AlertTriangle,
     Rocket,
     Phone,
+}
+
+impl Icon {
+    /// The icon's Untitled UI name (the web's `<Icon icon="…">`); `app-` names are the web's own (icons.ts appIcons).
+    pub fn name(self) -> &'static str {
+        match self {
+            Icon::Bold => "bold-01",
+            Icon::Italic => "italic-01",
+            Icon::Underline => "underline-01",
+            Icon::Strikethrough => "strikethrough-01",
+            Icon::TextQuote => "text-quote",
+            Icon::Code => "code-01",
+            Icon::SquareCode => "code-square-01",
+            Icon::Search => "search-md",
+            Icon::UserPlus => "user-plus-01",
+            Icon::Users => "users-01",
+            Icon::Doc => "file-02",
+            Icon::MoreV => "dots-vertical",
+            Icon::Plus => "plus",
+            Icon::Minus => "minus",
+            Icon::Smile => "face-smile",
+            Icon::Mic => "microphone-01",
+            Icon::ArrowUp => "arrow-up",
+            Icon::ArrowDown => "arrow-down",
+            Icon::ArrowLeft => "arrow-left",
+            Icon::ArrowRight => "arrow-right",
+            Icon::CircleCheck => "check-circle",
+            Icon::CircleAlert => "alert-circle",
+            Icon::Circle => "circle",
+            Icon::ChevronDown => "chevron-down",
+            Icon::ChevronLeft => "chevron-left",
+            Icon::ChevronRight => "chevron-right",
+            Icon::Check => "check",
+            Icon::CheckCheck => "check-check",
+            Icon::ReplyBack => "reverse-left",
+            Icon::Copy => "copy-01",
+            Icon::Branch => "git-branch-01",
+            Icon::Folder => "folder",
+            Icon::Inbox => "inbox-01",
+            Icon::Grid => "grid-01",
+            Icon::Pin => "pin-02",
+            Icon::Trash => "trash-01",
+            Icon::X => "x",
+            Icon::Pencil => "pencil-01",
+            Icon::Expand => "expand-01",
+            Icon::Shrink => "minimize-01",
+            Icon::MoreH => "dots-horizontal",
+            Icon::Flag => "flag-01",
+            Icon::Bell => "bell-01",
+            Icon::ChevronsUpDown => "chevron-selector-vertical",
+            Icon::Contrast => "contrast-01",
+            Icon::Sun => "sun",
+            Icon::Moon => "moon-01",
+            Icon::Volume => "volume-max",
+            Icon::CallPhone => "phone",
+            Icon::HangUp => "phone-hang-up",
+            Icon::MicOff => "microphone-off-01",
+            Icon::Laptop => "app-laptop",
+            Icon::Cloud => "cloud-01",
+            Icon::LinkExternal => "link-external-01",
+            Icon::Refresh => "refresh-cw-01",
+            Icon::MessageCircle => "message-circle-01",
+            Icon::Paperclip => "paperclip",
+            Icon::AtSign => "at-sign",
+            Icon::Download => "download-01",
+            Icon::Hash => "hash-02",
+            Icon::Lock => "lock-01",
+            Icon::Poll => "bar-chart-square-02",
+            Icon::Link => "link-01",
+            Icon::Star => "star-01",
+            Icon::StarFilled => "star-01",
+            Icon::Archive => "archive",
+            Icon::LogOut => "log-out-01",
+            Icon::SwitchVertical => "switch-vertical-01",
+            Icon::Camera => "camera-01",
+            Icon::Target => "target-04",
+            Icon::BookOpen => "book-open-01",
+            Icon::Clock => "clock",
+            Icon::Eye => "eye",
+            Icon::Globe => "globe-02",
+            Icon::File => "file-02",
+            Icon::FileText => "file-06",
+            Icon::LayoutRight => "layout-right",
+            Icon::Play => "play",
+            Icon::Pause => "pause",
+            Icon::AlertTriangle => "alert-triangle",
+            Icon::Rocket => "rocket-01",
+            Icon::Phone => "phone",
+        }
+    }
 }
 
 /// Draws `icon` centred in `rect` at `size` px.
