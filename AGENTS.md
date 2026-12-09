@@ -345,7 +345,8 @@ In this repo:
   Hovering an agent row draws the web's hover card on the left: model · person, repo · status, Contexto / Sessão de 5h /
   Semana meters (`context.limits`, reset ones left out).
 - `src/actions.rs`: every write the web makes from a room, as the person, with the web's UI: the hover toolbar (quick
-  reactions, emoji picker, reply, edit, thread, ⋯ copy/delete), reaction chips, reply bar over the composer, edit in
+  reactions, emoji picker, reply, edit, thread, ⋯ copy/delete; only while the message's top is inside the list's view,
+  never over the top bar: `toolbar_place`, Rafael, Dec 2026), reaction chips, reply bar over the composer, edit in
   place, delete confirm, answers to choices / card buttons / permission asks, polls, task toggle/add/rename/owner and
   thread status. Live: `Cmd::RoomCmd` → `Live::send` (`room.command`); else `room.command` on its own (`person::with`), or
   the old /mcp tool (`Cmd::Write`) for the task writes that have one.
