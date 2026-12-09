@@ -92,7 +92,7 @@ impl App {
     }
 
     fn file_url(&self, f: &Value) -> Option<String> {
-        let room = self.room_id.as_ref()?;
+        let room = self.file_room(f)?;
         Some(format!("{}/api/books/{room}/files/{}", crate::jobs::origin(), crate::person::url_encode(f["id"].as_str().unwrap_or(""))))
     }
 
