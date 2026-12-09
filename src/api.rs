@@ -206,9 +206,24 @@ pub struct RoomRef {
     /// Live (/api/me `folder`): the room's project folder (⌘K finds a room by it and shows it under the title).
     #[serde(default)]
     pub folder: String,
+    /// Live (/api/me `group`, decocms/chat#1094): a private group conversation (`1` on its row, absent elsewhere; its
+    /// `dm` is 0). Listed with the DMs in "Conversas", never with the rooms (groups.rs). Read leniently: 1 or true.
+    #[serde(default, deserialize_with = "flag")]
+    pub group: bool,
     /// What the room's notification level hides from its marks (mute.rs), put back when the level changes.
     #[serde(skip)]
     pub hidden: Option<Hidden>,
+}
+
+/// A yes/no field a server may send as a number (`1`), a boolean or null: anything but a true or a non-zero number is
+/// no, so a new shape never fails the row.
+pub fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(is_flag(&Value::deserialize(d)?))
+}
+
+/// `v` says yes: `true`, or a number other than 0.
+pub fn is_flag(v: &Value) -> bool {
+    v.as_bool().unwrap_or(false) || v.as_f64().is_some_and(|n| n != 0.0)
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]

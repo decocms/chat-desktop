@@ -527,6 +527,16 @@ const TABLE: &[(&str, &str)] = &[
     ("Você perdeu uma call de {name}.", "You missed a call from {name}."),
     ("Call de {n} min", "Call, {n} min"),
     ("Conversas", "Conversations"),
+    // group conversations (decocms/chat#1094 web home/copy.ts: addPeople, groupNote, addToGroup, startGroup,
+    // createGroup, removePerson, groupFailed, archivedDms)
+    ("Adicionar mais pessoas", "Add more people"),
+    ("Adicione mais uma pessoa para criar o grupo privado.", "Add one more person to start the private group."),
+    ("Adicionar {name} ao grupo", "Add {name} to the group"),
+    ("Criar grupo", "Start group"),
+    ("Criar grupo com {n} pessoas", "Start group with {n} people"),
+    ("Remover {name}", "Remove {name}"),
+    ("Não deu para criar o grupo. Tente de novo.", "Couldn't start the group. Try again."),
+    ("Arquivadas", "Archived"),
     ("Pra você", "For you"),
     ("O que vamos resolver?", "What are we getting done?"),
     // panels

@@ -21,6 +21,7 @@ mod emoji;
 mod files;
 mod fileview;
 mod folders;
+mod groups;
 mod github;
 mod i18n;
 mod icons;
@@ -177,7 +178,8 @@ enum Ev {
     Name(String),
     Inbox(Vec<RoomRef>),
     /// The home sidebar's DMs (live.rs `Out::Dms`): your own DM's id, the ones you have talked in.
-    Dms(String, Option<RoomRef>, Vec<(RoomRef, String)>),
+    /// Then your group conversations and how many DMs and groups you archived.
+    Dms(String, Option<RoomRef>, Vec<(RoomRef, String)>, Vec<groups::Group>, u32),
     /// Who of your contacts is online (live.rs `Out::Presence`).
     Presence(Vec<(String, bool)>, bool),
     Room(Room),
@@ -317,7 +319,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Name(n) => Ev::Name(n),
                     live::Out::Room(r) => Ev::Room(r),
                     live::Out::Rooms(r) => Ev::Inbox(r),
-                    live::Out::Dms { own, own_ref, talked } => Ev::Dms(own, own_ref, talked),
+                    live::Out::Dms { own, own_ref, talked, groups, archived } => Ev::Dms(own, own_ref, talked, groups, archived),
                     live::Out::Presence { people, all } => Ev::Presence(people, all),
                     live::Out::Folders(f) => Ev::Folders(f),
                     live::Out::Error(e) => Ev::Error(e),
@@ -649,6 +651,11 @@ struct App {
     /// titled with the other person's name, with their email.
     own_dm: String,
     dms: Vec<(RoomRef, String)>,
+    /// Your private group conversations (groups.rs): with the DMs in "Conversas", never on the rail; one opens with a
+    /// DM's layout.
+    groups: Vec<groups::Group>,
+    /// /api/me `archived_dms`: the DMs and groups you archived (DmNav's "Arquivadas" row).
+    archived_dms: u32,
     /// /api/me's DMs came at least once this run (a scripted shot of a live room waits for them: the rail's DM faces).
     dms_known: bool,
     /// Your own DM's row (its last line, time, unread), for DmNav's "Você".
@@ -1000,6 +1007,8 @@ impl App {
             rooms: cache.rooms,
             own_dm: String::new(),
             dms: vec![],
+            groups: vec![],
+            archived_dms: 0,
             dms_known: false,
             own_dm_ref: None,
             work: Default::default(),
@@ -1382,7 +1391,24 @@ impl App {
 
     /// A room on your rail, a DM or your own.
     fn knows_room(&self, id: &str) -> bool {
-        self.rooms.iter().any(|r| r.room_id == id) || self.dms.iter().any(|(r, _)| r.room_id == id) || self.own_dm == id
+        self.rooms.iter().any(|r| r.room_id == id) || self.dms.iter().any(|(r, _)| r.room_id == id) || self.own_dm == id || self.is_group(id)
+    }
+
+    /// `id` is one of your group conversations (web isGroupRoom).
+    pub(crate) fn is_group(&self, id: &str) -> bool {
+        !id.is_empty() && self.groups.iter().any(|g| g.room.room_id == id)
+    }
+
+    /// `id` is drawn as a conversation, a DM's layout (web isConversationRoom): a DM, or one of your groups. What only
+    /// a DM has (its person, presence, "Ligar para") keys on `is_dm` / `dm_peer` instead.
+    pub(crate) fn is_conversation(&self, id: &str) -> bool {
+        self.is_dm(id) || self.is_group(id)
+    }
+
+    /// The open room is a group conversation: its row.
+    pub(crate) fn open_group(&self) -> Option<&groups::Group> {
+        let id = self.room_id.as_deref()?;
+        self.groups.iter().find(|g| g.room.room_id == id)
     }
 
     /// `id` is a DM (yours, one you talked in, or any DM id: web AppNavigation `dmIds(me).has(id) || isDmId(id)`), so
@@ -1761,8 +1787,16 @@ impl App {
                 }
                 Ev::Name(n) => self.my_name = n,
                 Ev::Contacts(c) => self.contacts = c,
-                Ev::Dms(own, own_ref, talked) => {
-                    (self.own_dm, self.own_dm_ref, self.dms) = (own, own_ref, talked);
+                Ev::Dms(own, own_ref, talked, mut groups, archived) => {
+                    // a group just made stays listed until /api/me has it (its row is made from the chips)
+                    let made = self.nav.made_group.as_deref();
+                    let keep: Vec<groups::Group> =
+                        self.groups.iter().filter(|g| made == Some(g.room.room_id.as_str()) && !groups.iter().any(|n| n.room.room_id == g.room.room_id)).cloned().collect();
+                    if keep.is_empty() {
+                        self.nav.made_group = None;
+                    }
+                    groups.splice(0..0, keep);
+                    (self.own_dm, self.own_dm_ref, self.dms, self.groups, self.archived_dms) = (own, own_ref, talked, groups, archived);
                     self.dms_known = true;
                     self.apply_levels();
                 }
@@ -1793,6 +1827,8 @@ impl App {
                     // the rail's order: rooms and folders by position, a folder's rooms where it is
                     let order = rail::flat(&rail::shape_of(&rooms, &self.folders));
                     rooms.sort_by_key(|r| order.iter().position(|id| *id == r.room_id).unwrap_or(usize::MAX));
+                    // a group conversation is never a room (its row is the DM list's, groups.rs)
+                    rooms.retain(|r| !r.group);
                     // Reload the open room only when its activity moved.
                     let changed = |r: &RoomRef| {
                         self.rooms
@@ -3362,7 +3398,7 @@ impl App {
     /// Inbox, as when another account signs in (Ev::Me). The next account's /api/me fills them again.
     fn forget_account(&mut self) {
         self.rooms.clear();
-        (self.own_dm, self.own_dm_ref, self.dms) = Default::default();
+        (self.own_dm, self.own_dm_ref, self.dms, self.groups, self.archived_dms) = Default::default();
         self.room = None;
         self.my_name.clear();
         self.notify.forget();
@@ -3509,7 +3545,7 @@ impl App {
         let mut handle = None;
         // a DM has no doc (web RoomHeader: no Doc or Pessoas there): its pane shows only what ⋮ opens (People left
         // open in a room doesn't follow you into a DM, whose bar has no button to close it)
-        let dm_doc = self.dm_peer().is_some() && matches!(self.nav.side, None | Some(panels::Side::People)) && self.app.is_none() && self.native.is_none();
+        let dm_doc = (self.dm_peer().is_some() || self.open_group().is_some()) && matches!(self.nav.side, None | Some(panels::Side::People)) && self.app.is_none() && self.native.is_none();
         if self.show_doc && !dm_doc {
             // 260 ≤ doc ≤ room − sidebar − 320 of chat (web/features/room-layout/model.ts); until its edge is dragged
             // the doc is half of what is right of the sidebar (chat and doc 50/50, dashboards and apps too).
@@ -4237,7 +4273,7 @@ impl App {
                 let fits = ((list_bottom - RAIL_MIN_LIST - list_top - 21.0) / 46.0).floor().max(0.0) as usize;
                 let fresh: Vec<(RoomRef, String)> = live::unread_dms(&self.dms, current.as_deref()).into_iter().take(fits).cloned().collect();
                 // the home's sidebar lists your DMs too (dm_nav: the home, or a DM open): a held menu (DECO_NAV) opens there
-                let side_dms = self.nav.home || current.as_deref().is_some_and(|id| self.is_dm(id));
+                let side_dms = self.nav.home || current.as_deref().is_some_and(|id| self.is_conversation(id));
                 if !fresh.is_empty() {
                     let mut open = None;
                     let mut ty = list_top + 6.0;
@@ -4328,8 +4364,9 @@ impl App {
                     }
                     return;
                 };
-                // A DM: the sidebar is the home's (web Sidebar with a DM and appNavigation → DmNav), you at its foot.
-                let dm = self.room_id.clone().filter(|id| self.is_dm(id));
+                // A DM or a group conversation: the sidebar is the home's (web Sidebar with a DM and appNavigation →
+                // DmNav; a group too, decocms/chat#1098: no thread list, no room bar), you at its foot.
+                let dm = self.room_id.clone().filter(|id| self.is_conversation(id));
                 if let Some(id) = dm {
                     let update_h = panels::update_space(self.foot_update().as_ref()) + self.foot_cards_height();
                     let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
@@ -4771,7 +4808,7 @@ impl App {
         icons::paint(&painter, plus, Icon::Plus, 16.0, p.foreground);
         self.hits.insert("new_dm".into(), plus);
         if pr.clicked() {
-            self.nav.dialog = Some(panels::Dialog::NewDm { query: String::new(), to: None, text: String::new() });
+            self.nav.dialog = Some(panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
         }
         painter.hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         let list = egui::Rect::from_min_max(pos2(area.left(), head.bottom() + 12.0), area.max);
@@ -4785,10 +4822,19 @@ impl App {
         let own = self.own_dm.clone();
         let own_ref = self.own_dm_ref.clone();
         let dms = self.dms.clone();
+        let groups = self.groups.clone();
+        let archived = self.archived_dms;
         let waits = self.waits.clone();
         let online = self.online_now();
         let waiting = self.waiting;
-        let levels: HashMap<String, Level> = dms.iter().map(|(r, _)| &r.room_id).chain(std::iter::once(&own)).map(|id| (id.clone(), self.notify.level(id))).collect();
+        let levels: HashMap<String, Level> = dms
+            .iter()
+            .map(|(r, _)| &r.room_id)
+            .chain(groups.iter().map(|g| &g.room.room_id))
+            .chain(std::iter::once(&own))
+            .map(|id| (id.clone(), self.notify.level(id)))
+            .collect();
+        let mut archive = false;
         egui::ScrollArea::vertical().id_salt("dm_nav_scroll").auto_shrink(false).show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let w = ui.available_width();
@@ -4807,8 +4853,9 @@ impl App {
             }
             self.hits.insert("home_inbox_row".into(), row);
             inbox |= ir.on_hover_cursor(ptr).clicked();
-            // a DM's row: its InboxRow, the face with its presence dot
-            let dm_row = |ui: &mut egui::Ui, id: &str, title: &str, email: &str, r: Option<&RoomRef>, is_self: bool| {
+            // a DM's row: its InboxRow, the face with its presence dot; a group's (`group`: its people's emails): two of
+            // their faces (GroupAvatar), no presence, and another person's last line names them ("Bia: …")
+            let dm_row = |ui: &mut egui::Ui, id: &str, title: &str, email: &str, r: Option<&RoomRef>, is_self: bool, group: Option<&groups::Group>| {
                 let level = levels.get(id).copied().unwrap_or_default();
                 // Nada: not even its waits' @ (mute.rs)
                 let waits_here: Vec<&api::Wait> = waits.iter().filter(|w| w.book_id == id && level.alerts_for_you()).collect();
@@ -4833,6 +4880,8 @@ impl App {
                         Some(LastWho::Name("vibe".into()))
                     } else if r.last_by == me {
                         Some(LastWho::You)
+                    } else if group.is_some() {
+                        Some(LastWho::Name(if r.last_by_name.is_empty() { r.last_by.split('@').next().unwrap_or("").to_string() } else { r.last_by_name.clone() }))
                     } else {
                         None
                     }
@@ -4852,6 +4901,11 @@ impl App {
                     quiet: level.quiet(),
                 };
                 let on = is_self || online.contains(&email.to_lowercase()); // live::presence lowercases
+                if let Some(g) = group {
+                    let resp = inbox_item(ui, &it, |painter, rect| avatar::paint_group(painter.ctx(), painter, rect, &g.faces(), p.sidebar), p);
+                    let names = g.names();
+                    return if names.is_empty() || names == title { resp } else { resp.ds_tip(Tip::new(title).meta(names).side(Side::Right, 6.0).max_width(256.0).delay(400)) };
+                }
                 let resp = inbox_item(ui, &it, |painter, rect| {
                     avatar::paint(painter.ctx(), painter, rect, email);
                     // PresenceDot: size-2 at -0.5 from the corner, a 2 px ring of the sidebar
@@ -4863,7 +4917,7 @@ impl App {
                 if !is_self && title != email { resp.ds_tip(Tip::new(title).meta(email).side(Side::Right, 6.0).max_width(256.0).delay(400)) } else { resp }
             };
             if !own.is_empty() {
-                let resp = dm_row(ui, &own, i18n::tr("Você"), &me, own_ref.as_ref(), true);
+                let resp = dm_row(ui, &own, i18n::tr("Você"), &me, own_ref.as_ref(), true, None);
                 if resp.clicked() {
                     open = Some(own.clone());
                 }
@@ -4871,20 +4925,48 @@ impl App {
                     ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).show(|m| self.room_menu_items(m, r, true, true, p));
                 }
             }
-            if !dms.is_empty() {
+            // "Conversas": the DMs you talked in and your group conversations, newest first (groups.rs)
+            let convos = groups::conversations(&dms, &groups);
+            if !convos.is_empty() {
                 // SectionHeader (mt-3, h-7, pl-2 inside the list's inset): "Conversas"
                 let (h, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
                 ui.painter().text(pos2(h.left() + 16.0, h.bottom() - 14.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas"), ds::body(ds::weight::MEDIUM), p.muted_fg);
             }
-            for (r, email) in &dms {
-                let resp = dm_row(ui, &r.room_id, &r.title, email, Some(r), false);
+            for c in convos {
+                let (r, resp, dm) = match c {
+                    groups::Convo::Dm(r, email) => (r, dm_row(ui, &r.room_id, &r.title, email, Some(r), false, None), true),
+                    groups::Convo::Group(g) => {
+                        let resp = dm_row(ui, &g.room.room_id, &g.title(), "", Some(&g.room), false, Some(g));
+                        self.hits.insert(format!("dm_group:{}", g.room.room_id), resp.rect);
+                        (&g.room, resp, false)
+                    }
+                };
                 if resp.clicked() {
                     open = Some(r.room_id.clone());
                 }
+                // a group's menu is a room's (web RoomMenu: it is not a DM), without Mover (it is not on the rail)
                 let held = self.room_menu.held_menu(&r.room_id).then(|| resp.rect.center());
-                ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, true, false, p));
+                ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, dm, false, p));
+            }
+            // the DMs and groups you archived stay out of the list: one row says how many (web DmNav data-dm-archived:
+            // RoomRow faded, archive icon, the count at its end); the Archive is the web's, so it opens there
+            if archived > 0 {
+                ui.add_space(12.0);
+                let (cell, ar) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+                let row = cell.shrink2(vec2(8.0, 0.0));
+                if ar.hovered() {
+                    ui.painter().rect_filled(row, radius::LG, p.sidebar_accent);
+                }
+                icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), Vec2::splat(16.0)), Icon::Archive, 16.0, p.muted_fg);
+                ui.painter().text(pos2(row.left() + 32.0, row.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Arquivadas"), ds::body(ds::weight::REGULAR), p.muted_fg);
+                ui.painter().text(pos2(row.right() - 8.0, row.center().y), egui::Align2::RIGHT_CENTER, archived.to_string(), ds::meta(), p.muted_fg);
+                self.hits.insert("dm_archived".into(), row);
+                archive |= ar.on_hover_cursor(ptr).clicked();
             }
         });
+        if archive {
+            let _ = open_url(&format!("{}/archived", jobs::origin()));
+        }
         if inbox {
             self.go_home(Some(inbox::Tab::ForYou));
         }
@@ -5054,7 +5136,19 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let epic = self.current_epic().cloned();
         let peer = self.dm_peer();
-        let room_title = self.room.as_ref().map(|r| r.title.clone()).or_else(|| self.dms.iter().find(|(r, _)| Some(&r.room_id) == self.room_id.as_ref()).map(|(r, _)| r.title.clone())).unwrap_or_default();
+        // a group conversation (decocms/chat#1098): a DM's bar with its two faces and its title, no Doc, no Pessoas
+        // (#1104), no "Ligar para" (a DM's)
+        let group = if peer.is_none() { self.open_group().cloned() } else { None };
+        let room_title = self
+            .room
+            .as_ref()
+            .filter(|r| Some(&r.room_id) == self.room_id.as_ref())
+            .map(|r| r.title.clone())
+            .filter(|t| !t.is_empty())
+            .or_else(|| self.dms.iter().find(|(r, _)| Some(&r.room_id) == self.room_id.as_ref()).map(|(r, _)| r.title.clone()))
+            .or_else(|| group.as_ref().map(|g| g.title()))
+            .unwrap_or_default();
+        let conversation = peer.is_some() || group.is_some();
         let mut act = None;
         egui::Panel::top("top")
             .exact_size(52.0)
@@ -5074,14 +5168,14 @@ impl App {
                 // the room), with their labels while the title keeps its width, else icons only
                 let panes = bar_panes();
                 let label_w: f32 = panes.iter().map(|(_, _, label, _)| tab_width(ui, label, None) + 4.0).sum();
-                let title = match (&epic, &peer) {
+                let title = match (&epic, conversation) {
                     (Some(e), _) => e.title.clone(),
-                    (None, Some(_)) => room_title.clone(),
-                    (None, None) => String::new(),
+                    (None, true) => room_title.clone(),
+                    (None, false) => String::new(),
                 };
                 let title_w = ui.painter().layout_no_wrap(title, ds::body(ds::weight::MEDIUM), p.foreground).size().x;
                 // what else the bar holds: back, face, status pill and link in a thread; Doc, Pessoas and the call at the right
-                let reserved = if epic.is_some() { 211.0 } else if peer.is_some() { 40.0 } else { 10.0 } + 240.0 + browser_w;
+                let reserved = if epic.is_some() { 211.0 } else if conversation { 40.0 } else { 10.0 } + 240.0 + browser_w;
                 let labels = pane_labels(bar_w, reserved, label_w, title_w);
                 let panes_w = if labels { label_w } else { panes.len() as f32 * 36.0 };
                 let title_max = (bar_w - reserved - panes_w).max(40.0);
@@ -5130,6 +5224,21 @@ impl App {
                             let name = if own { i18n::tr("Você").to_string() } else { room_title.clone() };
                             ui.label(RichText::new(name).font(ds::body(ds::weight::MEDIUM)).color(p.foreground));
                         }
+                        // RoomBarTitle in a group conversation: two of its people's faces (GroupAvatar xs, 24) and its title
+                        None if group.is_some() => {
+                            ui.add_space(4.0);
+                            let (cell, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                            let g = group.as_ref().expect("group");
+                            avatar::paint_group(ui.ctx(), ui.painter(), cell, &g.faces(), p.background);
+                            self.hits.insert("group_face".into(), cell);
+                            ui.add_space(4.0);
+                            let mut job = egui::text::LayoutJob::simple_singleline(room_title.clone(), ds::body(ds::weight::MEDIUM), p.foreground);
+                            job.wrap = egui::text::TextWrapping::truncate_at_width(title_max);
+                            let gl = ui.fonts_mut(|f| f.layout_job(job));
+                            let (r, _) = ui.allocate_exact_size(gl.size(), Sense::hover());
+                            ui.painter().galley(r.min, gl, p.foreground);
+                            self.hits.insert("group_title".into(), r);
+                        }
                         // a room's main thread: no name in the bar (web RoomHeader `mainNoName`: the room's name and
                         // actions are in the sidebar's top row)
                         None => {}
@@ -5164,7 +5273,7 @@ impl App {
                                 self.show_doc = true;
                             }
                         }
-                        if peer.is_some() {
+                        if conversation {
                             self.call_controls(ui, p);
                             return;
                         }

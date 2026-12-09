@@ -196,10 +196,13 @@ impl App {
             if m.item(MenuItem::new(tr("Editar sala…")).icon(Icon::Pencil)).clicked() {
                 self.ask_edit(&id);
             }
-            if self.room_menu.held_move(&id) {
-                m.open_submenu();
+            // Mover is the rail's: a group conversation is not there
+            if !r.group {
+                if self.room_menu.held_move(&id) {
+                    m.open_submenu();
+                }
+                m.submenu(MenuItem::new(tr("Mover")).icon(Icon::SwitchVertical), |m| self.move_menu(m, &id, p));
             }
-            m.submenu(MenuItem::new(tr("Mover")).icon(Icon::SwitchVertical), |m| self.move_menu(m, &id, p));
         }
         m.separator();
         if m.item(MenuItem::new(tr(s.link)).icon(Icon::Link)).clicked() {
@@ -249,6 +252,10 @@ impl App {
         for r in self.dms.iter_mut().map(|(r, _)| r).chain(self.own_dm_ref.iter_mut()) {
             mute::apply(r, self.notify.level(&r.room_id), true);
         }
+        for g in self.groups.iter_mut() {
+            let level = self.notify.level(&g.room.room_id);
+            mute::apply(&mut g.room, level, false);
+        }
         self.recount();
     }
 
@@ -262,7 +269,7 @@ impl App {
     /// "Marcar como lido": the dot and what waits on you there go now (web rooms.read: the cube's count too); the
     /// server keeps it for your other devices.
     fn room_menu_mark_read(&mut self, id: &str) {
-        for r in self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.own_dm_ref.iter_mut()).filter(|r| r.room_id == id) {
+        for r in self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.groups.iter_mut().map(|g| &mut g.room)).chain(self.own_dm_ref.iter_mut()).filter(|r| r.room_id == id) {
             (r.unread, r.fresh, r.new_messages, r.waits, r.hidden) = (None, 0, 0, 0, None);
         }
         self.waits.retain(|w| w.book_id != id);
@@ -288,7 +295,7 @@ impl App {
             self.open_room(id);
             return;
         }
-        let name = self.rooms.iter().find(|r| r.room_id == id).map(|r| r.title.clone()).unwrap_or_default();
+        let name = self.rooms.iter().chain(self.groups.iter().map(|g| &g.room)).find(|r| r.room_id == id).map(|r| r.title.clone()).unwrap_or_default();
         self.room_menu.dialog = Some(RoomDialog::Edit { id: id.into(), name, busy: false, error: None, icon_busy: false, tint_busy: false, tint_was: None, focus: true });
     }
 
@@ -364,6 +371,7 @@ impl App {
                     // archived or left: off the rail now; the open room archived or left goes home
                     self.rooms.retain(|r| r.room_id != id);
                     self.dms.retain(|(r, _)| r.room_id != id);
+                    self.groups.retain(|g| g.room.room_id != id);
                     if self.room_id.as_deref() == Some(id.as_str()) {
                         self.go_home(None);
                     }
@@ -440,7 +448,7 @@ impl App {
     fn room_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(mut d) = self.room_menu.dialog.take() else { return };
         // the room not (yet) in the lists (/api/me on its way, or between two reads): keep the dialog for the next frame
-        let Some(room) = self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).find(|r| r.room_id == d.id()).cloned() else {
+        let Some(room) = self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).chain(self.groups.iter().map(|g| &g.room)).find(|r| r.room_id == d.id()).cloned() else {
             self.room_menu.dialog = Some(d);
             return;
         };

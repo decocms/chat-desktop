@@ -186,6 +186,14 @@ impl App {
         let own = (!self.own_dm.is_empty()).then(|| (tr("Você").to_string(), self.own_dm.clone(), self.me.clone()));
         let dms = own.into_iter().chain(self.dms.iter().map(|(r, email)| (r.title.clone(), r.room_id.clone(), email.clone())));
         rooms.extend(dms.filter(|(t, _, _)| matches(t, "", q)).map(|(title, id, email)| Row { group: Group::Dms, title, detail: String::new(), target: Target::Room(id), person: Some(email) }));
+        // your group conversations with them (groups.rs): found by their title or their people
+        rooms.extend(self.groups.iter().filter(|g| matches(&g.title(), &g.names(), q)).map(|g| Row {
+            group: Group::Dms,
+            title: g.title(),
+            detail: g.names(),
+            target: Target::Room(g.room.room_id.clone()),
+            person: None,
+        }));
         rooms.truncate(12);
         let mut rows = rooms;
         if let Some(v) = s.result.as_ref().filter(|_| s.result_for == q) {
