@@ -1994,8 +1994,13 @@ impl App {
             self.comp.error = Some(outbox::error_text("reply-missing"));
             return;
         }
-        if text.chars().count() > outbox::TEXT_LIMIT {
-            self.comp.error = Some(outbox::error_text("text-limit"));
+        // over the limit: the text goes as a file (Discord's message.txt), uploaded as any attachment; the message
+        // (no text, that file) goes when the upload is ready (panels.rs Job::Upload → composer auto_send)
+        if let Some((name, bytes)) = composer::long_text_file(&text) {
+            if self.comp.attach_text(&self.nav.jobs, &room, name, bytes) {
+                self.draft.clear();
+                self.comp.quotes.clear();
+            }
             return;
         }
         // Optimistic (outbox.rs): the message is in the thread at once and the box is empty for the next one.
@@ -2164,7 +2169,7 @@ impl App {
     }
 
     /// `DECO_COMPOSER_DEMO` (scripted runs, screenshots): `sending` / `failed` put an unsent message in the open thread,
-    /// `limit` sends a 4001-character draft (the length error). Once, after the room loaded.
+    /// `limit` puts a 4001-character draft in the box (the hint that it goes as a .md file). Once, after the room loaded.
     fn composer_demo(&mut self) {
         static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let Some(demo) = std::env::var("DECO_COMPOSER_DEMO").ok().filter(|_| !cache_on()) else { return };
@@ -2173,8 +2178,7 @@ impl App {
             return;
         }
         if self.draft.is_empty() && demo == "limit" {
-            self.draft = "a".repeat(outbox::TEXT_LIMIT + 1);
-            self.send_draft();
+            self.draft = "a".repeat(outbox::TEXT_LIMIT + 1); // over the limit: the ".md" hint under the box
         }
         let thread = match &self.view {
             View::Main => "main".to_string(),
@@ -4007,6 +4011,20 @@ impl App {
                 // the retry's room may hold copies of the demo text from earlier runs: its own send left none unsent
                 let once = if p.name == "write_composer_send" { copies == 1 } else { copies >= 1 };
                 (once && unsent == 0 && p.sent.is_some(), format!("{copies} copies in the room, unsent {rows:?}, missing {:?}, error {:?}, sent {:?}", p.missing, self.error, p.sent))
+            }
+            // a text over 4000 characters: a message with no text and the text as mensagem.md, none unsent, never as text
+            "write_composer_long" => {
+                let room = self.room.as_ref();
+                let md = i18n::tr("mensagem.md");
+                let as_file = |m: &&Message| m.text.trim().is_empty() && m.files.iter().any(|f| f["name"].as_str() == Some(md));
+                let copies = room.map_or(0, |r| r.messages.iter().filter(as_file).count());
+                let unsent = room.map_or(0, |r| self.outbox.items(&r.room_id).len());
+                let long = room.is_some_and(|r| r.messages.iter().any(|m| m.text.contains("Texto longo enviado pelo desktop")));
+                if (copies == 0 || unsent > 0 || p.sent.is_none()) && self.error.is_none() && self.comp.error.is_none() && self.frames_loaded <= 1500 {
+                    return;
+                }
+                // the bench's web side may have sent its own before: at least one, and this send left nothing unsent
+                (copies >= 1 && unsent == 0 && p.sent.is_some() && !long, format!("{copies} messages with {md}, text in the room {long}, unsent {unsent}, error {:?} {:?}", self.error, self.comp.error))
             }
             // jump.rs: the message the quote or the link names is the one highlighted (looked for in older pages)
             "quote_jump" | "message_link_jump" => {

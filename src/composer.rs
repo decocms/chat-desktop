@@ -159,6 +159,8 @@ pub struct Composer {
     last_view: String,
     /// "Revisar rascunho" open on this orphan draft's key, and the line under its text ("Copiado").
     pub review: Option<(String, String)>,
+    /// A long text sent as a file (`long_text_file`): its composer's key and card, sent once that upload is ready.
+    pub send_when_ready: Option<(String, u64)>,
 }
 
 /// The web's accepted types (shared/composition.ts FILE_TYPES), from the extension like normalizeFile.
@@ -196,6 +198,17 @@ pub fn file_issue(name: &str, len: usize) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// A text over the message limit (outbox::TEXT_LIMIT) goes as a Markdown file, as Discord's message.txt (Cecilia's ask,
+/// Rafael's ok): its name ("mensagem.md" / "message.md") and bytes, or None when the text fits in a message.
+pub fn long_text_file(text: &str) -> Option<(String, Vec<u8>)> {
+    (text.chars().count() > crate::outbox::TEXT_LIMIT).then(|| (tr("mensagem.md").to_string(), text.as_bytes().to_vec()))
+}
+
+/// Whether what the composer would send is over the message limit (the hint under the box).
+fn composer_long(comp: &Composer, draft: &str) -> bool {
+    comp.composed(draft).chars().count() > crate::outbox::TEXT_LIMIT
 }
 
 /// Lower case, accents off, only [a-z0-9._-] (the web's `fold`).
@@ -651,6 +664,55 @@ impl Composer {
         let bytes = bytes::Bytes::from(bytes);
         self.files.push(Attachment { id, name: name.clone(), state: Up::Uploading, thumb, source: Some((room.to_string(), mime, bytes.clone())) });
         upload(jobs, id, room, name, mime, bytes);
+    }
+
+    /// A long text as a file card (`long_text_file`), uploaded like any attachment; the send waits for it
+    /// (`auto_send`). False, with the reason under the box, when it cannot be attached (10 files already, too big).
+    pub fn attach_text(&mut self, jobs: &jobs::Jobs, room: &str, name: String, bytes: Vec<u8>) -> bool {
+        if self.files.len() >= FILE_LIMIT {
+            self.error = Some(crate::outbox::error_text("attachments-limit"));
+            return false;
+        }
+        if let Some(issue) = file_issue(&name, bytes.len()) {
+            self.error = Some(crate::outbox::error_text(&format!("file-{issue}: {name}")));
+            return false;
+        }
+        let mime = mime_for(&name).unwrap_or("text/markdown");
+        let bytes = bytes::Bytes::from(bytes); // shared with the card's copy for "Tentar novamente", not copied
+        let id = self.push_uploading(room, name.clone(), mime, bytes.clone());
+        upload(jobs, id, room, name, mime, bytes);
+        true
+    }
+
+    /// The card of a file on its way up (no thumbnail): its id, with the send waiting for it.
+    fn push_uploading(&mut self, room: &str, name: String, mime: &'static str, bytes: bytes::Bytes) -> u64 {
+        self.error = None;
+        self.next += 1;
+        let id = self.next;
+        self.files.push(Attachment { id, name, state: Up::Uploading, thumb: None, source: Some((room.to_string(), mime, bytes)) });
+        self.send_when_ready = Some((self.key.clone(), id));
+        id
+    }
+
+    /// After an upload's answer: true when the long text's file is ready and nothing else is still uploading in the
+    /// same composer, so the message goes now (its text empty, the file attached). A failed upload, or another thread
+    /// opened meanwhile, drops the wait: the card stays ("Tentar novamente") and the person sends it by hand.
+    pub fn auto_send(&mut self) -> bool {
+        let Some((key, id)) = self.send_when_ready.clone() else { return false };
+        let state = self.files.iter().find(|f| f.id == id).map(|f| &f.state);
+        match state {
+            Some(Up::Ready(_)) if key == self.key => {}
+            Some(Up::Uploading) if key == self.key => return false,
+            _ => {
+                self.send_when_ready = None;
+                return false;
+            }
+        }
+        if self.ready_files().is_none() {
+            return false; // another file of this message is still going up
+        }
+        self.send_when_ready = None;
+        true
     }
 
     /// A card whose upload failed (scripted runs: `DECO_COMPOSER_DEMO=attach-failed`).
@@ -1351,6 +1413,12 @@ impl App {
                 for err in [self.error.as_ref(), self.comp.error.as_ref()].into_iter().flatten() {
                     ui.add_space(8.0);
                     ui.label(RichText::new(err).size(14.0).color(p.destructive));
+                }
+                // over the limit: a discreet line, not an error (the send turns the text into a .md file)
+                if self.comp.error.is_none() && composer_long(&self.comp, &self.draft) {
+                    ui.add_space(8.0);
+                    let hint = ui.label(RichText::new(tr("Vai como arquivo .md")).size(13.0).color(p.muted_fg));
+                    self.hits.insert("composer_long_hint".into(), hint.rect);
                 }
                 // /api/me failing for a while (live.rs Retry); no network at all is the foot's "Offline" instead
                 if self.unreachable && !self.offline {
@@ -2388,6 +2456,57 @@ mod tests {
         c.files[0].state = Up::Uploading;
         c.uploaded(1, Ok(json!({})));
         assert!(matches!(&c.files[0].state, Up::Failed(e) if crate::outbox::upload_error_text(e) == tr("O upload falhou. Tente novamente.")), "no raw \"failed\"");
+    }
+
+    #[test]
+    fn a_text_over_4000_goes_as_a_md_file_and_sends_when_it_is_up() {
+        // up to the limit it is a message; one more character and it is mensagem.md with the whole text
+        let fits = "a".repeat(crate::outbox::TEXT_LIMIT);
+        assert!(long_text_file(&fits).is_none());
+        let long = format!("# Título\n\n{}ç", "a".repeat(crate::outbox::TEXT_LIMIT));
+        let (name, bytes) = long_text_file(&long).expect("over the limit");
+        assert_eq!(name, tr("mensagem.md"));
+        assert_eq!((mime_for(&name), String::from_utf8(bytes).unwrap()), (Some("text/markdown"), long.clone()));
+        assert_eq!(file_issue(&name, long.len()), None, "an accepted type and size");
+        // counted in characters, as the web: 4000 accented letters fit
+        assert!(long_text_file(&"é".repeat(crate::outbox::TEXT_LIMIT)).is_none());
+        // the hint under the box: on the composed text (quotes included)
+        let mut c = Composer::default();
+        assert!(!composer_long(&c, &fits));
+        c.quotes.push(Quote { label: "app".into(), text: "citação".into() });
+        assert!(composer_long(&c, &fits));
+
+        // the card uploads; the send waits for it, then goes once (no text: the draft was cleared at send)
+        let mut c = Composer::default();
+        let (mut text, mut reply) = (String::new(), None);
+        c.switch("r:main", &mut text, &mut reply);
+        let id = c.push_uploading("r", name.clone(), "text/markdown", bytes::Bytes::from(long.clone().into_bytes()));
+        assert!(!c.auto_send(), "still going up");
+        assert!(c.ready_files().is_none(), "Enviar waits for it");
+        c.uploaded(id, Ok(json!({"id": "f9", "name": name, "type": "text/markdown"})));
+        assert!(c.auto_send());
+        assert_eq!(c.ready_files().unwrap()[0]["id"], "f9");
+        assert!(!c.auto_send(), "only once");
+
+        // a failed upload drops the wait: the card stays to retry and send by hand
+        let id = c.push_uploading("r", name.clone(), "text/markdown", bytes::Bytes::from_static(b"x"));
+        c.uploaded(id, Err("failed".into()));
+        assert!(!c.auto_send() && c.send_when_ready.is_none());
+        assert!(c.files.iter().any(|f| f.id == id && f.source.is_some()), "kept for Tentar novamente");
+
+        // another thread opened while it went up: not sent there
+        let id = c.push_uploading("r", name, "text/markdown", bytes::Bytes::from_static(b"x"));
+        c.switch("r:e1", &mut text, &mut reply);
+        c.uploaded(id, Ok(json!({"id": "f10"})));
+        assert!(!c.auto_send() && c.send_when_ready.is_none());
+    }
+
+    #[test]
+    fn the_send_turns_a_long_text_into_the_file_command() {
+        // the message that goes: no text, the uploaded file's id (outbox Item → the room's `msg`)
+        let files = vec![json!({"id": "f9", "name": tr("mensagem.md"), "type": "text/markdown"})];
+        let cmd = crate::outbox::Item::new("main", "", files, None).command();
+        assert_eq!((cmd["text"].as_str(), cmd["files"].clone()), (Some(""), json!(["f9"])));
     }
 
     #[test]

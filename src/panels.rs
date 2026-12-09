@@ -277,7 +277,12 @@ impl App {
         self.company_frame(ctx);
         for (job, r) in self.nav.jobs.drain() {
             match job {
-                Job::Upload(id) => self.comp.uploaded(id, r),
+                Job::Upload(id) => {
+                    self.comp.uploaded(id, r);
+                    if self.comp.auto_send() {
+                        self.send_draft(); // a long text's file is up: its message goes
+                    }
+                }
                 Job::Search(q) => self.nav.search.answered(&q, r),
                 Job::File(id) => {
                     let data = match r {

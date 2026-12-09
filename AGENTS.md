@@ -230,9 +230,15 @@ In this repo:
   copy 10 s after an ok = "unconfirmed". A failure that may not have landed (offline, lost answer, conflict) stays as
   "Não enviada · Tentar de novo · Apagar" (retry = same client_id: never a duplicate; a new one after an idempotency
   conflict), retried once by itself when the room is live again; a refusal for good (blocked, invalid) goes back to an
-  empty composer with its reason. Kept across launches (eframe storage `outbox`). `DECO_COMPOSER_DEMO=sending|failed|
-  limit|orphan|orphan-review|attach-failed` seeds those states for screenshots; `DECO_PROBE=write_composer_send` /
-  `write_composer_retry` (with `DECO_COMPOSER_DEMO=failed`) send for real to a loopback bench and check one copy.
+  empty composer with its reason. Kept across launches (eframe storage `outbox`). A text over 4000 characters
+  (`TEXT_LIMIT`, the server's MESSAGE_TEXT_LIMIT, which cuts longer texts) is never sent as text: as Discord's
+  message.txt, Enviar uploads it as `mensagem.md` / `message.md` (`composer::long_text_file`, the attachment path) and
+  the message goes with that file and no text once the upload is ready (`Composer::auto_send`; a failed upload stays a
+  card to retry and send by hand). Over the limit the box says "Vai como arquivo .md" (muted), not an error.
+  `DECO_COMPOSER_DEMO=sending|failed|limit|orphan|orphan-review|attach-failed` seeds those states for screenshots
+  (`limit`: a 4001-character draft, the hint); `DECO_PROBE=write_composer_send` / `write_composer_retry` (with
+  `DECO_COMPOSER_DEMO=failed`) send for real to a loopback bench and check one copy; `write_composer_long` sends a long
+  text and checks one message with `mensagem.md` and no text.
 - `src/emoji.rs`: every emoji in colour, as Twemoji 72×72 PNGs (CC-BY 4.0, `assets/emoji/LICENSE.txt`): all 4009 of
   Twemoji 17.0.3 unmodified in `assets/emoji/twemoji.bin` (4.3 MB; `scripts/twemoji.sh [tag]` repacks it), decoded on
   first use into a mipmapped texture. The pickers (the composer's, the edit box's and the toolbar's reaction 🙂, all
