@@ -1085,6 +1085,14 @@ CHECKS.push(
     await appFrame(page).locator("body[data-ready='1']").waitFor({ timeout: 15000 });
     return (await appFrame(page).locator("#title").innerText()) === "Sala de escrita";
   } },
+  { id: "apps_panel", title: "Apps lists the room's apps; a row opens the app in the pane and it shows the room", web: async (page) => {
+    await page.goto(wurl(), { waitUntil: "networkidle" });
+    await page.locator("[data-desktop-more]").first().click();
+    await page.locator("[data-desktop-more-item='apps']").first().click();
+    await page.locator("[data-room-app='bridge-test']").first().click();
+    await appFrame(page).locator("body[data-ready='1']").waitFor({ timeout: 15000 });
+    return (await appFrame(page).locator("#title").innerText()) === "Sala de escrita";
+  } },
 );
 
 // The home's Inbox (src/inbox.rs): the same /api/inbox on both sides. home_inbox_counts reads the web's three tab counts
@@ -1181,7 +1189,7 @@ async function desktopCheck(c: Check) {
       await agent("post", { room_id: room, thread: "main", text: `Ao vivo no desktop ${Date.now()}` });
     }
   };
-  const where = c.id === "files_panel" ? { DECO_ROOM: other } : c.id === "app_pin_opens" ? { DECO_ROOM: wroom } : c.id === "card_set_state" ? { DECO_ROOM: croom, DECO_EPIC: cardEpic("tabs") }
+  const where = c.id === "files_panel" ? { DECO_ROOM: other } : c.id === "app_pin_opens" || c.id === "apps_panel" ? { DECO_ROOM: wroom } : c.id === "card_set_state" ? { DECO_ROOM: croom, DECO_EPIC: cardEpic("tabs") }
     : c.id === "people_copy_invite" ? { DECO_PROBE_MSG: "davi@example.test" } : c.id === "write_people_dm" ? { DECO_PROBE_MSG: BIA }
     : c.id === "write_author_dm" ? { DECO_ROOM: other, DECO_PROBE_MSG: BIA }
     : c.id === "home_inbox_counts" ? { DECO_HOME: "1", DECO_PROBE_MSG: inboxCounts } : {};

@@ -607,6 +607,8 @@ impl Wire {
             "requests" => self.requests = get(&p["requests"]).unwrap_or_default(),
             "pins" => self.pins = get(&p["pins"]).unwrap_or_default(),
             "fileAdd" => self.files.insert(0, p["file"].clone()),
+            // files.get's answer: the whole list, newest first (the Apps pane)
+            "files" => self.files = get(&p["files"]).unwrap_or_default(),
             "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
             "reminders" => self.reminders = get(&p["reminders"]).unwrap_or_default(),
             "docVersions" => self.doc_versions = Some(p.clone()),

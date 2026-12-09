@@ -41,6 +41,8 @@ pub enum Side {
     People,
     Files,
     Pins,
+    /// Apps (web apps/AppsPanel): the room's apps and its connections' apps; a row opens one in the pane.
+    Apps,
     Decisions,
     Reminders,
     /// The file viewer, with the file's meta ({id, name, type, size}).
@@ -89,6 +91,9 @@ pub struct Nav {
     pub org_err: Option<String>,
     pub agents: Option<(String, Value)>,
     pub agents_for: Option<String>,
+    /// Apps: the room's `/api/books/<id>/connections` ({connections}) and the room its reads were asked for.
+    pub connections: Option<(String, Value)>,
+    pub apps_for: Option<String>,
     /// A read failed: no new ones before this (then asked again; they were never asked again, and the foot said "não
     /// conectado" until another room was opened).
     pub read_after: Option<std::time::Instant>,
@@ -145,6 +150,8 @@ impl Nav {
             org_err: None,
             agents: None,
             agents_for: None,
+            connections: None,
+            apps_for: None,
             read_after: None,
             status: None,
             copied: None,
@@ -315,12 +322,20 @@ impl App {
                 Job::Read(kind) => {
                     let Ok(v) = r else {
                         eprintln!("error: read {kind}: {}", r.err().map(|e| format!("{e:#}")).unwrap_or_default());
-                        if kind == "org" { self.nav.org_for = None } else { self.nav.agents_for = None }
+                        match kind {
+                            "org" => self.nav.org_for = None,
+                            "connections" => self.nav.apps_for = None,
+                            _ => self.nav.agents_for = None,
+                        }
                         self.nav.read_after = Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
                         continue;
                     };
                     let got = Some((v["room"].as_str().unwrap_or("").to_string(), v["v"].clone()));
-                    if kind == "org" { self.nav.org = got } else { self.nav.agents = got }
+                    match kind {
+                        "org" => self.nav.org = got,
+                        "connections" => self.nav.connections = got,
+                        _ => self.nav.agents = got,
+                    }
                 }
                 Job::Write("org") => {
                     self.nav.busy = false;
@@ -1380,13 +1395,15 @@ impl App {
                 Side::People => self.people(ui, p),
                 Side::Files => self.files_pane(ui, p),
                 Side::Pins => self.pins_pane(ui, p),
+                Side::Apps => self.apps_pane(ui, p),
                 Side::Decisions => self.decisions_pane(ui, p),
                 Side::Reminders => self.reminders_pane(ui, p),
                 Side::File(_) => {}
                 Side::Browser => self.browser_pane(ui, p),
             }
         });
-        true
+        // a row that opened an app (Apps, Fixados) gave the pane to it: the app stays
+        self.nav.side.is_some()
     }
 
     /// Arquivos (web Files): the room's files as tiles, newest first; a click opens the viewer.
@@ -1488,6 +1505,109 @@ impl App {
         self.nav.pin_title = title;
         if let Some(n) = &self.nav.notice {
             ui.label(RichText::new(n).size(13.0).color(Color32::from_rgb(0xdf, 0x22, 0x25)));
+        }
+    }
+
+    /// Apps (web AppsPanel): "Esta sala" (the room's `apps/*.html`, from the full file list `files.get` asks for), then
+    /// each connection with its apps (its screens when it has any). A row opens the app in the pane, as a pin does.
+    fn apps_pane(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let (Some(room), Some(id)) = (self.room.clone(), self.room_id.clone()) else { return };
+        // once per room: the whole file list (the state has the newest 12) and the connections, as the person
+        if self.nav.apps_for.as_deref() != Some(id.as_str()) && self.nav.read_after.is_none_or(|t| std::time::Instant::now() >= t) {
+            self.nav.apps_for = Some(id.clone());
+            if room.live.is_some() {
+                self.room_cmd(json!({"t": "files.get"}));
+                let rid = id.clone();
+                self.nav.jobs.write(Job::Read("connections"), jobs::origin(), move |pe| Ok(json!({"room": rid, "v": pe.get(&format!("/api/books/{rid}/connections"))?})));
+            }
+        }
+        let files = room.live.as_ref().map_or_else(|| room_files(&room), |l| l.files.clone());
+        let apps = crate::apps::room_apps(&files);
+        let conns: Vec<Value> = match &self.nav.connections {
+            Some((r, v)) if *r == id => v["connections"].as_array().cloned().unwrap_or_default(),
+            _ => vec![],
+        };
+        pane_header(ui, "Apps", Some(apps.len() + conns.len()), p);
+        if apps.is_empty() && conns.is_empty() {
+            return crate::board::empty(
+                ui,
+                tr("Nenhum app ainda"),
+                tr("Ferramentas pequenas que vivem nesta sala: uma enquete, um painel, um tracker. Seu Claude pode fazer uma, ou você conecta um app que já usa."),
+                p,
+            );
+        }
+        let name = |e: &str| room.live.as_ref().map_or_else(|| e.split('@').next().unwrap_or(e).to_string(), |l| l.name(e));
+        let mut open = None;
+        // one row: a 36 tile (the pane's icon, or the app's initial), name, the line under it, › on hover
+        let mut row = |ui: &mut egui::Ui, hit: &str, tile: Result<Icon, String>, title: &str, sub: &str| {
+            let w = ui.available_width();
+            let (r, resp) = ui.allocate_exact_size(vec2(w, 52.0), Sense::click());
+            let hover = resp.hovered();
+            if hover {
+                ui.painter().rect_filled(r, radius::LG, p.muted);
+            }
+            let t = egui::Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 18.0), Vec2::splat(36.0));
+            ui.painter().rect_filled(t, radius::LG, if hover { p.background } else { p.muted });
+            match tile {
+                Ok(icon) => icons::paint(ui.painter(), t, icon, 18.0, p.muted_fg),
+                Err(letter) => {
+                    ui.painter().text(t.center(), Align2::CENTER_CENTER, letter, semibold(14.0), p.foreground);
+                }
+            }
+            let tw = w - 8.0 - 36.0 - 12.0 - 28.0;
+            for (text, y, font, color) in [(title, -9.0, crate::ds::body(crate::ds::weight::MEDIUM), p.foreground), (sub, 9.0, FontId::proportional(12.0), p.muted_fg)] {
+                let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(tw);
+                let g = ui.fonts_mut(|f| f.layout_job(job));
+                ui.painter().galley(pos2(t.right() + 12.0, r.center().y + y - g.size().y / 2.0), g, color);
+            }
+            if hover {
+                icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), Vec2::splat(16.0)), Icon::ChevronRight, 16.0, p.muted_fg);
+            }
+            self.hits.entry(hit.into()).or_insert(r);
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+        };
+        if !apps.is_empty() {
+            ui.add_space(8.0);
+            ui.label(RichText::new(tr("Esta sala")).size(12.0).color(p.muted_fg));
+            ui.add_space(4.0);
+            for (tool, f) in &apps {
+                let when = f["ts"].as_i64().map(crate::live_ui::ago).unwrap_or_default();
+                let sub = [name(f["author"].as_str().unwrap_or("")), when].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                if row(ui, "room_app", Ok(Icon::Poll), tool, &sub) {
+                    open = Some((None, tool.clone()));
+                }
+            }
+        }
+        for c in &conns {
+            ui.add_space(12.0);
+            ui.separator();
+            let scope = if c["scope"] == "me" { tr("minha") } else { tr("da sala") };
+            ui.label(RichText::new(format!("{} · {scope}", c["title"].as_str().unwrap_or(""))).size(12.0).color(p.muted_fg));
+            ui.label(RichText::new(format!("{} · {}", c["host"].as_str().unwrap_or(""), name(c["owner"].as_str().unwrap_or("")))).size(12.0).color(p.muted_fg));
+            // the web's connectionApps: each tool once; its screens when it has any
+            let mut all: Vec<&Value> = vec![];
+            for a in c["apps"].as_array().into_iter().flatten() {
+                if !all.iter().any(|o| o["tool"] == a["tool"]) {
+                    all.push(a);
+                }
+            }
+            let screens: Vec<&Value> = all.iter().copied().filter(|a| a["screen"] == true).collect();
+            let shown = if screens.is_empty() { all } else { screens };
+            if shown.is_empty() {
+                let n = c["tools"].as_array().map_or(0, |t| t.len()).to_string();
+                ui.label(RichText::new(crate::i18n::trf("{n} tools, nenhum app", &[("n", &n)])).size(12.0).color(p.muted_fg));
+            }
+            for a in shown {
+                let (tool, title) = (a["tool"].as_str().unwrap_or(""), a["title"].as_str().unwrap_or(""));
+                let letter = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+                if row(ui, "connection_app", Err(letter), title, a["description"].as_str().unwrap_or("")) {
+                    open = Some((c["id"].as_str().map(String::from), tool.to_string()));
+                }
+            }
+        }
+        if let Some((conn, tool)) = open {
+            self.open_app_in(conn, &tool);
         }
     }
 
