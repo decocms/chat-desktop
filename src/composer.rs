@@ -1936,17 +1936,19 @@ struct Dismissed {
     dismissed: bool,
 }
 
-/// The web's EmojiPicker on a computer: a popover over the button that opened it (side top, align end, 6 away),
-/// w-80 p-3 gap-2: the search (the DS Input, the popover's full width), then the grid (38 px columns that stretch,
-/// gap-1, max-h-60) of ghost buttons; Enter picks the first. Nothing matches: the grid is empty (the web shows no
-/// message). Returns the pick and whether Esc or a click outside closed it.
+/// The web's EmojiPicker on a computer (EmojiPicker + EmojiGrid): a popover over the button that opened it (side top,
+/// align end, 6 away), w-88 p-3 gap-2: the search (the DS Input, the popover's full width), then every emoji of the
+/// web's catalog (`emoji::catalog`) by category under its name, 8 per h-9 row, in an h-72 scroll; a search lists the
+/// matches, best first, and Enter picks the first. Not yet: the web's category jump bar, sticky headers and Recentes.
+/// Returns the pick and whether Esc or a click outside closed it; `hits["{key}_popover"]` is the popover's rect.
 pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, query: &mut String, p: &Palette, hits: &mut HashMap<String, egui::Rect>) -> (Option<&'static str>, bool) {
+    const COLUMNS: usize = 8;
     let mut pick = None;
-    let inner_w = 320.0 - 24.0;
+    let inner_w = 352.0 - 24.0;
     let shown = crate::ds::popover::Popover::new(egui::Id::new(key), anchor)
         .side(Side::Top, 6.0)
         .align(crate::ds::float::Align::End)
-        .width(Some(320.0))
+        .width(Some(352.0))
         .pad(Vec2::splat(12.0))
         .show(ctx, |ui| {
             ui.set_width(inner_w);
@@ -1958,38 +1960,64 @@ pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, 
             hits.insert(format!("{key}_search"), search.rect);
             let picks = emoji::picks(query);
             if search.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                pick = picks.first().map(|(e, _)| *e);
+                pick = picks.first().map(|i| i.emoji.as_str());
             }
-            // always the grid's height (max-h-60), found or not, so the popover never jumps
+            // always the grid's height (h-72), found or not, so the popover never jumps
             if picks.is_empty() {
-                let (r, _) = ui.allocate_exact_size(vec2(inner_w, 240.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(inner_w, 288.0), Sense::hover());
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Nenhum emoji encontrado"), FontId::proportional(14.0), p.muted_fg);
                 return;
             }
-            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                ui.set_min_height(240.0);
-                let cols = ((inner_w + 4.0) / (38.0 + 4.0)).floor().max(1.0);
-                // under the row's width, so float rounding never wraps at cols - 1
-                let cell = vec2(((inner_w - (cols - 1.0) * 4.0) / cols - 0.5).floor(), 36.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    for (i, (e, name)) in picks.iter().enumerate() {
-                        let (r, resp) = ui.allocate_exact_size(cell, Sense::click());
-                        let t = crate::ds::motion::tween(ui.ctx(), egui::Id::new((key, "emoji_hl", i)), if resp.hovered() { 1.0 } else { 0.0 }, crate::ds::motion::COLOR_SECS, crate::ds::motion::EASE);
-                        if t > 0.0 {
-                            ui.painter().rect_filled(r, radius::BUTTON, p.accent.gamma_multiply(t));
-                        }
-                        emoji::paint(ui, egui::Rect::from_center_size(r.center(), Vec2::splat(20.0)), e);
-                        if i == 0 {
-                            hits.insert("emoji_first".into(), r);
-                        }
-                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(format!(":{name}:")).clicked() {
-                            pick = Some(*e);
-                        }
+            let searching = !query.trim().is_empty();
+            let english = crate::i18n::english();
+            let cell = vec2((inner_w / COLUMNS as f32).floor(), 36.0);
+            egui::ScrollArea::vertical().id_salt((key, "grid")).max_height(288.0).show(ui, |ui| {
+                ui.set_min_height(288.0);
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let mut n = 0;
+                for (g, (_, title)) in emoji::CATEGORIES.iter().enumerate() {
+                    let items: Vec<_> = if searching { picks.clone() } else { picks.iter().copied().filter(|i| i.group == g).collect() };
+                    if items.is_empty() {
+                        continue;
                     }
-                });
+                    if !searching {
+                        let (r, _) = ui.allocate_exact_size(vec2(inner_w, 28.0), Sense::hover());
+                        ui.painter().text(pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, tr(title), FontId::proportional(12.0), p.muted_fg);
+                    }
+                    for row in items.chunks(COLUMNS) {
+                        ui.horizontal(|ui| {
+                            for item in row {
+                                let (r, resp) = ui.allocate_exact_size(cell, Sense::click());
+                                // ~1900 emojis: one off screen costs no paint (and no texture)
+                                if ui.is_rect_visible(r) {
+                                    let t = crate::ds::motion::tween(ui.ctx(), egui::Id::new((key, "emoji_hl", n)), if resp.hovered() { 1.0 } else { 0.0 }, crate::ds::motion::COLOR_SECS, crate::ds::motion::EASE);
+                                    if t > 0.0 {
+                                        ui.painter().rect_filled(r, radius::MD, p.accent.gamma_multiply(t));
+                                    }
+                                    emoji::paint(ui, egui::Rect::from_center_size(r.center(), Vec2::splat(20.0)), &item.emoji);
+                                }
+                                if n == 0 {
+                                    hits.insert("emoji_first".into(), r);
+                                }
+                                n += 1;
+                                let name = if english { &item.en } else { &item.pt };
+                                let tip = match item.codes.first() {
+                                    Some(code) => format!("{name} :{code}:"),
+                                    None => name.clone(),
+                                };
+                                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tip).clicked() {
+                                    pick = Some(item.emoji.as_str());
+                                }
+                            }
+                        });
+                    }
+                    if searching {
+                        break;
+                    }
+                }
             });
         });
+    hits.insert(format!("{key}_popover"), shown.rect);
     (pick, shown.dismissed)
 }
 

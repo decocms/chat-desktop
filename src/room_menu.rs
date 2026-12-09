@@ -2,14 +2,15 @@
 //! TintPicker.svelte; chat-ux navigation.room-menu, edit-room, leave-archive). A right click on a room in the rail
 //! (or on a DM row) opens it at the pointer: Marcar como lido, Editar sala…, Mover ▸ (folders.rs), Copiar link da
 //! sala, Arquivar and, for a room you don't own, Sair da sala. A DM gets Marcar como lido, Copiar link da conversa
-//! and Arquivar conversa (not "Você"). The desktop adds its own Silenciar notificações (notify.rs).
+//! and Arquivar conversa (not "Você"). The desktop adds its own Notificações ▸ Tudo / Só @menções / Nada (mute.rs),
+//! also in a folder's menu.
 //!
 //! Writes as the person, the web's routes: `POST /api/books/<id>/read`, `/tint {tint}`, `/icon` (a 128×128 PNG, or
 //! `{}` to take it off), `/archive {archived: true}`, `/leave`; the name is the room's `title` command (`room.command`
 //! over `/api/rpc`), and "Editar sala…" on another room opens it first, as the web's. Each answer reads /api/me again
 //! (the server also pokes `/realtime`). "Copiado" / a refusal shows as the web's pill at the window's foot for 2.5 s.
 
-use crate::api::RoomRef;
+use crate::api::{RoomRef, Wait};
 use crate::ds::button::{Button, Variant};
 use crate::ds::dialog::Dialog;
 use crate::ds::input;
@@ -17,12 +18,13 @@ use crate::ds::menu::{Item as MenuItem, MenuUi};
 use crate::ds::tooltip::DsTooltip;
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
+use crate::mute::{self, Level};
 use crate::rail;
 use crate::theme::Palette;
 use crate::{App, Cmd, avatar};
 use egui::{Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// The menu's width (`w-56`).
@@ -70,11 +72,15 @@ impl RoomMenuUi {
     fn held_move(&self, room: &str) -> bool {
         self.hold.as_ref().is_some_and(|(k, id)| k == "menu-move" && id == room)
     }
+
+    fn held_levels(&self, room: &str) -> bool {
+        self.hold.as_ref().is_some_and(|(k, id)| k == "menu-notify" && id == room)
+    }
 }
 
 /// DECO_NAV kinds: a rail menu held open (no wait once its room is listed), a dialog, notice or ⌘K it opens (waits
 /// until room_overlays opens it and drops the hold).
-const HELD_MENUS: [&str; 2] = ["menu", "menu-move"];
+const HELD_MENUS: [&str; 3] = ["menu", "menu-move", "menu-notify"];
 const HELD_DIALOGS: [&str; 7] = ["edit", "archive", "leave", "copied", "search", "guide", "company"];
 
 pub enum RoomDialog {
@@ -103,11 +109,11 @@ pub struct Shown {
     pub link: &'static str,
 }
 
-/// RoomMenu's rules: "Marcar como lido" only with news or a wait; a room has Editar / Mover / Arquivar and, when
+/// RoomMenu's rules: "Marcar como lido" only with news or a wait (also when its level hides them); a room has Editar / Mover / Arquivar and, when
 /// someone else made it, Sair; a DM has "Arquivar conversa" unless it is your own ("Você").
 pub fn shown(r: &RoomRef, dm: bool, own_dm: bool, me: &str) -> Shown {
     Shown {
-        read: r.unread.is_some() || r.waits > 0,
+        read: r.unread.is_some() || r.waits > 0 || r.hidden.as_ref().is_some_and(|h| h.any()),
         edit: !dm,
         archive: if !dm { Some("Arquivar") } else if !own_dm { Some("Arquivar conversa") } else { None },
         leave: !dm && !r.owner.is_empty() && r.owner != me,
@@ -143,6 +149,22 @@ pub fn settle_stars(stars: &mut HashMap<String, bool>, rooms: &[RoomRef]) {
 /// The star's icon and tooltip (web FavoriteStar): filled with "Tirar dos favoritos" when on.
 pub fn star_look(on: bool) -> (Icon, &'static str) {
     if on { (Icon::StarFilled, "Tirar dos favoritos") } else { (Icon::Star, "Favoritar sala") }
+}
+
+/// Notificações ▸ its three levels, a ✓ on `current`: the one picked.
+pub fn levels_menu(m: &mut MenuUi, current: Level) -> Option<Level> {
+    let mut picked = None;
+    for level in Level::EVERY {
+        if m.item(MenuItem::new(tr(level.label())).checked(level == current)).clicked() {
+            picked = Some(level);
+        }
+    }
+    picked
+}
+
+/// The Notificações row of a menu: the bell (crossed out when the level is quiet) and the level after its name.
+pub fn levels_item(current: Level) -> MenuItem {
+    MenuItem::new(tr("Notificações")).icon(if current.quiet() { Icon::BellOff } else { Icon::Bell }).detail(tr(current.label()))
 }
 
 /// The web's link to a room (`targetHref({roomId})`): `<origin>/b/<id>`.
@@ -183,12 +205,8 @@ impl App {
         if m.item(MenuItem::new(tr(s.link)).icon(Icon::Link)).clicked() {
             self.copy_link(&id);
         }
-        // the desktop's own: this room's banners and sound (notify.rs)
-        let muted = self.notify.muted(&id);
-        let label = if muted { "Ativar notificações" } else { "Silenciar notificações" };
-        if m.item(MenuItem::new(tr(label)).icon(Icon::Bell)).clicked() {
-            self.notify.set_muted(&id, !muted);
-        }
+        // the desktop's own: the room's notification level (mute.rs)
+        self.levels_submenu(m, &id);
         if s.archive.is_some() || s.leave {
             m.separator();
         }
@@ -202,14 +220,53 @@ impl App {
         }
     }
 
+    /// Notificações ▸ for a room (its menu on the rail or a DM row).
+    pub(crate) fn levels_submenu(&mut self, m: &mut MenuUi, room: &str) {
+        let current = self.notify.level(room);
+        if self.room_menu.held_levels(room) {
+            m.open_submenu();
+        }
+        if let Some(Some(level)) = m.submenu(levels_item(current), |m| levels_menu(m, current)) {
+            self.notify.set_level(room, level);
+            self.apply_levels();
+        }
+    }
+
+    /// The levels on the rail's data (mute.rs): each room's and DM's marks at its level, the folders and DMs the
+    /// notifier needs, and the numbers. Runs when the rooms come and when a level changes.
+    pub(crate) fn apply_levels(&mut self) {
+        let folders: HashMap<String, String> = self.rooms.iter().filter_map(|r| Some((r.room_id.clone(), r.rail_folder.clone()?))).collect();
+        let mut dms: HashSet<String> = self.dms.iter().map(|(r, _)| r.room_id.clone()).collect();
+        dms.extend(self.own_dm_ref.iter().map(|r| r.room_id.clone()));
+        if !self.own_dm.is_empty() {
+            dms.insert(self.own_dm.clone());
+        }
+        self.notify.rooms(folders, dms);
+        for r in self.rooms.iter_mut() {
+            let dm = crate::live::is_dm_id(&r.room_id);
+            mute::apply(r, self.notify.level(&r.room_id), dm);
+        }
+        for r in self.dms.iter_mut().map(|(r, _)| r).chain(self.own_dm_ref.iter_mut()) {
+            mute::apply(r, self.notify.level(&r.room_id), true);
+        }
+        self.recount();
+    }
+
+    /// The Inbox row's and the Dock's number: one per thread waiting on you, Nada rooms' left out (the Inbox still
+    /// lists them).
+    pub(crate) fn recount(&mut self) {
+        let shown: Vec<Wait> = self.waits.iter().filter(|w| self.notify.level(&w.book_id).alerts_for_you()).cloned().collect();
+        self.waiting = crate::inbox::inbox_count(&shown) as u32; // the web's inboxCount: one per thread
+    }
+
     /// "Marcar como lido": the dot and what waits on you there go now (web rooms.read: the cube's count too); the
     /// server keeps it for your other devices.
     fn room_menu_mark_read(&mut self, id: &str) {
         for r in self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.own_dm_ref.iter_mut()).filter(|r| r.room_id == id) {
-            (r.unread, r.fresh, r.new_messages, r.waits) = (None, 0, 0, 0);
+            (r.unread, r.fresh, r.new_messages, r.waits, r.hidden) = (None, 0, 0, 0, None);
         }
         self.waits.retain(|w| w.book_id != id);
-        self.waiting = crate::inbox::inbox_count(&self.waits) as u32;
+        self.recount();
         let id = id.to_string();
         self.person_write("room_read", id.clone(), move |pe| pe.api_post(&format!("/api/books/{id}/read"), json!({})));
     }

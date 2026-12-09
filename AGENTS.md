@@ -179,6 +179,10 @@ In this repo:
   `unread_dms`, not "Você", not the open one, newest first): the person's round face, the new messages (the id gap since
   you read it, at least 1) as ds::badge's red number in its corner, a line, then the rooms; a click opens the DM, a right
   click is its menu. nav.ts state `rail-dm`.
+- `src/icons.rs`: the icons are the web's own Untitled UI SVGs (`assets/icons/<name>.svg`, from decocms/chat
+  `web/lib/studio/icons.ts`, @untitledui/icons 0.0.23; how to add one: `assets/icons/README.md`), built in and rasterized
+  with resvg once per (icon, pixels), tinted with the caller's colour. Never draw an icon by hand: only the three Untitled UI
+  lacks (double tick, quote, pause) are. `DECO_DS_GALLERY=icons` shows them all.
 - `src/cube.rs`: the rail's home cube, the web's own shader (`assets/cube.frag`, verbatim from cubeShader.ts) in a glow
   paint callback at the window's pixel density; still at rest, one turn every 6 s while an agent works in any of your
   rooms (it finishes the turn when that stops). While the cube or a ✻ turns the app repaints at 30 fps; scripted runs
@@ -231,7 +235,11 @@ In this repo:
   `write_composer_retry` (with `DECO_COMPOSER_DEMO=failed`) send for real to a loopback bench and check one copy.
 - `src/emoji.rs`: every emoji in colour, as Twemoji 72×72 PNGs (CC-BY 4.0, `assets/emoji/LICENSE.txt`): all 4009 of
   Twemoji 17.0.3 unmodified in `assets/emoji/twemoji.bin` (4.3 MB; `scripts/twemoji.sh [tag]` repacks it), decoded on
-  first use into a mipmapped texture. The picker, suggestions and reactions paint them (`paint`); all other text goes
+  first use into a mipmapped texture. The pickers (the composer's, the edit box's and the toolbar's reaction 🙂, all
+  `composer::emoji_popover`) list the web's catalog (`catalog`: `assets/emoji/emojiData.json`, a copy of decocms/chat
+  web/features/composer/emojiData.json; copy it again when the web's changes) by category, with the web's search
+  (`picks`: Portuguese/English names, words, :shortcodes:). The picker, suggestions and reactions paint them
+  (`paint`); all other text goes
   through `install`'s end-of-pass hook: each painted text shape with emoji is taken out of its layer, its emoji glyphs
   collapsed and the images drawn in their place (font size × 1.1, on the text's baseline), same layer, order and clip;
   swapped galleys cached by address (~16 µs/frame median on an emoji room, release). Sequences (ZWJ, skin tones, flags,
@@ -423,7 +431,7 @@ In this repo:
 - `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
   TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the
   dot goes at once), Editar sala…, Mover ▸ (folders.rs), Copiar link da sala (`<origin>/b/<id>`, then the web's
-  "Copiado" pill at the window's foot, 2.5 s), the desktop's Silenciar notificações, Arquivar and, when someone else
+  "Copiado" pill at the window's foot, 2.5 s), the desktop's Notificações ▸ Tudo / Só @menções / Nada (src/mute.rs, Discord's levels: per room and per rail folder, kept on this device since the server has no mute; also in a folder's menu; `DECO_MUTE=<room>=mentions,folder:<id>=nothing,all=on` and `DECO_NAV=menu-notify:<room>` for screenshots), Arquivar and, when someone else
   made the room (/api/me `owner`), Sair da sala (both red, solid on hover, each behind the web's confirm:
   `POST /archive {archived:true}`, `POST /leave`; leaving the open room goes home). A DM row: Marcar como lido, Copiar
   link da conversa, Arquivar conversa (not "Você"). Editar sala (on another room it opens that room first, as the
@@ -799,7 +807,7 @@ In this repo:
   "Tentar de novo" states inside the frame (a failure falls back to the button), the webview is rebuilt (page state
   lost) after another room/thread or a closed pane (scrolling out only hides it), and the size select is egui's ComboBox, not the web's Select.
 - Not yet: message history (owner), task delete and due
-  date, the emoji picker's search (a fixed grid of 32), a pending/unconfirmed state on interactive answers.
+  date, the emoji picker's category jump bar, sticky headers and Recentes, a pending/unconfirmed state on interactive answers.
 - Uploads, new rooms, DMs, invites and pins need the person session on the server (decocms/chat#656), like posts.
 - Arquivos lists the files of the messages read_room gives (newest 40), not the room's whole file list; People without
   a person session has no presence, org switch, agents or row actions (read_room has none). People's writes have no

@@ -17,7 +17,9 @@ use crate::ds::{self, radius};
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::live_ui;
+use crate::mute::Level;
 use crate::rail::{self, Hit, Intent, Item, Shape, Source};
+use crate::room_menu::{levels_item, levels_menu};
 use crate::theme::Palette;
 use crate::{App, RAIL_W, View, avatar};
 use crate::ds::tooltip::{DsTooltip, Side, Tip};
@@ -94,6 +96,24 @@ fn signals(rooms: &[&RoomRef]) -> RoomRef {
 /// current bar) were cut off: the web's list is `overflow-visible` once open, so RailPill's `-left-4` shows.
 fn folder_clip(block: Rect, outer: Rect) -> Rect {
     Rect::from_x_y_ranges(outer.x_range(), block.y_range()).intersect(outer)
+}
+
+/// A quiet room or folder on the rail (mute.rs): the tile dimmed, and the crossed-out bell in a sidebar-coloured disc
+/// off its top left corner (the corners' other marks: call top right, number bottom right, ✻ bottom left).
+pub(crate) fn quiet_mark(painter: &egui::Painter, tile: Rect, corner: f32, p: &Palette) {
+    painter.rect_filled(tile, corner, p.sidebar.gamma_multiply(0.45));
+    let c = pos2(tile.left() + 4.0, tile.top() + 4.0);
+    painter.circle_filled(c, 8.0, p.sidebar);
+    icons::paint(painter, Rect::from_center_size(c, Vec2::splat(11.0)), Icon::BellOff, 11.0, p.muted_fg);
+}
+
+/// The tooltip's line for a quiet level.
+pub(crate) fn level_note(level: Level) -> String {
+    match level {
+        Level::All => String::new(),
+        Level::Mentions => tr("Notificações: só @menções").into(),
+        Level::Nothing => tr("Notificações: nada").into(),
+    }
 }
 
 fn folder_name(f: Option<&rail::Folder>) -> String {
@@ -216,6 +236,11 @@ impl App {
         if avatar::paint_room(ui.ctx(), painter, tile, &r.title, 11.0, r.icon.map(|v| (r.room_id.as_str(), v))) {
             self.hits.insert("rail_icon".into(), tile);
         }
+        let level = self.notify.level(&r.room_id);
+        if level.quiet() {
+            quiet_mark(painter, tile, 11.0, p);
+            self.hits.insert(format!("rail_quiet_{}", r.title), tile);
+        }
         let turning = live_ui::rail_badges(painter, tile, row.left(), r, selected, star, p, &mut self.hits) && !still;
         if selected {
             let bar = Rect::from_min_size(pos2(row.left(), row.center().y - 12.0), vec2(3.0, 24.0));
@@ -224,8 +249,7 @@ impl App {
             let bar = Rect::from_min_size(pos2(row.left(), row.center().y - 4.0), vec2(4.0, 8.0));
             live_ui::rail_mark(painter, bar, p.muted_fg);
         }
-        let muted = self.notify.muted(&r.room_id);
-        let tip = if muted { format!("{}\n{}", live_ui::rail_tip(r), tr("Notificações silenciadas")) } else { live_ui::rail_tip(r) };
+        let tip = if level.quiet() { format!("{}\n{}", live_ui::rail_tip(r), level_note(level)) } else { live_ui::rail_tip(r) };
         let resp = if self.rail_ui.drag.is_none() { resp.ds_tip(Tip::stack(&tip).side(Side::Right, 8.0)).on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
         if resp.drag_started_by(egui::PointerButton::Primary) {
             self.rail_grab(ui.ctx(), &r.room_id, false, tile);
@@ -291,6 +315,7 @@ impl App {
         painter.rect_filled(head, 12.0, fill);
         let name = folder_name(folder);
         let sig = signals(rooms);
+        let level = self.notify.folder_level(id);
         let selected = !self.nav.home && rooms.iter().any(|r| Some(r.room_id.as_str()) == self.room_id.as_deref());
         if open {
             let color = rail::tint_color(folder.and_then(|f| f.tint.as_deref())).unwrap_or(p.muted_fg);
@@ -300,6 +325,9 @@ impl App {
             for (k, r) in rooms.iter().take(4).enumerate() {
                 let cell = Rect::from_min_size(head.center() + vec2(-14.0 + 16.0 * (k % 2) as f32, -14.0 + 16.0 * (k / 2) as f32), Vec2::splat(12.0));
                 avatar::paint_room(ui.ctx(), painter, cell, &r.title, 3.0, r.icon.map(|v| (r.room_id.as_str(), v)));
+            }
+            if level.quiet() {
+                quiet_mark(painter, head, 12.0, p);
             }
             live_ui::rail_badges(painter, head, edge, &sig, selected, star, p, &mut self.hits);
             if selected {
@@ -317,6 +345,9 @@ impl App {
         } else if let Some(u) = sig.unread.as_deref() {
             details.push(tr(if u == "human" { "mensagens novas de pessoas" } else { "só agents escreveram" }).into());
         }
+        if level.quiet() {
+            details.push(level_note(level));
+        }
         let resp = if self.rail_ui.drag.is_none() { resp.ds_tip(Tip::new(name.as_str()).meta(details.join(" · ")).side(Side::Right, 8.0).max_width(256.0)).on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
         if resp.drag_started_by(egui::PointerButton::Primary) {
             self.rail_grab(ui.ctx(), id, true, head);
@@ -330,7 +361,7 @@ impl App {
 
     /// The folder's menu (FolderMenu): mark all its rooms read, its settings, move it, close every folder.
     fn folder_menu(&mut self, m: &mut MenuUi, id: &str, folder: Option<&rail::Folder>, rooms: &[&RoomRef], sig: &RoomRef) {
-        let news = sig.unread.is_some() || sig.waits > 0;
+        let news = sig.unread.is_some() || sig.waits > 0 || rooms.iter().any(|r| r.hidden.as_ref().is_some_and(|h| h.any()));
         if m.item(MenuItem::new(tr("Marcar pasta como lida")).enabled(news)).clicked() {
             let ids: Vec<String> = rooms.iter().map(|r| r.room_id.clone()).collect();
             self.person_write("rail_read", ids.join(","), move |pe| {
@@ -349,6 +380,12 @@ impl App {
                 busy: false,
                 error: None,
             });
+        }
+        // the desktop's own: the folder's notification level, its rooms' unless they set their own (mute.rs)
+        let current = self.notify.folder_level(id);
+        if let Some(Some(level)) = m.submenu(levels_item(current), |m| levels_menu(m, current)) {
+            self.notify.set_folder_level(id, level);
+            self.apply_levels();
         }
         let shape = self.rail_shape();
         m.submenu(MenuItem::new(tr("Mover")), |m| {
@@ -537,6 +574,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mute::{self, Levels};
 
     /// A room inside an open folder keeps its unread pill (and the current bar), drawn on the rail's edge outside the
     /// folder's 48 pt block, like a loose room's; the clip still hides what is above or below the block.
@@ -556,5 +594,34 @@ mod tests {
         // inside a scrolled rail, never past what the rail itself shows
         let scrolled = Rect::from_min_max(pos2(0.0, 150.0), pos2(RAIL_W, 800.0));
         assert_eq!(folder_clip(block, scrolled).top(), 150.0);
+    }
+
+    /// A closed folder (an org on the rail) at its rooms' levels: the dot only while a room that is not quiet has
+    /// news, the red number from every room that is not Nada; a level on the folder reaches the rooms without one.
+    #[test]
+    fn a_folders_marks_follow_its_rooms_levels() {
+        let room = |id: &str, unread: Option<&str>, waits: u32| RoomRef { room_id: id.into(), rail_folder: Some("f".into()), unread: unread.map(Into::into), waits, ..Default::default() };
+        let mut rooms = vec![room("a", Some("human"), 0), room("b", Some("agent"), 2), room("c", None, 3)];
+        let mut levels = Levels::default();
+        let at = |rooms: &mut Vec<RoomRef>, levels: &Levels| {
+            for r in rooms.iter_mut() {
+                let level = levels.of(&r.room_id, r.rail_folder.as_deref());
+                mute::apply(r, level, false);
+            }
+            let sig = signals(&rooms.iter().collect::<Vec<_>>());
+            (sig.unread, sig.waits)
+        };
+        assert_eq!(at(&mut rooms, &levels), (Some("human".into()), 5), "Tudo: the dot and every number");
+        levels.set_room("a", Some("f"), Level::Mentions);
+        assert_eq!(at(&mut rooms, &levels), (Some("agent".into()), 5), "a's news is quiet; b's still shows");
+        levels.set_room("b", Some("f"), Level::Mentions);
+        assert_eq!(at(&mut rooms, &levels), (None, 5), "no room that is not quiet has news: no dot, the mentions stay");
+        levels.set_room("c", Some("f"), Level::Nothing);
+        assert_eq!(at(&mut rooms, &levels), (None, 2), "Nada: c's number is gone, b's mentions stay");
+        levels.set_folder("f", Level::Nothing);
+        levels.rooms.clear();
+        assert_eq!(at(&mut rooms, &levels), (None, 0), "the folder at Nada: every room in it");
+        levels.set_room("b", Some("f"), Level::All);
+        assert_eq!(at(&mut rooms, &levels), (Some("agent".into()), 2), "a room's own level wins over its folder's");
     }
 }
