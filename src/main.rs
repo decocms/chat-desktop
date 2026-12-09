@@ -2335,13 +2335,13 @@ fn face(ui: &mut egui::Ui, email: &str, size: f32) -> (egui::Rect, bool) {
 /// it shows its text.
 /// An empty label: icon only, 32 square (the caller adds the tooltip).
 fn tab_button(ui: &mut egui::Ui, icon: Icon, label: &str, count: Option<String>, on: bool, p: &Palette) -> egui::Response {
-    let font = ds::body(ds::weight::MEDIUM);
-    let g = ui.painter().layout_no_wrap(label.to_string(), font, p.foreground);
     let n = count.clone().map(|n| ui.painter().layout_no_wrap(n, ds::meta(), p.muted_fg));
     let w = tab_width(ui, label, count);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
     let c = ds::colors(ui.ctx());
     let look = ds::button::look(ds::button::Variant::Tab, resp.hovered(), on, c, ds::is_dark(ui.ctx()));
+    // the label in the look's ink (web variant tab: muted at rest, foreground on hover or pressed)
+    let g = ui.painter().layout_no_wrap(label.to_string(), ds::body(ds::weight::MEDIUM), look.fg);
     if look.edge {
         ds::elevation::paint_outer(ui.painter(), rect, 16.0, &ds::elevation::edge(ds::is_dark(ui.ctx()), c));
     }
@@ -4978,7 +4978,7 @@ impl App {
     }
 
     /// The room's top bar (web room-shell/RoomHeader + RoomBarTitle, desktop): ← in a thread, the view's title (the
-    /// thread's face, 14/500, its status pill (Feito is in its menu); the main thread a quiet "Sala principal"), then at
+    /// thread's face, 14/500, its status pill (Feito is in its menu); a room's main thread nothing, as the web), then at
     /// the end Doc and Pessoas as tab buttons (no tooltip: they show their text) and ⋮ "Mais opções". The room's
     /// search is in the sidebar's inbox (InboxList), not here.
     fn top_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -5007,7 +5007,7 @@ impl App {
                 let title = match (&epic, &peer) {
                     (Some(e), _) => e.title.clone(),
                     (None, Some(_)) => room_title.clone(),
-                    (None, None) => i18n::tr("Sala principal").to_string(),
+                    (None, None) => String::new(),
                 };
                 let title_w = ui.painter().layout_no_wrap(title, ds::body(ds::weight::MEDIUM), p.foreground).size().x;
                 // what else the bar holds: back, face, status pill and link in a thread; Doc, Pessoas and the call at the right
@@ -5060,11 +5060,9 @@ impl App {
                             let name = if own { i18n::tr("Você").to_string() } else { room_title.clone() };
                             ui.label(RichText::new(name).font(ds::body(ds::weight::MEDIUM)).color(p.foreground));
                         }
-                        None => {
-                            // RoomBarTitle's quiet label: pl-1, text-sm 500, muted
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(i18n::tr("Sala principal")).font(ds::body(ds::weight::MEDIUM)).color(p.muted_fg));
-                        }
+                        // a room's main thread: no name in the bar (web RoomHeader `mainNoName`: the room's name and
+                        // actions are in the sidebar's top row)
+                        None => {}
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -7643,6 +7641,30 @@ mod tests {
     fn the_top_bar_has_no_pinned_pane() {
         let names: Vec<&str> = super::bar_panes().iter().map(|(_, _, _, hit)| *hit).collect();
         assert_eq!(names, ["files_button", "decisions_button", "reminders_button"]);
+    }
+
+    /// The pane tabs' labels take the tab's ink like the web's `variant="tab"`: muted at rest, foreground pressed (they
+    /// were always foreground, so a resting Files or Decisões read as pressed).
+    #[test]
+    fn a_resting_tab_label_is_muted_like_the_web() {
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        let ink = |on: bool| {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                super::tab_button(ui, crate::icons::Icon::Paperclip, "Arquivos", None, on, &theme::LIGHT);
+            });
+            out.textures_delta.clear();
+            let mut colors = vec![];
+            for clipped in out.shapes {
+                if let egui::Shape::Text(t) = clipped.shape {
+                    colors.extend(t.galley.job.sections.iter().map(|s| s.format.color));
+                }
+            }
+            colors
+        };
+        let c = crate::ds::colors(&ctx);
+        assert_eq!(ink(false), [c.muted_foreground]);
+        assert_eq!(ink(true), [c.card_foreground]);
     }
 
     /// A sidebar pin's click (and its menu's open item): an app beside the chat, a room file in the viewer, an http

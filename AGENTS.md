@@ -462,7 +462,7 @@ In this repo:
   other person's text alone), one signal (@ badge, amber dot when it waits on you, red unread count), bold with a
   signal. In a DM the top bar shows the person (face + name) and the pane buttons but Doc and Pessoas; no Doc pane. A right click on a row is the
   room menu's DM form (room_menu.rs). Not yet: the "Arquivadas" row (/api/me `archived_dms`).
-- Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): the main thread shows a quiet "Sala principal"; a thread
+- Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): a room's main thread shows no name (web `mainNoName`: the room's name is in the sidebar's top row); a thread
   ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill, 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
   Doc (d/n) and Pessoas as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
   shadow while open), then Arquivos, Decisões, Lembretes the same way (`bar_panes`; the web has those in a ⋮,
