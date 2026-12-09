@@ -361,8 +361,8 @@ In this repo:
 - `src/board.rs`: Decisões (the room's decision log; × → `decision.del`) and the right pane's Lembretes (on/off →
   `reminder.enable`, `reminder.delete`; Novo lembrete / Editar upload `reminders/<name>.md`). Lembretes opens from the top
   bar; Decisões from the doc bar's ⋯ (in the room's main thread too), drawn inside the Doc pane in place of the doc
-  (`DocEdit::decisions`), the bar showing ← and the doc's name to go back (hits `doc_more`, `doc_decisions`,
-  `decisions_back`). Divergence: the web keeps a Decisões pane in its top bar; Gui (Dec 2026) wants it with the doc.
+  (`DocEdit::decisions`, kept across the room's threads), the bar showing ← and the doc's name to go back (hits
+  `doc_more`, `doc_decisions`, `decisions_back`; `DECO_SIDE=decisions` opens it for screenshots). Divergence: the web keeps a Decisões pane in its top bar; Gui (Dec 2026) wants it with the doc.
   The web has no separate board: a thread's tasks and status are it.
 - Apps (panels.rs `apps_pane`, web apps/AppsPanel): the top bar's Apps button (after Arquivos). "Esta sala": the room's
   `apps/<name>.html` files (`apps::room_apps`, the web's roomApps: `text/html` only, each name once, newest first), from

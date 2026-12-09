@@ -233,9 +233,12 @@ impl App {
                 self.send_doc(t, &old.1);
             }
             let (expanded, room_doc_in) = (self.doc.expanded, self.doc.room_doc_in.clone());
+            // the log is the room's: it stays open across its threads (and on the first doc drawn)
+            let decisions = self.doc.decisions && self.doc.key.as_ref().is_none_or(|k| k.0 == key.0);
             self.doc = DocEdit {
                 expanded,
                 room_doc_in,
+                decisions,
                 key: Some(key.clone()),
                 ..Default::default()
             };
@@ -463,15 +466,17 @@ impl App {
                 }
             }
         }
-        // the title: semibold 14, cut where the controls start
+        // the title: semibold 14, cut where the controls start; none when they leave it no room (a narrow pane)
+        let title_w = title_right - row.left() - 16.0 - 8.0;
+        if title_w < 40.0 {
+            return;
+        }
         let mut job = egui::text::LayoutJob::simple_singleline(
             name.to_string(),
             semibold(14.0),
             p.foreground,
         );
-        job.wrap = egui::text::TextWrapping::truncate_at_width(
-            (title_right - row.left() - 16.0 - 8.0).max(40.0),
-        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(title_w);
         let g = ui.fonts_mut(|f| f.layout_job(job));
         ui.painter().galley(
             pos2(row.left() + 16.0, y - g.size().y / 2.0),

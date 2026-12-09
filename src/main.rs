@@ -1153,6 +1153,9 @@ impl App {
         if std::env::var("DECO_SIDE").as_deref() == Ok("apps") {
             app.nav.side = Some(panels::Side::Apps); // the Apps pane, for screenshots
         }
+        if std::env::var("DECO_SIDE").as_deref() == Ok("decisions") {
+            app.doc.decisions = true; // the doc's ⋯ → Decisões, for screenshots
+        }
         // DECO_LINK=<a deco.chat link>: open at it (a room's message, thread, doc, file or app), as a click would
         if let Some(links::Route::Room(t)) = std::env::var("DECO_LINK").ok().and_then(|l| links::route(&l, &jobs::origin(), None)) {
             app.follow(t);
