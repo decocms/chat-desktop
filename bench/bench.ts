@@ -894,6 +894,7 @@ const card = { root: "c", elements: {
   b1: { type: "Button", props: { label: "Sim", value: "sim" } },
   b2: { type: "Button", props: { label: "Não", value: "nao" } },
 } };
+const longMd = (m: any) => !String(m.text ?? "").trim() && (m.files ?? []).some((f: any) => /^(mensagem|message)\.md$/.test(f.name));
 const W = (id: string, title: string, w: Write): Check => ({ id, title, web: async () => false, write: w });
 const tabsCard = CARDS.cards.find((c: any) => c.name === "tabs");
 const tabsReply: string = tabsCard.card.elements.r.props.action.reply;
@@ -919,6 +920,15 @@ CHECKS.push(
   W("write_reply", "Reply: the quote above the composer, the sent message carries reply_to", { seed: own,
     web: async (page, c) => (await hoverMsg(page, c.id), await page.locator(`[data-reply="${c.id}"]`).first().click(), sendField(page, "resposta do web")),
     verify: async (c) => { const r = await replyTo(c.id); return [!!r && /^resposta do/.test(r.text), `reply ${r ? `#${r.id} ${JSON.stringify(r.text)}` : "none"}`]; } }),
+  // over 4000 characters the text goes as mensagem.md (the desktop's actions.rs probe_long), no text in the message
+  W("write_composer_long", "A text over 4000 characters is sent as a mensagem.md file", {
+    seed: async () => ({ before: (await stateOf()).messages.filter(longMd).length }),
+    web: async (page) => (await field(page).click(), await page.keyboard.insertText("Texto longo enviado pelo web. ".repeat(140)), page.keyboard.press("Enter")),
+    verify: async (c) => {
+      const all = (await stateOf()).messages.filter(longMd);
+      const last = all.at(-1);
+      return [all.length === c.before + 1, `${all.length - c.before} new, last ${JSON.stringify(last?.files?.map((f: any) => f.name))} text ${JSON.stringify(last?.text)}`];
+    } }),
   W("write_thread_start", "Toolbar 'Criar thread' makes a thread from the message", { seed: own,
     web: async (page, c) => (await hoverMsg(page, c.id), page.locator(`[data-start-thread="${c.id}"]`).first().click()),
     verify: async (c) => { const e = (await stateOf()).epics.find((e: any) => e.from_msg === c.id); return [!!e, e ? `thread ${e.id} "${e.title}"` : "no thread from it"]; } }),
