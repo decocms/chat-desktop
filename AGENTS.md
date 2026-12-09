@@ -470,7 +470,9 @@ In this repo:
   "Name:"), at its end an amber dot when something waits on you, a red @ badge for an unread mention, a red dot when
   unread, ✓ when done; a 2 pt bar in the status color (full without tasks). Pra você = not done and you wrote, were
   @ed, your agent wrote, or something waits on you there; Todas = every thread, done ones too (the web's inboxView);
-  Done = done or dismissed. Order: the latest interaction first (inboxOrder); no paging, every row (the web has no
+  Done = done or dismissed. Order: open threads first, then done ones, each by the latest interaction first
+  (inboxOrder; Pamela, Dec 2026: no time of completion on the server, so a done thread goes by its last interaction);
+  the search's hits by time alone (web threadHits); no paging, every row (the web has no
   "Ver mais"). The row's
   tooltip (its title) waits 400 ms (`Tip::delay`). The room's search is here, not in the top bar.
 - DM sidebar (main.rs `dm_nav`, web app-navigation/DmNav): a DM's sidebar and the home's are the same: "Mensagens

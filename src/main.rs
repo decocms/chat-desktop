@@ -2508,10 +2508,12 @@ fn row_at(last_loaded: Option<i64>, last: Option<f64>, created: Option<f64>, sen
     [last_loaded, last.map(ms), created.map(ms), sending].into_iter().flatten().max().unwrap_or(0)
 }
 
-/// inboxOrder (#961): the latest interaction first, like a messenger; nothing pins a row (what waits on you shows in
-/// its badge). Stable: equal times keep the room's order.
+/// inboxOrder (#961, Pamela): open threads first, then the done ones; in each part the latest interaction first, like
+/// a messenger. The server keeps no time of completion, so a done thread goes by its last interaction too (mostly the
+/// message that closed it). Nothing pins a row (what waits on you shows in its badge). Stable: equal times keep the
+/// room's order.
 fn inbox_order(a: &InboxLine, b: &InboxLine) -> std::cmp::Ordering {
-    b.at.cmp(&a.at)
+    a.done.cmp(&b.done).then(b.at.cmp(&a.at))
 }
 
 /// Which chip shows a row (web inbox.ts `inboxView`): Todas is every thread, done ones too; Done only the done ones.
@@ -4618,9 +4620,14 @@ impl App {
                         inbox_passes(r, filter)
                     })
                     .collect();
-                // inboxOrder (#961): the latest interaction first, like a messenger; nothing pins a row (what waits on
-                // you shows in its badge)
-                rows.sort_by(|a, b| inbox_order(a, b));
+                // inboxOrder (#961): open threads first, then done; the latest interaction first in each; nothing pins
+                // a row (what waits on you shows in its badge). The search's hits go by time alone, as the web's
+                // threadHits.
+                if searching && !query.is_empty() {
+                    rows.sort_by(|a, b| b.at.cmp(&a.at));
+                } else {
+                    rows.sort_by(|a, b| inbox_order(a, b));
+                }
                 egui::ScrollArea::vertical().id_salt("epics").auto_shrink(false).show(&mut mid_ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     if rows.is_empty() {
@@ -7786,6 +7793,27 @@ mod tests {
         assert!(rows[5].need, "what waits on you stays at its time, marked by its badge");
         assert_eq!(super::row_at(None, None, Some(1795564800.0), None), 1795564800000, "created in seconds reads as ms");
         assert_eq!(super::row_at(None, None, None, None), 0);
+    }
+
+    #[test]
+    fn open_threads_come_first_and_done_ones_after_by_the_latest_done() {
+        // Pamela's order: open threads keep their order (latest interaction first); done ones go under all of them,
+        // the most recently done (its last interaction: the server keeps no time of completion) first
+        let room: crate::api::Room = serde_json::from_value(serde_json::json!({
+            "room_id": "r", "title": "R",
+            "epics": [
+                {"id": "old_done", "title": "A", "status": "done", "last": 1796120000000.0},
+                {"id": "open_old", "title": "B", "status": "doing", "last": 1796100000000.0},
+                {"id": "new_done", "title": "C", "status": "done", "last": 1796190000000.0},
+                {"id": "open_new", "title": "D", "status": "todo", "last": 1796110000000.0},
+                {"id": "dismissed", "title": "E", "status": "dismissed", "last": 1796150000000.0}
+            ]
+        }))
+        .unwrap();
+        let mut rows = super::inbox_lines(&room, "ana@x.test", &[], &Default::default(), &Default::default());
+        rows.sort_by(super::inbox_order);
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["open_new", "open_old", "new_done", "dismissed", "old_done"]);
     }
 
     #[test]
