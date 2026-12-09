@@ -2425,7 +2425,7 @@ fn tab_width(ui: &egui::Ui, label: &str, count: Option<String>) -> f32 {
 fn bar_buttons() -> [(Option<panels::Side>, Icon, &'static str, &'static str); 5] {
     [
         (None, Icon::Doc, "Doc", "doc_toggle"),
-        (Some(panels::Side::People), Icon::Users, i18n::tr("Pessoas"), "people_button"),
+        (Some(panels::Side::People), Icon::Users, i18n::tr("Equipe"), "people_button"),
         (Some(panels::Side::Files), Icon::Paperclip, i18n::tr("Arquivos"), "files_button"),
         (Some(panels::Side::Apps), Icon::Poll, "Apps", "apps_button"),
         (Some(panels::Side::Reminders), Icon::Clock, i18n::tr("Lembretes"), "reminders_button"),

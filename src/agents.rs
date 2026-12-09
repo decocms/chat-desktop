@@ -271,7 +271,7 @@ impl App {
                         // w-72 fits its wider sidebar; the app's is narrower). 14 = inner margin and stroke, both sides.
                         ui.set_width(anchor.width().max(MIN_W) - 14.0);
                         ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-                        self.picker_body(ui, &data, &room, &me, p);
+                        self.picker_body(ui, &data, &room, &me, false, p);
                     });
             });
         let rect = area.response.rect;
@@ -283,7 +283,8 @@ impl App {
         }
     }
 
-    fn picker_body(&mut self, ui: &mut egui::Ui, v: &Value, room: &str, me: &str, p: &Palette) {
+    /// The popover's list, or (`team`) the same under your name in Equipe: no title, and "Conectar agent".
+    pub(crate) fn picker_body(&mut self, ui: &mut egui::Ui, v: &Value, room: &str, me: &str, team: bool, p: &Palette) {
         let w = ui.available_width();
         let writes = self.live && !self.nav.busy;
         let personas = has_personas(v, me);
@@ -296,7 +297,9 @@ impl App {
         let mut switched: Option<(&'static str, String, bool)> = None;
         let mut removed: Option<String> = None;
         if personas {
-            title(ui, tr("Seus agents nesta sala"));
+            if !team {
+                title(ui, tr("Seus agents nesta sala"));
+            }
             for (i, row) in rows(v, me).iter().enumerate() {
                 let (r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
                 let hot = ui.rect_contains_pointer(r);
@@ -339,7 +342,7 @@ impl App {
                 }
                 let c = if hot { p.foreground } else { p.muted_fg };
                 icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), Vec2::splat(16.0)), Icon::Plus, 16.0, c);
-                ui.painter().text(pos2(r.left() + 50.0, r.center().y), Align2::LEFT_CENTER, tr("Adicionar agent"), FontId::proportional(14.0), c);
+                ui.painter().text(pos2(r.left() + 50.0, r.center().y), Align2::LEFT_CENTER, tr(if team { "Conectar agent" } else { "Adicionar agent" }), FontId::proportional(14.0), c);
                 self.hits.insert("agent_add".into(), r);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.open_wizard();

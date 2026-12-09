@@ -331,9 +331,12 @@ In this repo:
   "Abrir na sala" (open_room + its thread) and ✓ Ciente, the Undo toast; a click opens a card on the right, a double
   click or Enter goes to its room; j/k move, e resolves. Without a person session: the rooms with news and "Entrar
   para ver sua Inbox"), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
-  dialogs, the right pane's Pessoas / Arquivos and the file viewer (`get_file`), images under messages.
+  dialogs, the right pane's Equipe / Arquivos and the file viewer (`get_file`), images under messages.
   `src/jobs.rs`: their background work (one thread per user action). Writes go as the person (`person::with`).
-- `src/people.rs`: the right pane's People & agents as the web's member list (PeoplePanel `members`, 330 pt max): a
+- `src/people.rs`: the right pane's Equipe ("Team"; the web's People pane renamed, decocms/chat#1089) as the web's
+  member list (PeoplePanel `members`, 330 pt max). You are first in Online; under your name, your agents with their
+  switches, remove and "Conectar agent" (agents.rs `picker_body` with `team`: the foot's list without its title); the
+  other people's agents are read-only. Then: a
   card with "Convidar pessoas" (→ email field, `POST /api/books/<id>/members`) and "Aberta pra @<domain>" (a switch;
   `GET`/`POST /api/books/<id>/org {open}` as the person over HTTP, as the web does: not a socket command; the row shows
   when the GET gives a `domain`, never in a DM), then Online — N / Offline — N (dimmed) / Convidados — N (state
@@ -493,7 +496,7 @@ In this repo:
   "Conversas": one InboxRow per DM you talked in, newest first (/api/me books): 32 pt face with a presence dot (brand
   online, subtle offline, from `/ws-me` `presence`), name, shortAgo time, last line ("✓✓ Você:", "<agent>:", or the
   other person's text alone), one signal (@ badge, amber dot when it waits on you, red unread count), bold with a
-  signal. In a DM the top bar shows the person (face + name) and the pane buttons but Doc and Pessoas; no Doc pane. A right click on a row is the
+  signal. In a DM the top bar shows the person (face + name) and the pane buttons but Doc and Equipe; no Doc pane. A right click on a row is the
   room menu's DM form (room_menu.rs). Under the list "Arquivadas" with /api/me `archived_dms` (DMs and groups; a
   click opens the web's `/archived` in the browser: the desktop has no Archive of its own).
 - Group conversations (`src/groups.rs`, decocms/chat#1094, #1098, #1104): an ordinary room whose /api/me row has
@@ -503,7 +506,7 @@ In this repo:
   ("Bia: …", "✓✓ Você: …"), the unread badge, the group face (avatar.rs `paint_group`: two of the other members on the
   diagonal of the DM face's square, the second ringed in the surface's colour). Opened, it has a DM's layout
   (`App::is_conversation`): DmNav as its sidebar with its row selected, no thread list or room bar, the bar's face and
-  title (24 pt group face), Arquivos / Apps / Decisões / Lembretes, no Doc, no Pessoas (the web dropped Equipe in
+  title (24 pt group face), Arquivos / Apps / Decisões / Lembretes, no Doc, no Equipe (the web dropped it in
   #1104), no doc column, no invite. No DM-only behaviour: no presence dot, no "Ligar para" (the call button is the
   room's "Iniciar chamada"), no ring (the server rings only DMs). Its menu is a room's without Mover. ⌘K finds it with
   the DMs. "Nova mensagem": a click or Enter on a person still opens the DM; the `+` at a row's end adds a chip (x;
@@ -514,7 +517,7 @@ In this repo:
   (session-mock.py `groups`): shots of the list, an open group, one and two chips, and a real POST checked in the log.
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): a room's main thread shows no name (web `mainNoName`: the room's name is in the sidebar's top row); a thread
   ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill, 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
-  Doc (d/n) and Pessoas as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
+  Doc (d/n) and Equipe ("Team") as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
   shadow while open), then Arquivos, Apps, Lembretes the same way (`bar_buttons`; no Fixados: Rafael, Dec 2026, the
   sidebar has it; no Decisões: the doc bar's ⋯). They show what fits (Gui, Dec 2026), measured each frame (each label's
   galley + icon + padding, the status pill's text, the call controls, the Browser tab) against the bar less the
