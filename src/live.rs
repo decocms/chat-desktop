@@ -1992,6 +1992,88 @@ mod tests {
         .unwrap()
     }
 
+    /// A room where Ana asked in main (msg 10) and her agent took the work to the open thread "e2" (msg 11), which
+    /// came from another message (20): the web's threadWorkers/movedWorkers case. `T` is the request's time.
+    const T: i64 = 1_700_000_000_000;
+    fn moved_room(ack_status: &str, ack_ts: i64, agent_post: i64, e2: Value) -> crate::api::Room {
+        let w: Wire = serde_json::from_value(json!({
+            "me": "ana@x.test", "book": {"title": "Sala"}, "names": {"ana@x.test": "Ana"},
+            "messages": [
+                {"id": 10, "thread": "main", "author": "ana@x.test", "ts": T as f64, "text": "faz o deploy da e2"},
+                {"id": 20, "thread": "main", "author": "ana@x.test", "ts": (T - 60_000) as f64, "text": "e2"},
+                {"id": 11, "thread": "e2", "author": "ana@x.test", "ts": agent_post as f64, "text": "começando", "kind": "agent", "via": "claude", "sent_via": "cli"}
+            ],
+            "epics": [e2],
+            "acks": [{"msg_id": 10, "agent": "a1", "email": "ana@x.test", "who": "claude-opus-5-5", "name": "claude", "status": ack_status, "ts": ack_ts}],
+            "online": ["ana@x.test"]
+        }))
+        .unwrap();
+        w.room("r1", &HashSet::new(), true, "e2")
+    }
+    fn open_e2() -> Value {
+        json!({"id": "e2", "title": "Deploy", "tasks": [], "from_msg": 20})
+    }
+
+    /// Work taken from main to a thread keeps the thread's working card while its ack is fresh, as the web's
+    /// movedWorkers does: before, the desktop dropped it 3 minutes after the agent's last post there.
+    #[test]
+    fn a_thread_shows_work_moved_to_it_from_main() {
+        use crate::live_ui::workers_at;
+        let room = moved_room("doing", T + 1_000, T + 2_000, open_e2());
+        let now = T + 10 * 60_000; // the agent's post is 10 min old: the 3-minute fallback alone would say no one
+        let w = workers_at(&room, "e2", now);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].label.contains("claude") && w[0].label.contains("Ana"), "{}", w[0].label);
+        assert_eq!(w[0].epic, None, "in the thread itself, no \"in <thread>\"");
+        // main names the thread the work went to
+        let m = workers_at(&room, "main", now);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].epic.as_ref().map(|e| e.0.as_str()), Some("e2"));
+        // 20 min without activity: stalled, on main and in the thread (the web's rule)
+        assert!(workers_at(&room, "e2", T + 1_000 + 20 * 60_000).is_empty());
+        assert!(workers_at(&room, "main", T + 1_000 + 20 * 60_000).is_empty());
+        // an archived thread that isn't done still shows who works in it (web: only `done` empties it)
+        let archived = moved_room("doing", T + 1_000, T + 2_000, json!({"id": "e2", "title": "Deploy", "tasks": [], "from_msg": 20, "archived": true, "done": false}));
+        assert_eq!(workers_at(&archived, "e2", now).len(), 1);
+        let done = moved_room("doing", T + 1_000, T + 2_000, json!({"id": "e2", "title": "Deploy", "tasks": [], "from_msg": 20, "done": true}));
+        assert!(workers_at(&done, "e2", now).is_empty());
+    }
+
+    /// The moved work marked done: the agent's recent post in the thread no longer reads as work (web movedFinished).
+    #[test]
+    fn moved_work_marked_done_ends_the_threads_card() {
+        use crate::live_ui::workers_at;
+        let room = moved_room("done", T + 1_000, T + 2_000, open_e2());
+        assert!(workers_at(&room, "e2", T + 60_000).is_empty(), "a post 1 min old, but the work it came from is done");
+        // with no ack at all, the thread's fresh agent post still shows (the 3-minute fallback)
+        let mut room = moved_room("done", T + 1_000, T + 2_000, open_e2());
+        room.live.as_mut().unwrap().acks.clear();
+        assert_eq!(workers_at(&room, "e2", T + 60_000).len(), 1);
+        assert!(workers_at(&room, "e2", T + 2_000 + 3 * 60_000).is_empty());
+    }
+
+    /// A doing ack on a thread's own message: shown for 20 min after its last bump (the server bumps `ts` on each post
+    /// of the agent's human), then stalled; a later ackRows bump brings it back.
+    #[test]
+    fn a_doing_ack_is_work_for_20_minutes_after_its_last_bump() {
+        use crate::live_ui::workers_at;
+        let mut w: Wire = serde_json::from_value(json!({
+            "me": "ana@x.test", "book": {"title": "Sala"}, "names": {"ana@x.test": "Ana"},
+            "messages": [{"id": 30, "thread": "e3", "author": "ana@x.test", "ts": T as f64, "text": "corrige o login"}],
+            "epics": [{"id": "e3", "title": "Login", "tasks": [], "from_msg": 29}],
+            "acks": [{"msg_id": 30, "agent": "a1", "email": "ana@x.test", "who": "claude-opus-5-5", "name": "claude", "status": "doing", "ts": T}],
+            "online": ["ana@x.test"]
+        }))
+        .unwrap();
+        let room = w.room("r1", &HashSet::new(), true, "e3");
+        assert_eq!(workers_at(&room, "e3", T + 19 * 60_000).len(), 1);
+        assert!(workers_at(&room, "e3", T + 20 * 60_000).is_empty());
+        let mut done = HashSet::new();
+        w.apply("ackRows", &json!({"acks": [{"msg_id": 30, "agent": "a1", "email": "ana@x.test", "who": "claude-opus-5-5", "name": "claude", "status": "doing", "ts": T + 15 * 60_000}]}), &mut done);
+        let room = w.room("r1", &done, true, "e3");
+        assert_eq!(workers_at(&room, "e3", T + 30 * 60_000).len(), 1, "bumped at 15 min: fresh until 35");
+    }
+
     #[test]
     fn an_agents_model_joins_the_via_line_when_its_name_is_its_own() {
         let mut w = wire();

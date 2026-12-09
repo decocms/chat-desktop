@@ -115,7 +115,7 @@ pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
         // "✓ claude-2 fez isso" line).
         match ack.status.as_str() {
             "blocked" => f.statuses.push(Status { ack, kind: AckLine::Blocked, owners }),
-            "doing" if now - ack.ts < 20 * 60_000 => f.statuses.push(Status { ack, kind: AckLine::Doing, owners }),
+            "doing" if now - ack.ts < DOING_FRESH_MS => f.statuses.push(Status { ack, kind: AckLine::Doing, owners }),
             "done" => f.passed.push((ack, Passed::Done)),
             _ if !owners.is_empty() => f.statuses.push(Status { ack, kind: AckLine::Waiting, owners }),
             _ => f.passed.push((ack, Passed::Idle)),
@@ -515,46 +515,97 @@ pub struct Worker {
 }
 
 /// The thread an agent took a message to (web ackEpic): the first open thread, not the message's own nor main, where
-/// the same person's agent posted after the ack.
-fn ack_epic(room: &Room, ack: &Ack) -> Option<(String, String)> {
-    let own = room.messages.iter().find(|m| m.id == ack.msg_id).map(thread_of);
+/// the same person's agent posted after `since` (the ack's time).
+fn ack_epic(room: &Room, msg_id: i64, email: &str, since: i64) -> Option<(String, String)> {
+    let own = room.messages.iter().find(|m| m.id == msg_id).map(thread_of);
     room.messages
         .iter()
-        .filter(|m| m.by_agent && email_of(m) == ack.email && ts(m) >= ack.ts && Some(thread_of(m)) != own && thread_of(m) != "main")
-        .find_map(|m| room.epics.iter().find(|e| e.id == thread_of(m) && !e.done && !e.archived))
+        .filter(|m| m.by_agent && email_of(m) == email && ts(m) >= since && Some(thread_of(m)) != own && thread_of(m) != "main")
+        .find_map(|m| room.epics.iter().find(|e| e.id == thread_of(m) && !e.done))
         .map(|e| (e.id.clone(), e.title.clone()))
 }
 
-/// Who works in this thread (web threadWorkers): agents with a fresh "doing" ack on its messages; in an epic with no
-/// ack, its last agent message under 3 minutes old (unless the latest ack closed it).
-// ponytail: an epic doesn't list work taken to it from main (movedWorkers); the main view names that epic instead.
+/// A "doing" ack counts as work for 20 minutes after its last activity (web chat/model.ts; the server bumps `ts` on
+/// each post, task move or op of the agent's human; it never expires the row itself).
+const DOING_FRESH_MS: i64 = 20 * 60_000;
+
+fn fresh_doing(a: &Ack, now: i64) -> bool {
+    a.status == "doing" && now - a.ts < DOING_FRESH_MS
+}
+
+/// The room's latest ack per message, agent and person (web latestAcks), newest first.
+fn latest_acks(acks: &[Ack]) -> Vec<&Ack> {
+    let mut sorted: Vec<&Ack> = acks.iter().collect();
+    sorted.sort_by_key(|a| -a.ts);
+    let mut keys = HashSet::new();
+    sorted.retain(|a| keys.insert((a.msg_id, agent_of(&a.name, &a.who), a.email.clone())));
+    sorted
+}
+
+/// Fresh "doing" acks on messages of other threads whose work moved to this epic (web movedWorkers): the epic shows
+/// who works in it even when they took the message from main.
+fn moved_workers<'a>(room: &Room, latest: &[&'a Ack], epic: &str, now: i64) -> Vec<&'a Ack> {
+    latest
+        .iter()
+        .copied()
+        .filter(|a| fresh_doing(a, now))
+        .filter(|a| ack_epic(room, a.msg_id, &a.email, a.ts).is_some_and(|(id, _)| id == epic))
+        .collect()
+}
+
+/// Whether a message taken to this epic was marked done or dismissed (web movedFinished): its agent's recent posts
+/// stop reading as work. Where the work went is read from when it started: the agent's first ack on that message.
+fn moved_finished(room: &Room, acks: &[Ack], latest: &[&Ack], epic: &str) -> bool {
+    latest.iter().filter(|a| a.status == "done" || a.status == "dismissed").any(|a| {
+        let started = acks
+            .iter()
+            .filter(|b| b.msg_id == a.msg_id && agent_of(&b.name, &b.who) == agent_of(&a.name, &a.who) && b.email == a.email)
+            .map(|b| b.ts)
+            .min()
+            .unwrap_or(a.ts);
+        ack_epic(room, a.msg_id, &a.email, started).is_some_and(|(id, _)| id == epic)
+    })
+}
+
+/// Who works in this thread (web threadWorkers): agents with a fresh "doing" ack on its messages, and in an epic the
+/// ones whose work on another thread's message moved here (movedWorkers); in an epic with neither, its last agent
+/// message under 3 minutes old (unless the latest ack closed it).
 pub fn workers(room: &Room, thread: &str) -> Vec<Worker> {
+    workers_at(room, thread, now_ms())
+}
+
+pub(crate) fn workers_at(room: &Room, thread: &str, now: i64) -> Vec<Worker> {
     let Some(live) = &room.live else { return vec![] };
-    let now = now_ms();
     let epic = room.epics.iter().find(|e| e.id == thread);
-    if epic.is_some_and(|e| e.archived || e.done) {
+    // a done thread has no workers (web: `epic?.done`; an archived one still shows who works in it)
+    if epic.is_some_and(|e| e.done) {
         return vec![];
     }
     let branched: HashSet<i64> = room.epics.iter().filter(|e| Some(&e.id) != epic.map(|e| &e.id)).filter_map(|e| e.from_message_id).collect();
     let mut ids: HashSet<i64> = room.messages.iter().chain(live.origins.iter()).filter(|m| thread_of(m) == thread && !branched.contains(&m.id)).map(|m| m.id).collect();
     ids.extend(epic.and_then(|e| e.from_message_id));
-    let mut acks: Vec<&Ack> = live.acks.iter().filter(|a| ids.contains(&a.msg_id)).collect();
-    acks.sort_by_key(|a| -a.ts);
-    let mut keys = HashSet::new();
-    acks.retain(|a| keys.insert((a.msg_id, agent_of(&a.name, &a.who), a.email.clone())));
+    let latest = latest_acks(&live.acks);
+    let acks: Vec<&Ack> = latest.iter().copied().filter(|a| ids.contains(&a.msg_id)).collect();
     let label = |name: &Option<String>, who: &str, email: &str| {
         let via = name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(who));
         crate::i18n::trf("{via} de {who}", &[("via", &via), ("who", &live.name(email))])
     };
+    let worker = |a: &Ack, epic: Option<(String, String)>| Worker { kind: a.kind.clone().unwrap_or_else(|| a.who.clone()), label: label(&a.name, &a.who, &a.email), email: a.email.clone(), epic };
     let mut out: Vec<Worker> = vec![];
     let mut seen = HashSet::new();
-    for a in acks.iter().filter(|a| a.status == "doing" && now - a.ts < 20 * 60_000) {
+    for a in acks.iter().filter(|a| fresh_doing(a, now)) {
         if seen.insert((agent_of(&a.name, &a.who), a.email.clone())) {
-            let moved = if epic.is_none() { ack_epic(room, a) } else { None };
-            out.push(Worker { kind: a.kind.clone().unwrap_or_else(|| a.who.clone()), label: label(&a.name, &a.who, &a.email), email: a.email.clone(), epic: moved });
+            let moved = if epic.is_none() { ack_epic(room, a.msg_id, &a.email, a.ts) } else { None };
+            out.push(worker(a, moved));
         }
     }
-    if !out.is_empty() || epic.is_none() || acks.iter().find(|a| a.status != "dismissed").is_some_and(|a| a.status == "done") || acks.first().is_some_and(|a| a.status == "dismissed") {
+    let Some(epic) = epic else { return out };
+    for a in moved_workers(room, &latest, &epic.id, now) {
+        if seen.insert((agent_of(&a.name, &a.who), a.email.clone())) {
+            out.push(worker(a, None));
+        }
+    }
+    if !out.is_empty() || acks.first().is_some_and(|a| a.status == "done" || a.status == "dismissed") || moved_finished(room, &live.acks, &latest, &epic.id) {
         return out;
     }
     match room.messages.iter().rev().find(|m| thread_of(m) == thread && m.by_agent) {
