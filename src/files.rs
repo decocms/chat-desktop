@@ -169,6 +169,18 @@ pub fn cache_path(cache: &Path, room: &str, f: &Value) -> PathBuf {
     cache.join("files").join(part(room)).join(part(str_of(f, "id"))).join(file_name(f))
 }
 
+/// The room a file belongs to, from its own url (`/api/books/<room>/files/<id>`, relative or absolute). A message's
+/// file can be shown while another room is open (a DM, the home, a search), so fetching it by the open room asked the
+/// wrong one (404, then get_file "this agent is off in this room"). None when the url doesn't say: the caller falls
+/// back to the open room.
+pub fn room_of(f: &Value) -> Option<String> {
+    let url = str_of(f, "url");
+    let rest = &url[url.find("/api/books/")? + "/api/books/".len()..];
+    let (room, tail) = rest.split_once('/')?;
+    let ok = !room.is_empty() && room.len() <= 64 && room.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    (ok && tail.starts_with("files/")).then(|| room.to_string())
+}
+
 /// "0:06", "1:02:03": a player's time.
 pub fn clock(secs: f64) -> String {
     let s = secs.max(0.0).floor() as u64;
@@ -254,6 +266,19 @@ mod tests {
         assert_eq!(std::fs::read(&c).unwrap(), b"som");
         assert!(!dir.join(".nota.m4a.part").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_files_room_is_its_urls() {
+        let f = |url: &str| json!({"id": "04641c5e2eb5465b", "url": url});
+        assert_eq!(room_of(&f("/api/books/f925bda0c196/files/04641c5e2eb5465b")).as_deref(), Some("f925bda0c196"));
+        assert_eq!(room_of(&f("https://chat.decocms.com/api/books/dm122b5939d556fe789b07/files/04641c5e2eb5465b")).as_deref(), Some("dm122b5939d556fe789b07"));
+        // no url, or one that isn't a room's file: the caller uses the open room
+        assert_eq!(room_of(&json!({"id": "x"})), None);
+        assert_eq!(room_of(&f("https://example.com/a.pdf")), None);
+        assert_eq!(room_of(&f("/api/books//files/x")), None);
+        assert_eq!(room_of(&f("/api/books/f925bda0c196/pins/x")), None);
+        assert_eq!(room_of(&f("/api/books/../files/x")), None);
     }
 
     #[test]
