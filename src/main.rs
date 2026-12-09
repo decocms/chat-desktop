@@ -543,6 +543,12 @@ struct Cache {
 const THEME_KEY: &str = "theme";
 /// The home's last visit, ms (web `vb:home-visit`).
 const HOME_VISIT_KEY: &str = "home_visit";
+/// "1" while the room sidebar is closed (the top bar's ◧ or ⌘\): a choice of this computer, like the theme.
+const SIDEBAR_KEY: &str = "sidebar_closed";
+/// The room sidebar's toggle keys as this computer writes them (⌘\ on macOS, Ctrl+\ elsewhere).
+fn sidebar_keys() -> [&'static str; 2] {
+    [if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" }, "\\"]
+}
 
 /// "auto" (the system's), "light" or "dark": the web's Tema (Settings → Dispositivo).
 fn set_theme(ctx: &egui::Context, theme: &str) {
@@ -702,6 +708,9 @@ struct App {
     spin: cube::Spin,
     /// The Tema control's choice ("auto", "light", "dark"), kept in eframe storage.
     theme: String,
+    /// The room sidebar is shown (false: closed with the top bar's ◧ or ⌘\, kept in eframe storage).
+    /// `DECO_SIDEBAR=closed` closes it for a scripted run.
+    sidebar_open: bool,
     view: View,
     draft: String,
     /// The room sidebar's search (InboxList): filters the inbox's threads only, never the chat's messages.
@@ -969,6 +978,7 @@ impl App {
         let kept = || cc.storage.filter(|_| cache_on() && !signed_out);
         let cache: Cache = kept().and_then(|s| eframe::get_value(s, CACHE_KEY)).unwrap_or_default();
         let saved = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(THEME_KEY)).unwrap_or_else(|| "auto".into());
+        let sidebar_closed = std::env::var("DECO_SIDEBAR").map(|v| v == "closed").unwrap_or_else(|_| cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(SIDEBAR_KEY)).is_some_and(|v| v == "1"));
         // the home's last visit (its "new" dots); `DECO_HOME_VISIT=<minutes ago>` sets it for a scripted run
         let home_visit = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(HOME_VISIT_KEY)).and_then(|v| v.parse::<f64>().ok()).or_else(|| {
             std::env::var("DECO_HOME_VISIT").ok().and_then(|m| m.parse::<f64>().ok()).map(|m| live_ui::now_ms() as f64 - m * 60_000.0)
@@ -1025,6 +1035,7 @@ impl App {
             contacts: vec![],
             spin: Default::default(),
             theme,
+            sidebar_open: !sidebar_closed,
             view,
             draft: String::new(),
             inbox_query: String::new(),
@@ -2991,6 +3002,13 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::R
     ui.add(ds::button::Button::icon(icon, tip).size(ds::button::Size::Icon).color(p.muted_fg).hover(p.accent, p.foreground))
 }
 
+/// The top bar's ◧: the bar's IconButton (32, ghost), its glyph at 60 % of the muted ink until hovered (quiet chrome); the
+/// tooltip names what it does and its keys (⌘\).
+fn sidebar_toggle(ui: &mut egui::Ui, open: bool, p: &Palette) -> egui::Response {
+    let label = i18n::tr(if open { "Fechar barra lateral" } else { "Abrir barra lateral" });
+    ui.add(ds::button::Button::icon(Icon::LayoutLeft, label).size(ds::button::Size::Icon).tip(Tip::new(label).keys(sidebar_keys())).color(p.muted_fg.gamma_multiply(0.6)).hover(p.accent, p.foreground))
+}
+
 /// A 24 px rounded-full chip (the web's ghost xs button): icon, semibold 12 px label, optional trailing chevron.
 fn pill(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, trail: Option<Icon>, fg: Color32, bg: Color32, p: &Palette) -> egui::Response {
     let r = Frame::new()
@@ -3168,6 +3186,9 @@ impl eframe::App for App {
             if cache_on() && std::env::var_os("DECO_THEME").is_none() {
                 storage.set_string(THEME_KEY, self.theme.clone());
             }
+            if cache_on() {
+                storage.set_string(SIDEBAR_KEY, if self.sidebar_open { "0" } else { "1" }.into());
+            }
             self.comp.save(storage, &self.draft, self.acts.reply);
             self.notify.save(storage);
             return;
@@ -3179,6 +3200,9 @@ impl eframe::App for App {
         }
         if cache_on() && std::env::var_os("DECO_THEME").is_none() {
             storage.set_string(THEME_KEY, self.theme.clone());
+        }
+        if cache_on() {
+            storage.set_string(SIDEBAR_KEY, if self.sidebar_open { "0" } else { "1" }.into());
         }
         if cache_on()
             && let Some(v) = self.inbox.this_visit
@@ -3476,6 +3500,10 @@ impl App {
         let file_full = self.nav.full && self.show_doc && matches!(self.nav.side, Some(panels::Side::File(_))) && !self.nav.home;
         // an app expanded too (web RoomLayoutFrame `focus`: sidebar and header hidden, the composer at the pane's foot)
         let app_full = self.nav.full && self.show_doc && self.nav.side.is_none() && self.app.is_some() && !self.nav.home;
+        // ⌘\ (Ctrl+\): closes or opens the room sidebar, from anywhere in a room (a text field has no use for it)
+        if !self.nav.home && ctx.memory(|m| m.top_modal_layer()).is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Backslash)) {
+            self.sidebar_open = !self.sidebar_open;
+        }
         if !file_full && !app_full {
             self.sidebar(ui, &p);
             self.top_bar(ui, &p);
@@ -3899,6 +3927,11 @@ impl App {
                 format!("doc {} → {} after close/reopen (shown: {})", p.before, self.doc_w, self.show_doc),
             ),
             "doc_toggle_button" => (!self.show_doc, format!("doc shown: {}", self.show_doc)),
+            // closed: the panel is gone (no `sidebar` hit) and the ◧ that opens it again is still in the bar
+            "sidebar_shortcut" | "sidebar_toggle_button" => (
+                !self.sidebar_open && !self.hits.contains_key("sidebar") && self.hits.contains_key("sidebar_toggle"),
+                format!("sidebar open: {}, drawn: {}", self.sidebar_open, self.hits.contains_key("sidebar")),
+            ),
             "thread_back_button" => {
                 let here = self.room_id == p.want && !self.nav.home;
                 (main && here, format!("view: {}, room kept: {here}", if main { "main" } else { "thread" }))
@@ -4258,13 +4291,16 @@ impl App {
     /// The web's room sidebar (room-sidebar/Sidebar.svelte, navigation/EpicTree.svelte): the room's name on a 52 px
     /// bar (it opens the main thread), Mine / Open / Done over the threads (owner = you; not done; done), one row per
     /// thread (owner's face, title, task bar, status), "Fixados", and at the foot a card with your agent and you.
+    /// Closed (the top bar's ◧, ⌘\): it slides out to the left (egui's collapsible panel, the DS's float time; none
+    /// with reduced motion) and the chat takes its width.
     fn sidebar(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let mut open = self.sidebar_open;
         egui::Panel::left("sidebar")
             .exact_size(272.0)
             .resizable(false)
             .frame(Frame::new().fill(p.sidebar).inner_margin(Margin { left: 0, right: 1, top: 0, bottom: 0 }))
             .show_separator_line(false)
-            .show(ui, |ui| {
+            .show_collapsible(ui, &mut open, |ui| {
                 // web w-[272px] border-r: 271 of content and one hairline after it (the card's outline is the other
                 // edges); painted on the layer, past the content's clip
                 let full = ui.max_rect();
@@ -5010,13 +5046,20 @@ impl App {
                 };
                 let title_w = ui.painter().layout_no_wrap(title, ds::body(ds::weight::MEDIUM), p.foreground).size().x;
                 // what else the bar holds: back, face, status pill and link in a thread; Doc, Pessoas and the call at the right
-                let reserved = if epic.is_some() { 211.0 } else if peer.is_some() { 40.0 } else { 10.0 } + 240.0 + browser_w;
+                let reserved = if epic.is_some() { 211.0 } else if peer.is_some() { 40.0 } else { 10.0 } + 240.0 + browser_w + 32.0;
                 let labels = pane_labels(bar_w, reserved, label_w, title_w);
                 let panes_w = if labels { label_w } else { panes.len() as f32 * 36.0 };
                 let title_max = (bar_w - reserved - panes_w).max(40.0);
                 ui.horizontal_centered(|ui| {
                     // gap-1 between the bar's pieces, gap-2 inside the title
                     ui.spacing_mut().item_spacing.x = 4.0;
+                    // ◧ first in the bar: closes the sidebar, or opens it again (web room-sidebar's layout-left; ⌘\).
+                    // Quieter than the bar's other icons until the pointer is on it.
+                    let toggle = sidebar_toggle(ui, self.sidebar_open, p);
+                    self.hits.insert("sidebar_toggle".into(), toggle.rect);
+                    if toggle.clicked() {
+                        self.sidebar_open = !self.sidebar_open;
+                    }
                     match &epic {
                         Some(e) => {
                             let owner = person(e.owner.as_deref().unwrap_or("")).1;

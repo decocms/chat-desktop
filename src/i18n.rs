@@ -7,6 +7,9 @@ use std::sync::OnceLock;
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
     ("ocultar", "hide"),
+    // the top bar's sidebar toggle (◧, ⌘\)
+    ("Fechar barra lateral", "Close sidebar"),
+    ("Abrir barra lateral", "Open sidebar"),
     // composer: unsent messages, errors, drafts (web composer/model.ts composerError, Message.svelte, OrphanDrafts)
     // composer: the formatting shortcuts' hints (markdownShortcuts.ts shortcutHints) and an upload's retry
     ("Negrito", "Bold"),

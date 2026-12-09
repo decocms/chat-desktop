@@ -466,6 +466,14 @@ In this repo:
   this branch's binary, since a shared CARGO_TARGET_DIR's may be another branch's).
 - `src/skeleton.rs`: a room never seen draws the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) while its socket
   connects: thread rows, the room's mark and name over "Carregando…", three message rows, doc lines; bars pulse (2 s).
+- Closing the room sidebar (main.rs `sidebar_toggle`, `sidebar_open`; web room-sidebar's layout-left IconButton): the
+  top bar's first button, a quiet ◧ (Untitled UI layout-left, the bar's 32 px ghost IconButton with its glyph at 60 % of
+  the muted ink until hovered; tooltip "Fechar barra lateral" / "Abrir barra lateral" with ⌘\ or Ctrl+\), or ⌘\
+  (Ctrl+\) anywhere in a room (the web's room sidebar has no shortcut; ⌘B is bold in the composer). It stays in the
+  bar's first slot open or closed, so it never moves under the pointer. The panel slides out to the left (egui's
+  `show_collapsible`, the DS float time, none with reduced motion) and the chat and doc take its width. Kept in eframe
+  storage (`sidebar_closed`, this computer's choice like the theme); the home keeps its own sidebar. `DECO_SIDEBAR=closed`
+  starts closed (screenshots); probes `sidebar_shortcut`, `sidebar_toggle_button`, `shot_sidebar_tip`.
 - Sidebar inbox (main.rs `sidebar`, `inbox_lines`, `inbox_row`; web room-sidebar/InboxList + InboxRow + inbox.ts): a
   bar of 26 pt chips "Pra você" / "Todas" / "Done" (Pra você and Done only with threads; the selected one inverted),
   then 🔍 (or "/") that opens "Buscar threads e mensagens" over the bar (it filters the rows by title and the chat's
