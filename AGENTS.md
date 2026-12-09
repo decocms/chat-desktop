@@ -388,7 +388,8 @@ In this repo:
   room each at its latest conversation that isn't done (room + thread, main counts as one and is never done; a done or
   dismissed thread, by the Epic status in the rooms the app holds, unknown = not done, sends the tile to the room's
   most recent other conversation, else its chat); the room on screen is among them, drawn
-  selected. Clicking or switching among them never moves a tile; a room not in them takes the least recently used
+  selected. Each tile carries its room's marks exactly as the room's rail tile (`tile_marks`: the /api/me RoomRef
+  through `live_ui::rail_badges`: news pill, red waits count, call, ✻), so they show and clear together. Clicking or switching among them never moves a tile; a room not in them takes the least recently used
   slot, in place (eframe storage `active_convos_slots` + the recency list `active_convos`, account data; empty slots
   take recent rooms, then the rail's by activity). The tiles are extra: their rooms stay in their rail places. The
   pointer entering the tiles opens a panel on that frame (no delay, no fade; it closes 150 ms after the pointer leaves

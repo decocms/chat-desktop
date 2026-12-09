@@ -97,8 +97,20 @@ struct Row {
     icon: Option<u64>,
     /// Who, the line (one paragraph, Markdown stripped), when (ms).
     last: Option<(String, String, i64)>,
-    unread: bool,
     working: bool,
+    /// The tile's marks: its room's, as the rail's own tile for that room draws them (`tile_marks`).
+    marks: crate::api::RoomRef,
+}
+
+/// A tile's marks (news pill, red waits count, call speaker, turning ✻): the room's rail entry from /api/me when the
+/// rail has it, so a tile and the room's rail tile show and clear the same signals at once; else (a room the rail
+/// doesn't list yet) what the app holds for this conversation.
+fn tile_marks(rail: Option<&crate::api::RoomRef>, unread: bool, working: bool) -> crate::api::RoomRef {
+    rail.cloned().unwrap_or_else(|| crate::api::RoomRef {
+        unread: unread.then(|| "human".to_string()),
+        busy_until: if working { i64::MAX } else { 0 },
+        ..Default::default()
+    })
 }
 
 impl App {
@@ -203,15 +215,17 @@ impl App {
                     .or_else(|| rr.filter(|r| main && !r.last_text.is_empty()).map(|r| (r.last_by_name.clone(), r.last_text.clone(), 0)));
                 let unread = room.and_then(|r| r.live.as_ref()).is_some_and(|l| l.unread.contains(&place.1))
                     || (main && room.is_none() && rr.is_some_and(|r| r.unread.is_some()));
+                // /api/me says which room an agent works in, not which thread: its chat, or a thread marked doing
+                let working = rr.is_some_and(|r| r.busy_until > now)
+                    && (main || room.and_then(|r| r.epics.iter().find(|e| e.id == place.1)).is_some_and(|e| e.status == "doing"));
+                let rail = self.rooms.iter().find(|r| r.room_id == place.0);
                 Row {
                     title,
                     room_title,
                     icon: rr.and_then(|r| r.icon),
                     last,
-                    unread,
-                    // /api/me says which room an agent works in, not which thread: its chat, or a thread marked doing
-                    working: rr.is_some_and(|r| r.busy_until > now)
-                        && (main || room.and_then(|r| r.epics.iter().find(|e| e.id == place.1)).is_some_and(|e| e.status == "doing")),
+                    working,
+                    marks: tile_marks(rail, unread, working),
                     place,
                 }
             })
@@ -244,22 +258,17 @@ impl App {
             let tile = Rect::from_center_size(center(i), Vec2::splat(36.0));
             let resp = ui.interact(tile.expand(4.0), egui::Id::new(("convos_tile", i)), Sense::click());
             crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.room_title, 11.0, r.icon.map(|v| (r.place.0.as_str(), v)));
-            // the room tile's marks for this conversation: news as the edge pill, an agent at work as the turning ✻
-            let marks = crate::api::RoomRef {
-                unread: r.unread.then(|| "human".to_string()),
-                busy_until: if r.working { i64::MAX } else { 0 },
-                ..Default::default()
-            };
+            // the room's marks as its rail tile draws them: the news pill, the red waits count, the call, the ✻
             // the room on screen: the rail's selected bar
             let selected = !self.nav.home && self.room_id.as_deref() == Some(r.place.0.as_str());
-            live_ui::rail_badges(ui.painter(), tile, edge, &marks, selected, star, p, &mut self.hits);
+            live_ui::rail_badges(ui.painter(), tile, edge, &r.marks, selected, star, p, &mut self.hits);
             if selected {
                 live_ui::rail_mark(ui.painter(), Rect::from_min_size(pos2(edge, tile.center().y - 12.0), vec2(3.0, 24.0)), p.foreground);
             }
             if resp.hovered() {
                 hot = Some(r.place.clone());
             }
-            if resp.hovered() && !selected {
+            if resp.hovered() && !selected && r.marks.unread.is_none() {
                 live_ui::rail_mark(ui.painter(), Rect::from_min_size(pos2(edge, tile.center().y - 4.0), vec2(4.0, 8.0)), p.muted_fg);
             }
             self.hits.insert(format!("convos_slot_{i}"), tile);
@@ -449,6 +458,22 @@ mod tests {
 
     fn pl(r: &str, t: &str) -> Place {
         (r.into(), t.into())
+    }
+
+    #[test]
+    fn a_tile_shows_its_rooms_rail_marks() {
+        use crate::api::RoomRef;
+        // the room on the rail: waits on you, agent news, a call, an agent at work; the conversation itself read
+        let rail = RoomRef { room_id: "a".into(), unread: Some("agent".into()), waits: 2, call: Some("Ana".into()), busy_until: 9, ..Default::default() };
+        let m = tile_marks(Some(&rail), false, false);
+        assert_eq!((m.unread.as_deref(), m.waits, m.call.as_deref(), m.busy_until), (Some("agent"), 2, Some("Ana"), 9), "the rail tile's marks, all of them");
+        // read on the rail (/api/me cleared it): the tile clears with it, whatever the thread's own state said
+        let read = RoomRef { room_id: "a".into(), ..Default::default() };
+        let m = tile_marks(Some(&read), true, true);
+        assert_eq!((m.unread, m.waits, m.call, m.busy_until), (None, 0, None, 0));
+        // a room the rail doesn't list yet: the conversation's own news and ✻
+        let m = tile_marks(None, true, true);
+        assert_eq!((m.unread.as_deref(), m.waits, m.busy_until), (Some("human"), 0, i64::MAX));
     }
 
     #[test]
