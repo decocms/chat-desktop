@@ -227,7 +227,11 @@ In this repo:
   message pops in at once at the end of its thread (arrive.rs, the web's `row-arrive`: 360 ms ease-out-quint, height
   from 0, fade, 96 % → 100 %), faded to 55 % while it goes (no words), until the room's copy with the same `client_id`
   takes its place and fades back to whole (200 ms). Any live append of up to 3 rows pops in the same way. The room answers by that id (live.rs: the `msg` command's room.command answer, `Out::Sent`); no
-  copy 10 s after an ok = "unconfirmed". A failure that may not have landed (offline, lost answer, conflict) stays as
+  copy 10 s after an ok = "unconfirmed". The no-answer deadline counts from when its call leaves (live.rs `Out::Left`),
+  not from Enter, and while that HTTP call is in flight it stays "enviando…" up to 35 s (`IN_FLIGHT_MAX`, past the
+  client's 30 s timeout): a slow server is not "Não enviada"; a call that never leaves fails after 60 s (`QUEUED_MAX`).
+  Sends have a lane of their own in live.rs (never behind `thread.open` / `doc.get` / `older`), and a failed or slow
+  (≥ 10 s) send, and each one shown as "Não enviada", goes to the log (`send: …`). A failure that may not have landed (offline, lost answer, conflict) stays as
   "Não enviada · Tentar de novo · Apagar" (retry = same client_id: never a duplicate; a new one after an idempotency
   conflict), retried once by itself when the room is live again; a refusal for good (blocked, invalid) goes back to an
   empty composer with its reason. Kept across launches (eframe storage `outbox`). `DECO_COMPOSER_DEMO=sending|failed|

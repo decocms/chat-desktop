@@ -179,6 +179,8 @@ enum Ev {
     Presence(Vec<(String, bool)>, bool),
     Room(Room),
     Posted(String),
+    /// A composer send's call left (its client_id): its deadline starts now (outbox.rs `left`).
+    Left(String),
     /// The room's answer to a composer send, by its client_id ("offline": it never left).
     Sent(String, Result<(), String>),
     App { name: String, html: String, tool: serde_json::Value },
@@ -321,6 +323,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::NoAccess(r) => Ev::NoAccess(r),
                     live::Out::Done(room, m) => Ev::Done(room, m),
                     live::Out::Failed(room, e) => Ev::Failed(room, e),
+                    live::Out::Left(c) => Ev::Left(c),
                     live::Out::Sent(c, r) => Ev::Sent(c, r),
                     live::Out::Agents(b) => Ev::Agents(b),
                     live::Out::Online(on) => Ev::Online(on),
@@ -432,7 +435,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                 // ponytail: login blocks this thread (up to 5 min); move it off when reads must keep flowing.
                 Cmd::Post { room, cmd } => {
                     let client = cmd["client_id"].as_str().unwrap_or_default().to_string();
+                    send(Ev::Left(client.clone()));
+                    let t = Instant::now();
                     let r = person::with(&origin, |p| p.command(&room, cmd)).map(|_| ());
+                    if let Err(e) = &r {
+                        eprintln!("send: {room} {client}: failed after {} ms: {e:#}", t.elapsed().as_millis());
+                    }
                     let ok = r.is_ok();
                     // the room's refusal by its words (an RPC error); anything else may have run: lost
                     let r = r.map_err(|e| person::rpc_error(&e).map_or_else(|| "failed".to_string(), |r| r.message.clone()));
@@ -1856,6 +1864,7 @@ impl App {
                         self.tx.send(Cmd::Room(room)).ok();
                     }
                 }
+                Ev::Left(client) => self.outbox.left(&client, Instant::now()),
                 Ev::Sent(client, r) => self.sent(&client, r),
                 Ev::App { name, html, tool } => {
                     if let Some(a) = self.app.as_mut().filter(|a| a.name == name && a.view.is_none()) {
