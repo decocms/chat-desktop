@@ -5501,6 +5501,8 @@ impl App {
         // whom a mention link names, and whether its card's "Mandar mensagem" can open a DM
         let no_uids = HashMap::new();
         md::set_ids(room.live.as_ref().map_or(&no_uids, |l| &l.uids), self.live && !self.nav.busy);
+        // whom a link to an agent (`/a/<id>`) names: the room's agents by id, as People reads them
+        md::set_agents(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v));
         md::set_epics(&room.room_id, room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
         // links to your rooms and this room's threads draw their chip at once (applinks.rs)
         applinks::set_local(

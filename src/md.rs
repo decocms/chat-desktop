@@ -10,6 +10,7 @@ use crate::ds::tooltip::DsTooltip;
 use egui::text::{LayoutJob, TextFormat};
 use egui::text_selection::LabelSelectionState;
 use egui::{Color32, FontId, PointerButton, RichText, Ui};
+use serde_json::Value;
 use std::collections::HashMap;
 
 /// The web's `font-semibold` (and `font-medium`): Inter 500, as the web redefines it (src/ds).
@@ -184,7 +185,8 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
     let Some((range, href, runs)) = hit else { return r };
     let app = href.starts_with(applinks::HREF);
     let private = href.starts_with(PRIVATE_HREF);
-    if !href.starts_with('#') && !app && !private {
+    let chip = chips.iter().any(|(r, _)| r == range);
+    if !href.starts_with('#') && !app && !private && !chip {
         let color = galley.job.sections.iter().find(|s| (s.byte_range.start.0..s.byte_range.end.0).contains(&range.start)).map_or(Color32::PLACEHOLDER, |s| s.format.color);
         for (rect, baseline) in &runs {
             let y = ui.painter().round_to_pixel_center(baseline + 4.5);
@@ -283,45 +285,79 @@ fn mention_chip(job: &mut LayoutJob, shown: &str, mine: bool, who: Option<Who>, 
     }
 }
 
-/// A mention link, `[@label](…/u/<uid>)` or `(…/a/<id>)` (shared/inline/mention.ts mentionLinks; the composer writes
-/// them): the chip it draws (what it reads, yours, whose card), or None (a plain link). A person by their uid, shown
-/// as their @handle today; the label is the fallback for a uid this room does not know (mention.ts: "the label is only
-/// a fallback for a reader that does not know the id"). An agent by its full form in the label, `@<handle>-<agent>`.
-fn mention_link(label: &str, href: &str) -> Option<(String, bool, Who)> {
-    let tag = label.strip_prefix('@')?.replace("\\]", "]").replace("\\[", "[").replace("\\\\", "\\");
-    if tag.is_empty() || tag.chars().count() > 63 {
-        return None;
-    }
-    match mention::entity_of(href, mention::origin())? {
+/// A link to a person or an agent (`…/u/<uid>`, `…/a/<id>`, shared/inline/urls.ts entityOf; the composer writes
+/// `[@label](…)`) whose text is a name (`mention_label`): it draws the @mention chip, what it reads, yours, whose
+/// card (None: no one here knows it; its chip opens the link, the agent's or person's page). Any other link: None.
+/// A person by their uid, shown as their @handle today, else as the label (mention.ts: "the label is only a fallback
+/// for a reader that does not know the id"). An agent by its id in the room's roster, under its full form
+/// `@<handle>-<agent>` today, else by the full form its label names.
+fn mention_link(label: &str, href: &str) -> Option<(String, bool, Option<Who>)> {
+    let entity = mention::entity_of(href, mention::origin())?;
+    let tag = mention_label(label)?;
+    let fallback = format!("@{tag}");
+    Some(match entity {
         Entity::Person(uid) => {
             let known = KNOWN.with(|k| {
                 let k = k.borrow();
                 let email = k.uids.get(&uid)?.clone();
-                let shown = k.handles.get(&email).map_or_else(|| label.to_string(), |h| format!("@{h}"));
-                Some((shown, email == k.me, Who::Person(email)))
+                let shown = k.handles.get(&email).map_or_else(|| fallback.clone(), |h| format!("@{h}"));
+                Some((shown, email == k.me, Some(Who::Person(email))))
             });
             known.or_else(|| match tag_of(&tag)? {
-                Tag::Person { shown, mine, email } => Some((shown, mine, Who::Person(email))),
+                Tag::Person { shown, mine, email } => Some((shown, mine, Some(Who::Person(email)))),
                 Tag::Room | Tag::Ai | Tag::Agent { .. } => None,
             })
+            .unwrap_or((fallback, false, None))
         }
-        Entity::Agent(_) => {
-            let (owner, name) = agent_full(&tag)?;
-            Some((format!("@{tag}"), false, Who::Agent { owner, name }))
+        Entity::Agent(id) => {
+            let known = KNOWN.with(|k| {
+                let k = k.borrow();
+                let (owner, name) = k.agents.get(&id)?.clone();
+                Some((format!("@{}", crate::composer::agent_tag(&name, &owner, &k.handles)), Who::Agent { owner, name }))
+            });
+            match known.or_else(|| agent_full(&tag).map(|(owner, name)| (fallback.clone(), Who::Agent { owner, name }))) {
+                Some((shown, who)) => (shown, false, Some(who)),
+                None => (fallback, false, None),
+            }
         }
+    })
+}
+
+/// A link's text when it is a name, as the tag it names (`@` dropped, `\]` unescaped): one word of 1-64 characters,
+/// with or without its `@` (`[@franca-vedita](…)`, `[dex](…)`). A sentence (`[o agent da Ana](…)`) is no name.
+fn mention_label(label: &str) -> Option<String> {
+    let label = label.trim();
+    let tag = label.strip_prefix('@').unwrap_or(label).replace("\\]", "]").replace("\\[", "[").replace("\\\\", "\\");
+    (!tag.is_empty() && tag.chars().count() <= 64 && !tag.contains(|c: char| c.is_whitespace() || c == '@')).then_some(tag)
+}
+
+/// `[label](href)` as its @mention chip (`mention_link`) when it is one: true, else nothing is drawn. A chip no one here
+/// knows opens its link (the web's /a/<id> or /u/<uid> page).
+fn mention_link_chip(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p: &Palette) -> bool {
+    let Some((shown, mine, who)) = mention_link(label, href) else { return false };
+    let start = job.text.len();
+    let open = who.is_none();
+    mention_chip(job, &shown, mine, who, fmt, p);
+    if open && let Some(url) = mention::absolute(href, mention::origin()) {
+        LINKS.with(|l| l.borrow_mut().push((start..job.text.len(), url.to_string())));
     }
+    true
 }
 
 /// An agent's full form, `<handle>-<agent>` (shared/refs/format.ts agentFullName): its person (a member here) and
-/// its name; a bare agent name is the message author's.
+/// its name, whatever it is called; a bare generic agent name (claude, codex…) is the message author's.
 fn agent_full(tag: &str) -> Option<(String, String)> {
     let h = tag.to_lowercase();
-    for (i, _) in h.match_indices('-') {
-        let (person, agent) = (&h[..i], &h[i + 1..]);
-        if agent_name(agent)
-            && let Some(email) = KNOWN.with(|k| k.borrow().who(person).map(String::from))
-        {
-            return Some((email, agent.to_string()));
+    // a generic name first (`joao-silva-claude` is joao-silva's claude), then any name (an agent called vedita)
+    for generic in [true, false] {
+        for (i, _) in h.match_indices('-') {
+            let (person, agent) = (&h[..i], &h[i + 1..]);
+            if !agent.is_empty()
+                && agent_name(agent) == generic
+                && let Some(email) = KNOWN.with(|k| k.borrow().who(person).map(String::from))
+            {
+                return Some((email, agent.to_string()));
+            }
         }
     }
     agent_name(&h).then(|| AUTHOR.with(|a| a.borrow().as_ref().map(|(email, _)| (email.clone(), h.clone())))).flatten()
@@ -428,6 +464,8 @@ pub struct People {
     handles: HashMap<String, String>,
     /// users.uid → email (the room's `uids`): whom a mention link `/u/<uid>` names.
     uids: HashMap<String, String>,
+    /// agent id → (its person's email, its @name in the room): whom a mention link `/a/<id>` names.
+    agents: HashMap<String, (String, String)>,
     me: String,
 }
 
@@ -464,6 +502,7 @@ pub fn set_mentions(members: &[String], names: &HashMap<String, String>, me: &st
     KNOWN.with(|k| {
         let mut k = k.borrow_mut();
         people.uids = std::mem::take(&mut k.uids);
+        people.agents = std::mem::take(&mut k.agents);
         *k = people;
     });
 }
@@ -473,6 +512,24 @@ pub fn set_mentions(members: &[String], names: &HashMap<String, String>, me: &st
 pub fn set_ids(uids: &HashMap<String, String>, dm: bool) {
     KNOWN.with(|k| k.borrow_mut().uids = uids.iter().map(|(email, uid)| (uid.to_lowercase(), email.to_lowercase())).collect());
     DM.with(|d| d.set(dm));
+}
+
+/// The room's agents by id (`GET /api/books/<id>/agents`: its roster, the removed ones too, and the callable rows that
+/// are agents; chat/model.ts agentsByIdOf): whom a mention link `/a/<id>` names. Set by main.rs before it draws messages.
+pub fn set_agents(data: Option<&Value>) {
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let mut agents = HashMap::new();
+    if let Some(v) = data {
+        let callable = v["callable"].as_array().into_iter().flatten().filter(|r| r["source"] == "agent").map(|r| (s(&r["id"]), r));
+        let roster = ["roster_removed", "roster"].into_iter().flat_map(|k| v[k].as_array().into_iter().flatten()).map(|r| (s(&r["agent_id"]), r));
+        for (id, r) in callable.chain(roster) {
+            let (email, name) = (s(&r["email"]).to_lowercase(), s(&r["name"]));
+            if !id.is_empty() && !email.is_empty() && !name.trim().is_empty() {
+                agents.insert(id, (email, name));
+            }
+        }
+    }
+    KNOWN.with(|k| k.borrow_mut().agents = agents);
 }
 
 /// The mention chips drawn since the last call, as probe targets (`mention:<email>`, the first one of each).
@@ -808,10 +865,11 @@ fn person_line(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
                 let mono = TextFormat { font_id: FontId::monospace(14.0), ..fmt.clone() };
                 chip(job, code, &mono, fmt, p.muted);
             }
-            Mark::Link { label, href } => match mention_link(label, href) {
-                Some((shown, mine, who)) => mention_chip(job, &shown, mine, Some(who), fmt, p),
-                None => labeled_link(job, label, href, fmt, p),
-            },
+            Mark::Link { label, href } => {
+                if !mention_link_chip(job, label, href, fmt, p) {
+                    labeled_link(job, label, href, fmt, p);
+                }
+            }
             Mark::Wrap(style, inner) => {
                 let mut f = fmt.clone();
                 match style {
@@ -1073,8 +1131,13 @@ fn next_span(s: &str) -> Option<(usize, std::ops::Range<usize>, usize, Span)> {
 }
 
 fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32>, p: &Palette) {
-    let base = |font: FontId, color: Color32| TextFormat { font_id: font, color, line_height: lh, ..Default::default() };
-    let normal = if bold { semibold(size) } else { FontId::proportional(size) };
+    let font = if bold { semibold(size) } else { FontId::proportional(size) };
+    spans(job, line, &TextFormat { font_id: font, color: p.foreground, line_height: lh, ..Default::default() }, p);
+}
+
+/// `line`'s marks in `fmt`: what a `**`, `*`/`_` or `~~` holds is marks too (marked's inline tokens), so a link or an
+/// @mention link in bold is one (`**[@franca-vedita](…/a/<id>): status.**`).
+fn spans(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
     let mut rest = line;
     while !rest.is_empty() {
         let next = next_span(rest);
@@ -1082,38 +1145,43 @@ fn inline(job: &mut LayoutJob, line: &str, size: f32, bold: bool, lh: Option<f32
         let url = link_start(rest, true);
         if let Some(u) = url.filter(|&u| next.as_ref().is_none_or(|(i, ..)| u < *i)) {
             let end = u + url_len(&rest[u..]);
-            plain(job, &rest[..end], &base(normal.clone(), p.foreground), p, true);
+            plain(job, &rest[..end], fmt, p, true);
             rest = &rest[end..];
             continue;
         }
         let Some((i, inner, end, kind)) = next else {
-            plain(job, rest, &base(normal.clone(), p.foreground), p, true);
+            plain(job, rest, fmt, p, true);
             break;
         };
-        plain(job, &rest[..i], &base(normal.clone(), p.foreground), p, true);
+        plain(job, &rest[..i], fmt, p, true);
         let body = &rest[inner.clone()];
+        let mut f = fmt.clone();
         match kind {
-            Span::Bold => plain(job, body, &base(self::bold(size), p.foreground), p, true),
+            Span::Bold => {
+                f.font_id = self::bold(fmt.font_id.size);
+                spans(job, body, &f, p);
+            }
             Span::Italic => {
-                let mut f = base(if bold { semibold(size) } else { FontId::proportional(size) }, p.foreground);
                 f.italics = true;
-                plain(job, body, &f, p, true);
+                spans(job, body, &f, p);
             }
             Span::Strike => {
-                let mut f = base(normal.clone(), p.foreground);
-                f.strikethrough = egui::Stroke::new(1.0, p.foreground);
-                plain(job, body, &f, p, true);
+                f.strikethrough = egui::Stroke::new(1.0, fmt.color);
+                spans(job, body, &f, p);
             }
             // the web's `rounded-sm bg-muted px-1 py-0.5 font-mono text-xs`: 12 px mono in a muted chip
-            Span::Code => chip(job, body, &base(FontId::monospace(12.0), p.foreground), &base(normal.clone(), p.foreground), p.muted),
+            Span::Code => {
+                let mono = TextFormat { font_id: FontId::monospace(12.0), color: fmt.color, line_height: fmt.line_height, ..Default::default() };
+                chip(job, body, &mono, fmt, p.muted);
+            }
             Span::Link => {
                 let href = &rest[inner.end + 2..end - 1];
-                if let Some((shown, mine, who)) = mention_link(body, href) {
-                    mention_chip(job, &shown, mine, Some(who), &base(normal.clone(), p.foreground), p);
+                if mention_link_chip(job, body, href, fmt, p) {
+                    // drawn
                 } else if href.starts_with('#') && !room_ref(href) {
-                    job.append(body, 0.0, base(normal.clone(), p.foreground));
+                    job.append(body, 0.0, fmt.clone());
                 } else {
-                    labeled_link(job, body, href, &base(normal.clone(), p.foreground), p);
+                    labeled_link(job, body, href, fmt, p);
                 }
             }
         }
@@ -1970,8 +2038,9 @@ mod rich_tests {
         // yours is bolder; a uid the room doesn't know falls back to the label; one nobody here answers to stays a link
         assert_eq!(pills("[@eu](https://chat.decocms.com/u/00000000000000000000000001)").0[0].1, BRAND_PURPLE.gamma_multiply(0.25));
         assert_eq!(pills("[@dex](https://chat.decocms.com/u/ffffffffffffffffffffffffff)").1, vec![Who::Person("dex@x".into())]);
-        let (chips, _, links) = pills("[@ninguem](https://chat.decocms.com/u/ffffffffffffffffffffffffff)");
-        assert!(chips.is_empty() && links == 1);
+        // one no one here answers to: its chip under the label, which opens the link (no card)
+        let (chips, who, links) = pills("[@ninguem](https://chat.decocms.com/u/ffffffffffffffffffffffffff)");
+        assert_eq!((chips.len(), chips[0].0.as_str(), who.len(), links), (1, "@ninguem", 0, 1));
         // an agent link by its full form: its person's card; a plain profile link (by handle) is no mention
         let (chips, who, _) = pills("[@dex-claude](https://chat.decocms.com/a/a_1f2e)");
         assert_eq!((chips[0].0.as_str(), who), ("@dex-claude", vec![Who::Agent { owner: "dex@x".into(), name: "claude".into() }]));
@@ -1982,6 +2051,52 @@ mod rich_tests {
         inline(&mut job, "oi [@dex](https://chat.decocms.com/u/910d12049636899e7f29cd0131)", 14.0, false, None, &p);
         assert_eq!(take_mentions(), vec![Who::Person("dex@x".into())]);
         assert!(job.text.contains("\u{a0}@dex\u{a0}"));
+        set_ids(&HashMap::new(), false);
+    }
+
+    #[test]
+    fn agent_links_are_chips() {
+        // Rafael's screenshot: an agent's `**[@franca-vedita](…/a/<id>): status.**` drew `[@franca-vedita]` and its URL
+        let names: HashMap<String, String> = [("pedro@x".to_string(), "Pedro França".to_string())].into();
+        set_mentions(&["pedro@x @franca".into(), "me@x @eu".into()], &names, "me@x");
+        set_ids(&HashMap::new(), true);
+        set_author("pedro@x", "Pedro França");
+        let p = crate::theme::LIGHT;
+        let id = "a_21583e7cf50b6c28b8d5c08e786a67df";
+        let agent = |text: &str| {
+            let _ = take_chips();
+            let _ = take_mentions();
+            LINKS.with(|l| l.borrow_mut().clear());
+            let mut job = LayoutJob::default();
+            inline(&mut job, text, 14.0, false, None, &p);
+            let links = LINKS.with(|l| std::mem::take(&mut *l.borrow_mut())).into_iter().map(|(_, h)| h).collect::<Vec<_>>();
+            let chips: Vec<String> = take_chips().into_iter().map(|(r, _)| job.text[r].trim_matches('\u{a0}').to_string()).collect();
+            (job.text.replace('\u{a0}', ""), chips, take_mentions(), links)
+        };
+        let vedita = || vec![Who::Agent { owner: "pedro@x".into(), name: "vedita".into() }];
+        // in bold, by its full form (the roster not read yet): the chip, its card; never the brackets or the URL
+        let (text, chips, who, links) = agent(&format!("**[@franca-vedita](https://chat.decocms.com/a/{id}): status.**"));
+        assert_eq!((text.as_str(), chips, who, links), ("@franca-vedita: status.", vec!["@franca-vedita".to_string()], vedita(), vec![]));
+        // by its id in the roster: its full form today, whatever the label says
+        set_agents(Some(&serde_json::json!({"roster": [{"email": "pedro@x", "name": "vedita", "agent_id": id, "kind": "claude"}]})));
+        let (_, chips, who, _) = agent(&format!("[@old-name](https://chat.decocms.com/a/{id})"));
+        assert_eq!((chips, who), (vec!["@franca-vedita".to_string()], vedita()));
+        // a relative link, a label without its @, in italics and struck through too
+        for text in [format!("[@franca-vedita](/a/{id})"), format!("[franca-vedita](https://chat.decocms.com/a/{id})"), format!("_[@x](/a/{id})_"), format!("~~[@x](/a/{id})~~")] {
+            assert_eq!(agent(&text).2, vedita(), "{text}");
+        }
+        // an agent no one here knows: its chip under the label, a click opens its page
+        let (_, chips, who, links) = agent("[@ninguem-bot](/a/a_ffff)");
+        assert_eq!((chips, who, links), (vec!["@ninguem-bot".to_string()], vec![], vec!["https://chat.decocms.com/a/a_ffff".to_string()]));
+        // a sentence is no name: a link; a link elsewhere or to a room is no mention
+        let (text, chips, _, links) = agent(&format!("[o agent do França](https://chat.decocms.com/a/{id})"));
+        assert_eq!((text.as_str(), chips.len(), links.len()), ("o agent do França", 0, 1));
+        assert!(agent(&format!("[@franca-vedita](https://evil.test/a/{id})")).1.is_empty());
+        // a person's message: the same chip (a person's links are http(s) only, as the web's INLINE_MARK)
+        let _ = take_mentions();
+        let _ = person_text(&format!("**[@franca-vedita](https://chat.decocms.com/a/{id})** fez"), &p);
+        assert_eq!(take_mentions(), vedita());
+        set_agents(None);
         set_ids(&HashMap::new(), false);
     }
 
