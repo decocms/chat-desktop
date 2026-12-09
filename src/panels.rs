@@ -1616,6 +1616,11 @@ impl App {
         }
     }
 
+    /// The room a file is fetched from: its own url's, else the open room's.
+    pub(crate) fn file_room(&self, f: &Value) -> Option<String> {
+        files::room_of(f).or_else(|| self.room_id.clone())
+    }
+
     /// Asks get_file once for this file (images for previews and the viewer, text for the viewer).
     pub(crate) fn want_file(&mut self, f: &Value) {
         let id = f["id"].as_str().unwrap_or("");
@@ -1624,7 +1629,7 @@ impl App {
         if id.is_empty() || self.nav.files.contains_key(id) {
             return;
         }
-        let Some(room) = self.room_id.clone() else { return };
+        let Some(room) = self.file_room(f) else { return };
         self.nav.files.insert(id.into(), FileData::Loading);
         let fid = id.to_string();
         // As the person over HTTP (the web's /api/books/<id>/files/<fid>); the /mcp get_file only answers in rooms where
@@ -1792,6 +1797,8 @@ impl App {
         for s in self.nav.sounds.values_mut() {
             s.stop();
         }
+        // a fetch that failed is asked again in the next room, not kept under the file id
+        self.nav.files.retain(|_, d| !matches!(d, FileData::Failed(_)));
         // what is known by file id alone (the copies on disk stay, under their room)
         self.nav.sounds.clear();
         self.nav.sound_seen.clear();
@@ -1808,7 +1815,7 @@ impl App {
             return;
         }
         let size = f["size"].as_u64();
-        let (Some(room), Some(cache)) = (self.room_id.clone(), dirs::cache_dir().map(|d| d.join("deco-chat-desktop"))) else { return };
+        let (Some(room), Some(cache)) = (self.file_room(f), dirs::cache_dir().map(|d| d.join("deco-chat-desktop"))) else { return };
         self.nav.local.insert(id.clone(), Local::Loading);
         let path = files::cache_path(&cache, &room, f);
         self.nav.jobs.run(Job::Local(id.clone()), move || {
@@ -1869,7 +1876,7 @@ impl App {
 
     /// "Baixar" (the web's `download`): the file saved into Downloads under its name ("name (2).ext" past a taken one).
     pub(crate) fn save_file(&mut self, f: &Value) {
-        let Some(room) = self.room_id.clone() else { return };
+        let Some(room) = self.file_room(f) else { return };
         let id = f["id"].as_str().unwrap_or("").to_string();
         let name = files::file_name(f);
         if let Some(p) = &self.probe {
