@@ -406,6 +406,11 @@ impl App {
         // ⌘⇧K in the composer is its link shortcut (mdkeys.rs), not the search
         let in_composer = ctx.memory(|m| m.has_focus(egui::Id::from("composer")));
         let k = ctx.input_mut(|i| !(i.modifiers.shift && in_composer) && i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
+        // ⌘⇧E: the open thread is done, or open again (thread_menu.rs); the composer keeps it for its code block
+        let in_thread = self.current_epic().is_some();
+        if ctx.input_mut(|i| crate::thread_menu::take_done_key(i, in_thread, in_composer)) {
+            self.thread_done_key();
+        }
         if k {
             if self.nav.search.open {
                 self.nav.search.open = false;

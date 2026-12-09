@@ -680,6 +680,9 @@ const TABLE: &[(&str, &str)] = &[
     // a thread's menu (web ThreadMenu.svelte): a right click on its row or title, and the top bar's ⋮
     ("Copiar link da thread", "Copy thread link"),
     ("Marcar como feita", "Mark as done"),
+    // the status pill's tooltip: ⌘⇧E (thread_menu.rs)
+    ("Marcar como feita ({keys})", "Mark as done ({keys})"),
+    ("Reabrir thread ({keys})", "Reopen thread ({keys})"),
     ("Webhooks", "Webhooks"),
     ("Webhooks abrem no navegador", "Webhooks open in the browser"),
     ("Não deu pra abrir o navegador.", "Couldn't open the browser."),

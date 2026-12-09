@@ -220,6 +220,9 @@ In this repo:
   Checks before a send as the web's submit: uploads done, the reply still there, ≤ 4000 characters; errors in the web's
   words (`outbox::error_text` = composer/model.ts composerError). A failed upload's card has "Tentar novamente" (the
   bytes are kept until the room has the file); ⌘V of files copied in Finder attaches them (arboard `file_list`).
+- `src/thread_menu.rs`: also ⌘⇧E (Ctrl+Shift+E off a Mac), the web's RoomHeader key: the open thread is done, or open again
+  (the same `row_status` as the menu, its notice). Nothing in the main thread; the composer keeps it for its code block.
+  The status pill's tooltip and the menu's status item show the keys.
 - `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧E/⌘⇧9/⌘⇧K in the composer, a URL pasted over a
   selection makes a link, a formatting bar (DS popover + icon buttons, each tip shows its keys) over the selection
   while text is selected (the selection is mapped through the field's chip view; the web has only a hints strip). The
