@@ -326,7 +326,7 @@ In this repo:
   "Abrir na sala" (open_room + its thread) and ✓ Ciente, the Undo toast; a click opens a card on the right, a double
   click or Enter goes to its room; j/k move, e resolves. Without a person session: the rooms with news and "Entrar
   para ver sua Inbox"), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
-  dialogs, the right pane's Pessoas / Arquivos / Fixados and the file viewer (`get_file`), images under messages.
+  dialogs, the right pane's Pessoas / Arquivos and the file viewer (`get_file`), images under messages.
   `src/jobs.rs`: their background work (one thread per user action). Writes go as the person (`person::with`).
 - `src/people.rs`: the right pane's People & agents as the web's member list (PeoplePanel `members`, 330 pt max): a
   card with "Convidar pessoas" (→ email field, `POST /api/books/<id>/members`) and "Aberta pra @<domain>" (a switch;
@@ -465,7 +465,10 @@ In this repo:
 - Sidebar inbox (main.rs `sidebar`, `inbox_lines`, `inbox_row`; web room-sidebar/InboxList + InboxRow + inbox.ts): a
   bar of 26 pt chips "Pra você" / "Todas" / "Done" (Pra você and Done only with threads; the selected one inverted),
   then 🔍 (or "/") that opens "Buscar threads e mensagens" over the bar (it filters the rows by title and the chat's
-  messages; Esc or × closes) and 📌 that slides Fixados open under it (header + "Fixar um link", the pins, a rule).
+  messages; Esc or × closes) and 📌 that slides Fixados open under it (header + "Fixar um link", the pins, a rule). Fixados is all there is of pins
+  (no top bar pane): + opens the "Fixar um link" dialog (link and optional name, `panels::Dialog::Pin`), a click opens
+  the pin (an app or file beside the chat, a link in the browser), a right click its menu (open, Copiar link,
+  Desafixar; probes `pins_panel`, `pins_unpin`).
   Rows: 66 pt, a 32 pt face, the title 13/500 (600 when unread) with its time, the last line ("Você:" with ✓✓, or
   "Name:"), at its end an amber dot when something waits on you, a red @ badge for an unread mention, a red dot when
   unread, ✓ when done; a 2 pt bar in the status color (full without tasks). Pra você = not done and you wrote, were
@@ -482,11 +485,11 @@ In this repo:
   other person's text alone), one signal (@ badge, amber dot when it waits on you, red unread count), bold with a
   signal. In a DM the top bar shows the person (face + name) and the pane buttons but Doc and Pessoas; no Doc pane. A right click on a row is the
   room menu's DM form (room_menu.rs). Not yet: the "Arquivadas" row (/api/me `archived_dms`).
-- Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): the main thread shows a quiet "Sala principal"; a thread
+- Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): a room's main thread shows no name (web `mainNoName`: the room's name is in the sidebar's top row); a thread
   ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill, 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
   Doc (d/n) and Pessoas as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
-  shadow while open), then Arquivos, Fixados, Decisões, Lembretes the same way (`bar_panes`; the web has those in a ⋮,
-  Gui wanted the bar's room used): labeled while the title keeps its width up to 240 (`pane_labels`), else icons only
+  shadow while open), then Arquivos, Decisões, Lembretes the same way (`bar_panes`; the web has those in a ⋮,
+  Gui wanted the bar's room used; no Fixados: Rafael, Dec 2026, too many buttons, the sidebar has it): labeled while the title keeps its width up to 240 (`pane_labels`), else icons only
   with a tooltip. No ⋮ (the thread's link has its own button after the status pill). Tooltips follow the web: a button that shows its text has none; an icon
   button's is its label; no delay except the inbox rows (400 ms).
 - Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over

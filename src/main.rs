@@ -2347,13 +2347,13 @@ fn face(ui: &mut egui::Ui, email: &str, size: f32) -> (egui::Rect, bool) {
 /// it shows its text.
 /// An empty label: icon only, 32 square (the caller adds the tooltip).
 fn tab_button(ui: &mut egui::Ui, icon: Icon, label: &str, count: Option<String>, on: bool, p: &Palette) -> egui::Response {
-    let font = ds::body(ds::weight::MEDIUM);
-    let g = ui.painter().layout_no_wrap(label.to_string(), font, p.foreground);
     let n = count.clone().map(|n| ui.painter().layout_no_wrap(n, ds::meta(), p.muted_fg));
     let w = tab_width(ui, label, count);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
     let c = ds::colors(ui.ctx());
     let look = ds::button::look(ds::button::Variant::Tab, resp.hovered(), on, c, ds::is_dark(ui.ctx()));
+    // the label in the look's ink (web variant tab: muted at rest, foreground on hover or pressed)
+    let g = ui.painter().layout_no_wrap(label.to_string(), ds::body(ds::weight::MEDIUM), look.fg);
     if look.edge {
         ds::elevation::paint_outer(ui.painter(), rect, 16.0, &ds::elevation::edge(ds::is_dark(ui.ctx()), c));
     }
@@ -2378,12 +2378,12 @@ fn tab_width(ui: &egui::Ui, label: &str, count: Option<String>) -> f32 {
     12.0 + 16.0 + 8.0 + g.size().x + n.as_ref().map_or(0.0, |n| 8.0 + n.size().x) + 12.0
 }
 
-/// The top bar's panes after Doc and Pessoas, left to right, with the web's icons (documents/paneIcons.ts).
-fn bar_panes() -> [(panels::Side, Icon, &'static str, &'static str); 5] {
+/// The top bar's panes after Doc and Pessoas, left to right, with the web's icons (documents/paneIcons.ts). Fixados
+/// is not one (Rafael, Dec 2026: too many buttons up there): the sidebar's Fixados adds, opens and unpins.
+fn bar_panes() -> [(panels::Side, Icon, &'static str, &'static str); 4] {
     [
         (panels::Side::Files, Icon::Paperclip, i18n::tr("Arquivos"), "files_button"),
         (panels::Side::Apps, Icon::Poll, "Apps", "apps_button"),
-        (panels::Side::Pins, Icon::Pin, i18n::tr("Fixados"), "pins_button"),
         (panels::Side::Decisions, Icon::Check, i18n::tr("Decisões"), "decisions_button"),
         (panels::Side::Reminders, Icon::Clock, i18n::tr("Lembretes"), "reminders_button"),
     ]
@@ -2461,6 +2461,26 @@ fn pin_view(pin: &serde_json::Value) -> PinView {
         }
         "file" => view(PinTile::File, r, i18n::tr("Arquivo").into()),
         _ => view(PinTile::Globe, r, String::new()),
+    }
+}
+
+/// What a click on a pin opens (web pins/model.ts `pinTarget`): an app in the pane, a file in the viewer (one of the
+/// room's files), a link or a live site in the browser; nothing for anything else.
+#[derive(Debug, PartialEq)]
+enum PinTarget {
+    App(Option<String>, String),
+    File(serde_json::Value),
+    Link(String),
+    None,
+}
+
+fn pin_target(pin: &serde_json::Value, room: &Room) -> PinTarget {
+    let r = pin["ref"].as_str().unwrap_or("");
+    match pin["kind"].as_str().unwrap_or("") {
+        "app" => apps::pin_app(r).map_or(PinTarget::None, |(conn, tool)| PinTarget::App(conn, tool)),
+        "file" => panels::room_files(room).into_iter().find(|f| f["id"] == pin["ref"]).map_or(PinTarget::None, PinTarget::File),
+        "link" | "live" if r.starts_with("https://") || r.starts_with("http://") => PinTarget::Link(r.to_string()),
+        _ => PinTarget::None,
     }
 }
 
@@ -4541,8 +4561,11 @@ impl App {
                     }
                     icons::paint(ui.painter(), egui::Rect::from_center_size(add.center(), Vec2::splat(16.0)), Icon::Plus, 16.0, p.foreground);
                     self.hits.insert("pins_add".into(), add);
-                    let mut open_pins = a.clicked();
-                    let mut open_app = None;
+                    // + opens "Fixar um link" (the web's PinnedItems dialog: the link and an optional name)
+                    if a.clicked() {
+                        self.nav.dialog = Some(panels::Dialog::Pin { url: String::new(), title: String::new() });
+                    }
+                    let (mut open_app, mut open_file, mut unpin) = (None, None, None);
                     let mut y = hr.bottom();
                     for (i, pin) in room.pins.iter().enumerate() {
                         // as the web's: a 32 pt tile (globe / repo / the app's marble), the name over its detail, 14 px
@@ -4552,19 +4575,52 @@ impl App {
                         if presp.hovered() {
                             ui.painter().rect_filled(row.shrink2(vec2(4.0, 2.0)), radius::LG, p.sidebar_accent);
                         }
-                        // as the web's PinnedItems: an app opens in the pane, a link in the browser
-                        let app = (pin["kind"] == "app").then(|| pin["ref"].as_str().and_then(apps::pin_app)).flatten();
-                        let link = pin["ref"].as_str().filter(|u| pin["kind"] == "link" && (u.starts_with("https://") || u.starts_with("http://")));
-                        if app.is_some() {
+                        // as the web's PinnedItems: an app opens in the pane, a file in the viewer, a link in the browser
+                        let target = pin_target(pin, &room);
+                        if matches!(target, PinTarget::App(..)) {
                             self.hits.entry("pin_app".into()).or_insert(row);
                         }
-                        if presp.clicked() {
-                            match (app, link) {
-                                (Some(a), _) => open_app = Some(a),
-                                (None, Some(url)) => {
-                                    let _ = open_url(url);
+                        self.hits.entry("pin_row".into()).or_insert(row);
+                        let mut open = presp.clicked();
+                        // a right click: the web's row menu (open, copy the link, Desafixar)
+                        let open_label = match &target {
+                            PinTarget::Link(_) => Some(i18n::tr("Abrir no navegador")),
+                            PinTarget::App(..) | PinTarget::File(_) => Some(i18n::tr("Abrir ao lado")),
+                            PinTarget::None => None,
+                        };
+                        let link = match &target {
+                            PinTarget::Link(url) => Some(url.clone()),
+                            _ => None,
+                        };
+                        let mut copy = false;
+                        ds::menu::ContextMenu::new(&presp).kind(ds::menu::Kind::Dropdown).width(200.0).show(|m| {
+                            if let Some(label) = open_label {
+                                open |= m.item(ds::menu::Item::new(label).icon(Icon::Expand)).clicked();
+                            }
+                            if link.is_some() {
+                                copy = m.item(ds::menu::Item::new(i18n::tr("Copiar link")).icon(Icon::Link)).clicked();
+                            }
+                            if open_label.is_some() {
+                                m.separator();
+                            }
+                            let un = m.item(ds::menu::Item::new(i18n::tr("Desafixar")).icon(Icon::Pin).destructive());
+                            self.hits.insert("pin_unpin".into(), un.rect);
+                            if un.clicked() {
+                                unpin = pin["id"].as_str().map(String::from);
+                            }
+                        });
+                        if let (true, Some(url)) = (copy, &link) {
+                            let ok = arboard::Clipboard::new().and_then(|mut c| c.set_text(url.clone())).is_ok();
+                            self.say(i18n::tr(if ok { "Link copiado" } else { "Não consegui copiar o link." }));
+                        }
+                        if open {
+                            match target {
+                                PinTarget::App(conn, tool) => open_app = Some((conn, tool)),
+                                PinTarget::File(f) => open_file = Some(f),
+                                PinTarget::Link(url) => {
+                                    let _ = open_url(&url);
                                 }
-                                _ => open_pins = true,
+                                PinTarget::None => {}
                             }
                         }
                         let v = pin_view(pin);
@@ -4602,13 +4658,15 @@ impl App {
                     y += 6.0;
                     ui.painter().hline(full.left()..=full.right(), y, Stroke::new(1.0, p.border));
                     list_top = y + 7.0;
-                    if open_pins {
-                        // the web opens a dialog; here the form and the list open in the right pane
-                        self.nav.side = Some(panels::Side::Pins);
-                        self.show_doc = true;
-                    }
                     if let Some((conn, tool)) = open_app {
                         self.open_app_in(conn, &tool);
+                    }
+                    if let Some(f) = open_file {
+                        self.nav.side = Some(panels::Side::File(f));
+                        self.show_doc = true;
+                    }
+                    if let (Some(id), Some(room)) = (unpin, self.room_id.clone()) {
+                        self.person_write("unpin", id.clone(), move |pe| pe.command(&room, json!({"t": "pin.del", "id": id})).map(|_| serde_json::Value::Null));
                     }
                 }
                 // a call on in this room that you are not in: its row over the threads (CallSidebarRow)
@@ -4977,7 +5035,7 @@ impl App {
     }
 
     /// The room's top bar (web room-shell/RoomHeader + RoomBarTitle, desktop): ← in a thread, the view's title (the
-    /// thread's face, 14/500, its status pill (Feito is in its menu); the main thread a quiet "Sala principal"), then at
+    /// thread's face, 14/500, its status pill (Feito is in its menu); a room's main thread nothing, as the web), then at
     /// the end Doc and Pessoas as tab buttons (no tooltip: they show their text) and ⋮ "Mais opções". The room's
     /// search is in the sidebar's inbox (InboxList), not here.
     fn top_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -4999,14 +5057,14 @@ impl App {
                 let bar_w = ui.available_width();
                 // the Browser tab (only while the agent browser is open) takes its width from the title
                 let browser_w = if self.browser.state().is_some_and(|s| s.open) { 104.0 } else { 0.0 };
-                // Arquivos, Fixados, Decisões, Lembretes: buttons in the bar (the web keeps them in a ⋮; here the bar has
+                // Arquivos, Decisões, Lembretes: buttons in the bar (the web keeps them in a ⋮; here the bar has
                 // the room), with their labels while the title keeps its width, else icons only
                 let panes = bar_panes();
                 let label_w: f32 = panes.iter().map(|(_, _, label, _)| tab_width(ui, label, None) + 4.0).sum();
                 let title = match (&epic, &peer) {
                     (Some(e), _) => e.title.clone(),
                     (None, Some(_)) => room_title.clone(),
-                    (None, None) => i18n::tr("Sala principal").to_string(),
+                    (None, None) => String::new(),
                 };
                 let title_w = ui.painter().layout_no_wrap(title, ds::body(ds::weight::MEDIUM), p.foreground).size().x;
                 // what else the bar holds: back, face, status pill and link in a thread; Doc, Pessoas and the call at the right
@@ -5059,11 +5117,9 @@ impl App {
                             let name = if own { i18n::tr("Você").to_string() } else { room_title.clone() };
                             ui.label(RichText::new(name).font(ds::body(ds::weight::MEDIUM)).color(p.foreground));
                         }
-                        None => {
-                            // RoomBarTitle's quiet label: pl-1, text-sm 500, muted
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(i18n::tr("Sala principal")).font(ds::body(ds::weight::MEDIUM)).color(p.muted_fg));
-                        }
+                        // a room's main thread: no name in the bar (web RoomHeader `mainNoName`: the room's name and
+                        // actions are in the sidebar's top row)
+                        None => {}
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -7546,7 +7602,7 @@ fn app_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
-    use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, changed_apps, Lead, OUTBOX_KEY, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot, thread_card_fill};
+    use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, changed_apps, Lead, OUTBOX_KEY, PinTarget, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot, thread_card_fill};
     use crate::ds::tokens;
     use crate::theme;
     use serde_json::json;
@@ -7640,6 +7696,55 @@ mod tests {
         assert_eq!(repo, PinView { tile: PinTile::Repo, label: "Repo".into(), detail: "github.com/vibegui/vibebook".into() });
         assert_eq!(v(json!({"kind": "app", "ref": "room/infra-monitor"})), PinView { tile: PinTile::App, label: "infra-monitor".into(), detail: "App".into() });
         assert_eq!(v(json!({"kind": "app", "ref": "room/gastos", "title": "Gastos com IA"})).label, "Gastos com IA");
+    }
+
+    /// Rafael: the top bar had too many buttons; Fixados lives in the sidebar only (+, open, Desafixar).
+    #[test]
+    fn the_top_bar_has_no_pinned_pane() {
+        let names: Vec<&str> = super::bar_panes().iter().map(|(_, _, _, hit)| *hit).collect();
+        assert_eq!(names, ["files_button", "apps_button", "decisions_button", "reminders_button"]);
+    }
+
+    /// The pane tabs' labels take the tab's ink like the web's `variant="tab"`: muted at rest, foreground pressed (they
+    /// were always foreground, so a resting Files or Decisões read as pressed).
+    #[test]
+    fn a_resting_tab_label_is_muted_like_the_web() {
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        let ink = |on: bool| {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                super::tab_button(ui, crate::icons::Icon::Paperclip, "Arquivos", None, on, &theme::LIGHT);
+            });
+            out.textures_delta.clear();
+            let mut colors = vec![];
+            for clipped in out.shapes {
+                if let egui::Shape::Text(t) = clipped.shape {
+                    colors.extend(t.galley.job.sections.iter().map(|s| s.format.color));
+                }
+            }
+            colors
+        };
+        let c = crate::ds::colors(&ctx);
+        assert_eq!(ink(false), [c.muted_foreground]);
+        assert_eq!(ink(true), [c.card_foreground]);
+    }
+
+    /// A sidebar pin's click (and its menu's open item): an app beside the chat, a room file in the viewer, an http
+    /// link or live site in the browser; nothing for what it can't open.
+    #[test]
+    fn a_pin_opens_what_it_points_to() {
+        let room: crate::api::Room = serde_json::from_value(json!({
+            "room_id": "r", "title": "R",
+            "messages": [{"id": 1, "at": "2026-12-09T10:00:00Z", "from": "ana@x.test", "text": "", "files": [{"id": "f1", "name": "a.md"}]}]
+        }))
+        .unwrap();
+        let t = |j: serde_json::Value| super::pin_target(&j, &room);
+        assert_eq!(t(json!({"kind": "link", "ref": "https://github.com/decocms/chat-desktop"})), PinTarget::Link("https://github.com/decocms/chat-desktop".into()));
+        assert_eq!(t(json!({"kind": "live", "ref": "http://localhost:3000"})), PinTarget::Link("http://localhost:3000".into()));
+        assert_eq!(t(json!({"kind": "link", "ref": "javascript:alert(1)"})), PinTarget::None);
+        assert_eq!(t(json!({"kind": "app", "ref": "room/gastos"})), PinTarget::App(None, "gastos".into()));
+        assert!(matches!(t(json!({"kind": "file", "ref": "f1"})), PinTarget::File(f) if f["name"] == "a.md"));
+        assert_eq!(t(json!({"kind": "file", "ref": "gone"})), PinTarget::None);
     }
 
     #[test]
