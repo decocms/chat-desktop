@@ -179,6 +179,10 @@ In this repo:
   `unread_dms`, not "Você", not the open one, newest first): the person's round face, the new messages (the id gap since
   you read it, at least 1) as ds::badge's red number in its corner, a line, then the rooms; a click opens the DM, a right
   click is its menu. nav.ts state `rail-dm`.
+- `src/icons.rs`: the icons are the web's own Untitled UI SVGs (`assets/icons/<name>.svg`, from decocms/chat
+  `web/lib/studio/icons.ts`, @untitledui/icons 0.0.23; how to add one: `assets/icons/README.md`), built in and rasterized
+  with resvg once per (icon, pixels), tinted with the caller's colour. Never draw an icon by hand: only the three Untitled UI
+  lacks (double tick, quote, pause) are. `DECO_DS_GALLERY=icons` shows them all.
 - `src/cube.rs`: the rail's home cube, the web's own shader (`assets/cube.frag`, verbatim from cubeShader.ts) in a glow
   paint callback at the window's pixel density; still at rest, one turn every 6 s while an agent works in any of your
   rooms (it finishes the turn when that stops). While the cube or a ✻ turns the app repaints at 30 fps; scripted runs
