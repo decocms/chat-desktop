@@ -354,13 +354,16 @@ In this repo:
   thread status. Live: `Cmd::RoomCmd` → `Live::send` (`room.command`); else `room.command` on its own (`person::with`), or
   the old /mcp tool (`Cmd::Write`) for the task writes that have one.
 - `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Atual (ao vivo) ⌄" versions, ✎ edit, ⤢ expand, ⋯ room/thread
-  doc). Editing is plain Markdown text; it saves as the person by `room.command` (`doc {text, epic}` 400 ms after the
+  doc and Decisões). Editing is plain Markdown text; it saves as the person by `room.command` (`doc {text, epic}` 400 ms after the
   last key, then `doc.get`), the web's plain-text path. A change from elsewhere over unsent edits is a conflict banner
   (Usar o atual / Manter o meu). Versions: `doc.versions` / `doc.version`; an old one opens read-only with Restaurar.
   Mermaid blocks are their source under a "Diagrama" label.
-- `src/board.rs`: the right pane's Decisões (the room's decision log; × → `decision.del`) and Lembretes (on/off →
-  `reminder.enable`, `reminder.delete`; Novo lembrete / Editar upload `reminders/<name>.md`). Both open from the top bar. The web
-  has no separate board: a thread's tasks and status are it.
+- `src/board.rs`: Decisões (the room's decision log; × → `decision.del`) and the right pane's Lembretes (on/off →
+  `reminder.enable`, `reminder.delete`; Novo lembrete / Editar upload `reminders/<name>.md`). Lembretes opens from the top
+  bar; Decisões from the doc bar's ⋯ (in the room's main thread too), drawn inside the Doc pane in place of the doc
+  (`DocEdit::decisions`), the bar showing ← and the doc's name to go back (hits `doc_more`, `doc_decisions`,
+  `decisions_back`). Divergence: the web keeps a Decisões pane in its top bar; Gui (Dec 2026) wants it with the doc.
+  The web has no separate board: a thread's tasks and status are it.
 - Apps (panels.rs `apps_pane`, web apps/AppsPanel): the top bar's Apps button (after Arquivos). "Esta sala": the room's
   `apps/<name>.html` files (`apps::room_apps`, the web's roomApps: `text/html` only, each name once, newest first), from
   the whole file list (`files.get` on the room socket each time the pane opens; the state has only the newest 12);
@@ -512,9 +515,13 @@ In this repo:
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): a room's main thread shows no name (web `mainNoName`: the room's name is in the sidebar's top row); a thread
   ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill, 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
   Doc (d/n) and Pessoas as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
-  shadow while open), then Arquivos, Decisões, Lembretes the same way (`bar_panes`; the web has those in a ⋮,
-  Gui wanted the bar's room used; no Fixados: Rafael, Dec 2026, too many buttons, the sidebar has it): labeled while the title keeps its width up to 240 (`pane_labels`), else icons only
-  with a tooltip. No ⋮ (the thread's link has its own button after the status pill). Tooltips follow the web: a button that shows its text has none; an icon
+  shadow while open), then Arquivos, Apps, Lembretes the same way (`bar_buttons`; no Fixados: Rafael, Dec 2026, the
+  sidebar has it; no Decisões: the doc bar's ⋯). They show what fits (Gui, Dec 2026), measured each frame (each label's
+  galley + icon + padding, the status pill's text, the call controls, the Browser tab) against the bar less the
+  title's minimum (`TITLE_MIN` 160) and its pieces: all labelled, else all icons at once (calmer than half labelled;
+  icon-only ones get their label as tooltip), else icons from the left and the rest in one trailing ⋯ (hit `bar_more`,
+  rows icon + label, the open pane marked). `fit_bar` is the pure part, unit-tested. The right side is laid out first;
+  the title takes what is left. Tooltips follow the web: a button that shows its text has none; an icon
   button's is its label; no delay except the inbox rows (400 ms).
 - Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
   não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from
