@@ -328,7 +328,7 @@ fn mention_link(label: &str, href: &str) -> Option<(String, bool, Option<Who>)> 
 fn mention_label(label: &str) -> Option<String> {
     let label = label.trim();
     let tag = label.strip_prefix('@').unwrap_or(label).replace("\\]", "]").replace("\\[", "[").replace("\\\\", "\\");
-    (!tag.is_empty() && tag.chars().count() <= 64 && !tag.contains(char::is_whitespace) && !tag.starts_with('@')).then_some(tag)
+    (!tag.is_empty() && tag.chars().count() <= 64 && !tag.contains(|c: char| c.is_whitespace() || c == '@')).then_some(tag)
 }
 
 /// `[label](href)` as its @mention chip (`mention_link`) when it is one: true, else nothing is drawn. A chip no one here
