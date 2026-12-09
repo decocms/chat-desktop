@@ -7,6 +7,7 @@ use crate::ds::{self, radius, weight};
 use crate::mention::{self, Entity, Who};
 use crate::theme::Palette;
 use crate::ds::tooltip::DsTooltip;
+use crate::github;
 use egui::text::{LayoutJob, TextFormat};
 use egui::text_selection::LabelSelectionState;
 use egui::{Color32, FontId, PointerButton, RichText, Ui};
@@ -50,6 +51,8 @@ thread_local! {
     /// A person's `__underline__` spans in the job being built (byte range, colour), painted by `label`: egui puts a
     /// text underline at the foot of the 24 px line, the web's is `underline-offset-2`.
     static UNDERLINES: std::cell::RefCell<Vec<(std::ops::Range<usize>, Color32)>> = Default::default();
+    /// GitHub chips laid out in the job being built, taken by `label`, which draws their pill, mark and underline.
+    static GITHUB: std::cell::RefCell<Vec<GhChip>> = Default::default();
     /// A link clicked this frame (`#e<id>`, a URL): main.rs takes it (`take_click`) and goes there.
     static CLICKED: std::cell::RefCell<Option<String>> = Default::default();
 }
@@ -61,6 +64,17 @@ pub struct AppChip {
     slot: std::ops::Range<usize>,
     mark: LinkMark,
     private: bool,
+}
+
+/// A GitHub link's chip in a job: its byte range, its mark's slot, its words' range (underlined), and its colours.
+#[derive(Clone)]
+pub struct GhChip {
+    range: std::ops::Range<usize>,
+    slot: std::ops::Range<usize>,
+    words: std::ops::Range<usize>,
+    fill: Color32,
+    border: Color32,
+    ink: Color32,
 }
 
 /// The web's `bg-brand-purple` (#a595ff in both themes).
@@ -111,11 +125,12 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
     let marks = MARKS.with(|c| std::mem::take(&mut *c.borrow_mut()));
     let underlines = UNDERLINES.with(|u| std::mem::take(&mut *u.borrow_mut()));
     let mentions = MENTIONS.with(|m| std::mem::take(&mut *m.borrow_mut()));
-    if links.is_empty() && chips.is_empty() && underlines.is_empty() {
+    let github = GITHUB.with(|g| std::mem::take(&mut *g.borrow_mut()));
+    if links.is_empty() && chips.is_empty() && underlines.is_empty() && github.is_empty() {
         return ui.add(egui::Label::new(job).wrap());
     }
     // the chips go under the text: a slot taken before the label draws, filled once its galley is known
-    let slot = (!chips.is_empty()).then(|| ui.painter().add(egui::Shape::Noop));
+    let slot = (!chips.is_empty() || !github.is_empty()).then(|| ui.painter().add(egui::Shape::Noop));
     let mut again = job.clone();
     let sense = if links.is_empty() && mentions.is_empty() { egui::Sense::hover() } else { egui::Sense::click() };
     let r = ui.add(egui::Label::new(job).wrap().sense(sense));
@@ -141,6 +156,13 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
             for rect in chip_rects(&galley, range.clone(), r.rect.min) {
                 let rect = if app.is_some() { egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 24.0)) } else { rect };
                 shapes.push(egui::Shape::rect_filled(rect, round, fill));
+            }
+        }
+        // a GitHub chip: rounded-full, border, bg-muted; 22 px tall (text-xs's 16 px line, py-0.5, the border)
+        for gh in &github {
+            for rect in chip_rects(&galley, gh.range.clone(), r.rect.min) {
+                let rect = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 22.0));
+                shapes.push(egui::Shape::Rect(egui::epaint::RectShape::new(rect, 11.0, gh.fill, egui::Stroke::new(1.0, gh.border), egui::StrokeKind::Inside)));
             }
         }
         ui.painter().set(slot, egui::Shape::Vec(shapes));
@@ -181,10 +203,23 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
             paint_mark(ui, rect.center(), &m.mark, color);
         }
     }
+    // a GitHub chip: its mark, and its words underlined (decoration-current/35, the whole colour under the pointer)
+    for gh in &github {
+        if let Some(rect) = chip_rects(&galley, gh.slot.clone(), r.rect.min).first() {
+            github::paint_mark(ui.ctx(), ui.painter(), egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(16.0)), gh.ink);
+        }
+        let hovered = hit.as_ref().is_some_and(|(h, ..)| **h == gh.range);
+        let ink = if hovered { gh.ink } else { gh.ink.gamma_multiply(0.35) };
+        for (rect, baseline) in link_runs(&galley, gh.words.clone(), r.rect.min) {
+            let y = ui.painter().round_to_pixel_center(baseline + 3.0);
+            ui.painter().hline(rect.x_range(), y, egui::Stroke::new(1.0, ink));
+        }
+    }
     let Some((range, href, runs)) = hit else { return r };
     let app = href.starts_with(applinks::HREF);
     let private = href.starts_with(PRIVATE_HREF);
-    if !href.starts_with('#') && !app && !private {
+    let gh = github.iter().any(|g| g.range == *range);
+    if !href.starts_with('#') && !app && !private && !gh {
         let color = galley.job.sections.iter().find(|s| (s.byte_range.start.0..s.byte_range.end.0).contains(&range.start)).map_or(Color32::PLACEHOLDER, |s| s.format.color);
         for (rect, baseline) in &runs {
             let y = ui.painter().round_to_pixel_center(baseline + 4.5);
@@ -411,12 +446,42 @@ fn chip_url(label: &str, href: &str) -> Option<String> {
     (thread || label.trim().is_empty() || label.trim() == href).then(|| href.to_string())
 }
 
-/// `[label](href)`: its chip when it names one (`chip_url`) and the answer is known, else the link.
+/// `[label](href)`: its chip when it names one (`chip_url`) and the answer is known, a GitHub link's chip, else the
+/// link.
 fn labeled_link(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p: &Palette) {
-    if chip_url(label, href).is_some_and(|url| app_chip(job, &url, fmt, p)) {
+    if chip_url(label, href).is_some_and(|url| app_chip(job, &url, fmt, p)) || github_chip(job, label, href, fmt, p) {
         return;
     }
     link(job, label, href, fmt, p);
+}
+
+/// A GitHub repo, pull request, issue or commit link as the web's chip (rich-text/RichNodes.svelte, links.ts kind
+/// `github`): `inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-xs
+/// font-medium text-foreground underline decoration-current/35`, GitHub's 16 px mark before `owner/repo #42` (or the
+/// link's own words). Not a GitHub link: false. A click opens it in the browser; the pointer on it shows the URL.
+fn github_chip(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p: &Palette) -> bool {
+    let Some(gh) = github::parse(href) else { return false };
+    let text = github::chip_text(&gh, label, href);
+    // text-xs font-medium, centred on the line (align-middle)
+    let words = TextFormat { font_id: semibold(12.0), color: p.foreground, valign: egui::Align::Center, ..fmt.clone() };
+    let space = |spacing: f32| TextFormat { extra_letter_spacing: spacing, ..words.clone() };
+    let start = job.text.len();
+    // px-2: a no-break space and 5 px more
+    job.append("\u{a0}", 0.0, space(5.0));
+    // the mark's 16 px: two spaced-out no-break spaces, filled by `label` (as app_chip's)
+    let slot = job.text.len();
+    job.append("\u{a0}\u{a0}", 0.0, space(5.0));
+    let slot = slot..job.text.len();
+    // gap-1
+    job.append("\u{a0}", 0.0, space(1.0));
+    let from = job.text.len();
+    job.append(&text.replace(' ', "\u{a0}"), 0.0, words.clone());
+    let to = job.text.len();
+    job.append("\u{a0}", 0.0, space(5.0));
+    let range = start..job.text.len();
+    GITHUB.with(|g| g.borrow_mut().push(GhChip { range: range.clone(), slot, words: from..to, fill: p.muted, border: p.border, ink: p.foreground }));
+    LINKS.with(|l| l.borrow_mut().push((range, href.to_string())));
+    true
 }
 
 /// Who an @tag names in the open room (shared/mention.ts): the members by tier, their @handles, and you.
@@ -630,7 +695,7 @@ fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette, www: bo
             let end = i + url_len(&text[i..]);
             if !text[i..end].trim_end_matches('/').ends_with(':') {
                 job.append(&text[at..i], 0.0, fmt.clone());
-                if !app_chip(job, &text[i..end], fmt, p) {
+                if !app_chip(job, &text[i..end], fmt, p) && !github_chip(job, "", &text[i..end], fmt, p) {
                     link(job, &text[i..end], &text[i..end], fmt, p);
                 }
                 at = end;
@@ -2306,6 +2371,67 @@ mod thread_chip_tests {
         assert_eq!(chip_url("x", "https://chat.decocms.com/b/other1"), None);
         assert_eq!(chip_url("x", "https://example.com/b/other1?t=abc"), None);
         assert!(room_ref("#m12") && !room_ref("#m") && !room_ref("#mx"));
+    }
+}
+
+#[cfg(test)]
+mod github_chip_tests {
+    use super::*;
+
+    const PR: &str = "https://github.com/decocms/studio/pull/8871";
+
+    /// The links laid out (their text, with no-break spaces as spaces, and href) and the GitHub chips among them.
+    fn drawn(job: &LayoutJob) -> (Vec<(String, String)>, usize) {
+        let links = LINKS.with(|l| std::mem::take(&mut *l.borrow_mut()));
+        let chips = GITHUB.with(|g| std::mem::take(&mut *g.borrow_mut())).len();
+        (links.into_iter().map(|(r, h)| (job.text[r].replace('\u{a0}', " ").trim().to_string(), h)).collect(), chips)
+    }
+
+    #[test]
+    fn a_bare_github_url_is_its_chip() {
+        let p = crate::theme::LIGHT;
+        let text = format!("A hero ainda depende do {PR} (Studio lê o image_path), em revisão.");
+        // a person's message and an agent's Markdown
+        for person in [true, false] {
+            let job = if person {
+                person_text(&text, &p)
+            } else {
+                let mut job = LayoutJob::default();
+                inline(&mut job, &text, 14.0, false, None, &p);
+                job
+            };
+            let (links, chips) = drawn(&job);
+            assert_eq!(links, vec![("decocms/studio #8871".to_string(), PR.to_string())]);
+            assert_eq!(chips, 1);
+            assert!(job.text.contains(" (Studio"), "the words after it stay");
+        }
+    }
+
+    #[test]
+    fn a_labeled_github_link_keeps_its_words_unless_they_are_a_url() {
+        let p = crate::theme::LIGHT;
+        let commit = "https://github.com/decocms/chat/commit/1a2b3c4d5e6f";
+        let mut job = LayoutJob::default();
+        inline(&mut job, &format!("[o PR do França]({PR}) e [{commit}]({commit}) e [x](https://github.com/settings/profile)"), 14.0, false, None, &p);
+        let (links, chips) = drawn(&job);
+        assert_eq!(
+            links,
+            vec![
+                ("o PR do França".to_string(), PR.to_string()),
+                ("decocms/chat@1a2b3c4".to_string(), commit.to_string()),
+                ("x".to_string(), "https://github.com/settings/profile".to_string()),
+            ]
+        );
+        assert_eq!(chips, 2, "GitHub's own pages stay links");
+    }
+
+    #[test]
+    fn other_links_are_not_github_chips() {
+        let p = crate::theme::LIGHT;
+        let job = person_text("veja https://github.com/decocms/studio/pull/8871/files e https://example.com/a/b/pull/1", &p);
+        let (links, chips) = drawn(&job);
+        assert_eq!(links.len(), 2);
+        assert_eq!(chips, 0);
     }
 }
 
