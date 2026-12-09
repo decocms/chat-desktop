@@ -355,6 +355,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Resolver todos os pedidos ({n})", "Resolve all requests ({n})"),
     ("{n} mensagens", "{n} messages"),
     ("{n} itens", "{n} items"),
+    ("Não lida pra você", "Unread for you"),
     ("Reprovar", "Send back"),
     ("Tarefa aprovada", "Task approved"),
     ("Tarefa devolvida", "Task sent back"),
