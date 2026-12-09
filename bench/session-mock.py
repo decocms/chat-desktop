@@ -5,7 +5,8 @@ mode down   : the token endpoint is 503 (a server error, not an expired session)
 mode relogin: like refuse, plus a working login (register, authorization_code) whose token opens /api/me, /realtime and
               the content API (POST /api/rpc: room.get, room.here, room.command).
 mode rail   : the person's token (fake-new-access) is already good: /api/me lists rooms with news, waits on you (`u`
-              waits and their `counts`), a busy agent, a call and a closed folder, for a picture of the rail's badges.
+              waits and their `counts`), a busy agent, a call and a closed folder, for a picture of the rail's badges;
+              more rooms than fit at a short DECO_SIZE, the last one busy with a red 1 (DECO_RAIL_END=1: the list's end).
 mode inbox  : the person's token is good too: /api/me and /api/inbox carry the Pra você of 8/12 (your Claude's posts as
               `u` waits beside threads ready to close and tasks in review, an ask, a question); POST /api/waits/resolve
               and resolve-many answer ok, log their items and drop them, for pictures of the home's Inbox and its ✓.
@@ -153,6 +154,10 @@ def rail_me():
         ("r-acme", "Acme", 8, 14, 0, 6, "f-clientes", False, None, ["main", "e5"]),
         ("r-globex", "Globex", 9, 8, 0, 8, "f-clientes", False, None, []),
         ("r-initech", "Initech", 10, 31, 0, 20, "f-clientes", False, None, ["e8", "e11", "main", "e12"]),
+        ("r-ops", "Ops", 11, 12, 0, 4, None, False, None, []),
+        ("r-lab", "Lab", 12, 6, 0, 6, None, False, None, []),
+        ("r-mkt", "Marketing", 13, 21, 0, 15, None, False, None, []),
+        ("r-agente", "Agente", 14, 11, 20, 3, None, True, None, ["e7"]),
     ]
     books, waits, counts = [], [], {}
     for rid, title, pos, human, agent, read, folder, busy, call, threads in rooms:
