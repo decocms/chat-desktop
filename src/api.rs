@@ -2,6 +2,7 @@
 //! with the CLI's own session on this machine. The token is read, never printed,
 //! and never written: when it expires the CLI refreshes it (it holds the lock).
 
+use crate::mute::Hidden;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -205,6 +206,9 @@ pub struct RoomRef {
     /// Live (/api/me `folder`): the room's project folder (⌘K finds a room by it and shows it under the title).
     #[serde(default)]
     pub folder: String,
+    /// What the room's notification level hides from its marks (mute.rs), put back when the level changes.
+    #[serde(skip)]
+    pub hidden: Option<Hidden>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]

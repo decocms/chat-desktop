@@ -57,6 +57,8 @@ pub enum Icon {
     MoreH,
     Flag,
     Bell,
+    /// Lucide bell-off: a room whose notifications are quiet (mute.rs).
+    BellOff,
     /// The web's chevron-selector-vertical (a picker's ⌃⌄).
     ChevronsUpDown,
     /// The Tema control: automatic (contrast), light (sun), dark (moon).
@@ -432,6 +434,12 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, size: f32, color: Color32) {
             arc(12.0, 8.0, 6.0, 180.0, 360.0);
             line(&[(6.0, 8.0), (6.0, 13.0), (3.0, 17.0), (21.0, 17.0), (18.0, 13.0), (18.0, 8.0)]);
             arc(12.0, 19.5, 2.0, 0.0, 180.0);
+        }
+        Icon::BellOff => {
+            arc(12.0, 8.0, 6.0, 180.0, 360.0);
+            line(&[(6.0, 8.0), (6.0, 13.0), (3.0, 17.0), (21.0, 17.0), (18.0, 13.0), (18.0, 8.0)]);
+            arc(12.0, 19.5, 2.0, 0.0, 180.0);
+            line(&[(2.0, 2.0), (22.0, 22.0)]);
         }
         Icon::ChevronsUpDown => {
             line(&[(7.0, 15.0), (12.0, 20.0), (17.0, 15.0)]);

@@ -45,6 +45,7 @@ mod links;
 mod live_ui;
 mod md;
 mod mention;
+mod mute;
 mod mdkeys;
 mod native_app;
 mod notices;
@@ -86,6 +87,7 @@ use ds::radius;
 use ds::tooltip::{DsTooltip, Side, Tip};
 use icons::Icon;
 use md::{bold, semibold};
+use mute::Level;
 use native_app::NativeApp;
 use person::Person;
 
@@ -1119,6 +1121,7 @@ impl App {
         // `DECO_HOME=1`: open on the home (the bench's home states); `DECO_INBOX_DEMO=1`: with sample Inbox data and no
         // account (screenshots, the ✓/Desfazer probe): nothing is read or sent.
         app.inbox.this_visit = home_visit;
+        app.apply_levels(); // the cached rail draws with its levels too
         if std::env::var_os("DECO_HOME").is_some() || std::env::var_os("DECO_INBOX_DEMO").is_some() {
             app.nav.home = true;
         }
@@ -1738,9 +1741,9 @@ impl App {
                 Ev::Expired(false) => (self.login.waiting, self.login.error) = (false, None),
                 Ev::LoginFailed(e) => (self.login.waiting, self.login.error) = (false, Some(e)),
                 Ev::Waiting(w) => {
-                    self.waiting = inbox::inbox_count(&w) as u32; // the web's inboxCount: one per thread
                     self.notify.waits(&w, here);
                     self.waits = w;
+                    self.recount();
                 }
                 Ev::Invites(l) => self.invites.set(l),
                 Ev::Alert { book, title } => self.notify.alert(book, title, here),
@@ -1755,6 +1758,7 @@ impl App {
                 Ev::Dms(own, own_ref, talked) => {
                     (self.own_dm, self.own_dm_ref, self.dms) = (own, own_ref, talked);
                     self.dms_known = true;
+                    self.apply_levels();
                 }
                 Ev::Presence(people, all) => {
                     if all {
@@ -1803,6 +1807,7 @@ impl App {
                     }
                     self.rooms = rooms;
                     room_menu::settle_stars(&mut self.room_menu.stars, &self.rooms);
+                    self.apply_levels();
                     if reload {
                         if let Some(id) = self.room_id.clone() {
                             self.tx.send(Cmd::Room(id)).ok();
@@ -2631,6 +2636,8 @@ struct Item<'a> {
     selected: bool,
     /// The row has a hover action (a thread's ✓ / reopen): under the pointer its time gives way to it.
     action: bool,
+    /// A DM whose notifications are quiet (mute.rs): the crossed-out bell after its name (and `muted`).
+    quiet: bool,
 }
 
 /// InboxRow: `px-3 py-2.5 gap-2.5`, a 32 px face (`face` paints it), the title (14/20, 500; 600 when strong) and its
@@ -2666,10 +2673,14 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
     let ink = if it.muted { p.muted_fg } else { p.foreground };
     let font = ds::body(if it.strong { ds::weight::BOLD } else { ds::weight::MEDIUM });
     let mut job = egui::text::LayoutJob::simple_singleline(it.title.to_string(), font, ink);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(tend - tx);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(tend - tx - if it.quiet { 18.0 } else { 0.0 });
     let g = ui.painter().layout_job(job);
     parity::mark(ui, "sidebar.row.title", egui::Rect::from_min_size(pos2(tx, top + 10.0 - g.size().y / 2.0), g.size()));
+    let title_end = tx + g.size().x;
     ui.painter().galley(pos2(tx, top + 10.0 - g.size().y / 2.0), g, ink);
+    if it.quiet {
+        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(title_end + 10.0, top + 10.0), Vec2::splat(12.0)), Icon::BellOff, 12.0, p.muted_fg);
+    }
     // the preview line: 20 pt, the signal at its end
     let cy = top + 22.0 + 10.0;
     let mut pend = x1;
@@ -2865,6 +2876,7 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
         count: count.clone(),
         selected,
         action: row_action(e).is_some(),
+        quiet: false,
     };
     let resp = inbox_item(ui, &it, |painter, r| {
         avatar::paint(painter.ctx(), painter, r, &e.face);
@@ -3593,9 +3605,9 @@ impl App {
     /// The Dock badge and the alerts waiting for their words; a clicked banner opens its room and thread.
     fn notify_frame(&mut self, ctx: &egui::Context, here: &notify::Here) {
         if let Some(w) = self.notify.demo_waits() {
-            self.waiting = inbox::inbox_count(&w) as u32; // the web's inboxCount: one per thread
             self.notify.waits(&w, here);
             self.waits = w;
+            self.recount();
         }
         let Some((room, thread, msg)) = self.notify.tick(ctx, here, self.live, self.waiting, &self.rooms) else { return };
         self.reveal_room(ctx, &room, thread);
@@ -4293,10 +4305,19 @@ impl App {
                     ui.painter().rect_filled(egui::Rect::from_min_size(pos2(l + 40.0, head.center().y - 6.0), vec2(128.0, 12.0)), radius::SM, c);
                 } else {
                     avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), &room.title, radius::LG, icon);
-                    let mut title = egui::text::LayoutJob::single_section(room.title.clone(), egui::TextFormat::simple(ds::body(ds::weight::SEMIBOLD), p.foreground));
-                    title.wrap = egui::text::TextWrapping::truncate_at_width(first.left() - 4.0 - (l + 40.0));
+                    // a quiet room (mute.rs): its name dimmed, the crossed-out bell after it
+                    let quiet = self.notify.level(&room.room_id).quiet();
+                    let ink = if quiet { p.muted_fg } else { p.foreground };
+                    let mut title = egui::text::LayoutJob::single_section(room.title.clone(), egui::TextFormat::simple(ds::body(ds::weight::SEMIBOLD), ink));
+                    title.wrap = egui::text::TextWrapping::truncate_at_width(first.left() - 4.0 - (l + 40.0) - if quiet { 20.0 } else { 0.0 });
                     let galley = ui.painter().layout_job(title);
-                    ui.painter().galley(pos2(l + 40.0, head.center().y - galley.size().y / 2.0), galley, p.foreground);
+                    let end = l + 40.0 + galley.size().x;
+                    ui.painter().galley(pos2(l + 40.0, head.center().y - galley.size().y / 2.0), galley, ink);
+                    if quiet {
+                        let bell = egui::Rect::from_center_size(pos2(end + 12.0, head.center().y), Vec2::splat(14.0));
+                        icons::paint(ui.painter(), bell, Icon::BellOff, 14.0, p.muted_fg);
+                        self.hits.insert("room_quiet".into(), bell);
+                    }
                 }
                 let mut acted = false;
                 for (rect, id, glyph, tip) in [(share, "room_share", Icon::Link, "Copiar link da sala"), (hooks, "room_hooks", Icon::Zap, "Webhooks")] {
@@ -4666,6 +4687,7 @@ impl App {
         let waits = self.waits.clone();
         let online = self.online_now();
         let waiting = self.waiting;
+        let levels: HashMap<String, Level> = dms.iter().map(|(r, _)| &r.room_id).chain(std::iter::once(&own)).map(|id| (id.clone(), self.notify.level(id))).collect();
         egui::ScrollArea::vertical().id_salt("dm_nav_scroll").auto_shrink(false).show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let w = ui.available_width();
@@ -4686,7 +4708,9 @@ impl App {
             inbox |= ir.on_hover_cursor(ptr).clicked();
             // a DM's row: its InboxRow, the face with its presence dot
             let dm_row = |ui: &mut egui::Ui, id: &str, title: &str, email: &str, r: Option<&RoomRef>, is_self: bool| {
-                let waits_here: Vec<&api::Wait> = waits.iter().filter(|w| w.book_id == id).collect();
+                let level = levels.get(id).copied().unwrap_or_default();
+                // Nada: not even its waits' @ (mute.rs)
+                let waits_here: Vec<&api::Wait> = waits.iter().filter(|w| w.book_id == id && level.alerts_for_you()).collect();
                 let here = current == Some(id);
                 let signal = if waits_here.iter().any(|w| w.r#ref.starts_with('m')) {
                     Signal::Mention
@@ -4717,13 +4741,14 @@ impl App {
                     title,
                     time,
                     strong: signal != Signal::None,
-                    muted: false,
+                    muted: level.quiet(),
                     done: false,
                     preview: r.filter(|r| !r.last_text.is_empty()).map(|r| (who.as_ref().and_then(|w| w.as_ref()), r.last_text.as_str())),
                     signal,
                     count: Count::None,
                     action: false,
                     selected: here,
+                    quiet: level.quiet(),
                 };
                 let on = is_self || online.contains(&email.to_lowercase()); // live::presence lowercases
                 let resp = inbox_item(ui, &it, |painter, rect| {
@@ -4894,7 +4919,9 @@ impl App {
                     });
                 });
             }));
-            Frame::new().inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| self.notify.prefs_ui(ui, p, &mut self.hits));
+            if Frame::new().inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| self.notify.prefs_ui(ui, p, &mut self.hits)).inner {
+                self.apply_levels();
+            }
         });
     }
 
