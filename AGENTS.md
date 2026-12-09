@@ -187,6 +187,12 @@ In this repo:
   paint callback at the window's pixel density; still at rest, one turn every 6 s while an agent works in any of your
   rooms (it finishes the turn when that stops). While the cube or a ✻ turns the app repaints at 30 fps; scripted runs
   stay still (the bench's web runs with reduced motion).
+- `src/reward.rs`: the inbox-zero reward (web web/features/reward, decocms/chat#1100). When the room's "Pra você" is empty
+  and you closed one of its threads today, the empty list shows the photo of the day (`GET /api/day-photo`: the city of
+  the request, from Wikimedia Commons; the image from upload/thumb.wikimedia.org only), who you unblocked, the threads
+  closed and the days at zero in a row. The server keeps no time of completion: the app keeps the day's log per person in
+  `<data>/deco-chat-desktop/reward.json` (`DECO_REWARD_FILE` picks another file), from the threads it saw go from open
+  for you to done. Scripted runs without a person file draw it with no photo.
 - `src/avatar.rs`: people as the web's PersonAvatar: the photo (`/api/avatar/<email>?v=<version>`, versions from the room
   state's `avatars` and /api/me) once fetched, else the generated face; room icons the same way. One fetch thread,
   memory + disk cache (`~/Library/Caches/deco-chat-desktop/images/`), 1-minute negative cache. Live only (read_room has no versions).

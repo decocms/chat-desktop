@@ -66,6 +66,7 @@ mod person;
 mod probe;
 mod rail;
 mod room_menu;
+mod reward;
 mod rooms;
 mod skeleton;
 mod theme;
@@ -795,6 +796,10 @@ struct App {
     toolbar: Option<(i64, egui::Rect)>,
     /// The sidebar inbox's chip: "you" (Pra você), "all" (Todas) or "done".
     filter: &'static str,
+    /// The inbox-zero reward (reward.rs): the room and its threads open for you on the last frame, and the person's
+    /// log of today (who, log).
+    reward_open: (String, std::collections::HashSet<String>),
+    reward_log: Option<(String, reward::Log)>,
     /// DECO_FRAMES: the UI's time per frame.
     frame_times: Vec<Duration>,
     born: Instant,
@@ -1074,6 +1079,8 @@ impl App {
             new_task: String::new(),
             toolbar: None,
             filter: "you",
+            reward_open: Default::default(),
+            reward_log: None,
             frame_times: vec![],
             born: Instant::now(),
             acts: actions::Acts::default(),
@@ -4394,9 +4401,50 @@ impl App {
                 let waiting: std::collections::HashSet<&str> = self.waits.iter().filter(|w| w.book_id == room.room_id).map(|w| w.thread.as_str()).collect();
                 let lines = inbox_lines(&room, &me, &handles, &waiting, &sending_at(&self.outbox, &room.room_id));
                 let (n_you, n_done) = (lines.iter().filter(|r| r.for_you).count(), lines.iter().filter(|r| r.done).count());
+                // The inbox-zero reward (reward.rs, web InboxList): a thread open for you on the last frame and done now
+                // is one you closed; "Pra você" empty with one closed today shows the reward, and the chip stays.
+                let today = reward::today();
+                if self.reward_log.as_ref().is_none_or(|(who, log)| who != &me || log.day != today) {
+                    self.reward_log = Some((me.clone(), reward::load(&me, &today)));
+                }
+                if !loading {
+                    if self.reward_open.0 == room.room_id {
+                        let closed: Vec<reward::Closed> = reward::done_since(&self.reward_open.1, lines.iter().map(|r| (r.id.as_str(), r.done)))
+                            .into_iter()
+                            .map(|thread| {
+                                let msgs: Vec<(String, String, bool, String)> = room
+                                    .messages
+                                    .iter()
+                                    .filter(|m| m.epic_id.as_deref() == Some(thread.as_str()) && !m.deleted)
+                                    .map(|m| {
+                                        let (name, email) = person(&m.from);
+                                        (email, name, m.by_agent, m.via.clone().or_else(|| m.from_agent.clone()).unwrap_or_default())
+                                    })
+                                    .collect();
+                                let who = reward::thread_who(msgs.iter().map(|(e, n, a, v)| (e.as_str(), n.as_str(), *a, v.as_str())), &me);
+                                reward::Closed { key: format!("{}/{thread}", room.room_id), room: room.room_id.clone(), who }
+                            })
+                            .collect();
+                        if let Some((_, log)) = self.reward_log.as_mut()
+                            && log.close(closed)
+                        {
+                            reward::save(&me, log);
+                        }
+                    }
+                    self.reward_open = (room.room_id.clone(), lines.iter().filter(|r| r.for_you).map(|r| r.id.clone()).collect());
+                }
+                let (reward_threads, reward_who) = self.reward_log.as_ref().map(|(_, log)| log.summary(&room.room_id)).unwrap_or_default();
+                let rewarding = !loading && reward::shows(n_you, reward_threads);
+                let mut reward_streak = 0;
+                if let Some((_, log)) = self.reward_log.as_mut() {
+                    if rewarding && log.zero_on(&today) {
+                        reward::save(&me, log);
+                    }
+                    reward_streak = reward::streak(&log.zero, &today);
+                }
                 // inboxChips: "Pra você" and "Done" only with threads, "Todas" always; a chip gone hands over
                 let mut chips = vec![];
-                if n_you > 0 {
+                if n_you > 0 || rewarding {
                     chips.push(("you", i18n::tr("Pra você")));
                 }
                 chips.push(("all", i18n::tr("Todas")));
@@ -4404,7 +4452,7 @@ impl App {
                     chips.push(("done", i18n::tr("Done")));
                 }
                 if !loading && !chips.iter().any(|c| c.0 == self.filter) {
-                    self.filter = if n_you > 0 { "you" } else { "all" };
+                    self.filter = if n_you > 0 || rewarding { "you" } else { "all" };
                 }
                 let pins_id = egui::Id::new("inbox_pins_open");
                 let mut searching = self.inbox_search;
@@ -4642,7 +4690,13 @@ impl App {
                 }
                 egui::ScrollArea::vertical().id_salt("epics").auto_shrink(false).show(&mut mid_ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    if rows.is_empty() {
+                    if rows.is_empty() && filter == "you" && rewarding && !(searching && !query.is_empty()) {
+                        // the compact reward, 8 pt in from the sidebar's edges, as the web's px-2
+                        let (b, _) = ui.allocate_exact_size(vec2(mid.width(), 216.0), Sense::hover());
+                        if let Some(page) = reward::paint(ui, b.shrink2(vec2(8.0, 4.0)), reward_threads, &reward_who, reward_streak) {
+                            let _ = open_url(&page);
+                        }
+                    } else if rows.is_empty() {
                         let (b, _) = ui.allocate_exact_size(vec2(mid.width(), 68.0), Sense::hover());
                         let msg = if room.epics.is_empty() {
                             "Nenhuma conversa ainda"
