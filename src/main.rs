@@ -21,6 +21,7 @@ mod emoji;
 mod files;
 mod fileview;
 mod folders;
+mod github;
 mod i18n;
 mod icons;
 mod inbox;
