@@ -1160,6 +1160,11 @@ pub fn write_verdict(error: &Option<String>, done: u32, sent: Option<&str>, miss
 /// What `write_composer_send` types and sends.
 pub const PROBE_SEND: &str = "enviada pelo compositor do desktop";
 
+/// What `write_composer_long` types and sends: over the 4000-character limit, so it goes as a .md file.
+pub fn probe_long() -> String {
+    "Texto longo enviado pelo desktop. ".repeat(130)
+}
+
 /// The input of each `write_*` check (bench/bench.ts seeds the target and verifies the server after).
 pub fn probe_script(name: &str) -> Vec<Step> {
     let at = |n: &'static str| vec![Step::Click(n)];
@@ -1188,6 +1193,7 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         "write_thread_status" => [at("status_pill"), wait(3), at("status_review"), wait(3)].concat(),
         "write_composer_retry" => [at("outbox_retry"), wait(3)].concat(),
         "write_composer_send" => [at("composer"), text(PROBE_SEND), enter(), wait(3)].concat(),
+        "write_composer_long" => [at("composer"), text(&probe_long()), wait(3), enter(), wait(3)].concat(),
         "write_choice" => [at("choice_0"), wait(3), at("composer"), enter(), wait(3)].concat(),
         "write_choice_multi" => [at("choice_0"), wait(20), at("choice_1"), wait(3), at("composer"), enter(), wait(3)].concat(),
         "write_card_answer" | "write_card_reply" => [at("card_answer"), wait(3)].concat(),

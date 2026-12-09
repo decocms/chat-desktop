@@ -28,6 +28,9 @@ const TABLE: &[(&str, &str)] = &[
     ("Sem conexão com o servidor", "Can't reach the server"),
     ("Não consegui abrir a sala. Tentando de novo…", "Couldn't open the room. Trying again…"),
     ("A mensagem pode ter no máximo 4000 caracteres.", "A message can have at most 4000 characters."),
+    // a text over 4000 characters goes as a file (composer::long_text_file): the hint under the box, the file's name
+    ("Vai como arquivo .md", "Will be sent as a .md file"),
+    ("mensagem.md", "message.md"),
     ("Anexe no máximo 10 arquivos por mensagem.", "Attach at most 10 files per message."),
     ("Espere os anexos terminarem ou remova-os.", "Wait for the attachments to finish or remove them."),
     ("A mensagem não está mais disponível. Cancele a resposta para continuar.", "The message is no longer available. Cancel the reply to continue."),
