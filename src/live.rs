@@ -714,7 +714,9 @@ pub fn is_dm_id(id: &str) -> bool {
 fn rooms(books: &[Value], seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) -> Vec<RoomRef> {
     let n = |b: &Value, k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
     // a DM is never a room (web home/model.ts `!room.dm`), its id saying so too if a row came without the flag
-    let mut list: Vec<&Value> = books.iter().filter(|b| n(b, "dm") == 0 && b["dm"] != true && !b["id"].as_str().is_some_and(is_dm_id)).collect();
+    // nor a group conversation (web roomsOnly `!room.group`): those are listed with the DMs (groups.rs)
+    let mut list: Vec<&Value> =
+        books.iter().filter(|b| n(b, "dm") == 0 && b["dm"] != true && !b["id"].as_str().is_some_and(is_dm_id) && !crate::groups::is_group_row(b)).collect();
     list.sort_by_key(|b| (b["position"].as_f64().map_or(i64::MAX, |p| p as i64), n(b, "created_at")));
     list.into_iter().map(|b| room_ref(b, seen, needs)).collect()
 }
@@ -737,6 +739,12 @@ fn dms(me: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) ->
     // your own DM's row ("Você"): rooms() leaves every DM out, so it is built here
     let own = books.iter().find(|b| b["id"].as_str() == Some(who.dm.as_str())).map(|b| room_ref(b, seen, needs));
     (who.dm, own, talked)
+}
+
+/// Your group conversations (groups.rs), newest first, named as the DM list names people.
+fn groups(me: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) -> Vec<crate::groups::Group> {
+    let who = crate::inbox::Who::from_me(me);
+    crate::groups::of_me(me, |b| room_ref(b, seen, needs), |e| who.person_name(e))
 }
 
 /// The DMs the rail shows under Home (web home/model.ts unreadDms, AppNavigation `freshDms`): the ones you talked in
@@ -805,6 +813,7 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>
         folder: b["folder"].as_str().unwrap_or("").to_string(),
         tint: b["tint"].as_str().filter(|t| crate::rail::TINTS.contains(t)).map(Into::into),
         favorite_at: b["favorite_at"].as_f64().filter(|t| *t > 0.0),
+        group: crate::groups::is_group_row(b),
         room_id: id,
         hidden: None,
     }
@@ -816,7 +825,8 @@ pub enum Out {
     Room(Room),
     Rooms(Vec<RoomRef>),
     /// /api/me's DMs, for the home sidebar (`dms`): your own DM's id, and the ones you have talked in.
-    Dms { own: String, own_ref: Option<RoomRef>, talked: Vec<(RoomRef, String)> },
+    /// Also your group conversations (`groups`, listed with them) and how many of both you archived (`archived_dms`).
+    Dms { own: String, own_ref: Option<RoomRef>, talked: Vec<(RoomRef, String)>, groups: Vec<crate::groups::Group>, archived: u32 },
     /// `/realtime` `presence` (src/person.ts): who of your contacts is online; `all` replaces what was known.
     Presence { people: Vec<(String, bool)>, all: bool },
     /// /api/me's `folders` (yours on the rail; none from a server before folders), sent just before its `Rooms`.
@@ -1843,7 +1853,9 @@ impl<F: Fn(Out)> Worker<F> {
                     (self.on)(Out::Contacts(contacts(&me)));
                     (self.on)(Out::Flags(me["flags"].clone()));
                     let (own, own_ref, talked) = dms(&me, &self.seen, &self.needs);
-                    (self.on)(Out::Dms { own, own_ref, talked });
+                    let groups = groups(&me, &self.seen, &self.needs);
+                    let archived = me["archived_dms"].as_u64().unwrap_or(0) as u32;
+                    (self.on)(Out::Dms { own, own_ref, talked, groups, archived });
                     self.me_raw = me;
                     // what you see changed: the open home's Inbox too (the same trigger), not more often than INBOX_GAP
                     if self.home && self.inbox_due.is_none() {
@@ -2288,6 +2300,29 @@ mod tests {
         ];
         let r = rooms(&books, &HashMap::new(), &HashMap::new());
         assert_eq!(r.iter().map(|r| r.room_id.as_str()).collect::<Vec<_>>(), ["0123456789ab"]);
+    }
+
+    /// decocms/chat#1094: a group conversation (`group: 1`, `dm: 0`) is never on the rail; it comes as a group, with
+    /// its unread and waits as any row.
+    #[test]
+    fn a_group_is_never_a_room() {
+        let me = json!({"email": "ana@x.test", "people": [{"email": "bia@x.test", "name": "Bia Souza"}], "books": [
+            {"id": "0123456789ab", "title": "Sala", "members": "ana@x.test,bia@x.test"},
+            {"id": "aaaaaaaaaaaa", "title": "Bia e Cau", "group": 1, "dm": 0, "members": "ana@x.test,bia@x.test,cau@x.test",
+             "updated_at": 40, "last_human_id": 6, "read_id": 2, "last_by": "bia@x.test", "last_by_name": "Bia Souza", "last_text": "oi"},
+        ]});
+        let books = me["books"].as_array().unwrap().clone();
+        let needs = HashMap::from([("aaaaaaaaaaaa".to_string(), 1)]);
+        let r = rooms(&books, &HashMap::new(), &needs);
+        assert_eq!(r.iter().map(|r| r.room_id.as_str()).collect::<Vec<_>>(), ["0123456789ab"]);
+        assert!(!r[0].group);
+        let g = groups(&me, &HashMap::new(), &needs);
+        assert_eq!(g.len(), 1);
+        assert_eq!((g[0].room.room_id.as_str(), g[0].room.group, g[0].room.unread.as_deref(), g[0].room.new_messages, g[0].room.waits), ("aaaaaaaaaaaa", true, Some("human"), 4, 1));
+        assert_eq!(g[0].names(), "Bia Souza, cau@x.test");
+        // nor a DM: the DM list's own rows stay DMs only
+        let (_, _, talked) = dms(&me, &HashMap::new(), &HashMap::new());
+        assert!(talked.is_empty());
     }
 
     #[test]

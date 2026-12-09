@@ -491,7 +491,24 @@ In this repo:
   online, subtle offline, from `/ws-me` `presence`), name, shortAgo time, last line ("✓✓ Você:", "<agent>:", or the
   other person's text alone), one signal (@ badge, amber dot when it waits on you, red unread count), bold with a
   signal. In a DM the top bar shows the person (face + name) and the pane buttons but Doc and Pessoas; no Doc pane. A right click on a row is the
-  room menu's DM form (room_menu.rs). Not yet: the "Arquivadas" row (/api/me `archived_dms`).
+  room menu's DM form (room_menu.rs). Under the list "Arquivadas" with /api/me `archived_dms` (DMs and groups; a
+  click opens the web's `/archived` in the browser: the desktop has no Archive of its own).
+- Group conversations (`src/groups.rs`, decocms/chat#1094, #1098, #1104): an ordinary room whose /api/me row has
+  `group: 1` (its `dm` 0; `RoomRef::group`, read leniently). Never with the rooms (live.rs `rooms`, Ev::Inbox: not on
+  the rail, the switcher, the home's rooms, favorites); in "Conversas" mixed with the DMs by the newest line
+  (`groups::conversations`), titled with the room's title (the members' first names), the last line with its author
+  ("Bia: …", "✓✓ Você: …"), the unread badge, the group face (avatar.rs `paint_group`: two of the other members on the
+  diagonal of the DM face's square, the second ringed in the surface's colour). Opened, it has a DM's layout
+  (`App::is_conversation`): DmNav as its sidebar with its row selected, no thread list or room bar, the bar's face and
+  title (24 pt group face), Arquivos / Apps / Decisões / Lembretes, no Doc, no Pessoas (the web dropped Equipe in
+  #1104), no doc column, no invite. No DM-only behaviour: no presence dot, no "Ligar para" (the call button is the
+  room's "Iniciar chamada"), no ring (the server rings only DMs). Its menu is a room's without Mover. ⌘K finds it with
+  the DMs. "Nova mensagem": a click or Enter on a person still opens the DM; the `+` at a row's end adds a chip (x;
+  Backspace in the empty field takes the last; the picked leave the list; no request to an unknown email while
+  picking; 20 at most); one chip: "Criar grupo" disabled with "Adicione mais uma pessoa para criar o grupo privado.";
+  two or more: "Criar grupo com N pessoas" (or Enter in the empty field) → `POST /api/groups {emails}` as the person,
+  the new group listed from its chips until /api/me has it (`made_group`) and opened. `bench/groups.sh [light|dark]`
+  (session-mock.py `groups`): shots of the list, an open group, one and two chips, and a real POST checked in the log.
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): a room's main thread shows no name (web `mainNoName`: the room's name is in the sidebar's top row); a thread
   ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill, 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
   Doc (d/n) and Pessoas as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
