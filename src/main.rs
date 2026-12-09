@@ -1140,6 +1140,9 @@ impl App {
         if std::env::var("DECO_SIDE").as_deref() == Ok("people") {
             app.nav.side = Some(panels::Side::People); // the web's remembered pane (vb.restingPane), for the bench
         }
+        if std::env::var("DECO_SIDE").as_deref() == Ok("apps") {
+            app.nav.side = Some(panels::Side::Apps); // the Apps pane, for screenshots
+        }
         // DECO_LINK=<a deco.chat link>: open at it (a room's message, thread, doc, file or app), as a click would
         if let Some(links::Route::Room(t)) = std::env::var("DECO_LINK").ok().and_then(|l| links::route(&l, &jobs::origin(), None)) {
             app.follow(t);
@@ -2378,9 +2381,10 @@ fn tab_width(ui: &egui::Ui, label: &str, count: Option<String>) -> f32 {
 }
 
 /// The top bar's panes after Doc and Pessoas, left to right, with the web's icons (documents/paneIcons.ts).
-fn bar_panes() -> [(panels::Side, Icon, &'static str, &'static str); 4] {
+fn bar_panes() -> [(panels::Side, Icon, &'static str, &'static str); 5] {
     [
         (panels::Side::Files, Icon::Paperclip, i18n::tr("Arquivos"), "files_button"),
+        (panels::Side::Apps, Icon::Poll, "Apps", "apps_button"),
         (panels::Side::Pins, Icon::Pin, i18n::tr("Fixados"), "pins_button"),
         (panels::Side::Decisions, Icon::Check, i18n::tr("Decisões"), "decisions_button"),
         (panels::Side::Reminders, Icon::Clock, i18n::tr("Lembretes"), "reminders_button"),
@@ -3969,16 +3973,16 @@ impl App {
                 None => return,
                 Some(v) => v,
             },
-            "write_app_post" | "app_pin_opens" => {
+            "write_app_post" | "app_pin_opens" | "apps_panel" => {
                 let page = self.app.as_ref().map(|a| (a.name.clone(), a.page.clone()));
                 let (name, page) = page.unwrap_or_default();
                 let (title, status) = (page["title"].as_str().unwrap_or(""), page["status"].as_str().unwrap_or(""));
                 let shows = page["ready"] == "1" && !title.is_empty();
-                let done = if p.name == "app_pin_opens" { shows } else { page["posted"] == "1" || status.starts_with("erro") };
+                let done = if p.name != "write_app_post" { shows } else { page["posted"] == "1" || status.starts_with("erro") };
                 if !done && self.frames_loaded <= 1500 {
                     return;
                 }
-                let pass = done && shows && (p.name == "app_pin_opens" || page["posted"] == "1");
+                let pass = done && shows && (p.name != "write_app_post" || page["posted"] == "1");
                 (pass, format!("app {name:?} shows room {title:?}, post: {status:?}"))
             }
             // the dragged room is in that folder by the server's own /api/me (the change drawn first is not enough)
@@ -5065,6 +5069,9 @@ impl App {
                             self.hits.insert(hit.into(), b.rect);
                             let b = if labels { b } else { b.ds_tooltip(label) };
                             if b.clicked() {
+                                if side == panels::Side::Apps {
+                                    self.nav.apps_for = None; // the web's loadFiles on each opening: the list read anew
+                                }
                                 self.nav.side = if on { None } else { Some(side) };
                                 self.show_doc = true;
                             }

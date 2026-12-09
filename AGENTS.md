@@ -355,6 +355,13 @@ In this repo:
 - `src/board.rs`: the right pane's Decisões (the room's decision log; × → `decision.del`) and Lembretes (on/off →
   `reminder.enable`, `reminder.delete`; Novo lembrete / Editar upload `reminders/<name>.md`). Both open from the top bar. The web
   has no separate board: a thread's tasks and status are it.
+- Apps (panels.rs `apps_pane`, web apps/AppsPanel): the top bar's Apps button (after Arquivos). "Esta sala": the room's
+  `apps/<name>.html` files (`apps::room_apps`, the web's roomApps: `text/html` only, each name once, newest first), from
+  the whole file list (`files.get` on the room socket each time the pane opens; the state has only the newest 12);
+  without live, the files of read_room's messages. Then each connection (`GET /api/books/<id>/connections` as the
+  person) with its apps (screens when it has any). Rows: tile, name, author · when (a connection app: its description).
+  A click opens the app in the pane as a pin does (`open_app_in`). Empty: "Nenhum app ainda". `DECO_SIDE=apps` opens it;
+  `DECO_PROBE=apps_panel` (bench check) opens bridge-test from it.
 - `src/agents.rs`: the sidebar foot's agent picker, as the web's AgentFoot/AgentPersonas: ⌃⌄ on "Seu agent" opens a
   popover above the row (288 wide, rounded 16, shadow). "Seus agents nesta sala": each agent (persona) and hand-opened
   session with its logo + status dot, @name, "Claude Code · <computer>", and a switch → `POST /api/books/<id>/delivery
@@ -803,9 +810,11 @@ In this repo:
   account settings. A follow-up line (its time only on hover) doesn't show it; a long label is cut at the line's end,
   whole on hover (the web's truncate + title).
 - `read_room` (not live) returns the newest 40 messages of the room; epics show the ones among them.
-- Apps in the pane: no app bar (the web's back / pin / put in doc / reload / expand), no "Apps" tab or apps list, no
+- Apps in the pane: no app bar (the web's back / pin / put in doc / reload / expand), no
   opening question for a connection app from a doc marker (pins and links open without one, as on the web), and
   `deco_chat_call_connection`'s question names the connection by id (the web lists them first and shows its title).
+  The Apps pane has no "Conectar app" form, Atualizar / Remover / Sair per connection, "ver todas (n)" (a connection
+  with screens shows only its screens) or "Peça pro seu Claude" in its empty state.
   task_add/task_status trust the room's ack (the web also checks the new state). A room app's file sent in a message
   is a file chip, not the web's app card. Connection apps are untested against a real connection (the bench has none).
   Doc-embedded apps: only `room/` markers (a connection's `[[app:<cid>/<tool>]]` is plain text), no "Carregando…" /
