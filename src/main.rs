@@ -2641,7 +2641,7 @@ struct Item<'a> {
 }
 
 /// InboxRow: `px-3 py-2.5 gap-2.5`, a 32 px face (`face` paints it), the title (14/20, 500; 600 when strong) and its
-/// time (12), the last line (14, muted, "Name:" at 500 in foreground, "✓✓ Você:" for yours), the signal at its end
+/// time (12), the last line (14, muted, "Name:" and "✓✓ Você:" at 500 in the same muted ink, as WhatsApp), the signal at its end
 /// and an optional 2 px bar. 14 px where the web has 13/12 (Rafael, desktop's call: the web's read small here). The highlight sits inset 4 × 2, rounded-lg (selected `sidebar-accent`, hover at 70%).
 fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, egui::Rect), p: &Palette) -> egui::Response {
     let w = ui.available_width();
@@ -2729,9 +2729,10 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
                 // ✓✓ as WhatsApp draws it (Rafael): the two ticks almost on top of each other, then "Você:"
                 icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(tx, cy - 8.0), Vec2::splat(16.0)), Icon::CheckCheck, 16.0, p.muted_fg);
                 px = tx + 20.0;
-                job.append(&format!("{}: ", i18n::tr("Você")), 0.0, fmt(small.clone(), p.muted_fg));
+                job.append(&format!("{}: ", i18n::tr("Você")), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.muted_fg));
             }
-            Some(LastWho::Name(n)) => job.append(&format!("{n}: "), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.foreground)),
+            // the author as WhatsApp's (Rafael, 2026-12-09): the preview's muted ink, a step heavier, never the title's
+            Some(LastWho::Name(n)) => job.append(&format!("{n}: "), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.muted_fg)),
             None => {}
         }
         job.append(&text.split_whitespace().collect::<Vec<_>>().join(" "), 0.0, fmt(small, p.muted_fg));
@@ -5501,6 +5502,8 @@ impl App {
         // whom a mention link names, and whether its card's "Mandar mensagem" can open a DM
         let no_uids = HashMap::new();
         md::set_ids(room.live.as_ref().map_or(&no_uids, |l| &l.uids), self.live && !self.nav.busy);
+        // whom a link to an agent (`/a/<id>`) names: the room's agents by id, as People reads them
+        md::set_agents(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v));
         md::set_epics(&room.room_id, room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
         // links to your rooms and this room's threads draw their chip at once (applinks.rs)
         applinks::set_local(
