@@ -2333,11 +2333,12 @@ fn face(ui: &mut egui::Ui, email: &str, size: f32) -> (egui::Rect, bool) {
 /// The web's `<Button variant="tab">` (h-8, px-3 with its icon, gap-2, 14/500, rounded-full): muted, `accent` on
 /// hover, `card` + the edge shadow while its pane is open; a muted count after the label (Doc's d/n). No tooltip:
 /// it shows its text.
+/// An empty label: icon only, 32 square (the caller adds the tooltip).
 fn tab_button(ui: &mut egui::Ui, icon: Icon, label: &str, count: Option<String>, on: bool, p: &Palette) -> egui::Response {
     let font = ds::body(ds::weight::MEDIUM);
     let g = ui.painter().layout_no_wrap(label.to_string(), font, p.foreground);
-    let n = count.map(|n| ui.painter().layout_no_wrap(n, ds::meta(), p.muted_fg));
-    let w = 12.0 + 16.0 + 8.0 + g.size().x + n.as_ref().map_or(0.0, |n| 8.0 + n.size().x) + 12.0;
+    let n = count.clone().map(|n| ui.painter().layout_no_wrap(n, ds::meta(), p.muted_fg));
+    let w = tab_width(ui, label, count);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
     let c = ds::colors(ui.ctx());
     let look = ds::button::look(ds::button::Variant::Tab, resp.hovered(), on, c, ds::is_dark(ui.ctx()));
@@ -2345,7 +2346,7 @@ fn tab_button(ui: &mut egui::Ui, icon: Icon, label: &str, count: Option<String>,
         ds::elevation::paint_outer(ui.painter(), rect, 16.0, &ds::elevation::edge(ds::is_dark(ui.ctx()), c));
     }
     ui.painter().rect_filled(rect, 16.0, look.fill);
-    let mut x = rect.left() + 12.0;
+    let mut x = if label.is_empty() { rect.center().x - 8.0 } else { rect.left() + 12.0 };
     icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(x, rect.center().y - 8.0), Vec2::splat(16.0)), icon, 16.0, look.fg);
     x += 24.0;
     let gw = g.size().x;
@@ -2354,6 +2355,30 @@ fn tab_button(ui: &mut egui::Ui, icon: Icon, label: &str, count: Option<String>,
         ui.painter().galley(pos2(x + gw + 8.0, rect.center().y - n.size().y / 2.0), n, p.muted_fg);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn tab_width(ui: &egui::Ui, label: &str, count: Option<String>) -> f32 {
+    if label.is_empty() {
+        return 32.0;
+    }
+    let g = ui.painter().layout_no_wrap(label.to_string(), ds::body(ds::weight::MEDIUM), Color32::WHITE);
+    let n = count.map(|n| ui.painter().layout_no_wrap(n, ds::meta(), Color32::WHITE));
+    12.0 + 16.0 + 8.0 + g.size().x + n.as_ref().map_or(0.0, |n| 8.0 + n.size().x) + 12.0
+}
+
+/// The top bar's panes after Doc and Pessoas, left to right, with the web's icons (documents/paneIcons.ts).
+fn bar_panes() -> [(panels::Side, Icon, &'static str, &'static str); 4] {
+    [
+        (panels::Side::Files, Icon::Paperclip, i18n::tr("Arquivos"), "files_button"),
+        (panels::Side::Pins, Icon::Pin, i18n::tr("Fixados"), "pins_button"),
+        (panels::Side::Decisions, Icon::Check, i18n::tr("Decisões"), "decisions_button"),
+        (panels::Side::Reminders, Icon::Clock, i18n::tr("Lembretes"), "reminders_button"),
+    ]
+}
+
+/// Whether those panes show their labels: only while the title (up to 240) still fits beside them.
+fn pane_labels(bar_w: f32, reserved: f32, labels_w: f32, title_w: f32) -> bool {
+    bar_w - reserved - labels_w >= title_w.min(240.0)
 }
 
 /// web data-header-pane-chip: h-8 rounded-lg bg-accent pl-2.5 pr-0.5, the name (14/500, at most 160 wide) and an
@@ -4917,7 +4942,21 @@ impl App {
                 let bar_w = ui.available_width();
                 // the Browser tab (only while the agent browser is open) takes its width from the title
                 let browser_w = if self.browser.state().is_some_and(|s| s.open) { 104.0 } else { 0.0 };
-                let title_max = (bar_w - 290.0 - 240.0 - browser_w).max(40.0);
+                // Arquivos, Fixados, Decisões, Lembretes: buttons in the bar (the web keeps them in a ⋮; here the bar has
+                // the room), with their labels while the title keeps its width, else icons only
+                let panes = bar_panes();
+                let label_w: f32 = panes.iter().map(|(_, _, label, _)| tab_width(ui, label, None) + 4.0).sum();
+                let title = match (&epic, &peer) {
+                    (Some(e), _) => e.title.clone(),
+                    (None, Some(_)) => room_title.clone(),
+                    (None, None) => i18n::tr("Sala principal").to_string(),
+                };
+                let title_w = ui.painter().layout_no_wrap(title, ds::body(ds::weight::MEDIUM), p.foreground).size().x;
+                // what else the bar holds: back, face, status pill and link in a thread; Doc, Pessoas and the call at the right
+                let reserved = if epic.is_some() { 211.0 } else if peer.is_some() { 40.0 } else { 10.0 } + 240.0 + browser_w;
+                let labels = pane_labels(bar_w, reserved, label_w, title_w);
+                let panes_w = if labels { label_w } else { panes.len() as f32 * 36.0 };
+                let title_max = (bar_w - reserved - panes_w).max(40.0);
                 ui.horizontal_centered(|ui| {
                     // gap-1 between the bar's pieces, gap-2 inside the title
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -4971,21 +5010,11 @@ impl App {
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        let more = icon_button(ui, Icon::MoreV, p, i18n::tr("Mais opções"));
-                        self.hits.insert("more".into(), more.rect);
-                        if more.clicked() {
-                            self.nav.more = !self.nav.more;
-                        }
-                        self.more_menu(ui, more.rect, p);
-                        // web data-header-pane-chip: the open pane that has no button in the bar (a ⋮ pane or the
-                        // file beside), its name and a × that closes it
+                        // web data-header-pane-chip: the file open beside the chat (it has no button), its name and
+                        // a × that closes it
                         let chip = match self.nav.side.as_ref().filter(|_| self.show_doc && !self.nav.home) {
-                            Some(panels::Side::Files) => Some(i18n::tr("Arquivos").to_string()),
-                            Some(panels::Side::Pins) => Some(i18n::tr("Fixados").to_string()),
-                            Some(panels::Side::Decisions) => Some(i18n::tr("Decisões").to_string()),
-                            Some(panels::Side::Reminders) => Some(i18n::tr("Lembretes").to_string()),
                             Some(panels::Side::File(f)) => Some(f["name"].as_str().unwrap_or("").to_string()),
-                            Some(panels::Side::People | panels::Side::Browser) | None => None,
+                            _ => None,
                         };
                         if let Some(label) = chip
                             && pane_chip(ui, &label, &mut self.hits, p)
@@ -4996,6 +5025,16 @@ impl App {
                         // the room's call: "Iniciar chamada" after the tabs, the green phone before them (CallControls)
                         let peer_name = peer.as_ref().map(|_| room_title.split_whitespace().next().unwrap_or("").to_string());
                         self.call_start_button(ui, peer_name.as_deref(), p);
+                        for (side, icon, label, hit) in panes.into_iter().rev() {
+                            let on = self.show_doc && self.nav.side.as_ref() == Some(&side);
+                            let b = tab_button(ui, icon, if labels { label } else { "" }, None, on, p);
+                            self.hits.insert(hit.into(), b.rect);
+                            let b = if labels { b } else { b.ds_tooltip(label) };
+                            if b.clicked() {
+                                self.nav.side = if on { None } else { Some(side) };
+                                self.show_doc = true;
+                            }
+                        }
                         if peer.is_some() {
                             self.call_controls(ui, p);
                             return;
@@ -7449,6 +7488,19 @@ mod tests {
     use crate::ds::tokens;
     use crate::theme;
     use serde_json::json;
+
+    /// Gui: the bar's ⋮ (Arquivos, Fixados, Decisões, Lembretes) stacked over the doc bar's ⋯ while the bar was empty.
+    /// They are buttons now: labeled while the title keeps its width, icons only when it would not.
+    #[test]
+    fn bar_pane_labels_yield_to_the_title() {
+        // 1360 pt window, a thread: bar ~1010, 415 reserved, ~410 of labels
+        assert!(super::pane_labels(1010.0, 415.0, 410.0, 140.0));
+        // the bench's narrow window (1000 pt): icons only
+        assert!(!super::pane_labels(660.0, 415.0, 410.0, 140.0));
+        // a long thread title keeps 240 before the labels show
+        assert!(!super::pane_labels(1010.0, 415.0, 410.0, 600.0));
+        assert!(super::pane_labels(1100.0, 415.0, 410.0, 600.0));
+    }
 
     /// Thales' screenshot: the Conversas ativas block's rounded top (18 pt down the rail) touched the traffic lights
     /// (9..23 pt). On macOS it now starts 8 pt under them, at any zoom (the lights don't scale); elsewhere nothing moves.
