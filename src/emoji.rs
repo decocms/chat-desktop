@@ -265,19 +265,149 @@ fn whole(s: &str) -> Option<u32> {
     (!chars.is_empty()).then(|| at(&chars, 0, false)).flatten().filter(|&(_, n)| n == chars.len()).map(|(id, _)| id)
 }
 
-/// One row per emoji (the first shortcode of each), for the picker: all, or those whose shortcodes contain `query`.
-pub fn picks(query: &str) -> Vec<(&'static str, &'static str)> {
-    let q = query.trim().to_lowercase().replace(':', "");
-    let mut out: Vec<(&str, &str)> = vec![];
-    for (name, emoji) in EMOJI {
-        if out.iter().any(|(e, _)| e == emoji) {
-            continue;
+/// The picker's categories, in order, with their names (the web's EmojiGrid: Slack's and Discord's order).
+pub const CATEGORIES: [(&str, &str); 9] = [
+    ("smileys", "Rostos e emoções"),
+    ("people", "Pessoas"),
+    ("nature", "Animais e natureza"),
+    ("food", "Comida e bebida"),
+    ("activities", "Atividades"),
+    ("travel", "Viagens e lugares"),
+    ("objects", "Objetos"),
+    ("symbols", "Símbolos"),
+    ("flags", "Bandeiras"),
+];
+
+/// One emoji of the picker, as the web's EmojiItem (decocms/chat web/features/composer/emojiCatalog.ts).
+pub struct Item {
+    pub emoji: String,
+    /// The Portuguese and English names.
+    pub pt: String,
+    pub en: String,
+    /// Its :shortcodes: (`EMOJI`'s first, then Slack's), without the colons.
+    pub codes: Vec<String>,
+    /// Its index in `CATEGORIES`.
+    pub group: usize,
+    /// Its place in `EMOJI` (the most used first), else `usize::MAX`: first among equal matches.
+    common: usize,
+    /// Folded names and words, for the search.
+    names: [String; 2],
+    words: Vec<String>,
+    tags: Vec<String>,
+}
+
+/// Lower case, no accents, `_` and runs of spaces as one space: "Coração_Partido" is "coracao partido" (the web's
+/// foldText; the names' accents are only Portuguese ones).
+pub fn fold(text: &str) -> String {
+    let lower: String = text
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+            'ç' => 'c',
+            'è' | 'é' | 'ê' | 'ë' => 'e',
+            'ì' | 'í' | 'î' | 'ï' => 'i',
+            'ñ' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' => 'u',
+            '_' => ' ',
+            c => c,
+        })
+        .collect();
+    lower.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn words(text: &str) -> Vec<String> {
+    fold(text).split(|c: char| !(c.is_alphanumeric() || c == '+' || c == '-')).filter(|w| !w.is_empty()).map(String::from).collect()
+}
+
+/// Every emoji of the web's picker: assets/emoji/emojiData.json, a copy of decocms/chat's
+/// web/features/composer/emojiData.json (emojibase-data, written by its scripts/emoji-catalog.ts; copy it again when
+/// it changes). The newest emojis (a version in the row) only when Twemoji draws them.
+pub fn catalog() -> &'static [Item] {
+    static ALL: OnceLock<Vec<Item>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let data: serde_json::Value = serde_json::from_str(include_str!("../assets/emoji/emojiData.json")).unwrap_or_default();
+        let mut fixed: Vec<(&str, Vec<&str>)> = vec![];
+        for (name, emoji) in EMOJI {
+            match fixed.iter_mut().find(|(e, _)| e == emoji) {
+                Some((_, names)) => names.push(name),
+                None => fixed.push((emoji, vec![name])),
+            }
         }
-        if q.is_empty() || EMOJI.iter().any(|(n, e)| e == emoji && n.contains(&q)) {
-            out.push((emoji, name));
+        let mut out = vec![];
+        for group in data["groups"].as_array().into_iter().flatten() {
+            let Some(g) = CATEGORIES.iter().position(|(k, _)| Some(*k) == group["key"].as_str()) else { continue };
+            for row in group["rows"].as_array().into_iter().flatten() {
+                let col = |i: usize| row.get(i).and_then(|v| v.as_str()).unwrap_or("");
+                let emoji = col(0);
+                if emoji.is_empty() || (row.get(5).is_some() && png(emoji).is_none()) {
+                    continue;
+                }
+                let common = fixed.iter().position(|(e, _)| *e == emoji);
+                let mut codes: Vec<String> = common.map(|i| fixed[i].1.iter().map(|n| n.to_string()).collect()).unwrap_or_default();
+                for code in col(4).split_whitespace() {
+                    if !codes.iter().any(|c| c == code) {
+                        codes.push(code.to_string());
+                    }
+                }
+                let (pt, en) = (col(1), col(2));
+                let mut w = words(pt);
+                for x in words(en) {
+                    if !w.contains(&x) {
+                        w.push(x);
+                    }
+                }
+                out.push(Item {
+                    emoji: emoji.to_string(),
+                    pt: pt.to_string(),
+                    en: en.to_string(),
+                    codes,
+                    group: g,
+                    common: common.unwrap_or(usize::MAX),
+                    names: [fold(pt), fold(en)],
+                    words: w,
+                    tags: col(3).split_whitespace().map(String::from).collect(),
+                });
+            }
         }
+        out
+    })
+}
+
+/// Best match first (the web's rank): an exact name or :shortcode:, then a name that starts with the text, a word of
+/// the name, a shortcode, a keyword, and last any part.
+fn rank(item: &Item, needle: &str, code: &str) -> Option<u8> {
+    let tier = if item.codes.iter().any(|c| c == code) || item.names.iter().any(|n| n == needle) {
+        0
+    } else if item.names.iter().any(|n| n.starts_with(needle)) {
+        1
+    } else if item.words.iter().any(|w| w.starts_with(needle)) {
+        2
+    } else if item.codes.iter().any(|c| c.starts_with(code)) {
+        3
+    } else if item.tags.iter().any(|t| t.starts_with(needle)) {
+        4
+    } else if item.names.iter().any(|n| n.contains(needle)) || item.codes.iter().any(|c| c.contains(code)) {
+        5
+    } else {
+        return None;
+    };
+    Some(tier)
+}
+
+/// The picker's emojis: all, in category order, or those that match `query` (Portuguese or English names, words,
+/// :shortcodes:), best first; among equals the common ones (`EMOJI`'s order), then the catalog's.
+pub fn picks(query: &str) -> Vec<&'static Item> {
+    let needle = fold(&query.replace(':', " "));
+    if needle.is_empty() {
+        return catalog().iter().collect();
     }
-    out
+    let code = needle.replace(' ', "_");
+    let mut found: Vec<(u8, usize, usize, &Item)> =
+        catalog().iter().enumerate().filter_map(|(i, item)| rank(item, &needle, &code).map(|t| (t, item.common, i, item))).collect();
+    found.sort_by_key(|&(t, common, i, _)| (t, common, i));
+    found.into_iter().map(|(.., item)| item).collect()
 }
 
 /// Slack's `:sho` before the caret (the web's emojiTyped): 2+ of [a-z0-9_+-] after a space, `(` or the start, not
@@ -536,13 +666,44 @@ mod tests {
         assert!(EMOJI.iter().all(|(_, e)| png(e).and_then(decode).is_some_and(|i| i.size == [72, 72])));
         assert!(png("👍").is_some());
         assert!(png("❤").is_some() && png("❤️").is_some()); // with or without U+FE0F
-        assert_eq!(picks("").len(), EMOJI.iter().map(|(_, e)| e).collect::<std::collections::HashSet<_>>().len());
-        assert_eq!(picks("thumbs")[0].0, "👍");
+        assert_eq!(picks("thumbs")[0].emoji, "👍");
         let (at, items) = typed("oi :thu", 7).unwrap();
         assert_eq!(at, 3);
         assert_eq!(items[0].0, "👍");
         assert!(typed("a:thu", 5).is_none()); // not after a word
         assert!(typed("oi :s", 5).is_none()); // 2+ letters
+    }
+
+    #[test]
+    fn catalog_as_the_web() {
+        // decocms/chat scripts/emoji-catalog.test.ts
+        let all = catalog();
+        assert!(all.len() > 1900);
+        assert_eq!(all[0].emoji, "😀");
+        let groups: Vec<usize> = all.iter().map(|i| i.group).collect();
+        assert!(groups.windows(2).all(|w| w[0] <= w[1]) && groups.last() == Some(&8));
+        assert!(all.iter().all(|i| png(&i.emoji).is_some()));
+        for (name, emoji) in EMOJI {
+            assert!(all.iter().any(|i| i.emoji == *emoji && i.codes.iter().any(|c| c == name)), ":{name}:");
+        }
+        let first = |q: &str| picks(q)[0].emoji.as_str();
+        let found = |q: &str| picks(q).iter().map(|i| i.emoji.as_str()).collect::<Vec<_>>();
+        assert_eq!(first("gato"), "🐈");
+        assert!(found("gato").contains(&"🐱"));
+        assert_eq!(first("cachorro"), "🐕");
+        assert_eq!(first("coração"), "❤️");
+        assert_eq!(first("coracao"), "❤️");
+        assert_eq!(first("heart"), "❤️");
+        assert_eq!(first("foguete"), "🚀");
+        assert_eq!(first("brasil"), "🇧🇷");
+        assert_eq!(first(":fire:"), "🔥");
+        assert_eq!(first("thumbsup"), "👍");
+        assert_eq!(first("+1"), "👍");
+        assert_eq!(first("thumbs up"), "👍");
+        assert_eq!(first("tada"), "🎉");
+        assert!(found("kkk").contains(&"😂"));
+        assert_eq!(fold("Coração_Partido"), "coracao partido");
+        assert_eq!(picks("").len(), all.len());
     }
 
     fn id(hex: &str) -> u32 {
