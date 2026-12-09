@@ -117,6 +117,8 @@ pub(crate) fn rail_lift(zoom: f32) -> f32 {
 }
 /// Where the macOS traffic lights end, in points from the window's top (AppKit: 14 pt buttons, 9 pt down).
 const LIGHTS_BOTTOM: f32 = 23.0;
+/// The rail's gap between tiles (gap-2.5), and after the last one, above the bottom buttons.
+const RAIL_GAP: f32 = 10.0;
 /// The least the rail keeps for its rooms (py-1.5, one 36 pt tile, gap-2.5) under the unread DMs' faces.
 const RAIL_MIN_LIST: f32 = 52.0;
 
@@ -4228,7 +4230,9 @@ impl App {
                 // here the faces stop where the rooms would get less than one tile, so nothing lands on 📖/🔍/+.
                 let mut list_top = full.top() + lift + 68.0 + below;
                 let current = if self.nav.home { None } else { self.room_id.clone() };
-                let fits = ((y + 4.0 - RAIL_MIN_LIST - list_top - 21.0) / 46.0).floor().max(0.0) as usize;
+                // the rooms' list ends at the top bottom button's edge (y is one step above it: its centre 36 up, 16 to its top)
+                let list_bottom = y + 36.0 - 16.0;
+                let fits = ((list_bottom - RAIL_MIN_LIST - list_top - 21.0) / 46.0).floor().max(0.0) as usize;
                 let fresh: Vec<(RoomRef, String)> = live::unread_dms(&self.dms, current.as_deref()).into_iter().take(fits).cloned().collect();
                 // the home's sidebar lists your DMs too (dm_nav: the home, or a DM open): a held menu (DECO_NAV) opens there
                 let side_dms = self.nav.home || current.as_deref().is_some_and(|id| self.is_dm(id));
@@ -4257,7 +4261,7 @@ impl App {
                         self.open_room(&id);
                     }
                 }
-                let list = egui::Rect::from_min_max(pos2(full.left(), list_top), pos2(full.right(), y + 4.0));
+                let list = egui::Rect::from_min_max(pos2(full.left(), list_top), pos2(full.right(), list_bottom));
                 // the tour's "Suas salas" (onboarding.rs): the tiles' column, as far as it has tiles
                 if !self.rooms.is_empty() {
                     let tiles = (self.rooms.len() as f32 * 46.0 + 6.0).min(list.height());
@@ -4265,10 +4269,16 @@ impl App {
                 }
                 let mut list_ui = ui.new_child(egui::UiBuilder::new().id_salt("rail_list").max_rect(list));
                 list_ui.set_clip_rect(list);
-                egui::ScrollArea::vertical().id_salt("rail").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut list_ui, |ui| {
+                // DECO_RAIL_END=1 (screenshots): the list opens scrolled to its end
+                let end = std::env::var_os("DECO_RAIL_END").is_some();
+                egui::ScrollArea::vertical().id_salt("rail").stick_to_bottom(end).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut list_ui, |ui| {
                     ui.add_space(6.0);
-                    ui.spacing_mut().item_spacing.y = 10.0;
+                    ui.spacing_mut().item_spacing.y = RAIL_GAP;
                     moving |= self.rail_list(ui, p, star, still);
+                    // the gap between tiles after the last one too (the cursor already stands one item_spacing past
+                    // it; a zero space makes the content take it in): scrolled to the end, the last tile sits as far
+                    // from the bottom buttons as from the tile above, and its red number (10 pt past it) stays whole
+                    ui.add_space(0.0);
                 });
                 if moving {
                     ui.ctx().request_repaint_after(Duration::from_millis(33)); // ponytail: 30 fps while something turns
