@@ -58,7 +58,7 @@ impl App {
     }
 
     /// "Webhooks": the thread in the browser, where its menu opens the web's HooksDialog (no such dialog here).
-    fn open_thread_hooks(&mut self, room: &str, epic: &str) {
+    pub(crate) fn open_thread_hooks(&mut self, room: &str, epic: &str) {
         let ok = open_url(&thread_link(&jobs::origin(), room, epic)).is_ok();
         self.say(tr(if ok { "Webhooks abrem no navegador" } else { "Não deu pra abrir o navegador." }));
     }

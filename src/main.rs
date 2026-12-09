@@ -4254,12 +4254,14 @@ impl App {
                     ui.painter().rect_filled(head, radius::MD, p.sidebar_accent);
                 }
                 let icon = self.rooms.iter().find(|x| x.room_id == room.room_id).and_then(|x| x.icon).map(|v| (room.room_id.as_str(), v));
-                // the star (web FavoriteStar), rightmost: the room in or out of your Favoritos; only on a room of yours
+                // the room's actions (web room-sidebar/RoomActions), right after its name: ☆ (FavoriteStar, only on a room
+                // of yours), 🔗 "Copiar link da sala", ⚡ "Webhooks" (the browser's HooksDialog: none here)
                 let listed = self.rooms.iter().find(|x| x.room_id == room.room_id);
                 let starred = listed.map(|x| room_menu::is_favorite(x, self.room_menu.stars.get(&x.room_id).copied()));
-                let star = egui::Rect::from_center_size(pos2(r - 16.0, head.center().y), Vec2::splat(28.0));
-                // share (web room-sidebar/RoomShareMenu), left of the star: a menu with "Copiar link" and "Editar sala"
-                let share = star.translate(vec2(if starred.is_some() { -28.0 } else { 0.0 }, 0.0));
+                let hooks = egui::Rect::from_center_size(pos2(r - 16.0, head.center().y), Vec2::splat(28.0));
+                let share = hooks.translate(vec2(-28.0, 0.0));
+                let star = share.translate(vec2(-28.0, 0.0));
+                let first = if starred.is_some() { star } else { share };
                 if room.title.is_empty() {
                     let c = skeleton::ink(ui.ctx(), p);
                     ui.painter().rect_filled(egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), radius::SM, c);
@@ -4267,38 +4269,28 @@ impl App {
                 } else {
                     avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), &room.title, radius::LG, icon);
                     let mut title = egui::text::LayoutJob::single_section(room.title.clone(), egui::TextFormat::simple(ds::body(ds::weight::SEMIBOLD), p.foreground));
-                    title.wrap = egui::text::TextWrapping::truncate_at_width(share.left() - 4.0 - (l + 40.0));
+                    title.wrap = egui::text::TextWrapping::truncate_at_width(first.left() - 4.0 - (l + 40.0));
                     let galley = ui.painter().layout_job(title);
                     ui.painter().galley(pos2(l + 40.0, head.center().y - galley.size().y / 2.0), galley, p.foreground);
                 }
-                let s = ui.interact(share, egui::Id::new("room_share"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                self.hits.insert("room_share".into(), share);
-                let open = ds::menu::is_open(ui.ctx(), s.id);
-                let s = s.ds_tip(Tip::new(i18n::tr("Compartilhar sala")));
-                if s.hovered() || open {
-                    ui.painter().rect_filled(share, radius::SM, p.sidebar_accent);
-                }
-                icons::paint(ui.painter(), share, Icon::Link, 16.0, if s.hovered() || open { p.foreground } else { p.muted_fg });
-                let copied_id = egui::Id::new("room_share_copied");
-                let now = ui.input(|i| i.time);
-                let copied = ui.ctx().data(|d| d.get_temp::<f64>(copied_id)).is_some_and(|t| room_menu::share_copied(now - t));
-                if copied {
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-                }
-                let held = self.room_menu.hold.as_ref().is_some_and(|(k, _)| k == "share");
-                let mut edit = false;
-                ds::menu::Dropdown::new(&s).align(ds::float::Align::End).width(192.0).open(held).show(|m| {
-                    let (icon, label) = room_menu::share_copy_item(copied);
-                    let c = m.item(ds::menu::Item::new(i18n::tr(label)).icon(icon).keep_open());
-                    self.hits.insert("room_share_copy".into(), c.rect);
-                    if c.clicked() {
-                        m.ctx().copy_text(room_menu::room_link(&jobs::origin(), &room.room_id));
-                        m.ctx().data_mut(|d| d.insert_temp(copied_id, now));
+                let mut acted = false;
+                for (rect, id, glyph, tip) in [(share, "room_share", Icon::Link, "Copiar link da sala"), (hooks, "room_hooks", Icon::Zap, "Webhooks")] {
+                    let b = ui.interact(rect, egui::Id::new(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    self.hits.insert(id.into(), rect);
+                    let b = b.ds_tip(Tip::new(i18n::tr(tip)));
+                    if b.hovered() {
+                        ui.painter().rect_filled(rect, radius::SM, p.sidebar_accent);
                     }
-                    let e = m.item(ds::menu::Item::new(i18n::tr("Editar sala")).icon(Icon::Pencil));
-                    self.hits.insert("room_share_edit".into(), e.rect);
-                    edit = e.clicked();
-                });
+                    icons::paint(ui.painter(), rect, glyph, 16.0, if b.hovered() { p.foreground } else { p.muted_fg });
+                    if b.clicked() {
+                        acted = true;
+                        if id == "room_share" {
+                            self.copy_link(&room.room_id);
+                        } else {
+                            self.open_thread_hooks(&room.room_id, "main");
+                        }
+                    }
+                }
                 let mut star_clicked = false;
                 if let Some(on) = starred {
                     let (glyph, tip) = room_menu::star_look(on);
@@ -4316,10 +4308,7 @@ impl App {
                 if star_clicked {
                     let id = room.room_id.clone();
                     self.toggle_favorite(&id);
-                } else if edit {
-                    let id = room.room_id.clone();
-                    self.ask_edit(&id);
-                } else if h.clicked() && !s.clicked() {
+                } else if h.clicked() && !acted {
                     self.go(View::Main);
                 }
                 ui.painter().rect_filled(egui::Rect::from_min_max(pos2(full.left(), full.top() + 51.0), pos2(full.right(), full.top() + 52.0)), 0.0, p.border);
@@ -4957,6 +4946,13 @@ impl App {
                                 ds::menu::ContextMenu::new(&title).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room, &e.id, epic_action(e)));
                             }
                             act = status_pill(ui, e, &mut self.hits, p);
+                            let link = icon_button(ui, Icon::Link, p, i18n::tr("Copiar link da thread"));
+                            self.hits.insert("thread_link".into(), link.rect);
+                            if link.clicked() {
+                                if let Some(room) = self.room_id.clone() {
+                                    self.copy_thread_link(&room, &e.id);
+                                }
+                            }
                         }
                         None if peer.is_some() => {
                             // RoomBarTitle in a DM: the person, their face beside the name (14/500)

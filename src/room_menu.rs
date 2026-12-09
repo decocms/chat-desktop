@@ -145,19 +145,6 @@ pub fn star_look(on: bool) -> (Icon, &'static str) {
     if on { (Icon::StarFilled, "Tirar dos favoritos") } else { (Icon::Star, "Favoritar sala") }
 }
 
-/// How long the share menu's "Copiar link" shows ✓ "Copiado" (web RoomShareMenu: 1.5 s).
-pub const SHARE_COPIED_SECS: f64 = 1.5;
-
-/// Whether the share menu's copy still shows ✓, `since` seconds after the copy.
-pub fn share_copied(since: f64) -> bool {
-    (0.0..SHARE_COPIED_SECS).contains(&since)
-}
-
-/// The share menu's copy item (web RoomShareMenu): ✓ "Copiado" right after a copy, else "Copiar link".
-pub fn share_copy_item(copied: bool) -> (Icon, &'static str) {
-    if copied { (Icon::Check, "Copiado") } else { (Icon::Link, "Copiar link") }
-}
-
 /// The web's link to a room (`targetHref({roomId})`): `<origin>/b/<id>`.
 pub fn room_link(origin: &str, id: &str) -> String {
     format!("{}/b/{id}", origin.trim_end_matches('/'))
@@ -248,7 +235,7 @@ impl App {
         self.room_menu.dialog = Some(RoomDialog::Edit { id: id.into(), name, busy: false, error: None, icon_busy: false, tint_busy: false, tint_was: None, focus: true });
     }
 
-    fn copy_link(&mut self, id: &str) {
+    pub(crate) fn copy_link(&mut self, id: &str) {
         let link = room_link(&crate::jobs::origin(), id);
         self.nav.copied = Some(link.clone());
         let ok = arboard::Clipboard::new().and_then(|mut c| c.set_text(link)).is_ok();
@@ -602,18 +589,6 @@ mod tests {
         assert!(ui("archive", "r1").pending(&listed), "until room_overlays opens the dialog");
         assert!(ui("search", "bia").pending(&listed), "until ⌘K opens on it");
         assert!(!ui("zzz", "r1").pending(&listed), "a kind this file doesn't hold");
-    }
-
-    #[test]
-    fn the_share_menu_shows_copied_for_a_second_and_a_half() {
-        assert_eq!(share_copy_item(false).1, "Copiar link");
-        assert!(matches!(share_copy_item(false).0, Icon::Link));
-        assert_eq!(share_copy_item(true).1, "Copiado");
-        assert!(matches!(share_copy_item(true).0, Icon::Check));
-        assert!(share_copied(0.0));
-        assert!(share_copied(1.4));
-        assert!(!share_copied(1.5), "back to Copiar link after 1.5 s");
-        assert!(!share_copied(-1.0), "a copy time from another run");
     }
 
     #[test]
