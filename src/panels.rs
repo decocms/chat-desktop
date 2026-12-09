@@ -8,7 +8,7 @@ use crate::ds::badge;
 use crate::ds::button::{Button, Size as ButtonSize, Variant};
 use crate::ds::dialog::{self, Dialog as DsDialog};
 use crate::ds::input::Input;
-use crate::ds::menu::{Item, Menu};
+use crate::ds::menu::Item;
 use crate::ds::radius;
 use crate::emoji;
 use crate::i18n::{tr, trf};
@@ -79,7 +79,6 @@ pub struct Nav {
     pub dialog: Option<Dialog>,
     pub busy: bool,
     pub notice: Option<String>,
-    pub more: bool,
     pub invite: String,
     /// People: the invite row is a field (the web's "Convidar pessoas" → InlineAdd).
     pub inviting: bool,
@@ -139,7 +138,6 @@ impl Nav {
             dialog: None,
             busy: false,
             notice: None,
-            more: false,
             invite: String::new(),
             inviting: false,
             org: None,
@@ -1901,42 +1899,6 @@ impl App {
             x += 32.0;
         }
         (resp.clicked(), clicked)
-    }
-
-    /// The ⋮ of the room bar (web data-desktop-more): the panes that aren't buttons in the bar (Arquivos, Fixados,
-    /// Decisões, Lembretes) and, in a thread, Copiar link da thread.
-    pub(crate) fn more_menu(&mut self, ui: &egui::Ui, anchor: egui::Rect, _p: &Palette) {
-        if !self.nav.more {
-            return;
-        }
-        let menu = Menu::new(egui::Id::new("more_menu"), anchor).align(crate::ds::float::Align::End).min_width(224.0).show(ui.ctx(), |m| {
-            for (side, icon, label, hit) in [
-                (Side::Files, Icon::Doc, tr("Arquivos"), "more_files"),
-                (Side::Pins, Icon::Pin, tr("Fixados"), "more_pins"),
-                (Side::Decisions, Icon::Flag, tr("Decisões"), "more_decisions"),
-                (Side::Reminders, Icon::Bell, tr("Lembretes"), "more_reminders"),
-            ] {
-                let current = self.nav.side.as_ref() == Some(&side);
-                let resp = m.item(Item::new(label).icon(icon).current(current));
-                self.hits.insert(hit.into(), resp.rect);
-                if resp.clicked() {
-                    self.show_doc = true;
-                    self.nav.side = Some(side);
-                }
-            }
-            // in a thread: its link, as the thread's menu copies it (thread_menu.rs)
-            if let (View::Epic(epic), Some(room)) = (self.view.clone(), self.room_id.clone()) {
-                m.separator();
-                let resp = m.item(Item::new(tr("Copiar link da thread")).icon(Icon::Link));
-                self.hits.insert("more_thread_link".into(), resp.rect);
-                if resp.clicked() {
-                    self.copy_thread_link(&room, &epic);
-                }
-            }
-        });
-        if menu.close {
-            self.nav.more = false;
-        }
     }
 
     // ---- dialogs ----

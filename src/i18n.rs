@@ -188,7 +188,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Chat da call. Fica para as próximas calls desta sala.", "The call's chat. It stays for this room's next calls."),
     ("Discussão desta thread. Os agents leem as tarefas, o doc e a sala principal.", "This thread's discussion. The agents read the tasks, the doc and the main room."),
     ("Copiar link da sala", "Copy link to room"),
-    ("Compartilhar sala", "Share room"),
     ("Favoritar sala", "Add room to favorites"),
     ("Tirar dos favoritos", "Remove from favorites"),
     ("Link copiado", "Link copied"),
