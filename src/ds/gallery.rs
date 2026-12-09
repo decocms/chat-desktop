@@ -5,6 +5,7 @@
 //! `DECO_DS_GALLERY=components`: the primitives (button, icon button, menu, context menu, popover, input, textarea,
 //! dialog) in each state, live (hover and keys work) with the states a pointer can't hold pinned.
 //! `DECO_DS_GALLERY=richtext`: a message's rich text (src/md.rs): an agent's Markdown, a person's text, jumbo emoji.
+//! `DECO_DS_GALLERY=icons`: every `Icon` (src/icons.rs) at the sizes the app draws them (12 to 24), with its Untitled UI name.
 
 use super::button::{Button, Pin, Size, Variant};
 use super::dialog::{self, Dialog};
@@ -36,7 +37,16 @@ pub fn richtext_page() -> bool {
     std::env::var("DECO_DS_GALLERY").is_ok_and(|v| v == "richtext")
 }
 
+/// The icons page (`DECO_DS_GALLERY=icons`).
+pub fn icons_page() -> bool {
+    std::env::var("DECO_DS_GALLERY").is_ok_and(|v| v == "icons")
+}
+
 pub fn show(ui: &mut Ui, p: &Palette, dark: bool) {
+    if icons_page() {
+        icons(ui, p, dark);
+        return;
+    }
     if components_page() {
         components(ui, p, dark);
         return;
@@ -440,4 +450,36 @@ fn richtext(ui: &mut Ui, p: &Palette, dark: bool) {
         crate::md::chat(ui, "🎉 🚀", p);
         crate::md::label(ui, crate::md::person_text("ok 👍 (texto com emoji: tamanho normal)", p));
     });
+}
+
+/// The sizes the app draws its icons at (points), smallest to largest.
+const ICON_SIZES: [f32; 6] = [12.0, 14.0, 16.0, 18.0, 20.0, 24.0];
+
+/// Every icon in a cell per size, three columns of rows: its variant, its Untitled UI name, then the sizes.
+fn icons(ui: &mut Ui, p: &Palette, dark: bool) {
+    let full = ui.max_rect();
+    let painter = ui.painter().clone();
+    painter.rect_filled(full, 0.0, p.background);
+    let left = full.left() + sp(8.0);
+    let top = full.top() + sp(6.0);
+    painter.text(pos2(left, top), Align2::LEFT_TOP, "Icons", font(text::XL2.size, weight::SEMIBOLD), p.foreground);
+    let note = format!("{} · {} icons · src/icons.rs · sizes {}", if dark { "dark" } else { "light" }, Icon::ALL.len(), ICON_SIZES.map(|s| s.to_string()).join(" / "));
+    painter.text(pos2(full.right() - sp(8.0), top + 8.0), Align2::RIGHT_TOP, note, font(text::XS.size, weight::REGULAR), p.muted_fg);
+    let y0 = top + text::XL2.line_height + sp(5.0);
+    let rows = Icon::ALL.len().div_ceil(3);
+    let col_w = (full.width() - sp(16.0)) / 3.0;
+    let row_h = ((full.bottom() - y0 - sp(4.0)) / rows as f32).min(30.0);
+    for (i, &icon) in Icon::ALL.iter().enumerate() {
+        let x = left + col_w * (i / rows) as f32;
+        let y = y0 + row_h * (i % rows) as f32;
+        let mid = y + row_h / 2.0;
+        painter.text(pos2(x, mid), Align2::LEFT_CENTER, format!("{icon:?}"), font(text::XS.size, weight::MEDIUM), p.foreground);
+        painter.text(pos2(x + 112.0, mid), Align2::LEFT_CENTER, icon.name(), font(text::XS.size, weight::REGULAR), p.muted_fg);
+        let mut cx = x + 262.0;
+        for size in ICON_SIZES {
+            let cell = Rect::from_center_size(pos2(cx + 14.0, mid), Vec2::splat(size));
+            crate::icons::paint(&painter, cell, icon, size, p.foreground);
+            cx += 32.0;
+        }
+    }
 }
