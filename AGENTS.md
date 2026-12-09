@@ -428,15 +428,15 @@ In this repo:
   link da conversa, Arquivar conversa (not "Você"). Editar sala (on another room it opens that room first, as the
   web): the icon (click → file picker, fitted into a 128×128 transparent PNG like roomIconPng, `POST /icon` raw;
   Tirar ícone = `{}`), Cor (Sem cor + six, applied on click: `POST /tint`), Nome da sala (≤ 120) and Salvar over the
-  room socket (`title`). The share button on the room's name in the sidebar (web room-sidebar/RoomShareMenu, the
-  link icon, "Compartilhar sala") opens a dropdown: Copiar link (✓ "Copiado" for 1.5 s, the menu stays open) and
-  Editar sala (the same `ask_edit` as the rail menu's); probe hits `room_share`, `room_share_copy`, `room_share_edit`.
-  Right of it, the star (web app-navigation/FavoriteStar, untitled-ui star-01, `warning` and filled when on;
+  room socket (`title`). Right after the room's name in the sidebar, the web's RoomActions (room-sidebar/RoomActions):
+  the star (web app-navigation/FavoriteStar, untitled-ui star-01, `warning` and filled when on;
   "Favoritar sala" / "Tirar dos favoritos"; probe hit `room_favorite`): `POST /api/books/<id>/favorite {favorite}`,
-  the same Favoritos as the web's (/api/me `favorite_at`, per person). The desktop has no Favoritos list of its own
+  the same Favoritos as the web's (/api/me `favorite_at`, per person), then 🔗 "Copiar link da sala" (copies
+  `<origin>/b/<room>`, "Copiado" pill; hit `room_share`) and ⚡ "Webhooks" (the room in the browser, whose ⚡ opens the
+  web's HooksDialog: no dialog here; hit `room_hooks`). The desktop has no Favoritos list of its own
   yet: the star is the only place it shows. A click shows at once (`RoomMenuUi::stars`, until /api/me agrees; a
   refusal puts it back).
-  `DECO_NAV=menu|edit|archive|leave|copied|share:<room>` holds a state for screenshots;
+  `DECO_NAV=menu|edit|archive|leave|copied:<room>` holds a state for screenshots;
   `bun bench/nav.ts [--only …] [--theme light,dark]` captures web | desktop pairs into `shots/` (`DECO_BIN`: a copy of
   this branch's binary, since a shared CARGO_TARGET_DIR's may be another branch's).
 - `src/skeleton.rs`: a room never seen draws the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) while its socket
@@ -460,7 +460,7 @@ In this repo:
   signal. In a DM the top bar shows the person (face + name) and only ⋮; no Doc pane. A right click on a row is the
   room menu's DM form (room_menu.rs). Not yet: the "Arquivadas" row (/api/me `archived_dms`).
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): the main thread shows a quiet "Sala principal"; a thread
-  ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill and "Marcar feito". At the end
+  ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill, 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
   Doc (d/n) and Pessoas as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
   shadow while open) and ⋮ "Mais opções". Tooltips follow the web: a button that shows its text has none; an icon
   button's is its label; no delay except the inbox rows (400 ms).
