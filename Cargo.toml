@@ -56,6 +56,11 @@ dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 # The same objc2 0.6 family as above (bindings only, no new transitive crate); mac-notification-sys / notify-rust
 # compile Objective-C with the deprecated NSUserNotification and only report a click by blocking a thread.
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger"] }
+# Emoji as Apple's (src/emoji.rs `apple`): CoreText draws Apple Color Emoji from the system into a bitmap at run time
+# (nothing of Apple's is bundled). The same objc2 0.3 family; core-foundation and core-graphics are already in the tree.
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString", "CFAttributedString", "CFDictionary", "CFArray", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGContext", "CGBitmapContext", "CGColorSpace", "CGImage"] }
+objc2-core-text = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "CTFont", "CTLine", "CTRun", "CTStringAttributes", "CTFontDescriptor"] }
 
 # Room apps' webview (apps.rs): WKWebView on macOS, WebView2 on Windows; none on Linux (apps.rs `nowebview`).
 [target.'cfg(not(target_os = "linux"))'.dependencies]

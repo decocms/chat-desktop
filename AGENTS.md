@@ -239,9 +239,15 @@ In this repo:
   (`limit`: a 4001-character draft, the hint); `DECO_PROBE=write_composer_send` / `write_composer_retry` (with
   `DECO_COMPOSER_DEMO=failed`) send for real to a loopback bench and check one copy; `write_composer_long` sends a long
   text and checks one message with `mensagem.md` and no text.
-- `src/emoji.rs`: every emoji in colour, as Twemoji 72×72 PNGs (CC-BY 4.0, `assets/emoji/LICENSE.txt`): all 4009 of
-  Twemoji 17.0.3 unmodified in `assets/emoji/twemoji.bin` (4.3 MB; `scripts/twemoji.sh [tag]` repacks it), decoded on
-  first use into a mipmapped texture. The pickers (the composer's, the edit box's and the toolbar's reaction 🙂, all
+- `src/emoji.rs`: every emoji in colour, as an image. On macOS Apple's, as a Mac browser shows the web
+  (`src/emoji_apple.rs`): CoreText draws the system's Apple Color Emoji (sbix bitmaps) into an RGBA texture at run
+  time, nothing of Apple's in the repo or the binary; one texture per emoji and size bucket (32/40/48/64/96/160 px, the
+  font's own strikes: the drawn width × pixels per point, mipmapped below), made on first paint (~0.2 ms each at 32 px;
+  the picker paints only its visible cells). A sequence the font doesn't draw as one glyph (the newest emoji on an older
+  macOS) or no font: Twemoji, as on Windows and Linux. Twemoji 72×72 PNGs (CC-BY 4.0, `assets/emoji/LICENSE.txt`): all
+  4009 of Twemoji 17.0.3 unmodified in `assets/emoji/twemoji.bin` (4.3 MB; `scripts/twemoji.sh [tag]` repacks it),
+  decoded on first use into a mipmapped texture; their names are also the sequences an emoji can be.
+  `DECO_COMPOSER_DEMO=emoji` opens the composer's picker (screenshots). The pickers (the composer's, the edit box's and the toolbar's reaction 🙂, all
   `composer::emoji_popover`) list the web's catalog (`catalog`: `assets/emoji/emojiData.json`, a copy of decocms/chat
   web/features/composer/emojiData.json; copy it again when the web's changes) by category, with the web's search
   (`picks`: Portuguese/English names, words, :shortcodes:). The picker, suggestions and reactions paint them
