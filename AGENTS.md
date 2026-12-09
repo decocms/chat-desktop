@@ -246,7 +246,10 @@ In this repo:
   (`Anchor`). "Criar thread" on a main-room message offers "Thread criada · Desfazer" for 5 s (`epic.del`, then back to
   the message). Probes: `quote_jump`, `message_link_jump` (DECO_PROBE_MSG), `older_keeps_place`, `write_thread_undo`.
 - `src/palette.rs`: ⌘K and the rail's 🔍, the web's SearchPalette: Salas and Mensagens diretas from /api/me at once (the
-  folded query inside a title or folder, 12 at most, rooms in rail order then "Você" and your DMs with their faces),
+  query inside a title or folder, lower case, accents off, punctuation as spaces, every word in any order or the query
+  without separators, so "deco chat", "decochat" and "desktop deco" find "deco.chat desktop"; 12 at most, the same name
+  first, then names that start with it, then rail order; then "Você" and your DMs with their faces; a query not found
+  whole marks each of its words),
   Threads (· feita) and Nas conversas (the snippet in two lines, room › topic) from `GET /api/search?q=` as the person
   (the CLI's `search` tool without a person session), 250 ms after typing stops, 2+ characters; the query marked in
   brand/30; a spinner in the field while it searches; the web's empty lines, partial-results and error rows with
