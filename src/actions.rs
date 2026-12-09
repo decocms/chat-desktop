@@ -25,11 +25,6 @@ use std::time::{Duration, Instant};
 
 /// The web's quick reactions (reactions.ts QUICK_REACTIONS); the hover toolbar keeps the first three.
 pub const QUICK: [&str; 8] = ["👍", "❤️", "😂", "🎉", "👀", "✅", "🙏", "🔥"];
-/// The picker past the quick ones. ponytail: a fixed grid, not the web's searchable EmojiPicker; add search when asked.
-const MORE: [&str; 24] = [
-    "😀", "😅", "😍", "🤔", "😮", "😢", "😡", "🤯", "🙌", "👏", "💪", "🤝", "👎", "💯", "🚀", "⭐", "💡", "⚠️", "❌", "➕",
-    "👋", "☕", "🍕", "🎯",
-];
 const PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
 
 /// The room commands this module sends (an answer to one of them counts as done).
@@ -62,6 +57,8 @@ pub struct Acts {
     edit_emoji: Option<String>,
     /// The emoji picker / the ⋯ menu open on this message's toolbar, and the popup's rect.
     picker: Option<(i64, Rect)>,
+    /// The emoji picker's search.
+    picker_query: String,
     more: Option<(i64, Rect)>,
     /// What was just copied from a message's toolbar (message, from the bar itself rather than ⋯, when): its button
     /// says "Copiado" with a check for 1.5 s (web MessageActions `copied`).
@@ -371,35 +368,21 @@ impl App {
             }
         });
         let mut covered = rect;
-        // the emoji picker: the quick eight, then more, in a grid above the bar's right end
+        // the emoji picker: every emoji, as the web's (MessageActions' EmojiPicker over its 🙂, side top, align end)
         if let Some((id, _)) = self.acts.picker.filter(|x| x.0 == m.id) {
-            let all: Vec<&str> = QUICK.iter().chain(MORE.iter()).copied().collect();
-            let cols = 8;
-            let pick_size = vec2(8.0 + cols as f32 * 32.0, 8.0 + all.len().div_ceil(cols) as f32 * 32.0);
-            let at = pos2(rect.right() - pick_size.x, rect.top() - pick_size.y - 6.0);
-            let pr = Rect::from_min_size(at, pick_size);
-            let mut picked = None;
-            egui::Area::new(egui::Id::new(("picker", id))).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
-            ui.set_min_size(pr.size()); // the layer takes the pointer only over what it holds
-                ui.painter().rect(pr, 12.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                for (i, e) in all.iter().enumerate() {
-                    let r = Rect::from_min_size(at + vec2(4.0 + (i % cols) as f32 * 32.0, 4.0 + (i / cols) as f32 * 32.0), Vec2::splat(32.0));
-                    let resp = ui.interact(r, egui::Id::new(("pick", id, i)), Sense::click()).ds_tooltip(trf("Reagir com {emoji}", &[("emoji", e)]));
-                    if resp.hovered() {
-                        ui.painter().rect_filled(r.shrink(2.0), radius::MD, p.accent);
-                    }
-                    crate::emoji::paint(ui, Rect::from_center_size(r.center(), Vec2::splat(22.0)), e);
-                    self.hits.insert(format!("pick_{e}"), r);
-                    if resp.clicked() {
-                        picked = Some(e.to_string());
-                    }
-                }
-            });
+            let anchor = self.hits.get("tb_picker").copied().unwrap_or(rect);
+            let mut q = std::mem::take(&mut self.acts.picker_query);
+            let (picked, dismissed) = crate::composer::emoji_popover(ui.ctx(), "react_picker", anchor, &mut q, p, &mut self.hits);
+            let pr = self.hits.get("react_picker_popover").copied().unwrap_or(Rect::NOTHING);
             self.acts.picker = Some((id, pr));
             covered = covered.union(pr);
             if let Some(e) = picked {
                 self.acts.picker = None;
                 self.act("react", json!({"id": m.id, "emoji": e}), None);
+            } else if dismissed {
+                self.acts.picker = None;
+            } else {
+                self.acts.picker_query = q;
             }
         }
         // the ⋯ menu, under the bar's right end
@@ -466,7 +449,10 @@ impl App {
                 let e = e.clone();
                 self.act("react", json!({"id": m.id, "emoji": e}), None);
             }
-            Some(Bar::Picker) => self.acts.picker = if self.acts.picker.is_some() { None } else { Some((m.id, Rect::NOTHING)) },
+            Some(Bar::Picker) => {
+                self.acts.picker = if self.acts.picker.is_some() { None } else { Some((m.id, Rect::NOTHING)) };
+                self.acts.picker_query.clear();
+            }
             Some(Bar::More) => self.acts.more = if self.acts.more.is_some() { None } else { Some((m.id, Rect::NOTHING)) },
             Some(Bar::Reply) => {
                 self.acts.reply = Some(m.id);
@@ -1183,7 +1169,7 @@ pub fn probe_script(name: &str) -> Vec<Step> {
     let all = || keys(Key::A, Modifiers::COMMAND);
     match name {
         "write_react" => [hover("target"), at("tb_react_👍"), wait(3)].concat(),
-        "write_react_picker" => [hover("target"), at("tb_picker"), wait(3), at("pick_🎉"), wait(3)].concat(),
+        "write_react_picker" => [hover("target"), at("tb_picker"), wait(3), text("tada"), enter(), wait(3)].concat(),
         "write_reaction_chip" => [at("reaction_chip"), wait(3)].concat(),
         "write_reply" => [hover("target"), at("tb_reply"), wait(3), at("composer"), text("resposta do desktop"), enter(), wait(3)].concat(),
         "write_thread_start" => [hover("target"), at("tb_thread"), wait(3)].concat(),
