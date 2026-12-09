@@ -308,6 +308,8 @@ impl Probe {
             "status_menu" => Some([tap("status_pill"), wait(2)].concat()),
             // the DS dialog with its description (ds/dialog.rs), left open for the picture
             "new_room_open" => Some([tap("rail_new"), wait(3)].concat()),
+            // the sidebar's Fixados: a right click on the first pin, then Desafixar in its menu
+            "pins_unpin" => Some([tap("pins_toggle"), wait(2), vec![Step::Hover("pin_row"), Step::Secondary], wait(3), tap("pin_unpin"), wait(3)].concat()),
             "pins_panel" => Some([tap("pins_toggle"), wait(1), tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
             // Ctrl held: Tab, Tab, Shift+Tab, release → the room after the current one (switcher.rs)
             "room_switcher" => {

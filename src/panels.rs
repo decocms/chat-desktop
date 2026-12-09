@@ -40,7 +40,6 @@ enum Local {
 pub enum Side {
     People,
     Files,
-    Pins,
     /// Apps (web apps/AppsPanel): the room's apps and its connections' apps; a row opens one in the pane.
     Apps,
     Decisions,
@@ -56,6 +55,8 @@ pub enum Dialog {
     NewRoom { text: String },
     /// "Nova mensagem": who (from your rooms, or an email), then the first message.
     NewDm { query: String, to: Option<String>, text: String },
+    /// "Fixar um link" (the sidebar's Fixados +, web PinnedItems' dialog): the link and an optional name.
+    Pin { url: String, title: String },
 }
 
 pub enum FileData {
@@ -103,8 +104,6 @@ pub struct Nav {
     pub copied: Option<String>,
     /// The last write as the person that came back: its kind and its error (the bench's people verdicts).
     pub wrote: Option<(&'static str, Option<String>)>,
-    pin_url: String,
-    pin_title: String,
     pub(crate) files: HashMap<String, FileData>,
     /// A file job's bytes or decoded image, by file id, until `file_data` takes them.
     pub(crate) landed: std::sync::Arc<std::sync::Mutex<HashMap<String, Landed>>>,
@@ -156,8 +155,6 @@ impl Nav {
             status: None,
             copied: None,
             wrote: None,
-            pin_url: String::new(),
-            pin_title: String::new(),
             files: HashMap::new(),
             landed: Default::default(),
             viewer: Default::default(),
@@ -379,6 +376,15 @@ impl App {
                                             self.open_room(id);
                                         }
                                         None => self.nav.notice = Some(tr("Pedido enviado. Se a pessoa aceitar, a conversa aparece aqui.").into()),
+                                    }
+                                }
+                                // pinned: "Fixar um link" closes and the room is read again (the new pin in Fixados)
+                                "pin" => {
+                                    if matches!(self.nav.dialog, Some(Dialog::Pin { .. })) {
+                                        self.nav.dialog = None;
+                                    }
+                                    if let Some(room) = self.room_id.clone() {
+                                        self.tx.send(Cmd::Room(room)).ok();
                                     }
                                 }
                                 "invite" => {
@@ -1378,7 +1384,7 @@ impl App {
 
     // ---- the right pane ----
 
-    /// The pane beside the chat when People, Arquivos, Fixados or a file is open instead of the doc.
+    /// The pane beside the chat when People, Arquivos, Decisões, Lembretes or a file is open instead of the doc.
     pub(crate) fn side_pane(&mut self, ui: &mut egui::Ui, p: &Palette) -> bool {
         let Some(side) = self.nav.side.clone() else { return false };
         let full = ui.max_rect();
@@ -1399,7 +1405,6 @@ impl App {
             match side {
                 Side::People => self.people(ui, p),
                 Side::Files => self.files_pane(ui, p),
-                Side::Pins => self.pins_pane(ui, p),
                 Side::Apps => self.apps_pane(ui, p),
                 Side::Decisions => self.decisions_pane(ui, p),
                 Side::Reminders => self.reminders_pane(ui, p),
@@ -1447,70 +1452,6 @@ impl App {
                 }
             }
         });
-    }
-
-    /// Fixados (web PinnedItems): the room's pins (a click opens the link, or the app in the pane), Desafixar, and the
-    /// "Fixar um link" form.
-    fn pins_pane(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let Some(room) = self.room.clone() else { return };
-        pane_header(ui, tr("Fixados"), Some(room.pins.len()), p);
-        let (mut unpin, mut open_app) = (None, None);
-        for pin in &room.pins {
-            let title = pin["title"].as_str().filter(|t| !t.is_empty()).or(pin["ref"].as_str()).unwrap_or("").to_string();
-            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-            if resp.hovered() {
-                ui.painter().rect_filled(row, radius::MD, p.accent);
-            }
-            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 14.0, row.center().y), Vec2::splat(16.0)), Icon::Pin, 16.0, p.muted_fg);
-            ui.painter().text(pos2(row.left() + 32.0, row.center().y), Align2::LEFT_CENTER, &title, FontId::proportional(14.0), p.foreground);
-            let x = egui::Rect::from_center_size(pos2(row.right() - 14.0, row.center().y), Vec2::splat(24.0));
-            let xr = ui.interact(x, egui::Id::new(("unpin", pin["id"].to_string())), Sense::click()).ds_tooltip(tr("Desafixar"));
-            icons::paint(ui.painter(), x, Icon::X, 14.0, if xr.hovered() { p.foreground } else { p.muted_fg });
-            if xr.clicked() {
-                unpin = pin["id"].as_str().map(String::from);
-            } else if resp.clicked() {
-                if pin["kind"] == "app" {
-                    open_app = pin["ref"].as_str().and_then(crate::apps::pin_app);
-                } else if let Some(url) = pin["ref"].as_str().filter(|u| u.starts_with("http")) {
-                    let _ = crate::open_url(url);
-                }
-            }
-        }
-        // a pinned app opens in the pane, as the web's PinnedItems (onopenapp)
-        if let Some((conn, tool)) = open_app {
-            self.open_app_in(conn, &tool);
-        }
-        if let (Some(id), Some(room)) = (unpin, self.room_id.clone()) {
-            self.person_write("unpin", id.clone(), move |pe| pe.command(&room, json!({"t": "pin.del", "id": id})).map(|_| Value::Null));
-        }
-        if room.pins.is_empty() {
-            ui.label(RichText::new(tr("Nada fixado ainda.")).size(14.0).color(p.muted_fg));
-        }
-        ui.add_space(16.0);
-        ui.label(RichText::new(tr("Link pra fixar")).size(13.0).color(p.muted_fg));
-        let mut url = std::mem::take(&mut self.nav.pin_url);
-        let mut title = std::mem::take(&mut self.nav.pin_title);
-        let r = field(ui, &mut url, tr("Cole um link (site, repo, painel…)"), "pin_url", 1);
-        self.hits.insert("pin_url".into(), r.rect);
-        ui.add_space(6.0);
-        ui.label(RichText::new(tr("Nome (opcional)")).size(13.0).color(p.muted_fg));
-        field(ui, &mut title, "", "pin_title", 1);
-        ui.add_space(8.0);
-        let pin = button(ui, tr("Fixar"), true, p);
-        self.hits.insert("pin_submit".into(), pin.rect);
-        if pin.clicked() && !url.trim().is_empty() && !self.nav.busy {
-            if let Some(room) = self.room_id.clone() {
-                let (u, t) = (url.trim().to_string(), title.trim().to_string());
-                self.person_write("pin", u.clone(), move |pe| pe.command(&room, json!({"t": "pin.add", "kind": "link", "ref": u, "title": t})).map(|_| Value::Null));
-                url.clear();
-                title.clear();
-            }
-        }
-        self.nav.pin_url = url;
-        self.nav.pin_title = title;
-        if let Some(n) = &self.nav.notice {
-            ui.label(RichText::new(n).size(13.0).color(Color32::from_rgb(0xdf, 0x22, 0x25)));
-        }
     }
 
     /// Apps (web AppsPanel): "Esta sala" (the room's `apps/*.html`, from the full file list `files.get` asks for), then
@@ -2041,6 +1982,7 @@ impl App {
         let (title, about) = match &d {
             Dialog::NewRoom { .. } => (tr("Nova sala"), tr("Vira o título da sala e a primeira mensagem. Quem você citar é convidado, e seu agent já liga na sala.")),
             Dialog::NewDm { .. } => (tr("Nova mensagem"), ""),
+            Dialog::Pin { .. } => (tr("Fixar um link"), ""),
         };
         let modal = DsDialog::new("nav_dialog").title(title).description(about).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -2146,6 +2088,35 @@ impl App {
                         }
                     }
                 }
+                // web PinnedItems' dialog: "Link pra fixar", "Nome (opcional)", Cancelar / Fixar; Enter in a field pins
+                Dialog::Pin { url, title } => {
+                    let w = ui.available_width();
+                    crate::ds::input::label(ui, tr("Link pra fixar"));
+                    let u = crate::ds::input::Input::new(url).id(egui::Id::new("pin_url")).hint(tr("Cole um link (site, repo, painel…)")).width(w).show(ui).response;
+                    if ui.memory(|m| m.focused().is_none()) && url.is_empty() {
+                        u.request_focus();
+                    }
+                    self.hits.insert("pin_url".into(), u.rect);
+                    ui.add_space(12.0);
+                    crate::ds::input::label(ui, tr("Nome (opcional)"));
+                    let t = crate::ds::input::Input::new(title).id(egui::Id::new("pin_title")).width(w).show(ui).response;
+                    let enter = (u.lost_focus() || t.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let mut pin = enter;
+                    dialog::footer(ui, |ui| {
+                        let b = button(ui, tr("Fixar"), true, p);
+                        self.hits.insert("pin_submit".into(), b.rect);
+                        pin |= b.clicked();
+                        if button(ui, tr("Cancelar"), false, p).clicked() {
+                            close = true;
+                        }
+                    });
+                    if pin && !url.trim().is_empty() && !self.nav.busy {
+                        if let Some(room) = self.room_id.clone() {
+                            let (u, t) = (url.trim().to_string(), title.trim().to_string());
+                            self.person_write("pin", u.clone(), move |pe| pe.command(&room, json!({"t": "pin.add", "kind": "link", "ref": u, "title": t})).map(|_| Value::Null));
+                        }
+                    }
+                }
             }
             if let Some(n) = &self.nav.notice {
                 ui.add_space(8.0);
@@ -2247,6 +2218,7 @@ impl App {
             "new_room_open" => out(matches!(self.nav.dialog, Some(Dialog::NewRoom { .. })), format!("dialog: {}", self.nav.dialog.is_some())),
             "status_menu" => out(self.hits.contains_key("status_done"), format!("menu open: {}", self.hits.contains_key("status_done"))),
             "pins_panel" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("pin ")), format!("write: {:?}", self.nav.swallowed)),
+            "pins_unpin" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("unpin ")), format!("write: {:?}", self.nav.swallowed)),
             "files_panel" => {
                 let viewer = matches!(self.nav.side, Some(Side::File(_)));
                 let loaded = match &self.nav.side {
