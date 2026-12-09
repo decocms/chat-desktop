@@ -573,7 +573,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Arquivos", "Files"),
     ("Nenhum arquivo ainda.", "No files yet."),
     ("Abrir no navegador", "Open in the browser"),
-    ("Nada fixado ainda.", "Nothing pinned yet."),
     ("Esta sala", "This room"),
     ("minha", "mine"),
     ("da sala", "room's"),
