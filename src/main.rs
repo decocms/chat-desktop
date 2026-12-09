@@ -3060,7 +3060,9 @@ fn status_pill(ui: &mut egui::Ui, e: &Epic, hits: &mut Hits, p: &Palette) -> Opt
     let current = if e.status == "dismissed" { "done" } else { e.status.as_str() };
     let label = i18n::tr(STATES.iter().find(|s| s.0 == current).map_or("A fazer", |s| s.1));
     let (icon, fg, bg) = status_look(current, p);
-    let r = pill(ui, Some(icon), label, Some(Icon::ChevronDown), fg, bg, p);
+    // the tooltip names ⌘⇧E (thread_menu.rs), as the web's EpicActions
+    let hint = if current == "done" { "Reabrir thread ({keys})" } else { "Marcar como feita ({keys})" };
+    let r = pill(ui, Some(icon), label, Some(Icon::ChevronDown), fg, bg, p).ds_tooltip(i18n::tr(hint).replace("{keys}", thread_menu::done_keys()));
     hits.insert("status_pill".into(), r.rect);
     let mut act = None;
     // EpicActions: align="end", w-52, the "Status" heading text-xs muted
