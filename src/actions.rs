@@ -27,6 +27,17 @@ use std::time::{Duration, Instant};
 pub const QUICK: [&str; 8] = ["👍", "❤️", "😂", "🎉", "👀", "✅", "🙏", "🔥"];
 const PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
 
+/// The hover toolbar's height.
+const TOOLBAR_H: f32 = 36.0;
+
+/// Where the hover toolbar of a message goes (its top-right corner), given the bar's usual `anchor` over the `row` and
+/// the message list's visible rect: None once the message's top has scrolled out above the list (a tall message read
+/// from its middle shows no bar, Rafael, Dec 2026: it went over the room's top bar), and otherwise kept inside the
+/// list (a message right under the list's top edge has its bar pushed down onto it).
+pub fn toolbar_place(row: Rect, list: Rect, anchor: egui::Pos2) -> Option<egui::Pos2> {
+    (row.top() >= list.top() && list.height() >= TOOLBAR_H).then(|| pos2(anchor.x, anchor.y.min(list.bottom() - TOOLBAR_H).max(list.top())))
+}
+
 /// The room commands this module sends (an answer to one of them counts as done).
 pub const WRITES: [&str; 14] = ["msg", "react", "msg.edit", "msg.delete", "epic", "epic.del", "task.toggle", "task.add", "task.rename", "task.assign", "epic.status", "vote", "poll.close", "poll.create"];
 
@@ -296,7 +307,7 @@ impl App {
             items.push((Bar::More, tr(if copied == Some(false) { "Copiado" } else { "Mais ações" }).into()));
         }
         let n = items.len();
-        let size = vec2(4.0 + n as f32 * 30.0 + if split > 0 { 9.0 } else { 0.0 } + 2.0, 36.0);
+        let size = vec2(4.0 + n as f32 * 30.0 + if split > 0 { 9.0 } else { 0.0 } + 2.0, TOOLBAR_H);
         let rect = Rect::from_min_size(anchor - vec2(size.x, 0.0), size);
         // A scroll with the pointer over the bar: leave it out this frame, so the message list under it takes the scroll
         // (its layer on top held the pointer, and the list stopped scrolling under it).
@@ -474,6 +485,13 @@ impl App {
     /// desktop app).
     pub fn toolbar_held(&self, id: i64) -> bool {
         self.acts.picker.is_some_and(|x| x.0 == id) || self.acts.more.is_some_and(|x| x.0 == id)
+    }
+
+    /// The toolbar's popups (🙂 picker, ⋯ menu) let go of this message: its bar is gone (scrolled out of view).
+    pub fn drop_toolbar_popups(&mut self, id: i64) {
+        if self.toolbar_held(id) {
+            (self.acts.picker, self.acts.more) = (None, None);
+        }
     }
 
     /// Another room: message ids restart at 1 in each, so whatever names one by id (the toolbar's popups, the
@@ -1261,5 +1279,19 @@ mod tests {
     fn toolbar_keeps_your_other_reactions() {
         let m: Message = serde_json::from_value(json!({"id": 1, "at": "", "from": "a", "reactions": {"🔥": ["me@x"], "👍": ["me@x"], "🎉": ["b@x"]}})).unwrap();
         assert_eq!(toolbar_reactions(&m, "me@x"), ["👍", "❤️", "😂", "🔥"]);
+    }
+
+    #[test]
+    fn toolbar_shows_only_with_the_message_top_in_view() {
+        let list = Rect::from_min_max(pos2(0.0, 100.0), pos2(800.0, 700.0));
+        let row = |top: f32| Rect::from_min_max(pos2(0.0, top), pos2(800.0, top + 900.0));
+        // a tall message whose top scrolled out above the list: no bar (it went over the room's top bar)
+        assert_eq!(toolbar_place(row(40.0), list, pos2(700.0, 30.0)), None);
+        assert_eq!(toolbar_place(row(99.0), list, pos2(700.0, 89.0)), None);
+        // its top in view: the bar where it goes, or pushed down to the list's top edge, never above it
+        assert_eq!(toolbar_place(row(300.0), list, pos2(700.0, 290.0)), Some(pos2(700.0, 290.0)));
+        assert_eq!(toolbar_place(row(100.0), list, pos2(700.0, 90.0)), Some(pos2(700.0, 100.0)));
+        // a top right at the list's foot keeps the whole bar above it
+        assert_eq!(toolbar_place(row(695.0), list, pos2(700.0, 685.0)), Some(pos2(700.0, 700.0 - TOOLBAR_H)));
     }
 }

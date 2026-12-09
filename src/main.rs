@@ -6432,6 +6432,13 @@ impl App {
         let under_float = pointer.and_then(|q| ui.ctx().layer_id_at(q)).is_some_and(|l| l.order >= egui::Order::Foreground);
         let hovered = ui.rect_contains_pointer(r.rect) && !under_float;
         // no toolbar before the room has the message (an unsent row's id is negative), as the web's
+        // the bar only while the message's top is in the list's view: a tall message scrolled past its top shows none
+        // (Rafael, Dec 2026: the bar went over the room's top bar, Doc / People). It keeps its place against the
+        // text: 34 px above a follow-up's line, 16 above a name.
+        let bar_at = actions::toolbar_place(r.rect, ui.clip_rect(), pos2(r.rect.left() + row_w - 12.0, r.rect.top() + pad + if cont { -34.0 } else { -16.0 }));
+        if bar_at.is_none() {
+            self.drop_toolbar_popups(m.id);
+        }
         if (hovered || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) && m.id > 0 {
             // the jump's highlight wins over the hover's grey while it shows
             if flash.is_none_or(|a| a < 0.05) {
@@ -6441,11 +6448,13 @@ impl App {
                 let col = egui::Rect::from_min_size(r.rect.left_top() + vec2(0.0, pad), vec2(64.0, 24.0));
                 ui.painter().text(col.center(), egui::Align2::CENTER_CENTER, &hhmm, FontId::proportional(12.0), p.muted_fg);
             }
-            // the bar keeps its place against the text: 34 px above a follow-up's line, 16 above a name
-            let anchor = pos2(r.rect.left() + row_w - 12.0, r.rect.top() + pad + if cont { -34.0 } else { -16.0 });
-            let bar = self.message_toolbar(ui, room, m, anchor, &copy.unwrap_or_default(), p);
-            self.toolbar = Some((m.id, bar));
-            self.hits.insert("msg_toolbar".into(), self.toolbar.map_or(egui::Rect::NOTHING, |t| t.1));
+            if let Some(anchor) = bar_at {
+                let bar = self.message_toolbar(ui, room, m, anchor, &copy.unwrap_or_default(), p);
+                self.toolbar = Some((m.id, bar));
+                self.hits.insert("msg_toolbar".into(), bar);
+            } else if self.toolbar.is_some_and(|t| t.0 == m.id) {
+                self.toolbar = None;
+            }
         } else if self.toolbar.is_some_and(|t| t.0 == m.id) {
             self.toolbar = None;
         }
