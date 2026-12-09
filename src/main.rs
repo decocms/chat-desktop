@@ -18,6 +18,8 @@ mod composer;
 mod doc_edit;
 mod ds;
 mod emoji;
+#[cfg(target_os = "macos")]
+mod emoji_apple;
 mod files;
 mod fileview;
 mod folders;
@@ -2161,7 +2163,7 @@ impl App {
     }
 
     /// `DECO_COMPOSER_DEMO` (scripted runs, screenshots): `sending` / `failed` put an unsent message in the open thread,
-    /// `limit` sends a 4001-character draft (the length error). Once, after the room loaded.
+    /// `limit` sends a 4001-character draft (the length error), `emoji` opens the emoji picker. Once, after the room loaded.
     fn composer_demo(&mut self) {
         static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let Some(demo) = std::env::var("DECO_COMPOSER_DEMO").ok().filter(|_| !cache_on()) else { return };
@@ -2183,6 +2185,10 @@ impl App {
             if demo == "orphan-review" {
                 self.comp.review = Some(("5e0000ff".into(), String::new()));
             }
+        }
+        // the composer's emoji picker open (pictures of the emoji)
+        if demo == "emoji" {
+            self.comp.picker = Some(String::new());
         }
         if demo == "attach-failed" {
             self.comp.seed_failed(&room, "notas.txt", "Failed to fetch"); // the web's words for a dropped upload

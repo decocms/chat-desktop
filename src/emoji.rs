@@ -1,7 +1,9 @@
-//! Colour emoji: egui's fonts draw emoji in monochrome, so every emoji is a Twemoji 72×72 PNG (CC-BY 4.0,
-//! assets/emoji/LICENSE.txt; all of Twemoji packed in assets/emoji/twemoji.bin by scripts/twemoji.sh), drawn as
-//! an image: the picker, suggestions and reactions directly (`paint`), and all text through `install`'s end-of-pass
-//! hook, which swaps each emoji glyph of every painted galley for its image.
+//! Colour emoji: egui's fonts draw emoji in monochrome, so every emoji is drawn as an image: on macOS Apple's, drawn by
+//! the system's Apple Color Emoji at the size shown (`emoji_apple`, as a Mac browser shows the web), elsewhere (and for
+//! what that font doesn't draw) a Twemoji 72×72 PNG (CC-BY 4.0, assets/emoji/LICENSE.txt; all of Twemoji packed in
+//! assets/emoji/twemoji.bin by scripts/twemoji.sh). Twemoji's names are also the list of sequences an emoji can be.
+//! The picker, suggestions and reactions paint them directly (`paint`), and all text goes through `install`'s
+//! end-of-pass hook, which swaps each emoji glyph of every painted galley for its image.
 
 use egui::epaint::{Shape, TextShape};
 use egui::layers::ShapeIdx;
@@ -155,10 +157,12 @@ pub fn png(emoji: &str) -> Option<&'static [u8]> {
     whole(emoji).map(|id| set().pngs[id as usize])
 }
 
-/// Twemoji, indexed: codepoints → id, id → PNG.
+/// Twemoji, indexed: codepoints → id, id → PNG and codepoints.
 struct Set {
     ids: HashMap<Vec<u32>, u32>,
     pngs: Vec<&'static [u8]>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    cps: Vec<Vec<u32>>,
     longest: usize,
 }
 
@@ -168,7 +172,7 @@ fn set() -> &'static Set {
         static BLOB: &[u8] = include_bytes!("../assets/emoji/twemoji.bin");
         let n = u32::from_le_bytes(BLOB[..4].try_into().unwrap()) as usize;
         let (index, mut data) = (std::str::from_utf8(&BLOB[4..4 + n]).unwrap_or(""), &BLOB[4 + n..]);
-        let mut s = Set { ids: HashMap::new(), pngs: vec![], longest: 0 };
+        let mut s = Set { ids: HashMap::new(), pngs: vec![], cps: vec![], longest: 0 };
         for line in index.lines() {
             let Some((name, len)) = line.split_once(' ') else { continue };
             let Ok(len) = len.parse::<usize>() else { continue };
@@ -176,8 +180,9 @@ fn set() -> &'static Set {
             data = rest;
             let cps: Vec<u32> = name.split('-').filter_map(|h| u32::from_str_radix(h, 16).ok()).collect();
             s.longest = s.longest.max(cps.len());
-            s.ids.insert(cps, s.pngs.len() as u32);
+            s.ids.insert(cps.clone(), s.pngs.len() as u32);
             s.pngs.push(png);
+            s.cps.push(cps);
         }
         s
     })
@@ -451,27 +456,80 @@ pub fn decode_max(bytes: &[u8], max: u32) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
 }
 
-static TEXTURES: Mutex<Option<HashMap<u32, TextureHandle>>> = Mutex::new(None);
+/// Textures by (emoji id, pixel size): Apple's one per size bucket drawn, Twemoji's one (size 0) for all.
+static TEXTURES: Mutex<Option<HashMap<(u32, u16), TextureHandle>>> = Mutex::new(None);
 
-/// The emoji's texture, decoded on first use (mipmapped: 72 px drawn at 14 to 44 px).
-fn texture(ctx: &Context, id: u32) -> Option<TextureId> {
+/// The pixel sizes Apple's emoji are drawn at (Apple Color Emoji's own bitmap sizes, so mostly no rescale): the
+/// smallest that covers `px`, mipmaps take it down from there.
+#[cfg(target_os = "macos")]
+const BUCKETS: [u16; 6] = [32, 40, 48, 64, 96, 160];
+
+#[cfg(target_os = "macos")]
+fn bucket(px: f32) -> u16 {
+    BUCKETS.into_iter().find(|&b| b as f32 >= px).unwrap_or(BUCKETS[BUCKETS.len() - 1])
+}
+
+/// Apple Color Emoji's image of emoji `id` at `px`: its codepoints as Twemoji names them, else with U+FE0F after each
+/// part (fully qualified: 1 FE0F 20E3, 🏳 FE0F 200D 🌈), whichever the font draws as one glyph.
+#[cfg(target_os = "macos")]
+fn apple(id: u32, px: u16) -> Option<ColorImage> {
+    let cps = &set().cps[id as usize];
+    let text: String = cps.iter().filter_map(|&c| char::from_u32(c)).collect();
+    crate::emoji_apple::raster(&text, px as usize).or_else(|| {
+        let mut q = String::new();
+        for (k, &c) in cps.iter().enumerate() {
+            q.extend(char::from_u32(c));
+            let part = !matches!(c, 0x200D | 0xFE0F | 0x20E3 | 0x1F3FB..=0x1F3FF | 0x1F1E6..=0x1F1FF | 0xE0020..=0xE007F);
+            if part && cps.get(k + 1) != Some(&0xFE0F) {
+                q.push('\u{fe0f}');
+            }
+        }
+        (q != text).then(|| crate::emoji_apple::raster(&q, px as usize)).flatten()
+    })
+}
+
+/// The emoji's texture for an image `px` physical pixels wide, made on first use: Apple's on macOS (cached per size
+/// bucket), else Twemoji's 72 px (mipmapped: drawn at 14 to 44 px).
+fn texture(ctx: &Context, id: u32, px: f32) -> Option<TextureId> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = px;
     let mut t = TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
     let map = t.get_or_insert_with(HashMap::new);
-    if let Some(h) = map.get(&id) {
+    #[cfg(target_os = "macos")]
+    {
+        let b = bucket(px);
+        if let Some(h) = map.get(&(id, b)) {
+            return Some(h.id());
+        }
+        // what Apple's font doesn't draw (or no font) is remembered as Twemoji's, size 0
+        if !map.contains_key(&(id, 0)) {
+            if let Some(img) = apple(id, b) {
+                let h = ctx.load_texture(format!("emoji-{id}-{b}"), img, opts());
+                let tid = h.id();
+                map.insert((id, b), h);
+                return Some(tid);
+            }
+        }
+    }
+    if let Some(h) = map.get(&(id, 0)) {
         return Some(h.id());
     }
-    let opts = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
-    let h = ctx.load_texture(format!("emoji-{id}"), decode(set().pngs[id as usize])?, opts);
+    let h = ctx.load_texture(format!("emoji-{id}"), decode(set().pngs[id as usize])?, opts());
     let tid = h.id();
-    map.insert(id, h);
+    map.insert((id, 0), h);
     Some(tid)
+}
+
+fn opts() -> TextureOptions {
+    TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR }
 }
 
 const UV: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 
 /// Paints the emoji in `rect` (colour when Twemoji has it, else the font's glyph).
 pub fn paint(ui: &Ui, rect: Rect, emoji: &str) {
-    match whole(emoji).and_then(|id| texture(ui.ctx(), id)) {
+    let px = rect.width() * ui.ctx().pixels_per_point();
+    match whole(emoji).and_then(|id| texture(ui.ctx(), id, px)) {
         Some(t) => {
             ui.painter().image(t, rect, UV, Color32::WHITE);
         }
@@ -591,8 +649,9 @@ fn colour(ctx: &Context, shape: &mut Shape, cache: &mut Cache) {
             };
             let Some((galley, images)) = swapped else { return };
             let tint = Color32::WHITE.gamma_multiply(text.opacity_factor);
+            let ppp = ctx.pixels_per_point();
             let mut shapes = vec![Shape::Text(TextShape { galley, ..text.clone() })];
-            shapes.extend(images.iter().filter_map(|&(r, id)| Some(Shape::image(texture(ctx, id)?, r.translate(text.pos.to_vec2()), UV, tint))));
+            shapes.extend(images.iter().filter_map(|&(r, id)| Some(Shape::image(texture(ctx, id, r.width() * ppp)?, r.translate(text.pos.to_vec2()), UV, tint))));
             *shape = Shape::Vec(shapes);
         }
         _ => {}
@@ -717,6 +776,32 @@ mod tests {
         let got: Vec<u32> = runs(&chars).into_iter().map(|(_, _, id)| id).collect();
         let want = ["1f9b8", "1fae0", "1f680", "1f44d-1f3fd", "1f468-200d-1f469-200d-1f467", "1f1e7-1f1f7", "31-20e3", "2764", "23f0"];
         assert_eq!(got, want.map(id)); // the UI's text symbols (↗ ▶ ☑ © ✓) stay text
+    }
+
+    /// macOS: the picker's emoji (and text's sequences) come from Apple Color Emoji, at the size bucket drawn.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apple_draws_the_catalog() {
+        if crate::emoji_apple::raster("😀", 32).is_none() {
+            return; // no Apple Color Emoji here: Twemoji for all
+        }
+        assert_eq!((bucket(15.4), bucket(31.0), bucket(33.0), bucket(88.0), bucket(500.0)), (32, 32, 40, 96, 160));
+        let t = std::time::Instant::now();
+        let all = catalog();
+        let missing: Vec<&str> = all.iter().filter(|i| whole(&i.emoji).and_then(|id| apple(id, 32)).is_none()).map(|i| i.emoji.as_str()).collect();
+        eprintln!("{} of {} from Apple in {:?}; Twemoji for {:?}", all.len() - missing.len(), all.len(), t.elapsed(), missing);
+        // a macOS a few years old lacks the newest few; nearly all are Apple's
+        assert!(missing.len() * 20 < all.len(), "{} missing", missing.len());
+        for e in ["👍", "👍🏽", "👨‍👩‍👧", "🇧🇷", "1️⃣", "❤", "🏳️‍🌈", "#️⃣"] {
+            assert!(apple(whole(e).unwrap(), 32).is_some(), "{e}");
+        }
+        // the texture is Apple's, per size: two buckets are two textures, the same bucket is one
+        let ctx = Context::default();
+        let id = whole("🚀").unwrap();
+        let (a, b, c) = (texture(&ctx, id, 30.0), texture(&ctx, id, 31.0), texture(&ctx, id, 90.0));
+        assert!(a.is_some() && a == b && a != c);
+        let map = TEXTURES.lock().unwrap();
+        assert!(map.as_ref().unwrap().contains_key(&(id, 32)) && map.as_ref().unwrap().contains_key(&(id, 96)));
     }
 
     /// One frame with `text` in a 14 pt label, through `install`: the shapes drawn.
