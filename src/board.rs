@@ -55,7 +55,7 @@ pub fn file_name(name: &str) -> String {
     n.replace(['/', '\\'], "-")
 }
 
-fn empty(ui: &mut egui::Ui, title: &str, text: &str, p: &Palette) {
+pub(crate) fn empty(ui: &mut egui::Ui, title: &str, text: &str, p: &Palette) {
     ui.add_space(24.0);
     ui.vertical_centered(|ui| {
         ui.label(

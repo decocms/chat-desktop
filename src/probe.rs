@@ -315,6 +315,8 @@ impl Probe {
             // question; a pinned app's row in the sidebar opens it
             "write_app_post" => hits.contains_key("app_ready").then(|| [tap("app_allow"), wait(30)].concat()),
             "app_pin_opens" => hits.contains_key("pin_app").then(|| [tap("pin_app"), wait(30)].concat()),
+            // Apps: the top bar's button, then the room app's row once the list has it
+            "apps_panel" => Some([tap("apps_button"), wait(3), tap("room_app"), wait(30)].concat()),
             "write_rail_folder" => script.clone().map(|s| [steps(s), wait(10)].concat()),
             // call_ui.rs: the sidebar's "Entrar na call" once the web is in the call; the rest is the call's own driver
             "write_call_audio" => hits.contains_key("call_join").then(|| [tap("call_join"), wait(3)].concat()),
