@@ -163,14 +163,18 @@ pub struct Composer {
     pub send_when_ready: Option<(String, u64)>,
 }
 
-/// The web's accepted types (shared/composition.ts FILE_TYPES), from the extension like normalizeFile.
-pub fn mime_for(name: &str) -> Option<&'static str> {
-    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-    Some(match ext.as_str() {
+/// The type a file goes up with, from its extension (the web's normalizeFile + uploadType, shared/composition.ts):
+/// any file goes. What the app shows inline keeps its type; a work format (office, OpenDocument, iWork, zip, RTF, SVG,
+/// HEIC) its own type, which the room serves only as a download; other text is text/plain; the rest is
+/// application/octet-stream (a download too).
+pub fn mime_for(name: &str) -> &'static str {
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "gif" => "image/gif",
+        "avif" => "image/avif",
         "pdf" => "application/pdf",
         "html" | "htm" => "text/html",
         "md" => "text/markdown",
@@ -183,14 +187,33 @@ pub fn mime_for(name: &str) -> Option<&'static str> {
         "ogg" | "oga" | "opus" => "audio/ogg",
         "webm" => "audio/webm",
         "flac" => "audio/flac",
-        _ => return None,
-    })
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "doc" => "application/msword",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "xls" => "application/vnd.ms-excel",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "odp" => "application/vnd.oasis.opendocument.presentation",
+        "rtf" => "application/rtf",
+        "zip" => "application/zip",
+        "key" => "application/vnd.apple.keynote",
+        "numbers" => "application/vnd.apple.numbers",
+        "pages" => "application/vnd.apple.pages",
+        "svg" => "image/svg+xml",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "har" | "json" | "jsonl" | "ndjson" | "log" | "yaml" | "yml" | "xml" | "toml" | "ini" | "cfg" | "conf" | "tsv" | "sql" | "diff" | "patch" | "markdown" => "text/plain",
+        _ => "application/octet-stream",
+    }
 }
 
-/// model.ts fileIssue: "type" (not an accepted type), "size" (over 10 MB, 50 MB for audio) or "empty".
+/// model.ts fileIssue: "size" (over 10 MB, 50 MB for audio) or "empty". Any type goes.
 pub fn file_issue(name: &str, len: usize) -> Option<&'static str> {
-    let Some(mime) = mime_for(name) else { return Some("type") };
-    let max = if mime.starts_with("audio/") { MAX_AUDIO_BYTES } else { MAX_BYTES };
+    let max = if mime_for(name).starts_with("audio/") { MAX_AUDIO_BYTES } else { MAX_BYTES };
     if len > max {
         Some("size")
     } else if len == 0 {
@@ -543,8 +566,8 @@ impl Composer {
         for f in self.parked.get(&key).into_iter().flatten() {
             let (ty, size, phase) = match &f.state {
                 Up::Ready(m) => (m["type"].as_str().unwrap_or("").to_string(), m["size"].as_u64().unwrap_or(0), "ready"),
-                Up::Uploading => (mime_for(&f.name).unwrap_or("").to_string(), 0, "uploading"),
-                Up::Failed(_) => (mime_for(&f.name).unwrap_or("").to_string(), 0, "error"),
+                Up::Uploading => (mime_for(&f.name).to_string(), 0, "uploading"),
+                Up::Failed(_) => (mime_for(&f.name).to_string(), 0, "error"),
             };
             parts.push(format!("{} ({ty}, {size} bytes; {phase})", f.name));
         }
@@ -652,7 +675,7 @@ impl Composer {
             self.error = Some(crate::outbox::error_text(&format!("file-{issue}: {name}")));
             return;
         }
-        let Some(mime) = mime_for(&name) else { return };
+        let mime = mime_for(&name);
         self.error = None;
         self.next += 1;
         let id = self.next;
@@ -677,7 +700,7 @@ impl Composer {
             self.error = Some(crate::outbox::error_text(&format!("file-{issue}: {name}")));
             return false;
         }
-        let mime = mime_for(&name).unwrap_or("text/markdown");
+        let mime = mime_for(&name);
         let bytes = bytes::Bytes::from(bytes); // shared with the card's copy for "Tentar novamente", not copied
         let id = self.push_uploading(room, name.clone(), mime, bytes.clone());
         upload(jobs, id, room, name, mime, bytes);
@@ -718,7 +741,7 @@ impl Composer {
     /// A card whose upload failed (scripted runs: `DECO_COMPOSER_DEMO=attach-failed`).
     pub fn seed_failed(&mut self, room: &str, name: &str, error: &str) {
         self.next += 1;
-        let source = Some((room.to_string(), mime_for(name).unwrap_or("text/plain"), bytes::Bytes::from_static(b"oi")));
+        let source = Some((room.to_string(), mime_for(name), bytes::Bytes::from_static(b"oi")));
         self.files.push(Attachment { id: self.next, name: name.into(), state: Up::Failed(error.into()), thumb: None, source });
     }
 
@@ -2257,10 +2280,19 @@ mod tests {
         let mut s = "oi @jo".to_string();
         assert_eq!(splice(&mut s, 3, 6, "@joao "), 9);
         assert_eq!(s, "oi @joao ");
-        assert_eq!(mime_for("Print 1.PNG"), Some("image/png"));
-        assert_eq!(mime_for("x.exe"), None);
+        assert_eq!(mime_for("Print 1.PNG"), "image/png");
+        assert_eq!(mime_for("x.exe"), "application/octet-stream");
+        assert_eq!(mime_for("Site Carrier_Case Mercado Livre_revMarCom.docx"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        assert_eq!(mime_for("plano.XLSX"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        assert_eq!(mime_for("deck.key"), "application/vnd.apple.keynote");
+        assert_eq!(mime_for("logo.svg"), "image/svg+xml");
+        assert_eq!(mime_for("clip.mov"), "video/quicktime");
+        assert_eq!(mime_for("dados.yaml"), "text/plain");
+        assert_eq!(mime_for("sem-extensao"), "application/octet-stream");
         assert_eq!(fold("João"), "joao");
-        assert_eq!(file_issue("a.exe", 3), Some("type"));
+        assert_eq!(file_issue("a.exe", 3), None); // any type goes
+        assert_eq!(file_issue("a.docx", 3), None);
+        assert_eq!(file_issue("a.mp4", MAX_BYTES + 1), Some("size")); // video keeps the 10 MB limit
         assert_eq!(file_issue("a.png", 0), Some("empty"));
         assert_eq!(file_issue("a.png", MAX_BYTES + 1), Some("size"));
         assert_eq!(file_issue("a.mp3", MAX_BYTES + 1), None);
@@ -2466,7 +2498,7 @@ mod tests {
         let long = format!("# Título\n\n{}ç", "a".repeat(crate::outbox::TEXT_LIMIT));
         let (name, bytes) = long_text_file(&long).expect("over the limit");
         assert_eq!(name, tr("mensagem.md"));
-        assert_eq!((mime_for(&name), String::from_utf8(bytes).unwrap()), (Some("text/markdown"), long.clone()));
+        assert_eq!((mime_for(&name), String::from_utf8(bytes).unwrap()), ("text/markdown", long.clone()));
         assert_eq!(file_issue(&name, long.len()), None, "an accepted type and size");
         // counted in characters, as the web: 4000 accented letters fit
         assert!(long_text_file(&"é".repeat(crate::outbox::TEXT_LIMIT)).is_none());

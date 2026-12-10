@@ -207,7 +207,8 @@ impl Probe {
         // Composer and navigation checks: steps that click targets as they appear.
         let flow: Option<Vec<Step>> = match self.name.as_str() {
             "composer_attach" => {
-                self.drop = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/emoji/1f44d.png").into());
+                // DECO_PROBE_DROP=<path> drops another file (a .docx: the card of a type the app can't preview)
+                self.drop = Some(std::env::var_os("DECO_PROBE_DROP").map_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/assets/emoji/1f44d.png").into(), Into::into));
                 Some(wait(3))
             }
             "composer_emoji_picker" => Some([tap("emoji_button"), wait(3), tap("emoji_first"), wait(3)].concat()),

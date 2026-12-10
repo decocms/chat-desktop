@@ -41,7 +41,6 @@ const TABLE: &[(&str, &str)] = &[
     ("A mensagem está vazia.", "The message is empty."),
     ("O tópico não está mais disponível. Seu rascunho foi mantido.", "The thread is no longer available. Your draft was kept."),
     ("Não enviei: parece {reason}. Segredo não entra na sala, nem pra você nem pros agents. Manda por um canal seguro.", "Not sent: it looks like {reason}. Secrets don't go in the room, not for you nor for the agents. Send it through a safe channel."),
-    ("só imagens (png, jpg, webp, gif), PDF, HTML, Markdown, .txt, .csv e áudio.", "only images (png, jpg, webp, gif), PDF, HTML, Markdown, .txt, .csv and audio."),
     ("Arquivo maior que o limite: 10MB, ou 50MB para áudio.", "File over the limit: 10MB, or 50MB for audio."),
     ("Arquivo vazio.", "Empty file."),
     ("Rascunhos de conversas removidas", "Drafts of removed conversations"),
