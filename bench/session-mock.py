@@ -13,7 +13,8 @@ mode inbox  : the person's token is good too: /api/me and /api/inbox carry the P
 mode groups : the person's token is good: /api/me has rooms, DMs and two private group conversations (decocms/chat#1094:
               `group: 1`, `dm: 0`) mixed by their newest line, and `archived_dms`; room.get answers each with its own
               members; POST /api/groups logs its emails and answers {id, invited} (400 under two people), and the new
-              group joins /api/me, for bench/groups.sh.
+              group joins /api/me, for bench/groups.sh. GET /api/books/<id>/search answers a conversation's search
+              (older lines than room.get loads, three a page) and logs it, for bench/dm-search.sh.
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
@@ -110,7 +111,7 @@ class H(BaseHTTPRequestHandler):
                 members = book["members"].split(",") if book else ["ana@example.test"]
                 said = [(m, line) for m, line in zip(members[1:] + members[:1], ["Oi, gente! Bora alinhar a entrega?", "Eu topo, amanhã às 10?", "Fechado."])]
                 result = {"t": "state", "me": "ana@example.test", "book": {"title": book["title"] if book else room, "owner": members[0]},
-                          "messages": [{"id": i + 1, "thread": "main", "author": who, "ts": now - (3 - i) * 60000, "text": text}
+                          "messages": [{"id": 21 + i, "thread": "main", "author": who, "ts": now - (3 - i) * 60000, "text": text}
                                        for i, (who, text) in enumerate(said)],
                           "epics": [], "members": members, "names": NAMES, "online": ["ana@example.test"], "doc": ""}
             elif method == "room.get":
@@ -159,6 +160,8 @@ class H(BaseHTTPRequestHandler):
             return
         if mode == "groups" and self.path.startswith("/api/inbox"):
             return self.send(200, {"waits": [], "mentions": [], "tasks": [], "threads": []})
+        if mode == "groups" and self.path.startswith("/api/books/") and "/search" in self.path:
+            return self.send(200, conversation_search(self.path))
         if mode == "groups" and self.path.startswith("/api/me"):
             with lock:
                 return self.send(200, GROUPS_ME)
@@ -247,6 +250,31 @@ def group_book(gid, title, members, ago_min, human=0, read=0, by=None, text=""):
     return {"id": gid, "title": title, "group": 1, "dm": 0, "members": ",".join(members), "owner": members[0],
             "created_at": 1, "updated_at": now - int(ago_min * 60000), "last_human_id": human, "last_agent_id": 0,
             "read_id": read, "last_by": by or "", "last_by_name": NAMES.get(by or "", ""), "last_text": text}
+
+
+def conversation_search(path):
+    """GET /api/books/<id>/search?q=&from=&before= for mode groups (shared/schemas.ts RoomSearchResult): the room's
+    older lines (ids 1..20, not loaded by room.get) and its three loaded ones (21..23), newest first, three a page."""
+    from urllib.parse import urlsplit, unquote
+    parts = urlsplit(path)
+    room = unquote(parts.path.split("/")[3])
+    query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+    q, who, before = query.get("q", "").lower(), query.get("from", ""), int(query.get("before", "0") or 0)
+    with lock:
+        book = next((b for b in GROUPS_ME["books"] if b["id"] == room), None)
+    members = book["members"].split(",") if book else ["ana@example.test"]
+    now = int(time.time() * 1000)
+    older = {4: "Quem fecha a entrega do app?", 9: "Mandei o checklist da entrega no doc", 12: "Bom dia!",
+             15: "A entrega passou pra sexta", 18: "Revisei a entrega de ontem, tudo certo"}
+    lines = [(i, members[i % len(members)], older.get(i, "ok"), now - (24 - i) * 3600000) for i in range(1, 21)]
+    said = ["Oi, gente! Bora alinhar a entrega?", "Eu topo, amanhã às 10?", "Fechado."]
+    lines += [(21 + i, who_, text, now - (3 - i) * 60000) for i, (who_, text) in enumerate(zip(members[1:] + members[:1], said))]
+    hits = [(i, a, t, ts) for i, a, t, ts in reversed(lines)
+            if (not before or i < before) and (not who or a == who) and all(w in t.lower() for w in q.split() if len(w) > 1)]
+    log(f"SEARCH {room} q={q} from={who} before={before} -> {len(hits)}")
+    page = hits[:3]
+    return {"messages": [{"id": i, "thread": "main", "topic": None, "author": a, "by_agent": False, "via": None, "ts": ts,
+                          "files": [], "snippet": t} for i, a, t, ts in page], "more": len(hits) > 3}
 
 
 def groups_me():

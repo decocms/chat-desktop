@@ -515,6 +515,18 @@ In this repo:
   two or more: "Criar grupo com N pessoas" (or Enter in the empty field) → `POST /api/groups {emails}` as the person,
   the new group listed from its chips until /api/me has it (`made_group`) and opened. `bench/groups.sh [light|dark]`
   (session-mock.py `groups`): shots of the list, an open group, one and two chips, and a real POST checked in the log.
+- Conversation search (`src/convo_search.rs`, web chat/RoomSearchField + RoomSearch + roomSearch.ts): a DM's and a
+  group's top bar ends with "Buscar na conversa" before the tabs (w-44, 240 focused, 256 with a person; the bar's fit
+  counts it), a person filter (user-01, "Filtrar por pessoa": the members, you first; the pick is a chip, Backspace in
+  the empty field takes it out) and × "Limpar busca"; Esc clears and leaves the field. Two letters or a person open the
+  right pane's `Side::Search` (clearing gives back the pane open before, `pane_step` = web searchPaneStep): "N
+  resultados" / "N+ resultados", the loaded matches merged with `GET /api/books/<id>/search?q=&from=&before=` (as the
+  person, saved session only, 300 ms after typing; `mergeHits`), words marked (brand/30), "Mostrar mais", "Nada
+  encontrado nesta sala"; a click jumps (jump.rs). The search is its conversation's: `swap_room` ends it and its pane.
+  Not live: loaded matches only. Rooms keep theirs in the sidebar inbox. Divergence: the person list has no search
+  field and no faces (ds::menu rows). `bench/dm-search.sh [light|dark]` (session-mock.py `groups` answers the search):
+  shots of the bar, results, Mostrar mais, the people list, a person, nothing found, a jump and Esc; the searches
+  checked in the mock's log.
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): a room's main thread shows no name (web `mainNoName`: the room's name is in the sidebar's top row); a thread
   ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill, 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
   Doc (d/n) and Equipe ("Team") as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge

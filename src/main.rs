@@ -15,6 +15,7 @@ mod chart;
 mod company;
 mod cube;
 mod composer;
+mod convo_search;
 mod doc_edit;
 mod ds;
 mod emoji;
@@ -716,6 +717,8 @@ struct App {
     draft: String,
     /// The room sidebar's search (InboxList): filters the inbox's threads only, never the chat's messages.
     inbox_query: String,
+    /// A DM's or a group's search (convo_search.rs): the top bar's field and the Search pane.
+    csearch: convo_search::Search,
     show_doc: bool,
     error: Option<String>,
     /// The room that refused you (`Ev::NoAccess`), until it opens or another room does.
@@ -1040,6 +1043,7 @@ impl App {
             view,
             draft: String::new(),
             inbox_query: String::new(),
+            csearch: Default::default(),
             show_doc: std::env::var("DECO_DOC").as_deref() != Ok("0"),
             error: None,
             no_access: None,
@@ -1284,6 +1288,8 @@ impl App {
         // the inbox's search is this room's: another room or a DM starts without it
         self.inbox_query.clear();
         self.inbox_search = false;
+        // and a conversation's search, with its pane
+        self.convo_search_end();
         self.forget_room_messages();
         self.forget_room_files();
         // and a jump or its highlight: ids restart in each room, so either would land on another message there
@@ -5241,7 +5247,10 @@ impl App {
                     // the room's call: "Iniciar chamada" after the tabs, the green phone before them (CallControls)
                     let peer_name = peer.as_ref().map(|_| room_title.split_whitespace().next().unwrap_or("").to_string());
                     self.call_start_button(ui, peer_name.as_deref(), p);
-                    let fixed = left_min + browser.as_ref().filter(|_| !conversation).map_or(0.0, |_| tab_width(ui, i18n::tr("Browser"), None) + 4.0) + self.call_controls_w(ui);
+                    let fixed = left_min
+                        + browser.as_ref().filter(|_| !conversation).map_or(0.0, |_| tab_width(ui, i18n::tr("Browser"), None) + 4.0)
+                        + if conversation { self.convo_search_w(ui.ctx()) } else { 0.0 }
+                        + self.call_controls_w(ui);
                     let fit = fit_bar(&widths, ui.available_width() - fixed, 32.0);
                     let mut clicked = None;
                     let more: Vec<_> = buttons.iter().zip(&fit).filter(|(_, f)| **f == Fit::More).map(|(b, _)| b).collect();
@@ -5285,6 +5294,11 @@ impl App {
                             self.show_doc = true;
                         }
                         None => {}
+                    }
+                    // a DM's or a group's search, before the tabs (web RoomHeader: "a DM (no inbox) keeps it here, at
+                    // the bar's end"); a room's is in its sidebar inbox
+                    if conversation {
+                        self.convo_search_field(ui, p);
                     }
                     // Browser: only while the agent browser is open on this computer (agent_browser.rs), a green dot
                     // on its globe while an agent drives it.
