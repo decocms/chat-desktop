@@ -174,6 +174,13 @@ pub struct Button {
     min_width: f32,
     full_width: bool,
     pin: Option<Pin>,
+    /// `h-auto min-h-*`: at least this tall, and the label wraps to the width there is (a message's pill).
+    min_height: f32,
+    wrap: bool,
+    /// A stable id instead of the next auto id (a choice that grows a ✓ between press and release).
+    id: Option<egui::Id>,
+    /// No longer a button (an answered question): no click, no hover, no pointer; not dimmed as disabled.
+    passive: bool,
 }
 
 impl Button {
@@ -195,7 +202,21 @@ impl Button {
             min_width: 0.0,
             full_width: false,
             pin: None,
+            min_height: 0.0,
+            wrap: false,
+            id: None,
+            passive: false,
         }
+    }
+
+    /// The pill of every button inside a message (a card's buttons and links, an agent's choices, a permission's
+    /// Aprovar/Negar), as the web's chat-interactive/pill.ts: `outline` (the DS secondary), size sm (px 12, gap 6,
+    /// 14/20 at 500), `h-auto min-h-8 py-1.5`: 32 tall, a long label wraps inside it instead of past the message.
+    pub fn in_message(label: impl Into<String>) -> Self {
+        let mut b = Button::new(label).variant(Variant::Outline).size(Size::Sm);
+        b.min_height = MESSAGE_HEIGHT;
+        b.wrap = true;
+        b
     }
 
     /// The web's IconButton: `icon` alone, `ghost`, `icon-sm` (28, a circle); `label` is the tooltip (top) and the
@@ -287,6 +308,17 @@ impl Button {
         self
     }
 
+    pub fn id(mut self, id: egui::Id) -> Self {
+        self.id = Some(id);
+        self
+    }
+
+    /// Shown as it was, but no longer a button: no click, no hover.
+    pub fn passive(mut self, on: bool) -> Self {
+        self.passive = on;
+        self
+    }
+
     /// Draw it in `pin`'s state (the gallery).
     pub fn pin(mut self, pin: Pin) -> Self {
         self.pin = Some(pin);
@@ -296,10 +328,15 @@ impl Button {
     fn galley(&self, ui: &Ui, color: Color32) -> Arc<Galley> {
         let t = self.size.text();
         let w = if self.variant == Variant::Menu { weight::REGULAR } else { weight::MEDIUM };
-        let job = LayoutJob::single_section(
+        let mut job = LayoutJob::single_section(
             self.label.clone(),
             TextFormat { font_id: font(t.size, w), color, line_height: Some(t.line_height), extra_letter_spacing: t.tracking_em * t.size, ..Default::default() },
         );
+        if self.wrap {
+            let icons = self.icon.iter().chain(self.trailing.iter()).count() as f32 * (ICON + self.size.gap());
+            let has_icon = self.icon.is_some() || self.trailing.is_some();
+            job.wrap.max_width = (ui.available_width() - 2.0 * self.size.pad(has_icon) - icons).max(ICON);
+        }
         ui.painter().layout_job(job)
     }
 
@@ -315,6 +352,8 @@ impl Button {
         for _ in self.icon.iter().chain(self.trailing.iter()) {
             w += ICON + self.size.gap();
         }
+        // `h-auto min-h-*`: the line's own padding (py) around however many lines the label takes
+        let h = if self.min_height > 0.0 { h.max(self.min_height).max(g.size().y + self.min_height - self.size.text().line_height) } else { h };
         vec2(w.ceil().max(self.min_width), h)
     }
 
@@ -325,14 +364,23 @@ impl Button {
         if self.full_width {
             size.x = size.x.max(ui.available_width());
         }
-        let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
+        // laid out before the allocation: a wrapped label wraps at the width there was, not what is left after it
+        let label_galley = self.galley(ui, Color32::PLACEHOLDER);
+        let sense = if enabled && !self.passive { Sense::click() } else { Sense::hover() };
+        let (rect, resp) = match self.id {
+            Some(id) => {
+                let (_, rect) = ui.allocate_space(size);
+                (rect, ui.interact(rect, id, sense))
+            }
+            None => ui.allocate_exact_size(size, sense),
+        };
         let label = self.label.clone();
         resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, &label));
         if !ui.is_rect_visible(rect) {
             return resp;
         }
         let (c, dark) = (colors(&ctx), is_dark(&ctx));
-        let hovered = enabled && (resp.hovered() || resp.has_focus() && self.variant == Variant::Menu) || matches!(self.pin, Some(Pin::Hover | Pin::Pressed));
+        let hovered = enabled && !self.passive && (resp.hovered() || resp.has_focus() && self.variant == Variant::Menu) || matches!(self.pin, Some(Pin::Hover | Pin::Pressed));
         let reduce = reduce_motion();
         let t = if self.pin.is_some() { if hovered { 1.0 } else { 0.0 } } else {
             ctx.animate_bool_with_time_and_easing(resp.id.with("ds_hover"), hovered, if reduce { 0.0 } else { COLOR_SECS }, ease_out_cubic)
@@ -350,7 +398,7 @@ impl Button {
         }
         let fill = rest.fill.lerp_to_gamma(hov.fill, t);
         let fg = rest.fg.lerp_to_gamma(hov.fg, t);
-        let pressed = enabled && resp.is_pointer_button_down_on() || self.pin == Some(Pin::Pressed);
+        let pressed = enabled && !self.passive && resp.is_pointer_button_down_on() || self.pin == Some(Pin::Pressed);
         let r = if pressed && !reduce { rect.translate(vec2(0.0, 1.0)) } else { rect };
         let radius = r.height() / 2.0;
         let mut painter = ui.painter().clone();
@@ -369,7 +417,7 @@ impl Button {
                 icons::paint(&painter, Rect::from_center_size(r.center(), Vec2::splat(ICON)), i, ICON, fg);
             }
         } else {
-            let g = self.galley(ui, fg);
+            let g = label_galley;
             let has_icon = self.icon.is_some() || self.trailing.is_some();
             let content_w = g.size().x + self.icon.map_or(0.0, |_| ICON + self.size.gap()) + self.trailing.map_or(0.0, |_| ICON + self.size.gap());
             let mut x = if self.variant == Variant::Menu {
@@ -388,7 +436,7 @@ impl Button {
                 icons::paint(&painter, Rect::from_min_size(pos2(x, r.center().y - ICON / 2.0), Vec2::splat(ICON)), i, ICON, fg);
             }
         }
-        let mut resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
+        let mut resp = if enabled && !self.passive { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
         if let Some(tip) = self.tip {
             resp = resp.ds_tip(tip);
         }
@@ -398,6 +446,9 @@ impl Button {
 
 /// `[&_svg:not([class*='size-'])]:size-4`.
 pub const ICON: f32 = 16.0;
+
+/// `min-h-8`: a message's pill (`Button::in_message`).
+pub const MESSAGE_HEIGHT: f32 = 32.0;
 
 impl Widget for Button {
     fn ui(self, ui: &mut Ui) -> Response {
@@ -452,6 +503,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A message's pill (web chat-interactive/pill.ts): sm, 32 tall; a label wider than the message wraps inside it,
+    /// growing it by its lines, never past the width there is.
+    #[test]
+    fn a_message_pill_is_32_tall_and_wraps() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let (mut short, mut long) = (Vec2::ZERO, Vec2::ZERO);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(200.0, 300.0))), ..Default::default() };
+        let mut frame = ctx.run_ui(input, |ui| {
+            short = Button::in_message("Segura").measure(ui);
+            long = Button::in_message("Faz o login por WhatsApp agora, antes da demo de sexta").measure(ui);
+        });
+        frame.textures_delta.clear();
+        assert_eq!(short.y, MESSAGE_HEIGHT);
+        assert_eq!(Button::in_message("x").size, Size::Sm);
+        assert!(long.y >= MESSAGE_HEIGHT + text::SM.line_height, "two lines: {long:?}");
+        assert!(long.x <= 200.0, "within the width: {long:?}");
     }
 
     #[test]

@@ -797,51 +797,30 @@ impl App {
             labels.push((-2, tr("Outro").into()));
         }
         let ons: Vec<bool> = labels.iter().map(|(i, l)| if answer.is_some() { picked.contains(l) || *i == -2 } else { selected.contains(i) }).collect();
-        // the web's flex-wrap: buttons in rows within the message, a label wider than it wraps (whitespace-pre-wrap).
-        // egui's horizontal_wrapped never wraps a Frame (it is painted where the row's cursor is), so the rows are ours.
-        let (row_w, chrome, check_w) = (ui.available_width(), 26.0, 18.0); // margin 12 + stroke 1 a side; ✓ 14 + 4
-        let widths: Vec<f32> = labels
-            .iter()
-            .zip(&ons)
-            .map(|((i, l), on)| {
-                let text = ui.painter().layout_no_wrap(l.clone(), egui::FontId::proportional(14.0), p.foreground).size().x;
-                chrome + text + if *on && *i != -1 { check_w } else { 0.0 } + 1.0 // + 1: the label's own rounding
-            })
-            .collect();
+        // the web's flex-wrap of the message's pills (ds Button::in_message, web chat-interactive/pill.ts): rows within
+        // the message, a label wider than it wraps inside its pill. The rows are ours, from each pill's own width.
+        let row_w = ui.available_width();
+        let pill = |k: usize| {
+            let ((i, label), on) = (&labels[k], ons[k]);
+            if !actionable {
+                // answered, or not yours: no longer a button; the picked one filled with ✓, the others muted
+                return crate::native_app::answered_pill(label.clone(), on, p).id(egui::Id::new(("choice", m.id, *i)));
+            }
+            let b = Button::in_message(label.clone()).variant(if on { Variant::Default } else { Variant::Outline }).id(egui::Id::new(("choice", m.id, *i)));
+            if on && *i != -1 { b.leading(Icon::Check) } else { b }
+        };
+        let widths: Vec<f32> = (0..labels.len()).map(|k| pill(k).measure(ui).x).collect();
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             for row in wrap_rows(&widths, row_w, 8.0) {
                 ui.horizontal(|ui| {
                     for k in row {
-                        let ((i, label), on) = (&labels[k], ons[k]);
-                        let i = *i;
-                        let (fg, fill) = if on { (p.primary_fg, p.primary) } else if actionable || answer.is_some() { (p.foreground, p.background) } else { (p.muted_fg, p.background) };
-                        let r = Frame::new()
-                            .stroke(Stroke::new(1.0, if on { p.primary } else { p.input }))
-                            .fill(fill)
-                            .corner_radius(radius::CONTROL)
-                            .inner_margin(Margin::symmetric(12, 6))
-                            .show(ui, |ui| {
-                                ui.set_max_width(row_w - chrome);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    if on && i != -1 {
-                                        icons::icon(ui, Icon::Check, 14.0, fg);
-                                    }
-                                    ui.add(egui::Label::new(RichText::new(label).size(14.0).color(fg)).wrap());
-                                });
-                            })
-                            .response
-                            .rect;
-                        // a stable id: a picked option grows a ✓, which would shift the auto ids between press and release
-                        let r = ui.interact(r, egui::Id::new(("choice", m.id, i)), if actionable { Sense::click() } else { Sense::hover() });
+                        let (i, on) = (labels[k].0, ons[k]);
+                        let r = ui.add(pill(k));
                         if i >= 0 && actionable {
                             self.hits.insert(format!("choice_{i}"), r.rect);
                         }
-                        if r.hovered() && actionable && !on {
-                            ui.painter().rect_filled(r.rect, radius::CONTROL, p.accent.gamma_multiply(0.5));
-                        }
-                        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && actionable {
+                        if r.clicked() && actionable {
                             click = Some((i, !on));
                         }
                     }
@@ -894,16 +873,13 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             for (v, primary) in [("Aprovar", true), ("Negar", false)] {
-                let (fg, fill) = if !actionable { (p.muted_fg, p.background) } else if primary { (p.primary_fg, p.primary) } else { (p.foreground, p.background) };
-                let r = Frame::new()
-                    .stroke(Stroke::new(1.0, if primary && actionable { p.primary } else { p.input }))
-                    .fill(fill)
-                    .corner_radius(radius::CONTROL)
-                    .inner_margin(Margin::symmetric(14, 7))
-                    .show(ui, |ui| ui.label(RichText::new(tr(v)).size(14.0).color(fg)))
-                    .response
-                    .rect;
-                let r = ui.interact(r, egui::Id::new(("perm", m.id, v)), if actionable { Sense::click() } else { Sense::hover() });
+                // the message's pills; not yours: no longer buttons, muted (web PermissionAsk's quietPill)
+                let b = if actionable {
+                    Button::in_message(tr(v)).variant(if primary { Variant::Default } else { Variant::Outline })
+                } else {
+                    crate::native_app::answered_pill(tr(v), false, p)
+                };
+                let r = ui.add(b.id(egui::Id::new(("perm", m.id, v))));
                 if actionable {
                     self.hits.insert(format!("perm_{}", v.to_lowercase()), r.rect);
                 }

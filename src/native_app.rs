@@ -16,7 +16,9 @@
 //!   Table columns with `align`/`sub`/`format` and `children` tree rows (docs/card-charts.md §3).
 
 use crate::chart::{self, Chart, Kind};
+use crate::ds::button::{Button as DsButton, Variant};
 use crate::ds::radius;
+use crate::icons::Icon;
 use crate::md::semibold;
 use crate::theme::Palette;
 use crate::ds::tooltip::{DsTooltip, Tip};
@@ -622,19 +624,17 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             ui.separator();
         }
         "Actions" => {
-            // web: flex-wrap, gap 8, buttons of size sm (px 12)
+            // web: flex-wrap, gap 8, the message's pills (DsButton::in_message)
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                ui.spacing_mut().button_padding = vec2(12.0, 6.0);
                 children(ui, els, el, sc, p, depth, out)
             });
         }
         "Button" if sc.card.is_some() => card_button(ui, id, &props, sc.card.unwrap(), p, out),
         "Button" => {
             let busy = truthy(&sc.state.pointer(&format!("/_busy/{id}")).cloned().unwrap_or_default());
-            let (fill, fg) = button_colors(&props, p);
             ui.horizontal(|ui| {
-                if ui.add_enabled(!busy, outline(&s("label"), fill, fg, p)).clicked() {
+                if ui.add(pill(&s("label"), &props).enabled(!busy)).clicked() {
                     out.clicks.push((id.to_string(), props["action"].clone()));
                 }
                 if busy {
@@ -643,14 +643,13 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             });
         }
         "LinkButton" => {
-            // web: an outline button; http(s) opens the browser (↗), a room place (`#e…`, `#app:room/…`) goes there (→)
+            // web: the message's pill; http(s) opens the browser (↗), a room place (`#e…`, `#app:room/…`) goes there (→)
             let url = s("url");
             let web = url.starts_with("https://") || url.starts_with("http://");
             let room_place = url.starts_with('#') && sc.card.is_some();
             if web || room_place {
-                let label = format!("{}  {}", s("label"), if web { "↗" } else { "→" });
-                let (fill, fg) = button_colors(&props, p);
-                if ui.add(outline(&label, fill, fg, p)).ds_tooltip(&url).clicked() {
+                let b = pill(&s("label"), &props).trailing(if web { Icon::LinkExternal } else { Icon::ArrowRight });
+                if ui.add(b).ds_tooltip(&url).clicked() {
                     if web {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
                     } else {
@@ -749,23 +748,14 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
     }
 }
 
-/// (fill, text) of a Button/LinkButton `style`: primary, danger, else the web's outline (card colour, a border).
-fn button_colors(props: &Value, p: &Palette) -> (Color32, Color32) {
-    match props["style"].as_str() {
-        Some("primary") => (p.primary, p.primary_fg),
-        Some("danger") => (Color32::from_rgb(0xdf, 0x22, 0x25), Color32::WHITE),
-        _ => (p.card, p.foreground),
-    }
-}
-
-/// The web's button size sm: 32 tall, 10 radius, 13 semibold, a border; long labels wrap.
-fn outline(label: &str, fill: Color32, fg: Color32, p: &Palette) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(label).font(semibold(13.0)).color(fg))
-        .wrap()
-        .fill(fill)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(radius::CONTROL)
-        .min_size(vec2(0.0, 32.0))
+/// A Button/LinkButton as the message's pill (web chat-interactive/pill.ts): its `style` primary or danger, else the
+/// DS outline (secondary).
+fn pill(label: &str, props: &Value) -> DsButton {
+    DsButton::in_message(label).variant(match props["style"].as_str() {
+        Some("primary") => Variant::Default,
+        Some("danger") => Variant::Destructive,
+        _ => Variant::Outline,
+    })
 }
 
 /// A message card's Button (web CardView): `setState` runs in this viewer's card; `callTool` is shown but off (the web
@@ -774,10 +764,9 @@ fn outline(label: &str, fill: Color32, fg: Color32, p: &Palette) -> egui::Button
 fn card_button(ui: &mut Ui, id: &str, props: &Value, cx: CardCx, p: &Palette, out: &mut Out) {
     let label = text(&props["label"]);
     let action = &props["action"];
-    let (fill, fg) = button_colors(props, p);
     if action.is_object() && action.get("reply").is_none() {
         let tool = action.get("callTool").is_some();
-        let r = ui.add_enabled(!tool, outline(&label, fill, fg, p));
+        let r = ui.add(pill(&label, props).enabled(!tool));
         if tool {
             r.ds_tip(Tip::new(crate::i18n::tr("Ferramentas ainda não rodam no app")).disabled());
         } else {
@@ -790,24 +779,22 @@ fn card_button(ui: &mut Ui, id: &str, props: &Value, cx: CardCx, p: &Palette, ou
     }
     let value = [text(&action["reply"]), text(&props["value"]), label.clone()].into_iter().find(|v| !v.is_empty()).unwrap_or_default();
     if cx.actionable {
-        let r = ui.add(outline(&label, fill, fg, p));
+        let r = ui.add(pill(&label, props));
         out.card.answer_rect.get_or_insert(r.rect);
         if r.clicked() {
             out.card.answer = Some(value);
         }
     } else {
-        // answered (or not yours to answer): a quiet chip, the picked one with ✓ on the primary colour
-        let picked = cx.picked == Some(value.as_str());
-        let (line, fg, t) = if picked { (p.primary, p.foreground, format!("✓ {label}")) } else { (p.border, p.muted_fg, label) };
-        let b = egui::Button::new(RichText::new(t).size(13.0).color(fg))
-            .wrap()
-            .fill(if picked { p.primary.gamma_multiply(0.1) } else { Color32::TRANSPARENT })
-            .stroke(Stroke::new(1.0, line))
-            .corner_radius(radius::CONTROL)
-            .min_size(vec2(0.0, 32.0))
-            .sense(egui::Sense::hover());
-        ui.add(b);
+        // answered (or not yours to answer): the same pill, no longer a button; the picked one filled with ✓ (the
+        // choices' look), the others muted
+        ui.add(answered_pill(label, cx.picked == Some(value.as_str()), p));
     }
+}
+
+/// A message's pill once its question is answered (web quietPill): the picked one filled with ✓, the others muted.
+pub fn answered_pill(label: impl Into<String>, picked: bool, p: &Palette) -> DsButton {
+    let b = DsButton::in_message(label).passive(true);
+    if picked { b.variant(Variant::Default).leading(Icon::Check) } else { b.color(p.muted_fg) }
 }
 
 struct Cell {
@@ -1205,9 +1192,9 @@ mod tests {
         // reply: the action's text is the answer to post
         let (_, got) = frame(&ctx, &mut app, cx, click(out.answer_rect.unwrap()));
         assert_eq!(got.answer.as_deref(), Some("Gostei das demos: quero esses gráficos no app de gastos."));
-        // answered: no button, the picked one shows ✓
+        // answered: no button, the label stays (the picked one filled with ✓, an icon: answered_pill)
         let done = CardCx { actionable: false, picked: Some("Gostei das demos: quero esses gráficos no app de gastos.") };
         let (t, got) = frame(&ctx, &mut app, done, vec![]);
-        assert!(got.answer_rect.is_none() && t.iter().any(|(x, _)| x.starts_with("✓ Gostei")));
+        assert!(got.answer_rect.is_none() && t.iter().any(|(x, _)| x.starts_with("Gostei")));
     }
 }
