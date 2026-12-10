@@ -539,9 +539,12 @@ const OUTBOX_KEY: &str = "outbox";
 const DEMO_TEXT: &str = "Mensagem de teste do envio";
 /// eframe storage: the thread last open per room (`App::room_views`).
 const ROOM_VIEWS_KEY: &str = "room_views";
-/// What eframe storage keeps of one account: its rail, folders open, Ctrl+Tab order, rooms' views and unsent messages
-/// (removed on a sign-out).
-const ACCOUNT_KEYS: [&str; 7] = [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY];
+/// eframe storage: the deploy cards dismissed with their × (`App::prod_dismissed`, live_ui.rs `prod_dismiss_key`), as
+/// the web's localStorage `vb.prod.dismissed.<email>`.
+const PROD_DISMISSED_KEY: &str = "prod_dismissed";
+/// What eframe storage keeps of one account: its rail, folders open, Ctrl+Tab order, rooms' views, unsent messages and
+/// dismissed deploy cards (removed on a sign-out).
+const ACCOUNT_KEYS: [&str; 8] = [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY];
 
 /// What the next launch draws before the network answers: the rail and which room was open, for the account they
 /// belong to (the rooms themselves are in rooms.rs's disk cache).
@@ -790,6 +793,8 @@ struct App {
     focus_msg: Option<i64>,
     /// The thread last open in each room ("main" or an epic id), as the web's: a room opens where you left it.
     room_views: HashMap<String, String>,
+    /// The deploy cards at a thread's end dismissed on this device, oldest first (live_ui.rs `prod_dismiss_key`).
+    prod_dismissed: Vec<String>,
     /// A room just opened: its message list goes to the bottom once drawn.
     to_bottom: bool,
     /// A room was just opened: the composer takes the keyboard once it is drawn, so you can type right away.
@@ -1095,6 +1100,7 @@ impl App {
             msg_offset: None,
             focus_msg: None,
             room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
+            prod_dismissed: kept().and_then(|s| eframe::get_value(s, PROD_DISMISSED_KEY)).unwrap_or_default(),
             to_bottom: true,
             focus_composer: false,
             msg_at_bottom: true,
@@ -3354,6 +3360,7 @@ impl eframe::App for App {
                 views.insert(r.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
             }
             eframe::set_value(storage, ROOM_VIEWS_KEY, &views);
+            eframe::set_value(storage, PROD_DISMISSED_KEY, &self.prod_dismissed);
         }
         self.notify.save(storage);
     }
@@ -6175,10 +6182,12 @@ impl App {
                         if self.current_epic().is_some_and(|e| e.done) {
                             // the thread's end (web Chat.svelte `data-chat-end`)
                             gap(ui);
-                            let r = end_card(ui, &format!("✓ {}", i18n::tr("Agent fez")), Some(i18n::tr("Escreva aqui pra continuar: ele reabre.")), 16.0, row_w, p);
+                            let r = end_card(ui, &format!("✓ {}", i18n::tr("Agent fez")), Some(i18n::tr("Escreva aqui pra continuar: ele reabre.")), 16.0, 0.0, row_w, p);
                             self.hits.insert("chat_end".into(), r);
                         }
-                        if let Some((status, prod)) = live_ui::production(&room, &view_epic) {
+                        if let Some((status, prod)) =
+                            live_ui::production(&room, &view_epic).filter(|(_, prod)| live_ui::prod_card_shown(&view_epic, prod, &self.prod_dismissed))
+                        {
                             // its deploy (web Chat.svelte `data-chat-production`)
                             let (title, note) = match status {
                                 live_ui::ProdStatus::Changes => (
@@ -6189,8 +6198,15 @@ impl App {
                                 live_ui::ProdStatus::Live => (format!("🚀 {}", i18n::tr("No ar")), Some(i18n::tr("Falta o agent verificar em prod.").to_string())),
                             };
                             gap(ui);
-                            let r = end_card(ui, &title, note.as_deref(), 12.0, row_w, p);
+                            let r = end_card(ui, &title, note.as_deref(), 12.0, 28.0, row_w, p);
                             self.hits.insert("chat_production".into(), r);
+                            // its × (web `data-chat-production-dismiss`): this deploy's card goes, on this device
+                            let x = Rect::from_min_size(pos2(r.right() - 8.0 - 28.0, r.top() + 8.0), Vec2::splat(28.0));
+                            let dismiss = ds::button::Button::icon(Icon::X, i18n::tr("Dispensar")).color(p.muted_fg).hover(p.accent, p.foreground);
+                            if ui.put(x, dismiss).clicked() {
+                                live_ui::dismiss_prod(&mut self.prod_dismissed, &view_epic, prod);
+                            }
+                            self.hits.insert("chat_production_dismiss".into(), x);
                         }
                         if let Some(id) = go_epic {
                             self.go(View::Epic(id));
@@ -7507,10 +7523,11 @@ fn working_banner(ui: &mut egui::Ui, w: &[live_ui::Worker], row_w: f32, p: &Pale
 
 /// A box at the thread's end (web Chat.svelte `data-chat-end`, `data-chat-production`): mx-3, `top` above it, rounded
 /// surface with an edge, p-4: the line in medium 14, then a note in 14 muted (space-y-1; the app's text is 14).
-fn end_card(ui: &mut egui::Ui, title: &str, note: Option<&str>, top: f32, row_w: f32, p: &Palette) -> egui::Rect {
+fn end_card(ui: &mut egui::Ui, title: &str, note: Option<&str>, top: f32, title_end: f32, row_w: f32, p: &Palette) -> egui::Rect {
     ui.add_space(top);
     let inner = row_w - 24.0 - 32.0 - 2.0;
-    let t = ui.fonts_mut(|f| f.layout(title.to_string(), semibold(14.0), p.foreground, inner));
+    // `title_end`: room kept right of the title for a button in the corner (the web's `pr-8`)
+    let t = ui.fonts_mut(|f| f.layout(title.to_string(), semibold(14.0), p.foreground, inner - title_end));
     let n = note.map(|n| ui.fonts_mut(|f| f.layout(n.to_string(), FontId::proportional(14.0), p.muted_fg, inner)));
     let h = 32.0 + 2.0 + t.size().y.max(20.0) + n.as_ref().map_or(0.0, |n| 4.0 + n.size().y.max(20.0));
     let (rect, _) = ui.allocate_exact_size(vec2(row_w, h), Sense::hover());
