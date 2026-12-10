@@ -16,6 +16,10 @@ mode groups : the person's token is good: /api/me has rooms, DMs and two private
               group joins /api/me, for bench/groups.sh. GET /api/books/<id>/search answers a conversation's search
               (older lines than room.get loads, three a page) and logs it, for bench/dm-search.sh.
 
+mode pills  : the person's token is good: room.get answers a room where Ana's Claude posts a card with its links (a place in
+              the room →, a site ↗), a card with buttons that Ana answered, and a question with choices, for
+              bench/pills.sh (every button in a message is the same DS pill).
+
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
 import base64, hashlib, json, sys, threading, time
@@ -114,6 +118,8 @@ class H(BaseHTTPRequestHandler):
                           "messages": [{"id": 21 + i, "thread": "main", "author": who, "ts": now - (3 - i) * 60000, "text": text}
                                        for i, (who, text) in enumerate(said)],
                           "epics": [], "members": members, "names": NAMES, "online": ["ana@example.test"], "doc": ""}
+            elif method == "room.get" and mode == "pills":
+                result = pills_room()
             elif method == "room.get":
                 # the room the script cached, as the server would send it
                 now = int(time.time() * 1000)
@@ -172,6 +178,33 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {**INBOX_ME, "waits": INBOX["waits"]})
             return self.send(200, RAIL_ME if mode == "rail" else {"email": "ana@example.test", "name": "Ana Teste", "books": [], "waits": []})
         self.send(404, {"error": "not found"})
+
+
+def pills_room():
+    now = int(time.time() * 1000)
+    ana = "ana@example.test"
+    links = {"root": "c", "elements": {
+        "c": {"type": "Card", "props": {"title": "Dex no WhatsApp: status", "subtitle": "Login, envio e leitura"},
+              "children": ["t", "a"]},
+        "t": {"type": "Text", "props": {"content": "O envio e a leitura funcionam. Falta o login por WhatsApp."}},
+        "a": {"type": "Actions", "children": ["l1", "l2"]},
+        "l1": {"type": "LinkButton", "props": {"label": "Proposta login WhatsApp", "url": "#m1"}},
+        "l2": {"type": "LinkButton", "props": {"label": "studio#8886", "url": "https://github.com/decocms/studio/pull/8886"}}}}
+    buttons = {"root": "c", "elements": {
+        "c": {"type": "Card", "props": {"title": "Envio por WhatsApp"}, "children": ["a"]},
+        "a": {"type": "Actions", "children": ["b1", "b2"]},
+        "b1": {"type": "Button", "props": {"label": "Sobe", "style": "primary"}},
+        "b2": {"type": "Button", "props": {"label": "Depois"}}}}
+    agent = lambda i, text, **k: {"id": i, "thread": "main", "author": ana, "kind": "agent", "agent_name": "claude",
+                                  "ts": now - (6 - i) * 60000, "text": text, **k}
+    return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana},
+            "messages": [agent(1, "Proposta: o login do Dex passa a ser pelo WhatsApp."),
+                         agent(2, "Status do Dex no WhatsApp.", card=json.dumps(links)),
+                         agent(3, "Sobe o envio pra produção?", card=json.dumps(buttons)),
+                         {"id": 4, "thread": "main", "author": ana, "ts": now - 2 * 60000, "text": "Depois", "reply_to": 3},
+                         agent(5, "Faço o login por WhatsApp agora ou seguro?",
+                               choices=json.dumps({"options": ["Faz o login por WhatsApp", "Segura"]}))],
+            "epics": [], "members": [ana], "names": {ana: "Ana Teste"}, "online": [ana], "doc": ""}
 
 
 def rail_me():
