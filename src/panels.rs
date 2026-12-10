@@ -974,7 +974,7 @@ impl App {
         if c.kind == Kind::Ask && self.inbox.selected.contains(&c.key) {
             painter.rect_filled(egui::Rect::from_min_max(pos2(row.left(), row.top() + 10.0), pos2(row.left() + 2.0, row.bottom() - 10.0)), 1.0, p.foreground);
         }
-        let (l1, l2) = (row.top() + 20.0, row.top() + 42.0);
+        let l1 = row.top() + 20.0;
         // the face (web HomeDesk `face`): a thread's bubble, your Claude's mark, a review's check, @vibe's cube, a person
         let face = egui::Rect::from_center_size(pos2(row.left() + 26.0, l1), Vec2::splat(24.0));
         match c.kind {
@@ -1000,92 +1000,16 @@ impl App {
             }
             _ => {}
         }
-        let x = row.left() + 52.0;
-        let right = row.right() - 12.0;
-        let line = |t: String, font: FontId, color: Color32, w: f32| {
-            let mut job = egui::text::LayoutJob::simple_singleline(t, font, color);
-            job.wrap = egui::text::TextWrapping::truncate_at_width(w.max(8.0));
-            ui.fonts_mut(|f| f.layout_job(job))
-        };
-        // the row is the room sidebar's (web InboxRow): the place on top, its red count and time at the end; then who
-        // said what, WhatsApp style, with the conversation's red number. New since your last visit: the title is bold.
-        let fresh = fresh && c.kind != Kind::Task && c.ts > 0.0;
-        let when = match (c.kind, &c.task, &c.open) {
-            (Kind::Task, Some(t), _) => match t.status.as_str() {
-                "review" => tr("revisar").to_string(),
-                "doing" => tr("fazendo").to_string(),
-                _ => String::new(),
-            },
-            (Kind::Thread, _, Some(o)) => tr(o.label()).to_string(),
-            _ if c.ts > 0.0 => inbox::since(c.ts, now),
-            _ => String::new(),
-        };
-        let tg = line(when, FontId::proportional(12.0), if fresh { p.foreground } else { p.muted_fg }, 120.0);
-        // the time gives way to ✓ on hover and on the keyboard's row (web: ✓ over the row's top right)
         let checking = (hovered || focused) && can_check;
-        let tw = if checking { 28.0 } else if tg.size().x > 0.0 { tg.size().x + 6.0 } else { 0.0 };
-        if !checking {
-            painter.galley(pos2(right - tg.size().x, l1 - tg.size().y / 2.0), tg.clone(), if fresh { p.foreground } else { p.muted_fg });
-        }
-        let title = match c.kind {
-            Kind::Task | Kind::Thread => c.text.clone(),
-            _ if !c.place.is_empty() => c.place.clone(),
-            _ => c.room.clone(),
-        };
-        let tfont = if fresh { semibold(14.0) } else { FontId::proportional(14.0) };
-        let ng = line(title, tfont, p.foreground, right - x - tw - 6.0);
-        painter.galley(pos2(x, l1 - ng.size().y / 2.0), ng, p.foreground);
-        // second line: a thread's room · tasks, a task's room › thread, else "Who: what" (the text as the chat writes
-        // it: one line, @mentions in purple, yours bold); the row's one red badge at its end (Card::badge: its
-        // messages or items, else 1 when the conversation is unread for you), its tooltip saying which. The web draws
-        // two (data-inbox-count by the time, StateBadge here); Bia asked for one.
-        let badge = c.badge();
-        let bw = badge.as_ref().map_or(0.0, |(n, _)| badge::measure(painter, &badge::label(*n), badge::SIZE) + 6.0);
-        if let Some((n, words)) = &badge {
-            let w = bw - 6.0;
-            let r = badge::paint(painter, pos2(right - w / 2.0, l2), &badge::label(*n), badge::SIZE, None, p);
+        // the two lines and the row's one red badge (card_lines); the badge's tooltip says what it counts
+        if let Some((r, words)) = card_lines(ui, painter, c, row, fresh, checking, who, now, p) {
             if i < 8 && !leaving {
                 self.hits.insert(format!("home_badge_{i}"), r);
             }
             if !leaving && ui.rect_contains_pointer(r) {
-                ui.interact(r, egui::Id::new(("home_count", &c.key)), Sense::hover()).ds_tooltip(words.clone());
+                ui.interact(r, egui::Id::new(("home_count", &c.key)), Sense::hover()).ds_tooltip(words);
             }
         }
-        let mut job = egui::text::LayoutJob { wrap: egui::text::TextWrapping::truncate_at_width((right - bw - x).max(8.0)), ..Default::default() };
-        let plain = |job: &mut egui::text::LayoutJob, t: &str, size: f32, color: Color32| job.append(t, 0.0, egui::TextFormat::simple(FontId::proportional(size), color));
-        match c.kind {
-            Kind::Thread => plain(&mut job, &format!("{} · {}", c.room, c.place), 13.0, p.muted_fg),
-            Kind::Task => {
-                plain(&mut job, &c.room, 13.0, p.muted_fg);
-                if !c.place.is_empty() {
-                    plain(&mut job, " › ", 13.0, p.muted_fg);
-                    plain(&mut job, &c.place, 13.0, p.muted_fg);
-                }
-                if let Some(due) = c.task.as_ref().and_then(|t| t.due.as_deref()) {
-                    plain(&mut job, &format!(" · {due}"), 13.0, p.muted_fg);
-                }
-            }
-            _ => {
-                let name = c.who(who);
-                if !name.is_empty() {
-                    job.append(&format!("{name}: "), 0.0, egui::TextFormat::simple(semibold(13.0), p.foreground));
-                }
-                let text = inbox::preview(c.said());
-                let handles = who.handles();
-                let mut at = 0;
-                for (a, b) in inbox::mention_spans(&text) {
-                    plain(&mut job, &text[at..a], 13.0, p.muted_fg);
-                    let mine = handles.contains(&inbox::fold(&text[a + 1..b]));
-                    let mut f = egui::TextFormat::simple(if mine { semibold(13.0) } else { FontId::proportional(13.0) }, p.purple_text);
-                    f.background = p.purple_text.gamma_multiply(if mine { 0.25 } else { 0.12 });
-                    job.append(&text[a..b], 0.0, f);
-                    at = b;
-                }
-                plain(&mut job, &text[at..], 13.0, p.muted_fg);
-            }
-        }
-        let g = ui.fonts_mut(|f| f.layout_job(job));
-        painter.galley(pos2(x, l2 - g.size().y / 2.0), g, p.muted_fg);
         // ✓ (web data-inbox-resolve), on the row's hover
         let mut out = CardHit::None;
         if (hovered || focused) && can_check {
@@ -2367,6 +2291,97 @@ impl App {
 
 /// The update card is up when the core's menu has an update line a click acts on (tray.rs `update_item`, as a room's
 /// foot): that item's id, where the card's click goes.
+/// A home card's two lines (web HomeDesk `row`), in `row` (its top 62 pt): the title with the time (or, `checking`, the
+/// ✓'s room) on the first, who said what on the second with the row's ONE red badge at its end (Card::badge: its
+/// messages or items, else 1 when the conversation is unread for you). Bia, Dec 2026: one badge per row, never a
+/// second number by the time (the web draws two: data-inbox-count by the time, StateBadge on the second line). The
+/// badge's rect and its tooltip's words, when it has one. Every For you row is drawn here (inbox_card).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card, row: egui::Rect, fresh: bool, checking: bool, who: &inbox::Who, now: f64, p: &Palette) -> Option<(egui::Rect, String)> {
+    let (l1, l2) = (row.top() + 20.0, row.top() + 42.0);
+    let x = row.left() + 52.0;
+    let right = row.right() - 12.0;
+    let line = |t: String, font: FontId, color: Color32, w: f32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(t, font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(w.max(8.0));
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    // the row is the room sidebar's (web InboxRow): the place on top, its time at the end; then who said what,
+    // WhatsApp style, with the row's one red number. New since your last visit: the title is bold.
+    let fresh = fresh && c.kind != Kind::Task && c.ts > 0.0;
+    let when = match (c.kind, &c.task, &c.open) {
+        (Kind::Task, Some(t), _) => match t.status.as_str() {
+            "review" => tr("revisar").to_string(),
+            "doing" => tr("fazendo").to_string(),
+            _ => String::new(),
+        },
+        (Kind::Thread, _, Some(o)) => tr(o.label()).to_string(),
+        _ if c.ts > 0.0 => inbox::since(c.ts, now),
+        _ => String::new(),
+    };
+    let tg = line(when, FontId::proportional(12.0), if fresh { p.foreground } else { p.muted_fg }, 120.0);
+    // the time gives way to ✓ on hover and on the keyboard's row (web: ✓ over the row's top right)
+    let tw = if checking { 28.0 } else if tg.size().x > 0.0 { tg.size().x + 6.0 } else { 0.0 };
+    if !checking {
+        painter.galley(pos2(right - tg.size().x, l1 - tg.size().y / 2.0), tg.clone(), if fresh { p.foreground } else { p.muted_fg });
+    }
+    let title = match c.kind {
+        Kind::Task | Kind::Thread => c.text.clone(),
+        _ if !c.place.is_empty() => c.place.clone(),
+        _ => c.room.clone(),
+    };
+    let tfont = if fresh { semibold(14.0) } else { FontId::proportional(14.0) };
+    let ng = line(title, tfont, p.foreground, right - x - tw - 6.0);
+    painter.galley(pos2(x, l1 - ng.size().y / 2.0), ng, p.foreground);
+    // second line: a thread's room · tasks, a task's room › thread, else "Who: what" (the text as the chat writes
+    // it: one line, @mentions in purple, yours bold); the row's one red badge at its end (Card::badge: its
+    // messages or items, else 1 when the conversation is unread for you), its tooltip saying which. The web draws
+    // two (data-inbox-count by the time, StateBadge here); Bia asked for one.
+    let badge = c.badge();
+    let bw = badge.as_ref().map_or(0.0, |(n, _)| badge::measure(painter, &badge::label(*n), badge::SIZE) + 6.0);
+    let mut out = None;
+    if let Some((n, words)) = badge {
+        let w = bw - 6.0;
+        out = Some((badge::paint(painter, pos2(right - w / 2.0, l2), &badge::label(n), badge::SIZE, None, p), words));
+    }
+    let mut job = egui::text::LayoutJob { wrap: egui::text::TextWrapping::truncate_at_width((right - bw - x).max(8.0)), ..Default::default() };
+    let plain = |job: &mut egui::text::LayoutJob, t: &str, size: f32, color: Color32| job.append(t, 0.0, egui::TextFormat::simple(FontId::proportional(size), color));
+    match c.kind {
+        Kind::Thread => plain(&mut job, &format!("{} · {}", c.room, c.place), 13.0, p.muted_fg),
+        Kind::Task => {
+            plain(&mut job, &c.room, 13.0, p.muted_fg);
+            if !c.place.is_empty() {
+                plain(&mut job, " › ", 13.0, p.muted_fg);
+                plain(&mut job, &c.place, 13.0, p.muted_fg);
+            }
+            if let Some(due) = c.task.as_ref().and_then(|t| t.due.as_deref()) {
+                plain(&mut job, &format!(" · {due}"), 13.0, p.muted_fg);
+            }
+        }
+        _ => {
+            let name = c.who(who);
+            if !name.is_empty() {
+                job.append(&format!("{name}: "), 0.0, egui::TextFormat::simple(semibold(13.0), p.foreground));
+            }
+            let text = inbox::preview(c.said());
+            let handles = who.handles();
+            let mut at = 0;
+            for (a, b) in inbox::mention_spans(&text) {
+                plain(&mut job, &text[at..a], 13.0, p.muted_fg);
+                let mine = handles.contains(&inbox::fold(&text[a + 1..b]));
+                let mut f = egui::TextFormat::simple(if mine { semibold(13.0) } else { FontId::proportional(13.0) }, p.purple_text);
+                f.background = p.purple_text.gamma_multiply(if mine { 0.25 } else { 0.12 });
+                job.append(&text[a..b], 0.0, f);
+                at = b;
+            }
+            plain(&mut job, &text[at..], 13.0, p.muted_fg);
+        }
+    }
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    painter.galley(pos2(x, l2 - g.size().y / 2.0), g, p.muted_fg);
+    out
+}
+
 #[cfg(test)]
 pub(crate) fn foot_update_id(menu: &[crate::tray::Item]) -> Option<String> {
     crate::tray::update_item(menu).map(|i| i.id.clone())
@@ -2516,6 +2531,49 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Bia's 1.11.84 screenshot: For you rows with two red numbers, one by the time and one at the preview's end. Every
+    /// For you row is drawn by card_lines (inbox_card calls it): each paints at most one red badge, on the second line
+    /// at its end, the number Card::badge gives, and nothing red on the title line, hovered (✓) or not.
+    #[test]
+    fn a_for_you_row_paints_one_red_badge_at_the_preview_end() {
+        let data = crate::inbox::tests::thread_news();
+        let rows = inbox::lists(&data, &HashSet::new()).foryou;
+        assert!(rows.iter().any(|c| c.count > 1 && c.needs_you() > 0), "the fixture has a row with several items, unread for you");
+        let p = &crate::theme::LIGHT;
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let row = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(560.0, 62.0));
+        for c in &rows {
+            for checking in [false, true] {
+                let mut got = None;
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    let painter = ui.painter().clone();
+                    got = card_lines(ui, &painter, c, row, true, checking, &data.who, 100.0, p);
+                });
+                out.textures_delta.clear();
+                let reds: Vec<egui::Rect> = out
+                    .shapes
+                    .iter()
+                    .filter_map(|s| match &s.shape {
+                        egui::Shape::Rect(r) if r.fill == p.destructive => Some(r.rect),
+                        _ => None,
+                    })
+                    .collect();
+                let want = c.badge();
+                assert_eq!(reds.len(), usize::from(want.is_some()), "{}: one red badge at most, never two: {reds:?}", c.key);
+                assert_eq!(got.as_ref().map(|(r, w)| (*r, w.clone())), want.as_ref().map(|(_, w)| (reds[0], w.clone())), "{}: the rect and tooltip handed back", c.key);
+                if let Some((n, _)) = want {
+                    let r = reds[0];
+                    assert_eq!(r.center().y, row.top() + 42.0, "{}: on the preview line, not by the time", c.key);
+                    assert_eq!(r.right(), row.right() - 12.0, "{}: at the row's end", c.key);
+                    let label = badge::label(n);
+                    let on = texts(&out.shapes).into_iter().filter(|(t, _)| *t == label).collect::<Vec<_>>();
+                    assert_eq!(on.len(), 1, "{}: its number drawn once: {on:?}", c.key);
+                }
+            }
+        }
     }
 
     /// Draws the home's foot as App::home does, from a core menu (bench/fake-core.sh's frame).
