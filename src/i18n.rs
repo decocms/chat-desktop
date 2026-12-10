@@ -641,6 +641,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Diagrama", "Diagram"),
     // decisions and reminders (web/features/decisions, reminders)
     ("Decisões", "Decisions"),
+    ("Voltar pro doc", "Back to the doc"),
     ("Hoje", "Today"),
     ("Ontem", "Yesterday"),
     ("decidido", "decided"),

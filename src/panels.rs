@@ -42,7 +42,6 @@ pub enum Side {
     Files,
     /// Apps (web apps/AppsPanel): the room's apps and its connections' apps; a row opens one in the pane.
     Apps,
-    Decisions,
     Reminders,
     /// The file viewer, with the file's meta ({id, name, type, size}).
     File(Value),
@@ -1436,7 +1435,7 @@ impl App {
 
     // ---- the right pane ----
 
-    /// The pane beside the chat when People, Arquivos, Decisões, Lembretes or a file is open instead of the doc.
+    /// The pane beside the chat when People, Arquivos, Apps, Lembretes or a file is open instead of the doc.
     pub(crate) fn side_pane(&mut self, ui: &mut egui::Ui, p: &Palette) -> bool {
         let Some(side) = self.nav.side.clone() else { return false };
         let full = ui.max_rect();
@@ -1458,7 +1457,6 @@ impl App {
                 Side::People => self.people(ui, p),
                 Side::Files => self.files_pane(ui, p),
                 Side::Apps => self.apps_pane(ui, p),
-                Side::Decisions => self.decisions_pane(ui, p),
                 Side::Reminders => self.reminders_pane(ui, p),
                 Side::File(_) => {}
                 Side::Browser => self.browser_pane(ui, p),
