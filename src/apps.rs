@@ -130,6 +130,21 @@ pub fn app_file(files: &[serde_json::Value], name: &str) -> Option<String> {
     newest_id(files, &[&format!("apps/{name}.json"), &format!("apps/{name}.html")])
 }
 
+/// The Apps pane's room apps (web apps/model.ts roomApps): each HTML file `apps/<name>.html` once, the first of its
+/// name in `files` (newest first), as (name, file). The `.json` native specs are not apps there.
+pub fn room_apps(files: &[serde_json::Value]) -> Vec<(String, &serde_json::Value)> {
+    let mut out: Vec<(String, &serde_json::Value)> = vec![];
+    for f in files {
+        let Some(name) = f["name"].as_str() else { continue };
+        let tool = name.strip_prefix("apps/").and_then(|r| r.len().checked_sub(5).and_then(|n| r.get(n..).filter(|x| x.eq_ignore_ascii_case(".html")).map(|_| &r[..n])));
+        let Some(tool) = tool.filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))) else { continue };
+        if f["type"] == "text/html" && !out.iter().any(|(_, o)| o["name"] == name) {
+            out.push((tool.to_string(), f));
+        }
+    }
+    out
+}
+
 /// The id of the first file in `files` with one of `names`; the server may have flattened `/` to `_`.
 fn newest_id<'a>(files: impl IntoIterator<Item = &'a serde_json::Value>, names: &[&str]) -> Option<String> {
     let flat: Vec<String> = names.iter().map(|n| n.replace('/', "_")).collect();
@@ -483,5 +498,22 @@ mod tests {
         assert_eq!(app_file(&files, "x").as_deref(), Some("n2"));
         assert_eq!(app_file(&files[1..], "x").as_deref(), Some("n1"));
         assert_eq!(app_file(&files, "y"), None);
+    }
+
+    #[test]
+    fn room_apps_are_the_html_files_under_apps() {
+        let f = |id: &str, name: &str, ty: &str| serde_json::json!({"id": id, "name": name, "type": ty});
+        let files = [
+            f("n2", "apps/painel.html", "text/html"),
+            f("j", "apps/painel.json", "application/json"),
+            f("n1", "apps/painel.html", "text/html"), // an older upload of the same app: once, the newest
+            f("e", "apps/enquete.HTML", "text/html"),
+            f("x", "apps_flat.html", "text/html"),
+            f("d", "apps/sub/x.html", "text/html"),
+            f("t", "apps/txt.html", "text/plain"),
+            f("r", "relatorio.html", "text/html"),
+        ];
+        let got: Vec<(String, &str)> = room_apps(&files).into_iter().map(|(t, f)| (t, f["id"].as_str().unwrap())).collect();
+        assert_eq!(got, [("painel".to_string(), "n2"), ("enquete".to_string(), "e")]);
     }
 }

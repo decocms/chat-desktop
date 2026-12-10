@@ -8,7 +8,7 @@ use crate::ds::badge;
 use crate::ds::button::{Button, Size as ButtonSize, Variant};
 use crate::ds::dialog::{self, Dialog as DsDialog};
 use crate::ds::input::Input;
-use crate::ds::menu::{Item, Menu};
+use crate::ds::menu::Item;
 use crate::ds::radius;
 use crate::emoji;
 use crate::i18n::{tr, trf};
@@ -40,20 +40,25 @@ enum Local {
 pub enum Side {
     People,
     Files,
-    Pins,
-    Decisions,
+    /// Apps (web apps/AppsPanel): the room's apps and its connections' apps; a row opens one in the pane.
+    Apps,
     Reminders,
     /// The file viewer, with the file's meta ({id, name, type, size}).
     File(Value),
     /// The agent browser's live view (agent_browser.rs).
     Browser,
+    /// A DM's or a group's search results (convo_search.rs, web RoomSearch): opened by its top bar field.
+    Search,
 }
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Dialog {
     NewRoom { text: String },
-    /// "Nova mensagem": who (from your rooms, or an email), then the first message.
-    NewDm { query: String, to: Option<String>, text: String },
+    /// "Nova mensagem": who (from your rooms, or an email), then the first message; or the people picked for a
+    /// group conversation (groups.rs, a chip each).
+    NewDm { query: String, to: Option<String>, text: String, picked: crate::groups::Pick },
+    /// "Fixar um link" (the sidebar's Fixados +, web PinnedItems' dialog): the link and an optional name.
+    Pin { url: String, title: String },
 }
 
 pub enum FileData {
@@ -79,7 +84,6 @@ pub struct Nav {
     pub dialog: Option<Dialog>,
     pub busy: bool,
     pub notice: Option<String>,
-    pub more: bool,
     pub invite: String,
     /// People: the invite row is a field (the web's "Convidar pessoas" → InlineAdd).
     pub inviting: bool,
@@ -90,6 +94,9 @@ pub struct Nav {
     pub org_err: Option<String>,
     pub agents: Option<(String, Value)>,
     pub agents_for: Option<String>,
+    /// Apps: the room's `/api/books/<id>/connections` ({connections}) and the room its reads were asked for.
+    pub connections: Option<(String, Value)>,
+    pub apps_for: Option<String>,
     /// A read failed: no new ones before this (then asked again; they were never asked again, and the foot said "não
     /// conectado" until another room was opened).
     pub read_after: Option<std::time::Instant>,
@@ -99,8 +106,6 @@ pub struct Nav {
     pub copied: Option<String>,
     /// The last write as the person that came back: its kind and its error (the bench's people verdicts).
     pub wrote: Option<(&'static str, Option<String>)>,
-    pin_url: String,
-    pin_title: String,
     pub(crate) files: HashMap<String, FileData>,
     /// A file job's bytes or decoded image, by file id, until `file_data` takes them.
     pub(crate) landed: std::sync::Arc<std::sync::Mutex<HashMap<String, Landed>>>,
@@ -124,6 +129,8 @@ pub struct Nav {
     pub(crate) was_full: bool,
     /// What a write would have sent, when the bench's probe swallows it.
     pub swallowed: Option<String>,
+    /// The group just made from "Nova mensagem": listed from its chips until /api/me has it (main.rs Ev::Dms).
+    pub made_group: Option<String>,
     probe_frames: u32,
 }
 
@@ -139,7 +146,6 @@ impl Nav {
             dialog: None,
             busy: false,
             notice: None,
-            more: false,
             invite: String::new(),
             inviting: false,
             org: None,
@@ -147,12 +153,12 @@ impl Nav {
             org_err: None,
             agents: None,
             agents_for: None,
+            connections: None,
+            apps_for: None,
             read_after: None,
             status: None,
             copied: None,
             wrote: None,
-            pin_url: String::new(),
-            pin_title: String::new(),
             files: HashMap::new(),
             landed: Default::default(),
             viewer: Default::default(),
@@ -165,6 +171,7 @@ impl Nav {
             full: false,
             was_full: false,
             swallowed: None,
+            made_group: None,
             probe_frames: 0,
         }
     }
@@ -240,6 +247,29 @@ pub(crate) fn button(ui: &mut egui::Ui, label: &str, primary: bool, _p: &Palette
     ui.add(Button::new(label).variant(if primary { Variant::Default } else { Variant::Outline }))
 }
 
+/// A person picked for a group (web NewMessage's chip: an outline Badge lg with their face, name and an x). True when
+/// its x was clicked.
+fn chip(ui: &mut egui::Ui, email: &str, name: &str, busy: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> bool {
+    let label = if name.is_empty() { email } else { name };
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), FontId::proportional(12.0), p.foreground);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(160.0);
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    let (rect, _) = ui.allocate_exact_size(vec2(4.0 + 16.0 + 4.0 + g.size().x + 4.0 + 16.0 + 4.0, 24.0), Sense::hover());
+    ui.painter().rect(rect, 12.0, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    crate::avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), Vec2::splat(16.0)), email);
+    ui.painter().galley(pos2(rect.left() + 24.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
+    let x = egui::Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), Vec2::splat(16.0));
+    let r = ui.interact(x, egui::Id::new(("dm_chip_x", email)), if busy { Sense::hover() } else { Sense::click() });
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(trf("Remover {name}", &[("name", label)]));
+    if r.hovered() {
+        ui.painter().circle_filled(x.center(), 8.0, p.accent);
+    }
+    icons::paint(ui.painter(), x, Icon::X, 12.0, if r.hovered() { p.foreground } else { p.muted_fg });
+    hits.insert(format!("dm_chip:{email}"), rect);
+    hits.entry("dm_chip_x".into()).or_insert(x);
+    r.clicked()
+}
+
 /// The web's Input (`rows` 1) or Textarea (more).
 pub(crate) fn field(ui: &mut egui::Ui, text: &mut String, hint: &str, id: &str, rows: usize) -> egui::Response {
     let f = if rows > 1 { Input::area(text).rows(rows) } else { Input::new(text) };
@@ -272,8 +302,14 @@ impl App {
         self.company_frame(ctx);
         for (job, r) in self.nav.jobs.drain() {
             match job {
-                Job::Upload(id) => self.comp.uploaded(id, r),
+                Job::Upload(id) => {
+                    self.comp.uploaded(id, r);
+                    if self.comp.auto_send() {
+                        self.send_draft(); // a long text's file is up: its message goes
+                    }
+                }
                 Job::Search(q) => self.nav.search.answered(&q, r),
+                Job::RoomSearch { generation, page } => self.csearch.answered(generation, page, r),
                 Job::File(id) => {
                     let data = match r {
                         Ok(v) => file_data(ctx, &id, &v, &self.nav.landed),
@@ -294,7 +330,7 @@ impl App {
                 Job::Write(kind @ ("org_rooms" | "org_join" | "org_seen")) => self.company_answered(kind, r),
                 Job::Write(kind @ ("onb_profile" | "onb_rooms" | "onb_save" | "onb_join" | "onb_create")) => self.onboarding_answered(kind, r),
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
-                Job::Write(kind @ ("room_read" | "room_tint" | "room_icon" | "room_title" | "room_archive" | "room_leave")) => self.room_wrote(kind, r),
+                Job::Write(kind @ ("room_read" | "room_tint" | "room_favorite" | "room_icon" | "room_title" | "room_archive" | "room_leave")) => self.room_wrote(kind, r),
                 Job::App(generation) => self.app_answered(generation, r),
                 Job::Resolve(items) => {
                     if let Err(e) = &r {
@@ -317,12 +353,20 @@ impl App {
                 Job::Read(kind) => {
                     let Ok(v) = r else {
                         eprintln!("error: read {kind}: {}", r.err().map(|e| format!("{e:#}")).unwrap_or_default());
-                        if kind == "org" { self.nav.org_for = None } else { self.nav.agents_for = None }
+                        match kind {
+                            "org" => self.nav.org_for = None,
+                            "connections" => self.nav.apps_for = None,
+                            _ => self.nav.agents_for = None,
+                        }
                         self.nav.read_after = Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
                         continue;
                     };
                     let got = Some((v["room"].as_str().unwrap_or("").to_string(), v["v"].clone()));
-                    if kind == "org" { self.nav.org = got } else { self.nav.agents = got }
+                    match kind {
+                        "org" => self.nav.org = got,
+                        "connections" => self.nav.connections = got,
+                        _ => self.nav.agents = got,
+                    }
                 }
                 Job::Write("org") => {
                     self.nav.busy = false;
@@ -349,10 +393,30 @@ impl App {
                     self.nav.busy = false;
                     self.nav.wrote = Some((kind, r.as_ref().err().cloned()));
                     match r {
+                        // the web's groupFailed (a 400 says fewer than two people, a network error the same)
+                        Err(e) if kind == "group" => {
+                            eprintln!("POST /api/groups: {e}");
+                            self.nav.notice = Some(tr("Não deu para criar o grupo. Tente de novo.").into());
+                        }
                         Err(e) => self.nav.notice = Some(e),
                         Ok(v) => {
                             self.nav.notice = None;
                             match kind {
+                                // a group conversation: listed at once from its chips (until /api/me has it), then opened
+                                "group" => {
+                                    let picked = match self.nav.dialog.take() {
+                                        Some(Dialog::NewDm { picked, .. }) => picked,
+                                        _ => Default::default(),
+                                    };
+                                    self.tx.send(Cmd::Me).ok();
+                                    if let Some(id) = v["id"].as_str() {
+                                        if !self.groups.iter().any(|g| g.room.room_id == id) {
+                                            self.groups.insert(0, picked.provisional(id, crate::live_ui::now_ms()));
+                                        }
+                                        self.nav.made_group = Some(id.to_string());
+                                        self.open_room(id);
+                                    }
+                                }
                                 "room" | "dm" => {
                                     self.nav.dialog = None;
                                     self.tx.send(Cmd::Inbox).ok();
@@ -361,6 +425,15 @@ impl App {
                                             self.open_room(id);
                                         }
                                         None => self.nav.notice = Some(tr("Pedido enviado. Se a pessoa aceitar, a conversa aparece aqui.").into()),
+                                    }
+                                }
+                                // pinned: "Fixar um link" closes and the room is read again (the new pin in Fixados)
+                                "pin" => {
+                                    if matches!(self.nav.dialog, Some(Dialog::Pin { .. })) {
+                                        self.nav.dialog = None;
+                                    }
+                                    if let Some(room) = self.room_id.clone() {
+                                        self.tx.send(Cmd::Room(room)).ok();
                                     }
                                 }
                                 "invite" => {
@@ -382,6 +455,11 @@ impl App {
         // ⌘⇧K in the composer is its link shortcut (mdkeys.rs), not the search
         let in_composer = ctx.memory(|m| m.has_focus(egui::Id::from("composer")));
         let k = ctx.input_mut(|i| !(i.modifiers.shift && in_composer) && i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
+        // ⌘⇧E: the open thread is done, or open again (thread_menu.rs); the composer keeps it for its code block
+        let in_thread = self.current_epic().is_some();
+        if ctx.input_mut(|i| crate::thread_menu::take_done_key(i, in_thread, in_composer)) {
+            self.thread_done_key();
+        }
         if k {
             if self.nav.search.open {
                 self.nav.search.open = false;
@@ -419,6 +497,40 @@ impl App {
         self.tray.as_ref().and_then(|t| t.update_view()).filter(|v| crate::update_ui::card_height(v) > 0.0)
     }
 
+    /// The agents' login, refused (tray.rs): its card's state (Fine without a menu bar).
+    pub(crate) fn relogin(&self) -> crate::tray_menu::Relogin {
+        if let Ok(v) = std::env::var("DECO_RELOGIN_DEMO") {
+            // scripted pictures of the card: needed | opening | failed
+            use crate::tray_menu::Relogin::*;
+            return match v.as_str() { "opening" => Opening, "failed" => Failed, _ => Needed };
+        }
+        self.tray.as_ref().map_or(crate::tray_menu::Relogin::Fine, |t| t.relogin())
+    }
+
+    /// What the foot holds under the update card: the invites, then the agents' card.
+    pub(crate) fn foot_cards_height(&self) -> f32 {
+        let h = crate::update_ui::relogin_height(self.relogin());
+        self.invites.height() + if h > 0.0 { h + 2.0 } else { 0.0 }
+    }
+
+    /// Draws `foot_cards_height`'s cards from `top`; the height used. A click on "Reconectar" runs the CLI's login.
+    pub(crate) fn foot_cards(&mut self, ui: &mut egui::Ui, l: f32, r: f32, top: f32, p: &Palette) -> f32 {
+        let mut h = self.invite_rows(ui, l, r, top, p);
+        let state = self.relogin();
+        let rh = crate::update_ui::relogin_height(state);
+        if rh > 0.0 {
+            let rect = egui::Rect::from_min_size(pos2(l + 4.0, top + h + 4.0), vec2(r - l - 8.0, rh - 2.0));
+            self.hits.insert("relogin_card".into(), rect);
+            if crate::update_ui::relogin_card(ui, rect, state, "relogin", p)
+                && let Some(t) = self.tray.as_mut()
+            {
+                t.click("login");
+            }
+            h += rh + 2.0;
+        }
+        h
+    }
+
     /// A click on the update card outside a room's foot: as main.rs `sidebar_foot`'s, the core's update line.
     pub(crate) fn foot_update_click(&mut self, id: &str) {
         if let Some(t) = self.tray.as_mut() {
@@ -442,11 +554,11 @@ impl App {
         let (l, r) = (side.left() + 9.0, side.right() - 8.0);
         // the foot: you, and over you in the same card the update card when there is one (the room foot's place)
         let update = self.foot_update();
-        let foot = home_foot_rect(l, r, full.bottom(), update.as_ref(), self.invites.height());
+        let foot = home_foot_rect(l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
         // DmNav: the same sidebar a DM shows (main.rs `dm_nav`), the Caixa de entrada selected
         self.dm_nav(ui, egui::Rect::from_min_max(side.min, pos2(side.right(), foot.top() - 8.0)), None, p);
         let row = home_foot(ui, foot, "home_update_row", &self.me, update.as_ref(), p);
-        self.invite_rows(ui, foot.left(), foot.right(), foot.top() + update_space(update.as_ref()), p);
+        self.foot_cards(ui, foot.left(), foot.right(), foot.top() + update_space(update.as_ref()), p);
         if let Some((rect, clicked)) = row {
             self.hits.insert("update_row".into(), rect);
             if let Some(id) = clicked {
@@ -915,38 +1027,29 @@ impl App {
         if !checking {
             painter.galley(pos2(right - tg.size().x, l1 - tg.size().y / 2.0), tg.clone(), if fresh { p.foreground } else { p.muted_fg });
         }
-        // "3 mensagens" / "3 itens" as a red number beside the time (web data-inbox-count: every count is red)
-        let pill = (c.count > 1).then(|| {
-            let n = badge::label(c.count as u64);
-            let w = badge::measure(painter, &n, badge::SMALL);
-            (n, w)
-        });
-        let pw = pill.as_ref().map_or(0.0, |(_, w)| w + 6.0);
-        if let Some((n, w)) = &pill {
-            let cx = right - tw - w / 2.0;
-            let r = badge::paint(painter, pos2(cx, l1), n, badge::SMALL, None, p);
-            let n = c.count.to_string();
-            let words = if c.folded.is_empty() { trf("{n} mensagens", &[("n", &n)]) } else { trf("{n} itens", &[("n", &n)]) };
-            if !leaving && ui.rect_contains_pointer(r) {
-                ui.interact(r, egui::Id::new(("home_count", &c.key)), Sense::hover()).ds_tooltip(words);
-            }
-        }
         let title = match c.kind {
             Kind::Task | Kind::Thread => c.text.clone(),
             _ if !c.place.is_empty() => c.place.clone(),
             _ => c.room.clone(),
         };
         let tfont = if fresh { semibold(14.0) } else { FontId::proportional(14.0) };
-        let ng = line(title, tfont, p.foreground, right - x - tw - pw - 6.0);
+        let ng = line(title, tfont, p.foreground, right - x - tw - 6.0);
         painter.galley(pos2(x, l1 - ng.size().y / 2.0), ng, p.foreground);
         // second line: a thread's room · tasks, a task's room › thread, else "Who: what" (the text as the chat writes
-        // it: one line, @mentions in purple, yours bold); the red number at its end when the conversation is unread
-        // for you (web StateBadge)
-        let red = c.needs_you();
-        let bw = if red > 0 { badge::measure(painter, &badge::label(red), badge::SIZE) + 6.0 } else { 0.0 };
-        if red > 0 {
+        // it: one line, @mentions in purple, yours bold); the row's one red badge at its end (Card::badge: its
+        // messages or items, else 1 when the conversation is unread for you), its tooltip saying which. The web draws
+        // two (data-inbox-count by the time, StateBadge here); Bia asked for one.
+        let badge = c.badge();
+        let bw = badge.as_ref().map_or(0.0, |(n, _)| badge::measure(painter, &badge::label(*n), badge::SIZE) + 6.0);
+        if let Some((n, words)) = &badge {
             let w = bw - 6.0;
-            badge::paint(painter, pos2(right - w / 2.0, l2), &badge::label(red), badge::SIZE, None, p);
+            let r = badge::paint(painter, pos2(right - w / 2.0, l2), &badge::label(*n), badge::SIZE, None, p);
+            if i < 8 && !leaving {
+                self.hits.insert(format!("home_badge_{i}"), r);
+            }
+            if !leaving && ui.rect_contains_pointer(r) {
+                ui.interact(r, egui::Id::new(("home_count", &c.key)), Sense::hover()).ds_tooltip(words.clone());
+            }
         }
         let mut job = egui::text::LayoutJob { wrap: egui::text::TextWrapping::truncate_at_width((right - bw - x).max(8.0)), ..Default::default() };
         let plain = |job: &mut egui::text::LayoutJob, t: &str, size: f32, color: Color32| job.append(t, 0.0, egui::TextFormat::simple(FontId::proportional(size), color));
@@ -1326,9 +1429,14 @@ impl App {
 
     // ---- the right pane ----
 
-    /// The pane beside the chat when People, Arquivos, Fixados or a file is open instead of the doc.
+    /// The pane beside the chat when People, Arquivos, Apps, Lembretes or a file is open instead of the doc.
     pub(crate) fn side_pane(&mut self, ui: &mut egui::Ui, p: &Palette) -> bool {
         let Some(side) = self.nav.side.clone() else { return false };
+        // the search is a conversation's: a room never shows its pane
+        if side == Side::Search && !self.room_id.as_deref().is_some_and(|id| self.is_conversation(id)) {
+            self.nav.side = None;
+            return false;
+        }
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, p.background);
         self.hits.insert("side".into(), full);
@@ -1338,7 +1446,7 @@ impl App {
         }
         // People: the web's p-2 member list; the others keep the pane's 16 × 12 margins
         // the scroll spans the pane's width, its side margins a content margin: the wheel scrolls it over them too
-        let (mx, my) = if side == Side::People { (8.0, 8.0) } else { (16.0, 12.0) };
+        let (mx, my) = if matches!(side, Side::People | Side::Search) { (8.0, 8.0) } else { (16.0, 12.0) };
         let inner = full.shrink2(vec2(0.0, my));
         let mut sui = ui.new_child(egui::UiBuilder::new().id_salt("side").max_rect(inner));
         let area = egui::ScrollArea::vertical().id_salt(("side_scroll", format!("{side:?}").len())).auto_shrink(false);
@@ -1347,14 +1455,15 @@ impl App {
             match side {
                 Side::People => self.people(ui, p),
                 Side::Files => self.files_pane(ui, p),
-                Side::Pins => self.pins_pane(ui, p),
-                Side::Decisions => self.decisions_pane(ui, p),
+                Side::Apps => self.apps_pane(ui, p),
                 Side::Reminders => self.reminders_pane(ui, p),
                 Side::File(_) => {}
                 Side::Browser => self.browser_pane(ui, p),
+                Side::Search => self.convo_search_pane(ui, p),
             }
         });
-        true
+        // a row that opened an app (Apps, Fixados) gave the pane to it: the app stays
+        self.nav.side.is_some()
     }
 
     /// Arquivos (web Files): the room's files as tiles, newest first; a click opens the viewer.
@@ -1395,68 +1504,112 @@ impl App {
         });
     }
 
-    /// Fixados (web PinnedItems): the room's pins (a click opens the link, or the app in the pane), Desafixar, and the
-    /// "Fixar um link" form.
-    fn pins_pane(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let Some(room) = self.room.clone() else { return };
-        pane_header(ui, tr("Fixados"), Some(room.pins.len()), p);
-        let (mut unpin, mut open_app) = (None, None);
-        for pin in &room.pins {
-            let title = pin["title"].as_str().filter(|t| !t.is_empty()).or(pin["ref"].as_str()).unwrap_or("").to_string();
-            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-            if resp.hovered() {
-                ui.painter().rect_filled(row, radius::MD, p.accent);
+    /// Apps (web AppsPanel): "Esta sala" (the room's `apps/*.html`, from the full file list `files.get` asks for), then
+    /// each connection with its apps (its screens when it has any). A row opens the app in the pane, as a pin does.
+    fn apps_pane(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let (Some(room), Some(id)) = (self.room.clone(), self.room_id.clone()) else { return };
+        // once per room: the whole file list (the state has the newest 12) and the connections, as the person
+        if self.nav.apps_for.as_deref() != Some(id.as_str()) && self.nav.read_after.is_none_or(|t| std::time::Instant::now() >= t) {
+            self.nav.apps_for = Some(id.clone());
+            if room.live.is_some() {
+                self.room_cmd(json!({"t": "files.get"}));
+                let rid = id.clone();
+                self.nav.jobs.write(Job::Read("connections"), jobs::origin(), move |pe| Ok(json!({"room": rid, "v": pe.get(&format!("/api/books/{rid}/connections"))?})));
             }
-            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 14.0, row.center().y), Vec2::splat(16.0)), Icon::Pin, 16.0, p.muted_fg);
-            ui.painter().text(pos2(row.left() + 32.0, row.center().y), Align2::LEFT_CENTER, &title, FontId::proportional(14.0), p.foreground);
-            let x = egui::Rect::from_center_size(pos2(row.right() - 14.0, row.center().y), Vec2::splat(24.0));
-            let xr = ui.interact(x, egui::Id::new(("unpin", pin["id"].to_string())), Sense::click()).ds_tooltip(tr("Desafixar"));
-            icons::paint(ui.painter(), x, Icon::X, 14.0, if xr.hovered() { p.foreground } else { p.muted_fg });
-            if xr.clicked() {
-                unpin = pin["id"].as_str().map(String::from);
-            } else if resp.clicked() {
-                if pin["kind"] == "app" {
-                    open_app = pin["ref"].as_str().and_then(crate::apps::pin_app);
-                } else if let Some(url) = pin["ref"].as_str().filter(|u| u.starts_with("http")) {
-                    let _ = crate::open_url(url);
+        }
+        let files = room.live.as_ref().map_or_else(|| room_files(&room), |l| l.files.clone());
+        let apps = crate::apps::room_apps(&files);
+        let conns: Vec<Value> = match &self.nav.connections {
+            Some((r, v)) if *r == id => v["connections"].as_array().cloned().unwrap_or_default(),
+            _ => vec![],
+        };
+        pane_header(ui, "Apps", Some(apps.len() + conns.len()), p);
+        if apps.is_empty() && conns.is_empty() {
+            return crate::board::empty(
+                ui,
+                tr("Nenhum app ainda"),
+                tr("Ferramentas pequenas que vivem nesta sala: uma enquete, um painel, um tracker. Seu Claude pode fazer uma, ou você conecta um app que já usa."),
+                p,
+            );
+        }
+        let name = |e: &str| room.live.as_ref().map_or_else(|| e.split('@').next().unwrap_or(e).to_string(), |l| l.name(e));
+        let mut open = None;
+        // one row: a 36 tile (the pane's icon, or the app's initial), name, the line under it, › on hover
+        let mut row = |ui: &mut egui::Ui, hit: &str, tile: Result<Icon, String>, title: &str, sub: &str| {
+            let w = ui.available_width();
+            let (r, resp) = ui.allocate_exact_size(vec2(w, 52.0), Sense::click());
+            let hover = resp.hovered();
+            if hover {
+                ui.painter().rect_filled(r, radius::LG, p.muted);
+            }
+            let t = egui::Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 18.0), Vec2::splat(36.0));
+            ui.painter().rect_filled(t, radius::LG, if hover { p.background } else { p.muted });
+            match tile {
+                Ok(icon) => icons::paint(ui.painter(), t, icon, 18.0, p.muted_fg),
+                Err(letter) => {
+                    ui.painter().text(t.center(), Align2::CENTER_CENTER, letter, semibold(14.0), p.foreground);
+                }
+            }
+            let tw = w - 8.0 - 36.0 - 12.0 - 28.0;
+            for (text, y, font, color) in [(title, -9.0, crate::ds::body(crate::ds::weight::MEDIUM), p.foreground), (sub, 9.0, FontId::proportional(12.0), p.muted_fg)] {
+                let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(tw);
+                let g = ui.fonts_mut(|f| f.layout_job(job));
+                ui.painter().galley(pos2(t.right() + 12.0, r.center().y + y - g.size().y / 2.0), g, color);
+            }
+            if hover {
+                icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), Vec2::splat(16.0)), Icon::ChevronRight, 16.0, p.muted_fg);
+            }
+            self.hits.entry(hit.into()).or_insert(r);
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+        };
+        if !apps.is_empty() {
+            ui.add_space(8.0);
+            ui.label(RichText::new(tr("Esta sala")).size(12.0).color(p.muted_fg));
+            ui.add_space(4.0);
+            for (tool, f) in &apps {
+                let when = f["ts"].as_i64().map(crate::live_ui::ago).unwrap_or_default();
+                let sub = [name(f["author"].as_str().unwrap_or("")), when].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+                if row(ui, "room_app", Ok(Icon::Poll), tool, &sub) {
+                    open = Some((None, tool.clone()));
                 }
             }
         }
-        // a pinned app opens in the pane, as the web's PinnedItems (onopenapp)
-        if let Some((conn, tool)) = open_app {
-            self.open_app_in(conn, &tool);
-        }
-        if let (Some(id), Some(room)) = (unpin, self.room_id.clone()) {
-            self.person_write("unpin", id.clone(), move |pe| pe.command(&room, json!({"t": "pin.del", "id": id})).map(|_| Value::Null));
-        }
-        if room.pins.is_empty() {
-            ui.label(RichText::new(tr("Nada fixado ainda.")).size(14.0).color(p.muted_fg));
-        }
-        ui.add_space(16.0);
-        ui.label(RichText::new(tr("Link pra fixar")).size(13.0).color(p.muted_fg));
-        let mut url = std::mem::take(&mut self.nav.pin_url);
-        let mut title = std::mem::take(&mut self.nav.pin_title);
-        let r = field(ui, &mut url, tr("Cole um link (site, repo, painel…)"), "pin_url", 1);
-        self.hits.insert("pin_url".into(), r.rect);
-        ui.add_space(6.0);
-        ui.label(RichText::new(tr("Nome (opcional)")).size(13.0).color(p.muted_fg));
-        field(ui, &mut title, "", "pin_title", 1);
-        ui.add_space(8.0);
-        let pin = button(ui, tr("Fixar"), true, p);
-        self.hits.insert("pin_submit".into(), pin.rect);
-        if pin.clicked() && !url.trim().is_empty() && !self.nav.busy {
-            if let Some(room) = self.room_id.clone() {
-                let (u, t) = (url.trim().to_string(), title.trim().to_string());
-                self.person_write("pin", u.clone(), move |pe| pe.command(&room, json!({"t": "pin.add", "kind": "link", "ref": u, "title": t})).map(|_| Value::Null));
-                url.clear();
-                title.clear();
+        for c in &conns {
+            ui.add_space(12.0);
+            ui.separator();
+            let scope = if c["scope"] == "me" { tr("minha") } else { tr("da sala") };
+            ui.label(RichText::new(format!("{} · {scope}", c["title"].as_str().unwrap_or(""))).size(12.0).color(p.muted_fg));
+            ui.label(RichText::new(format!("{} · {}", c["host"].as_str().unwrap_or(""), name(c["owner"].as_str().unwrap_or("")))).size(12.0).color(p.muted_fg));
+            // the web's connectionApps: each tool once; its screens when it has any
+            let mut all: Vec<&Value> = vec![];
+            for a in c["apps"].as_array().into_iter().flatten() {
+                if !all.iter().any(|o| o["tool"] == a["tool"]) {
+                    all.push(a);
+                }
+            }
+            let screens: Vec<&Value> = all.iter().copied().filter(|a| a["screen"] == true).collect();
+            let shown = if screens.is_empty() { all } else { screens };
+            if shown.is_empty() {
+                let n = c["tools"].as_array().map_or(0, |t| t.len()).to_string();
+                ui.label(RichText::new(crate::i18n::trf("{n} tools, nenhum app", &[("n", &n)])).size(12.0).color(p.muted_fg));
+            }
+            for a in shown {
+                let (tool, title) = (a["tool"].as_str().unwrap_or(""), a["title"].as_str().unwrap_or(""));
+                let letter = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+                if row(ui, "connection_app", Err(letter), title, a["description"].as_str().unwrap_or("")) {
+                    open = Some((c["id"].as_str().map(String::from), tool.to_string()));
+                }
             }
         }
-        self.nav.pin_url = url;
-        self.nav.pin_title = title;
-        if let Some(n) = &self.nav.notice {
-            ui.label(RichText::new(n).size(13.0).color(Color32::from_rgb(0xdf, 0x22, 0x25)));
+        if let Some((conn, tool)) = open {
+            self.open_app_in(conn, &tool);
         }
+    }
+
+    /// The room a file is fetched from: its own url's, else the open room's.
+    pub(crate) fn file_room(&self, f: &Value) -> Option<String> {
+        files::room_of(f).or_else(|| self.room_id.clone())
     }
 
     /// Asks get_file once for this file (images for previews and the viewer, text for the viewer).
@@ -1467,7 +1620,7 @@ impl App {
         if id.is_empty() || self.nav.files.contains_key(id) {
             return;
         }
-        let Some(room) = self.room_id.clone() else { return };
+        let Some(room) = self.file_room(f) else { return };
         self.nav.files.insert(id.into(), FileData::Loading);
         let fid = id.to_string();
         // As the person over HTTP (the web's /api/books/<id>/files/<fid>); the /mcp get_file only answers in rooms where
@@ -1635,6 +1788,8 @@ impl App {
         for s in self.nav.sounds.values_mut() {
             s.stop();
         }
+        // a fetch that failed is asked again in the next room, not kept under the file id
+        self.nav.files.retain(|_, d| !matches!(d, FileData::Failed(_)));
         // what is known by file id alone (the copies on disk stay, under their room)
         self.nav.sounds.clear();
         self.nav.sound_seen.clear();
@@ -1651,7 +1806,7 @@ impl App {
             return;
         }
         let size = f["size"].as_u64();
-        let (Some(room), Some(cache)) = (self.room_id.clone(), dirs::cache_dir().map(|d| d.join("deco-chat-desktop"))) else { return };
+        let (Some(room), Some(cache)) = (self.file_room(f), dirs::cache_dir().map(|d| d.join("deco-chat-desktop"))) else { return };
         self.nav.local.insert(id.clone(), Local::Loading);
         let path = files::cache_path(&cache, &room, f);
         self.nav.jobs.run(Job::Local(id.clone()), move || {
@@ -1712,7 +1867,7 @@ impl App {
 
     /// "Baixar" (the web's `download`): the file saved into Downloads under its name ("name (2).ext" past a taken one).
     pub(crate) fn save_file(&mut self, f: &Value) {
-        let Some(room) = self.room_id.clone() else { return };
+        let Some(room) = self.file_room(f) else { return };
         let id = f["id"].as_str().unwrap_or("").to_string();
         let name = files::file_name(f);
         if let Some(p) = &self.probe {
@@ -1869,42 +2024,6 @@ impl App {
         (resp.clicked(), clicked)
     }
 
-    /// The ⋮ of the room bar (web data-desktop-more): the panes that aren't buttons in the bar (Arquivos, Fixados,
-    /// Decisões, Lembretes) and, in a thread, Copiar link da thread.
-    pub(crate) fn more_menu(&mut self, ui: &egui::Ui, anchor: egui::Rect, _p: &Palette) {
-        if !self.nav.more {
-            return;
-        }
-        let menu = Menu::new(egui::Id::new("more_menu"), anchor).align(crate::ds::float::Align::End).min_width(224.0).show(ui.ctx(), |m| {
-            for (side, icon, label, hit) in [
-                (Side::Files, Icon::Doc, tr("Arquivos"), "more_files"),
-                (Side::Pins, Icon::Pin, tr("Fixados"), "more_pins"),
-                (Side::Decisions, Icon::Flag, tr("Decisões"), "more_decisions"),
-                (Side::Reminders, Icon::Bell, tr("Lembretes"), "more_reminders"),
-            ] {
-                let current = self.nav.side.as_ref() == Some(&side);
-                let resp = m.item(Item::new(label).icon(icon).current(current));
-                self.hits.insert(hit.into(), resp.rect);
-                if resp.clicked() {
-                    self.show_doc = true;
-                    self.nav.side = Some(side);
-                }
-            }
-            // in a thread: its link, as the thread's menu copies it (thread_menu.rs)
-            if let (View::Epic(epic), Some(room)) = (self.view.clone(), self.room_id.clone()) {
-                m.separator();
-                let resp = m.item(Item::new(tr("Copiar link da thread")).icon(Icon::Link));
-                self.hits.insert("more_thread_link".into(), resp.rect);
-                if resp.clicked() {
-                    self.copy_thread_link(&room, &epic);
-                }
-            }
-        });
-        if menu.close {
-            self.nav.more = false;
-        }
-    }
-
     // ---- dialogs ----
 
     fn dialogs(&mut self, ctx: &egui::Context, p: &Palette) {
@@ -1913,6 +2032,7 @@ impl App {
         let (title, about) = match &d {
             Dialog::NewRoom { .. } => (tr("Nova sala"), tr("Vira o título da sala e a primeira mensagem. Quem você citar é convidado, e seu agent já liga na sala.")),
             Dialog::NewDm { .. } => (tr("Nova mensagem"), ""),
+            Dialog::Pin { .. } => (tr("Fixar um link"), ""),
         };
         let modal = DsDialog::new("nav_dialog").title(title).description(about).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1945,20 +2065,45 @@ impl App {
                         self.person_write("room", t.clone(), move |pe| pe.api_post("/api/books/start", json!({"text": t})));
                     }
                 }
-                // web NewMessage: someone from your rooms opens the DM; an email outside them goes as a request
-                Dialog::NewDm { query, to, text } => {
+                // web NewMessage: someone from your rooms opens the DM (a click, or Enter on the first match); an email
+                // outside them goes as a request. The `+` on a person's row adds them to a group instead (a chip each,
+                // with an x; Backspace in an empty field takes the last): two or more open a private group
+                // conversation (`POST /api/groups`, groups.rs).
+                Dialog::NewDm { query, to, text, picked } => {
                     match to.clone() {
                         None => {
-                            let r = field(ui, query, tr("Pessoas das suas salas, ou um email"), "dm_query", 1);
-                            if !r.has_focus() && query.is_empty() {
+                            let mut unpick = None;
+                            if !picked.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                    for (email, name) in &picked.people {
+                                        if chip(ui, email, name, self.nav.busy, &mut self.hits, p) {
+                                            unpick = Some(email.clone());
+                                        }
+                                    }
+                                });
+                                ui.add_space(8.0);
+                            }
+                            if let Some(e) = unpick {
+                                picked.remove(&e);
+                                ui.memory_mut(|m| m.request_focus(egui::Id::new("dm_query")));
+                            }
+                            let was_empty = query.is_empty();
+                            let r = field(ui, query, tr(picked.placeholder()), "dm_query", 1);
+                            self.hits.insert("dm_query".into(), r.rect);
+                            if !r.has_focus() && query.is_empty() && !r.lost_focus() {
                                 r.request_focus();
                             }
+                            if r.has_focus() && was_empty && ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
+                                picked.backspace("");
+                            }
+                            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             // everyone from all your rooms, then your connections (web contacts.ts matchContacts):
-                            // every word typed in the name or email, accents ignored, at most 8
+                            // every word typed in the name or email, accents ignored, at most 8; the picked ones left out
                             let words: Vec<String> = query.split_whitespace().map(crate::composer::fold).filter(|w| !w.is_empty()).collect();
-                            let mut people: Vec<(String, String)> = self
-                                .contacts
-                                .iter()
+                            let mut people: Vec<(String, String)> = picked
+                                .unpicked(&self.contacts)
+                                .into_iter()
                                 .filter(|(e, n)| {
                                     let hay = crate::composer::fold(&format!("{n} {e}"));
                                     words.iter().all(|w| hay.contains(w.as_str()))
@@ -1967,27 +2112,85 @@ impl App {
                                 .cloned()
                                 .collect();
                             let typed = query.trim().to_lowercase();
-                            let stranger = typed.contains('@') && typed.contains('.') && typed != self.me && !self.contacts.iter().any(|(e, _)| *e == typed);
+                            // a request goes to one email alone: not while picking people for a group
+                            let stranger = picked.is_empty() && typed.contains('@') && typed.contains('.') && typed != self.me && !self.contacts.iter().any(|(e, _)| *e == typed);
+                            let first = people.first().map(|(e, _)| e.clone());
                             if stranger {
                                 people.push((typed.clone(), trf("Escrever para {email}", &[("email", &typed)])));
                             }
                             let known = people.len() - stranger as usize;
+                            let mut dm_to: Option<String> = None;
+                            let mut make = false;
+                            if enter && !self.nav.busy {
+                                match picked.enter(query, first.as_deref(), stranger) {
+                                    crate::groups::Enter::Dm(e) => dm_to = Some(e),
+                                    crate::groups::Enter::Request(e) => *to = Some(e),
+                                    crate::groups::Enter::Group => make = true,
+                                    crate::groups::Enter::Nothing => {}
+                                }
+                            }
+                            // the group's button under the field: disabled with one chip (and why), "Criar grupo com N
+                            // pessoas" with more
+                            if let Some((label, n)) = picked.button() {
+                                ui.add_space(8.0);
+                                if let Some(note) = picked.note() {
+                                    ui.label(RichText::new(tr(note)).size(12.0).color(p.muted_fg));
+                                    ui.add_space(4.0);
+                                }
+                                let label = if self.nav.busy && picked.ready() { tr("Criando…").to_string() } else { trf(label, &[("n", &n.to_string())]) };
+                                let b = ui.add(Button::new(label).size(ButtonSize::Sm).enabled(picked.ready() && !self.nav.busy).full_width());
+                                self.hits.insert("group_create".into(), b.rect);
+                                make |= b.clicked();
+                                ui.add_space(8.0);
+                            }
+                            let mut add = None;
                             for (i, (email, name)) in people.into_iter().enumerate() {
                                 let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-                                if resp.hovered() {
+                                // the `+` at the row's end (a person from your rooms, not a stranger's email)
+                                let plus = (i < known && picked.room_for_more()).then(|| egui::Rect::from_center_size(pos2(row.right() - 16.0, row.center().y), Vec2::splat(24.0)));
+                                let pr = plus.map(|b| {
+                                    let tip = trf("Adicionar {name} ao grupo", &[("name", &name)]);
+                                    ui.interact(b, egui::Id::new(("dm_add", &email)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tip)
+                                });
+                                let on_plus = pr.as_ref().is_some_and(|r| r.hovered());
+                                if resp.hovered() && !on_plus {
                                     ui.painter().rect_filled(row, radius::MD, p.accent);
                                 }
                                 crate::avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 18.0, row.center().y), Vec2::splat(28.0)), &email);
-                                ui.painter().text(pos2(row.left() + 40.0, row.center().y), Align2::LEFT_CENTER, &name, FontId::proportional(14.0), p.foreground);
+                                let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), FontId::proportional(14.0), p.foreground);
+                                job.wrap = egui::text::TextWrapping::truncate_at_width(row.width() - 40.0 - if plus.is_some() { 36.0 } else { 8.0 });
+                                let g = ui.fonts_mut(|f| f.layout_job(job));
+                                ui.painter().galley(pos2(row.left() + 40.0, row.center().y - g.size().y / 2.0), g, p.foreground);
+                                if let (Some(b), Some(r)) = (plus, &pr) {
+                                    if r.hovered() {
+                                        ui.painter().rect_filled(b, radius::SM, p.accent);
+                                    }
+                                    icons::paint(ui.painter(), b, Icon::Plus, 14.0, if r.hovered() { p.foreground } else { p.muted_fg });
+                                    self.hits.entry("dm_add".into()).or_insert(b);
+                                    if r.clicked() && !self.nav.busy {
+                                        add = Some((email.clone(), name.clone()));
+                                    }
+                                }
                                 self.hits.entry("dm_person".into()).or_insert(row);
-                                if resp.clicked() && i < known && !self.nav.busy {
+                                if resp.clicked() && !on_plus && i < known && !self.nav.busy {
                                     // someone from your rooms: the DM opens at once
-                                    let who = email.clone();
-                                    self.person_write("dm", email, move |pe| pe.api_post("/api/friends", json!({"email": who})));
-                                } else if resp.clicked() {
+                                    dm_to = Some(email);
+                                } else if resp.clicked() && !on_plus && i >= known {
                                     // an email outside them: a request with a first message
                                     *to = Some(email);
                                 }
+                            }
+                            if let Some((e, n)) = add {
+                                picked.add(&e, &n);
+                                query.clear();
+                                self.nav.notice = None;
+                                ui.memory_mut(|m| m.request_focus(egui::Id::new("dm_query")));
+                            }
+                            if let Some(who) = dm_to {
+                                self.person_write("dm", who.clone(), move |pe| pe.api_post("/api/friends", json!({"email": who})));
+                            } else if make && picked.ready() && !self.nav.busy {
+                                let body = picked.body();
+                                self.person_write("group", body.to_string(), move |pe| pe.api_post("/api/groups", body));
                             }
                             dialog::footer(ui, |ui| {
                                 if button(ui, tr("Cancelar"), false, p).clicked() {
@@ -2015,6 +2218,35 @@ impl App {
                                 let body = json!({"email": email, "text": text.trim()});
                                 self.person_write("dm", format!("{email} {}", text.trim()), move |pe| pe.api_post("/api/friends", body));
                             }
+                        }
+                    }
+                }
+                // web PinnedItems' dialog: "Link pra fixar", "Nome (opcional)", Cancelar / Fixar; Enter in a field pins
+                Dialog::Pin { url, title } => {
+                    let w = ui.available_width();
+                    crate::ds::input::label(ui, tr("Link pra fixar"));
+                    let u = crate::ds::input::Input::new(url).id(egui::Id::new("pin_url")).hint(tr("Cole um link (site, repo, painel…)")).width(w).show(ui).response;
+                    if ui.memory(|m| m.focused().is_none()) && url.is_empty() {
+                        u.request_focus();
+                    }
+                    self.hits.insert("pin_url".into(), u.rect);
+                    ui.add_space(12.0);
+                    crate::ds::input::label(ui, tr("Nome (opcional)"));
+                    let t = crate::ds::input::Input::new(title).id(egui::Id::new("pin_title")).width(w).show(ui).response;
+                    let enter = (u.lost_focus() || t.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let mut pin = enter;
+                    dialog::footer(ui, |ui| {
+                        let b = button(ui, tr("Fixar"), true, p);
+                        self.hits.insert("pin_submit".into(), b.rect);
+                        pin |= b.clicked();
+                        if button(ui, tr("Cancelar"), false, p).clicked() {
+                            close = true;
+                        }
+                    });
+                    if pin && !url.trim().is_empty() && !self.nav.busy {
+                        if let Some(room) = self.room_id.clone() {
+                            let (u, t) = (url.trim().to_string(), title.trim().to_string());
+                            self.person_write("pin", u.clone(), move |pe| pe.command(&room, json!({"t": "pin.add", "kind": "link", "ref": u, "title": t})).map(|_| Value::Null));
                         }
                     }
                 }
@@ -2120,6 +2352,7 @@ impl App {
             "new_room_open" => out(matches!(self.nav.dialog, Some(Dialog::NewRoom { .. })), format!("dialog: {}", self.nav.dialog.is_some())),
             "status_menu" => out(self.hits.contains_key("status_done"), format!("menu open: {}", self.hits.contains_key("status_done"))),
             "pins_panel" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("pin ")), format!("write: {:?}", self.nav.swallowed)),
+            "pins_unpin" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("unpin ")), format!("write: {:?}", self.nav.swallowed)),
             "files_panel" => {
                 let viewer = matches!(self.nav.side, Some(Side::File(_)));
                 let loaded = match &self.nav.side {

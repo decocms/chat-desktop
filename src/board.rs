@@ -1,7 +1,8 @@
-//! The right pane's Decisões and Lembretes, as the web's (web/features/decisions/DecisionsPanel.svelte,
-//! reminders/RemindersPanel.svelte), from the room state's `decisions` and `reminders`. Writes go as the person:
-//! `decision.del`, `reminder.enable`, `reminder.delete` by `room.command`; a new or edited reminder is the room
-//! file `reminders/<name>.md` (uploaded as the web does), which the server reads its schedule from.
+//! Decisões (inside the Doc pane, from the doc bar's ⋯) and the right pane's Lembretes, as the web's
+//! (web/features/decisions/DecisionsPanel.svelte, reminders/RemindersPanel.svelte), from the room state's `decisions`
+//! and `reminders`. Writes go as the person: `decision.del`, `reminder.enable`, `reminder.delete` by `room.command`;
+//! a new or edited reminder is the room file `reminders/<name>.md` (uploaded as the web does), which the server reads
+//! its schedule from.
 //! (The web has no separate board any more: a thread's tasks and status are the board, written elsewhere.)
 
 use crate::App;
@@ -55,7 +56,7 @@ pub fn file_name(name: &str) -> String {
     n.replace(['/', '\\'], "-")
 }
 
-fn empty(ui: &mut egui::Ui, title: &str, text: &str, p: &Palette) {
+pub(crate) fn empty(ui: &mut egui::Ui, title: &str, text: &str, p: &Palette) {
     ui.add_space(24.0);
     ui.vertical_centered(|ui| {
         ui.label(
@@ -509,10 +510,11 @@ pub fn verdict(app: &App, name: &str, waited: bool) -> Option<(bool, String)> {
                 .iter()
                 .filter_map(|d| d["id"].as_i64())
                 .collect();
-            let gone = app.board.deleted.is_some_and(|d| !ids.contains(&d));
+            // deleted from the log inside the Doc pane (doc bar ⋯ → Decisões), not a pane of its own
+            let gone = app.doc.decisions && app.show_doc && app.board.deleted.is_some_and(|d| !ids.contains(&d));
             out(
                 gone,
-                format!("deleted {:?}, left {ids:?}", app.board.deleted),
+                format!("in doc: {}, deleted {:?}, left {ids:?}", app.doc.decisions, app.board.deleted),
             )
         }
         "reminders_panel" => {

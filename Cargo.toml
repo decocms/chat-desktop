@@ -1,6 +1,6 @@
 [package]
 name = "deco-chat-desktop"
-version = "1.11.48"
+version = "1.11.89"
 license = "MIT"
 edition = "2024"
 
@@ -17,6 +17,9 @@ getrandom = "0.4.3"
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts", "persistence", "accesskit"] }
 egui = "0.36.2"
 png = "0.18.1"
+# The icons (src/icons.rs): the official Untitled UI SVGs in assets/icons, rasterized once per size. No text,
+# fonts or raster images in them, so none of resvg's default features.
+resvg = { version = "0.51", default-features = false }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "form", "rustls"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -44,7 +47,7 @@ calls = ["dep:libwebrtc", "dep:tokio", "dep:tokio-stream"]
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication", "NSView", "NSApplication", "NSDockTile", "NSSound", "NSScreen", "NSColor", "NSColorSpace", "NSButton", "NSControl", "NSWorkspace", "NSAccessibility"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication", "NSView", "NSApplication", "NSDockTile", "NSSound", "NSScreen", "NSColor", "NSColorSpace", "NSButton", "NSControl", "NSWorkspace", "NSAccessibility"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSURL", "NSString", "NSGeometry", "NSBundle", "NSError", "NSNotification", "NSOperation"] }
 # The main queue (mac.rs place_traffic_lights puts the window's buttons back after AppKit's layout). Already in the
 # tree through glutin; no new crate.
@@ -53,6 +56,11 @@ dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
 # The same objc2 0.6 family as above (bindings only, no new transitive crate); mac-notification-sys / notify-rust
 # compile Objective-C with the deprecated NSUserNotification and only report a click by blocking a thread.
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger"] }
+# Emoji as Apple's (src/emoji.rs `apple`): CoreText draws Apple Color Emoji from the system into a bitmap at run time
+# (nothing of Apple's is bundled). The same objc2 0.3 family; core-foundation and core-graphics are already in the tree.
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString", "CFAttributedString", "CFDictionary", "CFArray", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGContext", "CGBitmapContext", "CGColorSpace", "CGImage"] }
+objc2-core-text = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "CTFont", "CTLine", "CTRun", "CTStringAttributes", "CTFontDescriptor"] }
 
 # Room apps' webview (apps.rs): WKWebView on macOS, WebView2 on Windows; none on Linux (apps.rs `nowebview`).
 [target.'cfg(not(target_os = "linux"))'.dependencies]

@@ -159,16 +159,22 @@ pub struct Composer {
     last_view: String,
     /// "Revisar rascunho" open on this orphan draft's key, and the line under its text ("Copiado").
     pub review: Option<(String, String)>,
+    /// A long text sent as a file (`long_text_file`): its composer's key and card, sent once that upload is ready.
+    pub send_when_ready: Option<(String, u64)>,
 }
 
-/// The web's accepted types (shared/composition.ts FILE_TYPES), from the extension like normalizeFile.
-pub fn mime_for(name: &str) -> Option<&'static str> {
-    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-    Some(match ext.as_str() {
+/// The type a file goes up with, from its extension (the web's normalizeFile + uploadType, shared/composition.ts):
+/// any file goes. What the app shows inline keeps its type; a work format (office, OpenDocument, iWork, zip, RTF, SVG,
+/// HEIC) its own type, which the room serves only as a download; other text is text/plain; the rest is
+/// application/octet-stream (a download too).
+pub fn mime_for(name: &str) -> &'static str {
+    let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "gif" => "image/gif",
+        "avif" => "image/avif",
         "pdf" => "application/pdf",
         "html" | "htm" => "text/html",
         "md" => "text/markdown",
@@ -181,14 +187,33 @@ pub fn mime_for(name: &str) -> Option<&'static str> {
         "ogg" | "oga" | "opus" => "audio/ogg",
         "webm" => "audio/webm",
         "flac" => "audio/flac",
-        _ => return None,
-    })
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "doc" => "application/msword",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "xls" => "application/vnd.ms-excel",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        "ods" => "application/vnd.oasis.opendocument.spreadsheet",
+        "odp" => "application/vnd.oasis.opendocument.presentation",
+        "rtf" => "application/rtf",
+        "zip" => "application/zip",
+        "key" => "application/vnd.apple.keynote",
+        "numbers" => "application/vnd.apple.numbers",
+        "pages" => "application/vnd.apple.pages",
+        "svg" => "image/svg+xml",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "har" | "json" | "jsonl" | "ndjson" | "log" | "yaml" | "yml" | "xml" | "toml" | "ini" | "cfg" | "conf" | "tsv" | "sql" | "diff" | "patch" | "markdown" => "text/plain",
+        _ => "application/octet-stream",
+    }
 }
 
-/// model.ts fileIssue: "type" (not an accepted type), "size" (over 10 MB, 50 MB for audio) or "empty".
+/// model.ts fileIssue: "size" (over 10 MB, 50 MB for audio) or "empty". Any type goes.
 pub fn file_issue(name: &str, len: usize) -> Option<&'static str> {
-    let Some(mime) = mime_for(name) else { return Some("type") };
-    let max = if mime.starts_with("audio/") { MAX_AUDIO_BYTES } else { MAX_BYTES };
+    let max = if mime_for(name).starts_with("audio/") { MAX_AUDIO_BYTES } else { MAX_BYTES };
     if len > max {
         Some("size")
     } else if len == 0 {
@@ -196,6 +221,17 @@ pub fn file_issue(name: &str, len: usize) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// A text over the message limit (outbox::TEXT_LIMIT) goes as a Markdown file, as Discord's message.txt (Cecilia's ask,
+/// Rafael's ok): its name ("mensagem.md" / "message.md") and bytes, or None when the text fits in a message.
+pub fn long_text_file(text: &str) -> Option<(String, Vec<u8>)> {
+    (text.chars().count() > crate::outbox::TEXT_LIMIT).then(|| (tr("mensagem.md").to_string(), text.as_bytes().to_vec()))
+}
+
+/// Whether what the composer would send is over the message limit (the hint under the box).
+fn composer_long(comp: &Composer, draft: &str) -> bool {
+    comp.composed(draft).chars().count() > crate::outbox::TEXT_LIMIT
 }
 
 /// Lower case, accents off, only [a-z0-9._-] (the web's `fold`).
@@ -530,8 +566,8 @@ impl Composer {
         for f in self.parked.get(&key).into_iter().flatten() {
             let (ty, size, phase) = match &f.state {
                 Up::Ready(m) => (m["type"].as_str().unwrap_or("").to_string(), m["size"].as_u64().unwrap_or(0), "ready"),
-                Up::Uploading => (mime_for(&f.name).unwrap_or("").to_string(), 0, "uploading"),
-                Up::Failed(_) => (mime_for(&f.name).unwrap_or("").to_string(), 0, "error"),
+                Up::Uploading => (mime_for(&f.name).to_string(), 0, "uploading"),
+                Up::Failed(_) => (mime_for(&f.name).to_string(), 0, "error"),
             };
             parts.push(format!("{} ({ty}, {size} bytes; {phase})", f.name));
         }
@@ -639,7 +675,7 @@ impl Composer {
             self.error = Some(crate::outbox::error_text(&format!("file-{issue}: {name}")));
             return;
         }
-        let Some(mime) = mime_for(&name) else { return };
+        let mime = mime_for(&name);
         self.error = None;
         self.next += 1;
         let id = self.next;
@@ -653,10 +689,59 @@ impl Composer {
         upload(jobs, id, room, name, mime, bytes);
     }
 
+    /// A long text as a file card (`long_text_file`), uploaded like any attachment; the send waits for it
+    /// (`auto_send`). False, with the reason under the box, when it cannot be attached (10 files already, too big).
+    pub fn attach_text(&mut self, jobs: &jobs::Jobs, room: &str, name: String, bytes: Vec<u8>) -> bool {
+        if self.files.len() >= FILE_LIMIT {
+            self.error = Some(crate::outbox::error_text("attachments-limit"));
+            return false;
+        }
+        if let Some(issue) = file_issue(&name, bytes.len()) {
+            self.error = Some(crate::outbox::error_text(&format!("file-{issue}: {name}")));
+            return false;
+        }
+        let mime = mime_for(&name);
+        let bytes = bytes::Bytes::from(bytes); // shared with the card's copy for "Tentar novamente", not copied
+        let id = self.push_uploading(room, name.clone(), mime, bytes.clone());
+        upload(jobs, id, room, name, mime, bytes);
+        true
+    }
+
+    /// The card of a file on its way up (no thumbnail): its id, with the send waiting for it.
+    fn push_uploading(&mut self, room: &str, name: String, mime: &'static str, bytes: bytes::Bytes) -> u64 {
+        self.error = None;
+        self.next += 1;
+        let id = self.next;
+        self.files.push(Attachment { id, name, state: Up::Uploading, thumb: None, source: Some((room.to_string(), mime, bytes)) });
+        self.send_when_ready = Some((self.key.clone(), id));
+        id
+    }
+
+    /// After an upload's answer: true when the long text's file is ready and nothing else is still uploading in the
+    /// same composer, so the message goes now (its text empty, the file attached). A failed upload, or another thread
+    /// opened meanwhile, drops the wait: the card stays ("Tentar novamente") and the person sends it by hand.
+    pub fn auto_send(&mut self) -> bool {
+        let Some((key, id)) = self.send_when_ready.clone() else { return false };
+        let state = self.files.iter().find(|f| f.id == id).map(|f| &f.state);
+        match state {
+            Some(Up::Ready(_)) if key == self.key => {}
+            Some(Up::Uploading) if key == self.key => return false,
+            _ => {
+                self.send_when_ready = None;
+                return false;
+            }
+        }
+        if self.ready_files().is_none() {
+            return false; // another file of this message is still going up
+        }
+        self.send_when_ready = None;
+        true
+    }
+
     /// A card whose upload failed (scripted runs: `DECO_COMPOSER_DEMO=attach-failed`).
     pub fn seed_failed(&mut self, room: &str, name: &str, error: &str) {
         self.next += 1;
-        let source = Some((room.to_string(), mime_for(name).unwrap_or("text/plain"), bytes::Bytes::from_static(b"oi")));
+        let source = Some((room.to_string(), mime_for(name), bytes::Bytes::from_static(b"oi")));
         self.files.push(Attachment { id: self.next, name: name.into(), state: Up::Failed(error.into()), thumb: None, source });
     }
 
@@ -1352,6 +1437,12 @@ impl App {
                     ui.add_space(8.0);
                     ui.label(RichText::new(err).size(14.0).color(p.destructive));
                 }
+                // over the limit: a discreet line, not an error (the send turns the text into a .md file)
+                if self.comp.error.is_none() && composer_long(&self.comp, &self.draft) {
+                    ui.add_space(8.0);
+                    let hint = ui.label(RichText::new(tr("Vai como arquivo .md")).size(13.0).color(p.muted_fg));
+                    self.hits.insert("composer_long_hint".into(), hint.rect);
+                }
                 // /api/me failing for a while (live.rs Retry); no network at all is the foot's "Offline" instead
                 if self.unreachable && !self.offline {
                     ui.add_space(8.0);
@@ -1936,17 +2027,19 @@ struct Dismissed {
     dismissed: bool,
 }
 
-/// The web's EmojiPicker on a computer: a popover over the button that opened it (side top, align end, 6 away),
-/// w-80 p-3 gap-2: the search (the DS Input, the popover's full width), then the grid (38 px columns that stretch,
-/// gap-1, max-h-60) of ghost buttons; Enter picks the first. Nothing matches: the grid is empty (the web shows no
-/// message). Returns the pick and whether Esc or a click outside closed it.
+/// The web's EmojiPicker on a computer (EmojiPicker + EmojiGrid): a popover over the button that opened it (side top,
+/// align end, 6 away), w-88 p-3 gap-2: the search (the DS Input, the popover's full width), then every emoji of the
+/// web's catalog (`emoji::catalog`) by category under its name, 8 per h-9 row, in an h-72 scroll; a search lists the
+/// matches, best first, and Enter picks the first. Not yet: the web's category jump bar, sticky headers and Recentes.
+/// Returns the pick and whether Esc or a click outside closed it; `hits["{key}_popover"]` is the popover's rect.
 pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, query: &mut String, p: &Palette, hits: &mut HashMap<String, egui::Rect>) -> (Option<&'static str>, bool) {
+    const COLUMNS: usize = 8;
     let mut pick = None;
-    let inner_w = 320.0 - 24.0;
+    let inner_w = 352.0 - 24.0;
     let shown = crate::ds::popover::Popover::new(egui::Id::new(key), anchor)
         .side(Side::Top, 6.0)
         .align(crate::ds::float::Align::End)
-        .width(Some(320.0))
+        .width(Some(352.0))
         .pad(Vec2::splat(12.0))
         .show(ctx, |ui| {
             ui.set_width(inner_w);
@@ -1958,38 +2051,64 @@ pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, 
             hits.insert(format!("{key}_search"), search.rect);
             let picks = emoji::picks(query);
             if search.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                pick = picks.first().map(|(e, _)| *e);
+                pick = picks.first().map(|i| i.emoji.as_str());
             }
-            // always the grid's height (max-h-60), found or not, so the popover never jumps
+            // always the grid's height (h-72), found or not, so the popover never jumps
             if picks.is_empty() {
-                let (r, _) = ui.allocate_exact_size(vec2(inner_w, 240.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(inner_w, 288.0), Sense::hover());
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Nenhum emoji encontrado"), FontId::proportional(14.0), p.muted_fg);
                 return;
             }
-            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                ui.set_min_height(240.0);
-                let cols = ((inner_w + 4.0) / (38.0 + 4.0)).floor().max(1.0);
-                // under the row's width, so float rounding never wraps at cols - 1
-                let cell = vec2(((inner_w - (cols - 1.0) * 4.0) / cols - 0.5).floor(), 36.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                    for (i, (e, name)) in picks.iter().enumerate() {
-                        let (r, resp) = ui.allocate_exact_size(cell, Sense::click());
-                        let t = crate::ds::motion::tween(ui.ctx(), egui::Id::new((key, "emoji_hl", i)), if resp.hovered() { 1.0 } else { 0.0 }, crate::ds::motion::COLOR_SECS, crate::ds::motion::EASE);
-                        if t > 0.0 {
-                            ui.painter().rect_filled(r, radius::BUTTON, p.accent.gamma_multiply(t));
-                        }
-                        emoji::paint(ui, egui::Rect::from_center_size(r.center(), Vec2::splat(20.0)), e);
-                        if i == 0 {
-                            hits.insert("emoji_first".into(), r);
-                        }
-                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(format!(":{name}:")).clicked() {
-                            pick = Some(*e);
-                        }
+            let searching = !query.trim().is_empty();
+            let english = crate::i18n::english();
+            let cell = vec2((inner_w / COLUMNS as f32).floor(), 36.0);
+            egui::ScrollArea::vertical().id_salt((key, "grid")).max_height(288.0).show(ui, |ui| {
+                ui.set_min_height(288.0);
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                let mut n = 0;
+                for (g, (_, title)) in emoji::CATEGORIES.iter().enumerate() {
+                    let items: Vec<_> = if searching { picks.clone() } else { picks.iter().copied().filter(|i| i.group == g).collect() };
+                    if items.is_empty() {
+                        continue;
                     }
-                });
+                    if !searching {
+                        let (r, _) = ui.allocate_exact_size(vec2(inner_w, 28.0), Sense::hover());
+                        ui.painter().text(pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, tr(title), FontId::proportional(12.0), p.muted_fg);
+                    }
+                    for row in items.chunks(COLUMNS) {
+                        ui.horizontal(|ui| {
+                            for item in row {
+                                let (r, resp) = ui.allocate_exact_size(cell, Sense::click());
+                                // ~1900 emojis: one off screen costs no paint (and no texture)
+                                if ui.is_rect_visible(r) {
+                                    let t = crate::ds::motion::tween(ui.ctx(), egui::Id::new((key, "emoji_hl", n)), if resp.hovered() { 1.0 } else { 0.0 }, crate::ds::motion::COLOR_SECS, crate::ds::motion::EASE);
+                                    if t > 0.0 {
+                                        ui.painter().rect_filled(r, radius::MD, p.accent.gamma_multiply(t));
+                                    }
+                                    emoji::paint(ui, egui::Rect::from_center_size(r.center(), Vec2::splat(20.0)), &item.emoji);
+                                }
+                                if n == 0 {
+                                    hits.insert("emoji_first".into(), r);
+                                }
+                                n += 1;
+                                let name = if english { &item.en } else { &item.pt };
+                                let tip = match item.codes.first() {
+                                    Some(code) => format!("{name} :{code}:"),
+                                    None => name.clone(),
+                                };
+                                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tip).clicked() {
+                                    pick = Some(item.emoji.as_str());
+                                }
+                            }
+                        });
+                    }
+                    if searching {
+                        break;
+                    }
+                }
             });
         });
+    hits.insert(format!("{key}_popover"), shown.rect);
     (pick, shown.dismissed)
 }
 
@@ -2161,10 +2280,19 @@ mod tests {
         let mut s = "oi @jo".to_string();
         assert_eq!(splice(&mut s, 3, 6, "@joao "), 9);
         assert_eq!(s, "oi @joao ");
-        assert_eq!(mime_for("Print 1.PNG"), Some("image/png"));
-        assert_eq!(mime_for("x.exe"), None);
+        assert_eq!(mime_for("Print 1.PNG"), "image/png");
+        assert_eq!(mime_for("x.exe"), "application/octet-stream");
+        assert_eq!(mime_for("Site Carrier_Case Mercado Livre_revMarCom.docx"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        assert_eq!(mime_for("plano.XLSX"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        assert_eq!(mime_for("deck.key"), "application/vnd.apple.keynote");
+        assert_eq!(mime_for("logo.svg"), "image/svg+xml");
+        assert_eq!(mime_for("clip.mov"), "video/quicktime");
+        assert_eq!(mime_for("dados.yaml"), "text/plain");
+        assert_eq!(mime_for("sem-extensao"), "application/octet-stream");
         assert_eq!(fold("João"), "joao");
-        assert_eq!(file_issue("a.exe", 3), Some("type"));
+        assert_eq!(file_issue("a.exe", 3), None); // any type goes
+        assert_eq!(file_issue("a.docx", 3), None);
+        assert_eq!(file_issue("a.mp4", MAX_BYTES + 1), Some("size")); // video keeps the 10 MB limit
         assert_eq!(file_issue("a.png", 0), Some("empty"));
         assert_eq!(file_issue("a.png", MAX_BYTES + 1), Some("size"));
         assert_eq!(file_issue("a.mp3", MAX_BYTES + 1), None);
@@ -2360,6 +2488,57 @@ mod tests {
         c.files[0].state = Up::Uploading;
         c.uploaded(1, Ok(json!({})));
         assert!(matches!(&c.files[0].state, Up::Failed(e) if crate::outbox::upload_error_text(e) == tr("O upload falhou. Tente novamente.")), "no raw \"failed\"");
+    }
+
+    #[test]
+    fn a_text_over_4000_goes_as_a_md_file_and_sends_when_it_is_up() {
+        // up to the limit it is a message; one more character and it is mensagem.md with the whole text
+        let fits = "a".repeat(crate::outbox::TEXT_LIMIT);
+        assert!(long_text_file(&fits).is_none());
+        let long = format!("# Título\n\n{}ç", "a".repeat(crate::outbox::TEXT_LIMIT));
+        let (name, bytes) = long_text_file(&long).expect("over the limit");
+        assert_eq!(name, tr("mensagem.md"));
+        assert_eq!((mime_for(&name), String::from_utf8(bytes).unwrap()), ("text/markdown", long.clone()));
+        assert_eq!(file_issue(&name, long.len()), None, "an accepted type and size");
+        // counted in characters, as the web: 4000 accented letters fit
+        assert!(long_text_file(&"é".repeat(crate::outbox::TEXT_LIMIT)).is_none());
+        // the hint under the box: on the composed text (quotes included)
+        let mut c = Composer::default();
+        assert!(!composer_long(&c, &fits));
+        c.quotes.push(Quote { label: "app".into(), text: "citação".into() });
+        assert!(composer_long(&c, &fits));
+
+        // the card uploads; the send waits for it, then goes once (no text: the draft was cleared at send)
+        let mut c = Composer::default();
+        let (mut text, mut reply) = (String::new(), None);
+        c.switch("r:main", &mut text, &mut reply);
+        let id = c.push_uploading("r", name.clone(), "text/markdown", bytes::Bytes::from(long.clone().into_bytes()));
+        assert!(!c.auto_send(), "still going up");
+        assert!(c.ready_files().is_none(), "Enviar waits for it");
+        c.uploaded(id, Ok(json!({"id": "f9", "name": name, "type": "text/markdown"})));
+        assert!(c.auto_send());
+        assert_eq!(c.ready_files().unwrap()[0]["id"], "f9");
+        assert!(!c.auto_send(), "only once");
+
+        // a failed upload drops the wait: the card stays to retry and send by hand
+        let id = c.push_uploading("r", name.clone(), "text/markdown", bytes::Bytes::from_static(b"x"));
+        c.uploaded(id, Err("failed".into()));
+        assert!(!c.auto_send() && c.send_when_ready.is_none());
+        assert!(c.files.iter().any(|f| f.id == id && f.source.is_some()), "kept for Tentar novamente");
+
+        // another thread opened while it went up: not sent there
+        let id = c.push_uploading("r", name, "text/markdown", bytes::Bytes::from_static(b"x"));
+        c.switch("r:e1", &mut text, &mut reply);
+        c.uploaded(id, Ok(json!({"id": "f10"})));
+        assert!(!c.auto_send() && c.send_when_ready.is_none());
+    }
+
+    #[test]
+    fn the_send_turns_a_long_text_into_the_file_command() {
+        // the message that goes: no text, the uploaded file's id (outbox Item → the room's `msg`)
+        let files = vec![json!({"id": "f9", "name": tr("mensagem.md"), "type": "text/markdown"})];
+        let cmd = crate::outbox::Item::new("main", "", files, None).command();
+        assert_eq!((cmd["text"].as_str(), cmd["files"].clone()), (Some(""), json!(["f9"])));
     }
 
     #[test]

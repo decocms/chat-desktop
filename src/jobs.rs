@@ -15,6 +15,8 @@ pub enum Job {
     Upload(u64),
     /// The palette's search for this query.
     Search(String),
+    /// A conversation's search (convo_search.rs): which ask, and whether it is an older page.
+    RoomSearch { generation: u64, page: bool },
     /// A room file's content (get_file) for the viewer or a thumbnail, by file id.
     File(String),
     /// A message file's local copy (to play it, or open it in the system's app), by file id: `{path}`.

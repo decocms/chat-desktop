@@ -1,6 +1,8 @@
 //! The doc pane's bar and editing, as the web's (web/features/documents: DocumentPanel, DocumentVersions): the
 //! doc's title, "Atual (ao vivo) ⌄" (its versions; an old one opens read-only with Restaurar), ✎ edit / Pronto,
-//! ⤢ expand (the doc takes the room; Esc leaves) and, in a thread, ⋯ Doc da sala / Doc da thread.
+//! ⤢ expand (the doc takes the room; Esc leaves) and ⋯: in a thread Doc da sala / Doc da thread, and Decisões, the
+//! room's decision log (board.rs) drawn in the pane in place of the doc, ← back to it (the web has a Decisões pane in
+//! its top bar; Gui, Dec 2026: the log belongs with the doc).
 //! Edits go as the person by `room.command` like the web's plain-text path (session.ts writeInput): `doc
 //! {text, epic}` 400 ms after the last key, then `doc.get` to read back what the server kept. A change from
 //! elsewhere over edits not sent yet is a conflict the person settles (the web's Yjs merges; this client can't).
@@ -29,6 +31,8 @@ pub struct DocEdit {
     pub expanded: bool,
     /// ⋯ → "Doc da sala" in this thread: the pane shows the room's doc while it stays open.
     pub room_doc_in: Option<String>,
+    /// ⋯ → Decisões: the pane shows the room's decision log instead of the doc (until ←, or another room or thread).
+    pub decisions: bool,
     pub text: String,
     /// The server's text the editor's text is based on.
     base: String,
@@ -229,9 +233,12 @@ impl App {
                 self.send_doc(t, &old.1);
             }
             let (expanded, room_doc_in) = (self.doc.expanded, self.doc.room_doc_in.clone());
+            // the log is the room's: it stays open across its threads (and on the first doc drawn)
+            let decisions = self.doc.decisions && self.doc.key.as_ref().is_none_or(|k| k.0 == key.0);
             self.doc = DocEdit {
                 expanded,
                 room_doc_in,
+                decisions,
                 key: Some(key.clone()),
                 ..Default::default()
             };
@@ -269,32 +276,50 @@ impl App {
             r
         }
         let live = self.room.as_ref().is_some_and(|r| r.live.is_some());
-        if self.current_epic().is_some() {
+        {
             let r = slot(&mut x, y, 32.0);
             self.hits.insert("doc_more".into(), r);
             if bar_button(ui, r, Icon::MoreH, self.doc.more, tr("Mais opções"), p).clicked() {
                 self.doc.more = !self.doc.more;
             }
             if self.doc.more {
-                let thread = self
-                    .current_epic()
-                    .map(|e| e.id.clone())
-                    .unwrap_or_default();
+                let thread = self.current_epic().map(|e| e.id.clone());
                 let shown = Menu::new(egui::Id::new("doc_more_menu"), r).align(Align::End).side(Side::Bottom, 6.0).min_width(224.0).show(ui.ctx(), |m| {
-                    let room_on = self.doc.room_doc_in.as_deref() == Some(thread.as_str());
-                    let a = m.item(Item::new(tr("Doc da sala")).current(room_on));
-                    self.hits.insert("doc_scope_room".into(), a.rect);
-                    if a.clicked() {
-                        self.doc.room_doc_in = Some(thread.clone());
+                    if let Some(thread) = thread {
+                        let room_on = !self.doc.decisions && self.doc.room_doc_in.as_deref() == Some(thread.as_str());
+                        let a = m.item(Item::new(tr("Doc da sala")).current(room_on));
+                        self.hits.insert("doc_scope_room".into(), a.rect);
+                        if a.clicked() {
+                            (self.doc.room_doc_in, self.doc.decisions) = (Some(thread.clone()), false);
+                        }
+                        if m.item(Item::new(tr("Doc da thread")).current(!self.doc.decisions && !room_on)).clicked() {
+                            (self.doc.room_doc_in, self.doc.decisions) = (None, false);
+                        }
+                        m.separator();
                     }
-                    if m.item(Item::new(tr("Doc da thread")).current(!room_on)).clicked() {
-                        self.doc.room_doc_in = None;
+                    let d = m.item(Item::new(tr("Decisões")).icon(Icon::Check).current(self.doc.decisions));
+                    self.hits.insert("doc_decisions".into(), d.rect);
+                    if d.clicked() {
+                        self.doc.decisions = !self.doc.decisions;
                     }
                 });
                 if shown.close {
                     self.doc.more = false;
                 }
             }
+        }
+        // Decisões: ← and the doc's name (back to it); no edit, versions or expand over the log
+        if self.doc.decisions {
+            let b = egui::Rect::from_min_size(pos2(row.left() + 8.0, y - 16.0), vec2(32.0, 32.0));
+            self.hits.insert("decisions_back".into(), b);
+            if bar_button(ui, b, Icon::ArrowLeft, false, tr("Voltar pro doc"), p).clicked() {
+                self.doc.decisions = false;
+            }
+            let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), semibold(14.0), p.muted_fg);
+            job.wrap = egui::text::TextWrapping::truncate_at_width((x - b.right() - 16.0).max(40.0));
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            ui.painter().galley(pos2(b.right() + 6.0, y - g.size().y / 2.0), g, p.muted_fg);
+            return;
         }
         let r = slot(&mut x, y, 32.0);
         self.hits.insert("doc_expand".into(), r);
@@ -441,15 +466,17 @@ impl App {
                 }
             }
         }
-        // the title: semibold 14, cut where the controls start
+        // the title: semibold 14, cut where the controls start; none when they leave it no room (a narrow pane)
+        let title_w = title_right - row.left() - 16.0 - 8.0;
+        if title_w < 40.0 {
+            return;
+        }
         let mut job = egui::text::LayoutJob::simple_singleline(
             name.to_string(),
             semibold(14.0),
             p.foreground,
         );
-        job.wrap = egui::text::TextWrapping::truncate_at_width(
-            (title_right - row.left() - 16.0 - 8.0).max(40.0),
-        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(title_w);
         let g = ui.fonts_mut(|f| f.layout_job(job));
         ui.painter().galley(
             pos2(row.left() + 16.0, y - g.size().y / 2.0),

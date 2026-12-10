@@ -57,9 +57,19 @@ pub fn origin() -> &'static str {
     &ORIGIN
 }
 
+/// `href` as a full URL: a path (`/a/<id>`, as an agent's Markdown may write it) is on `origin`, else the app's (the
+/// web's `new URL(href, origin)`).
+pub fn absolute(href: &str, origin: &str) -> Option<Url> {
+    if href.starts_with('/') && !href.starts_with("//") {
+        let base = Url::parse(origin).or_else(|_| Url::parse(APP_ORIGIN)).ok()?;
+        return base.join(href).ok();
+    }
+    Url::parse(href).ok()
+}
+
 /// The person or agent `href` names (entityOf): http(s), on `origin` or the app's, no query or hash.
 pub fn entity_of(href: &str, origin: &str) -> Option<Entity> {
-    let url = Url::parse(href).ok()?;
+    let url = absolute(href, origin)?;
     if !matches!(url.scheme(), "http" | "https") || url.query().is_some() || url.fragment().is_some_and(|f| !f.is_empty()) {
         return None;
     }

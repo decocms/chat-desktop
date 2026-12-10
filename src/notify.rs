@@ -2,8 +2,8 @@
 //! chime. The outputs are AppKit / UserNotifications calls in mac.rs; this file decides.
 //!
 //! - Badge: the cube's red number, every /api/me wait (the web's Inbox count, its tab title's `(N)`); with none, "•"
-//!   while a rail room has news from people (the rail's foreground pill; not the open room, not a muted one); else
-//!   nothing. Set only when it changes.
+//!   while a rail room has news from people (the rail's foreground pill; not the open room, not one a level quiets);
+//!   else nothing. Set only when it changes. Nada rooms' waits are out of the number (main.rs `recount`).
 //! - What alerts you is the web's (notifications/policy.ts `notificationPolicy`) and the server's pushes (src/book.ts
 //!   `notify`): never your own lines, quiet lines, or an agent's line that is not for you.
 //!   - The open room's lines: a banner while the window is not focused; focused, the chime when the line is in
@@ -12,7 +12,8 @@
 //!     to review) and `/realtime` `alert {book}` (a mention or a DM in a room you don't have open): a banner, unless you
 //!     look at that very thread (then the chime). An alert takes its words from a new wait or from the room's warm
 //!     state (live.rs warm rooms), else it says "Nova mensagem pra você".
-//!   - Each message once (room + id). A muted room never banners or chimes (the number still counts its waits).
+//!   - Each message once (room + id). A room's notification level (mute.rs) filters it: Só @menções lets only what
+//!     is for you through (a mention, a DM, a wait, the server's alert), Nada nothing at all.
 //! - A click on a banner brings the app forward on that room and thread.
 //!
 //! Off in scripted runs (bench, screenshots, probes); `DECO_NOTIFY_DEMO=1` runs it there on sample waits.
@@ -20,6 +21,7 @@
 use crate::api::{Message, Room, RoomRef, Wait, display_text};
 use crate::ds::radius;
 use crate::i18n::{tr, trf};
+use crate::mute::{Level, Levels};
 use crate::probe::Hits;
 use crate::theme::Palette;
 use egui::{RichText, Sense, pos2, vec2};
@@ -53,13 +55,26 @@ pub struct Prefs {
     pub sound: bool,
     /// The number (or •) on the Dock icon.
     pub badge: bool,
-    /// Rooms that never banner or chime.
+    /// The notification levels per room and rail folder, and "Silenciar tudo" (mute.rs).
+    pub levels: Levels,
+    /// The old Silenciar notificações (rooms that never bannered): read once as Só @menções, never written again.
+    #[serde(skip_serializing)]
     pub muted: Vec<String>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { banners: true, sound: true, badge: true, muted: vec![] }
+        Self { banners: true, sound: true, badge: true, levels: Levels::default(), muted: vec![] }
+    }
+}
+
+impl Prefs {
+    /// The old muted rooms become Só @menções (what they did: no banner for news, their number kept).
+    fn migrate(mut self) -> Self {
+        for room in std::mem::take(&mut self.muted) {
+            self.levels.rooms.entry(room).or_insert(Level::Mentions);
+        }
+        self
     }
 }
 
@@ -121,13 +136,21 @@ pub struct Notifier {
     chimed: Option<Instant>,
     /// The last few things sent.
     pub sent: Vec<Sent>,
+    /// Each rail room's folder, for the levels a room inherits (`rooms`).
+    folders: HashMap<String, String>,
+    /// The DMs: every line there is for you.
+    dms: HashSet<String>,
 }
 
 impl Notifier {
     pub fn new(storage: Option<&dyn eframe::Storage>, ctx: &egui::Context) -> Self {
         let demo = std::env::var_os("DECO_NOTIFY_DEMO").is_some();
         let on = crate::cache_on() || demo;
-        let prefs = storage.filter(|_| crate::cache_on()).and_then(|s| eframe::get_value(s, KEY)).unwrap_or_default();
+        let mut prefs = storage.filter(|_| crate::cache_on()).and_then(|s| eframe::get_value::<Prefs>(s, KEY)).unwrap_or_default().migrate();
+        // scripted runs (screenshots): `DECO_MUTE=<room>=mentions,folder:<id>=nothing,all=on`
+        if let Some(spec) = std::env::var("DECO_MUTE").ok().filter(|_| !crate::cache_on()) {
+            prefs.levels = crate::mute::parse(&spec);
+        }
         #[cfg(target_os = "macos")]
         let can_banner = on && crate::mac::banners_supported();
         #[cfg(not(target_os = "macos"))]
@@ -156,13 +179,16 @@ impl Notifier {
             recent: HashMap::new(),
             chimed: None,
             sent: vec![],
+            folders: HashMap::new(),
+            dms: HashSet::new(),
         }
     }
 
     /// Another account signed in: what it has now is its baseline, not news.
     pub fn forget(&mut self) {
         let (prefs, badge) = (std::mem::take(&mut self.prefs), self.badge.take());
-        *self = Self { badge, ..Self::with(prefs, self.on, self.can_banner, self.demo) }; // the Dock still shows it
+        let (folders, dms) = (std::mem::take(&mut self.folders), std::mem::take(&mut self.dms));
+        *self = Self { badge, folders, dms, ..Self::with(prefs, self.on, self.can_banner, self.demo) }; // the Dock still shows it
     }
 
     pub fn save(&self, storage: &mut dyn eframe::Storage) {
@@ -171,15 +197,33 @@ impl Notifier {
         }
     }
 
-    pub fn muted(&self, room: &str) -> bool {
-        self.prefs.muted.iter().any(|r| r == room)
+    /// Which folder each rail room is in and which rooms are DMs (main.rs `apply_levels`, when the rooms change).
+    pub fn rooms(&mut self, folders: HashMap<String, String>, dms: HashSet<String>) {
+        (self.folders, self.dms) = (folders, dms);
     }
 
-    pub fn set_muted(&mut self, room: &str, muted: bool) {
-        self.prefs.muted.retain(|r| r != room);
-        if muted {
-            self.prefs.muted.push(room.to_string());
-        }
+    /// A room's level: its own, else its folder's, else the default (mute.rs).
+    pub fn level(&self, room: &str) -> Level {
+        self.prefs.levels.of(room, self.folders.get(room).map(String::as_str))
+    }
+
+    pub fn set_level(&mut self, room: &str, level: Level) {
+        let folder = self.folders.get(room).cloned();
+        self.prefs.levels.set_room(room, folder.as_deref(), level);
+    }
+
+    pub fn folder_level(&self, folder: &str) -> Level {
+        self.prefs.levels.of_folder(folder)
+    }
+
+    pub fn set_folder_level(&mut self, folder: &str, level: Level) {
+        self.prefs.levels.set_folder(folder, level);
+    }
+
+    /// A line in `room` alerts at its level: any at Tudo; at Só @menções only one for you (`for_you`, or any in a DM).
+    fn lets(&self, room: &str, for_you: bool) -> bool {
+        let level = self.level(room);
+        level.alerts_all() || (level.alerts_for_you() && (for_you || self.dms.contains(room)))
     }
 
     /// A room's live state: the open room's or a warm one's. New lines since the last state alert you.
@@ -209,7 +253,7 @@ impl Notifier {
 
     /// A line in the open room (the web's in-app policy).
     fn open_line(&mut self, room: &str, line: Line, names_you: bool, here: &Here) {
-        if self.muted(room) || !self.first(&line.key) {
+        if !self.lets(room, names_you) || !self.first(&line.key) {
             return;
         }
         if !here.focused {
@@ -236,7 +280,7 @@ impl Notifier {
     /// `/realtime` `alert {book}`: something there is for you; its words come from a wait or the warm room, else plain.
     pub fn alert(&mut self, book: String, title: String, here: &Here) {
         let busy = self.recent.get(&book).is_some_and(|t| t.elapsed() < ROOM_QUIET);
-        if !self.on || busy || self.muted(&book) || here.room.as_deref() == Some(book.as_str()) || self.alerts.iter().any(|a| a.0 == book) {
+        if !self.on || busy || !self.lets(&book, true) || here.room.as_deref() == Some(book.as_str()) || self.alerts.iter().any(|a| a.0 == book) {
             return;
         }
         self.alerts.push((book, title, Instant::now()));
@@ -266,7 +310,7 @@ impl Notifier {
     /// Something for you elsewhere (a wait, an alert): a banner unless you look at that thread.
     fn for_you(&mut self, room: &str, line: Line, here: &Here) {
         self.alerts.retain(|a| a.0 != room); // its words are here
-        if self.muted(room) || !self.first(&line.key) {
+        if !self.lets(room, true) || !self.first(&line.key) {
             return;
         }
         if here.sees(room, &line.thread) {
@@ -282,7 +326,7 @@ impl Notifier {
             return None;
         }
         let shown = (live || self.demo.is_some()) && self.prefs.badge;
-        let label = badge_label(waiting, rooms, here.room.as_deref(), &self.prefs.muted).filter(|_| shown);
+        let label = badge_label(waiting, rooms, here.room.as_deref()).filter(|_| shown);
         if label != self.badge {
             #[cfg(all(target_os = "macos", not(test)))]
             crate::mac::dock_badge(label.as_deref());
@@ -396,15 +440,17 @@ impl Notifier {
         out
     }
 
-    /// The account menu's rows under Tema: banners, sound and the Dock's number, each a switch (the web's Settings →
-    /// Dispositivo has Notificações and Som).
-    pub fn prefs_ui(&mut self, ui: &mut egui::Ui, p: &Palette, hits: &mut Hits) {
+    /// The account menu's rows under Tema: banners, sound, the Dock's number and Silenciar tudo, each a switch (the
+    /// web's Settings → Dispositivo has Notificações and Som). True when Silenciar tudo changed (the rail's marks follow).
+    pub fn prefs_ui(&mut self, ui: &mut egui::Ui, p: &Palette, hits: &mut Hits) -> bool {
         ui.add_space(6.0);
         ui.label(RichText::new(tr("Notificações")).size(12.0).color(p.muted_fg));
-        let rows: [(&str, &str, &mut bool); 3] = [
+        let quiet_was = self.prefs.levels.quiet_all;
+        let rows: [(&str, &str, &mut bool); 4] = [
             ("banners", "Banners", &mut self.prefs.banners),
             ("sound", "Som", &mut self.prefs.sound),
             ("badge", "Número no Dock", &mut self.prefs.badge),
+            ("quiet_all", "Silenciar tudo", &mut self.prefs.levels.quiet_all),
         ];
         for (key, label, on) in rows {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
@@ -419,13 +465,15 @@ impl Notifier {
                 *on = !*on;
             }
         }
-        ui.label(RichText::new(tr("Pra silenciar uma sala, clique nela com o botão direito no trilho.")).size(11.0).color(p.muted_fg));
+        ui.label(RichText::new(tr("Silenciar tudo: só @menções em toda sala. Pra uma sala ou pasta, clique nela com o botão direito no trilho.")).size(11.0).color(p.muted_fg));
+        self.prefs.levels.quiet_all != quiet_was
     }
 }
 
-/// The Dock's label: what waits on you, else "•" for news from people in a room on the rail, else none.
-pub fn badge_label(waiting: u32, rooms: &[RoomRef], open: Option<&str>, muted: &[String]) -> Option<String> {
-    let news = || rooms.iter().any(|r| r.unread.as_deref() == Some("human") && Some(r.room_id.as_str()) != open && !muted.contains(&r.room_id));
+/// The Dock's label: what waits on you, else "•" for news from people in a room on the rail, else none. `rooms` with
+/// their levels applied (mute.rs): a quiet room has no news here.
+pub fn badge_label(waiting: u32, rooms: &[RoomRef], open: Option<&str>) -> Option<String> {
+    let news = || rooms.iter().any(|r| r.unread.as_deref() == Some("human") && Some(r.room_id.as_str()) != open);
     match waiting {
         0 if news() => Some("•".into()),
         0 => None,
@@ -614,11 +662,11 @@ mod tests {
         r.messages.push(msg(4, "e1", bia, "em outra thread"));
         n.room(&r, &here(true, "r1", "main"));
         assert_eq!(n.sent.last(), Some(&Sent::Chime), "focused, another thread: the chime");
-        n.set_muted("r1", true);
+        n.set_level("r1", Level::Mentions);
         r.messages.push(msg(5, "main", bia, "silêncio"));
         n.room(&r, &here(false, "r1", "main"));
         assert_eq!(n.sent.len(), 2, "a muted room");
-        n.set_muted("r1", false);
+        n.set_level("r1", Level::All);
         n.room(&room("r2", vec![msg(1, "main", bia, "outra sala")]), &here(true, "r2", "main"));
         r.messages.push(msg(6, "e1", bia, "enquanto você estava em r2"));
         n.room(&r, &here(true, "r1", "main"));
@@ -696,13 +744,62 @@ mod tests {
     fn badge_is_the_rails() {
         let r = |id: &str, unread: Option<&str>| RoomRef { room_id: id.into(), unread: unread.map(Into::into), ..Default::default() };
         let rooms = [r("a", Some("agent")), r("b", None)];
-        assert_eq!(badge_label(0, &rooms, None, &[]), None);
-        assert_eq!(badge_label(3, &rooms, None, &[]), Some("3".into()));
-        assert_eq!(badge_label(140, &rooms, None, &[]), Some("99+".into()));
-        let rooms = [r("a", Some("human"))];
-        assert_eq!(badge_label(0, &rooms, None, &[]), Some("•".into()), "people's news");
-        assert_eq!(badge_label(0, &rooms, Some("a"), &[]), None, "the open room has no pill");
-        assert_eq!(badge_label(0, &rooms, None, &["a".into()]), None, "a muted room");
+        assert_eq!(badge_label(0, &rooms, None), None);
+        assert_eq!(badge_label(3, &rooms, None), Some("3".into()));
+        assert_eq!(badge_label(140, &rooms, None), Some("99+".into()));
+        let mut rooms = [r("a", Some("human"))];
+        assert_eq!(badge_label(0, &rooms, None), Some("•".into()), "people's news");
+        assert_eq!(badge_label(0, &rooms, Some("a")), None, "the open room has no pill");
+        crate::mute::apply(&mut rooms[0], Level::Mentions, false);
+        assert_eq!(badge_label(0, &rooms, None), None, "a muted room");
+    }
+
+    #[test]
+    fn levels_filter_what_alerts() {
+        let bia = "Bia <bia@x.test>";
+        let away = here(false, "r0", "main");
+        let mut n = notifier();
+        n.rooms(HashMap::from([("r1".to_string(), "f".to_string())]), HashSet::from(["dm1".to_string()]));
+        n.set_folder_level("f", Level::Mentions);
+        assert_eq!(n.level("r1"), Level::Mentions, "r1 follows its folder");
+        // the open room, window away: news doesn't banner, a mention does
+        let mut r = room("r1", vec![msg(1, "main", bia, "velha")]);
+        let open = here(false, "r1", "main");
+        n.room(&r, &open);
+        r.messages.push(msg(2, "main", bia, "novidade"));
+        n.room(&r, &open);
+        assert!(n.sent.is_empty(), "Só @menções: plain news is quiet");
+        r.messages.push(msg(3, "main", bia, "@aninha olha isso"));
+        n.room(&r, &open);
+        assert_eq!(banners(&n).len(), 1, "a mention of you still banners");
+        // a DM at Só @menções: every line is for you
+        n.set_level("dm1", Level::Mentions);
+        let mut d = room("dm1", vec![msg(1, "main", bia, "oi")]);
+        n.room(&d, &here(false, "dm1", "main"));
+        d.messages.push(msg(2, "main", bia, "tudo bem?"));
+        n.room(&d, &here(false, "dm1", "main"));
+        assert_eq!(banners(&n).len(), 2, "a DM line is a mention");
+        // Nada: not even what waits on you, nor the server's alert
+        n.set_level("r1", Level::Nothing);
+        r.messages.push(msg(4, "main", bia, "@aninha de novo"));
+        n.room(&r, &open);
+        let w = Wait { book_id: "r1".into(), r#ref: "m9".into(), thread: "main".into(), author: "bia@x.test".into(), text: "?".into(), ..Default::default() };
+        n.waits(&[], &away);
+        n.waits(&[w], &away);
+        n.alert("r1".into(), "Produto".into(), &away);
+        assert_eq!(banners(&n).len(), 2, "Nada: nothing at all");
+        assert!(n.alerts.is_empty());
+        n.set_level("r1", Level::Mentions);
+        assert_eq!(n.prefs.levels.rooms.get("r1"), None, "picking the folder's level again follows the folder");
+    }
+
+    #[test]
+    fn old_muted_rooms_read_as_mentions() {
+        let old: Prefs = serde_json::from_str(r#"{"banners":true,"sound":true,"badge":true,"muted":["r1"]}"#).unwrap();
+        let p = old.migrate();
+        assert_eq!(p.levels.rooms.get("r1"), Some(&Level::Mentions));
+        assert!(p.muted.is_empty());
+        assert!(serde_json::to_value(&p).unwrap().get("muted").is_none(), "never written again");
     }
 
     #[test]

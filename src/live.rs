@@ -4,9 +4,9 @@
 //! room read with `room.get`, kept "here" with `room.here` every 30 s, its changed messages read with
 //! `messages.getMany`, every command sent with `room.command`. Protocol: docs/realtime.md.
 //! One thread polls the socket with a short read timeout and does the reads (in order: a read that started later lands
-//! later); commands and heartbeats go one after the other on a thread of their own. The room state is kept in the
-//! server's `state` shape and handed to the UI as the same `api::Room` that read_room fills, plus `Room::live`
-//! (receipts, acks, presence, paging).
+//! later); commands, composer sends and heartbeats go one after the other, each on a thread of its own. The room state
+//! is kept in the server's `state` shape and handed to the UI as the same `api::Room` that read_room fills, plus
+//! `Room::live` (receipts, acks, presence, paging).
 
 use crate::api::{Epic, Message, Prod, Room, RoomRef, Task};
 use crate::person::{Person, Socket};
@@ -607,6 +607,8 @@ impl Wire {
             "requests" => self.requests = get(&p["requests"]).unwrap_or_default(),
             "pins" => self.pins = get(&p["pins"]).unwrap_or_default(),
             "fileAdd" => self.files.insert(0, p["file"].clone()),
+            // files.get's answer: the whole list, newest first (the Apps pane)
+            "files" => self.files = get(&p["files"]).unwrap_or_default(),
             "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
             "reminders" => self.reminders = get(&p["reminders"]).unwrap_or_default(),
             "docVersions" => self.doc_versions = Some(p.clone()),
@@ -712,7 +714,9 @@ pub fn is_dm_id(id: &str) -> bool {
 fn rooms(books: &[Value], seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) -> Vec<RoomRef> {
     let n = |b: &Value, k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
     // a DM is never a room (web home/model.ts `!room.dm`), its id saying so too if a row came without the flag
-    let mut list: Vec<&Value> = books.iter().filter(|b| n(b, "dm") == 0 && b["dm"] != true && !b["id"].as_str().is_some_and(is_dm_id)).collect();
+    // nor a group conversation (web roomsOnly `!room.group`): those are listed with the DMs (groups.rs)
+    let mut list: Vec<&Value> =
+        books.iter().filter(|b| n(b, "dm") == 0 && b["dm"] != true && !b["id"].as_str().is_some_and(is_dm_id) && !crate::groups::is_group_row(b)).collect();
     list.sort_by_key(|b| (b["position"].as_f64().map_or(i64::MAX, |p| p as i64), n(b, "created_at")));
     list.into_iter().map(|b| room_ref(b, seen, needs)).collect()
 }
@@ -735,6 +739,12 @@ fn dms(me: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) ->
     // your own DM's row ("Você"): rooms() leaves every DM out, so it is built here
     let own = books.iter().find(|b| b["id"].as_str() == Some(who.dm.as_str())).map(|b| room_ref(b, seen, needs));
     (who.dm, own, talked)
+}
+
+/// Your group conversations (groups.rs), newest first, named as the DM list names people.
+fn groups(me: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) -> Vec<crate::groups::Group> {
+    let who = crate::inbox::Who::from_me(me);
+    crate::groups::of_me(me, |b| room_ref(b, seen, needs), |e| who.person_name(e))
 }
 
 /// The DMs the rail shows under Home (web home/model.ts unreadDms, AppNavigation `freshDms`): the ones you talked in
@@ -802,7 +812,10 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>
         owner: b["owner"].as_str().unwrap_or("").to_string(),
         folder: b["folder"].as_str().unwrap_or("").to_string(),
         tint: b["tint"].as_str().filter(|t| crate::rail::TINTS.contains(t)).map(Into::into),
+        favorite_at: b["favorite_at"].as_f64().filter(|t| *t > 0.0),
+        group: crate::groups::is_group_row(b),
         room_id: id,
+        hidden: None,
     }
 }
 
@@ -812,7 +825,8 @@ pub enum Out {
     Room(Room),
     Rooms(Vec<RoomRef>),
     /// /api/me's DMs, for the home sidebar (`dms`): your own DM's id, and the ones you have talked in.
-    Dms { own: String, own_ref: Option<RoomRef>, talked: Vec<(RoomRef, String)> },
+    /// Also your group conversations (`groups`, listed with them) and how many of both you archived (`archived_dms`).
+    Dms { own: String, own_ref: Option<RoomRef>, talked: Vec<(RoomRef, String)>, groups: Vec<crate::groups::Group>, archived: u32 },
     /// `/realtime` `presence` (src/person.ts): who of your contacts is online; `all` replaces what was known.
     Presence { people: Vec<(String, bool)>, all: bool },
     /// /api/me's `folders` (yours on the rail; none from a server before folders), sent just before its `Rooms`.
@@ -822,6 +836,8 @@ pub enum Out {
     /// The person's full name (/api/me): the sidebar foot's.
     Name(String),
     Error(String),
+    /// A composer send (its client_id) left for the room: its HTTP call is in flight from now (outbox.rs `left`).
+    Left(String),
     /// The room's answer to a composer send (`msg` with a client_id): ok, or the room's error ("offline": never left).
     Sent(String, Result<(), String>),
     /// The open room refused you (`room.get` FORBIDDEN: not a member, or no such room). Its reads go on (backoff to
@@ -952,8 +968,8 @@ impl Live {
 pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let (jobs, answers) = sender(person.clone());
-        let mut w = Worker::new(person, on, jobs, answers);
+        let (jobs, answers, left) = sender(person.clone());
+        let mut w = Worker::new(person, on, jobs, answers, left);
         loop {
             loop {
                 match rx.try_recv() {
@@ -986,28 +1002,66 @@ struct Answer {
     out: anyhow::Result<Vec<Value>>,
 }
 
-/// Where commands and heartbeats go: two threads, each sending one after the other in the order asked (the web's
+/// Where commands and heartbeats go: three threads, each sending one after the other in the order asked (the web's
 /// chain), so a write never holds up the reads, and a slow `room.here` never holds up a post (nor a slow command the
-/// heartbeats: the room forgets a viewer 75 s after its last beat).
+/// heartbeats: the room forgets a viewer 75 s after its last beat). The composer's sends (`msg` with a client_id) have
+/// a lane of their own: a slow `thread.open`, `doc.get` or `older` never holds a message back.
 struct Jobs {
     commands: Sender<Job>,
+    sends: Sender<Job>,
     beats: Sender<Job>,
+}
+
+/// A composer send: the `msg` command with a client_id (outbox.rs), which goes on the sends' lane.
+fn composer_send(cmd: &Value) -> bool {
+    cmd["t"] == "msg" && cmd["client_id"].is_string()
 }
 
 impl Jobs {
     fn send(&self, j: Job) -> Result<(), ()> {
         match j {
             Job::Here { .. } => self.beats.send(j),
+            Job::Command { ref cmd, .. } if composer_send(cmd) => self.sends.send(j),
             Job::Command { .. } => self.commands.send(j),
         }
         .map_err(|_| ())
     }
 }
 
-fn sender(person: Person) -> (Jobs, Receiver<Answer>) {
+/// One lane of room commands: each sent in turn; a composer send says when it leaves (`left`, its client_id) and its
+/// failures (and a slow ok) go to the log with how long the call took.
+fn lane(rx: Receiver<Job>, mut p: Person, tx: Sender<Answer>, left: Sender<String>) {
+    std::thread::spawn(move || {
+        for job in rx {
+            let Job::Command { room, cmd, report } = job else { continue };
+            let method = cmd["t"].as_str().unwrap_or("").to_string();
+            let client_id = (method == "msg").then(|| cmd["client_id"].as_str().map(String::from)).flatten();
+            if let Some(c) = &client_id {
+                let _ = left.send(c.clone());
+            }
+            let t = Instant::now();
+            let out = p.command(&room, cmd);
+            if let Some(c) = &client_id {
+                let ms = t.elapsed().as_millis();
+                match &out {
+                    Err(e) => eprintln!("send: {room} {c}: failed after {ms} ms: {e:#}"),
+                    Ok(_) if t.elapsed() >= crate::outbox::SLOW_SEND => eprintln!("send: {room} {c}: ok after {ms} ms (slow)"),
+                    Ok(_) => {}
+                }
+            }
+            if tx.send(Answer { room, method, report, client_id, out }).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+fn sender(person: Person) -> (Jobs, Receiver<Answer>, Receiver<String>) {
     let (commands, rx) = channel::<Job>();
+    let (sends, sends_rx) = channel::<Job>();
     let (beats, beat_rx) = channel::<Job>();
     let (tx, answers) = channel();
+    let (left_tx, left) = channel();
     let mut p = person.clone();
     std::thread::spawn(move || {
         for job in beat_rx {
@@ -1025,19 +1079,9 @@ fn sender(person: Person) -> (Jobs, Receiver<Answer>) {
             }
         }
     });
-    let mut p = person;
-    std::thread::spawn(move || {
-        for job in rx {
-            let Job::Command { room, cmd, report } = job else { continue };
-            let method = cmd["t"].as_str().unwrap_or("").to_string();
-            let client_id = (method == "msg").then(|| cmd["client_id"].as_str().map(String::from)).flatten();
-            let out = p.command(&room, cmd);
-            if tx.send(Answer { room, method, report, client_id, out }).is_err() {
-                return;
-            }
-        }
-    });
-    (Jobs { commands, beats }, answers)
+    lane(sends_rx, person.clone(), tx.clone(), left_tx.clone());
+    lane(rx, person, tx, left_tx);
+    (Jobs { commands, sends, beats }, answers, left)
 }
 
 /// `/realtime` and its reconnect schedule: backoff 1 s doubling to 30 s, reset by any frame.
@@ -1233,6 +1277,8 @@ struct Worker<F> {
     seq: Option<u64>,
     jobs: Jobs,
     answers: Receiver<Answer>,
+    /// Composer sends whose call just left (their client_id): the UI starts their deadline then (outbox.rs `left`).
+    left: Receiver<String>,
     room: Option<View>,
     /// /api/me's books, and the newest message seen per room while it was open (the web's local `seen`).
     books: Vec<Value>,
@@ -1269,9 +1315,9 @@ struct Worker<F> {
 const CALL_EVERY: Duration = Duration::from_secs(30);
 
 impl<F: Fn(Out)> Worker<F> {
-    fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>) -> Self {
+    fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>, left: Receiver<String>) -> Self {
         let logins = person.logins();
-        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
+        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
     }
 
     fn job(&self, j: Job) {
@@ -1347,7 +1393,7 @@ impl<F: Fn(Out)> Worker<F> {
                 Some(v) => self.job(Job::Command { room: v.id.clone(), cmd, report: true }),
                 None if self.person.expired() => (self.on)(Out::Expired(true)), // the composer's bar asks to log in
                 // a composer send that never left: the unsent row says "Não enviada" (the web's "offline")
-                None if cmd["t"] == "msg" && cmd["client_id"].is_string() => {
+                None if composer_send(&cmd) => {
                     (self.on)(Out::Sent(cmd["client_id"].as_str().unwrap_or_default().into(), Err("offline".into())))
                 }
                 // ponytail: no queue while the room is not read yet (the web's also refuses); say so and let the person retry.
@@ -1467,6 +1513,9 @@ impl<F: Fn(Out)> Worker<F> {
     /// Commands answered: the events the room sent this app alone go into its room, then the UI hears.
     fn answers(&mut self) -> bool {
         let mut changed = false;
+        while let Ok(c) = self.left.try_recv() {
+            (self.on)(Out::Left(c));
+        }
         while let Ok(a) = self.answers.try_recv() {
             // a composer send: ok, the room's refusal (its message), or "offline" (it never left: the session is over)
             // / "network" (the answer was lost: it may have landed), as the web's outbox codes
@@ -1839,7 +1888,9 @@ impl<F: Fn(Out)> Worker<F> {
                     (self.on)(Out::Contacts(contacts(&me)));
                     (self.on)(Out::Flags(me["flags"].clone()));
                     let (own, own_ref, talked) = dms(&me, &self.seen, &self.needs);
-                    (self.on)(Out::Dms { own, own_ref, talked });
+                    let groups = groups(&me, &self.seen, &self.needs);
+                    let archived = me["archived_dms"].as_u64().unwrap_or(0) as u32;
+                    (self.on)(Out::Dms { own, own_ref, talked, groups, archived });
                     self.me_raw = me;
                     // what you see changed: the open home's Inbox too (the same trigger), not more often than INBOX_GAP
                     if self.home && self.inbox_due.is_none() {
@@ -1988,6 +2039,88 @@ mod tests {
             "online": ["ana@x.test"], "full": ["e1"]
         }))
         .unwrap()
+    }
+
+    /// A room where Ana asked in main (msg 10) and her agent took the work to the open thread "e2" (msg 11), which
+    /// came from another message (20): the web's threadWorkers/movedWorkers case. `T` is the request's time.
+    const T: i64 = 1_700_000_000_000;
+    fn moved_room(ack_status: &str, ack_ts: i64, agent_post: i64, e2: Value) -> crate::api::Room {
+        let w: Wire = serde_json::from_value(json!({
+            "me": "ana@x.test", "book": {"title": "Sala"}, "names": {"ana@x.test": "Ana"},
+            "messages": [
+                {"id": 10, "thread": "main", "author": "ana@x.test", "ts": T as f64, "text": "faz o deploy da e2"},
+                {"id": 20, "thread": "main", "author": "ana@x.test", "ts": (T - 60_000) as f64, "text": "e2"},
+                {"id": 11, "thread": "e2", "author": "ana@x.test", "ts": agent_post as f64, "text": "começando", "kind": "agent", "via": "claude", "sent_via": "cli"}
+            ],
+            "epics": [e2],
+            "acks": [{"msg_id": 10, "agent": "a1", "email": "ana@x.test", "who": "claude-opus-5-5", "name": "claude", "status": ack_status, "ts": ack_ts}],
+            "online": ["ana@x.test"]
+        }))
+        .unwrap();
+        w.room("r1", &HashSet::new(), true, "e2")
+    }
+    fn open_e2() -> Value {
+        json!({"id": "e2", "title": "Deploy", "tasks": [], "from_msg": 20})
+    }
+
+    /// Work taken from main to a thread keeps the thread's working card while its ack is fresh, as the web's
+    /// movedWorkers does: before, the desktop dropped it 3 minutes after the agent's last post there.
+    #[test]
+    fn a_thread_shows_work_moved_to_it_from_main() {
+        use crate::live_ui::workers_at;
+        let room = moved_room("doing", T + 1_000, T + 2_000, open_e2());
+        let now = T + 10 * 60_000; // the agent's post is 10 min old: the 3-minute fallback alone would say no one
+        let w = workers_at(&room, "e2", now);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].label.contains("claude") && w[0].label.contains("Ana"), "{}", w[0].label);
+        assert_eq!(w[0].epic, None, "in the thread itself, no \"in <thread>\"");
+        // main names the thread the work went to
+        let m = workers_at(&room, "main", now);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].epic.as_ref().map(|e| e.0.as_str()), Some("e2"));
+        // 20 min without activity: stalled, on main and in the thread (the web's rule)
+        assert!(workers_at(&room, "e2", T + 1_000 + 20 * 60_000).is_empty());
+        assert!(workers_at(&room, "main", T + 1_000 + 20 * 60_000).is_empty());
+        // an archived thread that isn't done still shows who works in it (web: only `done` empties it)
+        let archived = moved_room("doing", T + 1_000, T + 2_000, json!({"id": "e2", "title": "Deploy", "tasks": [], "from_msg": 20, "archived": true, "done": false}));
+        assert_eq!(workers_at(&archived, "e2", now).len(), 1);
+        let done = moved_room("doing", T + 1_000, T + 2_000, json!({"id": "e2", "title": "Deploy", "tasks": [], "from_msg": 20, "done": true}));
+        assert!(workers_at(&done, "e2", now).is_empty());
+    }
+
+    /// The moved work marked done: the agent's recent post in the thread no longer reads as work (web movedFinished).
+    #[test]
+    fn moved_work_marked_done_ends_the_threads_card() {
+        use crate::live_ui::workers_at;
+        let room = moved_room("done", T + 1_000, T + 2_000, open_e2());
+        assert!(workers_at(&room, "e2", T + 60_000).is_empty(), "a post 1 min old, but the work it came from is done");
+        // with no ack at all, the thread's fresh agent post still shows (the 3-minute fallback)
+        let mut room = moved_room("done", T + 1_000, T + 2_000, open_e2());
+        room.live.as_mut().unwrap().acks.clear();
+        assert_eq!(workers_at(&room, "e2", T + 60_000).len(), 1);
+        assert!(workers_at(&room, "e2", T + 2_000 + 3 * 60_000).is_empty());
+    }
+
+    /// A doing ack on a thread's own message: shown for 20 min after its last bump (the server bumps `ts` on each post
+    /// of the agent's human), then stalled; a later ackRows bump brings it back.
+    #[test]
+    fn a_doing_ack_is_work_for_20_minutes_after_its_last_bump() {
+        use crate::live_ui::workers_at;
+        let mut w: Wire = serde_json::from_value(json!({
+            "me": "ana@x.test", "book": {"title": "Sala"}, "names": {"ana@x.test": "Ana"},
+            "messages": [{"id": 30, "thread": "e3", "author": "ana@x.test", "ts": T as f64, "text": "corrige o login"}],
+            "epics": [{"id": "e3", "title": "Login", "tasks": [], "from_msg": 29}],
+            "acks": [{"msg_id": 30, "agent": "a1", "email": "ana@x.test", "who": "claude-opus-5-5", "name": "claude", "status": "doing", "ts": T}],
+            "online": ["ana@x.test"]
+        }))
+        .unwrap();
+        let room = w.room("r1", &HashSet::new(), true, "e3");
+        assert_eq!(workers_at(&room, "e3", T + 19 * 60_000).len(), 1);
+        assert!(workers_at(&room, "e3", T + 20 * 60_000).is_empty());
+        let mut done = HashSet::new();
+        w.apply("ackRows", &json!({"acks": [{"msg_id": 30, "agent": "a1", "email": "ana@x.test", "who": "claude-opus-5-5", "name": "claude", "status": "doing", "ts": T + 15 * 60_000}]}), &mut done);
+        let room = w.room("r1", &done, true, "e3");
+        assert_eq!(workers_at(&room, "e3", T + 30 * 60_000).len(), 1, "bumped at 15 min: fresh until 35");
     }
 
     #[test]
@@ -2204,6 +2337,29 @@ mod tests {
         assert_eq!(r.iter().map(|r| r.room_id.as_str()).collect::<Vec<_>>(), ["0123456789ab"]);
     }
 
+    /// decocms/chat#1094: a group conversation (`group: 1`, `dm: 0`) is never on the rail; it comes as a group, with
+    /// its unread and waits as any row.
+    #[test]
+    fn a_group_is_never_a_room() {
+        let me = json!({"email": "ana@x.test", "people": [{"email": "bia@x.test", "name": "Bia Souza"}], "books": [
+            {"id": "0123456789ab", "title": "Sala", "members": "ana@x.test,bia@x.test"},
+            {"id": "aaaaaaaaaaaa", "title": "Bia e Cau", "group": 1, "dm": 0, "members": "ana@x.test,bia@x.test,cau@x.test",
+             "updated_at": 40, "last_human_id": 6, "read_id": 2, "last_by": "bia@x.test", "last_by_name": "Bia Souza", "last_text": "oi"},
+        ]});
+        let books = me["books"].as_array().unwrap().clone();
+        let needs = HashMap::from([("aaaaaaaaaaaa".to_string(), 1)]);
+        let r = rooms(&books, &HashMap::new(), &needs);
+        assert_eq!(r.iter().map(|r| r.room_id.as_str()).collect::<Vec<_>>(), ["0123456789ab"]);
+        assert!(!r[0].group);
+        let g = groups(&me, &HashMap::new(), &needs);
+        assert_eq!(g.len(), 1);
+        assert_eq!((g[0].room.room_id.as_str(), g[0].room.group, g[0].room.unread.as_deref(), g[0].room.new_messages, g[0].room.waits), ("aaaaaaaaaaaa", true, Some("human"), 4, 1));
+        assert_eq!(g[0].names(), "Bia Souza, cau@x.test");
+        // nor a DM: the DM list's own rows stay DMs only
+        let (_, _, talked) = dms(&me, &HashMap::new(), &HashMap::new());
+        assert!(talked.is_empty());
+    }
+
     #[test]
     fn unread_as_the_web() {
         let books = vec![
@@ -2224,6 +2380,14 @@ mod tests {
         assert_eq!((r[1].unread.as_deref(), r[1].fresh), (Some("human"), 5));
         assert_eq!(r[2].unread, None);
         assert_eq!((r[1].waits, r[0].waits), (2, 0), "a room's number counts its conversations unread for you (u…), not its asks or tasks");
+    }
+
+    /// The star (web FavoriteStar): /api/me's `favorite_at` (a time, or null when the room isn't a favorite).
+    #[test]
+    fn favorite_at_from_api_me() {
+        let books = vec![json!({"id": "a", "title": "A", "favorite_at": 1765000000000.0}), json!({"id": "b", "title": "B", "favorite_at": null}), json!({"id": "c", "title": "C"})];
+        let r = rooms(&books, &HashMap::new(), &HashMap::new());
+        assert_eq!(r.iter().map(|r| r.favorite_at.is_some()).collect::<Vec<_>>(), [true, false, false]);
     }
 
     /// The rail tile's number as the web's needsYou (shared/needsYou.ts): /api/me's `counts` summed per room when sent,

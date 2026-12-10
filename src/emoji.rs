@@ -1,7 +1,9 @@
-//! Colour emoji: egui's fonts draw emoji in monochrome, so every emoji is a Twemoji 72×72 PNG (CC-BY 4.0,
-//! assets/emoji/LICENSE.txt; all of Twemoji packed in assets/emoji/twemoji.bin by scripts/twemoji.sh), drawn as
-//! an image: the picker, suggestions and reactions directly (`paint`), and all text through `install`'s end-of-pass
-//! hook, which swaps each emoji glyph of every painted galley for its image.
+//! Colour emoji: egui's fonts draw emoji in monochrome, so every emoji is drawn as an image: on macOS Apple's, drawn by
+//! the system's Apple Color Emoji at the size shown (`emoji_apple`, as a Mac browser shows the web), elsewhere (and for
+//! what that font doesn't draw) a Twemoji 72×72 PNG (CC-BY 4.0, assets/emoji/LICENSE.txt; all of Twemoji packed in
+//! assets/emoji/twemoji.bin by scripts/twemoji.sh). Twemoji's names are also the list of sequences an emoji can be.
+//! The picker, suggestions and reactions paint them directly (`paint`), and all text goes through `install`'s
+//! end-of-pass hook, which swaps each emoji glyph of every painted galley for its image.
 
 use egui::epaint::{Shape, TextShape};
 use egui::layers::ShapeIdx;
@@ -155,10 +157,12 @@ pub fn png(emoji: &str) -> Option<&'static [u8]> {
     whole(emoji).map(|id| set().pngs[id as usize])
 }
 
-/// Twemoji, indexed: codepoints → id, id → PNG.
+/// Twemoji, indexed: codepoints → id, id → PNG and codepoints.
 struct Set {
     ids: HashMap<Vec<u32>, u32>,
     pngs: Vec<&'static [u8]>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    cps: Vec<Vec<u32>>,
     longest: usize,
 }
 
@@ -168,7 +172,7 @@ fn set() -> &'static Set {
         static BLOB: &[u8] = include_bytes!("../assets/emoji/twemoji.bin");
         let n = u32::from_le_bytes(BLOB[..4].try_into().unwrap()) as usize;
         let (index, mut data) = (std::str::from_utf8(&BLOB[4..4 + n]).unwrap_or(""), &BLOB[4 + n..]);
-        let mut s = Set { ids: HashMap::new(), pngs: vec![], longest: 0 };
+        let mut s = Set { ids: HashMap::new(), pngs: vec![], cps: vec![], longest: 0 };
         for line in index.lines() {
             let Some((name, len)) = line.split_once(' ') else { continue };
             let Ok(len) = len.parse::<usize>() else { continue };
@@ -176,8 +180,9 @@ fn set() -> &'static Set {
             data = rest;
             let cps: Vec<u32> = name.split('-').filter_map(|h| u32::from_str_radix(h, 16).ok()).collect();
             s.longest = s.longest.max(cps.len());
-            s.ids.insert(cps, s.pngs.len() as u32);
+            s.ids.insert(cps.clone(), s.pngs.len() as u32);
             s.pngs.push(png);
+            s.cps.push(cps);
         }
         s
     })
@@ -265,19 +270,149 @@ fn whole(s: &str) -> Option<u32> {
     (!chars.is_empty()).then(|| at(&chars, 0, false)).flatten().filter(|&(_, n)| n == chars.len()).map(|(id, _)| id)
 }
 
-/// One row per emoji (the first shortcode of each), for the picker: all, or those whose shortcodes contain `query`.
-pub fn picks(query: &str) -> Vec<(&'static str, &'static str)> {
-    let q = query.trim().to_lowercase().replace(':', "");
-    let mut out: Vec<(&str, &str)> = vec![];
-    for (name, emoji) in EMOJI {
-        if out.iter().any(|(e, _)| e == emoji) {
-            continue;
+/// The picker's categories, in order, with their names (the web's EmojiGrid: Slack's and Discord's order).
+pub const CATEGORIES: [(&str, &str); 9] = [
+    ("smileys", "Rostos e emoções"),
+    ("people", "Pessoas"),
+    ("nature", "Animais e natureza"),
+    ("food", "Comida e bebida"),
+    ("activities", "Atividades"),
+    ("travel", "Viagens e lugares"),
+    ("objects", "Objetos"),
+    ("symbols", "Símbolos"),
+    ("flags", "Bandeiras"),
+];
+
+/// One emoji of the picker, as the web's EmojiItem (decocms/chat web/features/composer/emojiCatalog.ts).
+pub struct Item {
+    pub emoji: String,
+    /// The Portuguese and English names.
+    pub pt: String,
+    pub en: String,
+    /// Its :shortcodes: (`EMOJI`'s first, then Slack's), without the colons.
+    pub codes: Vec<String>,
+    /// Its index in `CATEGORIES`.
+    pub group: usize,
+    /// Its place in `EMOJI` (the most used first), else `usize::MAX`: first among equal matches.
+    common: usize,
+    /// Folded names and words, for the search.
+    names: [String; 2],
+    words: Vec<String>,
+    tags: Vec<String>,
+}
+
+/// Lower case, no accents, `_` and runs of spaces as one space: "Coração_Partido" is "coracao partido" (the web's
+/// foldText; the names' accents are only Portuguese ones).
+pub fn fold(text: &str) -> String {
+    let lower: String = text
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
+            'ç' => 'c',
+            'è' | 'é' | 'ê' | 'ë' => 'e',
+            'ì' | 'í' | 'î' | 'ï' => 'i',
+            'ñ' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' => 'u',
+            '_' => ' ',
+            c => c,
+        })
+        .collect();
+    lower.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn words(text: &str) -> Vec<String> {
+    fold(text).split(|c: char| !(c.is_alphanumeric() || c == '+' || c == '-')).filter(|w| !w.is_empty()).map(String::from).collect()
+}
+
+/// Every emoji of the web's picker: assets/emoji/emojiData.json, a copy of decocms/chat's
+/// web/features/composer/emojiData.json (emojibase-data, written by its scripts/emoji-catalog.ts; copy it again when
+/// it changes). The newest emojis (a version in the row) only when Twemoji draws them.
+pub fn catalog() -> &'static [Item] {
+    static ALL: OnceLock<Vec<Item>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let data: serde_json::Value = serde_json::from_str(include_str!("../assets/emoji/emojiData.json")).unwrap_or_default();
+        let mut fixed: Vec<(&str, Vec<&str>)> = vec![];
+        for (name, emoji) in EMOJI {
+            match fixed.iter_mut().find(|(e, _)| e == emoji) {
+                Some((_, names)) => names.push(name),
+                None => fixed.push((emoji, vec![name])),
+            }
         }
-        if q.is_empty() || EMOJI.iter().any(|(n, e)| e == emoji && n.contains(&q)) {
-            out.push((emoji, name));
+        let mut out = vec![];
+        for group in data["groups"].as_array().into_iter().flatten() {
+            let Some(g) = CATEGORIES.iter().position(|(k, _)| Some(*k) == group["key"].as_str()) else { continue };
+            for row in group["rows"].as_array().into_iter().flatten() {
+                let col = |i: usize| row.get(i).and_then(|v| v.as_str()).unwrap_or("");
+                let emoji = col(0);
+                if emoji.is_empty() || (row.get(5).is_some() && png(emoji).is_none()) {
+                    continue;
+                }
+                let common = fixed.iter().position(|(e, _)| *e == emoji);
+                let mut codes: Vec<String> = common.map(|i| fixed[i].1.iter().map(|n| n.to_string()).collect()).unwrap_or_default();
+                for code in col(4).split_whitespace() {
+                    if !codes.iter().any(|c| c == code) {
+                        codes.push(code.to_string());
+                    }
+                }
+                let (pt, en) = (col(1), col(2));
+                let mut w = words(pt);
+                for x in words(en) {
+                    if !w.contains(&x) {
+                        w.push(x);
+                    }
+                }
+                out.push(Item {
+                    emoji: emoji.to_string(),
+                    pt: pt.to_string(),
+                    en: en.to_string(),
+                    codes,
+                    group: g,
+                    common: common.unwrap_or(usize::MAX),
+                    names: [fold(pt), fold(en)],
+                    words: w,
+                    tags: col(3).split_whitespace().map(String::from).collect(),
+                });
+            }
         }
+        out
+    })
+}
+
+/// Best match first (the web's rank): an exact name or :shortcode:, then a name that starts with the text, a word of
+/// the name, a shortcode, a keyword, and last any part.
+fn rank(item: &Item, needle: &str, code: &str) -> Option<u8> {
+    let tier = if item.codes.iter().any(|c| c == code) || item.names.iter().any(|n| n == needle) {
+        0
+    } else if item.names.iter().any(|n| n.starts_with(needle)) {
+        1
+    } else if item.words.iter().any(|w| w.starts_with(needle)) {
+        2
+    } else if item.codes.iter().any(|c| c.starts_with(code)) {
+        3
+    } else if item.tags.iter().any(|t| t.starts_with(needle)) {
+        4
+    } else if item.names.iter().any(|n| n.contains(needle)) || item.codes.iter().any(|c| c.contains(code)) {
+        5
+    } else {
+        return None;
+    };
+    Some(tier)
+}
+
+/// The picker's emojis: all, in category order, or those that match `query` (Portuguese or English names, words,
+/// :shortcodes:), best first; among equals the common ones (`EMOJI`'s order), then the catalog's.
+pub fn picks(query: &str) -> Vec<&'static Item> {
+    let needle = fold(&query.replace(':', " "));
+    if needle.is_empty() {
+        return catalog().iter().collect();
     }
-    out
+    let code = needle.replace(' ', "_");
+    let mut found: Vec<(u8, usize, usize, &Item)> =
+        catalog().iter().enumerate().filter_map(|(i, item)| rank(item, &needle, &code).map(|t| (t, item.common, i, item))).collect();
+    found.sort_by_key(|&(t, common, i, _)| (t, common, i));
+    found.into_iter().map(|(.., item)| item).collect()
 }
 
 /// Slack's `:sho` before the caret (the web's emojiTyped): 2+ of [a-z0-9_+-] after a space, `(` or the start, not
@@ -321,27 +456,80 @@ pub fn decode_max(bytes: &[u8], max: u32) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_unmultiplied(size, img.as_raw()))
 }
 
-static TEXTURES: Mutex<Option<HashMap<u32, TextureHandle>>> = Mutex::new(None);
+/// Textures by (emoji id, pixel size): Apple's one per size bucket drawn, Twemoji's one (size 0) for all.
+static TEXTURES: Mutex<Option<HashMap<(u32, u16), TextureHandle>>> = Mutex::new(None);
 
-/// The emoji's texture, decoded on first use (mipmapped: 72 px drawn at 14 to 44 px).
-fn texture(ctx: &Context, id: u32) -> Option<TextureId> {
+/// The pixel sizes Apple's emoji are drawn at (Apple Color Emoji's own bitmap sizes, so mostly no rescale): the
+/// smallest that covers `px`, mipmaps take it down from there.
+#[cfg(target_os = "macos")]
+const BUCKETS: [u16; 6] = [32, 40, 48, 64, 96, 160];
+
+#[cfg(target_os = "macos")]
+fn bucket(px: f32) -> u16 {
+    BUCKETS.into_iter().find(|&b| b as f32 >= px).unwrap_or(BUCKETS[BUCKETS.len() - 1])
+}
+
+/// Apple Color Emoji's image of emoji `id` at `px`: its codepoints as Twemoji names them, else with U+FE0F after each
+/// part (fully qualified: 1 FE0F 20E3, 🏳 FE0F 200D 🌈), whichever the font draws as one glyph.
+#[cfg(target_os = "macos")]
+fn apple(id: u32, px: u16) -> Option<ColorImage> {
+    let cps = &set().cps[id as usize];
+    let text: String = cps.iter().filter_map(|&c| char::from_u32(c)).collect();
+    crate::emoji_apple::raster(&text, px as usize).or_else(|| {
+        let mut q = String::new();
+        for (k, &c) in cps.iter().enumerate() {
+            q.extend(char::from_u32(c));
+            let part = !matches!(c, 0x200D | 0xFE0F | 0x20E3 | 0x1F3FB..=0x1F3FF | 0x1F1E6..=0x1F1FF | 0xE0020..=0xE007F);
+            if part && cps.get(k + 1) != Some(&0xFE0F) {
+                q.push('\u{fe0f}');
+            }
+        }
+        (q != text).then(|| crate::emoji_apple::raster(&q, px as usize)).flatten()
+    })
+}
+
+/// The emoji's texture for an image `px` physical pixels wide, made on first use: Apple's on macOS (cached per size
+/// bucket), else Twemoji's 72 px (mipmapped: drawn at 14 to 44 px).
+fn texture(ctx: &Context, id: u32, px: f32) -> Option<TextureId> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = px;
     let mut t = TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
     let map = t.get_or_insert_with(HashMap::new);
-    if let Some(h) = map.get(&id) {
+    #[cfg(target_os = "macos")]
+    {
+        let b = bucket(px);
+        if let Some(h) = map.get(&(id, b)) {
+            return Some(h.id());
+        }
+        // what Apple's font doesn't draw (or no font) is remembered as Twemoji's, size 0
+        if !map.contains_key(&(id, 0)) {
+            if let Some(img) = apple(id, b) {
+                let h = ctx.load_texture(format!("emoji-{id}-{b}"), img, opts());
+                let tid = h.id();
+                map.insert((id, b), h);
+                return Some(tid);
+            }
+        }
+    }
+    if let Some(h) = map.get(&(id, 0)) {
         return Some(h.id());
     }
-    let opts = TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR };
-    let h = ctx.load_texture(format!("emoji-{id}"), decode(set().pngs[id as usize])?, opts);
+    let h = ctx.load_texture(format!("emoji-{id}"), decode(set().pngs[id as usize])?, opts());
     let tid = h.id();
-    map.insert(id, h);
+    map.insert((id, 0), h);
     Some(tid)
+}
+
+fn opts() -> TextureOptions {
+    TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..TextureOptions::LINEAR }
 }
 
 const UV: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 
 /// Paints the emoji in `rect` (colour when Twemoji has it, else the font's glyph).
 pub fn paint(ui: &Ui, rect: Rect, emoji: &str) {
-    match whole(emoji).and_then(|id| texture(ui.ctx(), id)) {
+    let px = rect.width() * ui.ctx().pixels_per_point();
+    match whole(emoji).and_then(|id| texture(ui.ctx(), id, px)) {
         Some(t) => {
             ui.painter().image(t, rect, UV, Color32::WHITE);
         }
@@ -461,8 +649,9 @@ fn colour(ctx: &Context, shape: &mut Shape, cache: &mut Cache) {
             };
             let Some((galley, images)) = swapped else { return };
             let tint = Color32::WHITE.gamma_multiply(text.opacity_factor);
+            let ppp = ctx.pixels_per_point();
             let mut shapes = vec![Shape::Text(TextShape { galley, ..text.clone() })];
-            shapes.extend(images.iter().filter_map(|&(r, id)| Some(Shape::image(texture(ctx, id)?, r.translate(text.pos.to_vec2()), UV, tint))));
+            shapes.extend(images.iter().filter_map(|&(r, id)| Some(Shape::image(texture(ctx, id, r.width() * ppp)?, r.translate(text.pos.to_vec2()), UV, tint))));
             *shape = Shape::Vec(shapes);
         }
         _ => {}
@@ -536,13 +725,44 @@ mod tests {
         assert!(EMOJI.iter().all(|(_, e)| png(e).and_then(decode).is_some_and(|i| i.size == [72, 72])));
         assert!(png("👍").is_some());
         assert!(png("❤").is_some() && png("❤️").is_some()); // with or without U+FE0F
-        assert_eq!(picks("").len(), EMOJI.iter().map(|(_, e)| e).collect::<std::collections::HashSet<_>>().len());
-        assert_eq!(picks("thumbs")[0].0, "👍");
+        assert_eq!(picks("thumbs")[0].emoji, "👍");
         let (at, items) = typed("oi :thu", 7).unwrap();
         assert_eq!(at, 3);
         assert_eq!(items[0].0, "👍");
         assert!(typed("a:thu", 5).is_none()); // not after a word
         assert!(typed("oi :s", 5).is_none()); // 2+ letters
+    }
+
+    #[test]
+    fn catalog_as_the_web() {
+        // decocms/chat scripts/emoji-catalog.test.ts
+        let all = catalog();
+        assert!(all.len() > 1900);
+        assert_eq!(all[0].emoji, "😀");
+        let groups: Vec<usize> = all.iter().map(|i| i.group).collect();
+        assert!(groups.windows(2).all(|w| w[0] <= w[1]) && groups.last() == Some(&8));
+        assert!(all.iter().all(|i| png(&i.emoji).is_some()));
+        for (name, emoji) in EMOJI {
+            assert!(all.iter().any(|i| i.emoji == *emoji && i.codes.iter().any(|c| c == name)), ":{name}:");
+        }
+        let first = |q: &str| picks(q)[0].emoji.as_str();
+        let found = |q: &str| picks(q).iter().map(|i| i.emoji.as_str()).collect::<Vec<_>>();
+        assert_eq!(first("gato"), "🐈");
+        assert!(found("gato").contains(&"🐱"));
+        assert_eq!(first("cachorro"), "🐕");
+        assert_eq!(first("coração"), "❤️");
+        assert_eq!(first("coracao"), "❤️");
+        assert_eq!(first("heart"), "❤️");
+        assert_eq!(first("foguete"), "🚀");
+        assert_eq!(first("brasil"), "🇧🇷");
+        assert_eq!(first(":fire:"), "🔥");
+        assert_eq!(first("thumbsup"), "👍");
+        assert_eq!(first("+1"), "👍");
+        assert_eq!(first("thumbs up"), "👍");
+        assert_eq!(first("tada"), "🎉");
+        assert!(found("kkk").contains(&"😂"));
+        assert_eq!(fold("Coração_Partido"), "coracao partido");
+        assert_eq!(picks("").len(), all.len());
     }
 
     fn id(hex: &str) -> u32 {
@@ -556,6 +776,32 @@ mod tests {
         let got: Vec<u32> = runs(&chars).into_iter().map(|(_, _, id)| id).collect();
         let want = ["1f9b8", "1fae0", "1f680", "1f44d-1f3fd", "1f468-200d-1f469-200d-1f467", "1f1e7-1f1f7", "31-20e3", "2764", "23f0"];
         assert_eq!(got, want.map(id)); // the UI's text symbols (↗ ▶ ☑ © ✓) stay text
+    }
+
+    /// macOS: the picker's emoji (and text's sequences) come from Apple Color Emoji, at the size bucket drawn.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apple_draws_the_catalog() {
+        if crate::emoji_apple::raster("😀", 32).is_none() {
+            return; // no Apple Color Emoji here: Twemoji for all
+        }
+        assert_eq!((bucket(15.4), bucket(31.0), bucket(33.0), bucket(88.0), bucket(500.0)), (32, 32, 40, 96, 160));
+        let t = std::time::Instant::now();
+        let all = catalog();
+        let missing: Vec<&str> = all.iter().filter(|i| whole(&i.emoji).and_then(|id| apple(id, 32)).is_none()).map(|i| i.emoji.as_str()).collect();
+        eprintln!("{} of {} from Apple in {:?}; Twemoji for {:?}", all.len() - missing.len(), all.len(), t.elapsed(), missing);
+        // a macOS a few years old lacks the newest few; nearly all are Apple's
+        assert!(missing.len() * 20 < all.len(), "{} missing", missing.len());
+        for e in ["👍", "👍🏽", "👨‍👩‍👧", "🇧🇷", "1️⃣", "❤", "🏳️‍🌈", "#️⃣"] {
+            assert!(apple(whole(e).unwrap(), 32).is_some(), "{e}");
+        }
+        // the texture is Apple's, per size: two buckets are two textures, the same bucket is one
+        let ctx = Context::default();
+        let id = whole("🚀").unwrap();
+        let (a, b, c) = (texture(&ctx, id, 30.0), texture(&ctx, id, 31.0), texture(&ctx, id, 90.0));
+        assert!(a.is_some() && a == b && a != c);
+        let map = TEXTURES.lock().unwrap();
+        assert!(map.as_ref().unwrap().contains_key(&(id, 32)) && map.as_ref().unwrap().contains_key(&(id, 96)));
     }
 
     /// One frame with `text` in a 14 pt label, through `install`: the shapes drawn.

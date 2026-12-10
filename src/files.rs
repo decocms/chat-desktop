@@ -17,7 +17,7 @@ pub enum Kind {
     Beside,
     /// `audio/*`: the player, then "name · KB".
     Audio,
-    /// `image/*`: the preview.
+    /// An image decoded here (`is_image`): the preview. Other images (SVG, HEIC, AVIF) take the card.
     Image,
     /// Anything else (a PDF, a zip): the card; its body opens it.
     Other,
@@ -52,7 +52,7 @@ pub fn is_image(f: &Value) -> bool {
 /// extension (what the system goes by). Anything else (a .command, .exe, .bat, .app, a script) is only ever saved.
 pub fn opens_in_system_app(f: &Value) -> bool {
     const SAFE: &[&str] = &[
-        "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp", "svg", "mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "ogg", "oga",
+        "pdf", "png", "jpg", "jpeg", "gif", "webp", "avif", "heic", "heif", "tif", "tiff", "bmp", "svg", "mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "ogg", "oga",
         "opus", "mp4", "m4v", "mov", "webm", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "csv", "key", "pages", "numbers",
     ];
     let name = file_name(f).to_ascii_lowercase();
@@ -71,7 +71,7 @@ pub fn kind(f: &Value) -> Kind {
         Kind::Beside
     } else if ty.starts_with("audio/") {
         Kind::Audio
-    } else if ty.starts_with("image/") {
+    } else if is_image(f) {
         Kind::Image
     } else {
         Kind::Other
@@ -169,6 +169,18 @@ pub fn cache_path(cache: &Path, room: &str, f: &Value) -> PathBuf {
     cache.join("files").join(part(room)).join(part(str_of(f, "id"))).join(file_name(f))
 }
 
+/// The room a file belongs to, from its own url (`/api/books/<room>/files/<id>`, relative or absolute). A message's
+/// file can be shown while another room is open (a DM, the home, a search), so fetching it by the open room asked the
+/// wrong one (404, then get_file "this agent is off in this room"). None when the url doesn't say: the caller falls
+/// back to the open room.
+pub fn room_of(f: &Value) -> Option<String> {
+    let url = str_of(f, "url");
+    let rest = &url[url.find("/api/books/")? + "/api/books/".len()..];
+    let (room, tail) = rest.split_once('/')?;
+    let ok = !room.is_empty() && room.len() <= 64 && room.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+    (ok && tail.starts_with("files/")).then(|| room.to_string())
+}
+
 /// "0:06", "1:02:03": a player's time.
 pub fn clock(secs: f64) -> String {
     let s = secs.max(0.0).floor() as u64;
@@ -196,6 +208,19 @@ mod tests {
         assert_eq!(kind(&file("nota.m4a", "audio/mp4")), Kind::Audio);
         assert_eq!(kind(&file("foto.webp", "image/webp")), Kind::Image);
         assert_eq!(kind(&file("proposta.pdf", "application/pdf")), Kind::Other);
+        // work formats, video and images not decoded here: the card, which downloads or opens them in the system's app
+        for (name, ty) in [
+            ("Case.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            ("plano.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            ("deck.key", "application/vnd.apple.keynote"),
+            ("logo.svg", "image/svg+xml"),
+            ("foto.heic", "image/heic"),
+            ("foto.avif", "image/avif"),
+            ("clip.mp4", "video/mp4"),
+        ] {
+            assert_eq!(kind(&file(name, ty)), Kind::Other, "{name}");
+            assert!(opens_in_system_app(&file(name, ty)), "{name}");
+        }
     }
 
     #[test]
@@ -254,6 +279,19 @@ mod tests {
         assert_eq!(std::fs::read(&c).unwrap(), b"som");
         assert!(!dir.join(".nota.m4a.part").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_files_room_is_its_urls() {
+        let f = |url: &str| json!({"id": "04641c5e2eb5465b", "url": url});
+        assert_eq!(room_of(&f("/api/books/f925bda0c196/files/04641c5e2eb5465b")).as_deref(), Some("f925bda0c196"));
+        assert_eq!(room_of(&f("https://chat.decocms.com/api/books/dm122b5939d556fe789b07/files/04641c5e2eb5465b")).as_deref(), Some("dm122b5939d556fe789b07"));
+        // no url, or one that isn't a room's file: the caller uses the open room
+        assert_eq!(room_of(&json!({"id": "x"})), None);
+        assert_eq!(room_of(&f("https://example.com/a.pdf")), None);
+        assert_eq!(room_of(&f("/api/books//files/x")), None);
+        assert_eq!(room_of(&f("/api/books/f925bda0c196/pins/x")), None);
+        assert_eq!(room_of(&f("/api/books/../files/x")), None);
     }
 
     #[test]

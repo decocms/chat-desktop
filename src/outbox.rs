@@ -13,8 +13,17 @@ use std::time::{Duration, Instant};
 
 /// optimistic/index.ts CONFIRM_MS: how long an answered send waits for the room's copy before it counts as unconfirmed.
 pub const CONFIRM: Duration = Duration::from_secs(10);
-/// app/roomConnection.ts REQUEST_TIMEOUT_MS: a send the room never answered fails as "timeout" (lost: it may have run).
+/// app/roomConnection.ts REQUEST_TIMEOUT_MS: a send the room never answered fails as "timeout" (lost: it may have run),
+/// counted from when its call left (`left`), not from Enter: a send waiting its turn has not been asked yet.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// While its HTTP call is still in flight a send stays "enviando…" up to the client's request timeout (person.rs
+/// `http`, 30 s) and a little more: the call itself ends by then with its answer or its error, so the server being
+/// slow (it can take a minute) never reads as "Não enviada" while the message is still on its way.
+pub const IN_FLIGHT_MAX: Duration = Duration::from_secs(35);
+/// A send whose call never left (its lane stuck): "timeout" after this, so it never hangs as "enviando…".
+pub const QUEUED_MAX: Duration = Duration::from_secs(60);
+/// A send whose answer took this long goes to the log even when it was ok.
+pub const SLOW_SEND: Duration = REQUEST_TIMEOUT;
 /// outbox.ts MAX_OUTBOX: at most this many unsent messages per thread are kept.
 pub const MAX_PER_THREAD: usize = 50;
 /// shared/composition.ts MESSAGE_TEXT_LIMIT
@@ -47,9 +56,16 @@ pub struct Item {
     /// The room answered ok at this moment (not kept: a relaunch waits for the copy again).
     #[serde(skip)]
     pub acked: Option<Instant>,
-    /// When it last left for the room (not kept): unanswered after REQUEST_TIMEOUT it fails as "timeout".
+    /// When it was last handed to the sender (Enter, a retry; not kept): a call that never leaves fails after
+    /// QUEUED_MAX.
     #[serde(skip)]
     pub sent_at: Option<Instant>,
+    /// When its call last left for the room (live.rs `Out::Left`; not kept): the deadline counts from here.
+    #[serde(skip)]
+    pub left_at: Option<Instant>,
+    /// Its HTTP call is on its way (left, not answered yet): "enviando…" up to IN_FLIGHT_MAX, not REQUEST_TIMEOUT.
+    #[serde(skip)]
+    pub in_flight: bool,
 }
 
 impl Item {
@@ -66,6 +82,8 @@ impl Item {
             retried: false,
             acked: None,
             sent_at: None,
+            left_at: None,
+            in_flight: false,
         }
     }
 
@@ -110,7 +128,6 @@ pub fn error_text(error: &str) -> String {
             "Não enviei: parece {reason}. Segredo não entra na sala, nem pra você nem pros agents. Manda por um canal seguro.",
             &[("reason", e[8..].trim())],
         ),
-        e if e.starts_with("file-type:") => format!("{}: {}", e[10..].trim(), tr("só imagens (png, jpg, webp, gif), PDF, HTML, Markdown, .txt, .csv e áudio.")),
         e if e.starts_with("file-size:") => format!("{}: {}", e[10..].trim(), tr("Arquivo maior que o limite: 10MB, ou 50MB para áudio.")),
         e if e.starts_with("file-empty:") => format!("{}: {}", e[11..].trim(), tr("Arquivo vazio.")),
         e => e.to_string(),
@@ -210,6 +227,7 @@ impl Outbox {
     pub fn answer(&mut self, client_id: &str, r: Result<(), String>, empty: impl Fn(&str, &str) -> bool, now: Instant) -> Answered {
         let Some((room, list, at)) = self.find(client_id) else { return Answered::Nothing };
         let room = room.clone();
+        list[at].in_flight = false;
         match r {
             Ok(()) => {
                 let i = &mut list[at];
@@ -228,17 +246,35 @@ impl Outbox {
         }
     }
 
-    /// Answered sends whose copy never came within CONFIRM fail as "unconfirmed"; sends the room never answered
-    /// within REQUEST_TIMEOUT as "timeout" (both lost: retried with the same id). True when one changed.
+    /// The send's call left for the room now (live.rs `Out::Left`): its deadline starts here, and it is in flight.
+    pub fn left(&mut self, client_id: &str, now: Instant) {
+        if let Some((_, list, at)) = self.find(client_id) {
+            let i = &mut list[at];
+            if i.status == Status::Sending && i.acked.is_none() {
+                (i.left_at, i.in_flight) = (Some(now), true);
+            }
+        }
+    }
+
+    /// Answered sends whose copy never came within CONFIRM fail as "unconfirmed"; sends the room never answered as
+    /// "timeout" (both lost: retried with the same id): REQUEST_TIMEOUT after the call left, IN_FLIGHT_MAX while
+    /// the call is still on its way, QUEUED_MAX after Enter for a call that never left. True when one changed.
     pub fn expire(&mut self, now: Instant) -> bool {
         let mut changed = false;
         for i in self.0.values_mut().flatten().filter(|i| i.status == Status::Sending) {
-            let error = match (i.acked, i.sent_at) {
-                (Some(a), _) if now.duration_since(a) >= CONFIRM => "unconfirmed",
-                (None, Some(t)) if now.duration_since(t) >= REQUEST_TIMEOUT => "timeout",
+            let since = |t: Option<Instant>| t.map(|t| now.saturating_duration_since(t));
+            let (error, waited) = match (i.acked, i.left_at, i.sent_at) {
+                (Some(a), _, _) if now.saturating_duration_since(a) >= CONFIRM => ("unconfirmed", since(Some(a))),
+                (Some(_), _, _) => continue,
+                (None, Some(t), _) if now.saturating_duration_since(t) >= if i.in_flight { IN_FLIGHT_MAX } else { REQUEST_TIMEOUT } => {
+                    ("timeout", since(Some(t)))
+                }
+                (None, None, Some(t)) if now.saturating_duration_since(t) >= QUEUED_MAX => ("timeout", since(Some(t))),
                 _ => continue,
             };
-            (i.status, i.error, i.acked, i.sent_at) = (Status::Failed, Some(error.into()), None, None);
+            let waited = waited.unwrap_or_default().as_millis();
+            eprintln!("send: {}: {error} after {waited} ms (shown as Não enviada)", i.client_id);
+            (i.status, i.error, i.acked, i.sent_at, i.left_at, i.in_flight) = (Status::Failed, Some(error.into()), None, None, None, false);
             changed = true;
         }
         changed
@@ -256,7 +292,7 @@ impl Outbox {
         if i.error.as_deref() == Some("idempotency conflict") {
             i.client_id = crate::actions::client_id();
         }
-        (i.status, i.error, i.acked, i.sent_at) = (Status::Sending, None, None, Some(Instant::now()));
+        (i.status, i.error, i.acked, i.sent_at, i.left_at, i.in_flight) = (Status::Sending, None, None, Some(Instant::now()), None, false);
         Some((room, i.command()))
     }
 
@@ -294,7 +330,7 @@ impl Outbox {
                 || i.status == Status::Failed && i.error.as_deref().is_some_and(|e| retryable(e) && e != "idempotency conflict");
             if again && !i.retried {
                 i.retried = true;
-                (i.status, i.error, i.sent_at) = (Status::Sending, None, Some(Instant::now()));
+                (i.status, i.error, i.sent_at, i.left_at, i.in_flight) = (Status::Sending, None, Some(Instant::now()), None, false);
                 out.push(i.command());
             }
         }
@@ -399,8 +435,11 @@ mod tests {
         o.push("r", i);
         let t = Instant::now();
         assert!(o.waiting(), "waits for the answer: the frame keeps looking");
-        assert!(!o.expire(t + Duration::from_secs(9)));
-        assert!(o.expire(t + REQUEST_TIMEOUT));
+        o.left(&id, t);
+        // its call is on its way: "enviando…" past REQUEST_TIMEOUT, up to IN_FLIGHT_MAX
+        assert!(!o.expire(t + REQUEST_TIMEOUT));
+        assert!(!o.expire(t + IN_FLIGHT_MAX - Duration::from_secs(1)));
+        assert!(o.expire(t + IN_FLIGHT_MAX));
         assert_eq!((o.items("r")[0].status, o.items("r")[0].error.as_deref()), (Status::Failed, Some("timeout")));
         assert!(retryable("timeout"));
         // the answer came after all: sending again (waiting for its copy), no error
@@ -408,6 +447,63 @@ mod tests {
         assert_eq!((o.items("r")[0].status, o.items("r")[0].error.as_deref()), (Status::Sending, None));
         // a card's answer is not the composer's: its errors go elsewhere
         assert!(o.has(&id) && !o.has("other"));
+    }
+
+    #[test]
+    fn the_deadline_starts_when_the_call_leaves_not_on_enter() {
+        let mut o = Outbox::default();
+        let i = Item::new("main", "oi", vec![], None);
+        let id = i.client_id.clone();
+        o.push("r", i);
+        let t = o.items("r")[0].sent_at.unwrap();
+        // waiting its turn (an earlier send still on its way): no "Não enviada" at 10 s, nor at 30 s
+        assert!(!o.expire(t + REQUEST_TIMEOUT));
+        assert!(!o.expire(t + Duration::from_secs(30)));
+        // it leaves 30 s after Enter and the server takes 20 s: still "enviando…", then its ok
+        let gone = t + Duration::from_secs(30);
+        o.left(&id, gone);
+        assert!(!o.expire(gone + Duration::from_secs(20)));
+        assert_eq!(o.items("r")[0].status, Status::Sending);
+        o.answer(&id, Ok(()), |_, _| true, gone + Duration::from_secs(20));
+        assert!(!o.items("r")[0].in_flight, "answered: no longer in flight");
+        // its copy did not come: unconfirmed CONFIRM after the ok, as before
+        assert!(!o.expire(gone + Duration::from_secs(29)));
+        assert!(o.expire(gone + Duration::from_secs(20) + CONFIRM));
+        assert_eq!(o.items("r")[0].error.as_deref(), Some("unconfirmed"));
+    }
+
+    #[test]
+    fn a_call_that_never_leaves_fails_after_queued_max() {
+        let mut o = Outbox::default();
+        let i = Item::new("main", "oi", vec![], None);
+        o.push("r", i);
+        let t = o.items("r")[0].sent_at.unwrap();
+        assert!(!o.expire(t + QUEUED_MAX - Duration::from_secs(1)));
+        assert!(o.expire(t + QUEUED_MAX));
+        assert_eq!((o.items("r")[0].status, o.items("r")[0].error.as_deref()), (Status::Failed, Some("timeout")));
+    }
+
+    #[test]
+    fn a_retry_waits_for_its_own_call_to_leave() {
+        let mut o = Outbox::default();
+        let i = Item::new("main", "oi", vec![], None);
+        let id = i.client_id.clone();
+        o.push("r", i);
+        let t = Instant::now();
+        o.left(&id, t);
+        assert!(o.expire(t + IN_FLIGHT_MAX));
+        // "Tentar de novo": the same client_id, the old call's start forgotten, the deadline from its own call
+        let (_, cmd) = o.retry(&id).unwrap();
+        assert_eq!(cmd["client_id"].as_str(), Some(id.as_str()));
+        let i = &o.items("r")[0];
+        assert!(i.left_at.is_none() && !i.in_flight);
+        let again = i.sent_at.unwrap();
+        assert!(!o.expire(again + REQUEST_TIMEOUT));
+        o.left(&id, again);
+        assert!(!o.expire(again + REQUEST_TIMEOUT), "in flight: still sending");
+        // its call came back with a lost answer: failed again, to retry by hand (same client_id)
+        o.answer(&id, Err("network".into()), |_, _| true, again);
+        assert_eq!(o.items("r")[0].status, Status::Failed);
     }
 
     #[test]

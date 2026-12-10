@@ -1,4 +1,4 @@
-//! The right pane's People & agents, as the web's member list (web/features/people/PeoplePanel.svelte with `members`,
+//! The right pane's Equipe (Team: people and their agents; you first, with your agents' switches), as the web's member list (web/features/people/PeoplePanel.svelte with `members`,
 //! room-sidebar/AgentPresenceRows.svelte): a card with "Convidar pessoas" (→ an email field) and "Aberta pra @<domain>"
 //! (a switch: `POST /api/books/<id>/org {open}` as the person, read with `GET` of the same route, which also says the
 //! domain), then Online — N / Offline — N / Convidados — N, each person with a presence dot and, under them, their
@@ -21,6 +21,12 @@ use crate::ds::tooltip::{DsTooltip, Side, Tip};
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashSet;
+
+/// Equipe's Online list with you first (web people/model.ts peopleModel): your block holds your agents' switches.
+pub fn you_first(mut list: Vec<String>, me: &str) -> Vec<String> {
+    list.sort_by_key(|e| e != me);
+    list
+}
 
 /// One agent row under a person (web room-sidebar/model.ts PresenceRow).
 #[derive(Debug, PartialEq)]
@@ -360,7 +366,8 @@ impl App {
         let online = self.online_now(); // the DM rows' rule too (App::online_now)
         let here = |e: &String| *e == me || online.contains(&e.to_lowercase());
         let groups = [
-            ("online", tr("Online"), joined.iter().filter(|e| here(e)).cloned().collect::<Vec<_>>()),
+            // you first: your block holds your agents' switches (Equipe)
+            ("online", tr("Online"), you_first(joined.iter().filter(|e| here(e)).cloned().collect(), &me)),
             ("offline", tr("Offline"), joined.iter().filter(|e| !here(e)).cloned().collect()),
             ("invited", tr("Convidados"), invited.clone()),
         ];
@@ -457,7 +464,16 @@ impl App {
                 }
                 resp.ds_tip(Tip::new(email.as_str()).side(Side::Top, 4.0).max_width(320.0)); // TapTooltip
                 self.hits.entry("member".into()).or_insert(row);
-                if let Some(a) = &agents {
+                if *email == me && self.live {
+                    // Equipe (decocms/chat#1089): your block has your agents with their switches, remove and
+                    // "Conectar agent" (the sidebar foot's list, agents.rs picker_body), under your name.
+                    let v = agents.clone().unwrap_or(Value::Null);
+                    ui.scope(|ui| {
+                        ui.spacing_mut().indent = 36.0;
+                        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                        ui.indent("team_mine", |ui| self.picker_body(ui, &v, &id, &me, true, p));
+                    });
+                } else if let Some(a) = &agents {
                     for agent in agent_rows(a, email, &me) {
                         self.agent_row(ui, &agent, &name_of(email), p);
                     }
@@ -587,6 +603,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn equipe_lists_you_first() {
+        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(you_first(l(&["bia@x", "ana@x", "carla@x"]), "ana@x"), l(&["ana@x", "bia@x", "carla@x"]));
+        assert_eq!(you_first(l(&["bia@x", "carla@x"]), "ana@x"), l(&["bia@x", "carla@x"]));
+    }
 
     #[test]
     fn rows_as_the_web() {

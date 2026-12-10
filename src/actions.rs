@@ -25,12 +25,18 @@ use std::time::{Duration, Instant};
 
 /// The web's quick reactions (reactions.ts QUICK_REACTIONS); the hover toolbar keeps the first three.
 pub const QUICK: [&str; 8] = ["👍", "❤️", "😂", "🎉", "👀", "✅", "🙏", "🔥"];
-/// The picker past the quick ones. ponytail: a fixed grid, not the web's searchable EmojiPicker; add search when asked.
-const MORE: [&str; 24] = [
-    "😀", "😅", "😍", "🤔", "😮", "😢", "😡", "🤯", "🙌", "👏", "💪", "🤝", "👎", "💯", "🚀", "⭐", "💡", "⚠️", "❌", "➕",
-    "👋", "☕", "🍕", "🎯",
-];
 const PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
+
+/// The hover toolbar's height.
+const TOOLBAR_H: f32 = 36.0;
+
+/// Where the hover toolbar of a message goes (its top-right corner), given the bar's usual `anchor` over the `row` and
+/// the message list's visible rect: None once the message's top has scrolled out above the list (a tall message read
+/// from its middle shows no bar, Rafael, Dec 2026: it went over the room's top bar), and otherwise kept inside the
+/// list (a message right under the list's top edge has its bar pushed down onto it).
+pub fn toolbar_place(row: Rect, list: Rect, anchor: egui::Pos2) -> Option<egui::Pos2> {
+    (row.top() >= list.top() && list.height() >= TOOLBAR_H).then(|| pos2(anchor.x, anchor.y.min(list.bottom() - TOOLBAR_H).max(list.top())))
+}
 
 /// The room commands this module sends (an answer to one of them counts as done).
 pub const WRITES: [&str; 14] = ["msg", "react", "msg.edit", "msg.delete", "epic", "epic.del", "task.toggle", "task.add", "task.rename", "task.assign", "epic.status", "vote", "poll.close", "poll.create"];
@@ -62,6 +68,8 @@ pub struct Acts {
     edit_emoji: Option<String>,
     /// The emoji picker / the ⋯ menu open on this message's toolbar, and the popup's rect.
     picker: Option<(i64, Rect)>,
+    /// The emoji picker's search.
+    picker_query: String,
     more: Option<(i64, Rect)>,
     /// What was just copied from a message's toolbar (message, from the bar itself rather than ⋯, when): its button
     /// says "Copiado" with a check for 1.5 s (web MessageActions `copied`).
@@ -299,7 +307,7 @@ impl App {
             items.push((Bar::More, tr(if copied == Some(false) { "Copiado" } else { "Mais ações" }).into()));
         }
         let n = items.len();
-        let size = vec2(4.0 + n as f32 * 30.0 + if split > 0 { 9.0 } else { 0.0 } + 2.0, 36.0);
+        let size = vec2(4.0 + n as f32 * 30.0 + if split > 0 { 9.0 } else { 0.0 } + 2.0, TOOLBAR_H);
         let rect = Rect::from_min_size(anchor - vec2(size.x, 0.0), size);
         // A scroll with the pointer over the bar: leave it out this frame, so the message list under it takes the scroll
         // (its layer on top held the pointer, and the list stopped scrolling under it).
@@ -371,35 +379,21 @@ impl App {
             }
         });
         let mut covered = rect;
-        // the emoji picker: the quick eight, then more, in a grid above the bar's right end
+        // the emoji picker: every emoji, as the web's (MessageActions' EmojiPicker over its 🙂, side top, align end)
         if let Some((id, _)) = self.acts.picker.filter(|x| x.0 == m.id) {
-            let all: Vec<&str> = QUICK.iter().chain(MORE.iter()).copied().collect();
-            let cols = 8;
-            let pick_size = vec2(8.0 + cols as f32 * 32.0, 8.0 + all.len().div_ceil(cols) as f32 * 32.0);
-            let at = pos2(rect.right() - pick_size.x, rect.top() - pick_size.y - 6.0);
-            let pr = Rect::from_min_size(at, pick_size);
-            let mut picked = None;
-            egui::Area::new(egui::Id::new(("picker", id))).order(egui::Order::Foreground).fixed_pos(at).show(ui.ctx(), |ui| {
-            ui.set_min_size(pr.size()); // the layer takes the pointer only over what it holds
-                ui.painter().rect(pr, 12.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                for (i, e) in all.iter().enumerate() {
-                    let r = Rect::from_min_size(at + vec2(4.0 + (i % cols) as f32 * 32.0, 4.0 + (i / cols) as f32 * 32.0), Vec2::splat(32.0));
-                    let resp = ui.interact(r, egui::Id::new(("pick", id, i)), Sense::click()).ds_tooltip(trf("Reagir com {emoji}", &[("emoji", e)]));
-                    if resp.hovered() {
-                        ui.painter().rect_filled(r.shrink(2.0), radius::MD, p.accent);
-                    }
-                    crate::emoji::paint(ui, Rect::from_center_size(r.center(), Vec2::splat(22.0)), e);
-                    self.hits.insert(format!("pick_{e}"), r);
-                    if resp.clicked() {
-                        picked = Some(e.to_string());
-                    }
-                }
-            });
+            let anchor = self.hits.get("tb_picker").copied().unwrap_or(rect);
+            let mut q = std::mem::take(&mut self.acts.picker_query);
+            let (picked, dismissed) = crate::composer::emoji_popover(ui.ctx(), "react_picker", anchor, &mut q, p, &mut self.hits);
+            let pr = self.hits.get("react_picker_popover").copied().unwrap_or(Rect::NOTHING);
             self.acts.picker = Some((id, pr));
             covered = covered.union(pr);
             if let Some(e) = picked {
                 self.acts.picker = None;
                 self.act("react", json!({"id": m.id, "emoji": e}), None);
+            } else if dismissed {
+                self.acts.picker = None;
+            } else {
+                self.acts.picker_query = q;
             }
         }
         // the ⋯ menu, under the bar's right end
@@ -466,7 +460,10 @@ impl App {
                 let e = e.clone();
                 self.act("react", json!({"id": m.id, "emoji": e}), None);
             }
-            Some(Bar::Picker) => self.acts.picker = if self.acts.picker.is_some() { None } else { Some((m.id, Rect::NOTHING)) },
+            Some(Bar::Picker) => {
+                self.acts.picker = if self.acts.picker.is_some() { None } else { Some((m.id, Rect::NOTHING)) };
+                self.acts.picker_query.clear();
+            }
             Some(Bar::More) => self.acts.more = if self.acts.more.is_some() { None } else { Some((m.id, Rect::NOTHING)) },
             Some(Bar::Reply) => {
                 self.acts.reply = Some(m.id);
@@ -488,6 +485,13 @@ impl App {
     /// desktop app).
     pub fn toolbar_held(&self, id: i64) -> bool {
         self.acts.picker.is_some_and(|x| x.0 == id) || self.acts.more.is_some_and(|x| x.0 == id)
+    }
+
+    /// The toolbar's popups (🙂 picker, ⋯ menu) let go of this message: its bar is gone (scrolled out of view).
+    pub fn drop_toolbar_popups(&mut self, id: i64) {
+        if self.toolbar_held(id) {
+            (self.acts.picker, self.acts.more) = (None, None);
+        }
     }
 
     /// Another room: message ids restart at 1 in each, so whatever names one by id (the toolbar's popups, the
@@ -793,51 +797,30 @@ impl App {
             labels.push((-2, tr("Outro").into()));
         }
         let ons: Vec<bool> = labels.iter().map(|(i, l)| if answer.is_some() { picked.contains(l) || *i == -2 } else { selected.contains(i) }).collect();
-        // the web's flex-wrap: buttons in rows within the message, a label wider than it wraps (whitespace-pre-wrap).
-        // egui's horizontal_wrapped never wraps a Frame (it is painted where the row's cursor is), so the rows are ours.
-        let (row_w, chrome, check_w) = (ui.available_width(), 26.0, 18.0); // margin 12 + stroke 1 a side; ✓ 14 + 4
-        let widths: Vec<f32> = labels
-            .iter()
-            .zip(&ons)
-            .map(|((i, l), on)| {
-                let text = ui.painter().layout_no_wrap(l.clone(), egui::FontId::proportional(14.0), p.foreground).size().x;
-                chrome + text + if *on && *i != -1 { check_w } else { 0.0 } + 1.0 // + 1: the label's own rounding
-            })
-            .collect();
+        // the web's flex-wrap of the message's pills (ds Button::in_message, web chat-interactive/pill.ts): rows within
+        // the message, a label wider than it wraps inside its pill. The rows are ours, from each pill's own width.
+        let row_w = ui.available_width();
+        let pill = |k: usize| {
+            let ((i, label), on) = (&labels[k], ons[k]);
+            if !actionable {
+                // answered, or not yours: no longer a button; the picked one filled with ✓, the others muted
+                return crate::native_app::answered_pill(label.clone(), on, p).id(egui::Id::new(("choice", m.id, *i)));
+            }
+            let b = Button::in_message(label.clone()).variant(if on { Variant::Default } else { Variant::Outline }).id(egui::Id::new(("choice", m.id, *i)));
+            if on && *i != -1 { b.leading(Icon::Check) } else { b }
+        };
+        let widths: Vec<f32> = (0..labels.len()).map(|k| pill(k).measure(ui).x).collect();
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             for row in wrap_rows(&widths, row_w, 8.0) {
                 ui.horizontal(|ui| {
                     for k in row {
-                        let ((i, label), on) = (&labels[k], ons[k]);
-                        let i = *i;
-                        let (fg, fill) = if on { (p.primary_fg, p.primary) } else if actionable || answer.is_some() { (p.foreground, p.background) } else { (p.muted_fg, p.background) };
-                        let r = Frame::new()
-                            .stroke(Stroke::new(1.0, if on { p.primary } else { p.input }))
-                            .fill(fill)
-                            .corner_radius(radius::CONTROL)
-                            .inner_margin(Margin::symmetric(12, 6))
-                            .show(ui, |ui| {
-                                ui.set_max_width(row_w - chrome);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    if on && i != -1 {
-                                        icons::icon(ui, Icon::Check, 14.0, fg);
-                                    }
-                                    ui.add(egui::Label::new(RichText::new(label).size(14.0).color(fg)).wrap());
-                                });
-                            })
-                            .response
-                            .rect;
-                        // a stable id: a picked option grows a ✓, which would shift the auto ids between press and release
-                        let r = ui.interact(r, egui::Id::new(("choice", m.id, i)), if actionable { Sense::click() } else { Sense::hover() });
+                        let (i, on) = (labels[k].0, ons[k]);
+                        let r = ui.add(pill(k));
                         if i >= 0 && actionable {
                             self.hits.insert(format!("choice_{i}"), r.rect);
                         }
-                        if r.hovered() && actionable && !on {
-                            ui.painter().rect_filled(r.rect, radius::CONTROL, p.accent.gamma_multiply(0.5));
-                        }
-                        if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && actionable {
+                        if r.clicked() && actionable {
                             click = Some((i, !on));
                         }
                     }
@@ -890,16 +873,13 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             for (v, primary) in [("Aprovar", true), ("Negar", false)] {
-                let (fg, fill) = if !actionable { (p.muted_fg, p.background) } else if primary { (p.primary_fg, p.primary) } else { (p.foreground, p.background) };
-                let r = Frame::new()
-                    .stroke(Stroke::new(1.0, if primary && actionable { p.primary } else { p.input }))
-                    .fill(fill)
-                    .corner_radius(radius::CONTROL)
-                    .inner_margin(Margin::symmetric(14, 7))
-                    .show(ui, |ui| ui.label(RichText::new(tr(v)).size(14.0).color(fg)))
-                    .response
-                    .rect;
-                let r = ui.interact(r, egui::Id::new(("perm", m.id, v)), if actionable { Sense::click() } else { Sense::hover() });
+                // the message's pills; not yours: no longer buttons, muted (web PermissionAsk's quietPill)
+                let b = if actionable {
+                    Button::in_message(tr(v)).variant(if primary { Variant::Default } else { Variant::Outline })
+                } else {
+                    crate::native_app::answered_pill(tr(v), false, p)
+                };
+                let r = ui.add(b.id(egui::Id::new(("perm", m.id, v))));
                 if actionable {
                     self.hits.insert(format!("perm_{}", v.to_lowercase()), r.rect);
                 }
@@ -1174,6 +1154,11 @@ pub fn write_verdict(error: &Option<String>, done: u32, sent: Option<&str>, miss
 /// What `write_composer_send` types and sends.
 pub const PROBE_SEND: &str = "enviada pelo compositor do desktop";
 
+/// What `write_composer_long` types and sends: over the 4000-character limit, so it goes as a .md file.
+pub fn probe_long() -> String {
+    "Texto longo enviado pelo desktop. ".repeat(130)
+}
+
 /// The input of each `write_*` check (bench/bench.ts seeds the target and verifies the server after).
 pub fn probe_script(name: &str) -> Vec<Step> {
     let at = |n: &'static str| vec![Step::Click(n)];
@@ -1183,7 +1168,7 @@ pub fn probe_script(name: &str) -> Vec<Step> {
     let all = || keys(Key::A, Modifiers::COMMAND);
     match name {
         "write_react" => [hover("target"), at("tb_react_👍"), wait(3)].concat(),
-        "write_react_picker" => [hover("target"), at("tb_picker"), wait(3), at("pick_🎉"), wait(3)].concat(),
+        "write_react_picker" => [hover("target"), at("tb_picker"), wait(3), text("tada"), enter(), wait(3)].concat(),
         "write_reaction_chip" => [at("reaction_chip"), wait(3)].concat(),
         "write_reply" => [hover("target"), at("tb_reply"), wait(3), at("composer"), text("resposta do desktop"), enter(), wait(3)].concat(),
         "write_thread_start" => [hover("target"), at("tb_thread"), wait(3)].concat(),
@@ -1202,6 +1187,7 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         "write_thread_status" => [at("status_pill"), wait(3), at("status_review"), wait(3)].concat(),
         "write_composer_retry" => [at("outbox_retry"), wait(3)].concat(),
         "write_composer_send" => [at("composer"), text(PROBE_SEND), enter(), wait(3)].concat(),
+        "write_composer_long" => [at("composer"), text(&probe_long()), wait(3), enter(), wait(3)].concat(),
         "write_choice" => [at("choice_0"), wait(3), at("composer"), enter(), wait(3)].concat(),
         "write_choice_multi" => [at("choice_0"), wait(20), at("choice_1"), wait(3), at("composer"), enter(), wait(3)].concat(),
         "write_card_answer" | "write_card_reply" => [at("card_answer"), wait(3)].concat(),
@@ -1269,5 +1255,19 @@ mod tests {
     fn toolbar_keeps_your_other_reactions() {
         let m: Message = serde_json::from_value(json!({"id": 1, "at": "", "from": "a", "reactions": {"🔥": ["me@x"], "👍": ["me@x"], "🎉": ["b@x"]}})).unwrap();
         assert_eq!(toolbar_reactions(&m, "me@x"), ["👍", "❤️", "😂", "🔥"]);
+    }
+
+    #[test]
+    fn toolbar_shows_only_with_the_message_top_in_view() {
+        let list = Rect::from_min_max(pos2(0.0, 100.0), pos2(800.0, 700.0));
+        let row = |top: f32| Rect::from_min_max(pos2(0.0, top), pos2(800.0, top + 900.0));
+        // a tall message whose top scrolled out above the list: no bar (it went over the room's top bar)
+        assert_eq!(toolbar_place(row(40.0), list, pos2(700.0, 30.0)), None);
+        assert_eq!(toolbar_place(row(99.0), list, pos2(700.0, 89.0)), None);
+        // its top in view: the bar where it goes, or pushed down to the list's top edge, never above it
+        assert_eq!(toolbar_place(row(300.0), list, pos2(700.0, 290.0)), Some(pos2(700.0, 290.0)));
+        assert_eq!(toolbar_place(row(100.0), list, pos2(700.0, 90.0)), Some(pos2(700.0, 100.0)));
+        // a top right at the list's foot keeps the whole bar above it
+        assert_eq!(toolbar_place(row(695.0), list, pos2(700.0, 685.0)), Some(pos2(700.0, 700.0 - TOOLBAR_H)));
     }
 }

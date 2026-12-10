@@ -894,6 +894,7 @@ const card = { root: "c", elements: {
   b1: { type: "Button", props: { label: "Sim", value: "sim" } },
   b2: { type: "Button", props: { label: "Não", value: "nao" } },
 } };
+const longMd = (m: any) => !String(m.text ?? "").trim() && (m.files ?? []).some((f: any) => /^(mensagem|message)\.md$/.test(f.name));
 const W = (id: string, title: string, w: Write): Check => ({ id, title, web: async () => false, write: w });
 const tabsCard = CARDS.cards.find((c: any) => c.name === "tabs");
 const tabsReply: string = tabsCard.card.elements.r.props.action.reply;
@@ -919,6 +920,15 @@ CHECKS.push(
   W("write_reply", "Reply: the quote above the composer, the sent message carries reply_to", { seed: own,
     web: async (page, c) => (await hoverMsg(page, c.id), await page.locator(`[data-reply="${c.id}"]`).first().click(), sendField(page, "resposta do web")),
     verify: async (c) => { const r = await replyTo(c.id); return [!!r && /^resposta do/.test(r.text), `reply ${r ? `#${r.id} ${JSON.stringify(r.text)}` : "none"}`]; } }),
+  // over 4000 characters the text goes as mensagem.md (the desktop's actions.rs probe_long), no text in the message
+  W("write_composer_long", "A text over 4000 characters is sent as a mensagem.md file", {
+    seed: async () => ({ before: (await stateOf()).messages.filter(longMd).length }),
+    web: async (page) => (await field(page).click(), await page.keyboard.insertText("Texto longo enviado pelo web. ".repeat(140)), page.keyboard.press("Enter")),
+    verify: async (c) => {
+      const all = (await stateOf()).messages.filter(longMd);
+      const last = all.at(-1);
+      return [all.length === c.before + 1, `${all.length - c.before} new, last ${JSON.stringify(last?.files?.map((f: any) => f.name))} text ${JSON.stringify(last?.text)}`];
+    } }),
   W("write_thread_start", "Toolbar 'Criar thread' makes a thread from the message", { seed: own,
     web: async (page, c) => (await hoverMsg(page, c.id), page.locator(`[data-start-thread="${c.id}"]`).first().click()),
     verify: async (c) => { const e = (await stateOf()).epics.find((e: any) => e.from_msg === c.id); return [!!e, e ? `thread ${e.id} "${e.title}"` : "no thread from it"]; } }),
@@ -1085,6 +1095,14 @@ CHECKS.push(
     await appFrame(page).locator("body[data-ready='1']").waitFor({ timeout: 15000 });
     return (await appFrame(page).locator("#title").innerText()) === "Sala de escrita";
   } },
+  { id: "apps_panel", title: "Apps lists the room's apps; a row opens the app in the pane and it shows the room", web: async (page) => {
+    await page.goto(wurl(), { waitUntil: "networkidle" });
+    await page.locator("[data-desktop-more]").first().click();
+    await page.locator("[data-desktop-more-item='apps']").first().click();
+    await page.locator("[data-room-app='bridge-test']").first().click();
+    await appFrame(page).locator("body[data-ready='1']").waitFor({ timeout: 15000 });
+    return (await appFrame(page).locator("#title").innerText()) === "Sala de escrita";
+  } },
 );
 
 // The home's Inbox (src/inbox.rs): the same /api/inbox on both sides. home_inbox_counts reads the web's three tab counts
@@ -1181,7 +1199,7 @@ async function desktopCheck(c: Check) {
       await agent("post", { room_id: room, thread: "main", text: `Ao vivo no desktop ${Date.now()}` });
     }
   };
-  const where = c.id === "files_panel" ? { DECO_ROOM: other } : c.id === "app_pin_opens" ? { DECO_ROOM: wroom } : c.id === "card_set_state" ? { DECO_ROOM: croom, DECO_EPIC: cardEpic("tabs") }
+  const where = c.id === "files_panel" ? { DECO_ROOM: other } : c.id === "app_pin_opens" || c.id === "apps_panel" ? { DECO_ROOM: wroom } : c.id === "card_set_state" ? { DECO_ROOM: croom, DECO_EPIC: cardEpic("tabs") }
     : c.id === "people_copy_invite" ? { DECO_PROBE_MSG: "davi@example.test" } : c.id === "write_people_dm" ? { DECO_PROBE_MSG: BIA }
     : c.id === "write_author_dm" ? { DECO_ROOM: other, DECO_PROBE_MSG: BIA }
     : c.id === "home_inbox_counts" ? { DECO_HOME: "1", DECO_PROBE_MSG: inboxCounts } : {};

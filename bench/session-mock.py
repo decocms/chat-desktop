@@ -5,10 +5,20 @@ mode down   : the token endpoint is 503 (a server error, not an expired session)
 mode relogin: like refuse, plus a working login (register, authorization_code) whose token opens /api/me, /realtime and
               the content API (POST /api/rpc: room.get, room.here, room.command).
 mode rail   : the person's token (fake-new-access) is already good: /api/me lists rooms with news, waits on you (`u`
-              waits and their `counts`), a busy agent, a call and a closed folder, for a picture of the rail's badges.
+              waits and their `counts`), a busy agent, a call and a closed folder, for a picture of the rail's badges;
+              more rooms than fit at a short DECO_SIZE, the last one busy with a red 1 (DECO_RAIL_END=1: the list's end).
 mode inbox  : the person's token is good too: /api/me and /api/inbox carry the Pra você of 8/12 (your Claude's posts as
               `u` waits beside threads ready to close and tasks in review, an ask, a question); POST /api/waits/resolve
               and resolve-many answer ok, log their items and drop them, for pictures of the home's Inbox and its ✓.
+mode groups : the person's token is good: /api/me has rooms, DMs and two private group conversations (decocms/chat#1094:
+              `group: 1`, `dm: 0`) mixed by their newest line, and `archived_dms`; room.get answers each with its own
+              members; POST /api/groups logs its emails and answers {id, invited} (400 under two people), and the new
+              group joins /api/me, for bench/groups.sh. GET /api/books/<id>/search answers a conversation's search
+              (older lines than room.get loads, three a page) and logs it, for bench/dm-search.sh.
+
+mode pills  : the person's token is good: room.get answers a room where Ana's Claude posts a card with its links (a place in
+              the room →, a site ↗), a card with buttons that Ana answered, and a question with choices, for
+              bench/pills.sh (every button in a message is the same DS pill).
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
@@ -74,6 +84,19 @@ class H(BaseHTTPRequestHandler):
             with lock:
                 INBOX["waits"] = [w for w in INBOX["waits"] if (w["book_id"], w["ref"]) not in gone]
             return self.send(200, {"ok": True})
+        if mode == "groups" and self.path == "/api/groups":
+            try:
+                emails = json.loads(body).get("emails", [])
+            except (ValueError, AttributeError):
+                emails = []
+            log(f"POST /api/groups {self.who()} " + ",".join(emails))
+            if self.who() != "new":
+                return self.send(401, {"error": "unauthenticated"})
+            if len(emails) < 2:
+                return self.send(400, {"error": "A group needs two other people or more."})
+            with lock:
+                GROUPS_ME["books"].append(group_book("g-new000000", "", ["ana@example.test", *emails], 0))
+            return self.send(200, {"id": "g-new000000", "invited": []})
         if self.path == "/api/rpc":
             # the content API (docs/content-rpc.md): only the calls the app makes, with a room of its own
             try:
@@ -84,7 +107,20 @@ class H(BaseHTTPRequestHandler):
             log(f"POST /api/rpc {method} {self.who()}")
             if self.who() != "new":
                 return self.send(401, {"error": "unauthenticated"})
-            if method == "room.get":
+            if method == "room.get" and mode == "groups":
+                room = (call.get("params") or {}).get("room", "")
+                with lock:
+                    book = next((b for b in GROUPS_ME["books"] if b["id"] == room), None)
+                now = int(time.time() * 1000)
+                members = book["members"].split(",") if book else ["ana@example.test"]
+                said = [(m, line) for m, line in zip(members[1:] + members[:1], ["Oi, gente! Bora alinhar a entrega?", "Eu topo, amanhã às 10?", "Fechado."])]
+                result = {"t": "state", "me": "ana@example.test", "book": {"title": book["title"] if book else room, "owner": members[0]},
+                          "messages": [{"id": 21 + i, "thread": "main", "author": who, "ts": now - (3 - i) * 60000, "text": text}
+                                       for i, (who, text) in enumerate(said)],
+                          "epics": [], "members": members, "names": NAMES, "online": ["ana@example.test"], "doc": ""}
+            elif method == "room.get" and mode == "pills":
+                result = pills_room()
+            elif method == "room.get":
                 # the room the script cached, as the server would send it
                 now = int(time.time() * 1000)
                 said = [("bia", "Bom dia! Subi a versão nova do app."), ("ana", "Valeu, vou testar agora."),
@@ -128,6 +164,13 @@ class H(BaseHTTPRequestHandler):
                     break
             self.close_connection = True
             return
+        if mode == "groups" and self.path.startswith("/api/inbox"):
+            return self.send(200, {"waits": [], "mentions": [], "tasks": [], "threads": []})
+        if mode == "groups" and self.path.startswith("/api/books/") and "/search" in self.path:
+            return self.send(200, conversation_search(self.path))
+        if mode == "groups" and self.path.startswith("/api/me"):
+            with lock:
+                return self.send(200, GROUPS_ME)
         if mode == "inbox" and self.path.startswith("/api/inbox"):
             return self.send(200, INBOX)
         if self.path.startswith("/api/me"):
@@ -135,6 +178,33 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {**INBOX_ME, "waits": INBOX["waits"]})
             return self.send(200, RAIL_ME if mode == "rail" else {"email": "ana@example.test", "name": "Ana Teste", "books": [], "waits": []})
         self.send(404, {"error": "not found"})
+
+
+def pills_room():
+    now = int(time.time() * 1000)
+    ana = "ana@example.test"
+    links = {"root": "c", "elements": {
+        "c": {"type": "Card", "props": {"title": "Dex no WhatsApp: status", "subtitle": "Login, envio e leitura"},
+              "children": ["t", "a"]},
+        "t": {"type": "Text", "props": {"content": "O envio e a leitura funcionam. Falta o login por WhatsApp."}},
+        "a": {"type": "Actions", "children": ["l1", "l2"]},
+        "l1": {"type": "LinkButton", "props": {"label": "Proposta login WhatsApp", "url": "#m1"}},
+        "l2": {"type": "LinkButton", "props": {"label": "studio#8886", "url": "https://github.com/decocms/studio/pull/8886"}}}}
+    buttons = {"root": "c", "elements": {
+        "c": {"type": "Card", "props": {"title": "Envio por WhatsApp"}, "children": ["a"]},
+        "a": {"type": "Actions", "children": ["b1", "b2"]},
+        "b1": {"type": "Button", "props": {"label": "Sobe", "style": "primary"}},
+        "b2": {"type": "Button", "props": {"label": "Depois"}}}}
+    agent = lambda i, text, **k: {"id": i, "thread": "main", "author": ana, "kind": "agent", "agent_name": "claude",
+                                  "ts": now - (6 - i) * 60000, "text": text, **k}
+    return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana},
+            "messages": [agent(1, "Proposta: o login do Dex passa a ser pelo WhatsApp."),
+                         agent(2, "Status do Dex no WhatsApp.", card=json.dumps(links)),
+                         agent(3, "Sobe o envio pra produção?", card=json.dumps(buttons)),
+                         {"id": 4, "thread": "main", "author": ana, "ts": now - 2 * 60000, "text": "Depois", "reply_to": 3},
+                         agent(5, "Faço o login por WhatsApp agora ou seguro?",
+                               choices=json.dumps({"options": ["Faz o login por WhatsApp", "Segura"]}))],
+            "epics": [], "members": [ana], "names": {ana: "Ana Teste"}, "online": [ana], "doc": ""}
 
 
 def rail_me():
@@ -153,6 +223,10 @@ def rail_me():
         ("r-acme", "Acme", 8, 14, 0, 6, "f-clientes", False, None, ["main", "e5"]),
         ("r-globex", "Globex", 9, 8, 0, 8, "f-clientes", False, None, []),
         ("r-initech", "Initech", 10, 31, 0, 20, "f-clientes", False, None, ["e8", "e11", "main", "e12"]),
+        ("r-ops", "Ops", 11, 12, 0, 4, None, False, None, []),
+        ("r-lab", "Lab", 12, 6, 0, 6, None, False, None, []),
+        ("r-mkt", "Marketing", 13, 21, 0, 15, None, False, None, []),
+        ("r-agente", "Agente", 14, 11, 20, 3, None, True, None, ["e7"]),
     ]
     books, waits, counts = [], [], {}
     for rid, title, pos, human, agent, read, folder, busy, call, threads in rooms:
@@ -200,6 +274,71 @@ def inbox_data():
     return who, {"waits": waits, "mentions": [], "tasks": [], "threads": []}
 
 
+NAMES = {"ana@example.test": "Ana Teste", "bia@example.test": "Bia Souza", "caio@example.test": "Caio Lima",
+         "duda@example.test": "Duda Reis", "edu@example.test": "Edu Prado"}
+
+
+def group_book(gid, title, members, ago_min, human=0, read=0, by=None, text=""):
+    now = int(time.time() * 1000)
+    return {"id": gid, "title": title, "group": 1, "dm": 0, "members": ",".join(members), "owner": members[0],
+            "created_at": 1, "updated_at": now - int(ago_min * 60000), "last_human_id": human, "last_agent_id": 0,
+            "read_id": read, "last_by": by or "", "last_by_name": NAMES.get(by or "", ""), "last_text": text}
+
+
+def conversation_search(path):
+    """GET /api/books/<id>/search?q=&from=&before= for mode groups (shared/schemas.ts RoomSearchResult): the room's
+    older lines (ids 1..20, not loaded by room.get) and its three loaded ones (21..23), newest first, three a page."""
+    from urllib.parse import urlsplit, unquote
+    parts = urlsplit(path)
+    room = unquote(parts.path.split("/")[3])
+    query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+    q, who, before = query.get("q", "").lower(), query.get("from", ""), int(query.get("before", "0") or 0)
+    with lock:
+        book = next((b for b in GROUPS_ME["books"] if b["id"] == room), None)
+    members = book["members"].split(",") if book else ["ana@example.test"]
+    now = int(time.time() * 1000)
+    older = {4: "Quem fecha a entrega do app?", 9: "Mandei o checklist da entrega no doc", 12: "Bom dia!",
+             15: "A entrega passou pra sexta", 18: "Revisei a entrega de ontem, tudo certo"}
+    lines = [(i, members[i % len(members)], older.get(i, "ok"), now - (24 - i) * 3600000) for i in range(1, 21)]
+    said = ["Oi, gente! Bora alinhar a entrega?", "Eu topo, amanhã às 10?", "Fechado."]
+    lines += [(21 + i, who_, text, now - (3 - i) * 60000) for i, (who_, text) in enumerate(zip(members[1:] + members[:1], said))]
+    hits = [(i, a, t, ts) for i, a, t, ts in reversed(lines)
+            if (not before or i < before) and (not who or a == who) and all(w in t.lower() for w in q.split() if len(w) > 1)]
+    log(f"SEARCH {room} q={q} from={who} before={before} -> {len(hits)}")
+    page = hits[:3]
+    return {"messages": [{"id": i, "thread": "main", "topic": None, "author": a, "by_agent": False, "via": None, "ts": ts,
+                          "files": [], "snippet": t} for i, a, t, ts in page], "more": len(hits) > 3}
+
+
+def groups_me():
+    """/api/me for mode groups: two rooms on the rail, three DMs and two groups between them by time, archived DMs."""
+    now = int(time.time() * 1000)
+    me = "ana@example.test"
+
+    def dm(did, other, ago_min, human, read, by, text):
+        return {"id": did, "title": "", "dm": 1, "members": f"{me},{other}", "updated_at": now - int(ago_min * 60000),
+                "last_human_id": human, "last_agent_id": 0, "read_id": read, "last_by": by, "last_by_name": NAMES.get(by, ""),
+                "last_text": text, "peer_name": NAMES[other]}
+    books = [
+        {"id": "room-expiry", "title": "Sala de teste", "position": 1, "created_at": 1, "updated_at": now - 3600000, "owner": me,
+         "members": f"{me},bia@example.test", "last_human_id": 3, "read_id": 3},
+        {"id": "r-produto", "title": "Produto", "position": 2, "created_at": 2, "updated_at": now - 7200000, "owner": me,
+         "members": f"{me},caio@example.test", "last_human_id": 2, "read_id": 2},
+        {"id": "dm0000000000000000self", "title": "", "dm": 1, "members": me, "updated_at": now - 86400000},
+        dm("dm000000000000000000b1", "bia@example.test", 2, 9, 9, me, "Te mando o link já já"),
+        dm("dm000000000000000000c1", "caio@example.test", 90, 4, 2, "caio@example.test", "Viu o deploy de ontem?"),
+        dm("dm000000000000000000d1", "duda@example.test", 600, 3, 3, "duda@example.test", "Valeu!"),
+        group_book("g-lancamento", "Bia, Caio e Duda", [me, "bia@example.test", "caio@example.test", "duda@example.test"], 12,
+                   human=7, read=4, by="bia@example.test", text="Subi os prints no Figma"),
+        group_book("g-almoco", "Caio e Edu", [me, "caio@example.test", "edu@example.test"], 300,
+                   human=5, read=5, by=me, text="Sexta às 12h30 então"),
+    ]
+    people = [{"email": e, "name": n} for e, n in NAMES.items() if e != me]
+    return {"email": me, "name": "Ana Teste", "dm": "dm0000000000000000self", "books": books, "waits": [], "counts": {},
+            "people": people, "friends": [], "archived_dms": 2, "folders": []}
+
+
+GROUPS_ME = groups_me() if mode == "groups" else None
 RAIL_ME = rail_me() if mode == "rail" else None
 INBOX_ME, INBOX = inbox_data() if mode == "inbox" else (None, None)
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)

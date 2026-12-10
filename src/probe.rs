@@ -169,6 +169,9 @@ impl Probe {
                 _ => None,
             },
             "doc_toggle_button" => at("doc_toggle").map(click),
+            // the room sidebar (main.rs `sidebar_toggle`): ⌘\ (Ctrl+\) closes it, the top bar's ◧ too
+            "sidebar_shortcut" => Some(key(Key::Backslash, command_mods())),
+            "sidebar_toggle_button" => at("sidebar_toggle").map(click),
             "thread_back_button" => at("thread_back").map(click),
             "messages_scroll" => messages.map(|m| wheel(m, vec2(0.0, 600.0))),
             // the wheel over the chat's side margins (outside the message column) scrolls it too
@@ -204,7 +207,8 @@ impl Probe {
         // Composer and navigation checks: steps that click targets as they appear.
         let flow: Option<Vec<Step>> = match self.name.as_str() {
             "composer_attach" => {
-                self.drop = Some(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/emoji/1f44d.png").into());
+                // DECO_PROBE_DROP=<path> drops another file (a .docx: the card of a type the app can't preview)
+                self.drop = Some(std::env::var_os("DECO_PROBE_DROP").map_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/assets/emoji/1f44d.png").into(), Into::into));
                 Some(wait(3))
             }
             "composer_emoji_picker" => Some([tap("emoji_button"), wait(3), tap("emoji_first"), wait(3)].concat()),
@@ -226,6 +230,8 @@ impl Probe {
             "shot_format_hints" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(4)].concat()),
             // the bar's first button hovered: its tooltip with the shortcut's keys
             "shot_format_tip" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(6), vec![Step::Hover("format_negrito")], wait(10)].concat()),
+            // the top bar's ◧ hovered: its tooltip with ⌘\
+            "shot_sidebar_tip" => Some([wait(30), vec![Step::Hover("sidebar_toggle")], wait(10)].concat()),
             "shot_format_bold" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(2), steps(key(Key::B, command_mods())), wait(4)].concat()),
             // the markdown shortcuts on a selection (mdkeys.rs), checked on the draft: ⌘B; ⌘⇧X, which egui-winit hands
             // over as a Cut with ⌘⇧ held; a URL pasted over the selection
@@ -305,6 +311,8 @@ impl Probe {
             "status_menu" => Some([tap("status_pill"), wait(2)].concat()),
             // the DS dialog with its description (ds/dialog.rs), left open for the picture
             "new_room_open" => Some([tap("rail_new"), wait(3)].concat()),
+            // the sidebar's Fixados: a right click on the first pin, then Desafixar in its menu
+            "pins_unpin" => Some([tap("pins_toggle"), wait(2), vec![Step::Hover("pin_row"), Step::Secondary], wait(3), tap("pin_unpin"), wait(3)].concat()),
             "pins_panel" => Some([tap("pins_toggle"), wait(1), tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
             // Ctrl held: Tab, Tab, Shift+Tab, release → the room after the current one (switcher.rs)
             "room_switcher" => {
@@ -312,11 +320,13 @@ impl Probe {
                 let tab = |m| steps(key(Key::Tab, m));
                 Some([vec![Step::Mods(ctrl)], tab(ctrl), wait(2), tab(ctrl), wait(2), tab(ctrl | Modifiers::SHIFT), wait(3), vec![Step::Mods(Modifiers::NONE)], wait(4)].concat())
             }
-            "files_panel" => Some([tap("more"), wait(3), tap("more_files"), wait(3), tap("file_tile"), wait(3)].concat()),
+            "files_panel" => Some([tap("files_button"), wait(3), tap("file_tile"), wait(3)].concat()),
             // MCP Apps bridge (bridge.rs): once the room app shows the room (it pressed its post button), allow the
             // question; a pinned app's row in the sidebar opens it
             "write_app_post" => hits.contains_key("app_ready").then(|| [tap("app_allow"), wait(30)].concat()),
             "app_pin_opens" => hits.contains_key("pin_app").then(|| [tap("pin_app"), wait(30)].concat()),
+            // Apps: the top bar's button, then the room app's row once the list has it
+            "apps_panel" => Some([tap("apps_button"), wait(3), tap("room_app"), wait(30)].concat()),
             "write_rail_folder" => script.clone().map(|s| [steps(s), wait(10)].concat()),
             // call_ui.rs: the sidebar's "Entrar na call" once the web is in the call; the rest is the call's own driver
             "write_call_audio" => hits.contains_key("call_join").then(|| [tap("call_join"), wait(3)].concat()),
@@ -324,9 +334,9 @@ impl Probe {
             // the doc side (doc_edit.rs, board.rs): these write to the bench's local room, as the web's checks do
             "doc_edit_saves" => Some([tap("doc_edit"), wait(5), tap("doc_editor"), text(" Editado pelo desktop"), wait(40), tap("doc_edit"), wait(10)].concat()),
             "doc_versions" => Some([tap("doc_versions"), wait(5), tap("doc_version_1"), wait(10)].concat()),
-            "decisions_panel" => Some([tap("more"), wait(3), tap("more_decisions"), wait(4), tap("decision_del"), wait(3), tap("decision_confirm"), wait(5)].concat()),
+            "decisions_panel" => Some([tap("doc_more"), wait(2), tap("doc_decisions"), wait(4), tap("decision_del"), wait(3), tap("decision_confirm"), wait(5)].concat()),
             "reminders_panel" => Some(
-                [tap("more"), wait(3), tap("more_reminders"), wait(4), tap("rem_new"), wait(3), tap("rem_name"), text("lembrete-do-desktop"), wait(1), tap("rem_text"), text("Todo dia às 9h: resumo da sala."), wait(2), tap("rem_save"), wait(5)].concat(),
+                [tap("reminders_button"), wait(4), tap("rem_new"), wait(3), tap("rem_name"), text("lembrete-do-desktop"), wait(1), tap("rem_text"), text("Todo dia às 9h: resumo da sala."), wait(2), tap("rem_save"), wait(5)].concat(),
             ),
             _ => None,
         };

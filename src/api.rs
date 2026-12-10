@@ -2,6 +2,7 @@
 //! with the CLI's own session on this machine. The token is read, never printed,
 //! and never written: when it expires the CLI refreshes it (it holds the lock).
 
+use crate::mute::Hidden;
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,12 +46,29 @@ fn read_session() -> Result<Session> {
     Ok(serde_json::from_str(&raw)?)
 }
 
+/// A call of the CLI failed saying its login is gone (an older CLI writes no needs-login.json): tray.rs reads it.
+pub static CLI_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What a `deco-chat call …` the app ran says about the CLI's login (its output is read here, never logged): failed
+/// with the CLI's "login gone" words → refused; answered → fine; anything else (no CLI, the network) changes nothing.
+pub fn cli_call_said(out: std::io::Result<std::process::Output>) {
+    let Ok(o) = out else { return };
+    if o.status.success() {
+        CLI_REFUSED.store(false, Ordering::Relaxed);
+    } else {
+        let text = format!("{}{}", String::from_utf8_lossy(&o.stderr), String::from_utf8_lossy(&o.stdout));
+        if crate::tray_menu::needs_login(false, Some(&text)) {
+            CLI_REFUSED.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 impl Client {
     pub fn from_cli_session() -> Result<Self> {
         let mut s = read_session()?;
         if s.expires_at.is_some_and(|e| e < now_ms() + 60_000) {
             // Let the CLI spend the refresh token: it takes the shared lock.
-            let _ = std::process::Command::new("deco-chat").args(["call", "inbox"]).output();
+            cli_call_said(std::process::Command::new("deco-chat").args(["call", "inbox"]).output());
             s = read_session()?;
         }
         let email = s.access_token.split(':').next().unwrap_or("").to_string();
@@ -182,9 +200,30 @@ pub struct RoomRef {
     /// Live (/api/me `tint`): the room's colour on your list (yours only; "Editar sala…").
     #[serde(default)]
     pub tint: Option<String>,
+    /// Live (/api/me `favorite_at`): when you starred the room (yours only); none = not in your Favoritos.
+    #[serde(default)]
+    pub favorite_at: Option<f64>,
     /// Live (/api/me `folder`): the room's project folder (⌘K finds a room by it and shows it under the title).
     #[serde(default)]
     pub folder: String,
+    /// Live (/api/me `group`, decocms/chat#1094): a private group conversation (`1` on its row, absent elsewhere; its
+    /// `dm` is 0). Listed with the DMs in "Conversas", never with the rooms (groups.rs). Read leniently: 1 or true.
+    #[serde(default, deserialize_with = "flag")]
+    pub group: bool,
+    /// What the room's notification level hides from its marks (mute.rs), put back when the level changes.
+    #[serde(skip)]
+    pub hidden: Option<Hidden>,
+}
+
+/// A yes/no field a server may send as a number (`1`), a boolean or null: anything but a true or a non-zero number is
+/// no, so a new shape never fails the row.
+pub fn flag<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(is_flag(&Value::deserialize(d)?))
+}
+
+/// `v` says yes: `true`, or a number other than 0.
+pub fn is_flag(v: &Value) -> bool {
+    v.as_bool().unwrap_or(false) || v.as_f64().is_some_and(|n| n != 0.0)
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
