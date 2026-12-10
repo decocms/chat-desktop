@@ -2063,7 +2063,7 @@ pub(crate) mod tests {
 
     /// Rafael's Inbox (8/12): your Claude's posts in your threads are `u` waits (the thread's news), next to the
     /// thread ready to close and its tasks in review. One row per thread, as the web's, with every item counted.
-    fn thread_news() -> InboxResult {
+    pub(crate) fn thread_news() -> InboxResult {
         let me = "rafa@example.test";
         let at = |r: &str, thread: &str, author: &str, text: &str, ts: f64| Wait { thread: thread.into(), author: author.into(), text: text.into(), ..wait(r, ts, "rd") };
         let waits = vec![
