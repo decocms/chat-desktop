@@ -351,6 +351,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Escreva aqui pra continuar: ele reabre.", "Write here to keep going: it reopens."),
     ("No ar", "Live"),
     ("Verificado em prod", "Verified in prod"),
+    ("Dispensar", "Dismiss"),
     ("Uma versão está no ar · correções em andamento", "A version is live · changes in progress"),
     ("Você pediu mudanças depois desse deploy; a próxima versão ainda não subiu.", "You asked for changes after this deploy; the next version isn’t out yet."),
     ("Falta o agent verificar em prod.", "Agent hasn't verified it in prod yet."),
