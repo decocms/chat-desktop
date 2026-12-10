@@ -641,7 +641,11 @@ In this repo:
   runs it before anything else), the app quits the normal way (eframe saves room, thread, window frame); the helper
   waits for it and its core (`leftovers`: the app's Contents/MacOS programs except `hc`, which keeps the Claudes;
   TERM, then KILL after 13 s), swaps the bundles in one `renamex_np(RENAME_SWAP)` (else two renames, undone on failure),
-  and opens the app with `--updated` (main.rs `updated_fade_in`: first frame at alpha 0, 180 ms fade in; `--menu-bar`
+  runs the new app's `hc server restart` when `ps` shows hc running from the app (`runs_app_hc`; 20 s at most, a
+  failure is only logged: herdr-core tells builds apart by the file, so the old core refused the new `hc hold` at the
+  same path, "holder build … is not current", and the runner got "no holder" until hc restarted; the Claudes keep
+  running across the restart; an hc from PATH or `DECO_CHAT_HC` is left alone; the Windows script does the same after
+  msiexec), and opens the app with `--updated` (main.rs `updated_fade_in`: first frame at alpha 0, 180 ms fade in; `--menu-bar`
   when the window was hidden). The old bundle waits as `previous.app` until nothing runs from it. A normal quit with a
   version staged applies it without reopening (App::on_exit → `Tray::on_quit`; not on Windows: its .msi asks for an
   administrator, so only on the click). Linux: rename over the AppImage, then it runs again; Windows: PowerShell waits

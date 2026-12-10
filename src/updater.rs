@@ -391,7 +391,8 @@ pub fn ps() -> String {
 }
 
 /// The processes (from `ps`) that run a program of `app` (its Contents/MacOS), but not `me` and, unless `with_hc`,
-/// not herdr-core (`hc`: the Claudes' terminals run in it; nothing here stops them).
+/// not herdr-core (`hc`: the Claudes' terminals run in it; the helper never stops it, it restarts it after the swap:
+/// `restart_hc`).
 pub fn leftovers(ps: &str, app: &Path, me: u32, with_hc: bool) -> Vec<u32> {
     let dir = format!("{}/Contents/MacOS/", app.display());
     let hc = format!("{dir}hc");
@@ -404,6 +405,62 @@ pub fn leftovers(ps: &str, app: &Path, me: u32, with_hc: bool) -> Vec<u32> {
             (pid != me && cmd.starts_with(&dir) && (with_hc || !is_hc)).then_some(pid)
         })
         .collect()
+}
+
+/// Whether `ps` shows herdr-core running from `app`'s own `hc` (the core or its holders). Only then does the swap leave
+/// a core whose build is gone: hc tells builds apart by the file (dev, inode, mtime, size), so after the swap the old
+/// core starts `hc hold` from the same path, now the new binary, and refuses it ("holder build … is not current"); the
+/// runner then gets "no holder" for every new terminal. An hc from elsewhere (on PATH, `DECO_CHAT_HC`: the CLI's
+/// `findHc` takes those first) is not the app's to restart.
+#[cfg_attr(not(unix), allow(dead_code))] // the helper's (unix); Windows checks in its script (`msi_script`)
+pub fn runs_app_hc(ps: &str, app: &Path) -> bool {
+    let hc = format!("{}/Contents/MacOS/hc", app.display());
+    ps.lines().any(|l| {
+        let cmd = l.trim().split_once(char::is_whitespace).map_or("", |(_, c)| c.trim_start());
+        cmd == hc || cmd.starts_with(&format!("{hc} "))
+    })
+}
+
+/// How long `hc server restart` may take (it returns once the old core has exited; herdr-core waits up to 30 s).
+#[cfg(unix)]
+const HC_RESTART_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// After the swap: `<app>/Contents/MacOS/hc server restart` (the new hc), so the core runs the new build and takes the
+/// new holders; the Claudes' terminals keep running (herdr-core: "programs keep running"). Only when `runs_app_hc`;
+/// never blocks the update: a failure or `HC_RESTART_LIMIT` is noted and the reopen goes on. What it did, for the log.
+#[cfg(unix)]
+fn restart_hc(app: &Path, ps: &str) -> String {
+    if !runs_app_hc(ps, app) {
+        return "hc: none runs from the app, nothing to restart".into();
+    }
+    let hc = app.join("Contents/MacOS/hc");
+    if !executable(&hc) {
+        return format!("hc: {} is not there, not restarted", hc.display());
+    }
+    let child = std::process::Command::new(&hc)
+        .args(["server", "restart"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => return format!("hc: server restart failed to start: {e}"),
+    };
+    let mut status = None;
+    wait_until(HC_RESTART_LIMIT, || {
+        status = child.try_wait().ok().flatten();
+        status.is_some()
+    });
+    match status {
+        Some(s) if s.success() => "hc: server restarted on the new build".into(),
+        Some(s) => format!("hc: server restart ended with {s}"),
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            format!("hc: server restart took over {} s: left as it is", HC_RESTART_LIMIT.as_secs())
+        }
+    }
 }
 
 /// Puts `staged` where `app` is and the old app at `previous`, in one step where the volume can (macOS APFS:
@@ -522,13 +579,19 @@ pub fn apply(plan: &Plan, reopen: Reopen, log: &Path) -> std::io::Result<()> {
 #[cfg_attr(not(unix), allow(dead_code))]
 const WAIT_THEN_RUN: &str = r#"p=$1; shift; i=0; while kill -0 "$p" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.2; i=$((i+1)); done; exec "$@""#;
 
-/// Windows: wait for the app, install the .msi without questions (its own progress window), open the app again.
+/// Windows: wait for the app, install the .msi without questions (its own progress window), restart the app's `hc`
+/// when it still runs (as `restart_hc` on macOS: the installed hc.exe is another file now; at most 20 s), open the
+/// app again.
 pub fn msi_script(pid: u32, msi: &Path, exe: &Path) -> String {
     let q = |p: &Path| p.display().to_string().replace('\'', "''");
+    // beside the exe (by hand: a Windows path read on any system, for the test)
+    let exe_s = exe.display().to_string();
+    let hc = PathBuf::from(format!("{}hc.exe", exe_s.rfind(['\\', '/']).map_or("", |i| &exe_s[..=i])));
     format!(
-        "Wait-Process -Id {pid} -Timeout 30 -ErrorAction SilentlyContinue; $p = Start-Process msiexec -ArgumentList '/i','\"{}\"','/passive','/norestart' -Wait -PassThru; if ($p.ExitCode -eq 0) {{ Remove-Item -LiteralPath '{}' -ErrorAction SilentlyContinue }}; Start-Process -FilePath '{}' -ArgumentList '--updated'",
+        "Wait-Process -Id {pid} -Timeout 30 -ErrorAction SilentlyContinue; $p = Start-Process msiexec -ArgumentList '/i','\"{}\"','/passive','/norestart' -Wait -PassThru; if ($p.ExitCode -eq 0) {{ Remove-Item -LiteralPath '{}' -ErrorAction SilentlyContinue; $hc = '{}'; if (Get-Process -Name hc -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq $hc }}) {{ $r = Start-Process -FilePath $hc -ArgumentList 'server','restart' -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue; if ($r -and -not $r.WaitForExit(20000)) {{ $r.Kill() }} }} }}; Start-Process -FilePath '{}' -ArgumentList '--updated'",
         q(msi),
         q(msi),
+        q(hc.as_path()),
         q(exe)
     )
 }
@@ -613,7 +676,8 @@ pub fn run_helper(args: &[String]) -> i32 {
         signal(pid, libc::SIGTERM);
         wait_until(std::time::Duration::from_secs(5), || !alive(pid));
     }
-    // 2. its core and the runner (deco-chat watch …) go too, so the new app's is the only one; hc stays
+    // 2. its core and the runner (deco-chat watch …) go too, so the new app's is the only one; hc stays (the Claudes'
+    // terminals), and is restarted on the new build after the swap (step 3)
     if !wait_until(std::time::Duration::from_secs(10), || leftovers(&ps(), &app, me, false).is_empty()) {
         for p in leftovers(&ps(), &app, me, false) {
             signal(p, libc::SIGTERM);
@@ -637,6 +701,7 @@ pub fn run_helper(args: &[String]) -> i32 {
     if ok {
         let _ = std::fs::remove_file(staged.parent().unwrap_or(Path::new("/")).join(STAGED_JSON));
         note(&format!("apply: {} is the new version", app.display()));
+        note(&format!("apply: {}", restart_hc(&app, &ps())));
     } else {
         note("apply: the staged app is not whole: the app stays as it was");
     }
@@ -715,6 +780,53 @@ mod tests {
         assert_eq!(leftovers(ps, app, 1200, false), vec![926, 940], "not hc (the Claudes), not the helper itself, not another copy");
         assert_eq!(leftovers(ps, app, 1200, true), vec![926, 940, 947, 989]);
         assert!(leftovers("", app, 1, true).is_empty());
+    }
+
+    /// The old core keeps running after the swap: it is restarted only when it runs from the app's own hc.
+    #[test]
+    fn restarts_only_the_apps_hc() {
+        let app = Path::new("/Applications/deco.chat.app");
+        let core = "  947 /Applications/deco.chat.app/Contents/MacOS/hc --hc-launchd /tmp/x/ready\n";
+        let hold = "  989 /Applications/deco.chat.app/Contents/MacOS/hc hold --socket /x.sock\n";
+        let others = "  926 /Applications/deco.chat.app/Contents/MacOS/deco-chat-desktop\n  300 /opt/homebrew/bin/hc --hc-launchd /tmp/y\n  301 /Users/ana/Applications/deco.chat.app/Contents/MacOS/hc hold\n  302 /Applications/deco.chat.app/Contents/MacOS/hcx\n";
+        assert!(runs_app_hc(core, app));
+        assert!(runs_app_hc(&format!("{others}{hold}"), app), "its holders too");
+        assert!(!runs_app_hc(others, app), "an hc from PATH or another copy is not the app's");
+        assert!(!runs_app_hc("", app));
+    }
+
+    /// No hc of the app runs: the helper starts nothing and says so (never blocks the update).
+    #[cfg(unix)]
+    #[test]
+    fn no_hc_no_restart() {
+        let d = temp("nohc");
+        let app = d.join("deco.chat.app");
+        fake_app(&app, "1.0.1");
+        assert_eq!(restart_hc(&app, ""), "hc: none runs from the app, nothing to restart");
+        let ps = format!("  9 {}/Contents/MacOS/hc --hc-launchd /tmp/r\n", app.display());
+        assert!(restart_hc(&app, &ps).contains("is not there"), "the new app has no hc: nothing to run");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The new app's hc gets `server restart`; one that fails is only noted and the update goes on. (macOS: the helper's
+    /// system; a script written and run at once can fail with ETXTBSY on Linux while other tests fork.)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn restarts_the_apps_hc() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = temp("hc");
+        let app = d.join("deco.chat.app");
+        fake_app(&app, "1.0.1");
+        let hc = app.join("Contents/MacOS/hc");
+        let said = d.join("said");
+        std::fs::write(&hc, format!("#!/bin/sh\necho \"$@\" > '{}'\n", said.display())).unwrap();
+        std::fs::set_permissions(&hc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ps = format!("  9 {} --hc-launchd /tmp/r\n", hc.display());
+        assert_eq!(restart_hc(&app, &ps), "hc: server restarted on the new build");
+        assert_eq!(std::fs::read_to_string(&said).unwrap().trim(), "server restart");
+        std::fs::write(&hc, "#!/bin/sh\nexit 3\n").unwrap();
+        assert!(restart_hc(&app, &ps).starts_with("hc: server restart ended with"), "a failure is only noted");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn fake_app(at: &Path, version: &str) {
@@ -906,5 +1018,7 @@ mod tests {
         let s = msi_script(42, Path::new(r"C:\Users\ana\AppData\Local\deco-chat-desktop\update\deco.chat.msi"), Path::new(r"C:\Program Files\deco.chat\deco-chat-desktop.exe"));
         assert!(s.starts_with("Wait-Process -Id 42"), "{s}");
         assert!(s.contains("'/passive','/norestart'") && s.ends_with("-ArgumentList '--updated'"), "{s}");
+        let hc = s.find(r"$hc = 'C:\Program Files\deco.chat\hc.exe'").expect(&s);
+        assert!(s.contains("-ArgumentList 'server','restart'") && hc < s.find("Start-Process -FilePath 'C:").unwrap(), "hc restarts before the app opens: {s}");
     }
 }
