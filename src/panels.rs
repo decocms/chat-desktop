@@ -47,6 +47,8 @@ pub enum Side {
     File(Value),
     /// The agent browser's live view (agent_browser.rs).
     Browser,
+    /// A DM's or a group's search results (convo_search.rs, web RoomSearch): opened by its top bar field.
+    Search,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -307,6 +309,7 @@ impl App {
                     }
                 }
                 Job::Search(q) => self.nav.search.answered(&q, r),
+                Job::RoomSearch { generation, page } => self.csearch.answered(generation, page, r),
                 Job::File(id) => {
                     let data = match r {
                         Ok(v) => file_data(ctx, &id, &v, &self.nav.landed),
@@ -1438,6 +1441,11 @@ impl App {
     /// The pane beside the chat when People, Arquivos, Apps, Lembretes or a file is open instead of the doc.
     pub(crate) fn side_pane(&mut self, ui: &mut egui::Ui, p: &Palette) -> bool {
         let Some(side) = self.nav.side.clone() else { return false };
+        // the search is a conversation's: a room never shows its pane
+        if side == Side::Search && !self.room_id.as_deref().is_some_and(|id| self.is_conversation(id)) {
+            self.nav.side = None;
+            return false;
+        }
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, p.background);
         self.hits.insert("side".into(), full);
@@ -1447,7 +1455,7 @@ impl App {
         }
         // People: the web's p-2 member list; the others keep the pane's 16 × 12 margins
         // the scroll spans the pane's width, its side margins a content margin: the wheel scrolls it over them too
-        let (mx, my) = if side == Side::People { (8.0, 8.0) } else { (16.0, 12.0) };
+        let (mx, my) = if matches!(side, Side::People | Side::Search) { (8.0, 8.0) } else { (16.0, 12.0) };
         let inner = full.shrink2(vec2(0.0, my));
         let mut sui = ui.new_child(egui::UiBuilder::new().id_salt("side").max_rect(inner));
         let area = egui::ScrollArea::vertical().id_salt(("side_scroll", format!("{side:?}").len())).auto_shrink(false);
@@ -1460,6 +1468,7 @@ impl App {
                 Side::Reminders => self.reminders_pane(ui, p),
                 Side::File(_) => {}
                 Side::Browser => self.browser_pane(ui, p),
+                Side::Search => self.convo_search_pane(ui, p),
             }
         });
         // a row that opened an app (Apps, Fixados) gave the pane to it: the app stays
