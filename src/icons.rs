@@ -41,6 +41,8 @@ icons! {
     /// untitled-ui zap: the sidebar's Webhooks (web RoomMenu / ThreadMenu).
     Zap,
     UserPlus,
+    /// untitled-ui user-01: the conversation search's people filter (web RoomSearchField).
+    User,
     Users,
     Doc,
     MoreV,
@@ -194,6 +196,7 @@ impl Icon {
             Icon::Search => svg!("search-md"),
             Icon::Zap => svg!("zap"),
             Icon::UserPlus => svg!("user-plus-01"),
+            Icon::User => svg!("user-01"),
             Icon::Users => svg!("users-01"),
             Icon::Doc => svg!("file-02"),
             Icon::MoreV => svg!("dots-vertical"),

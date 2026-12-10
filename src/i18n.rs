@@ -265,6 +265,9 @@ const TABLE: &[(&str, &str)] = &[
     ("Marcar feito", "Mark done"),
     ("Marcar o épico como feito", "Mark the thread as done"),
     ("Pessoas", "People"),
+    // the right pane: people and their agents (web Equipe, decocms/chat#1089)
+    ("Equipe", "Team"),
+    ("Conectar agent", "Connect agent"),
     ("Fechar {pane}", "Close {pane}"),
     ("Desafixar esta versão", "Unpin this version"),
     ("Fixar esta versão", "Pin this version"),
@@ -299,6 +302,17 @@ const TABLE: &[(&str, &str)] = &[
     ("Não deu pra abrir o guia.", "Couldn't open the guide."),
     ("Buscar em {room}", "Search in {room}"),
     ("Filtrar por pessoa (em breve)", "Filter by person (soon)"),
+    // a DM's or a group's search in the top bar and its pane (web chat/RoomSearchField + RoomSearch, roomSearch.ts)
+    ("Buscar na conversa", "Search this conversation"),
+    ("Buscar palavras", "Search words"),
+    ("Limpar busca", "Clear search"),
+    ("Filtrar por pessoa", "Filter by person"),
+    ("Tirar {name} da busca", "Remove {name} from the search"),
+    ("{n} resultados", "{n} results"),
+    ("1 resultado", "1 result"),
+    ("{n}+ resultados", "{n}+ results"),
+    ("Nada encontrado nesta sala", "Nothing found in this room"),
+    ("Mostrar mais", "Show more"),
     ("Doc", "Doc"),
     ("A fazer", "To do"),
     ("Fazendo", "Doing"),
@@ -530,6 +544,16 @@ const TABLE: &[(&str, &str)] = &[
     ("Você perdeu uma call de {name}.", "You missed a call from {name}."),
     ("Call de {n} min", "Call, {n} min"),
     ("Conversas", "Conversations"),
+    // group conversations (decocms/chat#1094 web home/copy.ts: addPeople, groupNote, addToGroup, startGroup,
+    // createGroup, removePerson, groupFailed, archivedDms)
+    ("Adicionar mais pessoas", "Add more people"),
+    ("Adicione mais uma pessoa para criar o grupo privado.", "Add one more person to start the private group."),
+    ("Adicionar {name} ao grupo", "Add {name} to the group"),
+    ("Criar grupo", "Start group"),
+    ("Criar grupo com {n} pessoas", "Start group with {n} people"),
+    ("Remover {name}", "Remove {name}"),
+    ("Não deu para criar o grupo. Tente de novo.", "Couldn't start the group. Try again."),
+    ("Arquivadas", "Archived"),
     ("Pra você", "For you"),
     ("O que vamos resolver?", "What are we getting done?"),
     // panels
@@ -634,6 +658,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Diagrama", "Diagram"),
     // decisions and reminders (web/features/decisions, reminders)
     ("Decisões", "Decisions"),
+    ("Voltar pro doc", "Back to the doc"),
     ("Hoje", "Today"),
     ("Ontem", "Yesterday"),
     ("decidido", "decided"),
@@ -683,6 +708,9 @@ const TABLE: &[(&str, &str)] = &[
     // a thread's menu (web ThreadMenu.svelte): a right click on its row or title, and the top bar's ⋮
     ("Copiar link da thread", "Copy thread link"),
     ("Marcar como feita", "Mark as done"),
+    // the status pill's tooltip: ⌘⇧E (thread_menu.rs)
+    ("Marcar como feita ({keys})", "Mark as done ({keys})"),
+    ("Reabrir thread ({keys})", "Reopen thread ({keys})"),
     ("Webhooks", "Webhooks"),
     ("Webhooks abrem no navegador", "Webhooks open in the browser"),
     ("Não deu pra abrir o navegador.", "Couldn't open the browser."),

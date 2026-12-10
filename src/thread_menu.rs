@@ -10,10 +10,21 @@ use crate::ds::menu::{Item, MenuUi};
 use crate::i18n::tr;
 use crate::icons::Icon;
 use crate::person::url_encode;
-use crate::{App, RowAction, jobs, open_url};
+use crate::{App, RowAction, epic_action, jobs, open_url};
 
 /// The menu's width (`w-56`).
 pub const WIDTH: f32 = 224.0;
+
+/// The keys that mark the open thread done or reopen it, as this computer writes them (web `threadDoneKeys`).
+pub fn done_keys() -> &'static str {
+    if cfg!(target_os = "macos") { "⌘⇧E" } else { "Ctrl+Shift+E" }
+}
+
+/// ⌘⇧E (Ctrl+Shift+E elsewhere), as the web's RoomHeader: taken only in an open thread (the main thread has none),
+/// and never from the composer, whose code block it is (mdkeys.rs).
+pub fn take_done_key(i: &mut egui::InputState, in_thread: bool, in_composer: bool) -> bool {
+    in_thread && !in_composer && i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::E)
+}
 
 /// The web's threadLink: the room with `?t=<thread>`, as every link to a thread in the app (targetHref). The main
 /// conversation has no `?t=`.
@@ -37,7 +48,7 @@ impl App {
             self.copy_thread_link(room, epic);
         }
         if let Some(action) = action {
-            let status = m.item(Item::new(tr(action.menu_label())).icon(action.icon()));
+            let status = m.item(Item::new(tr(action.menu_label())).icon(action.icon()).shortcut(done_keys()));
             self.hits.insert("thread_menu_status".into(), status.rect);
             if status.clicked() {
                 self.row_status(epic, action);
@@ -47,6 +58,15 @@ impl App {
         self.hits.insert("thread_menu_hooks".into(), hooks.rect);
         if hooks.clicked() {
             self.open_thread_hooks(room, epic);
+        }
+    }
+
+    /// ⌘⇧E: the open thread's status item (Marcar como feita, or Reabrir thread), with its notice.
+    pub(crate) fn thread_done_key(&mut self) {
+        let Some(e) = self.current_epic() else { return };
+        let (id, action) = (e.id.clone(), epic_action(e));
+        if let Some(action) = action {
+            self.row_status(&id, action);
         }
     }
 
@@ -66,10 +86,25 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::thread_link;
+    use super::{take_done_key, thread_link};
     use crate::api::Epic;
     use crate::{RowAction, epic_action};
     use serde_json::json;
+
+    #[test]
+    fn cmd_shift_e_marks_the_open_thread_done_but_not_in_the_composer_or_main() {
+        let press = |modifiers: egui::Modifiers, in_thread: bool, in_composer: bool| {
+            let mut i = egui::InputState::default();
+            i.modifiers = modifiers;
+            i.events.push(egui::Event::Key { key: egui::Key::E, physical_key: None, pressed: true, repeat: false, modifiers });
+            take_done_key(&mut i, in_thread, in_composer)
+        };
+        let cmd_shift = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        assert!(press(cmd_shift, true, false));
+        assert!(!press(cmd_shift, false, false), "the main thread: nothing");
+        assert!(!press(cmd_shift, true, true), "the composer keeps it for its code block");
+        assert!(!press(egui::Modifiers::COMMAND, true, false), "⌘E is the composer's code mark, not this");
+    }
 
     #[test]
     fn the_link_is_the_webs_thread_link() {

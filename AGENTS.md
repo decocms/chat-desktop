@@ -220,6 +220,9 @@ In this repo:
   Checks before a send as the web's submit: uploads done, the reply still there, ≤ 4000 characters; errors in the web's
   words (`outbox::error_text` = composer/model.ts composerError). A failed upload's card has "Tentar novamente" (the
   bytes are kept until the room has the file); ⌘V of files copied in Finder attaches them (arboard `file_list`).
+- `src/thread_menu.rs`: also ⌘⇧E (Ctrl+Shift+E off a Mac), the web's RoomHeader key: the open thread is done, or open again
+  (the same `row_status` as the menu, its notice). Nothing in the main thread; the composer keeps it for its code block.
+  The status pill's tooltip and the menu's status item show the keys.
 - `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧E/⌘⇧9/⌘⇧K in the composer, a URL pasted over a
   selection makes a link, a formatting bar (DS popover + icon buttons, each tip shows its keys) over the selection
   while text is selected (the selection is mapped through the field's chip view; the web has only a hints strip). The
@@ -341,9 +344,12 @@ In this repo:
   "Abrir na sala" (open_room + its thread) and ✓ Ciente, the Undo toast; a click opens a card on the right, a double
   click or Enter goes to its room; j/k move, e resolves. Without a person session: the rooms with news and "Entrar
   para ver sua Inbox"), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
-  dialogs, the right pane's Pessoas / Arquivos and the file viewer (`get_file`), images under messages.
+  dialogs, the right pane's Equipe / Arquivos and the file viewer (`get_file`), images under messages.
   `src/jobs.rs`: their background work (one thread per user action). Writes go as the person (`person::with`).
-- `src/people.rs`: the right pane's People & agents as the web's member list (PeoplePanel `members`, 330 pt max): a
+- `src/people.rs`: the right pane's Equipe ("Team"; the web's People pane renamed, decocms/chat#1089) as the web's
+  member list (PeoplePanel `members`, 330 pt max). You are first in Online; under your name, your agents with their
+  switches, remove and "Conectar agent" (agents.rs `picker_body` with `team`: the foot's list without its title); the
+  other people's agents are read-only. Then: a
   card with "Convidar pessoas" (→ email field, `POST /api/books/<id>/members`) and "Aberta pra @<domain>" (a switch;
   `GET`/`POST /api/books/<id>/org {open}` as the person over HTTP, as the web does: not a socket command; the row shows
   when the GET gives a `domain`, never in a DM), then Online — N / Offline — N (dimmed) / Convidados — N (state
@@ -364,13 +370,16 @@ In this repo:
   thread status. Live: `Cmd::RoomCmd` → `Live::send` (`room.command`); else `room.command` on its own (`person::with`), or
   the old /mcp tool (`Cmd::Write`) for the task writes that have one.
 - `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Atual (ao vivo) ⌄" versions, ✎ edit, ⤢ expand, ⋯ room/thread
-  doc). Editing is plain Markdown text; it saves as the person by `room.command` (`doc {text, epic}` 400 ms after the
+  doc and Decisões). Editing is plain Markdown text; it saves as the person by `room.command` (`doc {text, epic}` 400 ms after the
   last key, then `doc.get`), the web's plain-text path. A change from elsewhere over unsent edits is a conflict banner
   (Usar o atual / Manter o meu). Versions: `doc.versions` / `doc.version`; an old one opens read-only with Restaurar.
   Mermaid blocks are their source under a "Diagrama" label.
-- `src/board.rs`: the right pane's Decisões (the room's decision log; × → `decision.del`) and Lembretes (on/off →
-  `reminder.enable`, `reminder.delete`; Novo lembrete / Editar upload `reminders/<name>.md`). Both open from the top bar. The web
-  has no separate board: a thread's tasks and status are it.
+- `src/board.rs`: Decisões (the room's decision log; × → `decision.del`) and the right pane's Lembretes (on/off →
+  `reminder.enable`, `reminder.delete`; Novo lembrete / Editar upload `reminders/<name>.md`). Lembretes opens from the top
+  bar; Decisões from the doc bar's ⋯ (in the room's main thread too), drawn inside the Doc pane in place of the doc
+  (`DocEdit::decisions`, kept across the room's threads), the bar showing ← and the doc's name to go back (hits
+  `doc_more`, `doc_decisions`, `decisions_back`; `DECO_SIDE=decisions` opens it for screenshots). Divergence: the web keeps a Decisões pane in its top bar; Gui (Dec 2026) wants it with the doc.
+  The web has no separate board: a thread's tasks and status are it.
 - Apps (panels.rs `apps_pane`, web apps/AppsPanel): the top bar's Apps button (after Arquivos). "Esta sala": the room's
   `apps/<name>.html` files (`apps::room_apps`, the web's roomApps: `text/html` only, each name once, newest first), from
   the whole file list (`files.get` on the room socket each time the pane opens; the state has only the newest 12);
@@ -393,8 +402,9 @@ In this repo:
   reopens the popover, 409/400 show the web's words. `DECO_ADD_AGENT=1|2|other` holds it open at that step (2 picks
   the first usable agent). "Outras formas de conectar" (in the popover): Computador
   (copies `curl -fsSL <origin>/setup.sh | sh`, or `POST /api/books/<id>/claude {on:true}` when off), Nuvem (opens
-  `/settings?room=<id>#cloud` in the browser), Sessão (copies the connect prompt). No agents: the room's computers with
-  their switches. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
+  `/settings?room=<id>#cloud` in the browser), Sessão (copies the connect prompt). Computers are never listed in the
+  popover (AgentFoot since chat #587; they are the wizard's step 1 cards): only your agents and the room's sandboxes, with
+  their switches; no agent and no sandbox = the foot's "Conectar", which opens the wizard. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
   Abrindo o Claude Code…, computador offline, desligado nesta sala). `DECO_AGENTS_OPEN=1` holds it open.
 - `src/convos.rs`: Conversas ativas (on for everyone, desktop only): on the rail, under the home cube and in one rounded block with
   it (an open folder's look: 48 wide, rounded 16, sidebar-accent; a facet of the inbox), 3 tiles in stable slots, one
@@ -508,14 +518,47 @@ In this repo:
   "Conversas": one InboxRow per DM you talked in, newest first (/api/me books): 32 pt face with a presence dot (brand
   online, subtle offline, from `/ws-me` `presence`), name, shortAgo time, last line ("✓✓ Você:", "<agent>:", or the
   other person's text alone), one signal (@ badge, amber dot when it waits on you, red unread count), bold with a
-  signal. In a DM the top bar shows the person (face + name) and the pane buttons but Doc and Pessoas; no Doc pane. A right click on a row is the
-  room menu's DM form (room_menu.rs). Not yet: the "Arquivadas" row (/api/me `archived_dms`).
+  signal. In a DM the top bar shows the person (face + name) and the pane buttons but Doc and Equipe; no Doc pane. A right click on a row is the
+  room menu's DM form (room_menu.rs). Under the list "Arquivadas" with /api/me `archived_dms` (DMs and groups; a
+  click opens the web's `/archived` in the browser: the desktop has no Archive of its own).
+- Group conversations (`src/groups.rs`, decocms/chat#1094, #1098, #1104): an ordinary room whose /api/me row has
+  `group: 1` (its `dm` 0; `RoomRef::group`, read leniently). Never with the rooms (live.rs `rooms`, Ev::Inbox: not on
+  the rail, the switcher, the home's rooms, favorites); in "Conversas" mixed with the DMs by the newest line
+  (`groups::conversations`), titled with the room's title (the members' first names), the last line with its author
+  ("Bia: …", "✓✓ Você: …"), the unread badge, the group face (avatar.rs `paint_group`: two of the other members on the
+  diagonal of the DM face's square, the second ringed in the surface's colour). Opened, it has a DM's layout
+  (`App::is_conversation`): DmNav as its sidebar with its row selected, no thread list or room bar, the bar's face and
+  title (24 pt group face), Arquivos / Apps / Decisões / Lembretes, no Doc, no Equipe (the web dropped it in
+  #1104), no doc column, no invite. No DM-only behaviour: no presence dot, no "Ligar para" (the call button is the
+  room's "Iniciar chamada"), no ring (the server rings only DMs). Its menu is a room's without Mover. ⌘K finds it with
+  the DMs. "Nova mensagem": a click or Enter on a person still opens the DM; the `+` at a row's end adds a chip (x;
+  Backspace in the empty field takes the last; the picked leave the list; no request to an unknown email while
+  picking; 20 at most); one chip: "Criar grupo" disabled with "Adicione mais uma pessoa para criar o grupo privado.";
+  two or more: "Criar grupo com N pessoas" (or Enter in the empty field) → `POST /api/groups {emails}` as the person,
+  the new group listed from its chips until /api/me has it (`made_group`) and opened. `bench/groups.sh [light|dark]`
+  (session-mock.py `groups`): shots of the list, an open group, one and two chips, and a real POST checked in the log.
+- Conversation search (`src/convo_search.rs`, web chat/RoomSearchField + RoomSearch + roomSearch.ts): a DM's and a
+  group's top bar ends with "Buscar na conversa" before the tabs (w-44, 240 focused, 256 with a person; the bar's fit
+  counts it), a person filter (user-01, "Filtrar por pessoa": the members, you first; the pick is a chip, Backspace in
+  the empty field takes it out) and × "Limpar busca"; Esc clears and leaves the field. Two letters or a person open the
+  right pane's `Side::Search` (clearing gives back the pane open before, `pane_step` = web searchPaneStep): "N
+  resultados" / "N+ resultados", the loaded matches merged with `GET /api/books/<id>/search?q=&from=&before=` (as the
+  person, saved session only, 300 ms after typing; `mergeHits`), words marked (brand/30), "Mostrar mais", "Nada
+  encontrado nesta sala"; a click jumps (jump.rs). The search is its conversation's: `swap_room` ends it and its pane.
+  Not live: loaded matches only. Rooms keep theirs in the sidebar inbox. Divergence: the person list has no search
+  field and no faces (ds::menu rows). `bench/dm-search.sh [light|dark]` (session-mock.py `groups` answers the search):
+  shots of the bar, results, Mostrar mais, the people list, a person, nothing found, a jump and Esc; the searches
+  checked in the mock's log.
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): a room's main thread shows no name (web `mainNoName`: the room's name is in the sidebar's top row); a thread
   ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill, 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
-  Doc (d/n) and Pessoas as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
-  shadow while open), then Arquivos, Decisões, Lembretes the same way (`bar_panes`; the web has those in a ⋮,
-  Gui wanted the bar's room used; no Fixados: Rafael, Dec 2026, too many buttons, the sidebar has it): labeled while the title keeps its width up to 240 (`pane_labels`), else icons only
-  with a tooltip. No ⋮ (the thread's link has its own button after the status pill). Tooltips follow the web: a button that shows its text has none; an icon
+  Doc (d/n) and Equipe ("Team") as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
+  shadow while open), then Arquivos, Apps, Lembretes the same way (`bar_buttons`; no Fixados: Rafael, Dec 2026, the
+  sidebar has it; no Decisões: the doc bar's ⋯). They show what fits (Gui, Dec 2026), measured each frame (each label's
+  galley + icon + padding, the status pill's text, the call controls, the Browser tab) against the bar less the
+  title's minimum (`TITLE_MIN` 160) and its pieces: all labelled, else all icons at once (calmer than half labelled;
+  icon-only ones get their label as tooltip), else icons from the left and the rest in one trailing ⋯ (hit `bar_more`,
+  rows icon + label, the open pane marked). `fit_bar` is the pure part, unit-tested. The right side is laid out first;
+  the title takes what is left. Tooltips follow the web: a button that shows its text has none; an icon
   button's is its label; no delay except the inbox rows (400 ms).
 - Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
   não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from

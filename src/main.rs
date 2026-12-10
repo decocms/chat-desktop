@@ -15,6 +15,7 @@ mod chart;
 mod company;
 mod cube;
 mod composer;
+mod convo_search;
 mod doc_edit;
 mod ds;
 mod emoji;
@@ -23,6 +24,7 @@ mod emoji_apple;
 mod files;
 mod fileview;
 mod folders;
+mod groups;
 mod github;
 mod i18n;
 mod icons;
@@ -179,7 +181,8 @@ enum Ev {
     Name(String),
     Inbox(Vec<RoomRef>),
     /// The home sidebar's DMs (live.rs `Out::Dms`): your own DM's id, the ones you have talked in.
-    Dms(String, Option<RoomRef>, Vec<(RoomRef, String)>),
+    /// Then your group conversations and how many DMs and groups you archived.
+    Dms(String, Option<RoomRef>, Vec<(RoomRef, String)>, Vec<groups::Group>, u32),
     /// Who of your contacts is online (live.rs `Out::Presence`).
     Presence(Vec<(String, bool)>, bool),
     Room(Room),
@@ -321,7 +324,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Name(n) => Ev::Name(n),
                     live::Out::Room(r) => Ev::Room(r),
                     live::Out::Rooms(r) => Ev::Inbox(r),
-                    live::Out::Dms { own, own_ref, talked } => Ev::Dms(own, own_ref, talked),
+                    live::Out::Dms { own, own_ref, talked, groups, archived } => Ev::Dms(own, own_ref, talked, groups, archived),
                     live::Out::Presence { people, all } => Ev::Presence(people, all),
                     live::Out::Folders(f) => Ev::Folders(f),
                     live::Out::Error(e) => Ev::Error(e),
@@ -665,6 +668,11 @@ struct App {
     /// titled with the other person's name, with their email.
     own_dm: String,
     dms: Vec<(RoomRef, String)>,
+    /// Your private group conversations (groups.rs): with the DMs in "Conversas", never on the rail; one opens with a
+    /// DM's layout.
+    groups: Vec<groups::Group>,
+    /// /api/me `archived_dms`: the DMs and groups you archived (DmNav's "Arquivadas" row).
+    archived_dms: u32,
     /// /api/me's DMs came at least once this run (a scripted shot of a live room waits for them: the rail's DM faces).
     dms_known: bool,
     /// Your own DM's row (its last line, time, unread), for DmNav's "Você".
@@ -728,6 +736,8 @@ struct App {
     draft: String,
     /// The room sidebar's search (InboxList): filters the inbox's threads only, never the chat's messages.
     inbox_query: String,
+    /// A DM's or a group's search (convo_search.rs): the top bar's field and the Search pane.
+    csearch: convo_search::Search,
     show_doc: bool,
     error: Option<String>,
     /// The room that refused you (`Ev::NoAccess`), until it opens or another room does.
@@ -1020,6 +1030,8 @@ impl App {
             rooms: cache.rooms,
             own_dm: String::new(),
             dms: vec![],
+            groups: vec![],
+            archived_dms: 0,
             dms_known: false,
             own_dm_ref: None,
             work: Default::default(),
@@ -1052,6 +1064,7 @@ impl App {
             view,
             draft: String::new(),
             inbox_query: String::new(),
+            csearch: Default::default(),
             show_doc: std::env::var("DECO_DOC").as_deref() != Ok("0"),
             error: None,
             no_access: None,
@@ -1164,6 +1177,9 @@ impl App {
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("apps") {
             app.nav.side = Some(panels::Side::Apps); // the Apps pane, for screenshots
+        }
+        if std::env::var("DECO_SIDE").as_deref() == Ok("decisions") {
+            app.doc.decisions = true; // the doc's ⋯ → Decisões, for screenshots
         }
         // DECO_LINK=<a deco.chat link>: open at it (a room's message, thread, doc, file or app), as a click would
         if let Some(links::Route::Room(t)) = std::env::var("DECO_LINK").ok().and_then(|l| links::route(&l, &jobs::origin(), None)) {
@@ -1293,6 +1309,8 @@ impl App {
         // the inbox's search is this room's: another room or a DM starts without it
         self.inbox_query.clear();
         self.inbox_search = false;
+        // and a conversation's search, with its pane
+        self.convo_search_end();
         self.forget_room_messages();
         self.forget_room_files();
         // and a jump or its highlight: ids restart in each room, so either would land on another message there
@@ -1403,7 +1421,24 @@ impl App {
 
     /// A room on your rail, a DM or your own.
     fn knows_room(&self, id: &str) -> bool {
-        self.rooms.iter().any(|r| r.room_id == id) || self.dms.iter().any(|(r, _)| r.room_id == id) || self.own_dm == id
+        self.rooms.iter().any(|r| r.room_id == id) || self.dms.iter().any(|(r, _)| r.room_id == id) || self.own_dm == id || self.is_group(id)
+    }
+
+    /// `id` is one of your group conversations (web isGroupRoom).
+    pub(crate) fn is_group(&self, id: &str) -> bool {
+        !id.is_empty() && self.groups.iter().any(|g| g.room.room_id == id)
+    }
+
+    /// `id` is drawn as a conversation, a DM's layout (web isConversationRoom): a DM, or one of your groups. What only
+    /// a DM has (its person, presence, "Ligar para") keys on `is_dm` / `dm_peer` instead.
+    pub(crate) fn is_conversation(&self, id: &str) -> bool {
+        self.is_dm(id) || self.is_group(id)
+    }
+
+    /// The open room is a group conversation: its row.
+    pub(crate) fn open_group(&self) -> Option<&groups::Group> {
+        let id = self.room_id.as_deref()?;
+        self.groups.iter().find(|g| g.room.room_id == id)
     }
 
     /// `id` is a DM (yours, one you talked in, or any DM id: web AppNavigation `dmIds(me).has(id) || isDmId(id)`), so
@@ -1782,8 +1817,16 @@ impl App {
                 }
                 Ev::Name(n) => self.my_name = n,
                 Ev::Contacts(c) => self.contacts = c,
-                Ev::Dms(own, own_ref, talked) => {
-                    (self.own_dm, self.own_dm_ref, self.dms) = (own, own_ref, talked);
+                Ev::Dms(own, own_ref, talked, mut groups, archived) => {
+                    // a group just made stays listed until /api/me has it (its row is made from the chips)
+                    let made = self.nav.made_group.as_deref();
+                    let keep: Vec<groups::Group> =
+                        self.groups.iter().filter(|g| made == Some(g.room.room_id.as_str()) && !groups.iter().any(|n| n.room.room_id == g.room.room_id)).cloned().collect();
+                    if keep.is_empty() {
+                        self.nav.made_group = None;
+                    }
+                    groups.splice(0..0, keep);
+                    (self.own_dm, self.own_dm_ref, self.dms, self.groups, self.archived_dms) = (own, own_ref, talked, groups, archived);
                     self.dms_known = true;
                     self.apply_levels();
                 }
@@ -1814,6 +1857,8 @@ impl App {
                     // the rail's order: rooms and folders by position, a folder's rooms where it is
                     let order = rail::flat(&rail::shape_of(&rooms, &self.folders));
                     rooms.sort_by_key(|r| order.iter().position(|id| *id == r.room_id).unwrap_or(usize::MAX));
+                    // a group conversation is never a room (its row is the DM list's, groups.rs)
+                    rooms.retain(|r| !r.group);
                     // Reload the open room only when its activity moved.
                     let changed = |r: &RoomRef| {
                         self.rooms
@@ -2407,20 +2452,58 @@ fn tab_width(ui: &egui::Ui, label: &str, count: Option<String>) -> f32 {
     12.0 + 16.0 + 8.0 + g.size().x + n.as_ref().map_or(0.0, |n| 8.0 + n.size().x) + 12.0
 }
 
-/// The top bar's panes after Doc and Pessoas, left to right, with the web's icons (documents/paneIcons.ts). Fixados
-/// is not one (Rafael, Dec 2026: too many buttons up there): the sidebar's Fixados adds, opens and unpins.
-fn bar_panes() -> [(panels::Side, Icon, &'static str, &'static str); 4] {
+/// The top bar's buttons, left to right, with the web's icons (documents/paneIcons.ts); None = Doc. Not Fixados (the
+/// sidebar's Fixados adds, opens and unpins) nor Decisões (the doc bar's ⋯ opens them inside the Doc pane: Gui, Dec 2026).
+fn bar_buttons() -> [(Option<panels::Side>, Icon, &'static str, &'static str); 5] {
     [
-        (panels::Side::Files, Icon::Paperclip, i18n::tr("Arquivos"), "files_button"),
-        (panels::Side::Apps, Icon::Poll, "Apps", "apps_button"),
-        (panels::Side::Decisions, Icon::Check, i18n::tr("Decisões"), "decisions_button"),
-        (panels::Side::Reminders, Icon::Clock, i18n::tr("Lembretes"), "reminders_button"),
+        (None, Icon::Doc, "Doc", "doc_toggle"),
+        (Some(panels::Side::People), Icon::Users, i18n::tr("Equipe"), "people_button"),
+        (Some(panels::Side::Files), Icon::Paperclip, i18n::tr("Arquivos"), "files_button"),
+        (Some(panels::Side::Apps), Icon::Poll, "Apps", "apps_button"),
+        (Some(panels::Side::Reminders), Icon::Clock, i18n::tr("Lembretes"), "reminders_button"),
     ]
 }
 
-/// Whether those panes show their labels: only while the title (up to 240) still fits beside them.
-fn pane_labels(bar_w: f32, reserved: f32, labels_w: f32, title_w: f32) -> bool {
-    bar_w - reserved - labels_w >= title_w.min(240.0)
+/// The thread title's width before the bar's buttons give up their labels, then their places.
+const TITLE_MIN: f32 = 160.0;
+
+/// How a top bar button shows (fit_bar).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fit {
+    Label,
+    Icon,
+    More,
+}
+
+/// The bar's buttons fitted into `room` (the bar less the title's minimum and the fixed pieces); `w` is each one's
+/// (labelled, icon-only) width, `more` the ⋯'s, 4 apart. All labelled when they fit, else all icons at once (calmer
+/// than a bar half labelled), else as many icons as fit beside the ⋯, the rest in it.
+fn fit_bar(w: &[(f32, f32)], room: f32, more: f32) -> Vec<Fit> {
+    const GAP: f32 = 4.0;
+    if w.iter().map(|x| x.0 + GAP).sum::<f32>() <= room {
+        return vec![Fit::Label; w.len()];
+    }
+    if w.iter().map(|x| x.1 + GAP).sum::<f32>() <= room {
+        return vec![Fit::Icon; w.len()];
+    }
+    let mut used = more + GAP;
+    w.iter()
+        .map(|x| {
+            used += x.1 + GAP;
+            if used <= room { Fit::Icon } else { Fit::More }
+        })
+        .collect()
+}
+
+/// status_pill's width (pill: 8 in, its icon, 4, the label, 4, the chevron, 8 in).
+fn status_pill_w(ui: &egui::Ui, e: &Epic) -> f32 {
+    let label = i18n::tr(match e.status.as_str() {
+        "doing" => "Fazendo",
+        "review" => "Em revisão",
+        "done" | "dismissed" => "Feito",
+        _ => "A fazer",
+    });
+    8.0 + 14.0 + 4.0 + ui.painter().layout_no_wrap(label.into(), ds::body(ds::weight::MEDIUM), Color32::WHITE).size().x + 4.0 + 14.0 + 8.0
 }
 
 /// web data-header-pane-chip: h-8 rounded-lg bg-accent pl-2.5 pr-0.5, the name (14/500, at most 160 wide) and an
@@ -3093,7 +3176,9 @@ fn status_pill(ui: &mut egui::Ui, e: &Epic, hits: &mut Hits, p: &Palette) -> Opt
     let current = if e.status == "dismissed" { "done" } else { e.status.as_str() };
     let label = i18n::tr(STATES.iter().find(|s| s.0 == current).map_or("A fazer", |s| s.1));
     let (icon, fg, bg) = status_look(current, p);
-    let r = pill(ui, Some(icon), label, Some(Icon::ChevronDown), fg, bg, p);
+    // the tooltip names ⌘⇧E (thread_menu.rs), as the web's EpicActions
+    let hint = if current == "done" { "Reabrir thread ({keys})" } else { "Marcar como feita ({keys})" };
+    let r = pill(ui, Some(icon), label, Some(Icon::ChevronDown), fg, bg, p).ds_tooltip(i18n::tr(hint).replace("{keys}", thread_menu::done_keys()));
     hits.insert("status_pill".into(), r.rect);
     let mut act = None;
     // EpicActions: align="end", w-52, the "Status" heading text-xs muted
@@ -3399,7 +3484,7 @@ impl App {
     /// Inbox, as when another account signs in (Ev::Me). The next account's /api/me fills them again.
     fn forget_account(&mut self) {
         self.rooms.clear();
-        (self.own_dm, self.own_dm_ref, self.dms) = Default::default();
+        (self.own_dm, self.own_dm_ref, self.dms, self.groups, self.archived_dms) = Default::default();
         self.room = None;
         self.my_name.clear();
         self.notify.forget();
@@ -3550,7 +3635,7 @@ impl App {
         let mut handle = None;
         // a DM has no doc (web RoomHeader: no Doc or Pessoas there): its pane shows only what ⋮ opens (People left
         // open in a room doesn't follow you into a DM, whose bar has no button to close it)
-        let dm_doc = self.dm_peer().is_some() && matches!(self.nav.side, None | Some(panels::Side::People)) && self.app.is_none() && self.native.is_none();
+        let dm_doc = (self.dm_peer().is_some() || self.open_group().is_some()) && matches!(self.nav.side, None | Some(panels::Side::People)) && self.app.is_none() && self.native.is_none();
         if self.show_doc && !dm_doc {
             // 260 ≤ doc ≤ room − sidebar − 320 of chat (web/features/room-layout/model.ts); until its edge is dragged
             // the doc is half of what is right of the sidebar (chat and doc 50/50, dashboards and apps too).
@@ -4283,7 +4368,7 @@ impl App {
                 let fits = ((list_bottom - RAIL_MIN_LIST - list_top - 21.0) / 46.0).floor().max(0.0) as usize;
                 let fresh: Vec<(RoomRef, String)> = live::unread_dms(&self.dms, current.as_deref()).into_iter().take(fits).cloned().collect();
                 // the home's sidebar lists your DMs too (dm_nav: the home, or a DM open): a held menu (DECO_NAV) opens there
-                let side_dms = self.nav.home || current.as_deref().is_some_and(|id| self.is_dm(id));
+                let side_dms = self.nav.home || current.as_deref().is_some_and(|id| self.is_conversation(id));
                 if !fresh.is_empty() {
                     let mut open = None;
                     let mut ty = list_top + 6.0;
@@ -4377,8 +4462,9 @@ impl App {
                     }
                     return;
                 };
-                // A DM: the sidebar is the home's (web Sidebar with a DM and appNavigation → DmNav), you at its foot.
-                let dm = self.room_id.clone().filter(|id| self.is_dm(id));
+                // A DM or a group conversation: the sidebar is the home's (web Sidebar with a DM and appNavigation →
+                // DmNav; a group too, decocms/chat#1098: no thread list, no room bar), you at its foot.
+                let dm = self.room_id.clone().filter(|id| self.is_conversation(id));
                 if let Some(id) = dm {
                     let update_h = panels::update_space(self.foot_update().as_ref()) + self.foot_cards_height();
                     let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
@@ -4820,7 +4906,7 @@ impl App {
         icons::paint(&painter, plus, Icon::Plus, 16.0, p.foreground);
         self.hits.insert("new_dm".into(), plus);
         if pr.clicked() {
-            self.nav.dialog = Some(panels::Dialog::NewDm { query: String::new(), to: None, text: String::new() });
+            self.nav.dialog = Some(panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
         }
         painter.hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         let list = egui::Rect::from_min_max(pos2(area.left(), head.bottom() + 12.0), area.max);
@@ -4834,10 +4920,19 @@ impl App {
         let own = self.own_dm.clone();
         let own_ref = self.own_dm_ref.clone();
         let dms = self.dms.clone();
+        let groups = self.groups.clone();
+        let archived = self.archived_dms;
         let waits = self.waits.clone();
         let online = self.online_now();
         let waiting = self.waiting;
-        let levels: HashMap<String, Level> = dms.iter().map(|(r, _)| &r.room_id).chain(std::iter::once(&own)).map(|id| (id.clone(), self.notify.level(id))).collect();
+        let levels: HashMap<String, Level> = dms
+            .iter()
+            .map(|(r, _)| &r.room_id)
+            .chain(groups.iter().map(|g| &g.room.room_id))
+            .chain(std::iter::once(&own))
+            .map(|id| (id.clone(), self.notify.level(id)))
+            .collect();
+        let mut archive = false;
         egui::ScrollArea::vertical().id_salt("dm_nav_scroll").auto_shrink(false).show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let w = ui.available_width();
@@ -4856,8 +4951,9 @@ impl App {
             }
             self.hits.insert("home_inbox_row".into(), row);
             inbox |= ir.on_hover_cursor(ptr).clicked();
-            // a DM's row: its InboxRow, the face with its presence dot
-            let dm_row = |ui: &mut egui::Ui, id: &str, title: &str, email: &str, r: Option<&RoomRef>, is_self: bool| {
+            // a DM's row: its InboxRow, the face with its presence dot; a group's (`group`: its people's emails): two of
+            // their faces (GroupAvatar), no presence, and another person's last line names them ("Bia: …")
+            let dm_row = |ui: &mut egui::Ui, id: &str, title: &str, email: &str, r: Option<&RoomRef>, is_self: bool, group: Option<&groups::Group>| {
                 let level = levels.get(id).copied().unwrap_or_default();
                 // Nada: not even its waits' @ (mute.rs)
                 let waits_here: Vec<&api::Wait> = waits.iter().filter(|w| w.book_id == id && level.alerts_for_you()).collect();
@@ -4882,6 +4978,8 @@ impl App {
                         Some(LastWho::Name("vibe".into()))
                     } else if r.last_by == me {
                         Some(LastWho::You)
+                    } else if group.is_some() {
+                        Some(LastWho::Name(if r.last_by_name.is_empty() { r.last_by.split('@').next().unwrap_or("").to_string() } else { r.last_by_name.clone() }))
                     } else {
                         None
                     }
@@ -4901,6 +4999,11 @@ impl App {
                     quiet: level.quiet(),
                 };
                 let on = is_self || online.contains(&email.to_lowercase()); // live::presence lowercases
+                if let Some(g) = group {
+                    let resp = inbox_item(ui, &it, |painter, rect| avatar::paint_group(painter.ctx(), painter, rect, &g.faces(), p.sidebar), p);
+                    let names = g.names();
+                    return if names.is_empty() || names == title { resp } else { resp.ds_tip(Tip::new(title).meta(names).side(Side::Right, 6.0).max_width(256.0).delay(400)) };
+                }
                 let resp = inbox_item(ui, &it, |painter, rect| {
                     avatar::paint(painter.ctx(), painter, rect, email);
                     // PresenceDot: size-2 at -0.5 from the corner, a 2 px ring of the sidebar
@@ -4912,7 +5015,7 @@ impl App {
                 if !is_self && title != email { resp.ds_tip(Tip::new(title).meta(email).side(Side::Right, 6.0).max_width(256.0).delay(400)) } else { resp }
             };
             if !own.is_empty() {
-                let resp = dm_row(ui, &own, i18n::tr("Você"), &me, own_ref.as_ref(), true);
+                let resp = dm_row(ui, &own, i18n::tr("Você"), &me, own_ref.as_ref(), true, None);
                 if resp.clicked() {
                     open = Some(own.clone());
                 }
@@ -4920,20 +5023,48 @@ impl App {
                     ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).show(|m| self.room_menu_items(m, r, true, true, p));
                 }
             }
-            if !dms.is_empty() {
+            // "Conversas": the DMs you talked in and your group conversations, newest first (groups.rs)
+            let convos = groups::conversations(&dms, &groups);
+            if !convos.is_empty() {
                 // SectionHeader (mt-3, h-7, pl-2 inside the list's inset): "Conversas"
                 let (h, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
                 ui.painter().text(pos2(h.left() + 16.0, h.bottom() - 14.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas"), ds::body(ds::weight::MEDIUM), p.muted_fg);
             }
-            for (r, email) in &dms {
-                let resp = dm_row(ui, &r.room_id, &r.title, email, Some(r), false);
+            for c in convos {
+                let (r, resp, dm) = match c {
+                    groups::Convo::Dm(r, email) => (r, dm_row(ui, &r.room_id, &r.title, email, Some(r), false, None), true),
+                    groups::Convo::Group(g) => {
+                        let resp = dm_row(ui, &g.room.room_id, &g.title(), "", Some(&g.room), false, Some(g));
+                        self.hits.insert(format!("dm_group:{}", g.room.room_id), resp.rect);
+                        (&g.room, resp, false)
+                    }
+                };
                 if resp.clicked() {
                     open = Some(r.room_id.clone());
                 }
+                // a group's menu is a room's (web RoomMenu: it is not a DM), without Mover (it is not on the rail)
                 let held = self.room_menu.held_menu(&r.room_id).then(|| resp.rect.center());
-                ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, true, false, p));
+                ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, dm, false, p));
+            }
+            // the DMs and groups you archived stay out of the list: one row says how many (web DmNav data-dm-archived:
+            // RoomRow faded, archive icon, the count at its end); the Archive is the web's, so it opens there
+            if archived > 0 {
+                ui.add_space(12.0);
+                let (cell, ar) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+                let row = cell.shrink2(vec2(8.0, 0.0));
+                if ar.hovered() {
+                    ui.painter().rect_filled(row, radius::LG, p.sidebar_accent);
+                }
+                icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), Vec2::splat(16.0)), Icon::Archive, 16.0, p.muted_fg);
+                ui.painter().text(pos2(row.left() + 32.0, row.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Arquivadas"), ds::body(ds::weight::REGULAR), p.muted_fg);
+                ui.painter().text(pos2(row.right() - 8.0, row.center().y), egui::Align2::RIGHT_CENTER, archived.to_string(), ds::meta(), p.muted_fg);
+                self.hits.insert("dm_archived".into(), row);
+                archive |= ar.on_hover_cursor(ptr).clicked();
             }
         });
+        if archive {
+            let _ = open_url(&format!("{}/archived", jobs::origin()));
+        }
         if inbox {
             self.go_home(Some(inbox::Tab::ForYou));
         }
@@ -5103,7 +5234,19 @@ impl App {
     fn top_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let epic = self.current_epic().cloned();
         let peer = self.dm_peer();
-        let room_title = self.room.as_ref().map(|r| r.title.clone()).or_else(|| self.dms.iter().find(|(r, _)| Some(&r.room_id) == self.room_id.as_ref()).map(|(r, _)| r.title.clone())).unwrap_or_default();
+        // a group conversation (decocms/chat#1098): a DM's bar with its two faces and its title, no Doc, no Pessoas
+        // (#1104), no "Ligar para" (a DM's)
+        let group = if peer.is_none() { self.open_group().cloned() } else { None };
+        let room_title = self
+            .room
+            .as_ref()
+            .filter(|r| Some(&r.room_id) == self.room_id.as_ref())
+            .map(|r| r.title.clone())
+            .filter(|t| !t.is_empty())
+            .or_else(|| self.dms.iter().find(|(r, _)| Some(&r.room_id) == self.room_id.as_ref()).map(|(r, _)| r.title.clone()))
+            .or_else(|| group.as_ref().map(|g| g.title()))
+            .unwrap_or_default();
+        let conversation = peer.is_some() || group.is_some();
         let mut act = None;
         egui::Panel::top("top")
             .exact_size(52.0)
@@ -5116,152 +5259,194 @@ impl App {
                 // one hairline under it (web border-b); the card's outline is the other edges
                 ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, p.border));
                 window_drag(ui, bar, "top_drag");
-                let bar_w = ui.available_width();
-                // the Browser tab (only while the agent browser is open) takes its width from the title
-                let browser_w = if self.browser.state().is_some_and(|s| s.open) { 104.0 } else { 0.0 };
-                // Arquivos, Decisões, Lembretes: buttons in the bar (the web keeps them in a ⋮; here the bar has
-                // the room), with their labels while the title keeps its width, else icons only
-                let panes = bar_panes();
-                let label_w: f32 = panes.iter().map(|(_, _, label, _)| tab_width(ui, label, None) + 4.0).sum();
-                let title = match (&epic, &peer) {
+                let browser = self.browser.state().filter(|s| s.open);
+                // The buttons (Doc, Pessoas, Arquivos, Apps, Lembretes; a DM or group has no Doc or Pessoas) fit what the bar
+                // leaves after the title's minimum and the fixed pieces, measured: all labelled, else all icons,
+                // else icons and a trailing ⋯ with the rest (fit_bar).
+                let count = epic.as_ref().filter(|e| !e.tasks.is_empty()).map(|e| format!("{}/{}", e.tasks.iter().filter(|t| t.done).count(), e.tasks.len()));
+                let buttons: Vec<_> = bar_buttons().into_iter().filter(|b| !conversation || b.0.as_ref().is_some_and(|s| *s != panels::Side::People)).collect();
+                let (shown, open) = (self.show_doc, self.nav.side.clone());
+                let on = |s: &Option<panels::Side>| shown && open == *s;
+                let widths: Vec<(f32, f32)> = buttons.iter().map(|(s, _, label, _)| (tab_width(ui, label, s.is_none().then(|| count.clone()).flatten()), 32.0)).collect();
+                let title = match (&epic, conversation) {
                     (Some(e), _) => e.title.clone(),
-                    (None, Some(_)) => room_title.clone(),
-                    (None, None) => String::new(),
+                    (None, true) => room_title.clone(),
+                    (None, false) => String::new(),
                 };
                 let title_w = ui.painter().layout_no_wrap(title, ds::body(ds::weight::MEDIUM), p.foreground).size().x;
-                // what else the bar holds: back, face, status pill and link in a thread; Doc, Pessoas and the call at the right
-                let reserved = if epic.is_some() { 211.0 } else if peer.is_some() { 40.0 } else { 10.0 } + 240.0 + browser_w + 32.0;
-                let labels = pane_labels(bar_w, reserved, label_w, title_w);
-                let panes_w = if labels { label_w } else { panes.len() as f32 * 36.0 };
-                let title_max = (bar_w - reserved - panes_w).max(40.0);
-                ui.horizontal_centered(|ui| {
-                    // gap-1 between the bar's pieces, gap-2 inside the title
+                // the left side's pieces around the title: back, face; status pill and link after it (a DM: its face)
+                let after_title = epic.as_ref().map_or(0.0, |e| 4.0 + status_pill_w(ui, e) + 4.0 + 32.0);
+                let left_min = match (&epic, conversation) {
+                    (Some(_), _) => 32.0 + 4.0 + 4.0 + 24.0 + 4.0 + 4.0 + title_w.min(TITLE_MIN) + after_title,
+                    (None, true) => 4.0 + 24.0 + 4.0 + 4.0 + title_w.min(TITLE_MIN),
+                    (None, false) => 0.0,
+                } + 8.0
+                    // the ◧ that closes or opens the sidebar, first in the bar
+                    + 32.0
+                    + 4.0;
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    // ◧ first in the bar: closes the sidebar, or opens it again (web room-sidebar's layout-left; ⌘\).
-                    // Quieter than the bar's other icons until the pointer is on it.
-                    let toggle = sidebar_toggle(ui, self.sidebar_open, p);
-                    self.hits.insert("sidebar_toggle".into(), toggle.rect);
-                    if toggle.clicked() {
-                        self.sidebar_open = !self.sidebar_open;
+                    // web data-header-pane-chip: the file open beside the chat (it has no button), its name and
+                    // a × that closes it
+                    let chip = match self.nav.side.as_ref().filter(|_| self.show_doc && !self.nav.home) {
+                        Some(panels::Side::File(f)) => Some(f["name"].as_str().unwrap_or("").to_string()),
+                        _ => None,
+                    };
+                    if let Some(label) = chip
+                        && pane_chip(ui, &label, &mut self.hits, p)
+                    {
+                        self.nav.side = None;
+                        self.nav.full = false;
                     }
-                    match &epic {
-                        Some(e) => {
-                            let owner = person(e.owner.as_deref().unwrap_or("")).1;
-                            let back = icon_button(ui, Icon::ArrowLeft, p, i18n::tr("Voltar pra sala principal"));
-                            self.hits.insert("thread_back".into(), back.rect);
-                            if back.clicked() {
-                                // always this room's main chat (back() is the browser's history: it went to the place
-                                // before, a thread of another room); a step back can undo
-                                self.go(View::Main);
-                            }
-                            ui.add_space(4.0); // the h2's pl-1
-                            face(ui, &owner, 24.0);
-                            ui.add_space(4.0);
-                            let mut job = egui::text::LayoutJob::simple_singleline(e.title.clone(), ds::body(ds::weight::MEDIUM), p.foreground);
-                            job.wrap = egui::text::TextWrapping::truncate_at_width(title_max);
-                            let g = ui.fonts_mut(|f| f.layout_job(job));
-                            let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                            ui.painter().galley(r.min, g, p.foreground);
-                            // a right click on the title: the thread's menu; a drag still moves the window
-                            let title = window_drag(ui, r, "thread_title");
-                            self.hits.insert("thread_title".into(), r);
-                            if let Some(room) = self.room_id.clone() {
-                                ds::menu::ContextMenu::new(&title).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room, &e.id, epic_action(e)));
-                            }
-                            act = status_pill(ui, e, &mut self.hits, p);
-                            let link = icon_button(ui, Icon::Link, p, i18n::tr("Copiar link da thread"));
-                            self.hits.insert("thread_link".into(), link.rect);
-                            if link.clicked() {
-                                if let Some(room) = self.room_id.clone() {
-                                    self.copy_thread_link(&room, &e.id);
+                    // the room's call: "Iniciar chamada" after the tabs, the green phone before them (CallControls)
+                    let peer_name = peer.as_ref().map(|_| room_title.split_whitespace().next().unwrap_or("").to_string());
+                    self.call_start_button(ui, peer_name.as_deref(), p);
+                    let fixed = left_min
+                        + browser.as_ref().filter(|_| !conversation).map_or(0.0, |_| tab_width(ui, i18n::tr("Browser"), None) + 4.0)
+                        + if conversation { self.convo_search_w(ui.ctx()) } else { 0.0 }
+                        + self.call_controls_w(ui);
+                    let fit = fit_bar(&widths, ui.available_width() - fixed, 32.0);
+                    let mut clicked = None;
+                    let more: Vec<_> = buttons.iter().zip(&fit).filter(|(_, f)| **f == Fit::More).map(|(b, _)| b).collect();
+                    if !more.is_empty() {
+                        let any_on = more.iter().any(|b| on(&b.0));
+                        let m = tab_button(ui, Icon::MoreH, "", None, any_on, p).ds_tooltip(i18n::tr("Mais opções"));
+                        self.hits.insert("bar_more".into(), m.rect);
+                        ds::menu::Dropdown::new(&m).align(ds::float::Align::End).width(200.0).show(|menu| {
+                            for (side, icon, label, hit) in &more {
+                                let r = menu.item(ds::menu::Item::new(*label).icon(*icon).current(on(side)));
+                                self.hits.insert((*hit).into(), r.rect);
+                                if r.clicked() {
+                                    clicked = Some(side.clone());
                                 }
                             }
-                        }
-                        None if peer.is_some() => {
-                            // RoomBarTitle in a DM: the person, their face beside the name (14/500)
-                            ui.add_space(4.0);
-                            face(ui, peer.as_deref().unwrap_or(""), 24.0);
-                            ui.add_space(4.0);
-                            let own = peer.as_deref() == Some(self.me.as_str());
-                            let name = if own { i18n::tr("Você").to_string() } else { room_title.clone() };
-                            ui.label(RichText::new(name).font(ds::body(ds::weight::MEDIUM)).color(p.foreground));
-                        }
-                        // a room's main thread: no name in the bar (web RoomHeader `mainNoName`: the room's name and
-                        // actions are in the sidebar's top row)
-                        None => {}
+                        });
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        // web data-header-pane-chip: the file open beside the chat (it has no button), its name and
-                        // a × that closes it
-                        let chip = match self.nav.side.as_ref().filter(|_| self.show_doc && !self.nav.home) {
-                            Some(panels::Side::File(f)) => Some(f["name"].as_str().unwrap_or("").to_string()),
-                            _ => None,
-                        };
-                        if let Some(label) = chip
-                            && pane_chip(ui, &label, &mut self.hits, p)
-                        {
-                            self.nav.side = None;
-                            self.nav.full = false;
+                    for ((side, icon, label, hit), f) in buttons.iter().zip(&fit).rev().filter(|(_, f)| **f != Fit::More) {
+                        let labels = *f == Fit::Label;
+                        let n = if side.is_none() && labels { count.clone() } else { None };
+                        let b = tab_button(ui, *icon, if labels { label } else { "" }, n, on(side), p);
+                        self.hits.insert((*hit).into(), b.rect);
+                        let b = if labels { b } else { b.ds_tooltip(*label) };
+                        if b.clicked() {
+                            clicked = Some(side.clone());
                         }
-                        // the room's call: "Iniciar chamada" after the tabs, the green phone before them (CallControls)
-                        let peer_name = peer.as_ref().map(|_| room_title.split_whitespace().next().unwrap_or("").to_string());
-                        self.call_start_button(ui, peer_name.as_deref(), p);
-                        for (side, icon, label, hit) in panes.into_iter().rev() {
-                            let on = self.show_doc && self.nav.side.as_ref() == Some(&side);
-                            let b = tab_button(ui, icon, if labels { label } else { "" }, None, on, p);
-                            self.hits.insert(hit.into(), b.rect);
-                            let b = if labels { b } else { b.ds_tooltip(label) };
-                            if b.clicked() {
-                                if side == panels::Side::Apps {
-                                    self.nav.apps_for = None; // the web's loadFiles on each opening: the list read anew
-                                }
-                                self.nav.side = if on { None } else { Some(side) };
-                                self.show_doc = true;
-                            }
-                        }
-                        if peer.is_some() {
-                            self.call_controls(ui, p);
-                            return;
-                        }
-                        let people_on = self.show_doc && self.nav.side == Some(panels::Side::People);
-                        let people = tab_button(ui, Icon::Users, i18n::tr("Pessoas"), None, people_on, p);
-                        self.hits.insert("people_button".into(), people.rect);
-                        if people.clicked() {
-                            self.nav.side = if people_on { None } else { Some(panels::Side::People) };
-                            self.show_doc = true;
-                        }
-                        let count = epic.as_ref().filter(|e| !e.tasks.is_empty()).map(|e| format!("{}/{}", e.tasks.iter().filter(|t| t.done).count(), e.tasks.len()));
-                        let doc_on = self.show_doc && self.nav.side.is_none();
-                        let doc = tab_button(ui, Icon::Doc, "Doc", count, doc_on, p);
-                        self.hits.insert("doc_toggle".into(), doc.rect);
-                        if doc.clicked() {
-                            // with People or Arquivos open, Doc brings the doc back; otherwise it opens or closes the pane
+                    }
+                    match clicked {
+                        // Doc: with another pane open it brings the doc back; otherwise it opens or closes the pane
+                        Some(None) => {
                             if self.nav.side.take().is_none() || !self.show_doc {
                                 self.show_doc = !self.show_doc;
                             }
                         }
-                        // Browser: only while the agent browser is open on this computer (agent_browser.rs), a green dot
-                        // on its globe while an agent drives it.
-                        if let Some(st) = self.browser.state().filter(|st| st.open) {
-                            let on = self.show_doc && self.nav.side == Some(panels::Side::Browser);
-                            let b = tab_button(ui, Icon::Globe, i18n::tr("Browser"), None, on, p);
-                            if st.active {
-                                let dot = pos2(b.rect.left() + 12.0 + 15.0, b.rect.center().y - 6.0);
-                                ui.painter().circle(dot, 3.5, p.success, Stroke::new(1.5, p.card));
+                        Some(Some(side)) => {
+                            if side == panels::Side::Apps {
+                                self.nav.apps_for = None; // the web's loadFiles on each opening: the list read anew
                             }
-                            self.hits.insert("browser_toggle".into(), b.rect);
-                            if b.ds_tooltip(i18n::tr("Ver o browser do agent")).clicked() {
-                                self.browser_auto = None;
-                                if on {
-                                    self.nav.side = None;
-                                } else {
-                                    self.nav.side = Some(panels::Side::Browser);
-                                    self.show_doc = true;
-                                }
+                            let was = on(&Some(side.clone()));
+                            self.nav.side = if was { None } else { Some(side) };
+                            self.show_doc = true;
+                        }
+                        None => {}
+                    }
+                    // a DM's or a group's search, before the tabs (web RoomHeader: "a DM (no inbox) keeps it here, at
+                    // the bar's end"); a room's is in its sidebar inbox
+                    if conversation {
+                        self.convo_search_field(ui, p);
+                    }
+                    // Browser: only while the agent browser is open on this computer (agent_browser.rs), a green dot
+                    // on its globe while an agent drives it.
+                    if let Some(st) = browser.filter(|_| !conversation) {
+                        let on = self.show_doc && self.nav.side == Some(panels::Side::Browser);
+                        let b = tab_button(ui, Icon::Globe, i18n::tr("Browser"), None, on, p);
+                        if st.active {
+                            let dot = pos2(b.rect.left() + 12.0 + 15.0, b.rect.center().y - 6.0);
+                            ui.painter().circle(dot, 3.5, p.success, Stroke::new(1.5, p.card));
+                        }
+                        self.hits.insert("browser_toggle".into(), b.rect);
+                        if b.ds_tooltip(i18n::tr("Ver o browser do agent")).clicked() {
+                            self.browser_auto = None;
+                            if on {
+                                self.nav.side = None;
+                            } else {
+                                self.nav.side = Some(panels::Side::Browser);
+                                self.show_doc = true;
                             }
                         }
-                        self.call_controls(ui, p);
+                    }
+                    self.call_controls(ui, p);
+                    // the left side in what the right left: the title cut where its pieces after it start
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        // gap-1 between the bar's pieces, gap-2 inside the title
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        // ◧ first in the bar: closes the sidebar, or opens it again (web room-sidebar's layout-left; ⌘\).
+                        // Quieter than the bar's other icons until the pointer is on it.
+                        let toggle = sidebar_toggle(ui, self.sidebar_open, p);
+                        self.hits.insert("sidebar_toggle".into(), toggle.rect);
+                        if toggle.clicked() {
+                            self.sidebar_open = !self.sidebar_open;
+                        }
+                        match &epic {
+                            Some(e) => {
+                                let owner = person(e.owner.as_deref().unwrap_or("")).1;
+                                let back = icon_button(ui, Icon::ArrowLeft, p, i18n::tr("Voltar pra sala principal"));
+                                self.hits.insert("thread_back".into(), back.rect);
+                                if back.clicked() {
+                                    // always this room's main chat (back() is the browser's history: it went to the place
+                                    // before, a thread of another room); a step back can undo
+                                    self.go(View::Main);
+                                }
+                                ui.add_space(4.0); // the h2's pl-1
+                                face(ui, &owner, 24.0);
+                                ui.add_space(4.0);
+                                let mut job = egui::text::LayoutJob::simple_singleline(e.title.clone(), ds::body(ds::weight::MEDIUM), p.foreground);
+                                job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - after_title - 8.0).max(40.0));
+                                let g = ui.fonts_mut(|f| f.layout_job(job));
+                                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                                ui.painter().galley(r.min, g, p.foreground);
+                                // a right click on the title: the thread's menu; a drag still moves the window
+                                let title = window_drag(ui, r, "thread_title");
+                                self.hits.insert("thread_title".into(), r);
+                                if let Some(room) = self.room_id.clone() {
+                                    ds::menu::ContextMenu::new(&title).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room, &e.id, epic_action(e)));
+                                }
+                                act = status_pill(ui, e, &mut self.hits, p);
+                                let link = icon_button(ui, Icon::Link, p, i18n::tr("Copiar link da thread"));
+                                self.hits.insert("thread_link".into(), link.rect);
+                                if link.clicked() {
+                                    if let Some(room) = self.room_id.clone() {
+                                        self.copy_thread_link(&room, &e.id);
+                                    }
+                                }
+                            }
+                            None if peer.is_some() => {
+                                // RoomBarTitle in a DM: the person, their face beside the name (14/500)
+                                ui.add_space(4.0);
+                                face(ui, peer.as_deref().unwrap_or(""), 24.0);
+                                ui.add_space(4.0);
+                                let own = peer.as_deref() == Some(self.me.as_str());
+                                let name = if own { i18n::tr("Você").to_string() } else { room_title.clone() };
+                                ui.add(egui::Label::new(RichText::new(name).font(ds::body(ds::weight::MEDIUM)).color(p.foreground)).truncate());
+                            }
+                            // RoomBarTitle in a group conversation: two of its people's faces (GroupAvatar xs, 24) and its title
+                            None if group.is_some() => {
+                                ui.add_space(4.0);
+                                let (cell, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                                let g = group.as_ref().expect("group");
+                                avatar::paint_group(ui.ctx(), ui.painter(), cell, &g.faces(), p.background);
+                                self.hits.insert("group_face".into(), cell);
+                                ui.add_space(4.0);
+                                let mut job = egui::text::LayoutJob::simple_singleline(room_title.clone(), ds::body(ds::weight::MEDIUM), p.foreground);
+                                job.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width().max(40.0));
+                                let gl = ui.fonts_mut(|f| f.layout_job(job));
+                                let (r, _) = ui.allocate_exact_size(gl.size(), Sense::hover());
+                                ui.painter().galley(r.min, gl, p.foreground);
+                                self.hits.insert("group_title".into(), r);
+                            }
+                            // a room's main thread: no name in the bar (web RoomHeader `mainNoName`: the room's name and
+                            // actions are in the sidebar's top row)
+                            None => {}
+                        }
                     });
                 });
             });
@@ -5298,6 +5483,12 @@ impl App {
                 // The web's doc bar: the doc's name (the thread's title, or the room's), 47 px and a rule.
                 let name = epic.as_ref().map(|e| e.title.clone()).or_else(|| self.room.as_ref().map(|r| r.title.clone())).unwrap_or_default();
                 self.doc_bar(ui, p, &name, epic.as_ref().map(|e| e.id.as_str()), &raw);
+                if self.doc.decisions {
+                    egui::ScrollArea::vertical().id_salt("doc_decisions").auto_shrink(false).show(ui, |ui| {
+                        Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| self.decisions_pane(ui, p));
+                    });
+                    return;
+                }
                 if self.doc_body(ui, p) {
                     return;
                 }
@@ -7685,17 +7876,28 @@ mod tests {
     use crate::theme;
     use serde_json::json;
 
-    /// Gui: the bar's ⋮ (Arquivos, Fixados, Decisões, Lembretes) stacked over the doc bar's ⋯ while the bar was empty.
-    /// They are buttons now: labeled while the title keeps its width, icons only when it would not.
+    /// Gui (Dec 2026): the bar's buttons show what fits. Measured widths in: all labelled, else all icons at once,
+    /// else icons from the left and the rest in one trailing ⋯; never a label beside an icon-only button.
     #[test]
-    fn bar_pane_labels_yield_to_the_title() {
-        // 1360 pt window, a thread: bar ~1010, 415 reserved, ~410 of labels
-        assert!(super::pane_labels(1010.0, 415.0, 410.0, 140.0));
-        // the bench's narrow window (1000 pt): icons only
-        assert!(!super::pane_labels(660.0, 415.0, 410.0, 140.0));
-        // a long thread title keeps 240 before the labels show
-        assert!(!super::pane_labels(1010.0, 415.0, 410.0, 600.0));
-        assert!(super::pane_labels(1100.0, 415.0, 410.0, 600.0));
+    fn bar_buttons_fit_labels_then_icons_then_more() {
+        use super::{Fit::*, fit_bar};
+        // Doc 3/5, Pessoas, Arquivos, Apps, Lembretes: labelled 440 with the gaps, icons 180
+        let w = [(96.0, 32.0), (100.0, 32.0), (96.0, 32.0), (70.0, 32.0), (58.0, 32.0)];
+        assert_eq!(fit_bar(&w, 440.0, 32.0), [Label; 5]);
+        assert_eq!(fit_bar(&w, 439.0, 32.0), [Icon; 5]);
+        assert_eq!(fit_bar(&w, 300.0, 32.0), [Icon; 5]);
+        assert_eq!(fit_bar(&w, 180.0, 32.0), [Icon; 5]);
+        // beside the ⋯ (36) three icons fit in 179; a fourth would need 180
+        assert_eq!(fit_bar(&w, 179.0, 32.0), [Icon, Icon, Icon, More, More]);
+        assert_eq!(fit_bar(&w, 72.0, 32.0), [Icon, More, More, More, More]);
+        assert_eq!(fit_bar(&w, 20.0, 32.0), [More; 5]);
+    }
+
+    /// Decisões left the bar for the doc bar's ⋯; Fixados lives in the sidebar (Rafael). Doc first, as the web.
+    #[test]
+    fn the_top_bar_buttons() {
+        let names: Vec<&str> = super::bar_buttons().iter().map(|(_, _, _, hit)| *hit).collect();
+        assert_eq!(names, ["doc_toggle", "people_button", "files_button", "apps_button", "reminders_button"]);
     }
 
     /// Thales' screenshot: the Conversas ativas block's rounded top (18 pt down the rail) touched the traffic lights
@@ -7774,13 +7976,6 @@ mod tests {
         assert_eq!(repo, PinView { tile: PinTile::Repo, label: "Repo".into(), detail: "github.com/vibegui/vibebook".into() });
         assert_eq!(v(json!({"kind": "app", "ref": "room/infra-monitor"})), PinView { tile: PinTile::App, label: "infra-monitor".into(), detail: "App".into() });
         assert_eq!(v(json!({"kind": "app", "ref": "room/gastos", "title": "Gastos com IA"})).label, "Gastos com IA");
-    }
-
-    /// Rafael: the top bar had too many buttons; Fixados lives in the sidebar only (+, open, Desafixar).
-    #[test]
-    fn the_top_bar_has_no_pinned_pane() {
-        let names: Vec<&str> = super::bar_panes().iter().map(|(_, _, _, hit)| *hit).collect();
-        assert_eq!(names, ["files_button", "apps_button", "decisions_button", "reminders_button"]);
     }
 
     /// The pane tabs' labels take the tab's ink like the web's `variant="tab"`: muted at rest, foreground pressed (they

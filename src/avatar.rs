@@ -406,6 +406,21 @@ fn encode(s: &str) -> String {
     s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
+/// A group conversation's face (web GroupAvatar, decocms/chat#1094): its first two other people on the diagonal of the
+/// square a DM's face takes (`rect`), each 8 pt smaller than it, the first at the top left, the second over it at the
+/// bottom right with a 2 pt ring of the surface (`ring`). So a group row lines up with the DM rows beside it.
+pub fn paint_group(ctx: &Context, painter: &Painter, rect: Rect, faces: &[&str], ring: Color32) {
+    let s = (rect.width().min(rect.height()) - 8.0).max(4.0);
+    if let Some(first) = faces.first() {
+        paint(ctx, painter, Rect::from_min_size(rect.min, vec2(s, s)), first);
+    }
+    if let Some(second) = faces.get(1) {
+        let r = Rect::from_min_size(rect.max - vec2(s, s), vec2(s, s));
+        painter.circle_filled(r.center(), s / 2.0 + 2.0, ring);
+        paint(ctx, painter, r, second);
+    }
+}
+
 /// A person, as the web's PersonAvatar: their photo when they have one (a version learnt from a room or /api/me) and
 /// it is here, else the face their email draws (trimmed, lowercased, as the web seeds it), round, in `rect`.
 /// True when the photo was drawn.

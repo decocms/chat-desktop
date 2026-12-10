@@ -129,12 +129,12 @@ impl App {
     /// A room these tiles and the panel can hold: one the app knows, never a DM (a DM is a face on the rail and in
     /// the DM list, not a room tile).
     fn convo_room(&self, id: &str) -> bool {
-        self.knows_room(id) && !self.is_dm(id)
+        self.knows_room(id) && !self.is_conversation(id)
     }
 
     /// Called once a frame: the place on screen goes first in the recency list (a DM doesn't).
     pub(crate) fn convos_touch(&mut self) {
-        if let (false, Some(room)) = (self.nav.home, self.room_id.as_deref().filter(|r| !self.is_dm(r))) {
+        if let (false, Some(room)) = (self.nav.home, self.room_id.as_deref().filter(|r| !self.is_conversation(r))) {
             let thread = match &self.view {
                 crate::View::Main => "main",
                 crate::View::Epic(e) => e.as_str(),
@@ -188,7 +188,7 @@ impl App {
         places
             .into_iter()
             .map(|place| {
-                let rr = self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).chain(self.own_dm_ref.iter()).find(|r| r.room_id == place.0);
+                let rr = self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).chain(self.groups.iter().map(|g| &g.room)).chain(self.own_dm_ref.iter()).find(|r| r.room_id == place.0);
                 let room = self.room.iter().chain(self.cache.list()).find(|r| r.room_id == place.0);
                 let room_title = room.map(|r| r.title.clone()).filter(|t| !t.is_empty()).or_else(|| rr.map(|r| r.title.clone())).unwrap_or_default();
                 let main = place.1 == "main";

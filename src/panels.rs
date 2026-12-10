@@ -42,19 +42,21 @@ pub enum Side {
     Files,
     /// Apps (web apps/AppsPanel): the room's apps and its connections' apps; a row opens one in the pane.
     Apps,
-    Decisions,
     Reminders,
     /// The file viewer, with the file's meta ({id, name, type, size}).
     File(Value),
     /// The agent browser's live view (agent_browser.rs).
     Browser,
+    /// A DM's or a group's search results (convo_search.rs, web RoomSearch): opened by its top bar field.
+    Search,
 }
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Dialog {
     NewRoom { text: String },
-    /// "Nova mensagem": who (from your rooms, or an email), then the first message.
-    NewDm { query: String, to: Option<String>, text: String },
+    /// "Nova mensagem": who (from your rooms, or an email), then the first message; or the people picked for a
+    /// group conversation (groups.rs, a chip each).
+    NewDm { query: String, to: Option<String>, text: String, picked: crate::groups::Pick },
     /// "Fixar um link" (the sidebar's Fixados +, web PinnedItems' dialog): the link and an optional name.
     Pin { url: String, title: String },
 }
@@ -127,6 +129,8 @@ pub struct Nav {
     pub(crate) was_full: bool,
     /// What a write would have sent, when the bench's probe swallows it.
     pub swallowed: Option<String>,
+    /// The group just made from "Nova mensagem": listed from its chips until /api/me has it (main.rs Ev::Dms).
+    pub made_group: Option<String>,
     probe_frames: u32,
 }
 
@@ -167,6 +171,7 @@ impl Nav {
             full: false,
             was_full: false,
             swallowed: None,
+            made_group: None,
             probe_frames: 0,
         }
     }
@@ -242,6 +247,29 @@ pub(crate) fn button(ui: &mut egui::Ui, label: &str, primary: bool, _p: &Palette
     ui.add(Button::new(label).variant(if primary { Variant::Default } else { Variant::Outline }))
 }
 
+/// A person picked for a group (web NewMessage's chip: an outline Badge lg with their face, name and an x). True when
+/// its x was clicked.
+fn chip(ui: &mut egui::Ui, email: &str, name: &str, busy: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> bool {
+    let label = if name.is_empty() { email } else { name };
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), FontId::proportional(12.0), p.foreground);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(160.0);
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    let (rect, _) = ui.allocate_exact_size(vec2(4.0 + 16.0 + 4.0 + g.size().x + 4.0 + 16.0 + 4.0, 24.0), Sense::hover());
+    ui.painter().rect(rect, 12.0, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    crate::avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), Vec2::splat(16.0)), email);
+    ui.painter().galley(pos2(rect.left() + 24.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
+    let x = egui::Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), Vec2::splat(16.0));
+    let r = ui.interact(x, egui::Id::new(("dm_chip_x", email)), if busy { Sense::hover() } else { Sense::click() });
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(trf("Remover {name}", &[("name", label)]));
+    if r.hovered() {
+        ui.painter().circle_filled(x.center(), 8.0, p.accent);
+    }
+    icons::paint(ui.painter(), x, Icon::X, 12.0, if r.hovered() { p.foreground } else { p.muted_fg });
+    hits.insert(format!("dm_chip:{email}"), rect);
+    hits.entry("dm_chip_x".into()).or_insert(x);
+    r.clicked()
+}
+
 /// The web's Input (`rows` 1) or Textarea (more).
 pub(crate) fn field(ui: &mut egui::Ui, text: &mut String, hint: &str, id: &str, rows: usize) -> egui::Response {
     let f = if rows > 1 { Input::area(text).rows(rows) } else { Input::new(text) };
@@ -281,6 +309,7 @@ impl App {
                     }
                 }
                 Job::Search(q) => self.nav.search.answered(&q, r),
+                Job::RoomSearch { generation, page } => self.csearch.answered(generation, page, r),
                 Job::File(id) => {
                     let data = match r {
                         Ok(v) => file_data(ctx, &id, &v, &self.nav.landed),
@@ -364,10 +393,30 @@ impl App {
                     self.nav.busy = false;
                     self.nav.wrote = Some((kind, r.as_ref().err().cloned()));
                     match r {
+                        // the web's groupFailed (a 400 says fewer than two people, a network error the same)
+                        Err(e) if kind == "group" => {
+                            eprintln!("POST /api/groups: {e}");
+                            self.nav.notice = Some(tr("Não deu para criar o grupo. Tente de novo.").into());
+                        }
                         Err(e) => self.nav.notice = Some(e),
                         Ok(v) => {
                             self.nav.notice = None;
                             match kind {
+                                // a group conversation: listed at once from its chips (until /api/me has it), then opened
+                                "group" => {
+                                    let picked = match self.nav.dialog.take() {
+                                        Some(Dialog::NewDm { picked, .. }) => picked,
+                                        _ => Default::default(),
+                                    };
+                                    self.tx.send(Cmd::Me).ok();
+                                    if let Some(id) = v["id"].as_str() {
+                                        if !self.groups.iter().any(|g| g.room.room_id == id) {
+                                            self.groups.insert(0, picked.provisional(id, crate::live_ui::now_ms()));
+                                        }
+                                        self.nav.made_group = Some(id.to_string());
+                                        self.open_room(id);
+                                    }
+                                }
                                 "room" | "dm" => {
                                     self.nav.dialog = None;
                                     self.tx.send(Cmd::Inbox).ok();
@@ -406,6 +455,11 @@ impl App {
         // ⌘⇧K in the composer is its link shortcut (mdkeys.rs), not the search
         let in_composer = ctx.memory(|m| m.has_focus(egui::Id::from("composer")));
         let k = ctx.input_mut(|i| !(i.modifiers.shift && in_composer) && i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
+        // ⌘⇧E: the open thread is done, or open again (thread_menu.rs); the composer keeps it for its code block
+        let in_thread = self.current_epic().is_some();
+        if ctx.input_mut(|i| crate::thread_menu::take_done_key(i, in_thread, in_composer)) {
+            self.thread_done_key();
+        }
         if k {
             if self.nav.search.open {
                 self.nav.search.open = false;
@@ -1384,9 +1438,14 @@ impl App {
 
     // ---- the right pane ----
 
-    /// The pane beside the chat when People, Arquivos, Decisões, Lembretes or a file is open instead of the doc.
+    /// The pane beside the chat when People, Arquivos, Apps, Lembretes or a file is open instead of the doc.
     pub(crate) fn side_pane(&mut self, ui: &mut egui::Ui, p: &Palette) -> bool {
         let Some(side) = self.nav.side.clone() else { return false };
+        // the search is a conversation's: a room never shows its pane
+        if side == Side::Search && !self.room_id.as_deref().is_some_and(|id| self.is_conversation(id)) {
+            self.nav.side = None;
+            return false;
+        }
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, p.background);
         self.hits.insert("side".into(), full);
@@ -1396,7 +1455,7 @@ impl App {
         }
         // People: the web's p-2 member list; the others keep the pane's 16 × 12 margins
         // the scroll spans the pane's width, its side margins a content margin: the wheel scrolls it over them too
-        let (mx, my) = if side == Side::People { (8.0, 8.0) } else { (16.0, 12.0) };
+        let (mx, my) = if matches!(side, Side::People | Side::Search) { (8.0, 8.0) } else { (16.0, 12.0) };
         let inner = full.shrink2(vec2(0.0, my));
         let mut sui = ui.new_child(egui::UiBuilder::new().id_salt("side").max_rect(inner));
         let area = egui::ScrollArea::vertical().id_salt(("side_scroll", format!("{side:?}").len())).auto_shrink(false);
@@ -1406,10 +1465,10 @@ impl App {
                 Side::People => self.people(ui, p),
                 Side::Files => self.files_pane(ui, p),
                 Side::Apps => self.apps_pane(ui, p),
-                Side::Decisions => self.decisions_pane(ui, p),
                 Side::Reminders => self.reminders_pane(ui, p),
                 Side::File(_) => {}
                 Side::Browser => self.browser_pane(ui, p),
+                Side::Search => self.convo_search_pane(ui, p),
             }
         });
         // a row that opened an app (Apps, Fixados) gave the pane to it: the app stays
@@ -2015,20 +2074,45 @@ impl App {
                         self.person_write("room", t.clone(), move |pe| pe.api_post("/api/books/start", json!({"text": t})));
                     }
                 }
-                // web NewMessage: someone from your rooms opens the DM; an email outside them goes as a request
-                Dialog::NewDm { query, to, text } => {
+                // web NewMessage: someone from your rooms opens the DM (a click, or Enter on the first match); an email
+                // outside them goes as a request. The `+` on a person's row adds them to a group instead (a chip each,
+                // with an x; Backspace in an empty field takes the last): two or more open a private group
+                // conversation (`POST /api/groups`, groups.rs).
+                Dialog::NewDm { query, to, text, picked } => {
                     match to.clone() {
                         None => {
-                            let r = field(ui, query, tr("Pessoas das suas salas, ou um email"), "dm_query", 1);
-                            if !r.has_focus() && query.is_empty() {
+                            let mut unpick = None;
+                            if !picked.is_empty() {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                                    for (email, name) in &picked.people {
+                                        if chip(ui, email, name, self.nav.busy, &mut self.hits, p) {
+                                            unpick = Some(email.clone());
+                                        }
+                                    }
+                                });
+                                ui.add_space(8.0);
+                            }
+                            if let Some(e) = unpick {
+                                picked.remove(&e);
+                                ui.memory_mut(|m| m.request_focus(egui::Id::new("dm_query")));
+                            }
+                            let was_empty = query.is_empty();
+                            let r = field(ui, query, tr(picked.placeholder()), "dm_query", 1);
+                            self.hits.insert("dm_query".into(), r.rect);
+                            if !r.has_focus() && query.is_empty() && !r.lost_focus() {
                                 r.request_focus();
                             }
+                            if r.has_focus() && was_empty && ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
+                                picked.backspace("");
+                            }
+                            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             // everyone from all your rooms, then your connections (web contacts.ts matchContacts):
-                            // every word typed in the name or email, accents ignored, at most 8
+                            // every word typed in the name or email, accents ignored, at most 8; the picked ones left out
                             let words: Vec<String> = query.split_whitespace().map(crate::composer::fold).filter(|w| !w.is_empty()).collect();
-                            let mut people: Vec<(String, String)> = self
-                                .contacts
-                                .iter()
+                            let mut people: Vec<(String, String)> = picked
+                                .unpicked(&self.contacts)
+                                .into_iter()
                                 .filter(|(e, n)| {
                                     let hay = crate::composer::fold(&format!("{n} {e}"));
                                     words.iter().all(|w| hay.contains(w.as_str()))
@@ -2037,27 +2121,85 @@ impl App {
                                 .cloned()
                                 .collect();
                             let typed = query.trim().to_lowercase();
-                            let stranger = typed.contains('@') && typed.contains('.') && typed != self.me && !self.contacts.iter().any(|(e, _)| *e == typed);
+                            // a request goes to one email alone: not while picking people for a group
+                            let stranger = picked.is_empty() && typed.contains('@') && typed.contains('.') && typed != self.me && !self.contacts.iter().any(|(e, _)| *e == typed);
+                            let first = people.first().map(|(e, _)| e.clone());
                             if stranger {
                                 people.push((typed.clone(), trf("Escrever para {email}", &[("email", &typed)])));
                             }
                             let known = people.len() - stranger as usize;
+                            let mut dm_to: Option<String> = None;
+                            let mut make = false;
+                            if enter && !self.nav.busy {
+                                match picked.enter(query, first.as_deref(), stranger) {
+                                    crate::groups::Enter::Dm(e) => dm_to = Some(e),
+                                    crate::groups::Enter::Request(e) => *to = Some(e),
+                                    crate::groups::Enter::Group => make = true,
+                                    crate::groups::Enter::Nothing => {}
+                                }
+                            }
+                            // the group's button under the field: disabled with one chip (and why), "Criar grupo com N
+                            // pessoas" with more
+                            if let Some((label, n)) = picked.button() {
+                                ui.add_space(8.0);
+                                if let Some(note) = picked.note() {
+                                    ui.label(RichText::new(tr(note)).size(12.0).color(p.muted_fg));
+                                    ui.add_space(4.0);
+                                }
+                                let label = if self.nav.busy && picked.ready() { tr("Criando…").to_string() } else { trf(label, &[("n", &n.to_string())]) };
+                                let b = ui.add(Button::new(label).size(ButtonSize::Sm).enabled(picked.ready() && !self.nav.busy).full_width());
+                                self.hits.insert("group_create".into(), b.rect);
+                                make |= b.clicked();
+                                ui.add_space(8.0);
+                            }
+                            let mut add = None;
                             for (i, (email, name)) in people.into_iter().enumerate() {
                                 let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-                                if resp.hovered() {
+                                // the `+` at the row's end (a person from your rooms, not a stranger's email)
+                                let plus = (i < known && picked.room_for_more()).then(|| egui::Rect::from_center_size(pos2(row.right() - 16.0, row.center().y), Vec2::splat(24.0)));
+                                let pr = plus.map(|b| {
+                                    let tip = trf("Adicionar {name} ao grupo", &[("name", &name)]);
+                                    ui.interact(b, egui::Id::new(("dm_add", &email)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tip)
+                                });
+                                let on_plus = pr.as_ref().is_some_and(|r| r.hovered());
+                                if resp.hovered() && !on_plus {
                                     ui.painter().rect_filled(row, radius::MD, p.accent);
                                 }
                                 crate::avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 18.0, row.center().y), Vec2::splat(28.0)), &email);
-                                ui.painter().text(pos2(row.left() + 40.0, row.center().y), Align2::LEFT_CENTER, &name, FontId::proportional(14.0), p.foreground);
+                                let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), FontId::proportional(14.0), p.foreground);
+                                job.wrap = egui::text::TextWrapping::truncate_at_width(row.width() - 40.0 - if plus.is_some() { 36.0 } else { 8.0 });
+                                let g = ui.fonts_mut(|f| f.layout_job(job));
+                                ui.painter().galley(pos2(row.left() + 40.0, row.center().y - g.size().y / 2.0), g, p.foreground);
+                                if let (Some(b), Some(r)) = (plus, &pr) {
+                                    if r.hovered() {
+                                        ui.painter().rect_filled(b, radius::SM, p.accent);
+                                    }
+                                    icons::paint(ui.painter(), b, Icon::Plus, 14.0, if r.hovered() { p.foreground } else { p.muted_fg });
+                                    self.hits.entry("dm_add".into()).or_insert(b);
+                                    if r.clicked() && !self.nav.busy {
+                                        add = Some((email.clone(), name.clone()));
+                                    }
+                                }
                                 self.hits.entry("dm_person".into()).or_insert(row);
-                                if resp.clicked() && i < known && !self.nav.busy {
+                                if resp.clicked() && !on_plus && i < known && !self.nav.busy {
                                     // someone from your rooms: the DM opens at once
-                                    let who = email.clone();
-                                    self.person_write("dm", email, move |pe| pe.api_post("/api/friends", json!({"email": who})));
-                                } else if resp.clicked() {
+                                    dm_to = Some(email);
+                                } else if resp.clicked() && !on_plus && i >= known {
                                     // an email outside them: a request with a first message
                                     *to = Some(email);
                                 }
+                            }
+                            if let Some((e, n)) = add {
+                                picked.add(&e, &n);
+                                query.clear();
+                                self.nav.notice = None;
+                                ui.memory_mut(|m| m.request_focus(egui::Id::new("dm_query")));
+                            }
+                            if let Some(who) = dm_to {
+                                self.person_write("dm", who.clone(), move |pe| pe.api_post("/api/friends", json!({"email": who})));
+                            } else if make && picked.ready() && !self.nav.busy {
+                                let body = picked.body();
+                                self.person_write("group", body.to_string(), move |pe| pe.api_post("/api/groups", body));
                             }
                             dialog::footer(ui, |ui| {
                                 if button(ui, tr("Cancelar"), false, p).clicked() {

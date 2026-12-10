@@ -146,18 +146,22 @@ fn has_personas(v: &Value, me: &str) -> bool {
     mine(v, me).iter().any(|r| r["source"] == "agent") || !yours(v).is_empty()
 }
 
-/// The machines listed under the agents: the sandboxes only when you have agents, else every machine.
-fn listed(v: &Value, me: &str) -> Vec<Value> {
-    let all = v["machines"].as_array().cloned().unwrap_or_default();
-    if has_personas(v, me) { all.into_iter().filter(|m| m["kind"] == "sandbox").collect() } else { all }
+/// The machines listed under the agents: the sandboxes only, as AgentFoot's (chat #587). Computers are never listed:
+/// they are the wizard's step 1 cards.
+fn listed(v: &Value) -> Vec<Value> {
+    v["machines"].as_array().map(|a| a.iter().filter(|m| m["kind"] == "sandbox").cloned().collect()).unwrap_or_default()
+}
+
+/// AgentFoot's `empty`: no sandbox here and no agent of yours (the foot's "Conectar", which opens the wizard).
+fn empty(v: &Value, me: &str) -> bool {
+    listed(v).is_empty() && !has_personas(v, me)
 }
 
 /// AgentFoot's `foot` and the row's line under "Seu agent": none / off / working / listening (· N%) / opening / down /
 /// paused, and the status dot's colour (None = the dashed tile).
 pub fn foot(v: Option<&Value>, me: &str, busy: bool, p: &Palette) -> (String, Option<Color32>) {
     let Some(v) = v else { return (tr("não conectado").into(), None) };
-    let machines = v["machines"].as_array().cloned().unwrap_or_default();
-    if machines.is_empty() && !has_personas(v, me) {
+    if empty(v, me) {
         return (tr("não conectado").into(), None);
     }
     let rows = mine(v, me);
@@ -169,7 +173,7 @@ pub fn foot(v: Option<&Value>, me: &str, busy: bool, p: &Palette) -> (String, Op
         .map(|r| (r["on"] == true, personas.iter().find(|p| p["id"] == r["id"]).is_some_and(|p| p["online"] == true), true))
         .collect();
     on.extend(rows.iter().filter(|r| r["source"] == "session" && r["on"] == true).map(|_| (true, true, true)));
-    on.extend(listed(v, me).iter().map(|m| (m["on"] == true, m["online"] == true, m["kind"] != "sandbox")));
+    on.extend(listed(v).iter().map(|m| (m["on"] == true, m["online"] == true, m["kind"] != "sandbox")));
     on.retain(|x| x.0);
     let live: Vec<&&Value> = rows.iter().filter(|r| r["listening"] == true && r["process"].is_string()).collect();
     if on.is_empty() {
@@ -236,9 +240,7 @@ impl App {
                 self.picker.more = false;
             }
             // No agent and no computer yet: the foot's "Conectar" opens the dialog, as the web's.
-            let empty = self.room_id.as_ref().and_then(|r| self.nav.agents.as_ref().filter(|(x, _)| x == r)).is_none_or(|(_, v)| {
-                v["machines"].as_array().is_none_or(|a| a.is_empty()) && !has_personas(v, &self.me)
-            });
+            let empty = self.room_id.as_ref().and_then(|r| self.nav.agents.as_ref().filter(|(x, _)| x == r)).is_none_or(|(_, v)| empty(v, &self.me));
             if empty && self.picker.open {
                 self.open_wizard();
             }
@@ -269,7 +271,7 @@ impl App {
                         // w-72 fits its wider sidebar; the app's is narrower). 14 = inner margin and stroke, both sides.
                         ui.set_width(anchor.width().max(MIN_W) - 14.0);
                         ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-                        self.picker_body(ui, &data, &room, &me, p);
+                        self.picker_body(ui, &data, &room, &me, false, p);
                     });
             });
         let rect = area.response.rect;
@@ -281,12 +283,13 @@ impl App {
         }
     }
 
-    fn picker_body(&mut self, ui: &mut egui::Ui, v: &Value, room: &str, me: &str, p: &Palette) {
+    /// The popover's list, or (`team`) the same under your name in Equipe: no title, and "Conectar agent".
+    pub(crate) fn picker_body(&mut self, ui: &mut egui::Ui, v: &Value, room: &str, me: &str, team: bool, p: &Palette) {
         let w = ui.available_width();
         let writes = self.live && !self.nav.busy;
         let personas = has_personas(v, me);
-        let machines = listed(v, me);
-        let empty = v["machines"].as_array().is_none_or(|a| a.is_empty()) && !personas;
+        let machines = listed(v);
+        let empty = empty(v, me);
         let title = |ui: &mut egui::Ui, t: &str| {
             let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
             ui.painter().text(pos2(r.left() + 8.0, r.top() + 14.0), Align2::LEFT_CENTER, t, FontId::proportional(12.0), p.muted_fg);
@@ -294,7 +297,9 @@ impl App {
         let mut switched: Option<(&'static str, String, bool)> = None;
         let mut removed: Option<String> = None;
         if personas {
-            title(ui, tr("Seus agents nesta sala"));
+            if !team {
+                title(ui, tr("Seus agents nesta sala"));
+            }
             for (i, row) in rows(v, me).iter().enumerate() {
                 let (r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
                 let hot = ui.rect_contains_pointer(r);
@@ -337,7 +342,7 @@ impl App {
                 }
                 let c = if hot { p.foreground } else { p.muted_fg };
                 icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), Vec2::splat(16.0)), Icon::Plus, 16.0, c);
-                ui.painter().text(pos2(r.left() + 50.0, r.center().y), Align2::LEFT_CENTER, tr("Adicionar agent"), FontId::proportional(14.0), c);
+                ui.painter().text(pos2(r.left() + 50.0, r.center().y), Align2::LEFT_CENTER, tr(if team { "Conectar agent" } else { "Adicionar agent" }), FontId::proportional(14.0), c);
                 self.hits.insert("agent_add".into(), r);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.open_wizard();
@@ -365,12 +370,12 @@ impl App {
                 let tile = Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), Vec2::splat(32.0));
                 let fade = |c: Color32| if on { c } else { theme::mix(p.popover, c, 0.5) };
                 ui.painter().rect_filled(tile, radius::MD, fade(p.muted));
-                icons::paint(ui.painter(), tile, if m["kind"] == "sandbox" { Icon::Cloud } else { Icon::Laptop }, 16.0, fade(p.foreground));
+                icons::paint(ui.painter(), tile, Icon::Cloud, 16.0, fade(p.foreground));
                 dot(ui.painter(), tile, if m["online"] == true { p.brand } else { p.muted_fg }, p);
                 let sub = if !on {
                     tr("desligado nesta sala")
                 } else if m["online"] != true {
-                    if m["kind"] == "sandbox" { tr("pausado") } else { tr("Offline") }
+                    tr("pausado")
                 } else {
                     tr("online")
                 };
@@ -1076,6 +1081,25 @@ mod tests {
         assert_eq!(foot(Some(&now), "a@x", false, &p).0, format!("{} · 28%", tr("ouvindo")));
         assert_eq!(free_name("claude", &["claude".into()]), "claude-2");
         assert_eq!(machine_name("192.168.0.4"), tr("Computador"));
+    }
+
+    /// AgentFoot since chat #587: computers are never in the popover (a stale offline record of the same computer showed
+    /// twice), only your agents and sandboxes; no agent and no sandbox = empty, the foot's "Conectar".
+    #[test]
+    fn popover_lists_no_computers() {
+        let p = theme::LIGHT;
+        let v = json!({"machines": [
+            {"id": "m1", "name": "avatar", "kind": "herdr", "online": true, "on": true},
+            {"id": "m2", "name": "avatar", "kind": "herdr", "online": false, "on": true},
+        ], "agents": []});
+        assert!(listed(&v).is_empty());
+        assert!(empty(&v, "a@x"));
+        assert_eq!(foot(Some(&v), "a@x", false, &p), (tr("não conectado").into(), None));
+        let mut sb = v.clone();
+        sb["machines"].as_array_mut().unwrap().push(json!({"id": "s1", "name": "nuvem", "kind": "sandbox", "online": false, "on": true}));
+        assert_eq!(listed(&sb).len(), 1);
+        assert!(!empty(&sb, "a@x"));
+        assert_eq!(foot(Some(&sb), "a@x", false, &p).0, tr("pausado"));
     }
 
     /// "Adicionar agent" step 1, as the web's wizardCards (scripts/agents.test.ts): one card per computer, no sandboxes,
