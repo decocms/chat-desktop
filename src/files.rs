@@ -17,7 +17,7 @@ pub enum Kind {
     Beside,
     /// `audio/*`: the player, then "name · KB".
     Audio,
-    /// `image/*`: the preview.
+    /// An image decoded here (`is_image`): the preview. Other images (SVG, HEIC, AVIF) take the card.
     Image,
     /// Anything else (a PDF, a zip): the card; its body opens it.
     Other,
@@ -52,7 +52,7 @@ pub fn is_image(f: &Value) -> bool {
 /// extension (what the system goes by). Anything else (a .command, .exe, .bat, .app, a script) is only ever saved.
 pub fn opens_in_system_app(f: &Value) -> bool {
     const SAFE: &[&str] = &[
-        "pdf", "png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp", "svg", "mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "ogg", "oga",
+        "pdf", "png", "jpg", "jpeg", "gif", "webp", "avif", "heic", "heif", "tif", "tiff", "bmp", "svg", "mp3", "m4a", "aac", "wav", "aif", "aiff", "flac", "ogg", "oga",
         "opus", "mp4", "m4v", "mov", "webm", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "csv", "key", "pages", "numbers",
     ];
     let name = file_name(f).to_ascii_lowercase();
@@ -71,7 +71,7 @@ pub fn kind(f: &Value) -> Kind {
         Kind::Beside
     } else if ty.starts_with("audio/") {
         Kind::Audio
-    } else if ty.starts_with("image/") {
+    } else if is_image(f) {
         Kind::Image
     } else {
         Kind::Other
@@ -208,6 +208,19 @@ mod tests {
         assert_eq!(kind(&file("nota.m4a", "audio/mp4")), Kind::Audio);
         assert_eq!(kind(&file("foto.webp", "image/webp")), Kind::Image);
         assert_eq!(kind(&file("proposta.pdf", "application/pdf")), Kind::Other);
+        // work formats, video and images not decoded here: the card, which downloads or opens them in the system's app
+        for (name, ty) in [
+            ("Case.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            ("plano.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            ("deck.key", "application/vnd.apple.keynote"),
+            ("logo.svg", "image/svg+xml"),
+            ("foto.heic", "image/heic"),
+            ("foto.avif", "image/avif"),
+            ("clip.mp4", "video/mp4"),
+        ] {
+            assert_eq!(kind(&file(name, ty)), Kind::Other, "{name}");
+            assert!(opens_in_system_app(&file(name, ty)), "{name}");
+        }
     }
 
     #[test]

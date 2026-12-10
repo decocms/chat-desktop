@@ -128,7 +128,6 @@ pub fn error_text(error: &str) -> String {
             "Não enviei: parece {reason}. Segredo não entra na sala, nem pra você nem pros agents. Manda por um canal seguro.",
             &[("reason", e[8..].trim())],
         ),
-        e if e.starts_with("file-type:") => format!("{}: {}", e[10..].trim(), tr("só imagens (png, jpg, webp, gif), PDF, HTML, Markdown, .txt, .csv e áudio.")),
         e if e.starts_with("file-size:") => format!("{}: {}", e[10..].trim(), tr("Arquivo maior que o limite: 10MB, ou 50MB para áudio.")),
         e if e.starts_with("file-empty:") => format!("{}: {}", e[11..].trim(), tr("Arquivo vazio.")),
         e => e.to_string(),
