@@ -262,6 +262,9 @@ const TABLE: &[(&str, &str)] = &[
     ("Marcar feito", "Mark done"),
     ("Marcar o épico como feito", "Mark the thread as done"),
     ("Pessoas", "People"),
+    // the right pane: people and their agents (web Equipe, decocms/chat#1089)
+    ("Equipe", "Team"),
+    ("Conectar agent", "Connect agent"),
     ("Fechar {pane}", "Close {pane}"),
     ("Desafixar esta versão", "Unpin this version"),
     ("Fixar esta versão", "Pin this version"),
