@@ -340,7 +340,10 @@ In this repo:
 - `src/panels.rs`: home (cube or grid on the rail; the web's HomeDesk: Caixa de entrada selected in the sidebar with
   /api/me's wait count, the ask box over Pra você / Menções / Tarefas with their counts, one card per item in the web's
   look (face, who, where, "· N mensagens", the red "new since your last visit" dot (eframe storage `home_visit`), when;
-  the text in one line with @mentions; ✓ on hover), ⋯ Mais ações with "Resolver todos os pedidos (n)", the item open on the right with
+  the text in one line with @mentions; ✓ on hover; one red badge per row, `Card::badge`: its messages or items when
+  more than one, else 1 when the conversation is unread for you, its tooltip saying both ("2 itens · Não lida pra
+  você"); Bia, Dec 2026: the web still draws two, data-inbox-count by the time and StateBadge on the preview line —
+  a deliberate difference until decocms/chat follows), ⋯ Mais ações with "Resolver todos os pedidos (n)", the item open on the right with
   "Abrir na sala" (open_room + its thread) and ✓ Ciente, the Undo toast; a click opens a card on the right, a double
   click or Enter goes to its room; j/k move, e resolves. Without a person session: the rooms with news and "Entrar
   para ver sua Inbox"), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)

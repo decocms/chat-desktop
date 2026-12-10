@@ -738,6 +738,24 @@ impl Card {
         u64::from(waits.into_iter().any(|w| w.r#ref.starts_with('u')))
     }
 
+    /// The row's one red badge and its tooltip (Bia, Dec 2026: one notification per row, not two). The number is what
+    /// the row holds for you, its messages or items (`count`, the web's data-inbox-count) when more than one; else 1
+    /// when the conversation is unread for you (`needs_you`, the web's StateBadge); else none. The tooltip says both
+    /// ("2 mensagens · Não lida pra você"). The web still draws them apart (count by the time, StateBadge under it).
+    pub fn badge(&self) -> Option<(u64, String)> {
+        let unread = self.needs_you();
+        let mut lines: Vec<String> = vec![];
+        if self.count > 1 {
+            let n = self.count.to_string();
+            lines.push(if self.folded.is_empty() { trf("{n} mensagens", &[("n", &n)]) } else { trf("{n} itens", &[("n", &n)]) });
+        }
+        if unread > 0 {
+            lines.push(tr("Não lida pra você").to_string());
+        }
+        let n = if self.count > 1 { self.count as u64 } else { unread };
+        (n > 0).then(|| (n, lines.join(" · ")))
+    }
+
     /// Where "Abrir na sala" goes: the room and its thread (a task: its thread).
     pub fn target(&self) -> (String, String) {
         let thread = match &self.task {
@@ -2088,6 +2106,31 @@ pub(crate) mod tests {
         assert_eq!(l.foryou[4].author, "marcos@example.test");
         // the red number: 1 where the conversation is unread for you, none on a lone thread or a question
         assert_eq!(l.foryou.iter().map(Card::needs_you).collect::<Vec<_>>(), vec![1, 1, 1, 0, 1, 0]);
+    }
+
+    #[test]
+    fn a_row_has_one_badge_its_items_else_unread_with_both_in_the_tooltip() {
+        let l = lists(&thread_news(), &HashSet::new());
+        let unread = tr("Não lida pra você");
+        let items = |n: &str| trf("{n} itens", &[("n", n)]);
+        assert_eq!(
+            l.foryou.iter().map(Card::badge).collect::<Vec<_>>(),
+            vec![
+                Some((1, unread.to_string())),
+                Some((2, format!("{} · {unread}", items("2")))),
+                Some((3, format!("{} · {unread}", items("3")))),
+                None,
+                Some((1, unread.to_string())),
+                None,
+            ],
+            "the count when there are several, else 1 for unread; never two numbers"
+        );
+        // several messages, none unread for you: the count alone, its words alone
+        let mut c = l.foryou[1].clone();
+        c.folded.clear();
+        c.wait = None;
+        c.waits.clear();
+        assert_eq!(c.badge(), Some((2, trf("{n} mensagens", &[("n", "2")]))));
     }
 
     #[test]
