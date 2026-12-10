@@ -14,6 +14,7 @@ mod board;
 mod chart;
 mod company;
 mod cube;
+mod dayline;
 mod composer;
 mod convo_search;
 mod doc_edit;
@@ -614,6 +615,7 @@ pub(crate) struct RoomCtx {
     msg_at_bottom: bool,
     msg_scroll: f32,
     msg_content_h: f32,
+    day_pill: dayline::Pill,
     toolbar: Option<(i64, egui::Rect)>,
     pub(crate) acts: actions::Acts,
     sending: bool,
@@ -811,6 +813,8 @@ struct App {
     msg_offset: Option<f32>,
     /// The message list's content height last frame (V1: a short conversation is padded down to the composer).
     msg_content_h: f32,
+    /// The floating day pill over the message list while it scrolls (dayline.rs).
+    day_pill: dayline::Pill,
     /// The small lines (reminders, issues, deploys) opened by a click: (room, their row's first message).
     open_notices: HashSet<(String, i64)>,
     /// Named rects of this frame (bench targets) and the bench's input script, when DECO_PROBE is set.
@@ -1100,6 +1104,7 @@ impl App {
             resize_from: None,
             msg_scroll: 0.0,
             msg_content_h: 0.0,
+            day_pill: Default::default(),
             open_notices: HashSet::new(),
             hits: Hits::new(),
             // traffic_lights (mac.rs `lights_probe`) runs on its own: the probe loop repaints every frame
@@ -1549,6 +1554,7 @@ impl App {
         swap(&mut self.msg_at_bottom, &mut c.msg_at_bottom);
         swap(&mut self.msg_scroll, &mut c.msg_scroll);
         swap(&mut self.msg_content_h, &mut c.msg_content_h);
+        swap(&mut self.day_pill, &mut c.day_pill);
         swap(&mut self.toolbar, &mut c.toolbar);
         swap(&mut self.acts, &mut c.acts);
         swap(&mut self.sending, &mut c.sending);
@@ -5912,6 +5918,9 @@ impl App {
                 let mut anchor_seen = None;
                 let mut older_near = false;
                 let mut first: Option<(i64, f32)> = None;
+                // each row's top and day, and the day dividers' boxes, for the floating day pill
+                let mut day_rows: Vec<(f32, chrono::NaiveDate)> = Vec::new();
+                let mut dividers: Vec<egui::Rect> = Vec::new();
                 let jumping = reveal.is_some() || self.to_bottom;
                 let mut revealed = false;
                 let mut area = egui::ScrollArea::vertical()
@@ -5948,7 +5957,7 @@ impl App {
                         ui.add_space(12.0);
                         // the rows the chat draws (notices folded, @vibe's routine lines hidden in them): what the origin
                         // card counts, what a jump lands on, where footers go
-                        let day_of = |m: &Message| local_time(&m.at).map(|t| t.date_naive());
+                        let day_of = |m: &Message| dayline::day_in(&m.at, &Local);
                         let rows = notices::fold(&msgs, |a, b| day_of(a) == day_of(b));
                         if let Some(e) = self.current_epic() {
                             let live_origins = room.live.iter().flat_map(|l| l.origins.iter());
@@ -6021,7 +6030,7 @@ impl App {
                             let day = day_of(row.group[0]);
                             let new_day = prev.is_none_or(|pm| day_of(pm) != day);
                             if let (true, Some(d)) = (new_day, day) {
-                                day_divider(ui, &day_label(d, today), prev_faces, p);
+                                dividers.push(day_divider(ui, &dayline::divider_label(d, today, i18n::english()), prev_faces, p));
                             }
                             // the row's footer: its newest message's that has one (a folded run's, a hidden notice's)
                             let foot = match (row.newest_first().into_iter().find_map(|x| footers.get(&x.id)), &room.live) {
@@ -6031,6 +6040,9 @@ impl App {
                                 _ => Foot::None,
                             };
                             let top = ui.cursor().top();
+                            if let Some(d) = day {
+                                day_rows.push((top, d));
+                            }
                             if self.anchor.as_ref().is_some_and(|a| span.iter().any(|r| r.m().id == a.id)) {
                                 anchor_seen = Some(top - start);
                             }
@@ -6225,7 +6237,31 @@ impl App {
                 } else if out.state.offset.y < self.msg_scroll - 0.5 && !jumping {
                     self.older_armed = true;
                 }
+                // the floating day pill (dayline.rs): shown by the person's own scroll (not a room opening at its foot, a
+                // jump, or a new line keeping the list at its end), gone 5 s after it stops
+                let now = Instant::now();
+                let animate = !ds::motion::reduce_motion();
+                let theirs = ui.input(|i| i.smooth_scroll_delta.y != 0.0 || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })) || (i.pointer.primary_down() && i.pointer.interact_pos().is_some_and(|q| out.inner_rect.contains(q))));
+                let scrolled_by_you = theirs && (out.state.offset.y - self.msg_scroll).abs() > 0.5 && !jumping && !fresh;
+                if fresh {
+                    self.day_pill = Default::default();
+                } else if scrolled_by_you {
+                    self.day_pill.scrolled(now, animate);
+                }
                 self.msg_scroll = out.state.offset.y;
+                let view = out.inner_rect.shrink2(vec2(CHAT_GUTTER, 0.0));
+                let overflows = out.content_size.y > out.inner_rect.height() + 1.0;
+                if overflows && let Some(d) = dayline::top_day(&day_rows, view.top() + dayline::TOP + dayline::H / 2.0) {
+                    let label = dayline::pill_label(d, Local::now().date_naive(), i18n::english());
+                    // a day divider under the pill already says it: no pill over it
+                    let band = egui::Rect::from_x_y_ranges(view.x_range(), view.top()..=view.top() + dayline::TOP * 2.0 + dayline::H);
+                    let under = dividers.iter().any(|r| r.intersects(band));
+                    let alpha = if under { 0.0 } else { self.day_pill.opacity(now, animate) };
+                    dayline::paint(&ui.painter().with_clip_rect(out.inner_rect), view, &label, alpha, ds::is_dark(ui.ctx()), ds::colors(ui.ctx()), p);
+                }
+                if let Some(after) = self.day_pill.next_frame(now, animate) {
+                    ui.ctx().request_repaint_after(after);
+                }
                 if revealed && !ui.ctx().will_discard() {
                     let now = Instant::now();
                     // the edit box (↑ from the composer) is scrolled to, not lit
@@ -6237,7 +6273,6 @@ impl App {
                 // taking their place after the first frame) nor a discarded pass (egui keeps its scroll state): a list
                 // that was at its newest line and isn't now, with no scroll or jump of the person's, goes back there
                 let at_end = out.state.offset.y >= out.content_size.y - out.inner_rect.height() - 4.0;
-                let theirs = ui.input(|i| i.smooth_scroll_delta.y != 0.0 || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })) || (i.pointer.primary_down() && i.pointer.interact_pos().is_some_and(|q| out.inner_rect.contains(q))));
                 if self.msg_at_bottom && !at_end && !theirs {
                     self.to_bottom = true;
                     ui.ctx().request_repaint();
@@ -6633,7 +6668,10 @@ impl App {
                                     ui.add_space(-4.0);
                                     let z = ui.label(RichText::new(zone(&t)).size(10.0).color(p.muted_fg));
                                     parity::mark(ui, "message.time", r.rect.union(z.rect));
-                                    r.ds_tooltip(t.format("%d/%m/%Y %H:%M").to_string());
+                                    // the whole day and time (dayline.rs): "quarta, 9 de dezembro de 2026, 04:30"
+                                    let full = dayline::full_moment(&t, i18n::english());
+                                    r.ds_tooltip(full.clone());
+                                    z.ds_tooltip(full);
                                 }
                                 // "14:21 · via Decochat for iOS": where its author sent it from, when they showed it; an
                                 // agent named by its @name adds its model ("via Decochat CLI · Claude Opus 5.5")
@@ -6762,7 +6800,11 @@ impl App {
             }
             if cont {
                 let col = egui::Rect::from_min_size(r.rect.left_top() + vec2(0.0, pad), vec2(64.0, 24.0));
-                ui.painter().text(col.center(), egui::Align2::CENTER_CENTER, &hhmm, FontId::proportional(12.0), p.muted_fg);
+                let at = ui.painter().text(col.center(), egui::Align2::CENTER_CENTER, &hhmm, FontId::proportional(12.0), p.muted_fg);
+                // a follow-up's time, shown on hover, has the whole date too (a hover-only sense: the row keeps its hover)
+                if let Some(t) = time {
+                    ui.interact(at.expand(2.0), egui::Id::new(("msg_time", m.id)), Sense::hover()).ds_tooltip(dayline::full_moment(&t, i18n::english()));
+                }
             }
             if let Some(anchor) = bar_at {
                 let bar = self.message_toolbar(ui, room, m, anchor, &copy.unwrap_or_default(), p);
@@ -7512,7 +7554,7 @@ fn bold_gap(text: &str) -> bool {
 
 /// The web's day divider (Chat.svelte `data-day-divider`): a rule, the day in 12 px medium muted, a rule. Nothing
 /// under it: its my-3 collapses into the next message's mt-5 (`lead_space`).
-fn day_divider(ui: &mut egui::Ui, label: &str, prev_faces: bool, p: &Palette) {
+fn day_divider(ui: &mut egui::Ui, label: &str, prev_faces: bool, p: &Palette) -> egui::Rect {
     ui.add_space(divider_above(prev_faces));
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
@@ -7524,6 +7566,7 @@ fn day_divider(ui: &mut egui::Ui, label: &str, prev_faces: bool, p: &Palette) {
     ui.painter().line_segment([pos2(x0, y), pos2(c.x - half, y)], Stroke::new(1.0, p.border));
     ui.painter().line_segment([pos2(c.x + half, y), pos2(x1, y)], Stroke::new(1.0, p.border));
     ui.painter().galley(c - text.size() / 2.0, text, p.muted_fg);
+    rect
 }
 
 /// What a message row follows in the list, which sets the space above it (web Message.svelte, Chat.svelte).
@@ -7575,23 +7618,6 @@ fn divider_above(prev_faces: bool) -> f32 {
 /// Nothing until its height is known.
 fn foot_pad(view_h: f32, content_h: f32) -> f32 {
     if content_h <= 0.0 { 0.0 } else { (view_h - content_h).max(0.0) }
-}
-
-/// "Hoje", "Ontem", else "quarta, 18 de nov." (with the year when it isn't this year), as web model.ts dayLabel.
-fn day_label(d: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
-    if d == today {
-        return "Hoje".into();
-    }
-    if today.pred_opt() == Some(d) {
-        return "Ontem".into();
-    }
-    const WEEK: [&str; 7] = ["segunda", "terça", "quarta", "quinta", "sexta", "sábado", "domingo"];
-    const MONTH: [&str; 12] = ["jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."];
-    let mut s = format!("{}, {} de {}", WEEK[d.weekday().num_days_from_monday() as usize], d.day(), MONTH[d.month0() as usize]);
-    if d.year() != today.year() {
-        s.push_str(&format!(" de {}", d.year()));
-    }
-    s
 }
 
 /// Same rule as web/features/chat/model.ts: same author and kind, < 5 min, not a reply.
@@ -7871,7 +7897,7 @@ fn app_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
-    use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, changed_apps, Lead, OUTBOX_KEY, PinTarget, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, day_label, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot, thread_card_fill};
+    use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, changed_apps, Lead, OUTBOX_KEY, PinTarget, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot, thread_card_fill};
     use crate::ds::tokens;
     use crate::theme;
     use serde_json::json;
@@ -8285,16 +8311,6 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
         assert_eq!(notice_day_in(&t, today, false), "3 de dez. 17:48");
         assert_eq!(notice_day_in(&t, today, true), "Dec 3, 17:48");
-    }
-
-    #[test]
-    fn day_labels() {
-        let d = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
-        let today = d(2026, 11, 29);
-        assert_eq!(day_label(today, today), "Hoje");
-        assert_eq!(day_label(d(2026, 11, 28), today), "Ontem");
-        assert_eq!(day_label(d(2026, 11, 18), today), "quarta, 18 de nov.");
-        assert_eq!(day_label(d(2025, 1, 6), today), "segunda, 6 de jan. de 2025");
     }
 }
 
