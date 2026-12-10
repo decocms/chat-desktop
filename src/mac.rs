@@ -580,6 +580,157 @@ pub fn lights_probe() {
     });
 }
 
+// ---- the Edit menu: ⌘C, ⌘V, ⌘X, ⌘A, ⌘Z and ⇧⌘Z in room apps' webviews ----
+
+// AppKit turns these keys into the Edit menu's actions (copy:, paste:…) sent to the first responder; a WKWebView
+// (apps.rs) copies only on `copy:`, and winit's default menu has no Edit menu, so ⌘C in a room app did nothing. A
+// menu item with a matching key equivalent takes the key before keyDown:, even disabled, and winit's view answers
+// no `copy:` (egui reads the key itself), so items bound straight to `copy:` would take ⌘C and ⌘V from egui's text
+// fields. The items go to `edit_menu::Target` instead: eframe's own view gets the key as before, any other focused
+// view (the webview, a field of the open panel) gets the standard action.
+
+/// Adds Editar after winit's app menu. Once, at start, on the main thread.
+pub fn edit_menu_start() {
+    use crate::i18n::tr;
+    use objc2::runtime::AnyObject;
+    use objc2::{MainThreadOnly, sel};
+    use objc2_app_kit::{NSEventModifierFlags, NSMenu, NSMenuItem};
+    use objc2_foundation::NSString;
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(bar) = NSApplication::sharedApplication(mtm).mainMenu() else { return };
+    let target = edit_menu::Target::new();
+    let t: &AnyObject = &target;
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(tr("Editar")));
+    let cmd = NSEventModifierFlags::Command;
+    let items = [
+        Some((tr("Desfazer"), sel!(undo:), "z", cmd)),
+        Some((tr("Refazer"), sel!(redo:), "z", cmd | NSEventModifierFlags::Shift)),
+        None,
+        Some((tr("Recortar"), sel!(cut:), "x", cmd)),
+        Some((tr("Copiar"), sel!(copy:), "c", cmd)),
+        Some((tr("Colar"), sel!(paste:), "v", cmd)),
+        Some((tr("Selecionar tudo"), sel!(selectAll:), "a", cmd)),
+    ];
+    for i in items {
+        let Some((title, action, key, mods)) = i else {
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            continue;
+        };
+        // SAFETY: the action is one of Target's methods (each takes the sender); the target outlives the item.
+        let item = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(mtm), &NSString::from_str(title), Some(action), &NSString::from_str(key)) };
+        item.setKeyEquivalentModifierMask(mods);
+        unsafe { item.setTarget(Some(t)) };
+        menu.addItem(&item);
+    }
+    let edit = NSMenuItem::new(mtm);
+    edit.setSubmenu(Some(&menu));
+    bar.addItem(&edit);
+    std::mem::forget(target); // items hold their target weakly: this one lives as long as the app
+}
+
+/// Whether the keyboard is egui's: the key window's first responder is eframe's view (winit's, the window's content
+/// view) or the window itself. None: no key window.
+fn egui_has_keys(app: &NSApplication) -> Option<bool> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    let w = app.keyWindow()?;
+    let Some(r) = w.firstResponder() else { return Some(true) };
+    let r = Retained::as_ptr(&r).cast::<AnyObject>();
+    let view = w.contentView().map(|v| Retained::as_ptr(&v).cast::<AnyObject>());
+    Some(view == Some(r) || std::ptr::eq(r, Retained::as_ptr(&w).cast()))
+}
+
+/// An Edit item chosen (its key or a click): egui gets the key, as the window would have sent it without the menu
+/// (winit's keyDown:, then egui's Copy, Paste…); any other view gets the action through the responder chain.
+fn edit_action(action: objc2::runtime::Sel, sender: Option<&objc2::runtime::AnyObject>) {
+    use objc2_app_kit::NSEventType;
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    if egui_has_keys(&app) == Some(true) {
+        let key = app.currentEvent().filter(|e| e.r#type() == NSEventType::KeyDown);
+        if let (Some(e), Some(r)) = (key, app.keyWindow().and_then(|w| w.firstResponder())) {
+            r.keyDown(&e);
+        }
+        return;
+    }
+    // SAFETY: a standard Edit action and its sender; a nil target sends it to the first responder that answers it.
+    let _ = unsafe { app.sendAction_to_from(action, None, sender) };
+}
+
+/// An Edit item is enabled for a focused AppKit view, and for egui only on its key (a click in the menu has no key
+/// to hand egui). A disabled item still takes its key, so egui's must stay enabled.
+fn edit_enabled() -> bool {
+    use objc2_app_kit::NSEventType;
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let app = NSApplication::sharedApplication(mtm);
+    match egui_has_keys(&app) {
+        Some(true) => app.currentEvent().is_some_and(|e| e.r#type() == NSEventType::KeyDown),
+        Some(false) => true,
+        None => false,
+    }
+}
+
+mod edit_menu {
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, NSObject};
+    use objc2::{AllocAnyThread, define_class, msg_send, sel};
+    use objc2_foundation::NSObjectProtocol;
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements and this class has no Drop.
+        #[unsafe(super(NSObject))]
+        #[name = "DecoChatEditMenuTarget"]
+        pub struct Target;
+
+        unsafe impl NSObjectProtocol for Target {}
+
+        impl Target {
+            #[unsafe(method(undo:))]
+            fn undo(&self, sender: Option<&AnyObject>) {
+                super::edit_action(sel!(undo:), sender);
+            }
+
+            #[unsafe(method(redo:))]
+            fn redo(&self, sender: Option<&AnyObject>) {
+                super::edit_action(sel!(redo:), sender);
+            }
+
+            #[unsafe(method(cut:))]
+            fn cut(&self, sender: Option<&AnyObject>) {
+                super::edit_action(sel!(cut:), sender);
+            }
+
+            #[unsafe(method(copy:))]
+            fn copy_(&self, sender: Option<&AnyObject>) {
+                super::edit_action(sel!(copy:), sender);
+            }
+
+            #[unsafe(method(paste:))]
+            fn paste(&self, sender: Option<&AnyObject>) {
+                super::edit_action(sel!(paste:), sender);
+            }
+
+            #[unsafe(method(selectAll:))]
+            fn select_all(&self, sender: Option<&AnyObject>) {
+                super::edit_action(sel!(selectAll:), sender);
+            }
+
+            #[unsafe(method(validateMenuItem:))]
+            fn validate(&self, _item: &AnyObject) -> bool {
+                super::edit_enabled()
+            }
+        }
+    );
+
+    impl Target {
+        pub fn new() -> Retained<Self> {
+            let this = Self::alloc().set_ivars(());
+            // SAFETY: NSObject's init on a freshly allocated object.
+            unsafe { msg_send![super(this), init] }
+        }
+    }
+}
+
 /// `decochat://` links (Info.plist's CFBundleURLTypes): LaunchServices sends them as a GetURL Apple Event, at launch
 /// and to the running app. winit 0.30 has no event for it, so a handler of ours takes them. Apple's rule: install it
 /// in applicationWillFinishLaunching (AppKit's own handlers are in by then and would replace an earlier one; the launch

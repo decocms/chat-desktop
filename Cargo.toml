@@ -47,7 +47,7 @@ calls = ["dep:libwebrtc", "dep:tokio", "dep:tokio-stream"]
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication", "NSView", "NSApplication", "NSDockTile", "NSSound", "NSScreen", "NSColor", "NSColorSpace", "NSButton", "NSControl", "NSWorkspace", "NSAccessibility"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication", "NSView", "NSApplication", "NSDockTile", "NSSound", "NSScreen", "NSColor", "NSColorSpace", "NSButton", "NSControl", "NSWorkspace", "NSAccessibility"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSURL", "NSString", "NSGeometry", "NSBundle", "NSError", "NSNotification", "NSOperation"] }
 # The main queue (mac.rs place_traffic_lights puts the window's buttons back after AppKit's layout). Already in the
 # tree through glutin; no new crate.

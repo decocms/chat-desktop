@@ -798,7 +798,11 @@ In this repo:
   ui/message (a draft into the composer, or a post, asked), ui/open-link (http(s), asked, browser),
   ui/update-model-context (connection apps), ui/request-display-mode, ping, the old `{vbEmbed}` send. A connection app's
   tools/call goes to its own connection (as the web). 16 pending calls, 16 questions. Screenshots paste WebKit's own
-  snapshot (`takeSnapshot`) into egui's: no Screen Recording permission.
+  snapshot (`takeSnapshot`) into egui's: no Screen Recording permission. ⌘C/⌘V/⌘X/⌘A/⌘Z/⇧⌘Z inside them (macOS):
+  WebKit edits only on the Edit menu's actions and winit's default menu has none, so mac.rs `edit_menu_start` adds
+  Editar; its items send `copy:`, `paste:`… to a focused AppKit view (the webview) and hand the key itself to eframe's
+  view, since a matching menu item takes the key before keyDown:, even disabled (bound straight to `copy:` it would
+  take ⌘C from egui's text fields).
 - Rich doc: a doc line `[[app:room/<name>]]` with a room file `apps/<name>.json` draws that native app inline in the doc
   (its `$file` data too); without the `.json`, `apps/<name>.html` is embedded as the web's DocumentApp (main.rs
   `doc_web` / `place_doc_web`): edge to edge with a rule above and below, a muted 40 pt bar (name, Pequeno/Médio/Grande

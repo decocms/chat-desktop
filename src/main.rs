@@ -1155,6 +1155,8 @@ impl App {
         };
         #[cfg(target_os = "macos")]
         mac::watch_reopen(&cc.egui_ctx);
+        #[cfg(target_os = "macos")]
+        mac::edit_menu_start();
         if app.start_hidden && !app.tray.as_ref().is_some_and(|t| t.has_icon()) {
             eprintln!("tray: no menu bar icon, so the window opens");
             app.start_hidden = false;
