@@ -655,6 +655,30 @@ pub fn production<'a>(room: &'a Room, thread: &str) -> Option<(ProdStatus, &'a c
     Some((status, prod))
 }
 
+/// How many dismissed deploy cards are kept (the oldest go first), as the web's prodDismiss.ts.
+pub const KEPT_DISMISSALS: usize = 200;
+
+/// The deploy card's × (web chat/prodDismiss.ts): one deploy of one epic, `<epic>:<stage>:<at>`. A new deploy (`at`
+/// moves) or its verification (`stage` turns `verified`) is another key, so the card shows again.
+pub fn prod_dismiss_key(epic: &str, prod: &crate::api::Prod) -> String {
+    format!("{epic}:{}:{}", prod.stage, prod.at.map(|at| at.to_string()).unwrap_or_default())
+}
+
+/// The card shows unless this very deploy was dismissed.
+pub fn prod_card_shown(epic: &str, prod: &crate::api::Prod, dismissed: &[String]) -> bool {
+    let key = prod_dismiss_key(epic, prod);
+    !dismissed.iter().any(|d| *d == key)
+}
+
+/// Hides this deploy's card: its key goes last, the newest `KEPT_DISMISSALS` are kept.
+pub fn dismiss_prod(dismissed: &mut Vec<String>, epic: &str, prod: &crate::api::Prod) {
+    let key = prod_dismiss_key(epic, prod);
+    dismissed.retain(|d| *d != key);
+    dismissed.push(key);
+    let over = dismissed.len().saturating_sub(KEPT_DISMISSALS);
+    dismissed.drain(..over);
+}
+
 /// The web's small Badge (studio/badge.ts, size sm): a card-white pill with an edge, its tone a 6 px dot before the text.
 pub fn badge(ui: &mut egui::Ui, text: &str, tone: Color32, p: &Palette) {
     let g = ui.painter().layout_no_wrap(text.into(), FontId::proportional(11.0), p.foreground);
@@ -869,6 +893,48 @@ mod tests {
         assert_eq!(pretty_model("claude-2"), "claude-2");
         assert_eq!(ago(now_ms()), "agora");
         assert_eq!(ago(now_ms() - 5 * 60_000), "5 min");
+    }
+
+    fn prod(stage: &str, at: Option<f64>) -> crate::api::Prod {
+        crate::api::Prod { stage: stage.into(), note: None, at }
+    }
+
+    #[test]
+    fn prod_dismiss_key_is_the_epic_and_its_deploy() {
+        // the web's prodDismiss.ts key, number for number
+        assert_eq!(prod_dismiss_key("e", &prod("deployed", Some(1000.0))), "e:deployed:1000");
+        assert_eq!(prod_dismiss_key("e", &prod("deployed", Some(1765.5))), "e:deployed:1765.5");
+        assert_eq!(prod_dismiss_key("e", &prod("verified", None)), "e:verified:");
+        assert_ne!(prod_dismiss_key("e", &prod("deployed", Some(1.0))), prod_dismiss_key("f", &prod("deployed", Some(1.0))));
+    }
+
+    #[test]
+    fn a_dismissed_prod_card_comes_back_with_a_new_deploy_or_its_verification() {
+        let mut dismissed = vec![];
+        let deployed = prod("deployed", Some(1000.0));
+        assert!(prod_card_shown("e", &deployed, &dismissed));
+        dismiss_prod(&mut dismissed, "e", &deployed);
+        assert!(!prod_card_shown("e", &deployed, &dismissed));
+        // a note on the same deploy keeps it hidden; another thread's card is untouched
+        assert!(!prod_card_shown("e", &crate::api::Prod { note: Some("n".into()), ..deployed.clone() }, &dismissed));
+        assert!(prod_card_shown("f", &deployed, &dismissed));
+        // the agent records a new deploy, or verifies this one
+        assert!(prod_card_shown("e", &prod("deployed", Some(2000.0)), &dismissed));
+        assert!(prod_card_shown("e", &prod("verified", Some(1000.0)), &dismissed));
+        // dismissing twice keeps one key
+        dismiss_prod(&mut dismissed, "e", &deployed);
+        assert_eq!(dismissed.len(), 1);
+    }
+
+    #[test]
+    fn dismissed_prod_cards_keep_the_newest() {
+        let mut dismissed = vec![];
+        for at in 0..=KEPT_DISMISSALS {
+            dismiss_prod(&mut dismissed, "e", &prod("deployed", Some(at as f64)));
+        }
+        assert_eq!(dismissed.len(), KEPT_DISMISSALS);
+        assert!(prod_card_shown("e", &prod("deployed", Some(0.0)), &dismissed));
+        assert!(!prod_card_shown("e", &prod("deployed", Some(KEPT_DISMISSALS as f64)), &dismissed));
     }
 
     /// Whether `pt` is inside the mark's solid fill (triangles whose corners are all opaque: not the feathered rim).
