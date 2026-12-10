@@ -1,6 +1,7 @@
 //! A thread's menu, as the web's (room-sidebar/ThreadMenu.svelte, Sidebar.svelte): a right click on a thread's row in
 //! the sidebar (or on the open thread's title in the top bar) opens it at the pointer. Copiar link da thread, then
-//! Marcar como feita (Reabrir thread when it is done), then Webhooks, each with the web's icon.
+//! Marcar como feita (Reabrir thread when it is done), then Fixar thread (Desafixar thread when it is pinned; Gui
+//! #10652: the room's pin, `epic.pin`, puts it on top of everyone's list), then Webhooks, each with the web's icon.
 //!
 //! The link is the web's `threadLink`: `<origin>/b/<room>?t=<thread>` (targetHref). The status item sends the same
 //! `epic.status` as the row's ✓ (`RowAction`). Webhooks: the web opens its HooksDialog over the thread; the desktop has
@@ -38,6 +39,11 @@ pub fn thread_link(origin: &str, room: &str, thread: &str) -> String {
     }
 }
 
+/// The pin item's label (web ThreadMenu): what a click does.
+pub fn pin_label(pinned: bool) -> &'static str {
+    if pinned { "Desafixar thread" } else { "Fixar thread" }
+}
+
 impl App {
     /// The thread menu's items (ThreadMenu.svelte), into an open menu. `action`: its status item (none for an archived
     /// thread, which no status brings back).
@@ -53,6 +59,13 @@ impl App {
             if status.clicked() {
                 self.row_status(epic, action);
             }
+        }
+        let pinned = self.room.as_ref().and_then(|r| r.epics.iter().find(|e| e.id == epic)).is_some_and(|e| e.pinned);
+        let pin = m.item(Item::new(tr(pin_label(pinned))).icon(Icon::Pin));
+        self.hits.insert("thread_menu_pin".into(), pin.rect);
+        if pin.clicked() {
+            self.task_write(epic, crate::TaskAct::Pin(!pinned));
+            self.say(tr(if pinned { "Thread desafixada" } else { "Thread fixada" }));
         }
         let hooks = m.item(Item::new(tr("Webhooks")).icon(Icon::Link));
         self.hits.insert("thread_menu_hooks".into(), hooks.rect);
@@ -86,7 +99,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{take_done_key, thread_link};
+    use super::{pin_label, take_done_key, thread_link};
     use crate::api::Epic;
     use crate::{RowAction, epic_action};
     use serde_json::json;
@@ -123,5 +136,10 @@ mod tests {
         assert_eq!(epic_action(&epic("dismissed", true)), Some(RowAction::Reopen));
         assert_eq!(epic_action(&epic("doing", true)), None, "archived: no status brings it back");
         assert_eq!((RowAction::Done.menu_label(), RowAction::Reopen.menu_label()), ("Marcar como feita", "Reabrir thread"));
+    }
+
+    #[test]
+    fn the_pin_item_is_the_webs() {
+        assert_eq!((pin_label(false), pin_label(true)), ("Fixar thread", "Desafixar thread"));
     }
 }

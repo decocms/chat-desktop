@@ -2322,6 +2322,8 @@ enum TaskAct {
     Rename(String, String),
     /// (task, owner email; "" = nobody)
     Assign(String, String),
+    /// The thread on top of the room's list, or not (`epic.pin`).
+    Pin(bool),
 }
 
 pub(crate) fn install_fonts(ctx: &egui::Context) {
@@ -2610,6 +2612,8 @@ struct InboxLine {
     mention: bool,
     unread: bool,
     for_you: bool,
+    /// Pinned (the room's, `epic.pin`) and open: on top of every chip but Done (web inbox.ts `pinned`, Gui #10652).
+    pinned: bool,
     /// The last interaction (ms): the row's time and the order.
     at: i64,
     /// The last message: who ("Você", the agent or the person) and its line.
@@ -2638,18 +2642,19 @@ fn row_at(last_loaded: Option<i64>, last: Option<f64>, created: Option<f64>, sen
     [last_loaded, last.map(ms), created.map(ms), sending].into_iter().flatten().max().unwrap_or(0)
 }
 
-/// inboxOrder (#961, Pamela): open threads first, then the done ones; in each part the latest interaction first, like
-/// a messenger. The server keeps no time of completion, so a done thread goes by its last interaction too (mostly the
-/// message that closed it). Nothing pins a row (what waits on you shows in its badge). Stable: equal times keep the
-/// room's order.
+/// inboxOrder (#961, Pamela; Gui #10652): the pinned threads first, then the other open ones, then the done ones; in
+/// each part the latest interaction first, like a messenger. The server keeps no time of completion, so a done thread
+/// goes by its last interaction too (mostly the message that closed it). What waits on you shows in its badge. Stable:
+/// equal times keep the room's order.
 fn inbox_order(a: &InboxLine, b: &InboxLine) -> std::cmp::Ordering {
-    a.done.cmp(&b.done).then(b.at.cmp(&a.at))
+    a.done.cmp(&b.done).then(b.pinned.cmp(&a.pinned)).then(b.at.cmp(&a.at))
 }
 
-/// Which chip shows a row (web inbox.ts `inboxView`): Todas is every thread, done ones too; Done only the done ones.
+/// Which chip shows a row (web inbox.ts `inboxPasses`): Todas is every thread, done ones too; Done only the done ones;
+/// Pra você the ones for you and the pinned ones (always at hand, Gui #10652).
 fn inbox_passes(r: &InboxLine, filter: &str) -> bool {
     match filter {
-        "you" => r.for_you,
+        "you" => r.for_you || r.pinned,
         "done" => r.done,
         _ => true,
     }
@@ -2717,6 +2722,7 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 mention: mentioned && is_unread,
                 unread: is_unread,
                 for_you: !done && (wrote || mentioned || agent_wrote || need),
+                pinned: e.pinned && !done,
                 at: row_at(msgs.last().map(|m| msg_ms(m)), e.last, e.created, sending.get(&e.id).copied()),
                 unloaded: if last.is_some() { 0 } else { room.live.as_ref().and_then(|l| l.counts.get(&e.id).copied()).unwrap_or(0) },
                 last,
@@ -2780,6 +2786,8 @@ struct Item<'a> {
     action: bool,
     /// A DM whose notifications are quiet (mute.rs): the crossed-out bell after its name (and `muted`).
     quiet: bool,
+    /// A pinned thread (web InboxRow `pinned`, Gui #10652): a pin before its time.
+    pinned: bool,
 }
 
 /// InboxRow: `px-3 py-2.5 gap-2.5`, a 32 px face (`face` paints it), the title (14/20, 500; 600 when strong) and its
@@ -2811,6 +2819,11 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
         let at = pos2(x1 - t.size().x, top + 10.0 - t.size().y / 2.0);
         parity::mark(ui, "sidebar.row.time", egui::Rect::from_min_size(at, t.size()));
         ui.painter().galley(at, t, p.foreground);
+    }
+    if it.pinned {
+        // the web's pin-02 at 12 px, gap-1.5 before the time
+        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(tend - 6.0, top + 10.0), Vec2::splat(12.0)), Icon::Pin, 12.0, p.muted_fg);
+        tend -= 18.0;
     }
     let ink = if it.muted { p.muted_fg } else { p.foreground };
     let font = ds::body(if it.strong { ds::weight::BOLD } else { ds::weight::MEDIUM });
@@ -3020,6 +3033,7 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
         selected,
         action: row_action(e).is_some(),
         quiet: false,
+        pinned: e.pinned,
     };
     let resp = inbox_item(ui, &it, |painter, r| {
         avatar::paint(painter.ctx(), painter, r, &e.face);
@@ -4561,7 +4575,7 @@ impl App {
                     .collect();
                 let waiting: std::collections::HashSet<&str> = self.waits.iter().filter(|w| w.book_id == room.room_id).map(|w| w.thread.as_str()).collect();
                 let lines = inbox_lines(&room, &me, &handles, &waiting, &sending_at(&self.outbox, &room.room_id));
-                let (n_you, n_done) = (lines.iter().filter(|r| r.for_you).count(), lines.iter().filter(|r| r.done).count());
+                let (n_you, n_done) = (lines.iter().filter(|r| inbox_passes(r, "you")).count(), lines.iter().filter(|r| r.done).count());
                 // inboxChips: "Pra você" and "Done" only with threads, "Todas" always; a chip gone hands over
                 let mut chips = vec![];
                 if n_you > 0 {
@@ -4838,9 +4852,9 @@ impl App {
                         inbox_passes(r, filter)
                     })
                     .collect();
-                // inboxOrder (#961): open threads first, then done; the latest interaction first in each; nothing pins
-                // a row (what waits on you shows in its badge). The search's hits go by time alone, as the web's
-                // threadHits.
+                // inboxOrder (#961, Gui #10652): pinned threads first, then the open ones, then done; the latest
+                // interaction first in each (what waits on you shows in its badge). The search's hits go by time
+                // alone, as the web's threadHits.
                 if searching && !query.is_empty() {
                     rows.sort_by(|a, b| b.at.cmp(&a.at));
                 } else {
@@ -4997,6 +5011,7 @@ impl App {
                     action: false,
                     selected: here,
                     quiet: level.quiet(),
+                    pinned: false,
                 };
                 let on = is_self || online.contains(&email.to_lowercase()); // live::presence lowercases
                 if let Some(g) = group {
@@ -8204,6 +8219,29 @@ mod tests {
         rows.sort_by(super::inbox_order);
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["open_new", "open_old", "new_done", "dismissed", "old_done"]);
+    }
+
+    #[test]
+    fn pinned_threads_sit_on_top_and_in_pra_voce_until_done() {
+        // Gui #10652: the room's pinned threads first (latest interaction first among them), then the other open ones,
+        // then done; a pinned thread shows in Pra você too; a done one is only in Done
+        let room: crate::api::Room = serde_json::from_value(serde_json::json!({
+            "room_id": "r", "title": "R",
+            "epics": [
+                {"id": "open_new", "title": "A", "status": "todo", "last": 1796190000000.0},
+                {"id": "pin_old", "title": "B", "status": "doing", "last": 1796100000000.0, "pinned": true},
+                {"id": "pin_new", "title": "C", "status": "todo", "last": 1796110000000.0, "pinned": true},
+                {"id": "pin_done", "title": "D", "status": "done", "last": 1796195000000.0, "pinned": true}
+            ]
+        }))
+        .unwrap();
+        let mut rows = super::inbox_lines(&room, "ana@x.test", &[], &Default::default(), &Default::default());
+        rows.sort_by(super::inbox_order);
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["pin_new", "pin_old", "open_new", "pin_done"]);
+        let you: Vec<&str> = rows.iter().filter(|r| super::inbox_passes(r, "you")).map(|r| r.id.as_str()).collect();
+        assert_eq!(you, ["pin_new", "pin_old"], "nothing is for ana, yet the open pinned ones are in Pra você");
+        assert!(!rows[3].pinned, "a done thread leaves the pinned group");
     }
 
     #[test]

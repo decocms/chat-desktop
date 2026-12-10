@@ -114,6 +114,23 @@ class H(BaseHTTPRequestHandler):
                           "messages": [{"id": 21 + i, "thread": "main", "author": who, "ts": now - (3 - i) * 60000, "text": text}
                                        for i, (who, text) in enumerate(said)],
                           "epics": [], "members": members, "names": NAMES, "online": ["ana@example.test"], "doc": ""}
+            elif method == "room.get" and mode == "threads":
+                # a store's room with four threads, the A/B test pinned (bench/pin-threads.sh, Gui #10652)
+                now = int(time.time() * 1000)
+                epics = [("p1", "Teste A/B da busca", "doing", 50, True), ("p2", "Novo checkout", "todo", 5, False),
+                         ("p3", "Frete grátis no Sul", "review", 20, False), ("p4", "Banner de Natal", "doing", 35, False)]
+                result = {"t": "state", "me": "ana@example.test", "book": {"title": "Sala da loja", "owner": "ana@example.test"},
+                          "messages": [{"id": 1, "thread": "main", "author": "bia@example.test", "ts": now - 60000,
+                                        "text": "Bom dia! Qual thread era a do teste A/B mesmo?"}],
+                          "epics": [{"id": i, "title": t, "status": st, "tasks": [], "created": now - m * 60000,
+                                     "last": now - m * 60000, **({"pinned": True} if pin else {})}
+                                    for i, t, st, m, pin in epics],
+                          "members": ["ana@example.test", "bia@example.test"],
+                          "names": {"ana@example.test": "Ana Teste", "bia@example.test": "Bia Teste"},
+                          "online": ["ana@example.test"], "doc": ""}
+            elif method == "room.command" and mode == "threads":
+                log(f"COMMAND {json.dumps((call.get('params') or {}).get('command'), ensure_ascii=False, sort_keys=True)}")
+                result = {"events": []}
             elif method == "room.get":
                 # the room the script cached, as the server would send it
                 now = int(time.time() * 1000)
