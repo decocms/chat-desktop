@@ -742,6 +742,29 @@ pub fn rail_badges(painter: &egui::Painter, tile: Rect, edge: f32, r: &RoomRef, 
     busy
 }
 
+/// The wide rail's row (folders.rs WIDE_W): its highlight (selected `sidebar-accent`, hover at 70%, the inbox rows')
+/// and the name right of the tile, one line, cut with "…" before `row`'s end. As Slack's sidebar: something new from
+/// people = semibold in foreground, the open one medium in foreground, the rest regular and muted.
+#[allow(clippy::too_many_arguments)]
+pub fn rail_name(painter: &egui::Painter, row: Rect, tile: Rect, name: &str, strong: bool, selected: bool, hovered: bool, p: &Palette) {
+    let band = Rect::from_min_max(pos2(row.left() + 8.0, tile.top() - 2.0), pos2(row.right() - 8.0, tile.bottom() + 2.0));
+    if selected {
+        painter.rect_filled(band, radius::LG, p.sidebar_accent);
+    } else if hovered {
+        painter.rect_filled(band, radius::LG, p.sidebar_accent.gamma_multiply(0.7));
+    }
+    let (weight, ink) = match (strong, selected) {
+        (true, _) => (ds::weight::SEMIBOLD, p.foreground),
+        (false, true) => (ds::weight::MEDIUM, p.foreground),
+        (false, false) => (ds::weight::REGULAR, p.muted_fg),
+    };
+    let x = tile.right() + 10.0;
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), ds::body(weight), ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((band.right() - 8.0 - x).max(0.0));
+    let g = painter.layout_job(job);
+    painter.galley(ds::text_pos(x, tile.center().y, &g), g, ink);
+}
+
 /// A rail tile's tooltip (RailRoom: the title, then roomStatus: call, waits, news, busy).
 pub fn rail_tip(r: &RoomRef) -> String {
     let mut lines = vec![];

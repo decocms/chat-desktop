@@ -484,6 +484,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Suas salas", "Your rooms"),
     ("Caixa de entrada", "Inbox"),
     ("Nova sala", "New room"),
+    ("Mostrar nomes", "Show names"),
+    ("Esconder nomes", "Hide names"),
     ("O que é e com quem?", "What is it and who is it with?"),
     ("Ex.: viagem de avião pra SP com os dogs, eu e a Alexia", "E.g. flying to SP with the dogs, me and Alexia"),
     (

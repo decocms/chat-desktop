@@ -12,7 +12,7 @@ use crate::App;
 use crate::ds::elevation::{self, Css};
 use crate::ds::{self, radius};
 use crate::theme::Palette;
-use crate::{RAIL_W, i18n, live_ui, palette};
+use crate::{i18n, live_ui, palette};
 use egui::{Rect, Sense, Vec2, pos2, vec2};
 
 /// eframe storage: the recency list (account data, cleared on sign-out).
@@ -277,7 +277,7 @@ impl App {
             }
         }
         self.hits.insert("convos_section".into(), tiles);
-        if let Some(g) = self.convos_panel(ui.ctx(), block, edge + RAIL_W, hot.as_ref(), p).or(go) {
+        if let Some(g) = self.convos_panel(ui.ctx(), block, edge + self.rail_ui.width, hot.as_ref(), p).or(go) {
             self.open_room_at(&g.0, &g.1);
         }
         // the rail's rule sits 20.5 under the cube's centre; now 4 under the block

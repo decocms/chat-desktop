@@ -143,6 +143,8 @@ icons! {
     LayoutRight,
     /// untitled-ui layout-left (the web's room sidebar toggle): the top bar's ◧ that closes and opens the sidebar.
     LayoutLeft,
+    /// untitled-ui align-left (the web's rail names button): the rail's names, not to be read as the sidebar's ◧.
+    AlignLeft,
     Play,
     Pause,
     /// untitled-ui alert-triangle, rocket-01 and phone: a notice row's issue and deploy, a call line.
@@ -267,6 +269,7 @@ impl Icon {
             Icon::FileText => svg!("file-06"),
             Icon::LayoutRight => svg!("layout-right"),
             Icon::LayoutLeft => svg!("layout-left"),
+            Icon::AlignLeft => svg!("align-left"),
             Icon::Play => filled!("play"),
             Icon::Pause => Source::Drawn("pause", Drawn::Pause),
             Icon::AlertTriangle => svg!("alert-triangle"),

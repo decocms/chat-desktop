@@ -1054,7 +1054,10 @@ impl App {
             invites: invites::Invites::demo().unwrap_or_default(),
             onb: onboarding::Onboarding::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, onboarding::KEY)).unwrap_or_default()),
             signed_out,
-            rail_ui: folders::RailUi::new(kept().and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default()),
+            rail_ui: folders::RailUi::new(
+                kept().and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default(),
+                cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(folders::WIDE_KEY)).is_some_and(|v| v == "1"),
+            ),
             room_id,
             room,
             room_connected: HashMap::new(),
@@ -3302,6 +3305,8 @@ impl eframe::App for App {
         // the onboarding is per account and outlives a sign-out (it is not an account key)
         if cache_on() {
             eframe::set_value(storage, onboarding::KEY, &self.onb.seen);
+            // the device's, not the account's (a sign-out keeps it, as the theme)
+            storage.set_string(folders::WIDE_KEY, if self.rail_ui.wide { "1" } else { "0" }.into());
         }
         // `logout` ran (now, or before this launch): its account's rail, order and rooms go and aren't written back
         if let Some(who) = rooms::signed_out() {
@@ -4283,19 +4288,43 @@ impl App {
         p.report(pass, &detail);
     }
 
+    /// Names on the rail, or only its icons (the rail's foot button, ⌘⇧D as Slack's sidebar): flips the person's
+    /// choice. Turned on in a window too narrow for them, the window grows to hold them, as far as the screen lets it;
+    /// a screen that can't fit them keeps the icons, and the next press turns the choice off again (never stuck on).
+    fn toggle_rail_names(&mut self, ctx: &egui::Context) {
+        self.rail_ui.wide = !self.rail_ui.wide;
+        let size = ctx.content_rect().size();
+        if self.rail_ui.wide && size.x < folders::WIDE_MIN_WINDOW {
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(folders::WIDE_MIN_WINDOW, size.y)));
+        }
+    }
+
     /// The web's rail (app-navigation/AppNavigation.svelte): the cube, a short rule, the rooms as 36 px marble tiles
     /// 10 px apart (the open one marked by a 3×24 bar at the rail's edge), then grid, search and + at the bottom.
     /// On macOS all of it sits `rail_lift` lower than the web's, clear of the traffic lights; elsewhere where the web's does.
     fn rail(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        if ui.ctx().input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, Key::D)) {
+            self.toggle_rail_names(ui.ctx());
+        }
+        // the icon column (RAIL_W) and, chosen and with room for them, the names beside it (folders.rs rail_width)
+        self.rail_ui.width = folders::rail_width(self.rail_ui.wide, ui.ctx().content_rect().width());
+        let named = self.rail_ui.named();
         egui::Panel::left("rail")
-            .exact_size(RAIL_W)
+            .exact_size(self.rail_ui.width)
             .resizable(false)
             .show_separator_line(false)
             .frame(Frame::new().fill(p.sidebar))
             .show(ui, |ui| {
                 let full = ui.max_rect();
+                // the tiles' column: the rail's middle while it is only icons, its left 68/72 with names
+                let col = full.left() + RAIL_W / 2.0;
+                // a rule across the rail: 24 wide under the column, or the names' width
+                let rule = |painter: &egui::Painter, top: f32| {
+                    let r = if named { egui::Rect::from_min_max(pos2(full.left() + 16.0, top), pos2(full.right() - 16.0, top + 1.0)) } else { egui::Rect::from_min_size(pos2(col - 12.0, top), vec2(24.0, 1.0)) };
+                    painter.rect_filled(r, 0.0, p.border);
+                };
                 let lift = rail_lift(ui.ctx().zoom_factor());
-                window_drag(ui, egui::Rect::from_min_size(full.min, vec2(RAIL_W, 62.0 + lift)), "rail_drag");
+                window_drag(ui, egui::Rect::from_min_size(full.min, vec2(full.width(), 62.0 + lift)), "rail_drag");
                 // The web's motion runs on a clock; scripted runs (screenshots, probes) stay still, as the bench's web
                 // does (reduced motion).
                 let still = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some();
@@ -4303,7 +4332,7 @@ impl App {
                 let working = !still && self.rooms.iter().any(|r| r.busy_until > now);
                 let mut moving = self.spin.tick(working);
                 // the cube (RailCube.svelte): a 48 pt canvas around the 36 pt tile, the shader's own picture
-                let home_c = pos2(full.center().x, full.top() + lift + 42.0);
+                let home_c = pos2(col, full.top() + lift + 42.0);
                 // Conversas ativas (convos.rs): tiles under the cube, in one block with it; 0 when off (DECO_ACTIVE_CONVOS=0)
                 let below = self.rail_convos(ui, home_c, full.left(), p);
                 ui.painter().add(cube::callback(egui::Rect::from_center_size(home_c, Vec2::splat(48.0)), &self.spin, ui.visuals().dark_mode));
@@ -4323,14 +4352,15 @@ impl App {
                 if ui.interact(home, egui::Id::new("rail_home"), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0).clicked() {
                     self.toggle_home();
                 }
-                ui.painter().rect_filled(egui::Rect::from_center_size(pos2(full.center().x, full.top() + lift + 62.5 + below), vec2(24.0, 1.0)), 0.0, p.border);
+                rule(ui.painter(), full.top() + lift + 62.0 + below);
                 // bottom: home (grid), search (⌘K), new room
                 let mut y = full.bottom() - 28.0;
                 let search = format!("{} ({MOD_KEY}K)", i18n::tr("Buscar")); // RailButton: `${label} (${hint})`
-                // bottom up, the web's order top down: … search, guide (book-open-01 → /guide), new
+                let names = format!("{} ({MOD_KEY}{SHIFT_KEY}D)", i18n::tr(if self.rail_ui.wide { "Esconder nomes" } else { "Mostrar nomes" }));
+                // bottom up, the web's order top down: … search, guide (book-open-01 → /guide), new, names
                 // the grid is Salas da empresa (company.rs), above search, for a company email only; the cube is the home
-                for (icon, tip) in [(Icon::Plus, i18n::tr("Nova sala")), (Icon::BookOpen, i18n::tr("Guia do deco.chat")), (Icon::Search, search.as_str()), (Icon::Grid, "")] {
-                    let r = egui::Rect::from_center_size(pos2(full.center().x, y), Vec2::splat(32.0));
+                for (icon, tip) in [(Icon::AlignLeft, names.as_str()), (Icon::Plus, i18n::tr("Nova sala")), (Icon::BookOpen, i18n::tr("Guia do deco.chat")), (Icon::Search, search.as_str()), (Icon::Grid, "")] {
+                    let r = egui::Rect::from_center_size(pos2(col, y), Vec2::splat(32.0));
                     if matches!(icon, Icon::Grid) {
                         if company::corporate_domain(&self.me).is_some() {
                             self.company_button(ui, r, p);
@@ -4360,9 +4390,10 @@ impl App {
                         ui.painter().rect_filled(r, radius::MD, p.sidebar_accent);
                     }
                     icons::paint(ui.painter(), r, icon, 18.0, if resp.hovered() { p.foreground } else { p.muted_fg });
-                    self.hits.insert(format!("rail_{}", ["new", "guide", "search", "grid"][((full.bottom() - 28.0 - y) / 36.0) as usize]), r);
+                    self.hits.insert(format!("rail_{}", ["names", "new", "guide", "search", "grid"][((full.bottom() - 28.0 - y) / 36.0) as usize]), r);
                     if resp.clicked() {
                         match icon {
+                            Icon::AlignLeft => self.toggle_rail_names(ui.ctx()),
                             Icon::Plus => self.nav.dialog = Some(panels::Dialog::NewRoom { text: String::new() }),
                             Icon::Search => self.nav.search.open(),
                             // its menu above
@@ -4388,14 +4419,20 @@ impl App {
                     let mut open = None;
                     let mut ty = list_top + 6.0;
                     for (r, email) in &fresh {
-                        let tile = egui::Rect::from_min_size(pos2(full.center().x - 18.0, ty), Vec2::splat(36.0));
+                        let tile = egui::Rect::from_min_size(pos2(col - 18.0, ty), Vec2::splat(36.0));
+                        // with names, the whole row is the DM's, its name beside the face (new messages: strong)
+                        let row = egui::Rect::from_min_max(pos2(full.left(), tile.top()), pos2(full.right(), tile.bottom()));
+                        let resp = ui.interact(if named { row } else { tile }, egui::Id::new(("rail_dm", &r.room_id)), Sense::click());
+                        if named {
+                            live_ui::rail_name(ui.painter(), row, tile, &r.title, true, false, resp.hovered(), p);
+                        }
                         avatar::paint(ui.ctx(), ui.painter(), tile, email);
                         let n = r.new_messages.max(1);
                         let count = ds::badge::corner(ui.painter(), tile.max + vec2(2.0, 2.0), n, p.sidebar, p);
                         self.hits.insert(format!("rail_dm_{}", r.room_id), tile);
                         self.hits.insert(format!("rail_dm_count_{}", r.room_id), count);
                         let label = i18n::tr("{name}: {n} mensagens novas").replace("{name}", &r.title).replace("{n}", &n.to_string());
-                        let resp = ui.interact(tile, egui::Id::new(("rail_dm", &r.room_id)), Sense::click()).ds_tooltip_side(label, Side::Right, 8.0).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let resp = resp.ds_tooltip_side(label, Side::Right, 8.0).on_hover_cursor(egui::CursorIcon::PointingHand);
                         if resp.clicked() {
                             open = Some(r.room_id.clone());
                         }
@@ -4403,7 +4440,7 @@ impl App {
                         ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, true, false, p));
                         ty += 46.0;
                     }
-                    ui.painter().rect_filled(egui::Rect::from_min_size(pos2(full.center().x - 12.0, ty), vec2(24.0, 1.0)), 0.0, p.border);
+                    rule(ui.painter(), ty);
                     list_top = ty + 1.0 + 6.0 + 8.0;
                     if let Some(id) = open {
                         self.open_room(&id);
@@ -7883,6 +7920,8 @@ pub(crate) fn random_bytes(n: usize) -> Vec<u8> {
 
 /// The shortcut modifier as menus write it: ⌘ on macOS, Ctrl+ elsewhere (egui's `command` is Ctrl there).
 pub(crate) const MOD_KEY: &str = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" };
+/// Shift in a shortcut's hint, after MOD_KEY: ⌘⇧D, Ctrl+Shift+D.
+pub(crate) const SHIFT_KEY: &str = if cfg!(target_os = "macos") { "⇧" } else { "Shift+" };
 
 /// A URL in the default browser: `open` (macOS), `xdg-open` (Linux), Windows' URL handler (not `cmd /c start`,
 /// which would read a `&` in the URL as its own).
