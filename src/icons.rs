@@ -141,6 +141,8 @@ icons! {
     FileText,
     /// A box with its right third split off (layout-right): open beside.
     LayoutRight,
+    /// untitled-ui layout-left (the web's room sidebar toggle): the top bar's ◧ that closes and opens the sidebar.
+    LayoutLeft,
     Play,
     Pause,
     /// untitled-ui alert-triangle, rocket-01 and phone: a notice row's issue and deploy, a call line.
@@ -264,6 +266,7 @@ impl Icon {
             Icon::File => svg!("file-02"),
             Icon::FileText => svg!("file-06"),
             Icon::LayoutRight => svg!("layout-right"),
+            Icon::LayoutLeft => svg!("layout-left"),
             Icon::Play => filled!("play"),
             Icon::Pause => Source::Drawn("pause", Drawn::Pause),
             Icon::AlertTriangle => svg!("alert-triangle"),

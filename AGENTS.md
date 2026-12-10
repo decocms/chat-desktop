@@ -232,7 +232,11 @@ In this repo:
   message pops in at once at the end of its thread (arrive.rs, the web's `row-arrive`: 360 ms ease-out-quint, height
   from 0, fade, 96 % → 100 %), faded to 55 % while it goes (no words), until the room's copy with the same `client_id`
   takes its place and fades back to whole (200 ms). Any live append of up to 3 rows pops in the same way. The room answers by that id (live.rs: the `msg` command's room.command answer, `Out::Sent`); no
-  copy 10 s after an ok = "unconfirmed". A failure that may not have landed (offline, lost answer, conflict) stays as
+  copy 10 s after an ok = "unconfirmed". The no-answer deadline counts from when its call leaves (live.rs `Out::Left`),
+  not from Enter, and while that HTTP call is in flight it stays "enviando…" up to 35 s (`IN_FLIGHT_MAX`, past the
+  client's 30 s timeout): a slow server is not "Não enviada"; a call that never leaves fails after 60 s (`QUEUED_MAX`).
+  Sends have a lane of their own in live.rs (never behind `thread.open` / `doc.get` / `older`), and a failed or slow
+  (≥ 10 s) send, and each one shown as "Não enviada", goes to the log (`send: …`). A failure that may not have landed (offline, lost answer, conflict) stays as
   "Não enviada · Tentar de novo · Apagar" (retry = same client_id: never a duplicate; a new one after an idempotency
   conflict), retried once by itself when the room is live again; a refusal for good (blocked, invalid) goes back to an
   empty composer with its reason. Kept across launches (eframe storage `outbox`). A text over 4000 characters
@@ -244,9 +248,15 @@ In this repo:
   (`limit`: a 4001-character draft, the hint); `DECO_PROBE=write_composer_send` / `write_composer_retry` (with
   `DECO_COMPOSER_DEMO=failed`) send for real to a loopback bench and check one copy; `write_composer_long` sends a long
   text and checks one message with `mensagem.md` and no text.
-- `src/emoji.rs`: every emoji in colour, as Twemoji 72×72 PNGs (CC-BY 4.0, `assets/emoji/LICENSE.txt`): all 4009 of
-  Twemoji 17.0.3 unmodified in `assets/emoji/twemoji.bin` (4.3 MB; `scripts/twemoji.sh [tag]` repacks it), decoded on
-  first use into a mipmapped texture. The pickers (the composer's, the edit box's and the toolbar's reaction 🙂, all
+- `src/emoji.rs`: every emoji in colour, as an image. On macOS Apple's, as a Mac browser shows the web
+  (`src/emoji_apple.rs`): CoreText draws the system's Apple Color Emoji (sbix bitmaps) into an RGBA texture at run
+  time, nothing of Apple's in the repo or the binary; one texture per emoji and size bucket (32/40/48/64/96/160 px, the
+  font's own strikes: the drawn width × pixels per point, mipmapped below), made on first paint (~0.2 ms each at 32 px;
+  the picker paints only its visible cells). A sequence the font doesn't draw as one glyph (the newest emoji on an older
+  macOS) or no font: Twemoji, as on Windows and Linux. Twemoji 72×72 PNGs (CC-BY 4.0, `assets/emoji/LICENSE.txt`): all
+  4009 of Twemoji 17.0.3 unmodified in `assets/emoji/twemoji.bin` (4.3 MB; `scripts/twemoji.sh [tag]` repacks it),
+  decoded on first use into a mipmapped texture; their names are also the sequences an emoji can be.
+  `DECO_COMPOSER_DEMO=emoji` opens the composer's picker (screenshots). The pickers (the composer's, the edit box's and the toolbar's reaction 🙂, all
   `composer::emoji_popover`) list the web's catalog (`catalog`: `assets/emoji/emojiData.json`, a copy of decocms/chat
   web/features/composer/emojiData.json; copy it again when the web's changes) by category, with the web's search
   (`picks`: Portuguese/English names, words, :shortcodes:). The picker, suggestions and reactions paint them
@@ -265,7 +275,10 @@ In this repo:
   (`Anchor`). "Criar thread" on a main-room message offers "Thread criada · Desfazer" for 5 s (`epic.del`, then back to
   the message). Probes: `quote_jump`, `message_link_jump` (DECO_PROBE_MSG), `older_keeps_place`, `write_thread_undo`.
 - `src/palette.rs`: ⌘K and the rail's 🔍, the web's SearchPalette: Salas and Mensagens diretas from /api/me at once (the
-  folded query inside a title or folder, 12 at most, rooms in rail order then "Você" and your DMs with their faces),
+  query inside a title or folder, lower case, accents off, punctuation as spaces, every word in any order or the query
+  without separators, so "deco chat", "decochat" and "desktop deco" find "deco.chat desktop"; 12 at most, the same name
+  first, then names that start with it, then rail order; then "Você" and your DMs with their faces; a query not found
+  whole marks each of its words),
   Threads (· feita) and Nas conversas (the snippet in two lines, room › topic) from `GET /api/search?q=` as the person
   (the CLI's `search` tool without a person session), 250 ms after typing stops, 2+ characters; the query marked in
   brand/30; a spinner in the field while it searches; the web's empty lines, partial-results and error rows with
@@ -327,7 +340,10 @@ In this repo:
 - `src/panels.rs`: home (cube or grid on the rail; the web's HomeDesk: Caixa de entrada selected in the sidebar with
   /api/me's wait count, the ask box over Pra você / Menções / Tarefas with their counts, one card per item in the web's
   look (face, who, where, "· N mensagens", the red "new since your last visit" dot (eframe storage `home_visit`), when;
-  the text in one line with @mentions; ✓ on hover), ⋯ Mais ações with "Resolver todos os pedidos (n)", the item open on the right with
+  the text in one line with @mentions; ✓ on hover; one red badge per row, `Card::badge`: its messages or items when
+  more than one, else 1 when the conversation is unread for you, its tooltip saying both ("2 itens · Não lida pra
+  você"); Bia, Dec 2026: the web still draws two, data-inbox-count by the time and StateBadge on the preview line —
+  a deliberate difference until decocms/chat follows), ⋯ Mais ações with "Resolver todos os pedidos (n)", the item open on the right with
   "Abrir na sala" (open_room + its thread) and ✓ Ciente, the Undo toast; a click opens a card on the right, a double
   click or Enter goes to its room; j/k move, e resolves. Without a person session: the rooms with news and "Entrar
   para ver sua Inbox"), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
@@ -398,7 +414,8 @@ In this repo:
   room each at its latest conversation that isn't done (room + thread, main counts as one and is never done; a done or
   dismissed thread, by the Epic status in the rooms the app holds, unknown = not done, sends the tile to the room's
   most recent other conversation, else its chat); the room on screen is among them, drawn
-  selected. Clicking or switching among them never moves a tile; a room not in them takes the least recently used
+  selected. Each tile carries its room's marks exactly as the room's rail tile (`tile_marks`: the /api/me RoomRef
+  through `live_ui::rail_badges`: news pill, red waits count, call, ✻), so they show and clear together. Clicking or switching among them never moves a tile; a room not in them takes the least recently used
   slot, in place (eframe storage `active_convos_slots` + the recency list `active_convos`, account data; empty slots
   take recent rooms, then the rail's by activity). The tiles are extra: their rooms stay in their rail places. The
   pointer entering the tiles opens a panel on that frame (no delay, no fade; it closes 150 ms after the pointer leaves
@@ -475,6 +492,14 @@ In this repo:
   this branch's binary, since a shared CARGO_TARGET_DIR's may be another branch's).
 - `src/skeleton.rs`: a room never seen draws the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) while its socket
   connects: thread rows, the room's mark and name over "Carregando…", three message rows, doc lines; bars pulse (2 s).
+- Closing the room sidebar (main.rs `sidebar_toggle`, `sidebar_open`; web room-sidebar's layout-left IconButton): the
+  top bar's first button, a quiet ◧ (Untitled UI layout-left, the bar's 32 px ghost IconButton with its glyph at 60 % of
+  the muted ink until hovered; tooltip "Fechar barra lateral" / "Abrir barra lateral" with ⌘\ or Ctrl+\), or ⌘\
+  (Ctrl+\) anywhere in a room (the web's room sidebar has no shortcut; ⌘B is bold in the composer). It stays in the
+  bar's first slot open or closed, so it never moves under the pointer. The panel slides out to the left (egui's
+  `show_collapsible`, the DS float time, none with reduced motion) and the chat and doc take its width. Kept in eframe
+  storage (`sidebar_closed`, this computer's choice like the theme); the home keeps its own sidebar. `DECO_SIDEBAR=closed`
+  starts closed (screenshots); probes `sidebar_shortcut`, `sidebar_toggle_button`, `shot_sidebar_tip`.
 - Sidebar inbox (main.rs `sidebar`, `inbox_lines`, `inbox_row`; web room-sidebar/InboxList + InboxRow + inbox.ts): a
   bar of 26 pt chips "Pra você" / "Todas" / "Done" (Pra você and Done only with threads; the selected one inverted),
   then 🔍 (or "/") that opens "Buscar threads e mensagens" over the bar (it filters the rows by title and the chat's

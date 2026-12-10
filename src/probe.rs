@@ -169,6 +169,9 @@ impl Probe {
                 _ => None,
             },
             "doc_toggle_button" => at("doc_toggle").map(click),
+            // the room sidebar (main.rs `sidebar_toggle`): ⌘\ (Ctrl+\) closes it, the top bar's ◧ too
+            "sidebar_shortcut" => Some(key(Key::Backslash, command_mods())),
+            "sidebar_toggle_button" => at("sidebar_toggle").map(click),
             "thread_back_button" => at("thread_back").map(click),
             "messages_scroll" => messages.map(|m| wheel(m, vec2(0.0, 600.0))),
             // the wheel over the chat's side margins (outside the message column) scrolls it too
@@ -226,6 +229,8 @@ impl Probe {
             "shot_format_hints" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(4)].concat()),
             // the bar's first button hovered: its tooltip with the shortcut's keys
             "shot_format_tip" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(6), vec![Step::Hover("format_negrito")], wait(10)].concat()),
+            // the top bar's ◧ hovered: its tooltip with ⌘\
+            "shot_sidebar_tip" => Some([wait(30), vec![Step::Hover("sidebar_toggle")], wait(10)].concat()),
             "shot_format_bold" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(2), steps(key(Key::B, command_mods())), wait(4)].concat()),
             // the markdown shortcuts on a selection (mdkeys.rs), checked on the draft: ⌘B; ⌘⇧X, which egui-winit hands
             // over as a Cut with ⌘⇧ held; a URL pasted over the selection

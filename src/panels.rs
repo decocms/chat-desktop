@@ -1027,38 +1027,29 @@ impl App {
         if !checking {
             painter.galley(pos2(right - tg.size().x, l1 - tg.size().y / 2.0), tg.clone(), if fresh { p.foreground } else { p.muted_fg });
         }
-        // "3 mensagens" / "3 itens" as a red number beside the time (web data-inbox-count: every count is red)
-        let pill = (c.count > 1).then(|| {
-            let n = badge::label(c.count as u64);
-            let w = badge::measure(painter, &n, badge::SMALL);
-            (n, w)
-        });
-        let pw = pill.as_ref().map_or(0.0, |(_, w)| w + 6.0);
-        if let Some((n, w)) = &pill {
-            let cx = right - tw - w / 2.0;
-            let r = badge::paint(painter, pos2(cx, l1), n, badge::SMALL, None, p);
-            let n = c.count.to_string();
-            let words = if c.folded.is_empty() { trf("{n} mensagens", &[("n", &n)]) } else { trf("{n} itens", &[("n", &n)]) };
-            if !leaving && ui.rect_contains_pointer(r) {
-                ui.interact(r, egui::Id::new(("home_count", &c.key)), Sense::hover()).ds_tooltip(words);
-            }
-        }
         let title = match c.kind {
             Kind::Task | Kind::Thread => c.text.clone(),
             _ if !c.place.is_empty() => c.place.clone(),
             _ => c.room.clone(),
         };
         let tfont = if fresh { semibold(14.0) } else { FontId::proportional(14.0) };
-        let ng = line(title, tfont, p.foreground, right - x - tw - pw - 6.0);
+        let ng = line(title, tfont, p.foreground, right - x - tw - 6.0);
         painter.galley(pos2(x, l1 - ng.size().y / 2.0), ng, p.foreground);
         // second line: a thread's room · tasks, a task's room › thread, else "Who: what" (the text as the chat writes
-        // it: one line, @mentions in purple, yours bold); the red number at its end when the conversation is unread
-        // for you (web StateBadge)
-        let red = c.needs_you();
-        let bw = if red > 0 { badge::measure(painter, &badge::label(red), badge::SIZE) + 6.0 } else { 0.0 };
-        if red > 0 {
+        // it: one line, @mentions in purple, yours bold); the row's one red badge at its end (Card::badge: its
+        // messages or items, else 1 when the conversation is unread for you), its tooltip saying which. The web draws
+        // two (data-inbox-count by the time, StateBadge here); Bia asked for one.
+        let badge = c.badge();
+        let bw = badge.as_ref().map_or(0.0, |(n, _)| badge::measure(painter, &badge::label(*n), badge::SIZE) + 6.0);
+        if let Some((n, words)) = &badge {
             let w = bw - 6.0;
-            badge::paint(painter, pos2(right - w / 2.0, l2), &badge::label(red), badge::SIZE, None, p);
+            let r = badge::paint(painter, pos2(right - w / 2.0, l2), &badge::label(*n), badge::SIZE, None, p);
+            if i < 8 && !leaving {
+                self.hits.insert(format!("home_badge_{i}"), r);
+            }
+            if !leaving && ui.rect_contains_pointer(r) {
+                ui.interact(r, egui::Id::new(("home_count", &c.key)), Sense::hover()).ds_tooltip(words.clone());
+            }
         }
         let mut job = egui::text::LayoutJob { wrap: egui::text::TextWrapping::truncate_at_width((right - bw - x).max(8.0)), ..Default::default() };
         let plain = |job: &mut egui::text::LayoutJob, t: &str, size: f32, color: Color32| job.append(t, 0.0, egui::TextFormat::simple(FontId::proportional(size), color));

@@ -4,9 +4,9 @@
 //! room read with `room.get`, kept "here" with `room.here` every 30 s, its changed messages read with
 //! `messages.getMany`, every command sent with `room.command`. Protocol: docs/realtime.md.
 //! One thread polls the socket with a short read timeout and does the reads (in order: a read that started later lands
-//! later); commands and heartbeats go one after the other on a thread of their own. The room state is kept in the
-//! server's `state` shape and handed to the UI as the same `api::Room` that read_room fills, plus `Room::live`
-//! (receipts, acks, presence, paging).
+//! later); commands, composer sends and heartbeats go one after the other, each on a thread of its own. The room state
+//! is kept in the server's `state` shape and handed to the UI as the same `api::Room` that read_room fills, plus
+//! `Room::live` (receipts, acks, presence, paging).
 
 use crate::api::{Epic, Message, Prod, Room, RoomRef, Task};
 use crate::person::{Person, Socket};
@@ -836,6 +836,8 @@ pub enum Out {
     /// The person's full name (/api/me): the sidebar foot's.
     Name(String),
     Error(String),
+    /// A composer send (its client_id) left for the room: its HTTP call is in flight from now (outbox.rs `left`).
+    Left(String),
     /// The room's answer to a composer send (`msg` with a client_id): ok, or the room's error ("offline": never left).
     Sent(String, Result<(), String>),
     /// The open room refused you (`room.get` FORBIDDEN: not a member, or no such room). Its reads go on (backoff to
@@ -966,8 +968,8 @@ impl Live {
 pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        let (jobs, answers) = sender(person.clone());
-        let mut w = Worker::new(person, on, jobs, answers);
+        let (jobs, answers, left) = sender(person.clone());
+        let mut w = Worker::new(person, on, jobs, answers, left);
         loop {
             loop {
                 match rx.try_recv() {
@@ -1000,28 +1002,66 @@ struct Answer {
     out: anyhow::Result<Vec<Value>>,
 }
 
-/// Where commands and heartbeats go: two threads, each sending one after the other in the order asked (the web's
+/// Where commands and heartbeats go: three threads, each sending one after the other in the order asked (the web's
 /// chain), so a write never holds up the reads, and a slow `room.here` never holds up a post (nor a slow command the
-/// heartbeats: the room forgets a viewer 75 s after its last beat).
+/// heartbeats: the room forgets a viewer 75 s after its last beat). The composer's sends (`msg` with a client_id) have
+/// a lane of their own: a slow `thread.open`, `doc.get` or `older` never holds a message back.
 struct Jobs {
     commands: Sender<Job>,
+    sends: Sender<Job>,
     beats: Sender<Job>,
+}
+
+/// A composer send: the `msg` command with a client_id (outbox.rs), which goes on the sends' lane.
+fn composer_send(cmd: &Value) -> bool {
+    cmd["t"] == "msg" && cmd["client_id"].is_string()
 }
 
 impl Jobs {
     fn send(&self, j: Job) -> Result<(), ()> {
         match j {
             Job::Here { .. } => self.beats.send(j),
+            Job::Command { ref cmd, .. } if composer_send(cmd) => self.sends.send(j),
             Job::Command { .. } => self.commands.send(j),
         }
         .map_err(|_| ())
     }
 }
 
-fn sender(person: Person) -> (Jobs, Receiver<Answer>) {
+/// One lane of room commands: each sent in turn; a composer send says when it leaves (`left`, its client_id) and its
+/// failures (and a slow ok) go to the log with how long the call took.
+fn lane(rx: Receiver<Job>, mut p: Person, tx: Sender<Answer>, left: Sender<String>) {
+    std::thread::spawn(move || {
+        for job in rx {
+            let Job::Command { room, cmd, report } = job else { continue };
+            let method = cmd["t"].as_str().unwrap_or("").to_string();
+            let client_id = (method == "msg").then(|| cmd["client_id"].as_str().map(String::from)).flatten();
+            if let Some(c) = &client_id {
+                let _ = left.send(c.clone());
+            }
+            let t = Instant::now();
+            let out = p.command(&room, cmd);
+            if let Some(c) = &client_id {
+                let ms = t.elapsed().as_millis();
+                match &out {
+                    Err(e) => eprintln!("send: {room} {c}: failed after {ms} ms: {e:#}"),
+                    Ok(_) if t.elapsed() >= crate::outbox::SLOW_SEND => eprintln!("send: {room} {c}: ok after {ms} ms (slow)"),
+                    Ok(_) => {}
+                }
+            }
+            if tx.send(Answer { room, method, report, client_id, out }).is_err() {
+                return;
+            }
+        }
+    });
+}
+
+fn sender(person: Person) -> (Jobs, Receiver<Answer>, Receiver<String>) {
     let (commands, rx) = channel::<Job>();
+    let (sends, sends_rx) = channel::<Job>();
     let (beats, beat_rx) = channel::<Job>();
     let (tx, answers) = channel();
+    let (left_tx, left) = channel();
     let mut p = person.clone();
     std::thread::spawn(move || {
         for job in beat_rx {
@@ -1039,19 +1079,9 @@ fn sender(person: Person) -> (Jobs, Receiver<Answer>) {
             }
         }
     });
-    let mut p = person;
-    std::thread::spawn(move || {
-        for job in rx {
-            let Job::Command { room, cmd, report } = job else { continue };
-            let method = cmd["t"].as_str().unwrap_or("").to_string();
-            let client_id = (method == "msg").then(|| cmd["client_id"].as_str().map(String::from)).flatten();
-            let out = p.command(&room, cmd);
-            if tx.send(Answer { room, method, report, client_id, out }).is_err() {
-                return;
-            }
-        }
-    });
-    (Jobs { commands, beats }, answers)
+    lane(sends_rx, person.clone(), tx.clone(), left_tx.clone());
+    lane(rx, person, tx, left_tx);
+    (Jobs { commands, sends, beats }, answers, left)
 }
 
 /// `/realtime` and its reconnect schedule: backoff 1 s doubling to 30 s, reset by any frame.
@@ -1247,6 +1277,8 @@ struct Worker<F> {
     seq: Option<u64>,
     jobs: Jobs,
     answers: Receiver<Answer>,
+    /// Composer sends whose call just left (their client_id): the UI starts their deadline then (outbox.rs `left`).
+    left: Receiver<String>,
     room: Option<View>,
     /// /api/me's books, and the newest message seen per room while it was open (the web's local `seen`).
     books: Vec<Value>,
@@ -1283,9 +1315,9 @@ struct Worker<F> {
 const CALL_EVERY: Duration = Duration::from_secs(30);
 
 impl<F: Fn(Out)> Worker<F> {
-    fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>) -> Self {
+    fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>, left: Receiver<String>) -> Self {
         let logins = person.logins();
-        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
+        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
     }
 
     fn job(&self, j: Job) {
@@ -1361,7 +1393,7 @@ impl<F: Fn(Out)> Worker<F> {
                 Some(v) => self.job(Job::Command { room: v.id.clone(), cmd, report: true }),
                 None if self.person.expired() => (self.on)(Out::Expired(true)), // the composer's bar asks to log in
                 // a composer send that never left: the unsent row says "Não enviada" (the web's "offline")
-                None if cmd["t"] == "msg" && cmd["client_id"].is_string() => {
+                None if composer_send(&cmd) => {
                     (self.on)(Out::Sent(cmd["client_id"].as_str().unwrap_or_default().into(), Err("offline".into())))
                 }
                 // ponytail: no queue while the room is not read yet (the web's also refuses); say so and let the person retry.
@@ -1481,6 +1513,9 @@ impl<F: Fn(Out)> Worker<F> {
     /// Commands answered: the events the room sent this app alone go into its room, then the UI hears.
     fn answers(&mut self) -> bool {
         let mut changed = false;
+        while let Ok(c) = self.left.try_recv() {
+            (self.on)(Out::Left(c));
+        }
         while let Ok(a) = self.answers.try_recv() {
             // a composer send: ok, the room's refusal (its message), or "offline" (it never left: the session is over)
             // / "network" (the answer was lost: it may have landed), as the web's outbox codes

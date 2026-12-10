@@ -102,14 +102,51 @@ impl Search {
     }
 }
 
-/// The web's roomMatches: the folded query inside the folded title or folder.
-fn matches(title: &str, folder: &str, q: &str) -> bool {
-    let f = crate::composer::fold;
-    let q = f(q.trim());
-    q.is_empty() || f(title).contains(&q) || f(folder).contains(&q)
+/// Lower case, accents off (inbox::fold), and every run of punctuation or spaces as one space: "deco.chat desktop"
+/// and "Deco chat — Desktop" both read "deco chat desktop".
+fn words(s: &str) -> String {
+    let f: String = crate::inbox::fold(s).chars().map(|c| if c.is_alphanumeric() { c } else { ' ' }).collect();
+    f.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The web's `parts`: the query (2+ characters) in `text`, case-insensitive, as (piece, hit).
+/// `words` without the spaces: "deco.chat" and "decochat" meet here.
+fn compact(w: &str) -> String {
+    w.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// A room for the query: the whole query in the title or folder with punctuation as spaces ("deco chat" finds
+/// "deco.chat desktop"), every word of the query somewhere in them in any order ("desktop deco"), or the query
+/// without its separators inside them without theirs ("decochat"). Lower case, accents off ("reuniao" → "Reunião").
+fn matches(title: &str, folder: &str, q: &str) -> bool {
+    let q = words(q);
+    if q.is_empty() {
+        return true;
+    }
+    let (t, f) = (words(title), words(folder));
+    let both = format!("{t} {f}");
+    let cq = compact(&q);
+    both.contains(&q) || q.split(' ').all(|w| both.contains(w)) || compact(&t).contains(&cq) || compact(&f).contains(&cq)
+}
+
+/// How well a room's title answers the query, lower first: the same name, then a name that starts with it, then the
+/// rest (each in rail order, the sort is stable).
+fn rank(title: &str, q: &str) -> u8 {
+    let (t, q) = (words(title), words(q));
+    if q.is_empty() {
+        return 2;
+    }
+    let (ct, cq) = (compact(&t), compact(&q));
+    if t == q || ct == cq {
+        0
+    } else if t.starts_with(&q) || ct.starts_with(&cq) {
+        1
+    } else {
+        2
+    }
+}
+
+/// The web's `parts`: the query (2+ characters) in `text`, case-insensitive, as (piece, hit). When the whole query
+/// is not there, each of its words (2+ characters) is marked, so "deco chat" marks both in "deco.chat desktop".
 pub(crate) fn parts(text: &str, query: &str) -> Vec<(String, bool)> {
     let q = query.trim();
     if q.chars().count() < 2 {
@@ -117,20 +154,27 @@ pub(crate) fn parts(text: &str, query: &str) -> Vec<(String, bool)> {
     }
     // lowercased char by char, each char's start in both strings: a letter whose lowercase is longer or shorter
     // ("İ", "ẞ") moves the offsets, so a hit maps back to whole chars of the original
-    let lq = q.to_lowercase();
     let (mut lt, mut starts) = (String::new(), vec![]);
     for (i, c) in text.char_indices() {
         starts.push((lt.len(), i));
         lt.extend(c.to_lowercase());
     }
     starts.push((lt.len(), text.len()));
+    let lq = q.to_lowercase();
+    let needles: Vec<String> = if lt.contains(&lq) {
+        vec![lq]
+    } else {
+        lq.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 2).map(String::from).collect()
+    };
     let start_of = |at: usize| starts.iter().rev().find(|s| s.0 <= at).map_or(0, |s| s.1);
     let end_of = |at: usize| starts.iter().find(|s| s.0 >= at).map_or(text.len(), |s| s.1);
+    // the next hit of any needle at or after `at`: the earliest, the longest there
+    let next = |at: usize| needles.iter().filter_map(|n| lt[at..].find(n.as_str()).map(|i| (at + i, n.len()))).min_by_key(|&(i, l)| (i, std::cmp::Reverse(l)));
     let mut out = vec![];
     let (mut at, mut done) = (0, 0); // in lt, in text
-    while let Some(i) = lt[at..].find(&lq) {
-        let (a, b) = (start_of(at + i).max(done), end_of(at + i + lq.len()));
-        at += i + lq.len();
+    while let Some((i, len)) = next(at) {
+        let (a, b) = (start_of(i).max(done), end_of(i + len));
+        at = i + len;
         if b <= a {
             continue;
         }
@@ -183,6 +227,7 @@ impl App {
             .filter(|r| r.room_id != self.own_dm && matches(&r.title, &r.folder, q))
             .map(|r| Row { group: Group::Rooms, title: r.title.clone(), detail: r.folder.clone(), target: Target::Room(r.room_id.clone()), person: None })
             .collect();
+        rooms.sort_by_key(|r| rank(&r.title, q));
         let own = (!self.own_dm.is_empty()).then(|| (tr("Você").to_string(), self.own_dm.clone(), self.me.clone()));
         let dms = own.into_iter().chain(self.dms.iter().map(|(r, email)| (r.title.clone(), r.room_id.clone(), email.clone())));
         rooms.extend(dms.filter(|(t, _, _)| matches(t, "", q)).map(|(title, id, email)| Row { group: Group::Dms, title, detail: String::new(), target: Target::Room(id), person: Some(email) }));
@@ -464,8 +509,31 @@ mod tests {
         assert!(matches("Sala de bench", "", "sala de BENCH"));
         assert!(matches("Paridade do desktop", "", "parid"));
         assert!(matches("Projeto", "clientes/acme", "acme"));
-        assert!(!matches("Sala de bench", "", "sala bench"), "the web folds the whole query, not word by word");
+        assert!(matches("Sala de bench", "", "sala bench"), "word by word, not the whole query");
         assert!(matches("Ação", "", "acao"));
+        assert!(!matches("Sala de bench", "", "sala bancada"));
+        assert!(!matches("Projeto", "clientes/acme", "beta"));
+    }
+
+    #[test]
+    fn punctuation_reads_as_space_and_words_in_any_order() {
+        let room = "deco.chat desktop";
+        for q in ["deco chat", "decochat", "deco.chat", "desktop deco", "Deco Chat", "deco-chat", "deco_chat desk", "chat desk", "  deco   chat  "] {
+            assert!(matches(room, "", q), "{q:?} finds {room:?}");
+        }
+        assert!(!matches(room, "", "deco web"));
+        assert!(matches("Reunião semanal", "", "reuniao"));
+        assert!(matches("reuniao", "", "Reunião"));
+        assert!(matches("Projeto", "clientes/acme", "acme projeto"), "the words may be in the title and the folder");
+        assert!(matches("deco.chat/desktop", "", "deco chat desktop"));
+    }
+
+    #[test]
+    fn the_same_name_then_names_that_start_with_it() {
+        let titles = ["deco.chat desktop", "Time deco chat", "deco chat", "decochat web", "Outra"];
+        let mut v: Vec<&str> = titles.iter().copied().filter(|t| matches(t, "", "deco chat")).collect();
+        v.sort_by_key(|t| rank(t, "deco chat"));
+        assert_eq!(v, ["deco chat", "deco.chat desktop", "decochat web", "Time deco chat"]);
     }
 
     #[test]
@@ -476,6 +544,9 @@ mod tests {
         assert_eq!(parts("İẞab", "ab"), vec![("İẞ".into(), false), ("ab".into(), true)]);
         assert_eq!(parts("ßa", "ßa"), vec![("ßa".into(), true)]);
         assert_eq!(parts("xİy", "i̇y"), vec![("x".into(), false), ("İy".into(), true)]);
+        // not the whole query: each of its words
+        assert_eq!(parts("deco.chat desktop", "deco chat"), vec![("deco".into(), true), (".".into(), false), ("chat".into(), true), (" desktop".into(), false)]);
+        assert_eq!(parts("deco.chat desktop", "deco.chat"), vec![("deco.chat".into(), true), (" desktop".into(), false)]);
     }
 
     #[test]
