@@ -867,6 +867,11 @@ const TABLE: &[(&str, &str)] = &[
     ("Pular tour", "Skip tour"),
     ("Abrir o guia", "Open the guide"),
     ("Ver o tour", "Show the tour"),
+    // the Edit menu (mac.rs edit_menu_start; Editar, Desfazer and Copiar are above)
+    ("Refazer", "Redo"),
+    ("Recortar", "Cut"),
+    ("Colar", "Paste"),
+    ("Selecionar tudo", "Select All"),
 ];
 
 pub fn english() -> bool {
