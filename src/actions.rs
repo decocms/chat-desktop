@@ -39,7 +39,7 @@ pub fn toolbar_place(row: Rect, list: Rect, anchor: egui::Pos2) -> Option<egui::
 }
 
 /// The room commands this module sends (an answer to one of them counts as done).
-pub const WRITES: [&str; 14] = ["msg", "react", "msg.edit", "msg.delete", "epic", "epic.del", "task.toggle", "task.add", "task.rename", "task.assign", "epic.status", "vote", "poll.close", "poll.create"];
+pub const WRITES: [&str; 15] = ["msg", "react", "msg.edit", "msg.delete", "epic", "epic.del", "task.toggle", "task.add", "task.rename", "task.assign", "epic.status", "epic.pin", "vote", "poll.close", "poll.create"];
 
 /// The open "Histórico da mensagem": its message, the last `history` answer when it asked (it shows only a newer one,
 /// never a list cached from before an edit) and when it asked (no answer in `HISTORY_WAIT`: the failure text).
@@ -1028,6 +1028,12 @@ impl App {
             }
             Rename(id, title) => self.act("task.rename", json!({"id": id, "title": title}), None),
             Assign(id, owner) => self.act("task.assign", json!({"id": id, "owner": owner}), None),
+            Pin(pinned) => {
+                if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
+                    e.pinned = pinned;
+                }
+                self.act("epic.pin", json!({"id": epic, "pinned": pinned}), None);
+            }
         }
     }
 
