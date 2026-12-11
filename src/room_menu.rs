@@ -820,15 +820,16 @@ mod tests {
 
     #[test]
     fn a_server_without_the_route_is_not_a_delete() {
-        // before decocms/chat#1147 is deployed: no such route (404 / 405), or a page that answers 200
-        let not_yet = Err("Este servidor ainda não apaga salas.".to_string());
+        // before decocms/chat#1147 is deployed: no such route (404 / 405), or a page that answers 200 (our lines in
+        // the run's language: tr)
+        let not_yet = Err(tr("Este servidor ainda não apaga salas.").to_string());
         assert_eq!(delete_answer(404, &json!({"error": "not found"})), not_yet);
         assert_eq!(delete_answer(404, &Value::Null), not_yet);
         assert_eq!(delete_answer(405, &Value::Null), not_yet);
         assert_eq!(delete_answer(200, &Value::Null), not_yet, "200 without the route's {{ok: true}}");
         assert_eq!(delete_answer(200, &json!({"ok": true})), Ok(()));
-        assert_eq!(delete_answer(403, &Value::Null), Err("Só o dono da sala pode apagar a sala.".into()), "the server's words, else ours");
-        assert_eq!(delete_answer(400, &json!({})), Err("Uma conversa não pode ser apagada, só arquivada.".into()));
+        assert_eq!(delete_answer(403, &Value::Null), Err(tr("Só o dono da sala pode apagar a sala.").to_string()), "the server's words, else ours");
+        assert_eq!(delete_answer(400, &json!({})), Err(tr("Uma conversa não pode ser apagada, só arquivada.").to_string()));
         assert_eq!(delete_answer(500, &json!({"error": "boom"})), Err("boom".into()));
     }
 
