@@ -154,6 +154,11 @@ pub fn delete_room(pe: &mut crate::person::Person, id: &str) -> anyhow::Result<V
     delete_answer(status, &body).map(|()| json!({})).map_err(anyhow::Error::msg)
 }
 
+/// The writes whose answers `room_wrote` takes (panels.rs nav_frame hands them over).
+pub fn answers(kind: &str) -> bool {
+    matches!(kind, "room_read" | "room_tint" | "room_favorite" | "room_icon" | "room_title") || drops_room(kind)
+}
+
 /// Writes after which the room is off your rail (archived, left, deleted for everyone).
 pub fn drops_room(kind: &str) -> bool {
     matches!(kind, "room_archive" | "room_leave" | "room_delete")
@@ -818,6 +823,8 @@ mod tests {
     fn a_deleted_room_leaves_the_rail_like_an_archived_one() {
         assert!(drops_room("room_delete") && drops_room("room_archive") && drops_room("room_leave"));
         assert!(!drops_room("room_title") && !drops_room("room_tint"));
+        assert!(answers("room_delete") && answers("room_leave") && answers("room_title"), "its answer reaches room_wrote");
+        assert!(!answers("rail") && !answers("guide"));
         let r = |id: &str| RoomRef { room_id: id.into(), ..Default::default() };
         let (mut rooms, mut dms) = (vec![r("r1"), r("r2")], vec![(r("dm1"), "bia@x.test".to_string())]);
         let mut groups = vec![crate::groups::Group { room: r("r1"), others: vec![] }];
