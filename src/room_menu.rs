@@ -46,6 +46,8 @@ pub struct RoomMenuUi {
     /// Stars clicked that /api/me doesn't show yet (web rooms/session `starred`): room → on. The star shows them at
     /// once; /api/me agreeing drops them (`settle_stars`), a refusal drops them all (the star goes back).
     pub stars: HashMap<String, bool>,
+    /// Rooms deleted for everyone from here ("Apagar sala"): a late read of one is dropped (main.rs `Ev::Room`).
+    pub deleted: HashSet<String>,
 }
 
 impl RoomMenuUi {
@@ -151,7 +153,7 @@ pub fn delete_answer(status: u16, body: &Value) -> Result<(), String> {
 /// "Apagar sala" as the person: the request and what its answer means.
 pub fn delete_room(pe: &mut crate::person::Person, id: &str) -> anyhow::Result<Value> {
     let (status, body) = pe.api_delete_status(&delete_path(id))?;
-    delete_answer(status, &body).map(|()| json!({})).map_err(anyhow::Error::msg)
+    delete_answer(status, &body).map(|()| json!({ "id": id })).map_err(anyhow::Error::msg)
 }
 
 /// The writes whose answers `room_wrote` takes (panels.rs nav_frame hands them over).
@@ -162,6 +164,12 @@ pub fn answers(kind: &str) -> bool {
 /// Writes after which the room is off your rail (archived, left, deleted for everyone).
 pub fn drops_room(kind: &str) -> bool {
     matches!(kind, "room_archive" | "room_leave" | "room_delete")
+}
+
+/// The room a write that drops one acted on: the id its closure answered with (`{id}`), so a dialog closed or
+/// replaced while the write was on its way never decides which room goes.
+pub fn written_room(r: &Result<Value, String>) -> Option<String> {
+    r.as_ref().ok()?["id"].as_str().filter(|id| !id.is_empty()).map(String::from)
 }
 
 /// A room gone from your rail: out of the rooms, the DMs and the groups.
@@ -417,9 +425,13 @@ impl App {
             }
         }
         if ok {
+            let written = written_room(&r);
             if kind == "room_title" || drops_room(kind) {
-                let gone = self.room_menu.dialog.take().map(|d| d.id().to_string());
-                if let (Some(id), true) = (gone, drops_room(kind)) {
+                // the dialog closes only when it is still the one of the room written
+                let mine = self.room_menu.dialog.as_ref().is_some_and(|d| written.as_deref().is_none_or(|w| d.id() == w));
+                let shown = if mine { self.room_menu.dialog.take().map(|d| d.id().to_string()) } else { None };
+                let gone = if drops_room(kind) { written.or(shown) } else { None };
+                if let Some(id) = gone {
                     // archived, left or deleted: off the rail now; the open room goes home
                     drop_room(&mut self.rooms, &mut self.dms, &mut self.groups, &id);
                     let open = self.room_id.as_deref() == Some(id.as_str());
@@ -429,6 +441,7 @@ impl App {
                     self.forget_room(&id);
                     if kind == "room_delete" {
                         // deleted for everyone: nothing of it stays on this computer (cache, switcher)
+                        self.room_menu.deleted.insert(id.clone());
                         self.cache.forget(&id);
                         self.switcher.mru.retain(|r| *r != id);
                         if open && self.room.as_ref().is_some_and(|r| r.room_id == id) {
@@ -622,7 +635,7 @@ impl App {
                 let (rect, fire) = confirm(self, ctx, "room_archive", &title, help, tr("Arquivar"), busy, error, &mut close, p);
                 if fire {
                     let room = id.clone();
-                    self.person_write("room_archive", room.clone(), move |pe| pe.api_post(&format!("/api/books/{room}/archive"), json!({"archived": true})));
+                    self.person_write("room_archive", room.clone(), move |pe| pe.api_post(&format!("/api/books/{room}/archive"), json!({"archived": true})).map(|_| json!({ "id": room })));
                 }
                 rect
             }
@@ -630,7 +643,7 @@ impl App {
                 let (rect, fire) = confirm(self, ctx, "room_leave", tr("Sair da sala?"), tr("Você deixa de ver a sala e de receber avisos dela. Pra voltar, alguém precisa te convidar de novo."), tr("Sair"), busy, error, &mut close, p);
                 if fire {
                     let room = id.clone();
-                    self.person_write("room_leave", room.clone(), move |pe| pe.api_post(&format!("/api/books/{room}/leave"), json!({})));
+                    self.person_write("room_leave", room.clone(), move |pe| pe.api_post(&format!("/api/books/{room}/leave"), json!({})).map(|_| json!({ "id": room })));
                 }
                 rect
             }
@@ -796,7 +809,7 @@ mod tests {
             _ => (404, json!({"error": "not found"})),
         }));
         let mut pe = crate::person::Person::for_test(&srv.base, "tok-del");
-        assert_eq!(delete_room(&mut pe, "r1").unwrap(), json!({}));
+        assert_eq!(delete_room(&mut pe, "r1").unwrap(), json!({"id": "r1"}));
         let reqs = srv.reqs();
         assert_eq!((reqs[0].method.as_str(), reqs[0].path.as_str(), reqs[0].auth.as_str()), ("DELETE", "/api/books/r1", "Bearer tok-del"));
         assert_eq!(delete_room(&mut pe, "theirs").unwrap_err().to_string(), "Só o dono da sala pode apagar a sala.");
@@ -825,6 +838,10 @@ mod tests {
         assert!(!drops_room("room_title") && !drops_room("room_tint"));
         assert!(answers("room_delete") && answers("room_leave") && answers("room_title"), "its answer reaches room_wrote");
         assert!(!answers("rail") && !answers("guide"));
+        // the room that goes is the one written, whatever dialog is open when the answer comes
+        assert_eq!(written_room(&Ok(json!({"id": "r1"}))).as_deref(), Some("r1"));
+        assert_eq!(written_room(&Ok(json!({}))), None);
+        assert_eq!(written_room(&Err("x".into())), None);
         let r = |id: &str| RoomRef { room_id: id.into(), ..Default::default() };
         let (mut rooms, mut dms) = (vec![r("r1"), r("r2")], vec![(r("dm1"), "bia@x.test".to_string())]);
         let mut groups = vec![crate::groups::Group { room: r("r1"), others: vec![] }];

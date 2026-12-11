@@ -1905,6 +1905,8 @@ impl App {
                 }
                 // `DECO_SKELETON=1`: never take the room (screenshots of the skeleton)
                 Ev::Room(_) if std::env::var_os("DECO_SKELETON").is_some() => {}
+                // a room you deleted ("Apagar sala"): a read already on its way doesn't bring it back (screen, disk cache)
+                Ev::Room(r) if self.room_menu.deleted.contains(&r.room_id) => {}
                 Ev::Work(r) => {
                     // the item's room at the item's thread (an answer for the thread asked before is not it)
                     let asked = self.work.at.as_ref().is_some_and(|(b, t)| *b == r.room_id && r.live.as_ref().is_some_and(|l| l.thread == *t));
