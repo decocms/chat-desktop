@@ -177,12 +177,6 @@ pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
 }
 
 impl Footer {
-    /// Only faces (no ack line): with no reaction either, the row hangs in the gap under the message and takes no
-    /// height (web Message.svelte `facesOnly`).
-    pub fn faces_only(&self) -> bool {
-        self.statuses.is_empty() && !(self.readers.is_empty() && self.passed.is_empty())
-    }
-
     /// One face per reader, then per agent that passed and isn't a reader: (email, the agent's kind or None for a person).
     fn faces(&self) -> Vec<(String, Option<String>)> {
         let mut faces: Vec<(String, Option<String>)> = self.readers.iter().map(|(r, _)| (r.email.clone(), (!r.person).then(|| r.kind.clone().unwrap_or_else(|| r.who.clone())))).collect();

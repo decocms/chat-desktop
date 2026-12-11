@@ -25,16 +25,10 @@ pub fn is_presence(m: &Message) -> bool {
 }
 
 /// The space above a presence line (web Chat.svelte `data-presence-line`): mt-3; none right under another presence
-/// line, so lines in a row sit together; mt-6 when the faces of the message above hang in the gap. Under a day
+/// line, so lines in a row sit together. Under a day
 /// divider its my-3 collapses into the mt-3.
-pub fn presence_above(after_presence: bool, prev_faces: bool) -> f32 {
-    if prev_faces {
-        24.0
-    } else if after_presence {
-        0.0
-    } else {
-        12.0
-    }
+pub fn presence_above(after_presence: bool) -> f32 {
+    if after_presence { 0.0 } else { 12.0 }
 }
 
 /// How many presence lines in a row fold into one line (Rafael, 2026-12-07: an agent that restarts its listener all day
@@ -268,10 +262,8 @@ mod tests {
         // one line per event (web: no fold), never a hidden notice
         assert_eq!(ids, vec![vec![1], vec![2], vec![3], vec![4]]);
         assert!(rows.iter().all(|r| r.hidden.is_empty()));
-        assert_eq!(presence_above(false, false), 12.0);
-        assert_eq!(presence_above(true, false), 0.0);
-        assert_eq!(presence_above(true, true), 24.0);
-        assert_eq!(presence_above(false, true), 24.0);
+        assert_eq!(presence_above(false), 12.0);
+        assert_eq!(presence_above(true), 0.0);
     }
 
     fn runs_of(list: &[Message]) -> Vec<(usize, usize)> {
