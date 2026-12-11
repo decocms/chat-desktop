@@ -2798,6 +2798,7 @@ struct Item<'a> {
     time: Option<String>,
     strong: bool,
     muted: bool,
+    /// A done thread: the ✓ on the last line, and the face at 45% (`DONE_FACE_OPACITY`).
     done: bool,
     /// The last line: who (None: the other person of a DM, the text alone) and its text.
     preview: Option<(Option<&'a LastWho>, &'a str)>,
@@ -2810,6 +2811,9 @@ struct Item<'a> {
     /// A DM whose notifications are quiet (mute.rs): the crossed-out bell after its name (and `muted`).
     quiet: bool,
 }
+
+/// A done thread's face in its inbox row (web InboxRow.svelte `opacity-45`).
+const DONE_FACE_OPACITY: f32 = 0.45;
 
 /// InboxRow: `px-3 py-2.5 gap-2.5`, a 32 px face (`face` paints it), the title (14/20, 500; 600 when strong) and its
 /// time (12), the last line (14, muted, "Name:" and "✓✓ Você:" at 500 in the same muted ink, as WhatsApp), the signal at its end
@@ -2830,7 +2834,12 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
     // the parity check's regions (bench/parity.checks.ts): the row (web [data-inbox-row]), its face, time, title, preview
     parity::mark(ui, "sidebar.row", row);
     parity::mark(ui, "sidebar.row.face", egui::Rect::from_min_size(pos2(x0, top), Vec2::splat(32.0)));
-    face(ui.painter(), egui::Rect::from_min_size(pos2(x0, top), Vec2::splat(32.0)));
+    // a done thread: the face of whoever opened it at 45% (web `opacity-45`, room f94aedb83899); only the face
+    let mut face_painter = ui.painter().clone();
+    if it.done {
+        face_painter.multiply_opacity(DONE_FACE_OPACITY);
+    }
+    face(&face_painter, egui::Rect::from_min_size(pos2(x0, top), Vec2::splat(32.0)));
     let tx = x0 + 42.0;
     // the title line: h-5, the time at its end
     let mut tend = x1;
@@ -8114,6 +8123,47 @@ mod tests {
         assert_eq!(t(json!({"kind": "app", "ref": "room/gastos"})), PinTarget::App(None, "gastos".into()));
         assert!(matches!(t(json!({"kind": "file", "ref": "f1"})), PinTarget::File(f) if f["name"] == "a.md"));
         assert_eq!(t(json!({"kind": "file", "ref": "gone"})), PinTarget::None);
+    }
+
+    /// A done thread's face is at 45% (web InboxRow.svelte `opacity-45`, room f94aedb83899); an open thread's face,
+    /// the title and the rest of the row are not.
+    #[test]
+    fn a_done_threads_face_is_at_45_percent() {
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        let face_alpha = |done: bool| {
+            let it = super::Item {
+                title: "T",
+                time: None,
+                strong: false,
+                muted: done,
+                done,
+                preview: None,
+                signal: super::Signal::None,
+                count: super::Count::None,
+                selected: false,
+                action: false,
+                quiet: false,
+            };
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                super::inbox_item(ui, &it, |painter, r| {
+                    painter.rect_filled(r, 0.0, egui::Color32::from_rgb(255, 0, 0));
+                }, &theme::LIGHT);
+            });
+            out.textures_delta.clear();
+            let fills: Vec<egui::Color32> = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Rect(r) if r.rect.size() == egui::vec2(32.0, 32.0) => Some(r.fill),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(fills.len(), 1, "one face");
+            fills[0].a()
+        };
+        assert_eq!(face_alpha(false), 255);
+        assert_eq!(face_alpha(true), (0.45_f32 * 255.0).round() as u8);
     }
 
     #[test]
