@@ -3,9 +3,10 @@
 //! cube, in one block with it (a facet of the inbox), 3 tiles keep the conversations (room + thread; a room's main
 //! chat is one), one per room in stable slots (the room on screen among them; a new room takes the least recently used
 //! slot in place, so nothing moves under a click); hovering them opens, on that frame, a panel over the sidebar
-//! (⌘K's surface with a soft shadow, its left edge a little inside the rail, level with the block's top and as far from the window's foot) with
-//! up to 30 conversations (several threads of a room are fine there), each with its latest line (one line, as the
-//! thread rows), who wrote it and when. Data is what the app already holds (the open room, the rooms kept in memory by rooms.rs, warm
+//! (⌘K's surface with a soft shadow, its left edge a little inside the rail, level with the block's top, as tall as its
+//! rows and at most as far from the window's foot, scrolling past that) with up to 30 conversations (several threads of
+//! a room are fine there), each with its room's icon (a thread: who opened it at the icon's bottom right; an agent at
+//! work: the rail's ✻ at its bottom left), its latest line (one line, as the thread rows), who wrote it and when. Data is what the app already holds (the open room, the rooms kept in memory by rooms.rs, warm
 //! peeks included, /api/me's rail): no fetch of its own. `DECO_ACTIVE_CONVOS=hover` holds the panel open (screenshots).
 
 use crate::App;
@@ -98,6 +99,9 @@ struct Row {
     /// Who, the line (one paragraph, Markdown stripped), when (ms).
     last: Option<(String, String, i64)>,
     working: bool,
+    /// Who opened the thread (an email, as the sidebar's thread row shows them); none for a room's chat or a room not
+    /// in memory.
+    face: Option<String>,
     /// The tile's marks: its room's, as the rail's own tile for that room draws them (`tile_marks`).
     marks: crate::api::RoomRef,
 }
@@ -219,12 +223,14 @@ impl App {
                 let working = rr.is_some_and(|r| r.busy_until > now)
                     && (main || room.and_then(|r| r.epics.iter().find(|e| e.id == place.1)).is_some_and(|e| e.status == "doing"));
                 let rail = self.rooms.iter().find(|r| r.room_id == place.0);
+                let face = room.and_then(|r| opener(r, &place.1));
                 Row {
                     title,
                     room_title,
                     icon: rr.and_then(|r| r.icon),
                     last,
                     working,
+                    face,
                     marks: tile_marks(rail, unread, working),
                     place,
                 }
@@ -343,13 +349,16 @@ impl App {
         let rows = self.rows_of(order);
         let now = live_ui::now_ms();
         let mut go = None;
-        // over the sidebar from a little inside the rail, level with the block's top, down to as far from the window's
-        // foot as its top is from the window's top (the list scrolls past that)
+        // over the sidebar from a little inside the rail, level with the block's top, as tall as its rows, at most down
+        // to as far from the window's foot as its top is from the window's top (the list scrolls past that)
         let at = pos2(x, block.top());
         let screen = ctx.content_rect();
         let pad = 6.0;
-        let tall = list_height(screen, at.y, pad);
+        let tall = rows_height(rows.len()).min(list_height(screen, at.y, pad));
         let dark = ds::is_dark(ctx);
+        let still = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some();
+        let star = if still { 0.0 } else { (t % 1.0) as f32 };
+        let mut turning = false;
         let area = egui::Area::new(egui::Id::new("convos_panel")).order(egui::Order::Foreground).fixed_pos(at).fade_in(false).show(ctx, |ui| {
             // its shadow, under the frame once its size is known
             let under = ui.painter().add(egui::Shape::Noop);
@@ -362,15 +371,31 @@ impl App {
                     let (h, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
                     ui.painter().text(pos2(h.left() + 8.0, h.top() + 14.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas ativas"), ds::font(12.0, ds::weight::REGULAR), p.muted_fg);
                     egui::ScrollArea::vertical().id_salt("convos_scroll").min_scrolled_height(tall).max_height(tall).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                    ui.spacing_mut().item_spacing = vec2(0.0, GAP);
                     for (i, r) in rows.iter().enumerate() {
-                        let (cell, resp) = ui.allocate_exact_size(vec2(w, 52.0), Sense::click());
+                        let (cell, resp) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::click());
                         // ⌘K's highlighted row
-                        if resp.hovered() || hot == Some(&r.place) {
+                        let lit = resp.hovered() || hot == Some(&r.place);
+                        if lit {
                             ui.painter().rect_filled(cell, radius::LG, p.accent);
                         }
+                        // the surface under the icon's corner marks (their ring)
+                        let under = if lit { p.accent } else { p.card };
                         let tile = Rect::from_min_size(cell.min + vec2(8.0, 12.0), Vec2::splat(28.0));
                         crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.room_title, radius::MD, r.icon.map(|v| (r.place.0.as_str(), v)));
+                        // a thread: who opened it, at the icon's bottom right, ringed as a group face's second face
+                        if let Some(face) = &r.face {
+                            let f = Rect::from_center_size(tile.max - vec2(3.0, 3.0), Vec2::splat(FACE));
+                            ui.painter().circle_filled(f.center(), FACE / 2.0 + 2.0, under);
+                            crate::avatar::paint(ui.ctx(), ui.painter(), f, face);
+                            self.hits.insert(format!("convos_face_{i}"), f);
+                        }
+                        // an agent at work: the rail's turning ✻ at its bottom left
+                        if r.working {
+                            let b = live_ui::busy_star(ui.painter(), tile, star, under, p);
+                            self.hits.insert(format!("convos_busy_{i}"), b);
+                            turning = true;
+                        }
                         let x = tile.right() + 10.0;
                         // line 1: the thread, its room (when it is a thread), when
                         let when = r.last.as_ref().filter(|l| l.2 > 0).map(|l| crate::short_ago(l.2, now)).unwrap_or_default();
@@ -385,8 +410,8 @@ impl App {
                         let g = ui.painter().layout_job(job);
                         ui.painter().galley(pos2(x, cell.top() + 8.0), g, p.foreground);
                         ui.painter().galley(pos2(wx, cell.top() + 10.0), wg, p.muted_fg);
-                        // line 2: who: the latest line, or the agent at work
-                        let g = ui.painter().layout_job(last_line(r.working, r.last.as_ref(), cell.right() - 8.0 - x, p));
+                        // line 2: who: the latest line
+                        let g = ui.painter().layout_job(last_line(r.last.as_ref(), cell.right() - 8.0 - x, p));
                         ui.painter().galley(pos2(x, cell.top() + 28.0), g, p.foreground);
                         self.hits.insert(format!("convos_row_{i}"), cell);
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -397,6 +422,9 @@ impl App {
                 });
             ui.painter().set(under, egui::Shape::Vec(elevation::outer(framed.response.rect, radius::SURFACE, &shadow(dark))));
         });
+        if turning && !still {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
         let rect = area.response.rect;
         self.hits.insert("convos_panel".into(), rect);
         shut |= go.is_some() || (esc && !held);
@@ -417,19 +445,34 @@ fn shadow(dark: bool) -> Vec<Css> {
     elevation::glass_panel(dark).into_iter().chain(elevation::SHADOW_LG).collect()
 }
 
-/// The panel's list height when the panel starts at `top`: its foot as far from the window's foot as `top` is from
+/// A panel row's height, the gap between rows and the thread opener's face on a row's icon.
+const ROW_H: f32 = 52.0;
+const GAP: f32 = 2.0;
+const FACE: f32 = 16.0;
+
+/// The list's height for `n` rows: the panel is as tall as its content (the window caps it, `list_height`).
+fn rows_height(n: usize) -> f32 {
+    n as f32 * ROW_H + n.saturating_sub(1) as f32 * GAP
+}
+
+/// Who opened `thread` in `room` (the sidebar's thread row face, `thread_face`); none for the room's chat.
+fn opener(room: &crate::api::Room, thread: &str) -> Option<String> {
+    if thread == "main" {
+        return None;
+    }
+    room.epics.iter().find(|e| e.id == thread).map(|e| crate::thread_face(room, e)).filter(|f| !f.is_empty())
+}
+
+/// The longest the panel's list gets when the panel starts at `top`: its foot as far from the window's foot as `top` is from
 /// the window's top, less the frame (`pad` and its 1 px outline at both ends) and the 24 px header with its 2 px gap.
 fn list_height(screen: Rect, top: f32, pad: f32) -> f32 {
     (screen.bottom() - (top - screen.top()) - top - 2.0 * (pad + 1.0) - 26.0).max(120.0)
 }
 
-/// A row's second line: ✻ trabalhando, who and the latest line (its whitespace and newlines folded), on one line cut
-/// with … at `width`, as the thread rows' preview (main.rs `inbox_item`).
-fn last_line(working: bool, last: Option<&(String, String, i64)>, width: f32, p: &Palette) -> egui::text::LayoutJob {
+/// A row's second line: who and the latest line (its whitespace and newlines folded), on one line cut with … at
+/// `width`, as the thread rows' preview (main.rs `inbox_item`). An agent at work is the ✻ on the row's icon, not text.
+fn last_line(last: Option<&(String, String, i64)>, width: f32, p: &Palette) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
-    if working {
-        job.append(&format!("✻ {}  ", i18n::tr("trabalhando")), 0.0, egui::TextFormat::simple(ds::meta(), p.success));
-    }
     match last {
         Some((who, text, _)) => {
             if !who.is_empty() {
@@ -486,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn the_panel_ends_as_far_from_the_windows_foot_as_it_starts_from_its_top() {
+    fn the_panel_ends_at_most_as_far_from_the_windows_foot_as_it_starts_from_its_top() {
         let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(1200.0, 800.0));
         let (top, pad) = (18.0, 6.0);
         // the panel: the frame's outline and margin, the header (24 + 2), the list, the margin and outline again
@@ -499,13 +542,55 @@ mod tests {
         let ctx = egui::Context::default();
         crate::install_fonts(&ctx);
         let last = ("claude".to_string(), "Corrigido: Conversas ativas não mostram mais threads feitas.\n\nO painel pula as threads done e segue".repeat(3), 1);
-        let job = last_line(true, Some(&last), 300.0, &crate::theme::LIGHT);
+        let job = last_line(Some(&last), 300.0, &crate::theme::LIGHT);
         let mut g = None;
         let mut frame = ctx.run_ui(Default::default(), |ui| g = Some(ui.fonts_mut(|f| f.layout_job(job.clone()))));
         frame.textures_delta.clear();
         let g = g.unwrap();
         assert_eq!(g.rows.len(), 1);
         assert!(g.elided && g.rect.width() <= 300.5, "cut at the width with …: {:?}", g.rect);
+    }
+
+    #[test]
+    fn a_rows_second_line_is_only_who_and_the_latest_line() {
+        // an agent at work is the ✻ on the icon, never text on the line
+        let last = ("claude".to_string(), "CI verde".to_string(), 1);
+        assert_eq!(last_line(Some(&last), 300.0, &crate::theme::LIGHT).text, "claude: CI verde");
+    }
+
+    #[test]
+    fn the_panel_is_as_tall_as_its_rows_and_scrolls_past_the_window() {
+        let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(1200.0, 800.0));
+        let cap = list_height(screen, 18.0, 6.0);
+        // a few rows: their own height, no blank space to the window's foot
+        assert_eq!(rows_height(3), 3.0 * 52.0 + 2.0 * 2.0);
+        assert!(rows_height(3).min(cap) < cap);
+        assert_eq!(rows_height(0), 0.0);
+        // 30 rows: capped by the window (the list scrolls)
+        assert_eq!(rows_height(PANEL).min(cap), cap);
+    }
+
+    #[test]
+    fn a_threads_row_shows_who_opened_it_and_a_rooms_chat_does_not() {
+        let room: crate::api::Room = serde_json::from_value(serde_json::json!({
+            "room_id": "r", "title": "Sala",
+            "epics": [
+                {"id": "e1", "title": "Com dono", "owner": "Ana <ana@x.test>"},
+                {"id": "e2", "title": "Sem dono"},
+                {"id": "e3", "title": "Vazia"}
+            ],
+            "messages": [
+                {"id": 1, "at": "", "from": "Bia <bia@x.test>", "text": "oi"},
+                {"id": 2, "at": "", "epic_id": "e2", "from": "Caio <caio@x.test>", "text": "abri"},
+                {"id": 3, "at": "", "epic_id": "e2", "from": "Dani <dani@x.test>", "text": "depois"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(opener(&room, "main"), None, "the room's chat keeps only its icon");
+        assert_eq!(opener(&room, "e1").as_deref(), Some("ana@x.test"), "the owner, as the sidebar row");
+        assert_eq!(opener(&room, "e2").as_deref(), Some("caio@x.test"), "no owner: who wrote first");
+        assert_eq!(opener(&room, "e3"), None);
+        assert_eq!(opener(&room, "gone"), None);
     }
 
     #[test]

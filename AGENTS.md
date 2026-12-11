@@ -421,12 +421,14 @@ In this repo:
   pointer entering the tiles opens a panel on that frame (no delay, no fade; it closes 150 ms after the pointer leaves
   both, and the gap between the block and the panel): ⌘K's surface (`palette::frame`: card fill, radius 16, 1 px
   border, with the dialog's shadow plus shadow-lg) over the sidebar, its left edge 10 into the rail (`OVERLAP`, never
-  over the block), from the block's top down to as far
-  from the window's foot (scrolls): up to 30 conversations, several threads of a room allowed, the one on screen and done ones
+  over the block), from the block's top, as tall as its rows (`rows_height`), at most down to as far from the window's
+  foot as its top is from the window's top (scrolls past that; no "see all"): up to 30 conversations, several threads of a room allowed, the one on screen and done ones
   left out (a thread done while it is open drops out),
   filled with the threads of the rooms the app holds (rooms.rs) by activity, its order fixed while it is open (rows
-  update, never move); each with its latest line on one line cut with … as the thread rows (who, when, ✻ trabalhando only on a busy room's chat or a `doing`
-  thread). No fetch of its own.
+  update, never move); each with its room's icon, a thread's with who opened it at the icon's bottom right (the
+  sidebar's thread row face, `thread_face`: owner, else first writer; a room's chat keeps only its icon), the rail's
+  turning ✻ at its bottom left (`live_ui::busy_star`) only on a busy room's chat or a `doing` thread, and its latest
+  line on one line cut with … as the thread rows (who: text, when). No fetch of its own.
 - The sidebar foot's own row ends with the app's version, small and muted (`tray::shown_version`: the bundle's
   CFBundleShortVersionString, else the build's), the name truncated before it; the home's foot too.
 - `src/switcher.rs`: Ctrl+Tab, the macOS ⌘Tab for rooms: hold Ctrl, Tab / Shift+Tab / arrows move, releasing Ctrl opens
