@@ -129,6 +129,8 @@ const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; li
   edit: { web: async (p) => { await menu(p, S.room); await item(p, "Editar sala…").click(); await p.getByRole("dialog").waitFor(); }, desk: `edit:${S.room}` },
   archive: { web: async (p) => { await menu(p, S.loose); await item(p, "Arquivar").click(); await p.getByRole("dialog").waitFor(); }, desk: `archive:${S.loose}` },
   leave: { web: async (p) => { await menu(p, S.bias); await item(p, "Sair da sala").click(); await p.getByRole("dialog").waitFor(); }, desk: `leave:${S.bias}` },
+  // your own room's "Apagar sala" confirm (needs a reference with decocms/chat#1147: DECO_BENCH_REF=<its branch> until it is on main)
+  delete: { web: async (p) => { await menu(p, S.loose); await item(p, "Apagar sala").click(); await p.getByRole("dialog").waitFor(); }, desk: `delete:${S.loose}` },
   copied: { web: async (p) => { await menu(p, S.loose); await item(p, "Copiar link da sala").click(); await p.locator("[data-room-menu-notice]").waitFor(); }, desk: `copied:${S.loose}` },
   search: { web: (p) => palette(p, ""), desk: "search:" },
   // rooms, a DM and what was said: "bia" is a room's title, a DM and a line

@@ -483,8 +483,11 @@ In this repo:
   TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the
   dot goes at once), Editar sala…, Mover ▸ (folders.rs), Copiar link da sala (`<origin>/b/<id>`, then the web's
   "Copiado" pill at the window's foot, 2.5 s), the desktop's Notificações ▸ Tudo / Só @menções / Nada (src/mute.rs, Discord's levels: per room and per rail folder, kept on this device since the server has no mute; also in a folder's menu; `DECO_MUTE=<room>=mentions,folder:<id>=nothing,all=on` and `DECO_NAV=menu-notify:<room>` for screenshots), Arquivar and, when someone else
-  made the room (/api/me `owner`), Sair da sala (both red, solid on hover, each behind the web's confirm:
-  `POST /archive {archived:true}`, `POST /leave`; leaving the open room goes home). A DM row: Marcar como lido, Copiar
+  made the room (/api/me `owner`), Sair da sala, and when you made it (not a DM or a group), Apagar sala (all red, solid
+  on hover, each behind the web's confirm: `POST /archive {archived:true}`, `POST /leave`, `DELETE /api/books/<id>`
+  (decocms/chat#1147: 400 a DM/group, 403 not the owner, 404 gone; a server without the route, 404/405, says "Este
+  servidor ainda não apaga salas." in the confirm and nothing changes); leaving or deleting the open room goes home, a
+  deleted room also leaves the room cache on disk and the switcher). A DM row: Marcar como lido, Copiar
   link da conversa, Arquivar conversa (not "Você"). Editar sala (on another room it opens that room first, as the
   web): the icon (click → file picker, fitted into a 128×128 transparent PNG like roomIconPng, `POST /icon` raw;
   Tirar ícone = `{}`), Cor (Sem cor + six, applied on click: `POST /tint`), Nome da sala (≤ 120) and Salvar over the
@@ -496,7 +499,7 @@ In this repo:
   web's HooksDialog: no dialog here; hit `room_hooks`). The desktop has no Favoritos list of its own
   yet: the star is the only place it shows. A click shows at once (`RoomMenuUi::stars`, until /api/me agrees; a
   refusal puts it back).
-  `DECO_NAV=menu|edit|archive|leave|copied:<room>` holds a state for screenshots;
+  `DECO_NAV=menu|edit|archive|leave|delete|copied:<room>` holds a state for screenshots;
   `bun bench/nav.ts [--only …] [--theme light,dark]` captures web | desktop pairs into `shots/` (`DECO_BIN`: a copy of
   this branch's binary, since a shared CARGO_TARGET_DIR's may be another branch's).
 - `src/skeleton.rs`: a room never seen draws the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) while its socket

@@ -1,12 +1,12 @@
 //! A room's menu and its dialogs, as the web's (app-navigation/RoomMenu.svelte, AppNavigationDialogs.svelte,
 //! TintPicker.svelte; chat-ux navigation.room-menu, edit-room, leave-archive). A right click on a room in the rail
 //! (or on a DM row) opens it at the pointer: Marcar como lido, Editar sala…, Mover ▸ (folders.rs), Copiar link da
-//! sala, Arquivar and, for a room you don't own, Sair da sala. A DM gets Marcar como lido, Copiar link da conversa
+//! sala, Arquivar and, for a room you don't own, Sair da sala; for one you own, Apagar sala (for everyone). A DM gets Marcar como lido, Copiar link da conversa
 //! and Arquivar conversa (not "Você"). The desktop adds its own Notificações ▸ Tudo / Só @menções / Nada (mute.rs),
 //! also in a folder's menu.
 //!
 //! Writes as the person, the web's routes: `POST /api/books/<id>/read`, `/tint {tint}`, `/icon` (a 128×128 PNG, or
-//! `{}` to take it off), `/archive {archived: true}`, `/leave`; the name is the room's `title` command (`room.command`
+//! `{}` to take it off), `/archive {archived: true}`, `/leave`, `DELETE /api/books/<id>` (decocms/chat#1147); the name is the room's `title` command (`room.command`
 //! over `/api/rpc`), and "Editar sala…" on another room opens it first, as the web's. Each answer reads /api/me again
 //! (the server also pokes `/realtime`). "Copiado" / a refusal shows as the web's pill at the window's foot for 2.5 s.
 
@@ -39,7 +39,7 @@ pub struct RoomMenuUi {
     notice: Option<(String, Instant)>,
     /// "Editar sala…" on a room that wasn't open: its dialog opens once the room is.
     edit_after_open: Option<String>,
-    /// DECO_NAV (screenshots): a state held open, `search:<query>`, `menu:<id>`, `edit:<id>`, `archive:<id>`, `leave:<id>`, `copied:<id>`, `guide:`, `company:`.
+    /// DECO_NAV (screenshots): a state held open, `search:<query>`, `menu:<id>`, `edit:<id>`, `archive:<id>`, `leave:<id>`, `delete:<id>`, `copied:<id>`, `guide:`, `company:`.
     pub hold: Option<(String, String)>,
     /// The rail's 📖 asked `/guide`, not answered yet.
     guide_wait: bool,
@@ -81,7 +81,7 @@ impl RoomMenuUi {
 /// DECO_NAV kinds: a rail menu held open (no wait once its room is listed), a dialog, notice or ⌘K it opens (waits
 /// until room_overlays opens it and drops the hold).
 const HELD_MENUS: [&str; 3] = ["menu", "menu-move", "menu-notify"];
-const HELD_DIALOGS: [&str; 7] = ["edit", "archive", "leave", "copied", "search", "guide", "company"];
+const HELD_DIALOGS: [&str; 8] = ["edit", "archive", "leave", "delete", "copied", "search", "guide", "company"];
 
 pub enum RoomDialog {
     /// `tint_was`: the rail's tint before the last pick, put back if the server refuses it. `focus`: the name field
@@ -89,12 +89,14 @@ pub enum RoomDialog {
     Edit { id: String, name: String, busy: bool, error: Option<String>, icon_busy: bool, tint_busy: bool, tint_was: Option<String>, focus: bool },
     Archive { id: String, dm: bool, busy: bool, error: Option<String> },
     Leave { id: String, busy: bool, error: Option<String> },
+    /// "Apagar sala": its owner deletes the room for everyone.
+    Delete { id: String, busy: bool, error: Option<String> },
 }
 
 impl RoomDialog {
     fn id(&self) -> &str {
         match self {
-            RoomDialog::Edit { id, .. } | RoomDialog::Archive { id, .. } | RoomDialog::Leave { id, .. } => id,
+            RoomDialog::Edit { id, .. } | RoomDialog::Archive { id, .. } | RoomDialog::Leave { id, .. } | RoomDialog::Delete { id, .. } => id,
         }
     }
 }
@@ -106,19 +108,62 @@ pub struct Shown {
     pub edit: bool,
     pub archive: Option<&'static str>,
     pub leave: bool,
+    pub delete: bool,
     pub link: &'static str,
 }
 
 /// RoomMenu's rules: "Marcar como lido" only with news or a wait (also when its level hides them); a room has Editar / Mover / Arquivar and, when
-/// someone else made it, Sair; a DM has "Arquivar conversa" unless it is your own ("Você").
+/// someone else made it, Sair, when you made it, Apagar sala (never a DM or a group: those are only archived); a DM
+/// has "Arquivar conversa" unless it is your own ("Você").
 pub fn shown(r: &RoomRef, dm: bool, own_dm: bool, me: &str) -> Shown {
+    let conversation = dm || r.group || crate::live::is_dm_id(&r.room_id);
     Shown {
         read: r.unread.is_some() || r.waits > 0 || r.hidden.as_ref().is_some_and(|h| h.any()),
         edit: !dm,
         archive: if !dm { Some("Arquivar") } else if !own_dm { Some("Arquivar conversa") } else { None },
         leave: !dm && !r.owner.is_empty() && r.owner != me,
+        delete: !conversation && !r.owner.is_empty() && r.owner == me,
         link: if dm { "Copiar link da conversa" } else { "Copiar link da sala" },
     }
+}
+
+/// "Apagar sala"'s request (decocms/chat#1147): `DELETE /api/books/<id>`, as the person.
+pub fn delete_path(id: &str) -> String {
+    format!("/api/books/{}", crate::person::url_encode(id))
+}
+
+/// The server's answer to "Apagar sala": deleted, or the short line the confirm shows. 400 (a DM or a group) and 403
+/// (not the owner) say why in the server's words; 404 with the server's words = the room is already gone; a 404
+/// without them, a 405 or a 2xx that isn't the route's `{ok: true}` = a server without the route yet (before
+/// decocms/chat#1147 is deployed).
+pub fn delete_answer(status: u16, body: &Value) -> Result<(), String> {
+    let said = body["error"].as_str().filter(|e| !e.trim().is_empty()).map(String::from);
+    match status {
+        200..=299 if body["ok"] == true => Ok(()),
+        400 => Err(said.unwrap_or_else(|| tr("Uma conversa não pode ser apagada, só arquivada.").into())),
+        403 => Err(said.unwrap_or_else(|| tr("Só o dono da sala pode apagar a sala.").into())),
+        404 if said.as_deref().is_some_and(|e| e != "not found") => Err(said.unwrap_or_default()),
+        200..=299 | 404 | 405 => Err(tr("Este servidor ainda não apaga salas.").into()),
+        _ => Err(said.unwrap_or_else(|| tr("Não deu certo. Tente de novo.").into())),
+    }
+}
+
+/// "Apagar sala" as the person: the request and what its answer means.
+pub fn delete_room(pe: &mut crate::person::Person, id: &str) -> anyhow::Result<Value> {
+    let (status, body) = pe.api_delete_status(&delete_path(id))?;
+    delete_answer(status, &body).map(|()| json!({})).map_err(anyhow::Error::msg)
+}
+
+/// Writes after which the room is off your rail (archived, left, deleted for everyone).
+pub fn drops_room(kind: &str) -> bool {
+    matches!(kind, "room_archive" | "room_leave" | "room_delete")
+}
+
+/// A room gone from your rail: out of the rooms, the DMs and the groups.
+pub fn drop_room(rooms: &mut Vec<RoomRef>, dms: &mut Vec<(RoomRef, String)>, groups: &mut Vec<crate::groups::Group>, id: &str) {
+    rooms.retain(|r| r.room_id != id);
+    dms.retain(|(r, _)| r.room_id != id);
+    groups.retain(|g| g.room.room_id != id);
 }
 
 /// A picked image as the web's roomIconPng: fitted into 128×128 (aspect kept, centred), transparent around it, PNG.
@@ -210,7 +255,7 @@ impl App {
         }
         // the desktop's own: the room's notification level (mute.rs)
         self.levels_submenu(m, &id);
-        if s.archive.is_some() || s.leave {
+        if s.archive.is_some() || s.leave || s.delete {
             m.separator();
         }
         if let Some(a) = s.archive {
@@ -219,7 +264,10 @@ impl App {
             }
         }
         if s.leave && m.item(MenuItem::new(tr("Sair da sala")).icon(Icon::LogOut).destructive().solid()).clicked() {
-            self.room_menu.dialog = Some(RoomDialog::Leave { id, busy: false, error: None });
+            self.room_menu.dialog = Some(RoomDialog::Leave { id: id.clone(), busy: false, error: None });
+        }
+        if s.delete && m.item(MenuItem::new(tr("Apagar sala")).icon(Icon::Trash).destructive().solid()).clicked() {
+            self.room_menu.dialog = Some(RoomDialog::Delete { id, busy: false, error: None });
         }
     }
 
@@ -354,9 +402,9 @@ impl App {
                 }
             }
             ("room_title", Some(RoomDialog::Edit { busy, error, .. })) => (*busy, *error) = (false, err.clone()),
-            ("room_archive", Some(RoomDialog::Archive { busy, error, .. }) | Some(RoomDialog::Leave { busy, error, .. })) | ("room_leave", Some(RoomDialog::Leave { busy, error, .. })) => {
-                (*busy, *error) = (false, err.clone())
-            }
+            ("room_archive", Some(RoomDialog::Archive { busy, error, .. }) | Some(RoomDialog::Leave { busy, error, .. }))
+            | ("room_leave", Some(RoomDialog::Leave { busy, error, .. }))
+            | ("room_delete", Some(RoomDialog::Delete { busy, error, .. })) => (*busy, *error) = (false, err.clone()),
             _ => {
                 if let Some(e) = &err {
                     self.say(e.clone());
@@ -364,21 +412,29 @@ impl App {
             }
         }
         if ok {
-            let done = matches!(kind, "room_title" | "room_archive" | "room_leave");
-            if done {
+            if kind == "room_title" || drops_room(kind) {
                 let gone = self.room_menu.dialog.take().map(|d| d.id().to_string());
-                if let (Some(id), true) = (gone, kind != "room_title") {
-                    // archived or left: off the rail now; the open room archived or left goes home
-                    self.rooms.retain(|r| r.room_id != id);
-                    self.dms.retain(|(r, _)| r.room_id != id);
-                    self.groups.retain(|g| g.room.room_id != id);
-                    if self.room_id.as_deref() == Some(id.as_str()) {
+                if let (Some(id), true) = (gone, drops_room(kind)) {
+                    // archived, left or deleted: off the rail now; the open room goes home
+                    drop_room(&mut self.rooms, &mut self.dms, &mut self.groups, &id);
+                    let open = self.room_id.as_deref() == Some(id.as_str());
+                    if open {
                         self.go_home(None);
                     }
                     self.forget_room(&id);
+                    if kind == "room_delete" {
+                        // deleted for everyone: nothing of it stays on this computer (cache, switcher)
+                        self.cache.forget(&id);
+                        self.switcher.mru.retain(|r| *r != id);
+                        if open && self.room.as_ref().is_some_and(|r| r.room_id == id) {
+                            self.room = None;
+                        }
+                    }
                 }
             }
             self.tx.send(Cmd::Me).ok();
+        } else if kind == "room_delete" {
+            self.tx.send(Cmd::Me).ok(); // a room already deleted elsewhere (404) leaves the rail with /api/me
         }
     }
 
@@ -408,6 +464,7 @@ impl App {
                 }
                 "archive" => (self.room_menu.hold, self.room_menu.dialog) = (None, Some(RoomDialog::Archive { dm: id.starts_with("dm"), id, busy: false, error: None })),
                 "leave" => (self.room_menu.hold, self.room_menu.dialog) = (None, Some(RoomDialog::Leave { id, busy: false, error: None })),
+                "delete" => (self.room_menu.hold, self.room_menu.dialog) = (None, Some(RoomDialog::Delete { id, busy: false, error: None })),
                 "copied" => {
                     self.room_menu.hold = None;
                     self.say(tr("Copiado"));
@@ -572,6 +629,16 @@ impl App {
                 }
                 rect
             }
+            RoomDialog::Delete { id, busy, error } => {
+                let title = trf("Apagar “{title}” pra todos?", &[("title", &room.title)]);
+                let help = tr("Todo mundo perde o acesso às mensagens, docs e arquivos da sala, e os agents e webhooks dela param. Não dá pra desfazer.");
+                let (rect, fire) = confirm(self, ctx, "room_delete", &title, help, tr("Apagar sala"), busy, error, &mut close, p);
+                if fire {
+                    let room = id.clone();
+                    self.person_write("room_delete", room.clone(), move |pe| delete_room(pe, &room));
+                }
+                rect
+            }
         };
         self.hits.insert("room_dialog".into(), modal);
         // a write may have closed it already (room_wrote took it): only put it back while it is still ours
@@ -581,7 +648,7 @@ impl App {
     }
 }
 
-/// The archive and leave confirms (TitledDialog with Cancelar + the red action, left-aligned as the web's). Returns
+/// The archive, leave and delete confirms (TitledDialog with Cancelar + the red action, left-aligned as the web's). Returns
 /// the card and whether the action was clicked (it is then busy).
 #[allow(clippy::too_many_arguments)]
 fn confirm(app: &mut App, ctx: &egui::Context, id: &str, title: &str, help: &str, action: &str, busy: &mut bool, error: &mut Option<String>, close: &mut bool, p: &Palette) -> (Rect, bool) {
@@ -680,7 +747,7 @@ mod tests {
     #[test]
     fn a_room_someone_else_made_can_be_left() {
         let s = shown(&room("bia@x.test", Some("human"), 0), false, false, "ana@x.test");
-        assert_eq!(s, Shown { read: true, edit: true, archive: Some("Arquivar"), leave: true, link: "Copiar link da sala" });
+        assert_eq!(s, Shown { read: true, edit: true, archive: Some("Arquivar"), leave: true, delete: false, link: "Copiar link da sala" });
     }
 
     #[test]
@@ -695,8 +762,68 @@ mod tests {
     #[test]
     fn a_dm_has_read_link_and_archive_but_not_your_own() {
         let s = shown(&room("", None, 0), true, false, "ana@x.test");
-        assert_eq!(s, Shown { read: false, edit: false, archive: Some("Arquivar conversa"), leave: false, link: "Copiar link da conversa" });
+        assert_eq!(s, Shown { read: false, edit: false, archive: Some("Arquivar conversa"), leave: false, delete: false, link: "Copiar link da conversa" });
         assert_eq!(shown(&room("", None, 0), true, true, "ana@x.test").archive, None);
+    }
+
+    #[test]
+    fn only_the_owner_deletes_and_never_a_dm_or_a_group() {
+        let me = "ana@x.test";
+        assert!(shown(&room(me, None, 0), false, false, me).delete, "your own room");
+        assert!(!shown(&room("bia@x.test", None, 0), false, false, me).delete, "someone else's: Sair, not Apagar");
+        assert!(!shown(&room("", None, 0), false, false, me).delete, "an unknown owner (an older server)");
+        assert!(!shown(&room("", None, 0), false, false, "").delete, "no account known yet");
+        assert!(!shown(&room(me, None, 0), true, false, me).delete, "a DM row");
+        let group = RoomRef { group: true, ..room(me, None, 0) };
+        assert!(!shown(&group, false, false, me).delete, "a group you started");
+        let dm_id = RoomRef { room_id: "dm0123456789abcdef0123".into(), ..room(me, None, 0) };
+        assert!(!shown(&dm_id, false, false, me).delete, "a DM's id, wherever it is drawn");
+    }
+
+    #[test]
+    fn delete_sends_delete_to_the_rooms_route_as_the_person() {
+        use crate::call::api::mock::{Req, serve};
+        let srv = serve(Box::new(|r: &Req| match (r.method.as_str(), r.path.as_str()) {
+            ("DELETE", "/api/books/r1") => (200, json!({"ok": true})),
+            ("DELETE", "/api/books/theirs") => (403, json!({"error": "Só o dono da sala pode apagar a sala."})),
+            ("DELETE", "/api/books/dm") => (400, json!({"error": "Uma conversa não pode ser apagada, só arquivada."})),
+            ("DELETE", "/api/books/gone") => (404, json!({"error": "Sala não encontrada."})),
+            _ => (404, json!({"error": "not found"})),
+        }));
+        let mut pe = crate::person::Person::for_test(&srv.base, "tok-del");
+        assert_eq!(delete_room(&mut pe, "r1").unwrap(), json!({}));
+        let reqs = srv.reqs();
+        assert_eq!((reqs[0].method.as_str(), reqs[0].path.as_str(), reqs[0].auth.as_str()), ("DELETE", "/api/books/r1", "Bearer tok-del"));
+        assert_eq!(delete_room(&mut pe, "theirs").unwrap_err().to_string(), "Só o dono da sala pode apagar a sala.");
+        assert_eq!(delete_room(&mut pe, "dm").unwrap_err().to_string(), "Uma conversa não pode ser apagada, só arquivada.");
+        assert_eq!(delete_room(&mut pe, "gone").unwrap_err().to_string(), "Sala não encontrada.");
+        assert_eq!(delete_path("a b"), "/api/books/a%20b");
+    }
+
+    #[test]
+    fn a_server_without_the_route_is_not_a_delete() {
+        // before decocms/chat#1147 is deployed: no such route (404 / 405), or a page that answers 200
+        let not_yet = Err("Este servidor ainda não apaga salas.".to_string());
+        assert_eq!(delete_answer(404, &json!({"error": "not found"})), not_yet);
+        assert_eq!(delete_answer(404, &Value::Null), not_yet);
+        assert_eq!(delete_answer(405, &Value::Null), not_yet);
+        assert_eq!(delete_answer(200, &Value::Null), not_yet, "200 without the route's {{ok: true}}");
+        assert_eq!(delete_answer(200, &json!({"ok": true})), Ok(()));
+        assert_eq!(delete_answer(403, &Value::Null), Err("Só o dono da sala pode apagar a sala.".into()), "the server's words, else ours");
+        assert_eq!(delete_answer(400, &json!({})), Err("Uma conversa não pode ser apagada, só arquivada.".into()));
+        assert_eq!(delete_answer(500, &json!({"error": "boom"})), Err("boom".into()));
+    }
+
+    #[test]
+    fn a_deleted_room_leaves_the_rail_like_an_archived_one() {
+        assert!(drops_room("room_delete") && drops_room("room_archive") && drops_room("room_leave"));
+        assert!(!drops_room("room_title") && !drops_room("room_tint"));
+        let r = |id: &str| RoomRef { room_id: id.into(), ..Default::default() };
+        let (mut rooms, mut dms) = (vec![r("r1"), r("r2")], vec![(r("dm1"), "bia@x.test".to_string())]);
+        let mut groups = vec![crate::groups::Group { room: r("r1"), others: vec![] }];
+        drop_room(&mut rooms, &mut dms, &mut groups, "r1");
+        assert_eq!(rooms.iter().map(|r| r.room_id.as_str()).collect::<Vec<_>>(), ["r2"]);
+        assert!(groups.is_empty() && dms.len() == 1);
     }
 
     #[test]

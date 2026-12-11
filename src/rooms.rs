@@ -142,6 +142,15 @@ impl Rooms {
         &self.list
     }
 
+    /// A room deleted for everyone ("Apagar sala"): its copy in memory and its file go, and a pending write with them.
+    pub fn forget(&mut self, id: &str) {
+        self.list.retain(|r| r.room_id != id);
+        self.dirty.remove(id);
+        if let Some(f) = self.file(id) {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+
     /// The account's directory on disk (None: memory only).
     pub fn dir(&self) -> Option<PathBuf> {
         self.dir.clone()
@@ -220,6 +229,24 @@ mod tests {
         std::fs::File::options().write(true).open(&f).unwrap().set_modified(week).unwrap();
         assert!(Rooms::at(Some(dir.join("ana@x.test"))).take("open").is_none());
         assert!(!f.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_deleted_room_leaves_memory_and_disk() {
+        let dir = std::env::temp_dir().join(format!("deco-rooms-forget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut c = Rooms::at(Some(dir.clone()));
+        c.put(room("gone", 2), true);
+        c.put(room("kept", 2), true);
+        c.save(None);
+        assert!(dir.join("gone.json").exists());
+        c.put(room("gone", 3), true); // a newer copy waiting for the next save
+        c.forget("gone");
+        c.save(None);
+        assert!(!dir.join("gone.json").exists(), "its file goes and the next save doesn't write it back");
+        assert!(c.take("gone").is_none(), "nor in memory");
+        assert!(c.take("kept").is_some(), "the other rooms stay");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
