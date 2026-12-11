@@ -143,6 +143,7 @@ pub mod mock {
 
     #[derive(Clone, Debug)]
     pub struct Req {
+        pub method: String,
         pub path: String,
         pub auth: String,
         pub body: Value,
@@ -204,6 +205,7 @@ pub mod mock {
                 if r.read_line(&mut line).unwrap_or(0) == 0 {
                     continue;
                 }
+                let method = line.split_whitespace().next().unwrap_or("").to_string();
                 let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
                 let (mut auth, mut len) = (String::new(), 0usize);
                 loop {
@@ -220,7 +222,7 @@ pub mod mock {
                 }
                 let mut body = vec![0; len];
                 let _ = r.read_exact(&mut body);
-                let req = Req { path, auth, body: serde_json::from_slice(&body).unwrap_or(Value::Null) };
+                let req = Req { method, path, auth, body: serde_json::from_slice(&body).unwrap_or(Value::Null) };
                 let (status, out) = answer(&req);
                 seen.lock().unwrap().push(req);
                 let out = out.to_string();

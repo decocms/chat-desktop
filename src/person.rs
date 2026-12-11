@@ -631,6 +631,20 @@ impl Person {
         self.store.call(&self.origin, |token| api_answer(http()?.delete(format!("{}{path}", self.origin)).bearer_auth(token).send()?))
     }
 
+    /// A DELETE as the person that hands back the status with the body (null when it isn't JSON), for a route whose
+    /// refusals mean different things ("Apagar sala": 400 / 403 / 404, or a server that doesn't have the route yet).
+    /// A 401 is renewed and retried.
+    pub fn api_delete_status(&mut self, path: &str) -> Result<(u16, Value)> {
+        self.store.call(&self.origin, |token| {
+            let res = http()?.delete(format!("{}{path}", self.origin)).bearer_auth(token).send()?;
+            let status = res.status().as_u16();
+            if status == 401 {
+                return Err(Unauthorized.into());
+            }
+            Ok((status, res.json().unwrap_or_default()))
+        })
+    }
+
     /// The person's one WebSocket on this server, `/realtime[?since=<seq>]` (the token in the Authorization header).
     /// Nothing else: the room sockets (`/ws/<room>`, `?peek=1`, `?call=1`) and `/ws-me` are deprecated and go away
     /// (decocms/chat#794); rooms are read and written over `/api/rpc`.
