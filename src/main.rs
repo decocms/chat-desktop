@@ -2686,6 +2686,16 @@ fn sending_at(outbox: &outbox::Outbox, room: &str) -> HashMap<String, i64> {
     at
 }
 
+/// Whose face a thread's row shows: its owner, else whoever wrote first in it (the sidebar's thread rows and
+/// Conversas ativas, convos.rs).
+pub(crate) fn thread_face(room: &Room, e: &Epic) -> String {
+    e.owner
+        .as_deref()
+        .map(|o| person(o).1)
+        .or_else(|| room.messages.iter().find(|m| m.epic_id.as_deref() == Some(e.id.as_str())).map(|m| person(&m.from).1))
+        .unwrap_or_default()
+}
+
 fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collections::HashSet<&str>, sending: &HashMap<String, i64>) -> Vec<InboxLine> {
     let unread = room.live.as_ref().map(|l| &l.unread);
     room.epics
@@ -2727,7 +2737,7 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
             InboxLine {
                 id: e.id.clone(),
                 title: e.title.clone(),
-                face: e.owner.as_deref().map(|o| person(o).1).or_else(|| msgs.first().map(|m| person(&m.from).1)).unwrap_or_default(),
+                face: thread_face(room, e),
                 status: e.status.clone(),
                 done,
                 need,
