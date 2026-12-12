@@ -11,6 +11,7 @@ mod apps;
 mod audio;
 mod avatar;
 mod board;
+mod briefing;
 mod chart;
 mod company;
 mod cube;
@@ -1384,7 +1385,7 @@ impl App {
                 }
                 self.follow(t);
             }
-            Some(links::Route::Home { inbox }) => self.go_home(inbox.then_some(inbox::Tab::ForYou)),
+            Some(links::Route::Home { inbox }) => self.go_home(inbox),
             Some(links::Route::Web(web)) => {
                 let _ = open_url(&web);
             }
@@ -1476,14 +1477,14 @@ impl App {
         }
     }
 
-    /// The home (the rail's cube and grid, a link to `/`; `tab`: that one, e.g. `/?inbox`'s): back returns to the room
-    /// it covered.
-    pub(crate) fn go_home(&mut self, tab: Option<inbox::Tab>) {
+    /// The home (the rail's cube and grid, a link to `/`; `briefing`: `/?inbox`'s, back to the briefing with nothing
+    /// open): back returns to the room it covered.
+    pub(crate) fn go_home(&mut self, briefing: bool) {
         if !self.nav.home {
             self.visit(self.place());
         }
-        if let Some(t) = tab {
-            self.inbox.pick(t);
+        if briefing {
+            self.inbox.pick();
         }
         self.nav.home = true;
         self.tx.send(Cmd::Home(true)).ok();
@@ -1499,7 +1500,7 @@ impl App {
 
     /// The rail's cube and grid: the home, or back to the room under it.
     fn toggle_home(&mut self) {
-        if self.nav.home { self.leave_home() } else { self.go_home(None) }
+        if self.nav.home { self.leave_home() } else { self.go_home(false) }
     }
 
     /// A room archived or left: back and forward don't return to it.
@@ -1639,6 +1640,11 @@ impl App {
 
     /// Back: the previous place; with no history, a thread goes up to the main room.
     fn back(&mut self) {
+        // the home with an item open: back to the briefing first (Pamela's Inbox v2: Esc and ⌘[ go back there)
+        if self.nav.home && !self.inbox.closed && self.inbox.chosen.is_some() {
+            self.inbox.closed = true;
+            return;
+        }
         self.forget_gone();
         match self.history.back(self.place()) {
             Some(to) => self.jump(to),
@@ -4015,6 +4021,7 @@ impl App {
         let home_probe = self.probe.as_ref().is_some_and(|p| p.name.starts_with("home_inbox") || p.name == "write_inbox_resolve" || (p.name.ends_with("steps") && self.nav.home));
         let home_ready = home_probe && self.inbox.data.is_some();
         let (inbox_trace, inbox_lists) = if home_probe { (self.inbox.trace.clone(), self.inbox.lists()) } else { Default::default() };
+        let inbox_order = if home_probe { self.inbox_order() } else { vec![] };
         // message_link_jump: once the script starts, the link to DECO_PROBE_MSG is followed (as a click on it would)
         if let Some(p) = self.probe.as_mut().filter(|p| p.name == "message_link_jump" && p.started() && p.want.is_none()) {
             let id = std::env::var("DECO_PROBE_MSG").unwrap_or_default();
@@ -4061,8 +4068,8 @@ impl App {
                     }
                 }
                 if p.name == "home_inbox_open" {
-                    // the third card of Pra você: its room and thread are where "Abrir na sala" must land
-                    p.want = inbox_lists.foryou.get(2).map(|c| format!("{:?}", c.target()));
+                    // the list's third row: its room and thread are where "Abrir na sala" must land
+                    p.want = inbox_order.get(2).map(|c| format!("{:?}", c.target()));
                 }
                 if p.name == "quote_jump" {
                     // the newest reply's quote (the one drawn last, `quote_line`): its message is where it must land
@@ -4127,6 +4134,17 @@ impl App {
                 let got = format!("{},{},{}", inbox_lists.foryou.len(), inbox_lists.mentions.len(), inbox_lists.tasks.len());
                 let want = std::env::var("DECO_PROBE_MSG").unwrap_or_default();
                 (got == want, format!("desktop {got}, web {want}"))
+            }
+            // ⌘[ / Esc with an item open: the briefing again, still at home
+            "home_inbox_back" | "home_inbox_esc" => {
+                let open = !self.inbox.closed && self.inbox.chosen.is_some();
+                let brief = self.hits.contains_key("briefing_title");
+                (self.nav.home && !open && brief, format!("home {}, item open {open}, briefing {brief}", self.nav.home))
+            }
+            // a briefing button hovered: its row lights in the list (bg-highlight)
+            "home_inbox_briefing" => {
+                let lit = self.hits.contains_key("home_lit") && self.inbox.light.as_deref() == inbox_order.get(2).map(|c| c.key.as_str());
+                (lit, format!("light {:?}, the list's row lit: {}", self.inbox.light, self.hits.contains_key("home_lit")))
             }
             // ✓ hides the open card at once and offers Desfazer (nothing sent yet)
             "home_inbox_toast" => {
@@ -5139,7 +5157,7 @@ impl App {
             let _ = open_url(&format!("{}/archived", jobs::origin()));
         }
         if inbox {
-            self.go_home(Some(inbox::Tab::ForYou));
+            self.go_home(true);
         }
         if let Some(id) = open {
             self.open_room(&id);

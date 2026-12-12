@@ -589,37 +589,9 @@ pub fn model(data: &InboxResult, room: Option<&str>, hidden: &HashSet<String>) -
     Model { messages, oks, threads, groups }
 }
 
-// ---- the home's tabs (homeInboxLists.ts) ----
+// ---- the home's lists (homeInboxLists.ts): Pra você, Menções and Tarefas, read by the one list (`list_rows`) ----
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tab {
-    #[default]
-    ForYou,
-    Mentions,
-    Tasks,
-}
-
-impl Tab {
-    pub const ALL: [Tab; 3] = [Tab::ForYou, Tab::Mentions, Tab::Tasks];
-    /// Its label, a key for `tr`.
-    pub fn label(self) -> &'static str {
-        match self {
-            Tab::ForYou => "Pra você",
-            Tab::Mentions => "Menções",
-            Tab::Tasks => "Tarefas",
-        }
-    }
-    /// The empty state's title (web HomeDesk), a key for `tr`.
-    pub fn empty(self) -> &'static str {
-        match self {
-            Tab::ForYou => "Nada esperando você.",
-            Tab::Mentions => "Nenhuma menção.",
-            Tab::Tasks => "Nenhuma tarefa aberta.",
-        }
-    }
-}
-
-/// One item of a tab, as the home draws it.
+/// One item of a list, as the home draws it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub key: String,
@@ -791,22 +763,13 @@ fn strip_opener(t: &str) -> Option<&str> {
     Some(rest.trim_start())
 }
 
-/// The three tabs' lists.
+/// The web's three lists (its old tabs): Pra você is the one list's base, Tarefas gives your other open threads;
+/// the bench compares all three with the web's homeInboxLists.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lists {
     pub foryou: Vec<Card>,
     pub mentions: Vec<Card>,
     pub tasks: Vec<Card>,
-}
-
-impl Lists {
-    pub fn get(&self, tab: Tab) -> &[Card] {
-        match tab {
-            Tab::ForYou => &self.foryou,
-            Tab::Mentions => &self.mentions,
-            Tab::Tasks => &self.tasks,
-        }
-    }
 }
 
 /// The home's tabs (web homeInboxLists). `hidden`: resolved here, not yet gone (`${book_id}/${ref}`).
@@ -973,6 +936,123 @@ fn clearable(r: &str) -> bool {
     }
 }
 
+// ---- the one list (Pamela's Inbox v2, web application/threadInbox.ts inboxListRows) ----
+
+/// Where a row stands in the Inbox's one list: "Você" pinned on top, then the rows that ask something of you
+/// (requests), then the rest, newest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Section {
+    Pinned,
+    Requests,
+    Rest,
+}
+
+/// One row of the one list: its card, its place, and what it asks of you (its verb, its place in the briefing).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub card: Card,
+    pub section: Section,
+    pub request: Option<crate::briefing::Request>,
+}
+
+/// The pinned "Você" row's key when your own DM has no row of its own (a click opens the DM).
+pub const YOU: &str = "you";
+
+/// Every wait a card stands for: its own, its thread's, its folded items' (web needsYouHere's waits for the row).
+pub fn card_waits(c: &Card) -> Vec<&Wait> {
+    let mut out: Vec<&Wait> = vec![];
+    for x in std::iter::once(c).chain(&c.folded) {
+        for w in x.wait.iter().chain(&x.waits) {
+            if !out.iter().any(|o| o.book_id == w.book_id && o.r#ref == w.r#ref) {
+                out.push(w);
+            }
+        }
+    }
+    out
+}
+
+/// The Inbox's one list (no tabs): Pra você's rows (one per thread; your Claude's questions apart) and your other
+/// open threads (Tarefas' threads; the web lists every thread that is for you, which /api/inbox does not give: the
+/// threads you own are the ones it has), in three parts: "Você" (your own DM's main conversation, or a row that opens
+/// it) pinned on top; then the requests in the briefing's order (briefing::request_order: your agent blocked, a
+/// one-click ok, a thread to close, a reply; the oldest first); then the rest, the latest first. Your tasks one by one
+/// (Tarefas) and the Menções tab are gone, as on the web: a mention is a row of Pra você already.
+pub fn list_rows(lists: &Lists, who: &Who) -> Vec<Row> {
+    let place = |c: &Card| format!("{}/{}", c.book, if c.thread.is_empty() { "main" } else { &c.thread });
+    let mut cards: Vec<Card> = lists.foryou.clone();
+    let listed: HashSet<String> = cards.iter().flat_map(|c| std::iter::once(c).chain(&c.folded)).map(place).collect();
+    cards.extend(lists.tasks.iter().filter(|c| c.kind == Kind::Thread && !listed.contains(&place(c))).cloned());
+    let mut pinned = None;
+    if !who.dm.is_empty() {
+        let own = cards.iter().position(|c| c.book == who.dm && (c.thread.is_empty() || c.thread == "main") && c.kind != Kind::Claude);
+        pinned = Some(match own {
+            Some(i) => cards.remove(i),
+            None => Card {
+                key: YOU.into(),
+                kind: Kind::Reply,
+                book: who.dm.clone(),
+                room: tr("Você").into(),
+                thread: "main".into(),
+                place: String::new(),
+                author: who.email.clone(),
+                author_name: None,
+                text: tr("notas, rascunhos e lembretes").into(),
+                about: String::new(),
+                ts: 0.0,
+                wait: None,
+                mention: None,
+                task: None,
+                message_id: None,
+                choices: None,
+                open: None,
+                waits: vec![],
+                mentions: vec![],
+                count: 1,
+                folded: vec![],
+            },
+        });
+    }
+    let row = |card: Card, section: Section| {
+        let request = crate::briefing::request_of(card_waits(&card));
+        Row { card, section, request }
+    };
+    let mut requests: Vec<Row> = vec![];
+    let mut rest: Vec<Row> = vec![];
+    for c in cards {
+        let r = row(c, Section::Rest);
+        if r.request.is_some() {
+            requests.push(Row { section: Section::Requests, ..r });
+        } else {
+            rest.push(r);
+        }
+    }
+    requests.sort_by(|a, b| crate::briefing::request_order(a.request.as_ref().expect("a request"), b.request.as_ref().expect("a request")));
+    rest.sort_by(|a, b| b.card.ts.total_cmp(&a.card.ts));
+    pinned.map(|c| row(c, Section::Pinned)).into_iter().chain(requests).chain(rest).collect()
+}
+
+/// The requests of the list, in the briefing's order (the pinned row's too): its buttons and its summary.
+pub fn list_requests(rows: &[Row]) -> Vec<&Row> {
+    let mut out: Vec<&Row> = rows.iter().filter(|r| r.request.is_some()).collect();
+    out.sort_by(|a, b| crate::briefing::request_order(a.request.as_ref().expect("a request"), b.request.as_ref().expect("a request")));
+    out
+}
+
+/// A row's name in the briefing: its thread's title, else its place (a conversation's name, "Você", the room).
+pub fn row_title(c: &Card) -> Option<String> {
+    let main = c.thread.is_empty() || c.thread == "main";
+    let t = match c.kind {
+        Kind::Thread | Kind::Task => c.text.clone(),
+        _ => c.place.clone(),
+    };
+    (!main && !t.trim().is_empty()).then_some(t)
+}
+
+/// The place a briefing button names: the thread's title, else the room or conversation ("Você", the person).
+pub fn row_place(c: &Card) -> String {
+    row_title(c).unwrap_or_else(|| c.room.clone())
+}
+
 /// The asks the web's "Resolver todos os pedidos" takes (web inboxAsks): every m<id> wait of the message rows, not
 /// hidden. Only the parity test reads it: the desktop's menu clears everything (`resolve_all`).
 #[cfg(test)]
@@ -1132,7 +1212,6 @@ pub struct Inbox {
     pub data: Option<InboxResult>,
     /// The last read failed (the list keeps the answer before it).
     pub error: Option<String>,
-    pub tab: Tab,
     /// The item open on the right, by key; None: the tab's first.
     pub chosen: Option<String>,
     /// Its place in the list: when it leaves (resolved), the one under it opens.
@@ -1176,6 +1255,8 @@ pub struct Inbox {
     folding: Vec<(Vec<String>, Vec<Clear>, Instant)>,
     /// Items whose room command is on its way (their buttons are off).
     pub acting: HashSet<String>,
+    /// The row a briefing button or name points at (pointer or focus): it lights in the list (web `onlight`).
+    pub light: Option<String>,
 }
 
 impl Inbox {
@@ -1288,9 +1369,9 @@ impl Inbox {
         }
     }
 
-    /// A tab opens its first item.
-    pub fn pick(&mut self, tab: Tab) {
-        (self.tab, self.chosen, self.at, self.closed, self.cursor) = (tab, None, 0, false, None);
+    /// Back to the briefing (`/?inbox`, the rail's cube): nothing open, no cursor.
+    pub fn pick(&mut self) {
+        (self.chosen, self.at, self.closed, self.cursor) = (None, 0, false, None);
     }
 
     /// An item clicked: it opens on the right.
@@ -1299,12 +1380,14 @@ impl Inbox {
         (self.chosen, self.closed, self.cursor) = (Some(key.to_string()), false, Some(key.to_string()));
     }
 
-    /// The item open on the right: the chosen one; when it left the list, the one now at its place; else the first.
+    /// The item open on the right: the chosen one; when it left the list, the one now at its place. Nothing chosen:
+    /// nothing (the briefing shows there, Pamela's Inbox v2; the list's first item no longer opens by itself).
     pub fn open<'a>(&'a self, order: &'a [Card]) -> Option<&'a Card> {
         if self.closed {
             return None;
         }
-        let found = self.chosen.as_ref().and_then(|k| order.iter().find(|c| &c.key == k));
+        let chosen = self.chosen.as_ref()?;
+        let found = order.iter().find(|c| &c.key == chosen);
         let kept = self.kept.as_ref().filter(|c| self.chosen.as_ref() == Some(&c.key));
         found.or(kept).or_else(|| order.get(self.at.min(order.len().saturating_sub(1))))
     }
@@ -1830,7 +1913,7 @@ pub(crate) mod tests {
         inbox.step(&order, true);
         inbox.step(&order, true);
         assert_eq!(inbox.cursor.as_deref(), Some(order[2].key.as_str()));
-        assert_eq!(inbox.open(&order).map(|c| c.key.clone()), Some(order[0].key.clone()), "the open item stays");
+        assert_eq!(inbox.open(&order), None, "the cursor opens nothing: the briefing stays");
         for _ in 0..order.len() + 3 {
             inbox.step(&order, true);
         }
@@ -1844,7 +1927,7 @@ pub(crate) mod tests {
         assert!(inbox.picked(&order).is_empty());
         inbox.choose(&order, &order[1].key);
         assert_eq!(inbox.cursor.as_deref(), Some(order[1].key.as_str()), "a click moves the cursor too");
-        inbox.pick(Tab::Tasks);
+        inbox.pick();
         assert_eq!(inbox.cursor, None);
     }
 
@@ -1903,7 +1986,7 @@ pub(crate) mod tests {
     fn the_open_item_follows_the_list() {
         let mut inbox = Inbox { data: Some(demo(1e12)), ..Default::default() };
         let l = inbox.lists();
-        assert_eq!(inbox.open(&l.foryou).map(|c| &c.key), Some(&l.foryou[0].key), "the tab's first item");
+        assert_eq!(inbox.open(&l.foryou), None, "nothing chosen: the briefing, not the list's first item");
         inbox.choose(&l.foryou, &l.foryou[2].key);
         assert_eq!(inbox.open(&l.foryou).map(|c| &c.key), Some(&l.foryou[2].key));
         // resolved: it stays open (kept), with nothing to act on, until another is picked
@@ -1918,12 +2001,91 @@ pub(crate) mod tests {
         assert!(inbox.gone);
         inbox.choose(&after.foryou, &after.foryou[0].key);
         assert_eq!(inbox.open(&after.foryou).map(|c| &c.key), Some(&after.foryou[0].key));
-        inbox.pick(Tab::Tasks);
-        let after = inbox.lists();
-        assert_eq!(inbox.open(after.get(Tab::Tasks)).map(|c| c.kind), Some(Kind::Thread));
+        // Esc / ⌘[ : back to the briefing; the cube or /?inbox too
         inbox.closed = true;
-        assert_eq!(inbox.open(after.get(Tab::Tasks)), None);
+        assert_eq!(inbox.open(&after.foryou), None);
+        inbox.choose(&after.foryou, &after.foryou[0].key);
+        inbox.pick();
+        assert_eq!(inbox.open(&after.foryou), None);
         assert_eq!(inbox.open(&[]), None);
+    }
+
+    /// Pamela's Inbox v2 (web threadInbox.ts inboxListRows, scripts/thread-inbox.test.ts): "Você" pinned on top, then
+    /// the requests in the briefing's order (b/a 0, t 1, e 2, m 3; the oldest first), then the rest by recency.
+    #[test]
+    fn the_one_list_pins_you_then_the_requests_then_the_rest() {
+        let d = demo(1e12);
+        let l = lists(&d, &HashSet::new());
+        let rows = list_rows(&l, &d.who);
+        let at = |k: &str| rows.iter().position(|r| r.card.key == k);
+        let sections: Vec<Section> = rows.iter().map(|r| r.section).collect();
+        // the parts in order, each once
+        let mut seen = sections.clone();
+        seen.dedup();
+        assert_eq!(seen, vec![Section::Pinned, Section::Requests, Section::Rest]);
+        // "Você": the demo's own DM has an answer (r52), its main conversation: that row, pinned, not a request
+        assert_eq!(rows[0].card.book, "dm1");
+        assert_eq!(rows[0].request, None);
+        let verbs: Vec<(&str, &str)> = rows.iter().filter_map(|r| r.request.as_ref().map(|q| (r.card.key.as_str(), q.verb))).collect();
+        // your Claude (a) first, then the task to approve (t), the thread to close (e), then the messages (m), oldest first
+        assert_eq!(
+            verbs,
+            vec![("w:r1:a41", "Responder"), ("w:r2:tk9", "Aprovar"), ("e:r1:e5e000002", "Fechar"), ("th:r2:main", "Responder"), ("th:r1:main", "Responder")]
+        );
+        // the rest: the held mention's row has none (its thread has an m wait, so it is a request); the quiet thread of
+        // Tarefas (doing 1/4) is in the list, without a verb
+        let quiet = at("e:r2:e5e000003").expect("your other open threads are rows too");
+        assert_eq!(rows[quiet].section, Section::Rest);
+        assert!(rows[quiet].request.is_none());
+        // a u wait is the red number, never a request
+        let u = Wait { book_id: "r9".into(), room: "Nova".into(), r#ref: "uabc".into(), thread: "abc".into(), ts: 1e12 as i64, ..Default::default() };
+        let mut d2 = d.clone();
+        d2.waits.push(u);
+        let rows2 = list_rows(&lists(&d2, &HashSet::new()), &d2.who);
+        let news = rows2.iter().find(|r| r.card.book == "r9").unwrap();
+        assert_eq!((news.section, news.request.is_none()), (Section::Rest, true));
+        // the rest is newest first
+        let rest: Vec<f64> = rows2.iter().filter(|r| r.section == Section::Rest).map(|r| r.card.ts).collect();
+        assert!(rest.windows(2).all(|w| w[0] >= w[1]), "{rest:?}");
+        // the briefing reads the requests in the same order
+        let reqs: Vec<&str> = list_requests(&rows).iter().map(|r| r.card.key.as_str()).collect();
+        assert_eq!(reqs, verbs.iter().map(|v| v.0).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn you_is_pinned_even_with_nothing_of_its_own() {
+        let mut d = demo(1e12);
+        d.waits.retain(|w| w.book_id != "dm1");
+        let rows = list_rows(&lists(&d, &HashSet::new()), &d.who);
+        assert_eq!((rows[0].card.key.as_str(), rows[0].section), (YOU, Section::Pinned));
+        assert_eq!(rows[0].card.target(), ("dm1".to_string(), "main".to_string()), "a click opens your DM");
+        assert!(rows[0].card.clears().is_empty() && rows[0].card.badge().is_none());
+        // no own DM known: nothing pinned
+        d.who.dm.clear();
+        assert!(list_rows(&lists(&d, &HashSet::new()), &d.who).iter().all(|r| r.section != Section::Pinned));
+    }
+
+    #[test]
+    fn a_rows_request_reads_every_wait_it_stands_for() {
+        // a thread ready to close with, folded under it, a task in review: the task (t before e) leads the verb; a
+        // message (m) folded too would lead it (b › a › m › t › e)
+        let d = demo(1e12);
+        let mut l = lists(&d, &HashSet::new());
+        let review = l.foryou.iter().find(|c| c.kind == Kind::Review).cloned().unwrap();
+        let ready = l.foryou.iter_mut().find(|c| c.key == "e:r1:e5e000002").unwrap();
+        ready.folded.push(review);
+        let verb = |l: &Lists| list_rows(l, &d.who).into_iter().find(|r| r.card.key == "e:r1:e5e000002").and_then(|r| r.request).map(|r| r.verb);
+        assert_eq!(verb(&l), Some("Aprovar"));
+        let ask = l.foryou.iter().find(|c| c.key == "th:r2:main").cloned().unwrap();
+        l.foryou.iter_mut().find(|c| c.key == "e:r1:e5e000002").unwrap().folded.push(ask);
+        assert_eq!(verb(&l), Some("Responder"));
+        let rows = list_rows(&lists(&d, &HashSet::new()), &d.who);
+        let row = rows.iter().find(|r| r.card.key == "th:r2:main").unwrap();
+        // the briefing names a thread by its title, a conversation or a main room by its place
+        let thread = rows.iter().find(|r| r.card.key == "e:r1:e5e000002").unwrap();
+        assert_eq!(row_title(&thread.card).as_deref(), Some("Checklist do lançamento"));
+        assert_eq!(row_title(&row.card), None);
+        assert_eq!(row_place(&row.card), "Vendas");
     }
 
     #[test]

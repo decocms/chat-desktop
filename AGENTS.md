@@ -301,7 +301,9 @@ In this repo:
   no resume yet (the replica's `room.get` with since/at/eh/rev needs `/realtime` + `/api/rpc`).
 - `src/inbox.rs`: the web's Inbox (application/homeInboxLists.ts + roomInboxModel.ts, shared/threadWait.ts), no egui:
   `GET /api/inbox` read leniently (`#[serde(default)]`, unknown fields ignored, a row that doesn't read is dropped) with
-  the /api/me it came after (`Who`: names, DMs, your handles), made into the home's tabs. Pra você: asks (m), your
+  the /api/me it came after (`Who`: names, DMs, your handles), made into the web's three lists (its old tabs, still
+  compared with the web by the bench), then into the one list the home shows (Pamela's Inbox v2, `list_rows`, see
+  "Inbox v2" below). Pra você: asks (m), your
   Claude (a/b), answers to your home asks (r), tasks in review (t), held @mentions and your threads ready to close or
   that @vibe called you about, newest first, one row per thread (web homeInboxThreadRows: a thread's asks, mentions and
   answers are one row, "· N mensagens"; its task in review and the thread itself fold under it, "· N itens"; your
@@ -337,8 +339,35 @@ In this repo:
   cases and check every card against `bench/inbox.json` (what the chat checkout's own homeInboxLists gives on
   synthetic cases, with each row's count, folded items and what ✓ clears, the Inbox number and "Resolver todos":
   `DECO_BENCH_WEB=<chat> bun bench/inbox-ref.ts` regenerates it when the web's model changes).
+- Inbox v2 (Pamela's design, Gimenes ok, Dec 2026; web application/threadInbox.ts `inboxListRows` + briefing.ts +
+  HomeBriefing.svelte): no tabs. The home's column is one list (inbox.rs `list_rows`) in three parts with a line
+  between them: "Você" pinned on top (your own DM's main conversation, else a row "notas, rascunhos e lembretes" that
+  opens the DM); then the requests, the rows whose waits ask something of you, with the verb before the preview
+  (`text-special`, medium) and a small `special` dot at the end (never a number; none when the row has its red
+  number): the verb and the request are `briefing::request_of` (the row's first wait in b › a › m › t › e, the oldest
+  inside it; b/a/m "Responder", t "Aprovar", an e ready to close "Fechar"; a `u` wait is the red number, never a
+  request), ordered by rank (b/a 0, t 1, e 2, m 3), the oldest first; then the rest, the latest first. The list's base
+  is Pra você's rows plus your other open threads (Tarefas' threads). Nothing opens by itself: with nothing chosen the
+  right side is the briefing (panels.rs `briefing`, `src/briefing.rs`): the date line (weekday + date, the sun before
+  12 h, `sunset` 12–18 h, the moon otherwise), a title from the phrase bank, at most two sentences and at most three
+  buttons ("<verb> <thread or conversation>", the first filled), "+N marcados na lista" with the dot past three, then
+  the keys (J K anda na lista · ↵ abre · Esc volta pra cá). A button or a thread's name in a sentence lights its row
+  (`Inbox::light`, `bg-highlight`) while the pointer or the focus is on it, and opens it. No request: the cube on a
+  brand tile, a zero title, "Nada te esperando. O que anda sem você continua na lista." and "Se chegar algo, aparece
+  aqui.". Esc and ⌘[ close the open item: back to the briefing (main.rs `back`: a ⌘[ with an item open does only
+  that). `src/briefing.rs` ports briefing.ts rule by rule (same pt/en strings, `i18n::trf_in`), its tests are the
+  web's scripts/briefing.test.ts: the first rule that matches wins, two variants take turns by the device's calendar
+  day (`local_day`), a title ≤ 32 characters and a sentence ≤ 90 (code points) with the short variant as fallback.
+  Degraded as the web where /api/me and /api/inbox lack data (no extra call): no "Voltou!" rule, no gender, no
+  "Sem gracinha". The numbers stay as they were: every one red, counting unread conversations / what waits (the Dock
+  badge does not count requests: an open decision). Divergences from the web: the list stays in the home's column
+  beside the DM sidebar (the web moved it into the sidebar), its rows are /api/inbox's cards (the web reads
+  /api/inbox/threads, which this app does not fetch), the zero tile is the brand colour mixed into the background
+  (no `brand-lime-tint` token here) and the morning sun takes the warning colour. Probes (`DECO_INBOX_DEMO=1`):
+  `home_inbox_briefing` (a button lights its row), `home_inbox_back` (⌘[), `home_inbox_esc` (Esc).
 - `src/panels.rs`: home (cube or grid on the rail; the web's HomeDesk: Caixa de entrada selected in the sidebar with
-  /api/me's wait count, the ask box over Pra você / Menções / Tarefas with their counts, one card per item in the web's
+  /api/me's wait count, the ask box over the one list (Inbox v2 above; the tabs Pra você / Menções / Tarefas are
+  gone), one card per item in the web's
   look (face, who, where, "· N mensagens", the red "new since your last visit" dot (eframe storage `home_visit`), when;
   the text in one line with @mentions; ✓ on hover; one red badge per row, `Card::badge`: its messages or items when
   more than one, else 1 when the conversation is unread for you, its tooltip saying both ("2 itens · Não lida pra
@@ -775,7 +804,9 @@ In this repo:
   timestamps and metadata (a time, "Online"/status lines, an email or count beside a name, a shortcut hint):
   `ds::meta()` (`ds::META` = `text::XS`, 12); quotes; Markdown headings; jumbo emoji; count badges and status chips
   (`ds::badge`, 11); glyphs drawn inside an icon or tile (the agent's mark, ✻); the DS tooltip (`text::XS`, as the
-  web's); the sidebar's filter chips "Pra você" / "Todas" / "Done" (13, Rafael's call). A new exception goes into this list with its reason.
+  web's); the sidebar's filter chips "Pra você" / "Todas" / "Done" (13, Rafael's call); the Inbox briefing's title
+  (32/40 medium) and summary (17/28), the web's HomeBriefing `text-[2rem]` / `text-[17px]` (Pamela's v2: the
+  briefing is read as a headline), and its key hints' kbd (11). A new exception goes into this list with its reason.
   `ds::tooltip` is the web's Tooltip (chat-ux `areas/ds/tooltip.md`): `resp.ds_tooltip(text)` (top, offset 0, the
   web's IconButton), `.ds_tooltip_side(text, Side::Right, 8.0)` (the rail), `.ds_tip(Tip::stack(..)/Tip::new(..).lead(e))`
   for the rail tile's and the reaction's richer content. Inverted box, arrow, no delay, opens on hover or keyboard focus,
