@@ -7,7 +7,8 @@
 //! (`GET /api/books/<id>/search?q=&from=&before=` as the person, 300 ms after typing stops), newest first, with the
 //! words marked, "N resultados", "Mostrar mais" and "Nada encontrado nesta sala"; a click jumps to the message
 //! (jump.rs). Esc and × clear the search; Backspace in an empty field takes the person out. The search belongs to its
-//! conversation: another room starts without it. A room keeps its search in the sidebar's inbox (main.rs).
+//! conversation: another room starts without it. A room's words come from its sidebar's search field (main.rs): typing
+//! there opens the same Search pane, whose top row holds the person filter ("Filtrar por pessoa", the chip with ×).
 
 use crate::App;
 use crate::api::Message;
@@ -417,7 +418,7 @@ impl App {
     }
 
     /// Once a frame while a conversation is open: the debounced ask.
-    fn convo_search_frame(&mut self, ctx: &egui::Context) {
+    pub(crate) fn convo_search_frame(&mut self, ctx: &egui::Context) {
         if let Some(due) = self.csearch.due {
             let now = Instant::now();
             if now < due {
@@ -533,7 +534,22 @@ impl App {
         icons::paint(ui.painter(), Rect::from_center_size(people_r.center(), Vec2::splat(14.0)), Icon::User, 14.0, if on { p.foreground } else { p.muted_fg });
         self.hits.insert("convo_search_people".into(), people_r);
         let pb = if open { pb } else { pb.ds_tooltip(tr("Filtrar por pessoa")) };
-        // the members, you first, then by name
+        let picked = self.person_menu(&pb, &room, &f.person, "convo_search_option_");
+        if let Some(email) = picked {
+            next.person = if next.person == email { String::new() } else { email };
+            refocus = true;
+        }
+        if refocus {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        if next != f {
+            self.convo_search_set(next);
+        }
+    }
+
+    /// "Filtrar por pessoa"'s list under `button`: the room's members, you first, then by name; the one picked (the
+    /// current one again takes them out). `hit` names each row for the probes.
+    pub(crate) fn person_menu(&mut self, button: &egui::Response, room: &str, current: &str, hit: &str) -> Option<String> {
         let me = self.me_email();
         let mut people: Vec<(String, String)> = self
             .room
@@ -547,26 +563,51 @@ impl App {
         people.sort_by(|a, b| (a.1 != me).cmp(&(b.1 != me)).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
         people.dedup_by(|a, b| a.1 == b.1);
         let mut picked = None;
-        ds::menu::Dropdown::new(&pb).align(ds::float::Align::End).width(256.0).show(|menu| {
+        ds::menu::Dropdown::new(button).align(ds::float::Align::End).width(256.0).show(|menu| {
             for (name, email) in &people {
                 let label = if *email == me { format!("{name} · {}", tr("Você")) } else { name.clone() };
-                let r = menu.item(ds::menu::Item::new(label).current(f.person == *email));
-                self.hits.insert(format!("convo_search_option_{email}"), r.rect);
+                let r = menu.item(ds::menu::Item::new(label).current(current == email));
+                self.hits.insert(format!("{hit}{email}"), r.rect);
                 if r.clicked() {
                     picked = Some(email.clone());
                 }
             }
         });
-        if let Some(email) = picked {
-            next.person = if next.person == email { String::new() } else { email };
-            refocus = true;
-        }
-        if refocus {
-            ui.memory_mut(|m| m.request_focus(id));
-        }
-        if next != f {
-            self.convo_search_set(next);
-        }
+        picked
+    }
+
+    /// A room's person filter, at the top of its Search pane (the words are in the sidebar's field): the picked
+    /// person as a chip with ×, then "Filtrar por pessoa" (user-01). The filter to set when it changed.
+    fn room_person_row(&mut self, ui: &mut egui::Ui, room: &str, f: &Filter, p: &Palette) -> Option<Filter> {
+        let mut next = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add_space(8.0);
+            if !f.person.is_empty() {
+                let first = if f.person == self.me_email() { tr("Você").to_string() } else { self.name_of(&f.person).split_whitespace().next().unwrap_or("").to_string() };
+                let g = ui.painter().layout_no_wrap(first.clone(), ds::meta(), p.foreground);
+                let (chip, _) = ui.allocate_exact_size(vec2(4.0 + 16.0 + 4.0 + g.size().x + 22.0, 24.0), Sense::hover());
+                ui.painter().rect(chip, 12.0, p.background, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                crate::avatar::paint(ui.ctx(), ui.painter(), Rect::from_center_size(pos2(chip.left() + 12.0, chip.center().y), Vec2::splat(16.0)), &f.person);
+                ui.painter().galley(pos2(chip.left() + 24.0, chip.center().y - g.size().y / 2.0), g, p.foreground);
+                let xr = Rect::from_center_size(pos2(chip.right() - 12.0, chip.center().y), Vec2::splat(20.0));
+                let xb = ui.interact(xr, egui::Id::new("room_search_person_x"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if xb.hovered() {
+                    ui.painter().circle_filled(xr.center(), 10.0, p.accent);
+                }
+                icons::paint(ui.painter(), Rect::from_center_size(xr.center(), Vec2::splat(12.0)), Icon::X, 12.0, if xb.hovered() { p.foreground } else { p.muted_fg });
+                self.hits.insert("room_search_person".into(), chip);
+                if xb.ds_tooltip(trf("Tirar {name} da busca", &[("name", &first)])).clicked() {
+                    next = Some(Filter { text: f.text.clone(), person: String::new() });
+                }
+            }
+            let pb = ui.add(ds::button::Button::new(tr("Filtrar por pessoa")).leading(Icon::User).variant(ds::button::Variant::Ghost).size(ds::button::Size::Sm));
+            self.hits.insert("room_search_people".into(), pb.rect);
+            if let Some(email) = self.person_menu(&pb, room, &f.person, "room_search_option_") {
+                next = Some(Filter { text: f.text.clone(), person: if f.person == email { String::new() } else { email } });
+            }
+        });
+        next
     }
 
     /// Your own name as the members list shows it (name_of says "você" for you).
@@ -592,6 +633,12 @@ impl App {
             .map(|r| r.messages.iter().map(Hit::of).filter(|h| matches(h, &f)).collect())
             .unwrap_or_default();
         let hits = merge(&local, &self.csearch.remote, self.csearch.more);
+        // a room's words come from its sidebar field: the person filter is here, over the results
+        if !self.is_conversation(&room)
+            && let Some(next) = self.room_person_row(ui, &room, &f, p)
+        {
+            self.convo_search_set(next);
+        }
         let (loading, more, paging) = (self.csearch.loading, self.csearch.more, self.csearch.paging);
         // the status line (px-4 pt-3 pb-1, 12/600 muted) and its spinner while the server is asked
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());

@@ -432,8 +432,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Reagir com {emoji}", "React with {emoji}"),
     ("Sala privada", "Private room"),
     // a room that refused you (main.rs no_access_ui, the web's auth/copy.ts access page)
-    ("Você não está nesta sala", "You're not in this room"),
-    ("Ela é fechada, ou o link está errado. Peça acesso no navegador: quem está nela libera.", "It's closed, or the link is wrong. Ask to join in the browser: someone in it lets you in."),
+    ("Você foi removido desta sala.", "You were removed from this room."),
+    ("Sem acesso a esta sala. Peça para alguém de dentro te convidar.", "No access to this room. Ask someone in it to invite you."),
+    ("Verificar acesso novamente", "Check access again"),
+    ("suas salas", "your rooms"),
     ("Pedir acesso no navegador", "Ask to join in the browser"),
     ("Nenhum emoji encontrado", "No emoji found"),
     ("Chat da call", "Call chat"),

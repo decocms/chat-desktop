@@ -578,6 +578,13 @@ const THEME_KEY: &str = "theme";
 const HOME_VISIT_KEY: &str = "home_visit";
 /// "1" while the room sidebar is closed (the top bar's ◧ or ⌘\): a choice of this computer, like the theme.
 const SIDEBAR_KEY: &str = "sidebar_closed";
+/// The doc pane's dragged width (web `vb.docW`): every room and the next launch open at it.
+const DOC_W_KEY: &str = "doc_w";
+/// "1" while the side pane is closed (web `vb.docClosed`): a room opens it as you left it.
+const DOC_CLOSED_KEY: &str = "doc_closed";
+/// "doc" or "people": the pane a room opens on (web `vb.restingPane`). Only these two are remembered; Arquivos, Apps,
+/// Lembretes and a file are things you open for a moment.
+const RESTING_PANE_KEY: &str = "resting_pane";
 /// The room sidebar's toggle keys as this computer writes them (⌘\ on macOS, Ctrl+\ elsewhere).
 fn sidebar_keys() -> [&'static str; 2] {
     [if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" }, "\\"]
@@ -760,6 +767,9 @@ struct App {
     error: Option<String>,
     /// The room that refused you (`Ev::NoAccess`), until it opens or another room does.
     no_access: Option<String>,
+    /// That room was yours until it refused you (web RoomStatus `removed`): "Você foi removido desta sala.", not the
+    /// "Sem acesso" of a link to a room you never had.
+    no_access_removed: bool,
     sending: bool,
     screenshot: Option<(String, Instant)>,
     /// The room app open over the doc pane; its webview lives only while this is Some.
@@ -819,8 +829,10 @@ struct App {
     /// The doc pane's width: half the room beside the sidebar until its left edge is dragged, then what was dragged,
     /// kept while the app runs (the web keeps it per browser).
     doc_w: f32,
-    /// The doc's edge was dragged: `doc_w` no longer follows half the room.
+    /// The doc's edge was dragged: `doc_w` no longer follows half the room (and is saved, web `vb.docW`).
     doc_dragged: bool,
+    /// The pane a room opens on is People, not the doc (web restingPane): the last of the two you chose.
+    resting_people: bool,
     /// (pointer x, width) when the drag started: the edge follows the pointer, as on the web.
     resize_from: Option<(f32, f32)>,
     /// Message list scroll offset, for the bench's scroll check.
@@ -1034,6 +1046,11 @@ impl App {
             std::env::var("DECO_HOME_VISIT").ok().and_then(|m| m.parse::<f64>().ok()).map(|m| live_ui::now_ms() as f64 - m * 60_000.0)
         });
         let theme = std::env::var("DECO_THEME").ok().filter(|t| t == "light" || t == "dark").unwrap_or(saved);
+        // the side pane as you left it: its width, open or closed, Doc or Pessoas (this computer's, like the theme)
+        let stored = |k: &str| cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(k));
+        let saved_doc_w = stored(DOC_W_KEY).and_then(|v| stored_doc_w(&v));
+        let doc_closed = stored(DOC_CLOSED_KEY).is_some_and(|v| v == "1");
+        let resting_people = stored(RESTING_PANE_KEY).is_some_and(|v| v == "people");
         set_theme(&cc.egui_ctx, &theme);
         let room_id = std::env::var("DECO_ROOM").ok().or(cache.room_id);
         if let Some(id) = &room_id {
@@ -1095,9 +1112,10 @@ impl App {
             draft: String::new(),
             inbox_query: String::new(),
             csearch: Default::default(),
-            show_doc: std::env::var("DECO_DOC").as_deref() != Ok("0"),
+            show_doc: std::env::var("DECO_DOC").as_deref() != Ok("0") && !doc_closed,
             error: None,
             no_access: None,
+            no_access_removed: false,
             sending: false,
             screenshot: std::env::var("DECO_SCREENSHOT").ok().map(|p| (p, Instant::now())),
             app: None,
@@ -1126,8 +1144,9 @@ impl App {
             focus_composer: false,
             msg_at_bottom: true,
             swipe: Default::default(),
-            doc_w: 0.0,
-            doc_dragged: false,
+            doc_w: saved_doc_w.unwrap_or(0.0),
+            doc_dragged: saved_doc_w.is_some(),
+            resting_people,
             resize_from: None,
             msg_scroll: 0.0,
             msg_content_h: 0.0,
@@ -1206,11 +1225,15 @@ impl App {
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
         }
+        if app.resting_people {
+            app.nav.side = Some(panels::Side::People); // the pane you left open (web vb.restingPane)
+        }
         if std::env::var("DECO_SIDE").as_deref() == Ok("browser") {
             app.nav.side = Some(panels::Side::Browser); // the agent browser's pane, for screenshots
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("people") {
             app.nav.side = Some(panels::Side::People); // the web's remembered pane (vb.restingPane), for the bench
+            app.resting_people = true;
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("apps") {
             app.nav.side = Some(panels::Side::Apps); // the Apps pane, for screenshots
@@ -1297,6 +1320,8 @@ impl App {
             }
             self.room_id = Some(id.to_string());
             self.swap_room(id);
+            // a new room opens on the pane you rest on (Doc or Pessoas); Arquivos, Apps, Lembretes or a file stay behind
+            self.nav.side = resting_side(self.nav.side.take(), self.resting_people);
             self.view = match self.room_views.get(id).map(String::as_str) {
                 Some(e) if e != "main" => View::Epic(e.to_string()),
                 _ => View::Main,
@@ -2067,7 +2092,9 @@ impl App {
                 Ev::NoAccess(r) => {
                     // removed from the open room: its last state goes, so the screen says so instead of a composer
                     // that can't post; a later read that works brings the room back (Ev::Room)
-                    if self.room.as_ref().is_some_and(|o| o.room_id == r) {
+                    let had = self.room.as_ref().is_some_and(|o| o.room_id == r);
+                    self.no_access_removed = removed_from(had, self.no_access.as_deref() == Some(r.as_str()) && self.no_access_removed);
+                    if had {
                         self.room = None;
                     }
                     self.no_access = Some(r);
@@ -3427,6 +3454,7 @@ impl eframe::App for App {
         }
         if cache_on() {
             storage.set_string(SIDEBAR_KEY, if self.sidebar_open { "0" } else { "1" }.into());
+            save_pane(self, storage);
         }
         if cache_on()
             && let Some(v) = self.inbox.this_visit
@@ -3725,6 +3753,10 @@ impl App {
         let file_full = self.nav.full && self.show_doc && matches!(self.nav.side, Some(panels::Side::File(_))) && !self.nav.home;
         // an app expanded too (web RoomLayoutFrame `focus`: sidebar and header hidden, the composer at the pane's foot)
         let app_full = self.nav.full && self.show_doc && self.nav.side.is_none() && self.app.is_some() && !self.nav.home;
+        // ⌥⌘B (Ctrl+Alt+B): closes or opens the side pane, from anywhere in a room (web isPanelToggleKey)
+        if !self.nav.home && ctx.memory(|m| m.top_modal_layer()).is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::ALT, Key::B)) {
+            self.show_doc = !self.show_doc;
+        }
         // ⌘\ (Ctrl+\): closes or opens the room sidebar, from anywhere in a room (a text field has no use for it)
         if !self.nav.home && ctx.memory(|m| m.top_modal_layer()).is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Backslash)) {
             self.sidebar_open = !self.sidebar_open;
@@ -4763,6 +4795,15 @@ impl App {
                         searching = false;
                         self.inbox_query.clear();
                     }
+                    // the words also search the room's messages: the Search pane beside the chat (convo_search.rs),
+                    // with its person filter; closing the field gives the column back
+                    let words = if searching { self.inbox_query.clone() } else { String::new() };
+                    let f = self.csearch.of(&room.room_id);
+                    let next = room_search_filter(&f, &words, searching);
+                    if next != f && !self.is_conversation(&room.room_id) {
+                        self.convo_search_set(next);
+                    }
+                    self.convo_search_frame(ui.ctx());
                 } else {
                     // the filter chips' labels at 13 px (Rafael's call: a step under the 14 px rows)
                     let font = ds::font(13.0, ds::weight::REGULAR);
@@ -5484,8 +5525,14 @@ impl App {
                             if self.nav.side.take().is_none() || !self.show_doc {
                                 self.show_doc = !self.show_doc;
                             }
+                            if !conversation {
+                                self.resting_people = false;
+                            }
                         }
                         Some(Some(side)) => {
+                            if side == panels::Side::People && !conversation {
+                                self.resting_people = true;
+                            }
                             if side == panels::Side::Apps {
                                 self.nav.apps_for = None; // the web's loadFiles on each opening: the list read anew
                             }
@@ -5984,7 +6031,16 @@ impl App {
             let title = self.room_id.as_ref().and_then(|id| self.rooms.iter().find(|r| &r.room_id == id)).map(|r| r.title.clone()).unwrap_or_default();
             egui::CentralPanel::default().frame(Frame::new().fill(p.background).inner_margin(Margin::symmetric(24, 0))).show(ui, |ui| {
                 match &self.room_id {
-                    Some(id) if self.no_access.as_ref() == Some(id) => no_access_ui(ui, id, p),
+                    Some(id) if self.no_access.as_ref() == Some(id) => match no_access_ui(ui, self.no_access_removed, p) {
+                        Some(AccessAct::Retry) => {
+                            self.tx.send(Cmd::Room(id.clone())).ok();
+                        }
+                        Some(AccessAct::Home) => self.go_home(false),
+                        Some(AccessAct::Browser) => {
+                            let _ = open_url(&format!("{}/b/{id}", jobs::origin()));
+                        }
+                        None => {}
+                    },
                     Some(_) => skeleton::messages(ui.painter(), ui.max_rect(), &title, skeleton::ink(ui.ctx(), p), p),
                     None => {}
                 }
@@ -7190,7 +7246,7 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(200));
         } else if ds::gallery::enabled() && t0.elapsed() > Duration::from_secs(1) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-        } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some() || (self.nav.home && self.inbox.data.is_some()))
+        } else if (self.room.is_some() || std::env::var_os("DECO_SKELETON").is_some() || (self.nav.home && self.inbox.data.is_some()) || (self.no_access.is_some() && self.no_access == self.room_id))
             && t0.elapsed() > Duration::from_secs(6)
             && !self.room_menu.pending(&self.rooms)
             // a live room: /api/me (the rail's DM faces) can come after the room's socket; up to 20 s
@@ -7834,22 +7890,85 @@ fn thread_card_fill(hovered: bool, p: &Palette, c: &ds::tokens::Colors, dark: bo
     if hovered { ds::button::look(ds::button::Variant::Outline, true, false, c, dark).fill } else { p.background }
 }
 
-/// A room that refused you (a link to a closed room, or to none): the web's access page in short. Asking to join stays
-/// on the web (its page has the invite and request flows), so the button opens the room there.
-fn no_access_ui(ui: &mut egui::Ui, room: &str, p: &Palette) {
+/// The side pane as you left it, for the next launch: its dragged width, open or closed, Doc or Pessoas.
+fn save_pane(app: &App, storage: &mut dyn eframe::Storage) {
+    if app.doc_dragged && app.doc_w >= DOC_MIN {
+        storage.set_string(DOC_W_KEY, format!("{}", app.doc_w.round()));
+    }
+    storage.set_string(DOC_CLOSED_KEY, if app.show_doc { "0" } else { "1" }.into());
+    storage.set_string(RESTING_PANE_KEY, if app.resting_people { "people" } else { "doc" }.into());
+}
+
+/// The pane a newly opened room shows (web controller.ts: `restingPane`): Pessoas or the doc, the two remembered; a
+/// search, the agent browser or an app keeps its own rule. Arquivos, Apps, Lembretes and a file are left behind.
+fn resting_side(side: Option<panels::Side>, people: bool) -> Option<panels::Side> {
+    use panels::Side;
+    match side {
+        Some(Side::Files | Side::Apps | Side::Reminders | Side::File(_)) | None | Some(Side::People) => people.then_some(Side::People),
+        other => other,
+    }
+}
+
+/// A saved doc width (web storedDocumentWidth): a number, rounded; anything else is none.
+fn stored_doc_w(v: &str) -> Option<f32> {
+    v.trim().parse::<f32>().ok().filter(|w| w.is_finite() && *w > 0.0).map(f32::round)
+}
+
+/// A room's search after its sidebar field (the words) changed: the person picked in the Search pane stays while the
+/// field is open; closing the field ends the whole search.
+fn room_search_filter(f: &convo_search::Filter, words: &str, open: bool) -> convo_search::Filter {
+    if !open {
+        return convo_search::Filter::default();
+    }
+    convo_search::Filter { text: words.to_string(), person: f.person.clone() }
+}
+
+/// What the access page's buttons ask (web RoomStatus).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AccessAct {
+    /// "Verificar acesso novamente": read the room again, now.
+    Retry,
+    /// "suas salas": the home.
+    Home,
+    /// Asking to join stays on the web (its page has the invite and request flows).
+    Browser,
+}
+
+/// Whether a refusal means you were removed (web root-room `removed`): the room was open here and is no more, or it
+/// already said so and refused again. A link to a room you never had is `unavailable` ("Sem acesso").
+fn removed_from(had_room: bool, said_removed: bool) -> bool {
+    had_room || said_removed
+}
+
+/// A room that refused you: the web's RoomStatus. Removed: "Você foi removido desta sala." and "suas salas". No
+/// access: "Sem acesso a esta sala. Peça para alguém de dentro te convidar.", "Verificar acesso novamente" (reads the
+/// room again, no relaunch) and "suas salas"; the desktop adds "Pedir acesso no navegador", since asking to join is the
+/// web's page.
+fn no_access_ui(ui: &mut egui::Ui, removed: bool, p: &Palette) -> Option<AccessAct> {
+    let mut act = None;
     ui.vertical_centered(|ui| {
         ui.add_space((ui.available_height() / 2.0 - 90.0).max(24.0));
         let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
         icons::paint(ui.painter(), r, Icon::Lock, 28.0, p.muted_fg);
         ui.add_space(12.0);
-        ui.label(RichText::new(i18n::tr("Você não está nesta sala")).size(16.0).color(p.foreground).strong());
-        ui.add_space(4.0);
-        ui.label(RichText::new(i18n::tr("Ela é fechada, ou o link está errado. Peça acesso no navegador: quem está nela libera.")).color(p.muted_fg));
+        let title = if removed { "Você foi removido desta sala." } else { "Sem acesso a esta sala. Peça para alguém de dentro te convidar." };
+        ui.label(RichText::new(i18n::tr(title)).size(16.0).color(p.foreground).strong());
         ui.add_space(16.0);
-        if ui.add(ds::button::Button::new(i18n::tr("Pedir acesso no navegador"))).clicked() {
-            let _ = open_url(&format!("{}/b/{room}", jobs::origin()));
+        if !removed {
+            if ui.add(ds::button::Button::new(i18n::tr("Verificar acesso novamente")).variant(ds::button::Variant::Outline)).clicked() {
+                act = Some(AccessAct::Retry);
+            }
+            ui.add_space(8.0);
+            if ui.add(ds::button::Button::new(i18n::tr("Pedir acesso no navegador")).variant(ds::button::Variant::Ghost)).clicked() {
+                act = Some(AccessAct::Browser);
+            }
+            ui.add_space(8.0);
+        }
+        if ui.add(ds::button::Button::new(i18n::tr("suas salas")).variant(ds::button::Variant::Ghost)).clicked() {
+            act = Some(AccessAct::Home);
         }
     });
+    act
 }
 
 /// `png` scaled into `r` (pixels) of `img`, only its part inside `clip`.
@@ -8047,6 +8166,50 @@ fn app_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_room_opens_on_the_resting_pane() {
+        use panels::Side;
+        // Doc or Pessoas are remembered; what you opened for a moment stays behind
+        assert_eq!(resting_side(Some(Side::Files), false), None);
+        assert_eq!(resting_side(Some(Side::Apps), true), Some(Side::People));
+        assert_eq!(resting_side(Some(Side::Reminders), false), None);
+        assert_eq!(resting_side(Some(Side::File(serde_json::json!({"id": "f"}))), true), Some(Side::People));
+        assert_eq!(resting_side(None, true), Some(Side::People), "Pessoas left open opens again");
+        assert_eq!(resting_side(Some(Side::People), false), None);
+        // the search ends with its room (convo_search_end), the agent browser is this computer's
+        assert_eq!(resting_side(Some(Side::Browser), false), Some(Side::Browser));
+        assert_eq!(resting_side(Some(Side::Search), false), Some(Side::Search));
+    }
+
+    #[test]
+    fn a_saved_doc_width_is_a_rounded_number() {
+        assert_eq!(stored_doc_w("412.6"), Some(413.0));
+        assert_eq!(stored_doc_w(" 380 "), Some(380.0));
+        assert_eq!(stored_doc_w(""), None);
+        assert_eq!(stored_doc_w("wide"), None);
+        assert_eq!(stored_doc_w("0"), None);
+        assert_eq!(stored_doc_w("NaN"), None);
+    }
+
+    #[test]
+    fn a_refusal_of_a_room_you_had_says_removed() {
+        assert!(removed_from(true, false), "the open room refused you: removed");
+        assert!(removed_from(false, true), "it said removed and refused again (Verificar): still removed");
+        assert!(!removed_from(false, false), "a link to a room you never had: no access");
+    }
+
+    #[test]
+    fn the_room_sidebar_field_drives_the_search_pane() {
+        use convo_search::Filter;
+        let none = Filter::default();
+        assert_eq!(room_search_filter(&none, "deploy", true), Filter { text: "deploy".into(), person: String::new() });
+        let ana = Filter { text: "deploy".into(), person: "ana@x.test".into() };
+        assert_eq!(room_search_filter(&ana, "deploy prod", true), Filter { text: "deploy prod".into(), person: "ana@x.test".into() }, "the person stays");
+        assert_eq!(room_search_filter(&ana, "", false), none, "closing the field ends the search");
+    }
+
     use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, changed_apps, Lead, OUTBOX_KEY, Under, under_row_gap, PinTarget, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot, thread_card_fill};
     use crate::ds::tokens;
     use crate::theme;

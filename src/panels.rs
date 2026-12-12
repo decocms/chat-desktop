@@ -47,7 +47,8 @@ pub enum Side {
     File(Value),
     /// The agent browser's live view (agent_browser.rs).
     Browser,
-    /// A DM's or a group's search results (convo_search.rs, web RoomSearch): opened by its top bar field.
+    /// The search results (convo_search.rs, web RoomSearch): opened by a conversation's top bar field or a room's
+    /// sidebar search.
     Search,
 }
 
@@ -1588,11 +1589,6 @@ impl App {
     /// The pane beside the chat when People, Arquivos, Apps, Lembretes or a file is open instead of the doc.
     pub(crate) fn side_pane(&mut self, ui: &mut egui::Ui, p: &Palette) -> bool {
         let Some(side) = self.nav.side.clone() else { return false };
-        // the search is a conversation's: a room never shows its pane
-        if side == Side::Search && !self.room_id.as_deref().is_some_and(|id| self.is_conversation(id)) {
-            self.nav.side = None;
-            return false;
-        }
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, p.background);
         self.hits.insert("side".into(), full);

@@ -1358,7 +1358,14 @@ impl<F: Fn(Out)> Worker<F> {
 
     fn cmd(&mut self, c: In) {
         match c {
-            In::Open(id) if self.room.as_ref().is_some_and(|r| r.id == id) => self.emit_room(),
+            In::Open(id) if self.room.as_ref().is_some_and(|r| r.id == id) => {
+                // opened again with nothing read (it refused you: "Verificar acesso novamente"): read it now, the
+                // backoff starts over
+                if let Some(v) = self.room.as_mut().filter(|v| v.wire.is_none()) {
+                    v.reread();
+                }
+                self.emit_room()
+            }
             In::Open(id) => {
                 trace(None, || format!("open {id} (warm: {})", self.peeks.iter().any(|p| p.id == id)));
                 self.opened = Instant::now();

@@ -14,7 +14,8 @@ mode groups : the person's token is good: /api/me has rooms, DMs and two private
               `group: 1`, `dm: 0`) mixed by their newest line, and `archived_dms`; room.get answers each with its own
               members; POST /api/groups logs its emails and answers {id, invited} (400 under two people), and the new
               group joins /api/me, for bench/groups.sh. GET /api/books/<id>/search answers a conversation's search
-              (older lines than room.get loads, three a page) and logs it, for bench/dm-search.sh.
+              (older lines than room.get loads, three a page) and logs it, for bench/dm-search.sh and bench/room-search.sh;
+              room.get of r-fechada is refused (-32001, not a member).
 
 mode pills  : the person's token is good: room.get answers a room where Ana's Claude posts a card with its links (a place in
               the room →, a site ↗), a card with buttons that Ana answered, and a question with choices, for
@@ -107,6 +108,9 @@ class H(BaseHTTPRequestHandler):
             log(f"POST /api/rpc {method} {self.who()}")
             if self.who() != "new":
                 return self.send(401, {"error": "unauthenticated"})
+            if method == "room.get" and mode == "groups" and (call.get("params") or {}).get("room") == "r-fechada":
+                # a room you are not in (bench/room-search.sh: the access page)
+                return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32001, "message": "not a member"}})
             if method == "room.get" and mode == "groups":
                 room = (call.get("params") or {}).get("room", "")
                 with lock:
