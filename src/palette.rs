@@ -15,7 +15,7 @@ use egui::{Align2, FontId, Frame, Key, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
-/// ⌘K's surface: `card` fill, radius 16, one 1 px `border`. Conversas ativas' panel (convos.rs) wears it too.
+/// ⌘K's surface: `card` fill, radius 16, one 1 px `border`. The cube's hover list (threads_hover.rs) wears it too.
 pub fn frame(p: &Palette) -> Frame {
     Frame::new().fill(p.card).corner_radius(radius::SURFACE).stroke(Stroke::new(1.0, p.border))
 }

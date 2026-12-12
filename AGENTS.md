@@ -123,8 +123,7 @@ In this repo:
   `src/tray_menu.rs`, which is the default). For an app the LaunchAgent or Finder opens: `launchctl setenv
   DECO_TRAY_MENU 0`, then quit and reopen it (`launchctl unsetenv DECO_TRAY_MENU` undoes it). Other `DECO_*` variables are for scripted runs only. For a per-person flag, read the
   server's `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
-  No local flags: "Conversas ativas" (`src/convos.rs`) is on for everyone; `DECO_ACTIVE_CONVOS=0` turns it off for a
-  scripted run (the parity benches set it: the web reference has none), `=hover` holds its panel open.
+  No local flags.
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
   no branch protection, so nothing stops a red merge. cubic does not review a push that rewrites the branch: after a
   rebase or force push, start a manual review from cubic's link on the PR.
@@ -134,7 +133,7 @@ In this repo:
   with the CLI's session in `~/.vibebook/session.json`. Reads the token, never prints or writes it;
   when it is near expiry, runs `deco-chat call inbox` so the CLI refreshes it under its lock.
 - `src/main.rs`: the UI. Regions and sizes follow the web (`~/Projects/chat/web`): rail 68 px (72 on macOS: the
-  traffic lights sit over it, moved to x 8 / 29 / 50 by mac.rs, 8 pt clear of the card, and put back there whenever AppKit lays them out again: `DECO_PROBE=traffic_lights`; the rail's top, the cube with its Conversas ativas block and all under it, sits `rail_lift` lower, 13 pt at zoom 1, so the block's rounded top starts 8 pt under the lights at any zoom), sidebar 272, top bar 52, one 1 px `border` line per
+  traffic lights sit over it, moved to x 8 / 29 / 50 by mac.rs, 8 pt clear of the card, and put back there whenever AppKit lays them out again: `DECO_PROBE=traffic_lights`; the rail's top, the cube and all under it, sits `rail_lift` lower, 13 pt at zoom 1, so the cube's box starts 8 pt under the lights at any zoom), sidebar 272, top bar 52, one 1 px `border` line per
   edge (the card's outline is drawn once; panels draw no strokes of their own), doc half of the room right of the sidebar (chat 50/50 doc, ≥ 260 doc, ≥ 320 chat) until its edge is dragged, composer card. One network thread; one poller (inbox every 15 s,
   reloads the open room only when its `last_activity` moved).
 - `src/person.rs`: posts go as the person, not as an agent. First post opens the login in the browser
@@ -438,26 +437,17 @@ In this repo:
   popover (AgentFoot since chat #587; they are the wizard's step 1 cards): only your agents and the room's sandboxes, with
   their switches; no agent and no sandbox = the foot's "Conectar", which opens the wizard. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
   Abrindo o Claude Code…, computador offline, desligado nesta sala). `DECO_AGENTS_OPEN=1` holds it open.
-- `src/convos.rs`: Conversas ativas (on for everyone, desktop only): on the rail, under the home cube and in one rounded block with
-  it (an open folder's look: 48 wide, rounded 16, sidebar-accent; a facet of the inbox), 3 tiles in stable slots, one
-  room each at its latest conversation that isn't done (room + thread, main counts as one and is never done; a done or
-  dismissed thread, by the Epic status in the rooms the app holds, unknown = not done, sends the tile to the room's
-  most recent other conversation, else its chat); the room on screen is among them, drawn
-  selected. Each tile carries its room's marks exactly as the room's rail tile (`tile_marks`: the /api/me RoomRef
-  through `live_ui::rail_badges`: news pill, red waits count, call, ✻), so they show and clear together. Clicking or switching among them never moves a tile; a room not in them takes the least recently used
-  slot, in place (eframe storage `active_convos_slots` + the recency list `active_convos`, account data; empty slots
-  take recent rooms, then the rail's by activity). The tiles are extra: their rooms stay in their rail places. The
-  pointer entering the tiles opens a panel on that frame (no delay, no fade; it closes 150 ms after the pointer leaves
-  both, and the gap between the block and the panel): ⌘K's surface (`palette::frame`: card fill, radius 16, 1 px
-  border, with the dialog's shadow plus shadow-lg) over the sidebar, its left edge 10 into the rail (`OVERLAP`, never
-  over the block), from the block's top, as tall as its rows (`rows_height`), at most down to as far from the window's
-  foot as its top is from the window's top (scrolls past that; no "see all"): up to 30 conversations, several threads of a room allowed, the one on screen and done ones
-  left out (a thread done while it is open drops out),
-  filled with the threads of the rooms the app holds (rooms.rs) by activity, its order fixed while it is open (rows
-  update, never move); each with its room's icon, a thread's with who opened it at the icon's bottom right (the
-  sidebar's thread row face, `thread_face`: owner, else first writer; a room's chat keeps only its icon), the rail's
-  turning ✻ at its bottom left (`live_ui::busy_star`) only on a busy room's chat or a `doing` thread, and its latest
-  line on one line cut with … as the thread rows (who: text, when). No fetch of its own.
+- `src/threads_hover.rs` (web ThreadsHover): off the home, the pointer resting on the cube for 150 ms opens "Suas threads"
+  beside it: your threads of every room, `/api/inbox/threads` (inbox.rs `InboxThread`, the home's one list), the latest
+  first, 8.5 rows and then a scroll, with "Abrir Inbox" at the foot. ⌘K's surface (`palette::frame`), 320 wide, over the
+  sidebar: nothing moves. A row: who spoke last (an agent's square or a person's face) with the room's tile at the
+  corner, title and time, "room · who: line", the red number (`App.thread_counts`); the thread on screen is marked; a
+  click opens it (`open_room_at`). It closes 150 ms after the pointer left both, on a click and on Esc (then not again
+  until the pointer leaves the cube). Keyboard: → on the focused cube opens it with the focus on the first row, Esc gives
+  the focus back. Loading, empty and failed ("Tentar de novo") are three different panels. Reads: what the home already
+  read, and one `GET /api/inbox/threads` when that is older than 30 s, failed reads included (live.rs `PEEK_FRESH`), never
+  the older `/api/inbox` fallback. It took the place of "Conversas ativas" (three tiles and a panel, until 2026-12-12).
+  Check: `bench/threads-hover.sh [light|dark]`.
 - The sidebar foot's own row ends with the app's version, small and muted (`tray::shown_version`: the bundle's
   CFBundleShortVersionString, else the build's), the name truncated before it; the home's foot too.
 - `src/switcher.rs`: Ctrl+Tab, the macOS ⌘Tab for rooms: hold Ctrl, Tab / Shift+Tab / arrows move, releasing Ctrl opens
@@ -505,11 +495,11 @@ In this repo:
   hit `rail_names`) or ⌘⇧D / Ctrl+Shift+D widens it to 232 pt (`folders::WIDE_W`) with each room's, folder's and new
   DM's name beside its tile (`live_ui::rail_name`: news from people semibold, the open one on the inbox rows' highlight,
   the rest muted; a tooltip only when it says more than the name). The tiles stay in the 68/72 icon column
-  (`folders::column`), so the badges, the edge marks, drag and drop and the Conversas ativas block don't move. Per
+  (`folders::column`), so the badges, the edge marks and drag and drop don't move. Per
   device (eframe storage `rail_wide`, kept across sign-outs, as the theme). The sidebar never closes for it: under
   `WIDE_MIN_WINDOW` (rail + sidebar 272 + chat 320 + doc 260) the rail draws its icons and the choice waits for a wider
   window; turning names on in such a window asks it to grow to that width. `DECO_PROBE=rail_names` clicks the button
-  (+ DECO_SCREENSHOT for the picture). Without names: the cube, the Conversas ativas tiles and the foot buttons.
+  (+ DECO_SCREENSHOT for the picture). Without names: the cube and the foot buttons.
 - `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
   TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the
   dot goes at once), Editar sala…, Mover ▸ (folders.rs), Copiar link da sala (`<origin>/b/<id>`, then the web's

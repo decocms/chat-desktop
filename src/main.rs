@@ -64,7 +64,6 @@ mod bridge;
 mod call;
 mod call_ui;
 mod switcher;
-mod convos;
 mod panel;
 mod panels;
 mod parity;
@@ -77,6 +76,7 @@ mod rooms;
 mod skeleton;
 mod theme;
 mod thread_menu;
+mod threads_hover;
 mod tray;
 mod tray_menu;
 mod typing;
@@ -111,8 +111,8 @@ use theme::{DARK, LIGHT, Palette};
 /// The rail's width: the web's 68 px, plus 4 on macOS for the traffic lights over it (mac::place_traffic_lights puts
 /// them at x 8, 21 apart: the green one ends at 64, 8 pt before the room card).
 pub(crate) const RAIL_W: f32 = if cfg!(target_os = "macos") { 72.0 } else { 68.0 };
-/// How far the rail's top (the cube, the Conversas ativas block around it, the rule and everything under them) moves
-/// down on macOS so the block's rounded top starts 8 pt under the traffic lights (they end 23 pt from the window's top,
+/// How far the rail's top (the cube, the rule and everything under them) moves down on macOS so the cube's box (its 48
+/// pt canvas, starting 18 pt down the rail) starts 8 pt under the traffic lights (they end 23 pt from the window's top,
 /// LIGHTS_BOTTOM), not against them (Thales' screenshot: the block's grey top touched the three buttons). The
 /// lights are AppKit points and don't follow egui's zoom, so the gap is kept at any zoom. 0 elsewhere (no lights).
 pub(crate) fn rail_lift(zoom: f32) -> f32 {
@@ -168,6 +168,8 @@ enum Cmd {
     Home(bool),
     /// Live only: the Inbox's next page after this cursor.
     InboxMore(String),
+    /// Live only: the cube's hover list opened (read its threads unless read in the last 30 s; true: read them anyway).
+    InboxPeek(bool),
     /// Live only: peek at the home's open item's room and thread (None: stop).
     Work(Option<(String, String)>),
     /// Live only: the home's item's page of `thread` before message `before` (its conversation scrolled to the top).
@@ -437,6 +439,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::InboxPeek(again), l) => {
+                    if let Some(l) = l {
+                        l.inbox_peek(again);
+                    }
+                    continue;
+                }
                 (Cmd::Work(at), l) => {
                     if let Some(l) = l {
                         l.work(at);
@@ -515,7 +523,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     Err(e) => Ev::Failed(room, format!("{e:#}")),
                 }),
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxPeek(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -574,7 +582,7 @@ const ROOM_VIEWS_KEY: &str = "room_views";
 const PROD_DISMISSED_KEY: &str = "prod_dismissed";
 /// What eframe storage keeps of one account: its rail, folders open, Ctrl+Tab order, rooms' views, unsent messages and
 /// dismissed deploy cards (removed on a sign-out).
-const ACCOUNT_KEYS: [&str; 8] = [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY];
+const ACCOUNT_KEYS: [&str; 8] = [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY, threads_hover::OLD_KEYS[0], threads_hover::OLD_KEYS[1], PROD_DISMISSED_KEY];
 
 /// What the next launch draws before the network answers: the rail and which room was open, for the account they
 /// belong to (the rooms themselves are in rooms.rs's disk cache).
@@ -902,8 +910,8 @@ struct App {
     board: board::Board,
     /// Ctrl+Tab's room switcher (switcher.rs).
     switcher: switcher::Switcher,
-    /// Conversas ativas (convos.rs).
-    convos: convos::Convos,
+    /// The cube's hover list of threads (threads_hover.rs).
+    threads_hover: threads_hover::Hover,
     /// The foot's agent picker (agents.rs).
     picker: agents::Picker,
     /// The Dock badge, banners and sound (notify.rs).
@@ -1201,10 +1209,7 @@ impl App {
                 pinned: std::env::var_os("DECO_SWITCHER").is_some(),
                 ..Default::default()
             },
-            convos: convos::Convos {
-                recent: kept().and_then(|s| eframe::get_value(s, convos::KEY)).unwrap_or_default(),
-                slots: kept().and_then(|s| eframe::get_value(s, convos::SLOTS_KEY)).unwrap_or_default(),
-            },
+            threads_hover: Default::default(),
             picker: Default::default(),
             notify: notify::Notifier::new(cc.storage, &cc.egui_ctx),
             // Scripted runs start a core only when DECO_CHAT_TRAY_CORE or DECO_CHAT_TRAY_CLI names one (a fake): never the real one.
@@ -2775,9 +2780,8 @@ fn sending_at(outbox: &outbox::Outbox, room: &str) -> HashMap<String, i64> {
     at
 }
 
-/// Whose face a thread's row shows: its owner, else whoever wrote first in it (the sidebar's thread rows and
-/// Conversas ativas, convos.rs).
-pub(crate) fn thread_face(room: &Room, e: &Epic) -> String {
+/// Whose face a thread's row shows in the sidebar: its owner, else whoever wrote first in it.
+fn thread_face(room: &Room, e: &Epic) -> String {
     e.owner
         .as_deref()
         .map(|o| person(o).1)
@@ -3506,8 +3510,6 @@ impl eframe::App for App {
         }
         if cache_on() {
             eframe::set_value(storage, switcher::MRU_KEY, &self.switcher.mru);
-            eframe::set_value(storage, convos::KEY, &self.convos.recent);
-            eframe::set_value(storage, convos::SLOTS_KEY, &self.convos.slots);
             let mut views = self.room_views.clone();
             if let Some(r) = &self.room_id {
                 views.insert(r.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
@@ -3542,7 +3544,6 @@ impl eframe::App for App {
             }
         }
         self.switcher_input(raw);
-        self.convos_touch();
         // DECO_TRAY_CLICK's `row` (tray_test): a click on the foot's update row
         if let Some(r) = self.hits.get("update_row").filter(|_| self.tray_row_click) {
             self.tray_row_click = false;
@@ -3662,8 +3663,6 @@ impl App {
         self.outbox = Default::default();
         (self.draft, self.acts.reply) = (String::new(), None);
         (self.switcher.mru, self.room_views, self.history) = Default::default();
-        self.convos.recent.clear();
-        self.convos.slots.clear();
     }
 
     /// The menu bar's "Sair da conta" (person.rs `Person::logout` ends the session and revokes it on the server): the
@@ -4514,8 +4513,6 @@ impl App {
                 let mut moving = self.spin.tick(working);
                 // the cube (RailCube.svelte): a 48 pt canvas around the 36 pt tile, the shader's own picture
                 let home_c = pos2(col, full.top() + lift + 42.0);
-                // Conversas ativas (convos.rs): tiles under the cube, in one block with it; 0 when off (DECO_ACTIVE_CONVOS=0)
-                let below = self.rail_convos(ui, home_c, full.left(), p);
                 ui.painter().add(cube::callback(egui::Rect::from_center_size(home_c, Vec2::splat(48.0)), &self.spin, ui.visuals().dark_mode));
                 if self.waiting > 0 {
                     let tile = egui::Rect::from_center_size(home_c, Vec2::splat(36.0));
@@ -4530,10 +4527,16 @@ impl App {
                     (true, _) => format!("{} · {}", i18n::tr("Caixa de entrada"), i18n::tr("um agente está trabalhando")),
                     _ => i18n::tr("Caixa de entrada").to_string(),
                 };
-                if ui.interact(home, egui::Id::new("rail_home"), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0).clicked() {
+                let mut cube = ui.interact(home, egui::Id::new("rail_home"), Sense::click());
+                // off the home the pointer opens your threads beside the cube (threads_hover.rs), not its name
+                if self.nav.home {
+                    cube = cube.ds_tooltip_side(tip, Side::Right, 8.0);
+                }
+                self.threads_hover(ui, home, &cube, p);
+                if cube.clicked() {
                     self.toggle_home();
                 }
-                rule(ui.painter(), full.top() + lift + 62.0 + below);
+                rule(ui.painter(), full.top() + lift + 62.0);
                 // bottom: home (grid), search (⌘K), new room
                 let mut y = full.bottom() - 28.0;
                 let search = format!("{} ({MOD_KEY}K)", i18n::tr("Buscar")); // RailButton: `${label} (${hint})`
@@ -4588,7 +4591,7 @@ impl App {
                 // click is its menu. The block: py-1.5, faces gap-2.5, then gap-2.5, a 24 × 1 line, and the parent's gap-2
                 // (46 pt a face + 21). The web never caps it (its rooms shrink, then its bottom buttons go off-screen);
                 // here the faces stop where the rooms would get less than one tile, so nothing lands on 📖/🔍/+.
-                let mut list_top = full.top() + lift + 68.0 + below;
+                let mut list_top = full.top() + lift + 68.0;
                 let current = if self.nav.home { None } else { self.room_id.clone() };
                 // the rooms' list ends at the top bottom button's edge (y is one step above it: its centre 36 up, 16 to its top)
                 let list_bottom = y + 36.0 - 16.0;
@@ -8302,7 +8305,7 @@ mod tests {
         assert_eq!(names, ["doc_toggle", "people_button", "files_button", "apps_button", "reminders_button"]);
     }
 
-    /// Thales' screenshot: the Conversas ativas block's rounded top (18 pt down the rail) touched the traffic lights
+    /// Thales' screenshot: the rail's top (18 pt down, where the cube's box starts) touched the traffic lights
     /// (9..23 pt). On macOS it now starts 8 pt under them, at any zoom (the lights don't scale); elsewhere nothing moves.
     #[test]
     fn rail_block_clears_the_traffic_lights() {

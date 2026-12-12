@@ -7,6 +7,8 @@ mode relogin: like refuse, plus a working login (register, authorization_code) w
 mode rail   : the person's token (fake-new-access) is already good: /api/me lists rooms with news, waits on you (`u`
               waits and their `counts`), a busy agent, a call and a closed folder, for a picture of the rail's badges;
               more rooms than fit at a short DECO_SIZE, the last one busy with a red 1 (DECO_RAIL_END=1: the list's end).
+              /api/inbox/threads has ten threads of those rooms, for bench/threads-hover.sh (THREADS=empty, failed or
+              slow in the environment: none, a 503, or an answer after 20 s).
 mode inbox  : the person's token is good too: /api/me and /api/inbox carry the Pra você of 8/12 (your Claude's posts as
               `u` waits beside threads ready to close and tasks in review, an ask, a question); POST /api/waits/resolve
               and resolve-many answer ok, log their items and drop them, for pictures of the home's Inbox and its ✓.
@@ -23,7 +25,7 @@ mode pills  : the person's token is good: room.get answers a room where Ana's Cl
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
-import base64, hashlib, json, sys, threading, time
+import base64, hashlib, json, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
@@ -175,6 +177,13 @@ class H(BaseHTTPRequestHandler):
         if mode == "groups" and self.path.startswith("/api/me"):
             with lock:
                 return self.send(200, GROUPS_ME)
+        if mode == "rail" and self.path.startswith("/api/inbox/threads"):
+            answer = os.environ.get("THREADS", "")
+            if answer == "failed":
+                return self.send(503, {"error": "temporarily_unavailable"})
+            if answer == "slow":
+                time.sleep(20)
+            return self.send(200, {"threads": [] if answer == "empty" else threads(), "next": None})
         if mode == "inbox" and self.path.startswith("/api/inbox"):
             return self.send(200, INBOX)
         if self.path.startswith("/api/me"):
@@ -242,6 +251,30 @@ def rail_me():
             counts.setdefault(rid, {})[t] = 1
     return {"email": "ana@example.test", "name": "Ana Teste", "books": books, "waits": waits, "counts": counts,
             "folders": [{"id": "f-clientes", "name": "Clientes", "tint": None, "position": 7.5}]}
+
+
+def threads():
+    """/api/inbox/threads for mode rail: threads of several rooms (not in order), a done one, agents and people last."""
+    now = int(time.time() * 1000)
+    rows = [
+        # room, its title, thread, title, who spoke last, their name, kind, text, minutes ago
+        ("r-design", "Design", "e2", "Ícones novos", "bia@example.test", "Bia", None, "Mandei no Figma, dá uma olhada quando puder", 12),
+        ("r-suporte", "Suporte", "e4", "Vitrine de verão", "ana@example.test", None, "agent", "pronta, falta o seu ok pra publicar na loja", 1),
+        ("r-suporte", "Suporte", "e9", "Frete grátis acima de 150", "caio@example.test", "Caio", None, "e se a gente testar só no sudeste?", 40),
+        ("r-vendas", "Vendas", "e1", "Nota de novembro", "davi@example.test", "Davi", None, "você aprova o pagamento?", 65),
+        ("r-acme", "Acme", "e5", "Cardápio de verão", "ana@example.test", "Ana Teste", None, "troquei a foto do suco", 190),
+        ("r-infra", "Infra", "e7", "Página 404 com busca", "ana@example.test", None, "agent", "medi: 40% menos saídas", 1500),
+        ("r-geral", "Geral", "e200", "Festa de fim de ano", "bia@example.test", "Bia", None, "fechei o lugar", 1700),
+        ("r-rh", "RH", "e3", "Férias de janeiro", "caio@example.test", "Caio", None, "quem cobre a primeira semana?", 2900),
+        ("r-lab", "Lab", "e6", "Busca por voz", "ana@example.test", None, "agent", "o protótipo está no ar", 4400),
+        ("r-ops", "Ops", "e8", "Contrato do escritório", "davi@example.test", "Davi", None, "assinado", 8000),
+        ("r-ops", "Ops", "e10", "Thread feita", "davi@example.test", "Davi", None, "pronto", 2),
+    ]
+    return [{"book_id": book, "room": room, "thread": thread, "title": title, "why": ["wrote"], "creator": who, "creator_agent": None,
+             "last": {"id": 1, "author": who, "author_name": None if kind else name, "kind": kind, "name": "claude" if kind else None,
+                      "via": "claude" if kind else None, "text": text},
+             "ts": now - ago * 60000, "done": thread == "e10", "status": "done" if thread == "e10" else "doing", "tasks": {"done": 0, "total": 0}}
+            for book, room, thread, title, who, name, kind, text, ago in rows]
 
 
 def inbox_data():
