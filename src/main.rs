@@ -6073,7 +6073,6 @@ impl App {
                         let live_now = room.live.as_ref().is_some_and(|l| l.connected);
                         self.arrivals.see(&format!("{}:{view_epic}", room.room_id), &seen, live_now, !ds::motion::reduce_motion(), now);
                         let mut prev: Option<&Message> = None;
-                        let mut prev_faces = false;
                         // presence lines PRESENCE_RUN or more in a row: one line that opens on a click (its state in
                         // egui's memory, per run); a folded run's other rows are not drawn
                         let runs = notices::presence_runs(&rows, |a, b| day_of(a) == day_of(b));
@@ -6097,7 +6096,7 @@ impl App {
                             let day = day_of(row.group[0]);
                             let new_day = prev.is_none_or(|pm| day_of(pm) != day);
                             if let (true, Some(d)) = (new_day, day) {
-                                dividers.push(day_divider(ui, &dayline::divider_label(d, today, i18n::english()), prev_faces, p));
+                                dividers.push(day_divider(ui, &dayline::divider_label(d, today, i18n::english()), p));
                             }
                             // the row's footer: its newest message's that has one (a folded run's, a hidden notice's)
                             let foot = match (row.newest_first().into_iter().find_map(|x| footers.get(&x.id)), &room.live) {
@@ -6125,18 +6124,18 @@ impl App {
                             // yours, back from the room: its fade from "sending" ends here (the same tween as the unsent row's)
                             let fade = if key.starts_with("c:") { ds::motion::tween(ui.ctx(), egui::Id::new(("outgoing", key)), 1.0, arrive::FADE_SECS, ds::motion::EASE_TW) } else { 1.0 };
                             let (t, full) = (self.arrivals.progress(key, now), self.arrivals.height(key));
-                            let (faces, h) = arrive::row(ui, t, full, |ui| {
+                            let ((), h) = arrive::row(ui, t, full, |ui| {
                                 ui.scope(|ui| {
                                     ui.multiply_opacity(fade);
                                     if row_kind == RowKind::Call {
-                                        // a call's line (web CallLine.svelte): mt-3, mt-6 after faces
-                                        ui.add_space(if prev_faces { 24.0 } else { 12.0 });
+                                        // a call's line (web CallLine.svelte): mt-3
+                                        ui.add_space(12.0);
                                         self.call_row(ui, &room, m, row_w, p);
-                                        self.row_foot(ui, m.id, foot, row_w, p)
+                                        self.row_foot(ui, m.id, foot, Under::Media, row_w, p);
                                     } else if row_kind == RowKind::Presence {
                                         // who joined, whose agent started or stopped listening (web Chat.svelte
                                         // `data-presence-line`): lines in a row sit together; no footer, as the web's
-                                        let above = if new_day { ds::sp(3.0) } else { notices::presence_above(prev.is_some_and(notices::is_presence), prev_faces) };
+                                        let above = if new_day { ds::sp(3.0) } else { notices::presence_above(prev.is_some_and(notices::is_presence)) };
                                         ui.add_space(above);
                                         if let Some((span, id, open)) = run {
                                             let msgs: Vec<&Message> = span.iter().map(|r| r.m()).collect();
@@ -6149,24 +6148,21 @@ impl App {
                                         } else {
                                             self.presence_row(ui, m, row_w, p);
                                         }
-                                        false
                                     } else if row_kind == RowKind::Notice {
                                         // a reminder, an issue or a deploy: one small line (web Message.svelte `compact`)
-                                        let above = if new_day { ds::sp(3.0) } else if prev_faces { ds::sp(5.0) } else { 0.0 };
-                                        ui.add_space(above);
+                                        ui.add_space(if new_day { ds::sp(3.0) } else { 0.0 });
                                         self.notice_row(ui, row, notices::kind(m), row_w, p);
-                                        self.row_foot(ui, m.id, foot, row_w, p)
+                                        self.row_foot(ui, m.id, foot, Under::Text, row_w, p);
                                     } else {
                                         // a call's line, a presence line or a notice ends a run: the next message starts a
                                         // group (web: only a regular message continues one)
                                         let run = prev.is_some_and(|pm| continues(pm, m) && pm.tag.as_deref() != Some("call") && !notices::is_presence(pm) && notices::kind(pm) == notices::Kind::Regular);
-                                        let lead = lead_of(new_day, run, prev_faces);
-                                        self.message_row(ui, &room, m, lead, foot, row_w, false, p)
+                                        let lead = lead_of(new_day, run);
+                                        self.message_row(ui, &room, m, lead, foot, row_w, false, p);
                                     }
                                 })
                                 .inner
                             });
-                            prev_faces = faces;
                             self.arrivals.set_height(key, h);
                             // the jump's highlight on the row holding its message, when message_row doesn't draw it (a
                             // call's line, a notice, a hidden notice folded under this row)
@@ -6192,7 +6188,7 @@ impl App {
                         }
                         for (j, (m, item)) in unsent.iter().enumerate() {
                             let key = &keys[rows.len() + j];
-                            let lead = lead_of(false, prev.is_some_and(|pm| continues(pm, m)), prev_faces);
+                            let lead = lead_of(false, prev.is_some_and(|pm| continues(pm, m)));
                             // Message.svelte: the row at 55 % while it goes (200 ms to and from), a failed one whole
                             let target = if item.status == outbox::Status::Sending { arrive::SENDING_OPACITY } else { 1.0 };
                             let fade = ds::motion::tween(ui.ctx(), egui::Id::new(("outgoing", key)), target, arrive::FADE_SECS, ds::motion::EASE_TW);
@@ -6206,20 +6202,11 @@ impl App {
                             });
                             self.arrivals.set_height(key, h);
                             prev = Some(m);
-                            prev_faces = false;
                         }
                         let mut go_epic = None;
-                        // the blocks at the end leave the faces hanging under the last message their gap (web mt-6)
-                        let mut faces_gap = prev_faces;
-                        let mut gap = |ui: &mut egui::Ui| {
-                            if std::mem::take(&mut faces_gap) {
-                                ui.add_space(8.0);
-                            }
-                        };
                         if room.live.is_some() {
                             let w = live_ui::workers(&room, &view_epic);
                             if !w.is_empty() {
-                                gap(ui);
                                 go_epic = working_banner(ui, &w, row_w, p, &mut self.hits);
                                 ui.ctx().request_repaint_after(Duration::from_secs(30));
                             }
@@ -6232,14 +6219,12 @@ impl App {
                                 let via = m.from_agent.clone().unwrap_or_default();
                                 let (name, email) = person(&m.from);
                                 let label = i18n::trf("{via} de {who}", &[("via", agent_base(&via)), ("who", &name)]);
-                                gap(ui);
                                 working_banner(ui, &[live_ui::Worker { kind: via, label, email, epic: None }], row_w, p, &mut self.hits);
                                 ui.ctx().request_repaint_after(Duration::from_secs((180 - age) as u64));
                             }
                         }
                         if self.current_epic().is_some_and(|e| e.done) {
                             // the thread's end (web Chat.svelte `data-chat-end`)
-                            gap(ui);
                             let r = end_card(ui, &format!("✓ {}", i18n::tr("Agent fez")), Some(i18n::tr("Escreva aqui pra continuar: ele reabre.")), 16.0, 0.0, row_w, p);
                             self.hits.insert("chat_end".into(), r);
                         }
@@ -6255,7 +6240,6 @@ impl App {
                                 live_ui::ProdStatus::Verified => (format!("✓✓ {}", i18n::tr("Verificado em prod")), prod.note.clone().filter(|n| !n.is_empty())),
                                 live_ui::ProdStatus::Live => (format!("🚀 {}", i18n::tr("No ar")), Some(i18n::tr("Falta o agent verificar em prod.").to_string())),
                             };
-                            gap(ui);
                             let r = end_card(ui, &title, note.as_deref(), 12.0, 28.0, row_w, p);
                             self.hits.insert("chat_production".into(), r);
                             // its × (web `data-chat-production-dismiss`): this deploy's card goes, on this device
@@ -6269,7 +6253,7 @@ impl App {
                         if let Some(id) = go_epic {
                             self.go(View::Epic(id));
                         }
-                        ui.add_space(ds::sp(6.0)); // the timeline's pb-6 (where the last message's faces hang)
+                        ui.add_space(ds::sp(6.0)); // the timeline's pb-6
                         let content_h = ui.cursor().top() - content_top;
                         if (content_h - self.msg_content_h).abs() > 0.5 {
                             // the pad above was last frame's guess: lay out again before anything is shown
@@ -6459,19 +6443,16 @@ impl App {
         r.clicked()
     }
 
-    /// The footer under a notice's or a call's line (acks, receipts, "Visto por"), in the message body's column: faces
-    /// alone hang in the gap below (no height, returns true), anything else takes its 24 px line 8 under it.
-    fn row_foot(&mut self, ui: &mut egui::Ui, key: i64, foot: Foot, row_w: f32, p: &Palette) -> bool {
-        let faces = match foot {
-            Foot::Live(f, _) => f.faces_only(),
-            Foot::Seen(_) => true,
-            Foot::None => return false,
-        };
+    /// The footer under a notice's or a call's line (acks, receipts, "Visto por"), in the message body's column: its own
+    /// 24 px line in the flow, faces alone too (decocms/chat#1036), right under a notice's text, 8 under a call's line.
+    fn row_foot(&mut self, ui: &mut egui::Ui, key: i64, foot: Foot, under: Under, row_w: f32, p: &Palette) {
+        if matches!(foot, Foot::None) {
+            return;
+        }
         let body_w = row_w - 24.0 - 56.0;
         let left = ui.max_rect().left() + 12.0 + 56.0;
-        if !faces {
-            ui.add_space(ds::sp(2.0));
-        }
+        // no item spacing between the rows of the timeline: the gap above the row is all of it
+        ui.add_space(under_row_gap(under) + 4.0);
         let line = egui::Rect::from_min_size(pos2(left, ui.cursor().top()), vec2(body_w, 24.0));
         match foot {
             Foot::Live(f, live) => {
@@ -6482,10 +6463,7 @@ impl App {
             }
             Foot::None => {}
         }
-        if !faces {
-            ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
-        }
-        faces
+        ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
     }
 
     /// A reminder, an issue or a deploy banner as the web draws them (Message.svelte `compact`, Gui #6969): no avatar or
@@ -6646,9 +6624,9 @@ impl App {
     /// One message as the web's (chat/Message.svelte): the reply line, then a 40 px avatar column and the body
     /// (name, time and zone on a 20 px line, the text on 24 px lines); a follow-up shows its time on hover only.
     /// `origin`: drawn inside the thread's origin card (no toolbar, no thread cards). `lead` sets the space above it;
-    /// `foot` is what goes under it. True when only faces hang under it (in the gap to the next row, no height).
+    /// `foot` is what goes under it.
     #[allow(clippy::too_many_arguments)]
-    fn message_row(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, lead: Lead, foot: Foot, row_w: f32, origin: bool, p: &Palette) -> bool {
+    fn message_row(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, lead: Lead, foot: Foot, row_w: f32, origin: bool, p: &Palette) {
         let cont = lead == Lead::Run;
         let (name, email) = person(&m.from);
         let via = m.from_agent.clone().unwrap_or_default();
@@ -6678,7 +6656,6 @@ impl App {
         let mut author = None;
         let mut copy = None;
         let mut photo = None;
-        let mut faces_only = false;
         let hover_bg = ui.painter().add(egui::Shape::Noop);
         let row = Frame::new()
             .inner_margin(Margin { left: 12, right: 12, top: pad as i8, bottom: 0 })
@@ -6775,8 +6752,11 @@ impl App {
                             ui.label(RichText::new("(editada)").size(12.0).color(p.muted_fg));
                         }
                         copy = Some(text);
+                        // the last block above the row under the message: text, or a card, choices, a poll, files
+                        let mut under = Under::Text;
                         let (actionable, picked) = (self.can_answer(room, m), actions::answer_of(room, m).map(|a| display_text(&a.text)));
                         if let Some(card) = &m.card {
+                            under = Under::Media;
                             ui.add_space(6.0); // web pt-1.5
                             let out = self.card_ui(ui, m.id, card, native_app::CardCx { actionable, picked: picked.as_deref() }, p);
                             if let Some(r) = out.answer_rect {
@@ -6797,12 +6777,15 @@ impl App {
                             }
                         }
                         if let Some(c) = &m.choices {
+                            under = Under::Media;
                             self.choices(ui, room, m, c, p);
                         }
                         if let Some(id) = &m.poll {
+                            under = Under::Media;
                             self.poll(ui, room, id, p);
                         }
                         if !m.files.is_empty() {
+                            under = Under::Media;
                             ui.add_space(ds::sp(2.0) - 4.0); // mt-2 (the body's 4 px spacing is in it)
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = Vec2::splat(ds::sp(2.0)); // gap-2
@@ -6811,7 +6794,6 @@ impl App {
                                 }
                             });
                         }
-                        let mut under_card = false;
                         if self.view == View::Main && !origin {
                             for e in room.epics.iter().filter(|e| e.from_message_id == Some(m.id)) {
                                 let card = thread_card(ui, room, e, p);
@@ -6819,10 +6801,10 @@ impl App {
                                 if card.clicked() {
                                     self.go(View::Epic(e.id.clone()));
                                 }
-                                under_card = true;
+                                under = Under::ThreadCard;
                             }
                         }
-                        faces_only = self.reaction_row(ui, m, foot, origin, under_card, body_w, p);
+                        self.reaction_row(ui, m, foot, origin, under, body_w, p);
                     });
                 });
             });
@@ -6892,36 +6874,26 @@ impl App {
         } else if self.toolbar.is_some_and(|t| t.0 == m.id) {
             self.toolbar = None;
         }
-        faces_only
     }
 
-    /// The bar under a message (web Message.svelte `data-reaction-row`): reaction chips at the left and the footer
-    /// (acks, the faces of who saw it) at the right of the same line, 8 px under the body (mt-2; 6 under a thread
-    /// card). With faces only it hangs in the gap below the body, right-aligned, and takes no height: returns true.
+    /// The bar under a message (web Message.svelte `data-reaction-row`, decocms/chat#1036): one 24 px line in the flow,
+    /// reaction chips at the left and the footer (acks, the faces of who saw it) at the right, on one middle line. Right
+    /// under the text (its 24 px line's leading is the gap); 8 px under files, a card, choices or a poll (mt-2), 6 under
+    /// a thread card (mt-1.5). Faces alone take the same line, right-aligned: they never sit on the next message.
     #[allow(clippy::too_many_arguments)]
-    fn reaction_row(&mut self, ui: &mut egui::Ui, m: &Message, foot: Foot, origin: bool, under_card: bool, body_w: f32, p: &Palette) -> bool {
+    fn reaction_row(&mut self, ui: &mut egui::Ui, m: &Message, foot: Foot, origin: bool, under: Under, body_w: f32, p: &Palette) {
         let reacted = m.reactions.as_ref().is_some_and(|rx| rx.values().any(|w| w.as_array().is_some_and(|a| !a.is_empty())));
         let foot = if origin || self.editing(m.id) { Foot::None } else { foot };
-        let faces = match foot {
-            Foot::Live(f, _) => f.faces_only(),
-            Foot::Seen(_) => true,
-            Foot::None => false,
-        };
         let body = ui.max_rect();
         let paint = |ui: &egui::Ui, line: egui::Rect, hits: &mut Hits| match foot {
             Foot::Live(f, live) => live_ui::footer(ui, line, m.id, f, live, p, hits),
             Foot::Seen(email) => receipt_at(ui, line, email, p),
             Foot::None => line.right(),
         };
-        if faces && !reacted {
-            let line = egui::Rect::from_min_size(pos2(body.left(), ui.min_rect().bottom()), vec2(body_w, 24.0));
-            paint(ui, line, &mut self.hits);
-            return true;
-        }
         if !reacted && matches!(foot, Foot::None) {
-            return false;
+            return;
         }
-        ui.add_space(if under_card { ds::sp(1.5) } else { ds::sp(2.0) } - 4.0); // the body's 4 px spacing is in it
+        ui.add_space(under_row_gap(under)); // the body's 4 px item spacing is in it
         let line = egui::Rect::from_min_size(pos2(body.left(), ui.cursor().top()), vec2(body_w, 24.0));
         let stop = paint(ui, line, &mut self.hits);
         // gap-x-3 only when the footer shares the line
@@ -6939,7 +6911,6 @@ impl App {
                 self.reactions(ui, m, p);
             }
         }
-        false
     }
 
     /// A thread's first block (web Chat.svelte `data-chat-origin`): the message it came from in a card,
@@ -7631,8 +7602,8 @@ fn bold_gap(text: &str) -> bool {
 
 /// The web's day divider (Chat.svelte `data-day-divider`): a rule, the day in 12 px medium muted, a rule. Nothing
 /// under it: its my-3 collapses into the next message's mt-5 (`lead_space`).
-fn day_divider(ui: &mut egui::Ui, label: &str, prev_faces: bool, p: &Palette) -> egui::Rect {
-    ui.add_space(divider_above(prev_faces));
+fn day_divider(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Rect {
+    ui.add_space(divider_above());
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
     let text = ui.painter().layout_no_wrap(label.to_string(), semibold(12.0), p.muted_fg);
@@ -7665,30 +7636,49 @@ enum Foot<'a> {
     Seen(&'a str),
 }
 
-fn lead_of(new_day: bool, continues: bool, prev_faces: bool) -> Lead {
+fn lead_of(new_day: bool, continues: bool) -> Lead {
     if new_day {
         Lead::Day
-    } else if continues && !prev_faces {
+    } else if continues {
         Lead::Run
     } else {
-        // faces hang in the gap under the previous message: a follow-up leaves them the group's gap too
         Lead::Group
     }
 }
 
+/// The last block above the row under a message (web Message.svelte: text, `data-message-attachments` or
+/// `data-interactive-state`, `data-thread-card`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Under {
+    Text,
+    Media,
+    ThreadCard,
+}
+
+/// The space added above the row under a message, after the body's 4 px item spacing (decocms/chat#1036): none under
+/// text (the body drops its space-y margin: the chips and faces hug the text), mt-2 under files, a card, choices or a
+/// poll, mt-1.5 under a thread card.
+fn under_row_gap(under: Under) -> f32 {
+    match under {
+        Under::Text => -4.0,
+        Under::Media => ds::sp(2.0) - 4.0,
+        Under::ThreadCard => ds::sp(1.5) - 4.0,
+    }
+}
+
 /// (space above the row, the row's own top padding): a group starts 24 px below the previous message (mt-5 + pt-1),
-/// a follow-up 6 px (pt-1.5); under a day divider its my-3 collapses into the message's mt-5, so the name is 24 px
+/// a follow-up right under it (pt-0: its first line one 24 px line after the last one before it, decocms/chat#1036); under a day divider its my-3 collapses into the message's mt-5, so the name is 24 px
 /// under the rule's line too.
 fn lead_space(lead: Lead) -> (f32, f32) {
     match lead {
         Lead::Day | Lead::Group => (ds::sp(5.0), ds::sp(1.0)),
-        Lead::Run => (0.0, ds::sp(1.5)),
+        Lead::Run => (0.0, 0.0),
     }
 }
 
-/// The space above a day divider: my-3, or mt-6 when faces hang in the gap above it.
-fn divider_above(prev_faces: bool) -> f32 {
-    if prev_faces { ds::sp(6.0) } else { ds::sp(3.0) }
+/// The space above a day divider: my-3.
+fn divider_above() -> f32 {
+    ds::sp(3.0)
 }
 
 /// The space above a conversation shorter than the viewport, so it sits at the foot (web Chat.svelte `mt-auto`).
@@ -7976,7 +7966,7 @@ fn app_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
-    use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, changed_apps, Lead, OUTBOX_KEY, PinTarget, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot, thread_card_fill};
+    use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, changed_apps, Lead, OUTBOX_KEY, Under, under_row_gap, PinTarget, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot, thread_card_fill};
     use crate::ds::tokens;
     use crate::theme;
     use serde_json::json;
@@ -8377,13 +8367,21 @@ mod tests {
     fn rows_keep_the_webs_rhythm() {
         // the space from the previous message's last line to the next row's text (margin + padding)
         let gap = |l: Lead| lead_space(l).0 + lead_space(l).1;
-        assert_eq!(gap(lead_of(false, false, false)), 24.0, "a new author: mt-5 + pt-1");
-        assert_eq!(gap(lead_of(false, true, false)), 6.0, "a follow-up: pt-1.5");
-        assert_eq!(gap(lead_of(false, true, true)), 24.0, "a follow-up under hanging faces leaves them the gap");
-        assert_eq!(lead_of(true, true, false), Lead::Day);
+        assert_eq!(gap(lead_of(false, false)), 24.0, "a new author: mt-5 + pt-1");
+        assert_eq!(gap(lead_of(false, true)), 0.0, "a follow-up: pt-0, one 24 px line after the last (decocms/chat#1036)");
+        assert_eq!(lead_of(true, true), Lead::Day);
         // a day change: 12 above the divider's 16 px line, its my-3 collapsed into the name's 24
-        assert_eq!((divider_above(false), gap(Lead::Day)), (12.0, 24.0));
-        assert_eq!(divider_above(true), 24.0, "mt-6 under hanging faces");
+        assert_eq!((divider_above(), gap(Lead::Day)), (12.0, 24.0));
+    }
+
+    #[test]
+    fn the_row_under_a_message_hugs_its_text() {
+        // decocms/chat#1036: the gap from the body's last block to the row of chips and faces, the body's 4 px item
+        // spacing included
+        let gap = |u: Under| 4.0 + under_row_gap(u);
+        assert_eq!(gap(Under::Text), 0.0, "under text: the 24 px line's own leading is the gap");
+        assert_eq!(gap(Under::Media), 8.0, "under files, a card, choices or a poll: mt-2");
+        assert_eq!(gap(Under::ThreadCard), 6.0, "under a thread card: mt-1.5");
     }
 
     #[test]
