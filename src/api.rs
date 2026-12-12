@@ -343,6 +343,36 @@ pub struct Message {
     /// so the via line says it ("via Decochat CLI · Claude Opus 5.5"), as the web's Message.svelte.
     #[serde(default)]
     pub agent_model: Option<String>,
+    /// Live only: a webhook's or a channel bot's line (`agent_kind` "webhook" / "channel", the web's isBot): drawn as
+    /// a system, its own name (`via`), its picture and the BOT tag, never "de <pessoa>".
+    #[serde(default)]
+    pub bot: Option<Bot>,
+}
+
+/// A bot's line (web shared/avatar.ts botAvatarUrl): where its picture is under `/api/books/<room>/`
+/// (`hook-avatar/<agent_id>`, `bot-avatar/<bot id>`), None to draw the default tile (⚡ on the primary colour).
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Bot {
+    #[serde(default)]
+    pub picture: Option<String>,
+}
+
+impl Bot {
+    /// The bot of a line with this `agent_kind`, `agent_id` and author (None: not a bot's line).
+    pub fn of(agent_kind: Option<&str>, agent_id: Option<&str>, author: &str) -> Option<Bot> {
+        let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
+        match agent_kind? {
+            "webhook" => Some(Bot { picture: agent_id.filter(|a| !a.is_empty()).map(|a| format!("hook-avatar/{}", enc(a))) }),
+            "channel" => Some(Bot { picture: channel_bot_id(author).map(|b| format!("bot-avatar/{b}")) }),
+            _ => None,
+        }
+    }
+}
+
+/// The id in a channel bot's email (`bot-<16 hex>@channel.invalid`, web shared/channelBot.ts channelBotId), or None.
+pub fn channel_bot_id(email: &str) -> Option<&str> {
+    let id = email.strip_prefix("bot-")?.strip_suffix("@channel.invalid")?;
+    (id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))).then_some(id)
 }
 
 /// A `sent_via` value's app (decocms/chat shared/sentVia.ts SENT_VIA_LABELS): product names, never translated. A

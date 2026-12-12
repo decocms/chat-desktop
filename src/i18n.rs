@@ -7,6 +7,11 @@ use std::sync::OnceLock;
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
     ("ocultar", "hide"),
+    // a bot's line (web BotTag.svelte, messageAuthor) and who types in the thread (web composer/typing.ts typingLine)
+    ("Mensagem enviada por um bot", "Message sent by a bot"),
+    ("{name} está digitando…", "{name} is typing…"),
+    ("{a} e {b} estão digitando…", "{a} and {b} are typing…"),
+    ("Várias pessoas estão digitando…", "Several people are typing…"),
     // the Inbox's briefing (web application/briefing.ts + copy.ts, Pamela's Inbox v2): the phrase bank, the summary's
     // fragments, the date line, the zero state and the key hints
     ("Zerado. Pode desligar, sério.", "All clear. Log off, really."),

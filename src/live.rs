@@ -326,6 +326,9 @@ struct WMsg {
     agent_name: Option<String>,
     #[serde(default)]
     agent_kind: Option<String>,
+    /// The agent's seat (`a_…`); a webhook's picture is under it (`hook-avatar/<agent_id>`).
+    #[serde(default)]
+    agent_id: Option<String>,
     #[serde(default)]
     edited: Option<f64>,
     #[serde(default)]
@@ -434,6 +437,7 @@ impl Wire {
             agent_model: (m.kind.as_deref() == Some("agent") && m.agent_name.as_deref().is_some_and(|n| !n.is_empty()))
                 .then(|| m.via.clone())
                 .flatten(),
+            bot: crate::api::Bot::of(m.agent_kind.as_deref(), m.agent_id.as_deref(), &m.author),
         }
     }
 
@@ -877,6 +881,9 @@ pub enum Out {
     Ring(Value),
     /// /api/me's `flags` (decocms/chat src/flags.ts): who may use calls in this app.
     Flags(Value),
+    /// Someone types in a room's thread or stopped (`/realtime` live `typingStart` / `typingEnd`), or wrote a new
+    /// message there, which ends their typing (`start` false). typing.rs keeps who shows.
+    Typing { book: String, by: String, thread: String, start: bool, message: bool },
 }
 
 enum In {
@@ -900,6 +907,8 @@ enum In {
     /// "Sair da conta": the open, warm and home rooms go (the session is over: nothing to tell the server), so a next
     /// login doesn't read the last account's rooms.
     Forget,
+    /// Your `typing.start` / `typing.end` in a room: never reported, never retried (the next keystroke sends again).
+    Typing(String, Value),
     /// The room of the call this app is in (None: none): its `call.get` every 30 s and after a reconnect or a resync
     /// (the web's call hub: the room's word on who is in, wherever you are).
     CallRoom(Option<String>),
@@ -927,6 +936,11 @@ impl Live {
     /// A room command for the open room (`msg`, `doc`, `doc.versions`, `decision.del`, `reminder.*`…).
     pub fn send(&self, room: &str, cmd: Value) {
         let _ = self.tx.send(In::Send(room.into(), cmd));
+    }
+
+    /// Your typing in `room` (typing.rs `Sender`): quiet, as `thread.open`; a `typing.end` may go to the room you left.
+    pub fn typing(&self, room: &str, cmd: Value) {
+        let _ = self.tx.send(In::Typing(room.into(), cmd));
     }
 
     pub fn warm(&self, rooms: Vec<String>) {
@@ -1408,6 +1422,8 @@ impl<F: Fn(Out)> Worker<F> {
                     self.job(Job::Command { room: v.id.clone(), cmd, report: false });
                 }
             }
+            In::Typing(room, cmd) if !self.expired => self.job(Job::Command { room, cmd, report: false }),
+            In::Typing(..) => {}
             In::Warm(ids) => self.warm(ids),
             In::Forget => {
                 (self.room, self.work) = (None, None);
@@ -1653,6 +1669,10 @@ impl<F: Fn(Out)> Worker<F> {
         let want: Vec<i64> = ids.iter().map(|x| x.0).collect();
         let got = read_ids(&mut self.person, book, &want);
         trace(Some(t), || format!("messages.getMany {book} ({} ids)", want.len()));
+        // a new message a person wrote (not their agent's) ends their typing in that thread (web typersAfter)
+        for m in got.iter().flat_map(|(_, msgs)| msgs).filter(|m| m.kind.as_deref() != Some("agent") && ids.iter().any(|x| x.0 == m.id && x.1)) {
+            (self.on)(Out::Typing { book: book.to_string(), by: m.author.clone(), thread: m.thread.clone(), start: false, message: true });
+        }
         if let Some(v) = self.work.as_mut().filter(|v| v.id == book) {
             let changed = match (&got, v.wire.as_mut()) {
                 (Ok((acks, msgs)), Some(w)) => {
@@ -1728,6 +1748,11 @@ impl<F: Fn(Out)> Worker<F> {
                         && let Some(call) = crate::call::parse_event(&p["event"])
                     {
                         (self.on)(Out::Call { book: book.to_string(), call });
+                    }
+                    let e = &p["event"];
+                    if let (Some(t @ ("typingStart" | "typingEnd")), Some(by), Some(thread)) = (e["t"].as_str(), e["by"].as_str(), e["thread"].as_str()) {
+                        (self.on)(Out::Typing { book: book.to_string(), by: by.to_string(), thread: thread.to_string(), start: t == "typingStart", message: false });
+                        continue;
                     }
                     changed |= self.event(book, &p["event"], true)
                 }
@@ -2141,6 +2166,28 @@ mod tests {
         let r = w.room("r1", &w.full.iter().cloned().collect(), true, "main");
         let h = r.messages.iter().find(|m| m.id == 8).unwrap();
         assert_eq!((h.sent_via.as_deref(), h.agent_model.as_deref()), (Some("ios"), None));
+    }
+
+    #[test]
+    fn a_webhooks_and_a_channel_bots_lines_are_bots_with_their_own_picture() {
+        let mut w = wire();
+        let mut done = HashSet::new();
+        let hook = json!({"m": {"id": 9, "thread": "main", "author": "hook-h1@webhook.invalid", "ts": 1700000004000.0, "text": "deploy ok",
+            "kind": "agent", "agent_kind": "webhook", "agent_name": "CI", "agent_id": "a_hook 1"}});
+        let bot = json!({"m": {"id": 10, "thread": "main", "author": "bot-0123456789abcdef@channel.invalid", "ts": 1700000005000.0,
+            "text": "oi do slack", "kind": "agent", "agent_kind": "channel", "agent_name": "Slack"}});
+        let odd = json!({"m": {"id": 11, "thread": "main", "author": "bot-x@channel.invalid", "ts": 1700000006000.0, "text": "?",
+            "kind": "agent", "agent_kind": "channel"}});
+        for m in [&hook, &bot, &odd] {
+            assert!(w.apply("msg", m, &mut done));
+        }
+        let r = w.room("r1", &w.full.iter().cloned().collect(), true, "main");
+        let get = |id: i64| r.messages.iter().find(|m| m.id == id).unwrap();
+        assert_eq!(get(9).bot.as_ref().unwrap().picture.as_deref(), Some("hook-avatar/a_hook%201"), "by its agent id");
+        assert_eq!(get(9).via.as_deref(), Some("CI"), "its own name on the name line");
+        assert_eq!(get(10).bot.as_ref().unwrap().picture.as_deref(), Some("bot-avatar/0123456789abcdef"), "by the id in its email");
+        assert_eq!(get(11).bot, Some(crate::api::Bot { picture: None }), "no id: the default tile");
+        assert_eq!(r.messages[1].bot, None, "an agent's line is no bot's");
     }
 
     #[test]

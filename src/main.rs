@@ -79,6 +79,7 @@ mod theme;
 mod thread_menu;
 mod tray;
 mod tray_menu;
+mod typing;
 mod update_ui;
 mod updater;
 mod viewer;
@@ -173,6 +174,8 @@ enum Cmd {
     Forget,
     /// Live only: the room of the call this app is in (its `call.get`), None when in none.
     CallRoom(Option<String>),
+    /// Live only: your `typing.start` / `typing.end` in a room (typing.rs), quiet.
+    Typing { room: String, cmd: serde_json::Value },
 }
 
 enum Ev {
@@ -236,6 +239,8 @@ enum Ev {
     Ring(serde_json::Value),
     /// /api/me's flags (who may use calls).
     Flags(serde_json::Value),
+    /// Someone types in a room's thread, stopped, or wrote there (live.rs `Out::Typing`).
+    Typing { book: String, by: String, thread: String, start: bool, message: bool },
     /// The app's call engine, made with the person session (cargo feature `calls`).
     #[cfg(feature = "calls")]
     CallHub(call::hub::Handle),
@@ -349,6 +354,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Call { book, call } => Ev::Call { book, call },
                     live::Out::Ring(v) => Ev::Ring(v),
                     live::Out::Flags(f) => Ev::Flags(f),
+                    live::Out::Typing { book, by, thread, start, message } => Ev::Typing { book, by, thread, start, message },
                 });
                 ctx.request_repaint();
             })
@@ -426,6 +432,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::Typing { room, cmd }, l) => {
+                    if let Some(l) = l {
+                        l.typing(&room, cmd);
+                    }
+                    continue;
+                }
                 (cmd @ (Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. }), _) => {
                     let _ = fetch_tx.send(cmd);
                     continue;
@@ -486,7 +498,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     Err(e) => Ev::Failed(room, format!("{e:#}")),
                 }),
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -844,6 +856,11 @@ struct App {
     acts: actions::Acts,
     /// The composer's files, suggestions, emoji picker and per-thread drafts (composer.rs).
     comp: composer::Composer,
+    /// Who types in the open room (the line over the composer) and your own typing: typing.rs.
+    typers: typing::Typers,
+    typing: typing::Sender,
+    /// The room and thread your typing was last for, and the draft then (an edit is a change of it).
+    typing_at: (String, String, String),
     /// Home, ⌘K, the right pane's panels, the dialogs and their background jobs (panels.rs, palette.rs).
     nav: panels::Nav,
     /// The doc bar's editing, versions and expand (doc_edit.rs); the Decisões and Lembretes panes (board.rs).
@@ -1130,6 +1147,9 @@ impl App {
             born: Instant::now(),
             acts: actions::Acts::default(),
             comp: composer::Composer::load(cc.storage),
+            typers: Default::default(),
+            typing: Default::default(),
+            typing_at: Default::default(),
             nav: panels::Nav::new(&cc.egui_ctx),
             doc: Default::default(),
             board: Default::default(),
@@ -1868,6 +1888,14 @@ impl App {
                 Ev::Folders(f) => self.folders_arrived(f),
                 Ev::Call { book, call } => self.call_event(book, call),
                 Ev::Ring(v) => self.ring_event(&v, here),
+                Ev::Typing { book, by, thread, start, message } => {
+                    let e = match (start, message) {
+                        (true, _) => typing::Event::Start { by: &by, thread: &thread },
+                        (false, true) => typing::Event::Message { by: &by, thread: &thread },
+                        (false, false) => typing::Event::End { by: &by, thread: &thread },
+                    };
+                    self.typers.apply(&book, e, typing::now_ms());
+                }
                 Ev::Flags(f) => self.calls.allowed = call::allowed(&json!({"flags": f}), !cache_on()) || std::env::var_os("DECO_CALL_DEMO").is_some(),
                 #[cfg(feature = "calls")]
                 Ev::CallHub(h) => {
@@ -3155,6 +3183,33 @@ fn agent_tile(ui: &mut egui::Ui, via: &str, email: &str, p: &Palette) -> egui::R
     ui.painter().circle_filled(c, 12.0, p.background);
     avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(c, Vec2::splat(20.0)), email);
     rect
+}
+
+/// A webhook's or a channel bot's face (web HookAvatar.svelte, `size-10 rounded-lg`): its picture under the room, else
+/// the one default tile (⚡ on the primary colour). A system, not a person's agent: no person in the corner.
+fn bot_tile(ui: &mut egui::Ui, room: &str, bot: &api::Bot, size: f32, p: &Palette) -> egui::Rect {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    paint_bot(ui, rect, room, bot, p);
+    rect
+}
+
+fn paint_bot(ui: &egui::Ui, rect: egui::Rect, room: &str, bot: &api::Bot, p: &Palette) {
+    let r = if rect.width() >= 40.0 { 8.0 } else { 4.0 };
+    let pic = bot.picture.as_ref().is_some_and(|pic| avatar::paint_picture(ui.ctx(), ui.painter(), rect, &format!("/api/books/{room}/{pic}"), r));
+    if !pic {
+        ui.painter().rect_filled(rect, r, p.primary);
+        icons::paint(ui.painter(), egui::Rect::from_center_size(rect.center(), Vec2::splat(rect.width() / 2.0)), Icon::Zap, rect.width() / 2.0, p.primary_fg);
+    }
+}
+
+/// The tag next to a bot's name (web BotTag.svelte): "BOT", semibold 10 px in the background colour on a purple pill;
+/// its tooltip says what it means.
+fn bot_tag(ui: &mut egui::Ui, p: &Palette) {
+    let g = ui.painter().layout_no_wrap("BOT".into(), semibold(10.0), p.background);
+    let (rect, r) = ui.allocate_exact_size(vec2(g.size().x + 12.0, 14.0), Sense::hover());
+    ui.painter().rect_filled(rect, rect.height() / 2.0, p.purple_text);
+    ui.painter().galley(pos2(rect.left() + 6.0, rect.center().y - g.size().y / 2.0), g, p.background);
+    r.ds_tooltip(i18n::tr("Mensagem enviada por um bot"));
 }
 
 fn local_time(at: &str) -> Option<DateTime<Local>> {
@@ -6668,7 +6723,7 @@ impl App {
         let body_w = row_w - 24.0 - 56.0;
         // An agent's message opens its person's DM. Only a member's: with someone who left, /api/friends would send a
         // request instead (decocms/chat#878).
-        let dm_with = !cont && !is_vibe && self.live && !self.nav.busy && is_member(&room.members, &email) && email != self.me_email();
+        let dm_with = !cont && !is_vibe && m.bot.is_none() && self.live && !self.nav.busy && is_member(&room.members, &email) && email != self.me_email();
         let dm_tip = i18n::trf("Abrir conversa com {name}", &[("name", &name)]);
         let mut open_dm = false;
         let mut author = None;
@@ -6689,7 +6744,9 @@ impl App {
                         ui.painter().rect_filled(rect, radius::XL, theme::agent_glyph("gemini").1);
                         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "✦", FontId::proportional(18.0), Color32::WHITE);
                     } else {
-                        let rect = if agent {
+                        let rect = if let Some(b) = &m.bot {
+                            bot_tile(ui, &room.room_id, b, 40.0, p)
+                        } else if agent {
                             agent_tile(ui, &via, &email, p)
                         } else {
                             let (rect, drawn) = face(ui, &email, 40.0);
@@ -6712,6 +6769,9 @@ impl App {
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 let (label, color) = if is_vibe {
                                     ("@vibe".to_string(), p.foreground)
+                                } else if m.bot.is_some() {
+                                    // its own name, not its creator's: a webhook is not a person's agent (messageAuthor)
+                                    (m.via.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| i18n::tr("Webhook").to_string()), p.foreground)
                                 } else if agent {
                                     let c = if theme::agent_glyph(&via).0 == "✻" { p.claude_name } else { p.foreground };
                                     // live gives the agent's own name (claude-2, Claude Opus 5.5); read_room only its family
@@ -6730,6 +6790,9 @@ impl App {
                                     ui.add(label).rect
                                 };
                                 parity::mark(ui, "message.author", name_r); // web [data-message-author]
+                                if m.bot.is_some() {
+                                    bot_tag(ui, p);
+                                }
                                 if m.tag.as_deref() == Some("done") {
                                     live_ui::badge(ui, "entregue", p.success, p);
                                 }

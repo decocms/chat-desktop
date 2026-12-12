@@ -245,6 +245,18 @@ pub fn paint_room(ctx: &Context, painter: &Painter, rect: Rect, title: &str, rad
     false
 }
 
+/// A bot's picture (`/api/books/<room>/<picture>`, web HookAvatar.svelte) in `rect`, cover-cropped and rounded by
+/// `radius`, once fetched. False while it loads or when it has none (a 404: retried a minute later): the caller draws
+/// the default tile. Asked without a version, as the web's chat does.
+pub fn paint_picture(ctx: &Context, painter: &Painter, rect: Rect, path: &str, radius: f32) -> bool {
+    let Some(tex) = texture(ctx, path, 0) else { return false };
+    let [w, h] = tex.size().map(|n| n as f32);
+    let (sx, sy) = if w > h { (h / w, 1.0) } else { (1.0, w / h) };
+    let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), vec2(sx, sy));
+    painter.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(tex.id(), uv));
+    true
+}
+
 fn paint_marble(ctx: &Context, painter: &Painter, rect: Rect, title: &str, radius: f32) {
     let ppp = ctx.pixels_per_point();
     let px = (rect.width() * ppp).round().max(4.0) as usize;
@@ -370,11 +382,13 @@ fn fetch(path: &str, v: u64) -> Option<ColorImage> {
     let photo = path.starts_with("/api/avatar/");
     let decode = |b: &[u8]| if photo { round_photo(b) } else { crate::emoji::decode_max(b, 128) };
     let name = format!("{}-{v}", path.trim_start_matches('/').replace('/', "_"));
-    let file = dirs::cache_dir().map(|d| d.join("deco-chat-desktop/images").join(name));
+    // version 0 (a bot's picture, asked without one): never from or to the disk, or a changed one would stay old
+    let file = (v > 0).then(|| dirs::cache_dir().map(|d| d.join("deco-chat-desktop/images").join(name))).flatten();
     if let Some(img) = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| decode(&b)) {
         return Some(img);
     }
-    let bytes = crate::person::get_bytes(&crate::jobs::origin(), &format!("{path}?v={v}")).map_err(|e| eprintln!("{path}: {e:#}")).ok()?;
+    let query = if v > 0 { format!("{path}?v={v}") } else { path.to_string() };
+    let bytes = crate::person::get_bytes(&crate::jobs::origin(), &query).map_err(|e| eprintln!("{path}: {e:#}")).ok()?;
     let img = decode(&bytes)?;
     if let Some(f) = file {
         let _ = f.parent().map(std::fs::create_dir_all);

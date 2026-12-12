@@ -596,6 +596,7 @@ mod tests {
             client_id: None,
             sent_via: None,
             agent_model: None,
+            bot: None,
         }
     }
 
