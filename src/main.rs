@@ -166,6 +166,8 @@ enum Cmd {
     Me,
     /// Live only: the home opened (read its Inbox now and on each change) or closed.
     Home(bool),
+    /// Live only: the Inbox's next page after this cursor.
+    InboxMore(String),
     /// Live only: peek at the home's open item's room and thread (None: stop).
     Work(Option<(String, String)>),
     /// Live only: the home's item's page of `thread` before message `before` (its conversation scrolled to the top).
@@ -222,12 +224,14 @@ enum Ev {
     LoginFailed(String),
     /// What waits on you in all rooms (/api/me waits): the cube's red number is how many.
     Waiting(Vec<api::Wait>),
+    Counts(live::ThreadCounts),
     /// Room invites waiting for your yes (/api/me invites): invites.rs, in the foot.
     Invites(Vec<invites::Invite>),
     /// Something in a room you don't have open is for you (`/realtime` alert): notify.rs.
     Alert { book: String, title: String, thread: String, unread: bool },
     /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
     HomeInbox(inbox::InboxResult),
+    HomeInboxMore(inbox::ThreadsPage),
     HomeInboxFailed(String),
     /// Who you can DM at once (/api/me people + friends): the new-message search.
     Contacts(Vec<(String, String)>),
@@ -254,8 +258,8 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && expired
         && matches!(
             ev,
-            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_) | Ev::Invites(_)
-                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_)
+            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_) | Ev::Counts(_) | Ev::Invites(_)
+                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::HomeInboxMore(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_)
         )
 }
 
@@ -345,10 +349,17 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Expired(on) => Ev::Expired(on),
                     live::Out::Unreachable(on) => Ev::Unreachable(on),
                     live::Out::Waiting(w) => Ev::Waiting(w),
+                    live::Out::Counts(c) => Ev::Counts(c),
                     live::Out::Invites(l) => Ev::Invites(l),
                     live::Out::Alert { book, title, thread, unread } => Ev::Alert { book, title, thread, unread },
                     live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
                     live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
+                    live::Out::HomeInboxMore(Ok(page)) => Ev::HomeInboxMore(page),
+                    // a page that did not come: the foot asks again when it comes into view
+                    live::Out::HomeInboxMore(Err(e)) => {
+                        eprintln!("{e}");
+                        Ev::HomeInboxMore(Default::default())
+                    }
                     live::Out::Contacts(c) => Ev::Contacts(c),
                     live::Out::Work(r) => Ev::Work(r),
                     live::Out::Call { book, call } => Ev::Call { book, call },
@@ -417,6 +428,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                 (Cmd::Home(open), l) => {
                     if let Some(l) = l {
                         l.home(open);
+                    }
+                    continue;
+                }
+                (Cmd::InboxMore(cursor), l) => {
+                    if let Some(l) = l {
+                        l.inbox_more(cursor);
                     }
                     continue;
                 }
@@ -498,7 +515,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     Err(e) => Ev::Failed(room, format!("{e:#}")),
                 }),
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -747,6 +764,8 @@ struct App {
     /// The conversations unread for you in all rooms (live, the sum of /api/me `counts`): the red number on the
     /// rail's cube, the Caixa de entrada row, the Dock and the window's title.
     waiting: u32,
+    /// /api/me `counts` per room and thread: the red number on a thread's row in the room (inbox.wait-badges).
+    thread_counts: live::ThreadCounts,
     /// The window's title as last set (notify::window_title: "deco.chat (3) · Produto").
     window_title: String,
     /// Those waits (/api/me): the menu bar panel's "Esperando você".
@@ -1107,6 +1126,7 @@ impl App {
             outbox: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<outbox::Outbox>(s, OUTBOX_KEY)).unwrap_or_default().loaded(),
             waiting: 0,
             window_title: String::new(),
+            thread_counts: Default::default(),
             waits: vec![],
             contacts: vec![],
             spin: Default::default(),
@@ -1879,10 +1899,12 @@ impl App {
                     self.waits = w;
                     self.recount();
                 }
+                Ev::Counts(c) => self.thread_counts = c,
                 Ev::Invites(l) => self.invites.set(l),
                 Ev::Alert { book, title, thread, unread } => self.notify.alert(book, title, thread, unread, here),
                 Ev::HomeInbox(r) if !self.inbox.demo => self.inbox.answered(r, Instant::now()),
                 Ev::HomeInbox(_) => {}
+                Ev::HomeInboxMore(page) => self.inbox.more(page),
                 Ev::HomeInboxFailed(e) => {
                     eprintln!("error: {e}");
                     self.inbox.error = Some(outbox::readable(e));
@@ -2702,6 +2724,8 @@ struct InboxLine {
     tasks: (usize, usize),
     /// None of its messages loaded: how many it has (state `counts`), said "N respostas" (inbox.ts `unloaded`).
     unloaded: u64,
+    /// Unread for you there (/api/me `counts`, 1 per conversation): the row's red number (web StateBadge `count`).
+    needs_you: u32,
 }
 
 enum LastWho {
@@ -2813,6 +2837,7 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 for_you: !done && (wrote || mentioned || agent_wrote || need),
                 at: row_at(msgs.last().map(|m| msg_ms(m)), e.last, e.created, sending.get(&e.id).copied()),
                 unloaded: if last.is_some() { 0 } else { room.live.as_ref().and_then(|l| l.counts.get(&e.id).copied()).unwrap_or(0) },
+                needs_you: 0,
                 last,
                 tasks,
             }
@@ -3089,13 +3114,14 @@ fn row_check_rect(painter: &egui::Painter, row: egui::Rect, count: &Count) -> eg
     }
 }
 
-/// A thread's row in the room's inbox. Its tooltip (the title) waits 400 ms. On hover its task count (or, without one,
-/// that spot) gives way to ✓ (mark done) or, in Done, to reopen; a click there does not open the thread.
-fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> (RowHit, egui::Response) {
-    let strong = e.unread && !selected;
-    let count = row_count(e);
-    let signal = if e.done {
+/// The one signal at the end of a thread's row: the red number (web InboxList `badge.count`, /api/me counts for the
+/// thread, 1 per conversation unread for you) first, as it is what the room's tile adds up; then what waits on you,
+/// an unread @, news. A done thread: none.
+fn row_signal(e: &InboxLine) -> Signal {
+    if e.done {
         Signal::None
+    } else if e.needs_you > 0 {
+        Signal::Unread(e.needs_you as u64)
     } else if e.need {
         Signal::Need
     } else if e.mention {
@@ -3104,7 +3130,15 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
         Signal::Dot
     } else {
         Signal::None
-    };
+    }
+}
+
+/// A thread's row in the room's inbox. Its tooltip (the title) waits 400 ms. On hover its task count (or, without one,
+/// that spot) gives way to ✓ (mark done) or, in Done, to reopen; a click there does not open the thread.
+fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> (RowHit, egui::Response) {
+    let strong = e.unread && !selected;
+    let count = row_count(e);
+    let signal = row_signal(e);
     // none of its lines loaded: how many it has, as the web says it (inbox.ts `unloaded`)
     let replies = match e.unloaded {
         0 => String::new(),
@@ -4759,7 +4793,12 @@ impl App {
                     .filter(|h| !h.is_empty())
                     .collect();
                 let waiting: std::collections::HashSet<&str> = self.waits.iter().filter(|w| w.book_id == room.room_id).map(|w| w.thread.as_str()).collect();
-                let lines = inbox_lines(&room, &me, &handles, &waiting, &sending_at(&self.outbox, &room.room_id));
+                let mut lines = inbox_lines(&room, &me, &handles, &waiting, &sending_at(&self.outbox, &room.room_id));
+                if let Some(counts) = self.thread_counts.get(&room.room_id) {
+                    for l in lines.iter_mut() {
+                        l.needs_you = counts.get(&l.id).copied().unwrap_or(0);
+                    }
+                }
                 let (n_you, n_done) = (lines.iter().filter(|r| r.for_you).count(), lines.iter().filter(|r| r.done).count());
                 // inboxChips: "Pra você" and "Done" only with threads, "Todas" always; a chip gone hands over
                 let mut chips = vec![];
@@ -8499,6 +8538,13 @@ mod tests {
         assert_eq!(you, ["a", "b", "e"], "wrote, @ed or waited on; a quiet one and a done one are not for you");
         assert!(rows[3].done && rows[4].need);
         assert_eq!(rows[0].tasks, (1, 2));
+        // the red number of a conversation unread for you (/api/me counts) wins over the wait's dot, never on a done one
+        let mut rows = rows;
+        assert!(super::row_signal(&rows[4]) == super::Signal::Need, "a wait, nothing unread: the dot");
+        rows[4].needs_you = 1;
+        assert!(super::row_signal(&rows[4]) == super::Signal::Unread(1), "unread for you: the red number");
+        rows[3].needs_you = 1;
+        assert!(super::row_signal(&rows[3]) == super::Signal::None, "a done thread has no badge");
         assert!(matches!(rows[0].last, Some((super::LastWho::You, _))), "your own last line reads Você");
         assert!(matches!(&rows[1].last, Some((super::LastWho::Name(n), _)) if n == "Bia"));
         assert_eq!(rows[2].tasks, (0, 0));

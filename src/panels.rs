@@ -660,7 +660,7 @@ impl App {
         let painter = ui.painter().clone();
         let lists = self.inbox.lists();
         let who = self.inbox.data.as_ref().map(|d| d.who.clone()).unwrap_or_default();
-        let rows = inbox::list_rows(&lists, &who);
+        let rows = self.inbox.data.as_ref().map(|d| inbox::one_list(d, &lists)).unwrap_or_default();
         // the list's header where the tabs were: its name (the web's "Conversas" header; no count: the red number is
         // the sidebar's Caixa de entrada, the unread conversations)
         let g = painter.layout_no_wrap(tr("Caixa de entrada").into(), semibold(14.0), p.foreground);
@@ -854,6 +854,19 @@ impl App {
                     CardHit::Leave => leave = Some(c.clone()),
                     CardHit::Check => check = Some(c.clone()),
                     CardHit::None => {}
+                }
+            }
+            // more threads on the server: the list's foot (a loading row) asks for the next page as it comes into view
+            // (web ThreadInbox `nearEnd` → inbox.ts loadMore), once per cursor
+            if let Some(next) = self.inbox.data.as_ref().and_then(|d| d.next.clone()) {
+                let (r, _) = ui.allocate_exact_size(vec2(list.width(), 62.0), Sense::hover());
+                ui.painter().circle_filled(pos2(r.left() + 26.0, r.top() + 20.0), 12.0, p.muted);
+                ui.painter().rect_filled(egui::Rect::from_min_size(pos2(r.left() + 52.0, r.top() + 13.0), vec2((r.width() - 64.0) * 0.4, 14.0)), 4.0, p.muted);
+                ui.painter().rect_filled(egui::Rect::from_min_size(pos2(r.left() + 52.0, r.top() + 35.0), vec2((r.width() - 64.0) * 0.75, 14.0)), 4.0, p.muted);
+                self.hits.insert("home_list_more".into(), r);
+                if ui.is_rect_visible(r) && self.inbox.asked_more.as_ref() != Some(&next) && !self.inbox.demo {
+                    self.inbox.asked_more = Some(next.clone());
+                    self.tx.send(Cmd::InboxMore(next)).ok();
                 }
             }
         });
@@ -1176,7 +1189,8 @@ impl App {
         let painter = ui.painter();
         let check = egui::Rect::from_min_size(pos2(row.right() - 32.0, row.top() + 8.0), Vec2::splat(24.0));
         // ✓ on every row but a task's (its face is its Concluir); an open thread's is Concluir too
-        let can_check = c.kind != Kind::Task && (c.kind == Kind::Thread || !c.clears().is_empty());
+        // a thread of the one list (/api/inbox/threads) has none: opening it reads it (web threadInbox.ts, chat#1154)
+        let can_check = c.item.is_none() && c.kind != Kind::Task && (c.kind == Kind::Thread || !c.clears().is_empty());
         let hovered = !leaving && (resp.hovered() || ui.rect_contains_pointer(row));
         // the time gives way to ✓ on hover and on the keyboard's row (web group-hover / group-focus-within)
         let focused = !leaving && self.inbox.ring && self.inbox.cursor.as_deref() == Some(c.key.as_str());
@@ -1202,6 +1216,26 @@ impl App {
         // the face (web HomeDesk `face`): a thread's bubble, your Claude's mark, a review's check, @vibe's cube, a person
         let face = egui::Rect::from_center_size(pos2(row.left() + 26.0, l1), Vec2::splat(24.0));
         match c.kind {
+            // a thread of the one list: who opened it (web ThreadInbox `avatar`): an agent's mark with the person in
+            // the corner, else the person; nobody known, the thread's bubble
+            _ if c.item.is_some() => {
+                let item = c.item.as_ref().expect("an item");
+                match (&item.creator_agent, item.creator.as_deref().filter(|e| !e.is_empty())) {
+                    (Some(agent), Some(creator)) => {
+                        let (glyph, bg, fg) = crate::theme::agent_glyph(agent.via.as_deref().unwrap_or("claude"));
+                        let mark = egui::Rect::from_center_size(face.center(), Vec2::splat(28.0));
+                        painter.rect_filled(mark, 8.0, bg);
+                        painter.text(mark.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(13.0), fg);
+                        let corner = egui::Rect::from_center_size(mark.max - vec2(2.0, 2.0), Vec2::splat(14.0));
+                        painter.circle_filled(corner.center(), 8.0, p.background);
+                        crate::avatar::paint(ui.ctx(), painter, corner, creator);
+                    }
+                    (None, Some(creator)) => {
+                        crate::avatar::paint(ui.ctx(), painter, face, creator);
+                    }
+                    _ => icons::paint(painter, face, Icon::MessageCircle, 16.0, p.muted_fg),
+                }
+            }
             Kind::Thread => icons::paint(painter, face, Icon::MessageCircle, 16.0, p.muted_fg),
             Kind::Task => {}
             Kind::Review => {
@@ -1454,8 +1488,8 @@ impl App {
 
     /// The Inbox's one list, in its order (inbox::rows): the cards j/k, ✓ and the open item walk.
     pub(crate) fn inbox_order(&self) -> Vec<inbox::Card> {
-        let who = self.inbox.data.as_ref().map(|d| d.who.clone()).unwrap_or_default();
-        inbox::list_rows(&self.inbox.lists(), &who).into_iter().map(|r| r.card).collect()
+        let lists = self.inbox.lists();
+        self.inbox.data.as_ref().map(|d| inbox::one_list(d, &lists)).unwrap_or_default().into_iter().map(|r| r.card).collect()
     }
 
     /// Aprovar / Reprovar / a choice on `c`: its room command, once while on its way.
@@ -2555,11 +2589,21 @@ pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card
         painter.galley(pos2(right - tg.size().x, l1 - tg.size().y / 2.0), tg.clone(), if fresh { p.foreground } else { p.muted_fg });
     }
     let title = match c.kind {
+        _ if c.item.is_some() => c.place.clone(),
         Kind::Task | Kind::Thread => c.text.clone(),
         _ if !c.place.is_empty() => c.place.clone(),
         _ => c.room.clone(),
     };
-    let tfont = if fresh { semibold(14.0) } else { FontId::proportional(14.0) };
+    // a thread of the one list: the room's name before the time (web InboxRow `place`: 11 px, muted, at most 128)
+    let mut tw = tw;
+    if c.item.is_some() && !c.room.is_empty() {
+        let pg = line(c.room.clone(), FontId::proportional(12.0), p.muted_fg, 128.0);
+        painter.galley(pos2(right - tw - pg.size().x, l1 - pg.size().y / 2.0), pg.clone(), p.muted_fg);
+        tw += pg.size().x + 6.0;
+    }
+    // unread for you: bold (web InboxRow `strong`)
+    let strong = fresh || (c.item.is_some() && c.needs_you() > 0);
+    let tfont = if strong { semibold(14.0) } else { FontId::proportional(14.0) };
     let ng = line(title, tfont, p.foreground, right - x - tw - 6.0);
     painter.galley(pos2(x, l1 - ng.size().y / 2.0), ng, p.foreground);
     // second line: a thread's room · tasks, a task's room › thread, else "Who: what" (the text as the chat writes
@@ -2587,6 +2631,24 @@ pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card
         job.append(&format!("{} ", tr(v)), 0.0, egui::TextFormat::simple(semibold(13.0), p.special));
     }
     match c.kind {
+        // a thread of the one list: its newest line (web ThreadInbox `preview`): "✓✓ Você:", the agent's name, the
+        // person's
+        _ if c.item.is_some() => {
+            let last = c.item.as_ref().and_then(|i| i.last.as_ref());
+            if let Some(last) = last {
+                let agent = last.kind.as_deref() == Some("agent");
+                let name = if last.author == who.email && !agent {
+                    job.append("✓✓ ", 0.0, egui::TextFormat::simple(FontId::proportional(13.0), p.muted_fg));
+                    tr("Você").to_string()
+                } else if agent {
+                    last.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| "agent".into())
+                } else {
+                    last.author_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| who.person_name(&last.author))
+                };
+                job.append(&format!("{name}: "), 0.0, egui::TextFormat::simple(semibold(13.0), p.muted_fg));
+                plain(&mut job, &inbox::preview(&last.text), 13.0, p.muted_fg);
+            }
+        }
         Kind::Thread => plain(&mut job, &format!("{} · {}", c.room, c.place), 13.0, p.muted_fg),
         Kind::Task => {
             plain(&mut job, &c.room, 13.0, p.muted_fg);

@@ -346,6 +346,7 @@ impl App {
             (r.unread, r.fresh, r.new_messages, r.waits, r.hidden) = (None, 0, 0, 0, None);
         }
         self.waits.retain(|w| w.book_id != id);
+        self.thread_counts.remove(id);
         self.recount();
         let id = id.to_string();
         self.person_write("room_read", id.clone(), move |pe| pe.api_post(&format!("/api/books/{id}/read"), json!({})));
