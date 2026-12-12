@@ -20,17 +20,17 @@ WORK=$(mktemp -d)
 MOCKS=()
 trap 'for p in "${MOCKS[@]}"; do kill "$p" 2>/dev/null; done; rm -rf "$WORK"' EXIT
 
-# One mock per mode, started on first use; prints its origin.
+# One mock per mode, started on first use (in this shell, not a $(…): its stdout would hold that open); sets ORIGIN.
 mock() {
   local mode=$1 dir=$WORK/mock-$1
   if [ ! -s "$dir/port" ]; then
     mkdir -p "$dir"
-    python3 -I "$ROOT/bench/session-mock.py" "$dir/port" "$dir/mock.log" "$mode" &
+    python3 -I "$ROOT/bench/session-mock.py" "$dir/port" "$dir/mock.log" "$mode" > "$dir/mock.out" 2>&1 &
     MOCKS+=($!)
     local end=$((SECONDS+10))
     until [ -s "$dir/port" ]; do [ $SECONDS -ge $end ] && { echo "TIMEOUT: no mock $mode" >&2; return 1; }; sleep 0.2; done
   fi
-  echo "http://127.0.0.1:$(cat "$dir/port")"
+  ORIGIN="http://127.0.0.1:$(cat "$dir/port")"
 }
 
 fail=0
@@ -42,7 +42,8 @@ shot() {
   mkdir -p "$d/home" "$d/vb"; rm -f "$png"
   local origin=http://127.0.0.1:9
   if [ "$mode" != - ]; then
-    origin=$(mock "$mode") || { fail=1; return; }
+    mock "$mode" || { fail=1; return; }
+    origin=$ORIGIN
     printf '{"origin":"%s","client_id":"fake-client","access_token":"fake-new-access","refresh_token":"fake-new-refresh","expires_at":%s}' \
       "$origin" "$(( $(date +%s) + 3600 ))" > "$d/person.json"
     chmod 600 "$d/person.json"
@@ -51,6 +52,7 @@ shot() {
   env HOME="$d/home" VIBEBOOK_HOME="$d/vb" DECO_ORIGIN="$origin" DECO_THEME="$theme" DECO_NO_BROWSER=1 \
     DECO_ACTIVE_CONVOS=0 DECO_SIZE="$SIZE" LANG=pt_BR.UTF-8 DECO_SCREENSHOT="$png" "$@" "$APP" > "$d/app.out" 2> "$d/app.err" &
   local pid=$! end=$((SECONDS+60))
+  echo "drawing $name"
   while kill -0 "$pid" 2>/dev/null; do
     [ $SECONDS -ge $end ] && { echo "TIMEOUT: $name"; kill "$pid"; break; }
     sleep 0.2
