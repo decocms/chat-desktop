@@ -225,7 +225,7 @@ enum Ev {
     /// Room invites waiting for your yes (/api/me invites): invites.rs, in the foot.
     Invites(Vec<invites::Invite>),
     /// Something in a room you don't have open is for you (`/realtime` alert): notify.rs.
-    Alert { book: String, title: String },
+    Alert { book: String, title: String, thread: String, unread: bool },
     /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
     HomeInbox(inbox::InboxResult),
     HomeInboxFailed(String),
@@ -346,7 +346,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Unreachable(on) => Ev::Unreachable(on),
                     live::Out::Waiting(w) => Ev::Waiting(w),
                     live::Out::Invites(l) => Ev::Invites(l),
-                    live::Out::Alert { book, title } => Ev::Alert { book, title },
+                    live::Out::Alert { book, title, thread, unread } => Ev::Alert { book, title, thread, unread },
                     live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
                     live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
                     live::Out::Contacts(c) => Ev::Contacts(c),
@@ -744,8 +744,11 @@ struct App {
     outbox: outbox::Outbox,
     /// The chat's rows popping in (arrive.rs: a live append, your send).
     arrivals: arrive::Arrivals,
-    /// What waits on you in all rooms (live): the red number on the rail's cube.
+    /// The conversations unread for you in all rooms (live, the sum of /api/me `counts`): the red number on the
+    /// rail's cube, the Caixa de entrada row, the Dock and the window's title.
     waiting: u32,
+    /// The window's title as last set (notify::window_title: "deco.chat (3) · Produto").
+    window_title: String,
     /// Those waits (/api/me): the menu bar panel's "Esperando você".
     waits: Vec<api::Wait>,
     /// Who you can DM at once, from all your rooms and connections (/api/me): the new-message search.
@@ -1103,6 +1106,7 @@ impl App {
             arrivals: Default::default(),
             outbox: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<outbox::Outbox>(s, OUTBOX_KEY)).unwrap_or_default().loaded(),
             waiting: 0,
+            window_title: String::new(),
             waits: vec![],
             contacts: vec![],
             spin: Default::default(),
@@ -1876,7 +1880,7 @@ impl App {
                     self.recount();
                 }
                 Ev::Invites(l) => self.invites.set(l),
-                Ev::Alert { book, title } => self.notify.alert(book, title, here),
+                Ev::Alert { book, title, thread, unread } => self.notify.alert(book, title, thread, unread, here),
                 Ev::HomeInbox(r) if !self.inbox.demo => self.inbox.answered(r, Instant::now()),
                 Ev::HomeInbox(_) => {}
                 Ev::HomeInboxFailed(e) => {
@@ -3905,6 +3909,23 @@ impl App {
             self.waits = w;
             self.recount();
         }
+        // the window's title carries the tray's number (web notifications/title.ts, the installed app's form)
+        let page = if self.nav.home {
+            String::new()
+        } else {
+            let open = self.room_id.as_ref();
+            self.room
+                .as_ref()
+                .filter(|r| Some(&r.room_id) == open && !r.title.is_empty())
+                .map(|r| r.title.clone())
+                .or_else(|| self.dms.iter().find(|(r, _)| Some(&r.room_id) == open).map(|(r, _)| r.title.clone()))
+                .unwrap_or_default()
+        };
+        let title = notify::window_title(&page, if self.live || self.notify.demo() { self.waiting } else { 0 });
+        if title != self.window_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.window_title = title;
+        }
         let Some((room, thread, msg)) = self.notify.tick(ctx, here, self.live, self.waiting, &self.rooms) else { return };
         self.reveal_room(ctx, &room, thread);
         // the banner's message: the list goes to it once it is drawn (looking in older pages when it isn't loaded)
@@ -5360,6 +5381,9 @@ impl App {
     /// `DECO_THEME_MENU=1` holds it open (screenshots).
     fn theme_menu(&mut self, resp: &egui::Response, p: &Palette) {
         let held = std::env::var_os("DECO_THEME_MENU").is_some();
+        if resp.clicked() {
+            self.notify.recheck(); // the banners' permission, for its help under Banners
+        }
         ds::menu::Dropdown::new(resp).width(240.0).open(held).show(|m| {
             let ui = &mut *m.ui;
             ui.spacing_mut().item_spacing = vec2(8.0, 3.0);

@@ -317,6 +317,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Banners", "Banners"),
     ("Som", "Sound"),
     ("Número no Dock", "Number on the Dock"),
+    ("Bloqueadas no macOS. Permita as notificações do deco.chat nos Ajustes do Sistema.", "Blocked in macOS. Allow deco.chat's notifications in System Settings."),
+    ("Como permitir", "How to allow"),
     ("Notificações silenciadas", "Notifications muted"),
     // notification levels (mute.rs): a room's or folder's Notificações ▸, the account menu's Silenciar tudo
     ("Tudo", "All messages"),

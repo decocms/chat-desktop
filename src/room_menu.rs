@@ -10,7 +10,7 @@
 //! over `/api/rpc`), and "Editar sala…" on another room opens it first, as the web's. Each answer reads /api/me again
 //! (the server also pokes `/realtime`). "Copiado" / a refusal shows as the web's pill at the window's foot for 2.5 s.
 
-use crate::api::{RoomRef, Wait};
+use crate::api::RoomRef;
 use crate::ds::button::{Button, Variant};
 use crate::ds::dialog::Dialog;
 use crate::ds::input;
@@ -320,11 +320,23 @@ impl App {
         self.recount();
     }
 
-    /// The Inbox row's and the Dock's number: one per thread waiting on you, Nada rooms' left out (the Inbox still
-    /// lists them).
+    /// The tray's number (the cube, the Caixa de entrada row, the Dock and the window's title): the conversations
+    /// unread for you, the sum of /api/me `counts` per room (notify::tray_count, web appBadge.ts), Nada rooms' left out
+    /// (mute.rs; the Inbox still lists them). Before the rooms came (the notify demo): one per conversation with a `u`
+    /// wait, as live.rs `needs_you` reads an older server.
     pub(crate) fn recount(&mut self) {
-        let shown: Vec<Wait> = self.waits.iter().filter(|w| self.notify.level(&w.book_id).alerts_for_you()).cloned().collect();
-        self.waiting = crate::inbox::inbox_count(&shown) as u32; // the web's inboxCount: one per thread
+        let rooms = self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).chain(self.groups.iter().map(|g| &g.room)).chain(self.own_dm_ref.iter());
+        let mut n = crate::notify::tray_count(rooms);
+        if self.rooms.is_empty() && self.dms.is_empty() && self.groups.is_empty() {
+            let unread: std::collections::HashSet<(&str, &str)> = self
+                .waits
+                .iter()
+                .filter(|w| w.r#ref.starts_with('u') && self.notify.level(&w.book_id).alerts_for_you())
+                .map(|w| (w.book_id.as_str(), w.thread.as_str()))
+                .collect();
+            n = unread.len() as u32;
+        }
+        self.waiting = n;
     }
 
     /// "Marcar como lido": the dot and what waits on you there go now (web rooms.read: the cube's count too); the

@@ -243,7 +243,7 @@ pub fn last_line(r: &RoomRef) -> String {
 
 /// A wait as (title, body): the banner's words (notify.rs), or your open thread.
 fn wait_words(w: &Wait) -> (String, String) {
-    match crate::notify::wait_line(w) {
+    match crate::notify::wait_line(w, crate::live::is_dm_id(&w.book_id)) {
         Some(l) => (l.title, l.body),
         None => (format!("{} · {}", tr("Sua thread aberta"), w.room), w.topic.clone().unwrap_or_default()),
     }

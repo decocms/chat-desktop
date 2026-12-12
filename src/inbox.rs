@@ -1090,8 +1090,10 @@ pub fn resolve_all(foryou: &[Card]) -> (Vec<Clear>, usize) {
 /// sent in parts, or the server refuses all of it.
 pub const RESOLVE_MANY_MAX: usize = 200;
 
-/// The Inbox's number (web waits/model.ts inboxCount): one per thread for the messages, tasks in review and threads
-/// (m/r/t/e), one per wait for your Claude's questions. The Caixa de entrada row and the cube show it.
+/// The web's old Inbox number (waits/model.ts inboxCount): one per thread for the messages, tasks in review and
+/// threads (m/r/t/e), one per wait for your Claude's questions. Only the parity test reads it now: the cube, the Caixa
+/// de entrada row and the Dock show the tray's number (notify::tray_count, the sum of /api/me `counts`).
+#[cfg(test)]
 pub fn inbox_count(waits: &[Wait]) -> usize {
     waits
         .iter()
