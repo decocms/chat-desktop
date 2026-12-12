@@ -43,6 +43,10 @@ pub struct Palette {
     pub agent_claude: Color32,
     /// bg-popover (light #fffffd, dark oklch(22% 0 0)).
     pub popover: Color32,
+    /// bg-special: a request's dot and verb in the Inbox's list (Pamela's v2), never a number.
+    pub special: Color32,
+    /// bg-highlight: a row a briefing button or name points at.
+    pub highlight: Color32,
 }
 
 const fn hex(v: u32) -> Color32 {
@@ -80,6 +84,8 @@ const fn from_tokens(t: &Colors, good: Color32, bad: Color32, edge: Color32) -> 
         destructive_fg: t.destructive_foreground,
         agent_claude: t.agent_claude,
         popover: t.popover,
+        special: t.special,
+        highlight: t.highlight,
     }
 }
 

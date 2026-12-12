@@ -653,52 +653,24 @@ impl App {
         }
     }
 
-    /// The Inbox's tabs with their counts, the tab's cards, the open item on the right and the Undo toast.
+    /// The Inbox's one list (Pamela's v2, no tabs: "Você" pinned, the requests with their verbs, the rest), the
+    /// briefing on the right while nothing is open (else the open item) and the Undo toast.
     fn inbox_home(&mut self, ui: &mut egui::Ui, tabs: egui::Rect, list: egui::Rect, right: egui::Rect, p: &Palette) {
         let painter = ui.painter().clone();
         let lists = self.inbox.lists();
-        // tabs (web HomeDesk): Pra você's count is the red pill, the others a muted number
-        let mut x = tabs.left();
-        for tab in inbox::Tab::ALL {
-            let n = lists.get(tab).len();
-            let on = self.inbox.tab == tab;
-            let g = painter.layout_no_wrap(tr(tab.label()).into(), if on { semibold(14.0) } else { FontId::proportional(14.0) }, if on { p.foreground } else { p.muted_fg });
-            let count = (n > 0).then(|| {
-                let (font, c) = if tab == inbox::Tab::ForYou { (semibold(11.0), p.destructive_fg) } else { (FontId::proportional(12.0), p.muted_fg) };
-                let text = if tab == inbox::Tab::ForYou { badge::label(n as u64) } else { n.to_string() };
-                painter.layout_no_wrap(text, font, c)
-            });
-            let cw = count.as_ref().map_or(0.0, |c| 6.0 + if tab == inbox::Tab::ForYou { badge::measure(&painter, c.text(), badge::SIZE) } else { c.size().x });
-            let pad = if tab == inbox::Tab::ForYou { 0.0 } else { 12.0 };
-            let hit = egui::Rect::from_min_max(pos2(x, tabs.top()), pos2(x + pad + g.size().x + cw + 12.0, tabs.bottom()));
-            let resp = ui.interact(hit, egui::Id::new(("home_tab", tab.label())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let color = if on || resp.hovered() { p.foreground } else { p.muted_fg };
-            let tx = x + pad;
-            painter.galley(pos2(tx, tabs.center().y - g.size().y / 2.0), g.clone(), color);
-            if let Some(c) = count {
-                let cx = tx + g.size().x + 6.0;
-                if tab == inbox::Tab::ForYou {
-                    let text = c.text().to_string();
-                    let w = badge::measure(&painter, &text, badge::SIZE);
-                    badge::paint(&painter, pos2(cx + w / 2.0, tabs.center().y), &text, badge::SIZE, None, p);
-                } else {
-                    painter.galley(pos2(cx, tabs.center().y - c.size().y / 2.0 + 1.0), c, p.muted_fg);
-                }
-            }
-            if on {
-                painter.hline(tx..=tx + g.size().x + cw, tabs.bottom() - 1.0, Stroke::new(2.0, p.foreground));
-            }
-            self.hits.insert(format!("home_tab_{}", ["foryou", "mentions", "tasks"][tab as usize]), hit);
-            if resp.clicked() {
-                self.inbox.pick(tab);
-            }
-            x = hit.right() - 12.0 + 12.0;
-        }
+        let who = self.inbox.data.as_ref().map(|d| d.who.clone()).unwrap_or_default();
+        let rows = inbox::list_rows(&lists, &who);
+        // the list's header where the tabs were: its name (the web's "Conversas" header; no count: the red number is
+        // the sidebar's Caixa de entrada, the unread conversations)
+        let g = painter.layout_no_wrap(tr("Caixa de entrada").into(), semibold(14.0), p.foreground);
+        let x = tabs.left() + g.size().x + 12.0;
+        painter.galley(pos2(tabs.left(), tabs.center().y - g.size().y / 2.0), g, p.foreground);
+        self.hits.insert("home_list_head".into(), tabs);
         // x's picks (web data-inbox-selection, ml-auto before ⋯): "{n} selecionados" and "Resolver selecionados". When
         // the row has no room, it does as the web's flex row: the text wraps to its longest word right after the tabs
         // and the button and ⋯ run past the column.
-        let tab_order = lists.get(self.inbox.tab).to_vec();
-        let picked = self.inbox.picked(&tab_order);
+        let order: Vec<inbox::Card> = rows.iter().map(|r| r.card.clone()).collect();
+        let picked = self.inbox.picked(&order);
         let mut more_x = tabs.right() - 48.0;
         if !picked.is_empty() {
             let b = Button::new(tr("Resolver selecionados")).variant(Variant::Ghost).size(ButtonSize::Sm);
@@ -719,7 +691,7 @@ impl App {
             let resp = ui.put(br, b);
             self.hits.insert("home_resolve_picked".into(), br);
             if resp.clicked() {
-                self.done(picked, &tab_order);
+                self.done(picked, &order);
             }
         }
         // ⋯ "Mais ações" at the row's end (web data-home-reply-menu): "Resolver todos os pedidos (n)"
@@ -732,15 +704,15 @@ impl App {
         icons::paint(&painter, more, Icon::MoreH, 15.0, if mr.hovered() || held { p.foreground } else { p.muted_fg });
         self.hits.insert("home_more".into(), more);
         // everything ✓ clears on Pra você's rows, not only the asks (inbox::resolve_all); n: the rows it empties
-        let (everything, rows) = inbox::resolve_all(&lists.foryou);
+        let (everything, emptied) = inbox::resolve_all(&lists.foryou);
         let hits = &mut self.hits;
         let all = crate::ds::menu::Dropdown::new(&mr)
             .align(crate::ds::float::Align::End)
             .width(224.0)
             .open(std::env::var_os("DECO_HOME_MENU").is_some())
             .show(|m| {
-                let label = if rows == 0 { tr("Resolver todos os pedidos").to_string() } else { trf("Resolver todos os pedidos ({n})", &[("n", &rows.to_string())]) };
-                let item = m.item(Item::new(label).icon(Icon::CircleCheck).enabled(rows > 0));
+                let label = if emptied == 0 { tr("Resolver todos os pedidos").to_string() } else { trf("Resolver todos os pedidos ({n})", &[("n", &emptied.to_string())]) };
+                let item = m.item(Item::new(label).icon(Icon::CircleCheck).enabled(emptied > 0));
                 hits.insert("home_resolve_all".into(), item.rect);
                 item.clicked()
             })
@@ -751,7 +723,6 @@ impl App {
                 self.resolve_send(items);
             }
         }
-        let order = lists.get(self.inbox.tab).to_vec();
         // the keys (web HomeDesk `keys`), with nothing focused: j/k (↓/↑) move the cursor, Enter / o open its item,
         // r too (its reply comes with the workspace), e resolves the picked asks (else the cursor's), x picks an ask,
         // ? shows the hints, Esc hides them, then closes the open item
@@ -779,6 +750,7 @@ impl App {
                 let q = self.inbox.current(&order).and_then(crate::workspace::question).map(|q| q.0);
                 self.work.type_answer(q); // web ComposerAsk: Esc writes
             } else if esc {
+                // back to the briefing (Pamela's v2: Esc and ⌘[ go back there)
                 self.inbox.closed = true;
             }
             if down || up {
@@ -787,6 +759,11 @@ impl App {
             // e on nothing picked by the keyboard: the item open on the right (what you are reading is what e takes)
             let on = self.inbox.current(&order).cloned().or_else(|| if e { self.inbox.open(&order).filter(|c| order.iter().any(|o| o.key == c.key)).cloned() } else { None });
             if let Some(c) = on {
+                if (enter || reply) && c.key == inbox::YOU {
+                    // the pinned "Você" with nothing of its own: your DM opens
+                    self.open_card(&c);
+                    return;
+                }
                 if enter || reply {
                     self.inbox.choose(&order, &c.key);
                     self.inbox.ring = true;
@@ -806,16 +783,22 @@ impl App {
         }
         let open = self.inbox.open(&order).cloned();
         self.inbox.keep(open.as_ref(), &order);
-        let who = self.inbox.data.as_ref().map(|d| d.who.clone()).unwrap_or_default();
         let now = crate::live_ui::now_ms() as f64;
         let tnow = std::time::Instant::now();
+        // the briefing first (nothing open): what its buttons and names point at lights its row in the list below
+        let mut brief: Option<inbox::Card> = None;
+        if open.is_none() && self.inbox.data.is_some() && right.width() > 200.0 {
+            brief = self.briefing(ui, right, &rows, p);
+        } else {
+            self.inbox.light = None;
+        }
         // the list
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("home_list").max_rect(list));
         lui.set_clip_rect(list);
         let mut picked: Option<inbox::Card> = None;
         let mut leave: Option<inbox::Card> = None;
         let mut check: Option<inbox::Card> = None;
-        egui::ScrollArea::vertical().id_salt(("home_scroll", self.inbox.tab as usize)).auto_shrink(false).show(&mut lui, |ui| {
+        egui::ScrollArea::vertical().id_salt("home_scroll").auto_shrink(false).show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             if self.inbox.failed {
                 notice_line(ui, tr("Não deu pra resolver agora. Tente de novo."), p);
@@ -838,8 +821,17 @@ impl App {
                 }
                 return;
             }
-            for (i, c) in order.iter().enumerate() {
+            let mut section = None;
+            for (i, row) in rows.iter().enumerate() {
+                let c = &row.card;
+                // a line between the list's parts (pinned, requests, the rest)
+                if section.is_some_and(|s| s != row.section) {
+                    let (r, _) = ui.allocate_exact_size(vec2(list.width(), 9.0), Sense::hover());
+                    ui.painter().hline(r.left() + 8.0..=r.right() - 8.0, r.center().y, Stroke::new(1.0, p.border));
+                }
+                section = Some(row.section);
                 let selected = open.as_ref().is_some_and(|o| o.key == c.key);
+                let req = row.request.as_ref();
                 // ✓'d: the row folds away (web data-leaving: grid-rows 1fr → 0fr, opacity 1 → 0, 200 ms ease-out)
                 let fold = self.inbox.fold(&c.key, tnow).map(|t| 1.0 - (1.0 - t).powi(3));
                 let hit = match fold {
@@ -850,11 +842,11 @@ impl App {
                             let h = 62.0 * (1.0 - t);
                             let clip = ui.clip_rect().intersect(egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), h)));
                             ui.set_clip_rect(clip);
-                            self.inbox_card(ui, i, c, selected, h, &who, now, p)
+                            self.inbox_card(ui, i, c, req, selected, h, &who, now, p)
                         })
                         .inner
                     }
-                    None => self.inbox_card(ui, i, c, selected, 62.0, &who, now, p),
+                    None => self.inbox_card(ui, i, c, req, selected, 62.0, &who, now, p),
                 };
                 match hit {
                     CardHit::Open => picked = Some(c.clone()),
@@ -864,32 +856,27 @@ impl App {
                 }
             }
         });
+        if let Some(c) = brief.clone() {
+            picked = Some(c);
+        }
         if let Some(c) = check {
             self.done(vec![c], &order);
         } else if let Some(c) = leave {
             self.open_card(&c);
             return;
         } else if let Some(c) = picked {
+            if c.key == inbox::YOU {
+                self.open_card(&c);
+                return;
+            }
             self.inbox.choose(&order, &c.key);
         }
-        // the right: the item open, else the tab's empty state
+        // the right: the item open (the briefing, drawn above, when nothing is)
         if right.width() > 200.0 {
-            match (&open, self.inbox.data.is_some()) {
-                (Some(c), _) if self.live && !self.inbox.demo => self.workspace(ui, right, c, p),
-                (Some(c), _) => self.inbox_detail(ui, right, c, &who, now, p),
-                (None, true) => {
-                    let (title, detail) = if order.is_empty() {
-                        (tr(self.inbox.tab.empty()), if self.inbox.tab == inbox::Tab::ForYou { tr("Mande algo na caixa acima. Quando alguém precisar de você, aparece aqui.") } else { "" })
-                    } else {
-                        (tr("Escolha um item da lista."), "")
-                    };
-                    painter.text(right.center() - vec2(0.0, 22.0), Align2::CENTER_CENTER, title, semibold(14.0), p.foreground);
-                    let mut job = egui::text::LayoutJob::simple(detail.into(), FontId::proportional(14.0), p.muted_fg, 260.0);
-                    job.halign = egui::Align::Center;
-                    let g = ui.fonts_mut(|f| f.layout_job(job));
-                    painter.galley(pos2(right.center().x, right.center().y - 6.0), g, p.muted_fg);
-                }
-                _ => {}
+            match &open {
+                Some(c) if self.live && !self.inbox.demo => self.workspace(ui, right, c, p),
+                Some(c) => self.inbox_detail(ui, right, c, &who, now, p),
+                None => {}
             }
         }
         // the Undo toast (web data-inbox-undo), at the bottom of the home
@@ -941,10 +928,242 @@ impl App {
         }
     }
 
+    /// The briefing (web HomeBriefing.svelte, briefing.rs): with nothing open, right of the list: the date line, a title
+    /// from the phrase bank, at most two sentences and at most three buttons (the first filled), "+N marcados na lista",
+    /// then the keys. It does not repeat the list: a button or a thread's name lights its row there (`Inbox::light`)
+    /// while the pointer or the focus is on it, and opens it (the card returned). With no request: the cube on its
+    /// tile, a zero title and "Nada te esperando…".
+    fn briefing(&mut self, ui: &mut egui::Ui, right: egui::Rect, rows: &[inbox::Row], p: &Palette) -> Option<inbox::Card> {
+        use crate::briefing as b;
+        use crate::ds::{self, weight};
+        use chrono::{Datelike, Timelike};
+        let painter = ui.painter().clone();
+        let en = crate::i18n::english();
+        let requests = inbox::list_requests(rows);
+        let local = chrono::Local::now();
+        let (hour, date) = (local.hour(), local.date_naive());
+        let reqs: Vec<&b::Request> = requests.iter().filter_map(|r| r.request.as_ref()).collect();
+        let ctx = b::context(&reqs, crate::live_ui::now_ms() as f64, hour, date.weekday().num_days_from_sunday());
+        let title = b::title(&ctx, en, b::local_day(date));
+        let summary: Vec<b::Sentence> = if requests.is_empty() {
+            vec![vec![b::Part { text: tr("Nada te esperando. O que anda sem você continua na lista.").into(), key: None }]]
+        } else {
+            let items: Vec<b::Item> = requests
+                .iter()
+                .map(|r| b::Item { key: r.card.key.clone(), request: r.request.clone().expect("a request"), title: inbox::row_title(&r.card) })
+                .collect();
+            b::summary(&items, en)
+        };
+        let buttons: Vec<&inbox::Row> = requests.iter().take(b::BUTTONS).copied().collect();
+        let more = requests.len().saturating_sub(b::BUTTONS);
+        // the column: 540 wide at most, centred in the right side (web max-w-[540px], px-10 py-14, centred)
+        let w = (right.width() - 80.0).min(540.0);
+        let x = right.center().x - w / 2.0;
+        let wrap = |text: egui::text::LayoutJob| ui.fonts_mut(|f| f.layout_job(text));
+        // the date line: the sky's icon, then "Sexta, 11 de dezembro" (text-sm, muted)
+        let date_g = painter.layout_no_wrap(b::date_line(date, en), ds::body(weight::REGULAR), p.muted_fg);
+        // the title: 32/40, font-medium (Rafael's list of sizes: the briefing's title, as the web's text-[2rem])
+        let mut tj = egui::text::LayoutJob::single_section(title.text.clone(), egui::TextFormat { font_id: ds::font(32.0, weight::MEDIUM), color: p.foreground, line_height: Some(40.0), ..Default::default() });
+        tj.wrap.max_width = w;
+        let title_g = wrap(tj);
+        // the summary: 17/28 muted, the threads' names in the foreground, underlined, each a link to its row
+        let mut sj = egui::text::LayoutJob { wrap: egui::text::TextWrapping { max_width: w, ..Default::default() }, ..Default::default() };
+        // the links' characters (start, end) in the laid-out text, with their row's key
+        let mut links: Vec<(usize, usize, String)> = vec![];
+        let mut chars = 0usize;
+        for (i, sentence) in summary.iter().enumerate() {
+            let fmt = |color: Color32, under: Option<Color32>| egui::TextFormat {
+                font_id: ds::font(17.0, weight::REGULAR),
+                color,
+                line_height: Some(28.0),
+                underline: under.map_or(Stroke::NONE, |c| Stroke::new(1.0, c)),
+                ..Default::default()
+            };
+            if i > 0 {
+                sj.append(" ", 0.0, fmt(p.muted_fg, None));
+                chars += 1;
+            }
+            for part in sentence {
+                let n = part.text.chars().count();
+                match &part.key {
+                    Some(k) => {
+                        let on = self.inbox.light.as_deref() == Some(k.as_str());
+                        links.push((chars, chars + n, k.clone()));
+                        sj.append(&part.text, 0.0, fmt(p.foreground, Some(if on { p.foreground } else { p.border })));
+                    }
+                    None => sj.append(&part.text, 0.0, fmt(p.muted_fg, None)),
+                }
+                chars += n;
+            }
+        }
+        let summary_g = (!summary.is_empty()).then(|| wrap(sj));
+        // the buttons: "<verb> <place>", h-10 pills, the first filled (web data-briefing-action)
+        let label = |row: &inbox::Row, first: bool| {
+            let verb = tr(row.request.as_ref().map_or("Responder", |r| r.verb));
+            let v = painter.layout_no_wrap(verb.into(), ds::body(weight::MEDIUM), if first { p.primary_fg } else { p.foreground });
+            let mut pj = egui::text::LayoutJob::simple_singleline(inbox::row_place(&row.card), ds::body(weight::REGULAR), if first { p.primary_fg.gamma_multiply(0.8) } else { p.muted_fg });
+            pj.wrap = egui::text::TextWrapping::truncate_at_width((w - 32.0 - 8.0 - v.size().x).max(24.0));
+            (v, ui.fonts_mut(|f| f.layout_job(pj)))
+        };
+        let labels: Vec<_> = buttons.iter().enumerate().map(|(i, r)| label(r, i == 0)).collect();
+        // the buttons wrap as the web's flex-wrap
+        let mut places: Vec<egui::Rect> = vec![];
+        let (mut bx, mut by) = (0.0f32, 0.0f32);
+        for (v, pl) in &labels {
+            let bw = (16.0 + v.size().x + 8.0 + pl.size().x + 16.0).min(w);
+            if bx > 0.0 && bx + bw > w {
+                (bx, by) = (0.0, by + 48.0);
+            }
+            places.push(egui::Rect::from_min_size(pos2(bx, by), vec2(bw, 40.0)));
+            bx += bw + 8.0;
+        }
+        let buttons_h = if places.is_empty() { 0.0 } else { by + 40.0 };
+        // heights, to centre the whole column
+        let zero = requests.is_empty();
+        let tile = 56.0;
+        let mut h = 20.0 + 8.0 + title_g.size().y;
+        if zero {
+            h += tile + 20.0;
+        }
+        if let Some(g) = &summary_g {
+            h += 12.0 + g.size().y;
+        }
+        h += if zero { 20.0 + 20.0 } else { 24.0 + buttons_h + if more > 0 { 16.0 + 20.0 } else { 0.0 } };
+        h += 48.0 + 18.0;
+        let mut y = (right.center().y - h / 2.0).max(right.top() + 56.0);
+        let mut out = None;
+        let mut light: Option<String> = None;
+        if zero {
+            // the cube on the brand's tint (web data-briefing-zero: size-14 rounded-2xl bg-brand-lime-tint, VibeCube)
+            let r = egui::Rect::from_min_size(pos2(x, y), Vec2::splat(tile));
+            painter.rect_filled(r, 16.0, crate::theme::mix(p.background, p.brand, 0.22));
+            painter.add(crate::cube::callback(egui::Rect::from_center_size(r.center(), Vec2::splat(40.0)), &crate::cube::Spin::default(), ui.visuals().dark_mode));
+            self.hits.insert("briefing_zero".into(), r);
+            y += tile + 20.0;
+        }
+        let (icon, tint) = match b::sky(hour) {
+            b::Sky::Sun => (Icon::Sun, crate::theme::mix(p.warning, p.foreground, 0.15)),
+            b::Sky::Sunset => (Icon::Sunset, p.warning),
+            b::Sky::Moon => (Icon::Moon, p.purple_text),
+        };
+        icons::paint(&painter, egui::Rect::from_center_size(pos2(x + 8.0, y + 10.0), Vec2::splat(16.0)), icon, 16.0, tint);
+        painter.galley(ds::text_pos(x + 24.0, y + 10.0, &date_g), date_g.clone(), p.muted_fg);
+        self.hits.insert("briefing_date".into(), egui::Rect::from_min_size(pos2(x, y), vec2(24.0 + date_g.size().x, 20.0)));
+        y += 20.0 + 8.0;
+        let title_r = egui::Rect::from_min_size(pos2(x, y), title_g.size());
+        painter.galley(title_r.min, title_g.clone(), p.foreground);
+        self.hits.insert("briefing_title".into(), title_r);
+        y += title_g.size().y;
+        if let Some(g) = summary_g {
+            y += 12.0;
+            let at = pos2(x, y);
+            painter.galley(at, g.clone(), p.muted_fg);
+            self.hits.insert("briefing_summary".into(), egui::Rect::from_min_size(at, g.size()));
+            // each name's boxes (a name may wrap: one box per line), hover/click lights and opens its row
+            for (n, (from, to, key)) in links.iter().enumerate() {
+                // one box per line the name runs on: each character's span, from its cursor to the next one's
+                let mut boxes: Vec<egui::Rect> = vec![];
+                for c in *from..*to {
+                    let (a, b) = (g.pos_from_cursor(egui::text::CCursor::new(c)), g.pos_from_cursor(egui::text::CCursor::new(c + 1)));
+                    if (a.top() - b.top()).abs() > 1.0 {
+                        continue;
+                    }
+                    let r = egui::Rect::from_min_max(a.min, pos2(b.max.x, a.max.y)).translate(at.to_vec2());
+                    match boxes.last_mut() {
+                        Some(last) if (last.top() - r.top()).abs() < 1.0 => *last = last.union(r),
+                        _ => boxes.push(r),
+                    }
+                }
+                for (j, r) in boxes.iter().enumerate() {
+                    let resp = ui.interact(*r, egui::Id::new(("briefing_name", key, j)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if j == 0 {
+                        self.hits.insert(format!("briefing_name_{n}"), *r);
+                    }
+                    if resp.hovered() || resp.has_focus() {
+                        light = Some(key.clone());
+                    }
+                    if resp.clicked() {
+                        out = rows.iter().find(|r| &r.card.key == key).map(|r| r.card.clone());
+                    }
+                }
+            }
+            y += g.size().y;
+        }
+        if zero {
+            y += 20.0;
+            let g = painter.layout_no_wrap(tr("Se chegar algo, aparece aqui.").into(), ds::body(weight::REGULAR), p.muted_fg);
+            painter.galley(ds::text_pos(x, y + 10.0, &g), g, p.muted_fg);
+            y += 20.0;
+        } else {
+            y += 24.0;
+            for (i, ((row, (v, pl)), place)) in buttons.iter().zip(labels).zip(&places).enumerate() {
+                let r = place.translate(vec2(x, y));
+                let resp = ui.interact(r, egui::Id::new(("briefing_action", &row.card.key)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let hover = resp.hovered();
+                if i == 0 {
+                    painter.rect_filled(r, r.height() / 2.0, if hover { ds::colors(ui.ctx()).primary_hover } else { p.primary });
+                } else {
+                    painter.rect_filled(r, r.height() / 2.0, if hover { p.muted } else { p.background });
+                    painter.rect_stroke(r, r.height() / 2.0, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                }
+                if resp.has_focus() {
+                    crate::ds::elevation::focus_ring(&painter, r.expand(2.0), r.height() / 2.0 + 2.0, ds::colors(ui.ctx()).ring);
+                }
+                let vx = r.left() + 16.0;
+                painter.galley(ds::text_pos(vx, r.center().y, &v), v.clone(), p.foreground);
+                painter.galley(ds::text_pos(vx + v.size().x + 8.0, r.center().y, &pl), pl, p.muted_fg);
+                self.hits.insert(format!("briefing_action_{i}"), r);
+                if hover || resp.has_focus() {
+                    light = Some(row.card.key.clone());
+                }
+                if resp.clicked() {
+                    out = Some(row.card.clone());
+                }
+            }
+            y += buttons_h;
+            if more > 0 {
+                y += 16.0;
+                let text = if more == 1 { tr("+1 marcado na lista").to_string() } else { trf("+{n} marcados na lista", &[("n", &more.to_string())]) };
+                painter.circle_filled(pos2(x + 4.0, y + 10.0), 4.0, p.special);
+                let g = painter.layout_no_wrap(text, ds::body(weight::REGULAR), p.muted_fg);
+                self.hits.insert("briefing_more".into(), egui::Rect::from_min_size(pos2(x, y), vec2(16.0 + g.size().x, 20.0)));
+                painter.galley(ds::text_pos(x + 16.0, y + 10.0, &g), g, p.muted_fg);
+                y += 20.0;
+            }
+        }
+        // the keys (web data-briefing-keys): J K anda na lista · ↵ abre · Esc volta pra cá
+        y += 48.0;
+        let mut kx = x;
+        let kbd = |kx: &mut f32, k: &str| {
+            let g = painter.layout_no_wrap(k.into(), ds::font(11.0, weight::REGULAR), p.muted_fg);
+            let r = egui::Rect::from_min_size(pos2(*kx, y), vec2(g.size().x + 12.0, 18.0));
+            painter.rect_filled(r, 4.0, p.background);
+            painter.rect_stroke(r, 4.0, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+            painter.galley(ds::text_pos(r.left() + 6.0, r.center().y, &g), g, p.muted_fg);
+            *kx = r.right() + 4.0;
+        };
+        let word = |kx: &mut f32, t: &str| {
+            let g = painter.layout_no_wrap(t.into(), ds::meta(), p.muted_fg);
+            painter.galley(ds::text_pos(*kx, y + 9.0, &g), g.clone(), p.muted_fg);
+            *kx += g.size().x + 16.0;
+        };
+        kbd(&mut kx, "J");
+        kbd(&mut kx, "K");
+        word(&mut kx, tr("anda na lista"));
+        kbd(&mut kx, "↵");
+        word(&mut kx, tr("abre"));
+        kbd(&mut kx, "Esc");
+        word(&mut kx, tr("volta pra cá"));
+        self.hits.insert("briefing_keys".into(), egui::Rect::from_min_max(pos2(x, y), pos2(kx, y + 18.0)));
+        crate::parity::mark(ui, "briefing.title", title_r); // web [data-briefing-title]
+        self.inbox.light = light;
+        out
+    }
+
     /// One card (web HomeDesk `row`): who (or the task/thread's title), where and when on the first line, what on the
     /// second; ✓ on hover. A click opens it on the right; a double click goes to its room.
     #[allow(clippy::too_many_arguments)]
-    fn inbox_card(&mut self, ui: &mut egui::Ui, i: usize, c: &inbox::Card, selected: bool, height: f32, who: &inbox::Who, now: f64, p: &Palette) -> CardHit {
+    fn inbox_card(&mut self, ui: &mut egui::Ui, i: usize, c: &inbox::Card, req: Option<&crate::briefing::Request>, selected: bool, height: f32, who: &inbox::Who, now: f64, p: &Palette) -> CardHit {
         let fresh = self.inbox.last_visit.is_some_and(|v| c.ts > v);
         // a row folding away (height < 62) takes no pointer (web pointer-events-none)
         let leaving = height < 62.0;
@@ -963,8 +1182,12 @@ impl App {
         // the keyboard's row takes the hover's fill (no ring: the web's ring-2 is clipped to four corners there, a bug
         // not copied), fading in and out in 120 ms
         let lit = ui.ctx().animate_bool_with_time_and_easing(egui::Id::new(("home_focus", &c.key)), focused, 0.12, egui::emath::easing::cubic_out);
+        // a briefing button or name points at it: bg-highlight (web InboxRow `lit`)
+        let lit_by_briefing = self.inbox.light.as_deref() == Some(c.key.as_str());
         if selected {
             painter.rect_filled(row, radius::MD, if ui.visuals().dark_mode { Color32::from_gray(46) } else { p.sidebar_accent });
+        } else if lit_by_briefing {
+            painter.rect_filled(row, radius::MD, p.highlight);
         } else if hovered {
             painter.rect_filled(row, radius::MD, p.muted);
         } else if lit > 0.0 {
@@ -1002,7 +1225,10 @@ impl App {
         }
         let checking = (hovered || focused) && can_check;
         // the two lines and the row's one red badge (card_lines); the badge's tooltip says what it counts
-        if let Some((r, words)) = card_lines(ui, painter, c, row, fresh, checking, who, now, p) {
+        if i < 8 && !leaving && lit_by_briefing {
+            self.hits.insert("home_lit".into(), row);
+        }
+        if let Some((r, words)) = card_lines(ui, painter, c, req.map(|r| r.verb), row, fresh, checking, who, now, p) {
             if i < 8 && !leaving {
                 self.hits.insert(format!("home_badge_{i}"), r);
             }
@@ -1217,12 +1443,18 @@ impl App {
             }
         });
         if ack {
-            let order = self.inbox.lists().get(self.inbox.tab).to_vec();
+            let order = self.inbox_order();
             self.done(vec![c.clone()], &order);
         }
         if let Some(a) = act {
             self.answer_card(c, &a);
         }
+    }
+
+    /// The Inbox's one list, in its order (inbox::rows): the cards j/k, ✓ and the open item walk.
+    pub(crate) fn inbox_order(&self) -> Vec<inbox::Card> {
+        let who = self.inbox.data.as_ref().map(|d| d.who.clone()).unwrap_or_default();
+        inbox::list_rows(&self.inbox.lists(), &who).into_iter().map(|r| r.card).collect()
     }
 
     /// Aprovar / Reprovar / a choice on `c`: its room command, once while on its way.
@@ -2298,7 +2530,7 @@ impl App {
 /// second number by the time (the web draws two: data-inbox-count by the time, StateBadge on the second line). The
 /// badge's rect and its tooltip's words, when it has one. Every For you row is drawn here (inbox_card).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card, row: egui::Rect, fresh: bool, checking: bool, who: &inbox::Who, now: f64, p: &Palette) -> Option<(egui::Rect, String)> {
+pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card, verb: Option<&'static str>, row: egui::Rect, fresh: bool, checking: bool, who: &inbox::Who, now: f64, p: &Palette) -> Option<(egui::Rect, String)> {
     let (l1, l2) = (row.top() + 20.0, row.top() + 42.0);
     let x = row.left() + 52.0;
     let right = row.right() - 12.0;
@@ -2341,12 +2573,23 @@ pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card
     let badge = c.badge();
     let bw = badge.as_ref().map_or(0.0, |(n, _)| badge::measure(painter, &badge::label(*n), badge::SIZE) + 6.0);
     let mut out = None;
+    // a request with no red number: a small bg-special dot at the end, never a number (web data-inbox-request)
+    let bw = if badge.is_none() && verb.is_some() {
+        painter.circle_filled(pos2(right - 4.0, l2), 4.0, p.special);
+        14.0
+    } else {
+        bw
+    };
     if let Some((n, words)) = badge {
         let w = bw - 6.0;
         out = Some((badge::paint(painter, pos2(right - w / 2.0, l2), &badge::label(n), badge::SIZE, None, p), words));
     }
     let mut job = egui::text::LayoutJob { wrap: egui::text::TextWrapping::truncate_at_width((right - bw - x).max(8.0)), ..Default::default() };
     let plain = |job: &mut egui::text::LayoutJob, t: &str, size: f32, color: Color32| job.append(t, 0.0, egui::TextFormat::simple(FontId::proportional(size), color));
+    // what it asks of you, before the preview (web data-inbox-verb: font-medium text-special)
+    if let Some(v) = verb {
+        job.append(&format!("{} ", tr(v)), 0.0, egui::TextFormat::simple(semibold(13.0), p.special));
+    }
     match c.kind {
         Kind::Thread => plain(&mut job, &format!("{} · {}", c.room, c.place), 13.0, p.muted_fg),
         Kind::Task => {
@@ -2360,7 +2603,8 @@ pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card
             }
         }
         _ => {
-            let name = c.who(who);
+            // the pinned "Você" with nothing of its own says what it is for, with no name before it
+            let name = if c.key == inbox::YOU { String::new() } else { c.who(who) };
             if !name.is_empty() {
                 job.append(&format!("{name}: "), 0.0, egui::TextFormat::simple(semibold(13.0), p.foreground));
             }
@@ -2551,7 +2795,7 @@ mod tests {
                 let mut got = None;
                 let mut out = ctx.run_ui(Default::default(), |ui| {
                     let painter = ui.painter().clone();
-                    got = card_lines(ui, &painter, c, row, true, checking, &data.who, 100.0, p);
+                    got = card_lines(ui, &painter, c, None, row, true, checking, &data.who, 100.0, p);
                 });
                 out.textures_delta.clear();
                 let reds: Vec<egui::Rect> = out

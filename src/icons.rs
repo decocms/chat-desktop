@@ -88,6 +88,8 @@ icons! {
     /// The Tema control: automatic (contrast), light (sun), dark (moon).
     Contrast,
     Sun,
+    /// untitled-ui sunset: the briefing's date line in the afternoon (the sun before noon, the moon at night).
+    Sunset,
     Moon,
     /// untitled-ui volume-max (the call badge's speaker).
     Volume,
@@ -237,6 +239,7 @@ impl Icon {
             Icon::ChevronsUpDown => svg!("chevron-selector-vertical"),
             Icon::Contrast => svg!("contrast-01"),
             Icon::Sun => svg!("sun"),
+            Icon::Sunset => svg!("sunset"),
             Icon::Moon => svg!("moon-01"),
             Icon::Volume => svg!("volume-max"),
             Icon::CallPhone => svg!("phone"),

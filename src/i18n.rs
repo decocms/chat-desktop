@@ -7,6 +7,74 @@ use std::sync::OnceLock;
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
     ("ocultar", "hide"),
+    // the Inbox's briefing (web application/briefing.ts + copy.ts, Pamela's Inbox v2): the phrase bank, the summary's
+    // fragments, the date line, the zero state and the key hints
+    ("Zerado. Pode desligar, sério.", "All clear. Log off, really."),
+    ("Zerado. Até amanhã.", "All clear. See you tomorrow."),
+    ("Zerado. Vai pegar um café ☕", "All clear. Go grab a coffee ☕"),
+    ("Zerado. Aproveita o respiro.", "All clear. Enjoy the break."),
+    ("Ainda por aqui? Só 1 é urgente.", "Still here? Just 1 is urgent."),
+    ("Tarde, mas 1 é urgente.", "Late, but 1 is urgent."),
+    ("Ainda por aqui? {n} são urgentes.", "Still here? {n} are urgent."),
+    ("Ainda por aqui?", "Still here?"),
+    ("Tarde, mas {n} são urgentes.", "Late, but {n} are urgent."),
+    ("Tarde, mas tem urgência.", "Late, but one is urgent."),
+    ("Segunda! Sobrou 1 da sexta.", "Monday! 1 left from Friday."),
+    ("Segunda. Só 1 pra começar.", "Monday. Just 1 to start."),
+    ("Segunda! Sobraram {n} da sexta.", "Monday! {n} left from Friday."),
+    ("Segunda! Sobrou coisa da sexta.", "Monday! Some left from Friday."),
+    ("Segunda. {n} pra começar.", "Monday. {n} to start with."),
+    ("Segunda. Bora começar.", "Monday. Let's start."),
+    ("Fecha {n} e o fim de semana é seu.", "Clear {n}, the weekend is yours."),
+    ("Fecha e o fim de semana é seu.", "Clear these, then it's weekend."),
+    ("Sexta! Só {n} e pronto.", "Friday! Just {n} and done."),
+    ("Sexta! Quase lá.", "Friday! Almost there."),
+    ("{name} precisa de você.", "{name} needs you."),
+    ("Tem gente precisando de você.", "Someone needs you."),
+    ("{name} está te esperando.", "{name} is waiting on you."),
+    ("Tem gente te esperando.", "Someone is waiting on you."),
+    ("Dia cheio: {n} pedidos.", "Busy day: {n} requests."),
+    ("Dia cheio hoje.", "Busy day today."),
+    ("{n} pedidos. Um de cada vez.", "{n} requests. One at a time."),
+    ("Só 1 coisa. Moleza.", "Just 1 thing. Easy."),
+    ("Só 1 coisa te esperando.", "Just 1 thing waiting on you."),
+    ("{n} te esperando. Uma é rapidinha.", "{n} waiting on you. One is quick."),
+    ("{n} te esperando.", "{n} waiting on you."),
+    ("{n} pedidos. Um é num clique.", "{n} requests. One is one click."),
+    ("{n} pedidos.", "{n} requests."),
+    ("{n} te esperando. Uma por vez.", "{n} waiting. One at a time."),
+    ("{n} pedidos pra você.", "{n} requests for you."),
+    ("seu agent espera você em {thread}", "your agent is waiting for you in {thread}"),
+    ("seu agent espera você", "your agent is waiting"),
+    ("seu agent perguntou algo em {thread}", "your agent asked something in {thread}"),
+    ("seu agent perguntou algo", "your agent asked something"),
+    ("{name} te chamou em {thread}", "{name} called you in {thread}"),
+    ("{name} te chamou", "{name} called you"),
+    ("alguém te chamou em {thread}", "someone called you in {thread}"),
+    ("alguém te chamou", "someone called you"),
+    ("{thread} espera seu ok", "{thread} waits for your ok"),
+    ("{a} e {b} esperam seu ok", "{a} and {b} wait for your ok"),
+    ("{a} e {b} dão pra fechar", "{a} and {b} are ready to close"),
+    ("tem tarefa pra aprovar", "a task waits for your ok"),
+    ("{thread} dá pra fechar", "{thread} is ready to close"),
+    ("uma thread dá pra fechar", "a thread is ready to close"),
+    ("{a} e {b}", "{a} and {b}"),
+    ("Domingo", "Sunday"),
+    ("Segunda", "Monday"),
+    ("Terça", "Tuesday"),
+    ("Quarta", "Wednesday"),
+    ("Quinta", "Thursday"),
+    ("Sexta", "Friday"),
+    ("Sábado", "Saturday"),
+    ("Nada te esperando. O que anda sem você continua na lista.", "Nothing waiting on you. What moves without you stays in the list."),
+    ("Se chegar algo, aparece aqui.", "If something comes in, it shows up here."),
+    ("+1 marcado na lista", "+1 marked in the list"),
+    ("+{n} marcados na lista", "+{n} marked in the list"),
+    ("anda na lista", "move in the list"),
+    ("abre", "open"),
+    ("volta pra cá", "back here"),
+    ("Pedido pra você", "A request for you"),
+    ("notas, rascunhos e lembretes", "notes, drafts and reminders"),
     // the top bar's sidebar toggle (◧, ⌘\)
     ("Fechar barra lateral", "Close sidebar"),
     ("Abrir barra lateral", "Open sidebar"),
@@ -903,7 +971,12 @@ fn is_english(locale: &str) -> bool {
 
 /// The UI text for this pt-BR key.
 pub fn tr(pt: &'static str) -> &'static str {
-    if !english() {
+    tr_in(english(), pt)
+}
+
+/// `tr` in a language picked by the caller (`en`), not the system's: tests that check both languages.
+pub fn tr_in(en: bool, pt: &'static str) -> &'static str {
+    if !en {
         return pt;
     }
     TABLE.iter().find(|(k, _)| *k == pt).map_or(pt, |(_, en)| en)
@@ -911,11 +984,22 @@ pub fn tr(pt: &'static str) -> &'static str {
 
 /// `tr` with `{name}` slots filled.
 pub fn trf(pt: &'static str, vars: &[(&str, &str)]) -> String {
-    let mut s = tr(pt).to_string();
+    trf_in(english(), pt, vars)
+}
+
+/// `trf` in the language `en` picks.
+pub fn trf_in(en: bool, pt: &'static str, vars: &[(&str, &str)]) -> String {
+    let mut s = tr_in(en, pt).to_string();
     for (k, v) in vars {
         s = s.replace(&format!("{{{k}}}"), v);
     }
     s
+}
+
+/// The key has an English row (the briefing's phrase bank checks its own keys with it).
+#[cfg(test)]
+pub fn has(pt: &str) -> bool {
+    TABLE.iter().any(|(k, _)| *k == pt)
 }
 
 #[cfg(test)]

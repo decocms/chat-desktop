@@ -275,8 +275,15 @@ impl Probe {
             "home_forward" => Some([tap("rail_home"), wait(4), cmd(Key::OpenBracket), wait(4), cmd(Key::CloseBracket), wait(4)].concat()),
             // the home open (DECO_HOME / DECO_INBOX_DEMO): ✓ Ciente on the open item, Desfazer, ✓ again, then the window
             // closes by itself (5 s); the verdict waits for the send
-            "home_inbox_resolve" | "write_inbox_resolve" => Some([tap("home_ack"), wait(3), tap("inbox_undo"), wait(3), tap("home_ack"), wait(3)].concat()),
-            "home_inbox_toast" => Some([tap("home_ack"), wait(3)].concat()),
+            // nothing opens by itself (the briefing shows): the probe opens the list's second row first (the first is "Você")
+            "home_inbox_resolve" => Some([tap("home_card_1"), wait(3), tap("home_ack"), wait(3), tap("inbox_undo"), wait(3), tap("home_ack"), wait(3)].concat()),
+            "write_inbox_resolve" => Some([tap("home_ack"), wait(3), tap("inbox_undo"), wait(3), tap("home_ack"), wait(3)].concat()),
+            // an item open beside the list, then ⌘[ (or Esc): back to the briefing, the home still open (Pamela's Inbox v2)
+            "home_inbox_back" => Some([tap("home_card_1"), wait(3), cmd(Key::OpenBracket), wait(4)].concat()),
+            "home_inbox_esc" => Some([tap("home_card_1"), wait(3), steps(key(Key::Escape, Modifiers::NONE)), wait(4)].concat()),
+            // a briefing button lights its row in the list while the pointer is on it
+            "home_inbox_briefing" => Some([vec![Step::Hover("briefing_action_1")], wait(4)].concat()),
+            "home_inbox_toast" => Some([tap("home_card_1"), wait(3), tap("home_ack"), wait(3)].concat()),
             "home_inbox_counts" => Some(wait(5)),
             // an expired session (person.rs Expired): "Entrar de novo" over the composer runs the login (DECO_NO_BROWSER:
             // the test answers the loopback callback) and the room goes live again without a relaunch
