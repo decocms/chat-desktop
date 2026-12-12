@@ -728,7 +728,7 @@ pub fn rail_badges(painter: &egui::Painter, tile: Rect, edge: f32, r: &RoomRef, 
 }
 
 /// An agent at work on a tile: the rail's turning ✻ at its bottom-left corner (size-4 on `ring`, the surface under the
-/// tile, -bottom-1.5 -left-1.5; the ✻ text-xs in agent-claude). The rail and Conversas ativas' rows draw it. Returns its
+/// tile, -bottom-1.5 -left-1.5; the ✻ text-xs in agent-claude). The rail draws it. Returns its
 /// rect.
 pub fn busy_star(painter: &egui::Painter, tile: Rect, spin: f32, ring: Color32, p: &Palette) -> Rect {
     let c = pos2(tile.left() + 2.0, tile.bottom() - 2.0);

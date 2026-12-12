@@ -29,7 +29,7 @@ shot() { # name, then env
     "$ORIGIN" "$(( $(date +%s) + 3600 ))" > "$d/person.json"
   chmod 600 "$d/person.json"
   env HOME="$d/home" VIBEBOOK_HOME="$d/vb" DECO_ORIGIN="$ORIGIN" DECO_PERSON_FILE="$d/person.json" DECO_THEME="$THEME" \
-    DECO_NO_BROWSER=1 DECO_ACTIVE_CONVOS=0 DECO_SIZE=1200x760 LANG=${LANG:-pt_BR.UTF-8} "$@" "$APP" > "$d/app.out" 2> "$d/app.err" &
+    DECO_NO_BROWSER=1 DECO_SIZE=1200x760 LANG=${LANG:-pt_BR.UTF-8} "$@" "$APP" > "$d/app.out" 2> "$d/app.err" &
   local pid=$! end=$((SECONDS+60))
   while kill -0 "$pid" 2>/dev/null; do
     [ $SECONDS -ge $end ] && { echo "TIMEOUT: $name"; kill "$pid"; fail=1; break; }

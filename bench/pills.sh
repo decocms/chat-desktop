@@ -21,7 +21,7 @@ printf '{"origin":"%s","client_id":"fake-client","access_token":"fake-new-access
   "$ORIGIN" "$(( $(date +%s) + 3600 ))" > "$OUT/person.json"
 chmod 600 "$OUT/person.json"
 env HOME="$OUT/home" VIBEBOOK_HOME="$OUT/vb" DECO_ORIGIN="$ORIGIN" DECO_PERSON_FILE="$OUT/person.json" DECO_THEME="$THEME" \
-  DECO_NO_BROWSER=1 DECO_ACTIVE_CONVOS=0 DECO_SIZE=1200x760 LANG=${LANG:-pt_BR.UTF-8} DECO_ROOM=r-pills \
+  DECO_NO_BROWSER=1 DECO_SIZE=1200x760 LANG=${LANG:-pt_BR.UTF-8} DECO_ROOM=r-pills \
   DECO_SCREENSHOT="$OUT/room.png" "$APP" > "$OUT/app.out" 2> "$OUT/app.err" &
 pid=$! end=$((SECONDS+60))
 while kill -0 "$pid" 2>/dev/null; do

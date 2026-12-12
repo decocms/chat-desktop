@@ -35,6 +35,12 @@ const PEEK_HOLD: Duration = Duration::from_secs(3);
 /// The home's Inbox (`/api/inbox`, a fan-out over your 30 newest rooms): read again on a `me` change at most this
 /// often while the home is open.
 const INBOX_GAP: Duration = Duration::from_secs(3);
+/// The hover list's answer is good for this long (a read that failed too): opening it again reads nothing.
+const PEEK_FRESH: Duration = Duration::from_secs(30);
+
+fn peek_stale(read: Option<Instant>, now: Instant) -> bool {
+    read.is_none_or(|at| now.duration_since(at) >= PEEK_FRESH)
+}
 /// /api/me failing this long (and the socket not down: that is the foot's "Offline") says so under the composer.
 pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(30);
 
@@ -937,6 +943,8 @@ enum In {
     Home(bool),
     /// The Inbox's next page, from this cursor (its list's foot came into view).
     InboxMore(String),
+    /// The cube's hover list opened: read its threads once (true: even if read less than PEEK_FRESH ago).
+    InboxPeek(bool),
     /// The home's open item: look at this room on this thread (None: stop).
     Work(Option<(String, String)>),
     /// "Sair da conta": the open, warm and home rooms go (the session is over: nothing to tell the server), so a next
@@ -1000,6 +1008,11 @@ impl Live {
     /// The Inbox's next page after `cursor` (web inbox.ts loadMore).
     pub fn inbox_more(&self, cursor: String) {
         let _ = self.tx.send(In::InboxMore(cursor));
+    }
+
+    /// The cube's hover list (threads_hover.rs) opened: its threads are read unless they were less than PEEK_FRESH ago.
+    pub fn inbox_peek(&self, again: bool) {
+        let _ = self.tx.send(In::InboxPeek(again));
     }
 
     /// The home's open item (room, thread), looked at as a peek of its own (web TaskWorkspace's `peekRoom`: live
@@ -1360,6 +1373,8 @@ struct Worker<F> {
     inbox_due: Option<Instant>,
     /// The Inbox's next page asked for (its cursor).
     inbox_more: Option<String>,
+    /// The hover list asked for one read while the home is closed.
+    inbox_peek: bool,
     inbox_at: Option<Instant>,
     /// When the open room was opened: warm rooms wait for its state, at most PEEK_HOLD after this.
     opened: Instant,
@@ -1377,7 +1392,7 @@ const CALL_EVERY: Duration = Duration::from_secs(30);
 impl<F: Fn(Out)> Worker<F> {
     fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>, left: Receiver<String>) -> Self {
         let logins = person.logins();
-        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_more: None, inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
+        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_more: None, inbox_peek: false, inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
     }
 
     fn job(&self, j: Job) {
@@ -1500,8 +1515,13 @@ impl<F: Fn(Out)> Worker<F> {
                 self.call_room = room;
             }
             In::InboxMore(cursor) => self.inbox_more = Some(cursor),
+            In::InboxPeek(again) => {
+                if !self.home && (again || peek_stale(self.inbox_at, Instant::now())) {
+                    (self.inbox_peek, self.inbox_due) = (true, Some(Instant::now()));
+                }
+            }
             In::Home(open) => {
-                self.home = open;
+                (self.home, self.inbox_peek) = (open, false);
                 self.inbox_due = open.then(Instant::now);
             }
             In::Older { thread, before } => {
@@ -2005,14 +2025,18 @@ impl<F: Fn(Out)> Worker<F> {
             }
         }
         // the home's Inbox (after /api/me above, when both are due: its names)
-        if self.home && self.online != Some(false) && !self.expired && self.inbox_due.is_some_and(|t| Instant::now() >= t) {
-            (self.inbox_due, self.inbox_at) = (None, Some(Instant::now()));
+        if (self.home || self.inbox_peek) && self.online != Some(false) && !self.expired && self.inbox_due.is_some_and(|t| Instant::now() >= t) {
+            (self.inbox_due, self.inbox_at, self.inbox_peek) = (None, Some(Instant::now()), false);
             let t = Instant::now();
             // the one list (web inbox.ts): the threads for you, the shown ones again (at most 50); an older server
             // without the route: its /api/inbox
             let path = format!("/api/inbox/threads?limit={}", crate::inbox::THREADS_FIRST);
             let r = self.person.get(&path).and_then(|v| crate::inbox::parse_threads(v, &self.me_raw)).or_else(|e| {
                 trace(None, || format!("GET /api/inbox/threads: {e:#}"));
+                // the hover list has no use for the older answer, and it costs the server a read per room
+                if !self.home {
+                    return Err(e);
+                }
                 self.person.get("/api/inbox").and_then(|v| crate::inbox::parse(v, &self.me_raw))
             });
             trace(Some(t), || "GET /api/inbox/threads".into());
