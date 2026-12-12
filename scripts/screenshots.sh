@@ -1,0 +1,92 @@
+#!/bin/bash
+# Prints of the app's main screens with fixed sample data, for a PR (CI runs it on Linux under Xvfb and posts them on
+# the PR). The data comes from bench/session-mock.py on loopback (fake tokens, temp homes): never a real account or
+# server. Each state is drawn light and dark at DECO_SIZE; the app saves its own frame (DECO_SCREENSHOT) and exits.
+#   scripts/screenshots.sh [out dir] [state,…]     (default bench/out/screenshots; every state; the build in target/debug, or DECO_APP)
+#   Linux without a display: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/screenshots.sh
+# States: room (a room: rail with badges, chat, doc), cards (agent cards, links, buttons and choices), inbox (the home's
+# Inbox), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel).
+# Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
+# Exits 1 when a state gave no PNG or a blank one.
+set -u
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
+OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
+ONLY=${2:-room,cards,inbox,group,notifications,panel}
+SIZE=${DECO_SIZE:-1360x860}
+THEMES=${THEMES:-light dark}
+[ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
+WORK=$(mktemp -d)
+MOCKS=()
+trap 'for p in "${MOCKS[@]}"; do kill "$p" 2>/dev/null; done; rm -rf "$WORK"' EXIT
+
+# One mock per mode, started on first use; prints its origin.
+mock() {
+  local mode=$1 dir=$WORK/mock-$1
+  if [ ! -s "$dir/port" ]; then
+    mkdir -p "$dir"
+    python3 -I "$ROOT/bench/session-mock.py" "$dir/port" "$dir/mock.log" "$mode" &
+    MOCKS+=($!)
+    local end=$((SECONDS+10))
+    until [ -s "$dir/port" ]; do [ $SECONDS -ge $end ] && { echo "TIMEOUT: no mock $mode" >&2; return 1; }; sleep 0.2; done
+  fi
+  echo "http://127.0.0.1:$(cat "$dir/port")"
+}
+
+fail=0
+made=()
+# shot <state> <theme> <mock mode or -> [VAR=value …]
+shot() {
+  local state=$1 theme=$2 mode=$3; shift 3
+  local name=$state-$theme d=$WORK/$state-$theme png=$OUT/$state-$theme.png
+  mkdir -p "$d/home" "$d/vb"; rm -f "$png"
+  local origin=http://127.0.0.1:9
+  if [ "$mode" != - ]; then
+    origin=$(mock "$mode") || { fail=1; return; }
+    printf '{"origin":"%s","client_id":"fake-client","access_token":"fake-new-access","refresh_token":"fake-new-refresh","expires_at":%s}' \
+      "$origin" "$(( $(date +%s) + 3600 ))" > "$d/person.json"
+    chmod 600 "$d/person.json"
+    set -- DECO_PERSON_FILE="$d/person.json" "$@"
+  fi
+  env HOME="$d/home" VIBEBOOK_HOME="$d/vb" DECO_ORIGIN="$origin" DECO_THEME="$theme" DECO_NO_BROWSER=1 \
+    DECO_ACTIVE_CONVOS=0 DECO_SIZE="$SIZE" LANG=pt_BR.UTF-8 DECO_SCREENSHOT="$png" "$@" "$APP" > "$d/app.out" 2> "$d/app.err" &
+  local pid=$! end=$((SECONDS+60))
+  while kill -0 "$pid" 2>/dev/null; do
+    [ $SECONDS -ge $end ] && { echo "TIMEOUT: $name"; kill "$pid"; break; }
+    sleep 0.2
+  done
+  wait "$pid" 2>/dev/null
+  if [ ! -s "$png" ]; then
+    echo "FAIL $name: no PNG; the app's stderr:"; tail -20 "$d/app.err"; fail=1; return
+  fi
+  # a picture of one colour (a window that never drew) is no print
+  if command -v magick > /dev/null || command -v identify > /dev/null; then
+    local id; id=$(command -v magick > /dev/null && echo "magick identify" || echo identify)
+    local sd; sd=$($id -format '%[fx:standard_deviation]' "$png" 2>/dev/null || echo 1)
+    if awk "BEGIN{exit !($sd < 0.01)}"; then echo "FAIL $name: blank ($png)"; fail=1; return; fi
+  fi
+  echo "ok $name ($png)"
+  made+=("$png")
+}
+
+for state in ${ONLY//,/ }; do
+  for theme in $THEMES; do
+    case $state in
+      room) shot room "$theme" rail DECO_ROOM=room-expiry ;;
+      cards) shot cards "$theme" pills DECO_ROOM=r-pills ;;
+      inbox) shot inbox "$theme" inbox DECO_HOME=1 ;;
+      group) shot group "$theme" groups DECO_ROOM=g-lancamento ;;
+      notifications) shot notifications "$theme" rail DECO_ROOM=room-expiry DECO_NAV=menu-notify:r-suporte ;;
+      panel) shot panel "$theme" - DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo ;;
+      *) echo "unknown state: $state" >&2; fail=1 ;;
+    esac
+  done
+done
+
+# one sheet with every print, labelled (the PR comment links it)
+if [ ${#made[@]} -gt 0 ] && { command -v montage > /dev/null || command -v magick > /dev/null; }; then
+  m=$(command -v magick > /dev/null && echo "magick montage" || echo montage)
+  $m "${made[@]}" -set label '%t' -pointsize 18 -geometry 800x506+12+12 -tile 2x -background '#e5e5e5' "$OUT/screenshots.png" \
+    && echo "sheet $OUT/screenshots.png"
+fi
+exit $fail
