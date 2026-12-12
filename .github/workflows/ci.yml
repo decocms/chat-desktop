@@ -1,6 +1,7 @@
 # Build and test on the three systems the deco.chat app ships on (release.yml builds and publishes this app on
 # each), then package it on Windows and Linux with stand-in CLI/hc files (scripts/package.sh, as the release runs it)
-# and, on Linux, draw the window once under Xvfb (its PNG is in the run's artifacts). Warnings fail the build.
+# and, on Linux, draw the window once under Xvfb (its PNG is in the run's artifacts) and the main screens with sample
+# data (scripts/screenshots.sh: the `screenshots` artifacts, linked in a comment on the PR). Warnings fail the build.
 # Releases nothing.
 name: CI
 on:
@@ -71,6 +72,27 @@ jobs:
           timeout 90 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" target/deco.chat/deco-chat-desktop
           test -s linux.png
           cat core.log
+      - name: Screenshots of the main screens (Linux, Xvfb, sample data from bench/session-mock.py)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y imagemagick
+          DECO_APP=target/deco.chat/deco-chat-desktop \
+            timeout 900 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" scripts/screenshots.sh shots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        with:
+          name: screenshots
+          path: shots/*-*.png
+          if-no-files-found: ignore
+          retention-days: 30
+      # the sheet unzipped: its link opens the picture in the browser
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        with:
+          path: shots/screenshots.png
+          archive: false
+          if-no-files-found: ignore
+          retention-days: 30
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: runner.os != 'macOS'
         with:
@@ -82,3 +104,41 @@ jobs:
             linux.png
           if-no-files-found: ignore
           retention-days: 7
+
+  # One comment per PR (edited on each run) with links to the run's prints. Not for PRs from forks: their token can't
+  # write comments.
+  screenshots:
+    needs: build
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pull-requests: write
+    steps:
+      - name: Comment the prints on the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          arts=$(gh api "repos/$REPO/actions/runs/$RUN/artifacts" --jq '.artifacts[] | "\(.name)\t\(.id)"')
+          zip=$(printf '%s\n' "$arts" | awk -F'\t' '$1=="screenshots"{print $2}')
+          sheet=$(printf '%s\n' "$arts" | awk -F'\t' '$1=="screenshots.png"{print $2}')
+          [ -n "$zip$sheet" ] || { echo "no screenshots in this run"; exit 0; }
+          base="https://github.com/$REPO/actions/runs/$RUN/artifacts"
+          {
+            echo "<!-- desktop-screenshots -->"
+            echo "### Prints do app (Linux, dados de exemplo) · ${SHA:0:7}"
+            [ -n "$sheet" ] && echo "- [Todas numa imagem (screenshots.png)]($base/$sheet)"
+            [ -n "$zip" ] && echo "- [Cada tela, claro e escuro (screenshots.zip)]($base/$zip)"
+            echo
+            echo "Telas: sala, cards, inbox, grupo, notificações e painel da barra de menu. Gerar local: \`scripts/screenshots.sh\` (Linux sem tela: \`xvfb-run -a scripts/screenshots.sh\`)."
+          } > body.md
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq '.[] | select(.body | startswith("<!-- desktop-screenshots -->")) | .id' | head -1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@body.md > /dev/null
+          else
+            gh api "repos/$REPO/issues/$PR/comments" -F body=@body.md > /dev/null
+          fi
