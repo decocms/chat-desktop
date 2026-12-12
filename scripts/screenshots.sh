@@ -88,7 +88,8 @@ done
 # one sheet with every print, labelled (the PR comment links it)
 if [ ${#made[@]} -gt 0 ] && { command -v montage > /dev/null || command -v magick > /dev/null; }; then
   m=$(command -v magick > /dev/null && echo "magick montage" || echo montage)
-  $m "${made[@]}" -set label '%t' -pointsize 18 -geometry 800x506+12+12 -tile 2x -background '#e5e5e5' "$OUT/screenshots.png" \
+  font=(); f=$(fc-match -f '%{file}' sans 2>/dev/null) && [ -f "$f" ] && font=(-font "$f")
+  $m "${made[@]}" -set label '%t' "${font[@]}" -pointsize 18 -depth 8 -geometry 800x506+12+12 -tile 2x -background '#e5e5e5' "$OUT/screenshots.png" \
     && echo "sheet $OUT/screenshots.png"
 fi
 exit $fail
