@@ -133,6 +133,8 @@ pub struct Composer {
     parked_quotes: HashMap<String, Vec<Quote>>,
     /// Drawn floating over an expanded pane's foot (web RoomLayoutFrame `focus`): a card with a border and a shadow.
     pub floating: bool,
+    /// The room's doc, opened from a thread, hides the chat: the composer is the main thread's (web composerThread).
+    pub room_doc: bool,
     /// The formatting bar: the selection it stands over (screen rect), kept while the pointer is on the bar (a press
     /// there takes the field's focus before the click lands).
     format_at: Option<egui::Rect>,
@@ -1031,12 +1033,16 @@ fn select(ctx: &egui::Context, id: egui::Id, a: usize, b: usize) {
 }
 
 impl App {
+    /// The thread the composer writes to: the open one, or the main one under the room's doc.
+    pub(crate) fn composer_thread(&self) -> &str {
+        match &self.view {
+            View::Epic(e) if !self.comp.room_doc => e,
+            _ => "main",
+        }
+    }
+
     pub(crate) fn thread_key(&self) -> String {
-        let t = match &self.view {
-            View::Main => "main",
-            View::Epic(e) => e,
-        };
-        format!("{}:{t}", self.room_id.as_deref().unwrap_or(""))
+        format!("{}:{}", self.room_id.as_deref().unwrap_or(""), self.composer_thread())
     }
 
     /// Drops on the window and ⌘V of an image go to the open room's composer.
@@ -1185,6 +1191,7 @@ impl App {
                 }
                 // ↑ in an empty composer edits your last message in this thread, in place (the web's lastEditable)
                 if focused
+                    && !self.comp.floating // the message is in the chat a pane hides
                     && !has_picks
                     && self.draft.is_empty()
                     && self.comp.files.is_empty()
@@ -1738,10 +1745,7 @@ impl App {
             if question.is_empty() || options.len() < POLL_MIN_OPTIONS {
                 form.error = Some(tr("Coloque pelo menos 2 opções.").into());
             } else {
-                let thread = match &self.view {
-                    View::Main => "main".to_string(),
-                    View::Epic(e) => e.clone(),
-                };
+                let thread = self.composer_thread().to_string();
                 self.act("poll.create", serde_json::json!({"thread": thread, "question": question, "options": options, "multi": form.multi}), None);
                 return;
             }

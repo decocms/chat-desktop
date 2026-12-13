@@ -393,7 +393,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Abrir no painel Apps", "Open in the Apps panel"),
     ("Tarefas", "Tasks"),
     ("Feita", "Done"),
-    ("Adicionar tarefa", "Add task"),
     ("Abrir thread", "Open thread"),
     ("Copiar texto", "Copy text"),
     ("Outro…", "Other…"),
@@ -498,7 +497,6 @@ const TABLE: &[(&str, &str)] = &[
     ("{done}/{n} tarefas · ", "{done}/{n} tasks · "),
     ("ver na sala principal", "see in the main room"),
     ("sem dono", "no owner"),
-    ("nova task", "new task"),
     // composer
     ("Mensagem…", "Message…"),
     ("Anexar arquivo", "Attach file"),

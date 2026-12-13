@@ -17,7 +17,7 @@ pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
-fn ts(m: &Message) -> i64 {
+pub fn ts(m: &Message) -> i64 {
     chrono::DateTime::parse_from_rfc3339(&m.at).map_or(0, |t| t.timestamp_millis())
 }
 

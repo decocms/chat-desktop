@@ -540,6 +540,16 @@ const CHECKS: Check[] = [
     await page.locator("[data-room-pane-button]").first().click(); await page.waitForTimeout(500);
     return !(await page.locator("[data-room-document]").first().isVisible().catch(() => false));
   } },
+  // the web's Expand hides the top bar (Esc leaves it first); the desktop's keeps it, so its Doc button closes the doc
+  { id: "doc_expand_ends", title: "An expanded doc, closed and opened again from the top bar, is beside the chat", web: async (page) => {
+    await page.goto(url(), { waitUntil: "networkidle" });
+    await page.locator("[data-document-expand]").first().click(); await page.waitForTimeout(500);
+    await page.keyboard.press("Escape"); await page.waitForTimeout(500);
+    const btn = page.locator("[data-room-pane-button]").first();
+    await btn.click(); await page.waitForTimeout(500);
+    await btn.click(); await page.waitForTimeout(500);
+    return (await docWidth(page)) < 800 && (await page.locator("[data-room-chat]").first().isVisible());
+  } },
   // (Escape closes the doc only as the phone's sheet on the web: not a desktop check.)
   { id: "thread_back_button", title: "The thread's header has a back button to the main thread", web: async (page) => {
     await page.goto(url(EPIC), { waitUntil: "networkidle" });
@@ -896,6 +906,8 @@ const card = { root: "c", elements: {
 } };
 const longMd = (m: any) => !String(m.text ?? "").trim() && (m.files ?? []).some((f: any) => /^(mensagem|message)\.md$/.test(f.name));
 const W = (id: string, title: string, w: Write): Check => ({ id, title, web: async () => false, write: w });
+// the newest one, by id: the state pages each thread, so a count stops growing
+const docAsk = async () => ((await stateOf(WEPIC)).messages as any[]).findLast((m) => /^pedido no doc/.test(m.text));
 const tabsCard = CARDS.cards.find((c: any) => c.name === "tabs");
 const tabsReply: string = tabsCard.card.elements.r.props.action.reply;
 const answered = (want: string) => async (c: any): Promise<[boolean, string]> => {
@@ -985,14 +997,15 @@ CHECKS.push(
     seed: async () => ({ before: (await wepic())?.tasks?.[0] }),
     web: async (page) => page.locator('[data-task] [data-slot="checkbox"]').first().click(),
     verify: async (c) => { const t = (await wepic())?.tasks?.find((t: any) => t.id === c.before?.id); return [!!t && t.done !== c.before.done, `done ${c.before?.done} → ${t?.done}`]; } }),
-  W("write_task_add", "'nova task' adds a task (task.add)", { epic: true,
-    seed: async () => ({ n: (await wepic())?.tasks?.length ?? 0 }),
+  // nobody types a task in the doc (decocms/chat#1199): a person asks in the composer, which stays under an expanded doc
+  W("write_doc_message", "The composer under an expanded thread's doc sends to that thread", { epic: true,
+    seed: async () => ({ before: (await docAsk())?.id ?? 0 }),
     web: async (page) => {
-      const f = page.getByPlaceholder("nova task").first();
-      await f.fill("task do web");
-      await f.press("Enter");
+      await page.locator("[data-document-expand]").first().click();
+      await page.waitForTimeout(500);
+      await sendField(page, "pedido no doc pelo web");
     },
-    verify: async (c) => { const n = (await wepic())?.tasks?.length ?? 0; return [n > c.n, `tasks ${c.n} → ${n}`]; } }),
+    verify: async (c) => { const m = await docAsk(); return [(m?.id ?? 0) > c.before && m.thread === WEPIC, `#${c.before} → #${m?.id}, thread ${m?.thread}`]; } }),
   W("write_task_rename", "Clicking a task's title renames it (task.rename)", { epic: true,
     seed: async () => { const t = (await wepic())?.tasks?.[0]; await cmd({ t: "task.rename", id: t.id, title: "Tarefa de escrita" }); return { id: t.id }; },
     web: async (page, c) => {
