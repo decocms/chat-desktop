@@ -906,7 +906,8 @@ const card = { root: "c", elements: {
 } };
 const longMd = (m: any) => !String(m.text ?? "").trim() && (m.files ?? []).some((f: any) => /^(mensagem|message)\.md$/.test(f.name));
 const W = (id: string, title: string, w: Write): Check => ({ id, title, web: async () => false, write: w });
-const docAsks = async () => (await stateOf()).messages.filter((m: any) => /^pedido no doc/.test(m.text)) as any[];
+// the newest one, by id: the state pages each thread, so a count stops growing
+const docAsk = async () => ((await stateOf(WEPIC)).messages as any[]).findLast((m) => /^pedido no doc/.test(m.text));
 const tabsCard = CARDS.cards.find((c: any) => c.name === "tabs");
 const tabsReply: string = tabsCard.card.elements.r.props.action.reply;
 const answered = (want: string) => async (c: any): Promise<[boolean, string]> => {
@@ -998,13 +999,13 @@ CHECKS.push(
     verify: async (c) => { const t = (await wepic())?.tasks?.find((t: any) => t.id === c.before?.id); return [!!t && t.done !== c.before.done, `done ${c.before?.done} → ${t?.done}`]; } }),
   // nobody types a task in the doc (decocms/chat#1199): a person asks in the composer, which stays under an expanded doc
   W("write_doc_message", "The composer under an expanded thread's doc sends to that thread", { epic: true,
-    seed: async () => ({ n: (await docAsks()).length }),
+    seed: async () => ({ before: (await docAsk())?.id ?? 0 }),
     web: async (page) => {
       await page.locator("[data-document-expand]").first().click();
       await page.waitForTimeout(500);
       await sendField(page, "pedido no doc pelo web");
     },
-    verify: async (c) => { const all = await docAsks(), last = all.at(-1); return [all.length === c.n + 1 && last.thread === WEPIC, `${all.length - c.n} new, thread ${last?.thread}`]; } }),
+    verify: async (c) => { const m = await docAsk(); return [(m?.id ?? 0) > c.before && m.thread === WEPIC, `#${c.before} → #${m?.id}, thread ${m?.thread}`]; } }),
   W("write_task_rename", "Clicking a task's title renames it (task.rename)", { epic: true,
     seed: async () => { const t = (await wepic())?.tasks?.[0]; await cmd({ t: "task.rename", id: t.id, title: "Tarefa de escrita" }); return { id: t.id }; },
     web: async (page, c) => {
