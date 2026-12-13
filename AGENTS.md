@@ -398,7 +398,7 @@ In this repo:
 - `src/actions.rs`: every write the web makes from a room, as the person, with the web's UI: the hover toolbar (quick
   reactions, emoji picker, reply, edit, thread, ⋯ copy/delete; only while the message's top is inside the list's view,
   never over the top bar: `toolbar_place`, Rafael, Dec 2026), reaction chips, reply bar over the composer, edit in
-  place, delete confirm, answers to choices / card buttons / permission asks, polls, task toggle/add/rename/owner and
+  place, delete confirm, answers to choices / card buttons / permission asks, polls, task toggle/rename/owner and
   thread status. Live: `Cmd::RoomCmd` → `Live::send` (`room.command`); else `room.command` on its own (`person::with`), or
   the old /mcp tool (`Cmd::Write`) for the task writes that have one.
 - `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Atual (ao vivo) ⌄" versions, ✎ edit, ⤢ expand, ⋯ room/thread
@@ -406,6 +406,13 @@ In this repo:
   last key, then `doc.get`), the web's plain-text path. A change from elsewhere over unsent edits is a conflict banner
   (Usar o atual / Manter o meu). Versions: `doc.versions` / `doc.version`; an old one opens read-only with Restaurar.
   Mermaid blocks are their source under a "Diagrama" label.
+  The top bar's Doc button opens and closes the pane; ⤢ ends with it (closed, or another pane in its place), so it opens
+  beside the chat again. Beside the chat the doc has no message box of its own. When it hides the chat (⤢), the room's
+  composer floats at its foot, as under an expanded file or app, and writes to the doc's thread; "Doc da sala" in a
+  thread writes to the main one (`composer_thread`). Over it, `src/peek.rs` (web FocusPeek): "Não enviada", your message
+  on its way and then sent (4 s), the newest answer or who works; a click shows that thread's chat. The task list has no
+  field to add a task: a person asks in a message, the agent writes the task (decocms/chat#1199, Gui, Dec 2026).
+  Unlike the web, ⤢ keeps the sidebar and the top bar. Checks: `write_doc_message`, `doc_expand_ends`.
 - `src/board.rs`: Decisões (the room's decision log; × → `decision.del`) and the right pane's Lembretes (on/off →
   `reminder.enable`, `reminder.delete`; Novo lembrete / Editar upload `reminders/<name>.md`). Lembretes opens from the top
   bar; Decisões from the doc bar's ⋯ (in the room's main thread too), drawn inside the Doc pane in place of the doc

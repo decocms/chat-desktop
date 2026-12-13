@@ -206,6 +206,8 @@ impl Probe {
         let tap = |n: &'static str| vec![Step::Click(n)];
         // Composer and navigation checks: steps that click targets as they appear.
         let flow: Option<Vec<Step>> = match self.name.as_str() {
+            // ⤢, then the Doc button twice: closed (the chat is back), then open beside the chat, not expanded
+            "doc_expand_ends" => Some([tap("doc_expand"), wait(5), tap("doc_toggle"), wait(5), tap("doc_toggle"), wait(5)].concat()),
             "composer_attach" => {
                 // DECO_PROBE_DROP=<path> drops another file (a .docx: the card of a type the app can't preview)
                 self.drop = Some(std::env::var_os("DECO_PROBE_DROP").map_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/assets/emoji/1f44d.png").into(), Into::into));

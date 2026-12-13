@@ -68,6 +68,7 @@ mod convos;
 mod panel;
 mod panels;
 mod parity;
+mod peek;
 mod people;
 mod person;
 mod probe;
@@ -831,8 +832,8 @@ struct App {
     switch: Option<(String, Instant)>,
     switch_step: u8,
     switch_due: Option<Instant>,
-    /// The doc's "nova task" field.
-    new_task: String,
+    /// The line over the composer while a pane hides the chat (peek.rs); None while the chat is on screen.
+    peek: Option<peek::Peek>,
     /// The message whose hover toolbar is up, and the toolbar's rect (the pointer may move onto it, above the row).
     toolbar: Option<(i64, egui::Rect)>,
     /// The sidebar inbox's chip: "you" (Pra você), "all" (Todas) or "done".
@@ -1123,7 +1124,7 @@ impl App {
             switch: None,
             switch_step: 0,
             switch_due: None,
-            new_task: String::new(),
+            peek: None,
             toolbar: None,
             filter: "you",
             frame_times: vec![],
@@ -2077,10 +2078,7 @@ impl App {
         if text.is_empty() && files.is_empty() {
             return;
         }
-        let thread = match &self.view {
-            View::Main => "main".to_string(),
-            View::Epic(id) => id.clone(),
-        };
+        let thread = self.composer_thread().to_string();
         let reply = self.acts.reply;
         // the reply's message where reply_bar looks (the thread's messages and the live origins): gone only when the
         // room says it was deleted; one not loaded here (after a relaunch, an older page) is the server's to judge
@@ -2342,7 +2340,6 @@ impl App {
 
 enum TaskAct {
     Toggle(String, bool),
-    Add(String),
     Status(&'static str),
     Rename(String, String),
     /// (task, owner email; "" = nobody)
@@ -3680,6 +3677,12 @@ impl App {
         }
         let mut rest = ui.available_rect_before_wrap();
         let mut handle = None;
+        // Expand ends with the doc (web DocumentPanel): closed, or another pane in its place, it opens beside the chat again
+        if !self.show_doc || self.nav.side.is_some() {
+            self.doc.expanded = false;
+        }
+        self.comp.room_doc = false;
+        let mut hidden = false; // the pane takes the chat's place
         // a DM has no doc (web RoomHeader: no Doc or Pessoas there): its pane shows only what ⋮ opens (People left
         // open in a room doesn't follow you into a DM, whose bar has no button to close it)
         let dm_doc = (self.dm_peer().is_some() || self.open_group().is_some()) && matches!(self.nav.side, None | Some(panels::Side::People)) && self.app.is_none() && self.native.is_none();
@@ -3702,15 +3705,21 @@ impl App {
             }
             let mut doc = egui::Rect::from_min_max(egui::pos2(rest.max.x - w, rest.min.y), rest.max);
             rest.max.x = doc.min.x;
-            // a file or an app expanded keeps the conversation's composer floating at its foot, centered (web paneFocus:
-            // max-w-3xl): a card with a border and a shadow; the pane ends above it (a webview can't be drawn over)
-            if (file_full || app_full) && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
+            // a pane that hides the chat (the doc, a file or an app expanded) keeps the conversation's composer floating at
+            // its foot, centered (web paneFocus: max-w-3xl): a card with a border and a shadow; the pane ends above it (a
+            // webview can't be drawn over). The room's doc, opened from a thread, writes to the main thread (web
+            // composerThread).
+            hidden = rest.width() <= 1.0 && !self.nav.home;
+            let doc_on = self.nav.side.is_none() && self.app.is_none() && self.native.is_none();
+            self.comp.room_doc = hidden && doc_on && matches!(&self.view, View::Epic(e) if self.doc.room_doc_in.as_ref() == Some(e));
+            if hidden && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
                 let cw = (doc.width() - 64.0).min(768.0);
                 let slot = egui::Rect::from_min_max(pos2(doc.center().x - cw / 2.0, doc.min.y), pos2(doc.center().x + cw / 2.0, doc.max.y));
                 let mut under = ui.new_child(egui::UiBuilder::new().id_salt("full_composer").max_rect(slot));
                 self.comp.floating = true;
                 self.composer(&mut under, &p);
                 self.comp.floating = false;
+                self.focus_peek(&mut under, &p);
                 doc.max.y = under.available_rect_before_wrap().max.y;
             }
             self.hits.insert("doc".into(), doc);
@@ -3728,6 +3737,9 @@ impl App {
             }
         } else {
             self.app = None; // hiding the doc pane closes its app (the webview would float over the chat)
+        }
+        if !hidden {
+            self.peek = None;
         }
         // under the home (an Area over the room), the room's conversation is not drawn: the home's workspace draws
         // the same composer and messages for its item (one "composer", one message list on screen)
@@ -4098,6 +4110,10 @@ impl App {
                 format!("doc {} → {} after close/reopen (shown: {})", p.before, self.doc_w, self.show_doc),
             ),
             "doc_toggle_button" => (!self.show_doc, format!("doc shown: {}", self.show_doc)),
+            "doc_expand_ends" => {
+                let chat = self.hits.contains_key("chat_panel");
+                (self.show_doc && !self.doc.expanded && chat, format!("doc shown: {}, expanded: {}, chat drawn: {chat}", self.show_doc, self.doc.expanded))
+            }
             // closed: the panel is gone (no `sidebar` hit) and the ◧ that opens it again is still in the bar
             "sidebar_shortcut" | "sidebar_toggle_button" => (
                 !self.sidebar_open && !self.hits.contains_key("sidebar") && self.hits.contains_key("sidebar_toggle"),
@@ -5585,7 +5601,7 @@ impl App {
                 }
                 egui::ScrollArea::vertical().id_salt("doc").auto_shrink(false).show(ui, |ui| {
                     Frame::new().inner_margin(Margin { left: 16, right: 16, top: 23, bottom: 12 }).show(ui, |ui| {
-                        if doc.trim().is_empty() {
+                        if raw.trim().is_empty() && epic.as_ref().is_none_or(|e| e.tasks.is_empty()) {
                             ui.label(RichText::new(i18n::tr("Sem doc ainda.")).color(p.muted_fg));
                         } else {
                             ui.set_max_width(ui.clip_rect().width() - 34.0);
@@ -5629,7 +5645,7 @@ impl App {
                                     md::doc(ui, &std::mem::take(&mut chunk), p);
                                     ui.add_space(9.0);
                                     let owners = self.owners();
-                                    act = tasks_block(ui, e, &mut self.new_task, &mut self.acts, &owners, &mut self.hits, p);
+                                    act = tasks_block(ui, e, &mut self.acts, &owners, &mut self.hits, p);
                                     ui.add_space(10.0);
                                     continue;
                                 }
@@ -7208,10 +7224,13 @@ fn tasks_slot(doc: &str) -> String {
 }
 
 /// The web's tasks block (web/features/tasks/TaskList.svelte): "Tarefas  done/n" with a progress bar,
-/// one row per task (checkbox, title, owner), then the "nova task" field with a round `+`.
+/// one row per task (checkbox, title, owner); nothing without a task. No field to add one: a person asks in the
+/// composer and the agent writes the task (decocms/chat#1199).
 /// A title click renames the task in place (Enter or leaving saves, Esc cancels); the owner opens the room's members.
-#[allow(clippy::too_many_arguments)]
-fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut actions::Acts, owners: &[(String, String)], hits: &mut Hits, p: &Palette) -> Option<TaskAct> {
+fn tasks_block(ui: &mut egui::Ui, e: &Epic, acts: &mut actions::Acts, owners: &[(String, String)], hits: &mut Hits, p: &Palette) -> Option<TaskAct> {
+    if e.tasks.is_empty() {
+        return None;
+    }
     let mut act = None;
     let done = e.tasks.iter().filter(|t| t.done).count();
     ui.add_space(12.0);
@@ -7311,31 +7330,6 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
             ui.allocate_exact_size(vec2(w, th + 28.0), Sense::hover());
             ui.add_space(16.0);
         }
-        ui.add_space(3.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 7.0;
-            let mut submit = false;
-            Frame::new().stroke(Stroke::new(1.0, p.input)).corner_radius(radius::CONTROL).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-                ui.visuals_mut().weak_text_color = Some(p.subtle_fg);
-                let f = ui.add(
-                    egui::TextEdit::singleline(new_task)
-                        .hint_text(RichText::new(i18n::tr("nova task")).size(15.0))
-                        .font(FontId::proportional(15.0))
-                        .frame(Frame::NONE)
-                        .margin(Margin::ZERO)
-                        .desired_width(w - 33.0 - 7.0 - 26.0),
-                );
-                hits.insert("new_task".into(), f.rect);
-                submit = f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            });
-            let (rect, plus) = ui.allocate_exact_size(Vec2::splat(33.0), Sense::click());
-            ui.painter().circle_stroke(rect.center(), 16.0, Stroke::new(1.0, p.input));
-            icons::paint(ui.painter(), rect, Icon::Plus, 16.0, p.foreground);
-            submit |= plus.ds_tooltip(i18n::tr("Adicionar tarefa")).clicked();
-            if submit && !new_task.trim().is_empty() {
-                act = Some(TaskAct::Add(std::mem::take(new_task).trim().to_string()));
-            }
-        });
     });
     ui.add_space(12.0);
     act

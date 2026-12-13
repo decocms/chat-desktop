@@ -259,7 +259,7 @@ impl App {
         if self.doc.typed.is_some() || self.doc.sent.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
-        if self.doc.expanded && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if self.doc.expanded && !self.keys_elsewhere(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.doc.expanded = false;
         }
 

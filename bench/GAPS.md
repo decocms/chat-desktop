@@ -67,7 +67,7 @@ The rail lost ~7 points after: it now leaves its top 36 px to the macOS traffic 
    ("2 replies · see in the main room ↩"), then a "Today" divider, then the replies. Ours shows the replies only.
    Done when: `epic-light` region `messages` ≥ 50.
 3. **Doc pane of a thread: the tasks block.** Web: "Tasks 0/3" header with a progress bar, one row per task with a
-   checkbox, title (struck through when done), owner select ("no owner ⌄") and a "new task" field with `+`
+   checkbox, title (struck through when done), owner select ("no owner ⌄")
    (`web/features/tasks/`). Ours draws no tasks at all in the doc. Read-only first (checkbox drawn, not clickable),
    toggling as a follow-up task. Done when: `epic-light` region `doc` ≥ 60.
 4. **Thread header: status, done, doc chip with count.** Web: `← avatar Title  (○ To do ⌄)  ✓ Mark done … [Doc 0/3] [People] ⋮`.

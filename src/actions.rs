@@ -995,7 +995,6 @@ impl App {
                 let mcp = ("set_task_status", json!({"task_id": id, "status": if done { "done" } else { "todo" }}));
                 self.act("task.toggle", json!({"id": id}), Some(mcp));
             }
-            Add(title) => self.act("task.add", json!({"epic": epic, "title": title}), Some(("add_task", json!({"epic_id": epic, "title": title})))),
             Status(status) => {
                 if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
                     e.status = status.into();
@@ -1181,7 +1180,7 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         // the room owner's ⋯ "Ver histórico da mensagem" on an edited/deleted message: the dialog, left open
         "message_history" => [hover("target"), at("tb_more"), wait(3), at("menu_history"), wait(10)].concat(),
         "write_task_toggle" => [at("task_check"), wait(3)].concat(),
-        "write_task_add" => [at("new_task"), text("task do desktop"), enter(), wait(3)].concat(),
+        "write_doc_message" => [at("doc_expand"), wait(5), at("composer"), text("pedido no doc pelo desktop"), enter(), wait(3)].concat(),
         "write_task_rename" => [at("task_title"), wait(3), all(), text("renomeada no desktop"), enter(), wait(3)].concat(),
         "write_task_owner" => [at("task_owner"), wait(3), at("owner_other"), wait(3)].concat(),
         "write_thread_status" => [at("status_pill"), wait(3), at("status_review"), wait(3)].concat(),
