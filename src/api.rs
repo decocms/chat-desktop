@@ -369,6 +369,13 @@ impl Bot {
     }
 }
 
+/// A bot's `from` for a quote of its line: its own name (the row's `via`, else "Webhook"), never its internal email,
+/// as the web's messageAuthor.
+pub fn bot_from(name: Option<&str>, email: &str) -> String {
+    let name = name.filter(|n| !n.is_empty()).map(String::from).unwrap_or_else(|| crate::i18n::tr("Webhook").to_string());
+    format!("{name} <{email}>")
+}
+
 /// The id in a channel bot's email (`bot-<16 hex>@channel.invalid`, web shared/channelBot.ts channelBotId), or None.
 pub fn channel_bot_id(email: &str) -> Option<&str> {
     let id = email.strip_prefix("bot-")?.strip_suffix("@channel.invalid")?;

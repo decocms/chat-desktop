@@ -408,6 +408,14 @@ impl Wire {
         }
     }
 
+    /// A quoted line's `from`: a bot's (webhook, channel) by its own name, as its row shows it, not its email.
+    fn quote_from(&self, q: &WMsg) -> String {
+        match q.agent_kind.as_deref() {
+            Some("webhook" | "channel") => crate::api::bot_from(q.agent_name.as_deref().filter(|n| !n.is_empty()).or(q.via.as_deref()), &q.author),
+            _ => self.who(&q.author),
+        }
+    }
+
     fn message(&self, m: &WMsg, by_id: &HashMap<i64, &WMsg>) -> Message {
         let parse = |s: &Option<String>| s.as_deref().and_then(|s| serde_json::from_str(s).ok());
         Message {
@@ -419,7 +427,7 @@ impl Wire {
             from_agent: m.agent_kind.clone().or_else(|| m.via.clone()),
             text: m.text.clone(),
             reply_to: m.reply_to,
-            reply_quote: m.reply_to.and_then(|r| by_id.get(&r)).map(|q| json!({"id": q.id, "from": self.who(&q.author), "text": q.text})),
+            reply_quote: m.reply_to.and_then(|r| by_id.get(&r)).map(|q| json!({"id": q.id, "from": self.quote_from(q), "text": q.text})),
             choices: parse(&m.choices),
             files: m.files.clone().unwrap_or_default(),
             card: parse(&m.card),
@@ -2258,6 +2266,14 @@ mod tests {
         assert_eq!(get(10).bot.as_ref().unwrap().picture.as_deref(), Some("bot-avatar/0123456789abcdef"), "by the id in its email");
         assert_eq!(get(11).bot, Some(crate::api::Bot { picture: None }), "no id: the default tile");
         assert_eq!(r.messages[1].bot, None, "an agent's line is no bot's");
+        // a reply to a bot quotes it by its name, not its internal email
+        for (id, to, name) in [(12, 9, "CI"), (13, 10, "Slack"), (14, 11, "Webhook")] {
+            let re = json!({"m": {"id": id, "thread": "main", "author": "ana@x.test", "ts": 1700000007000.0, "text": "vi", "reply_to": to}});
+            assert!(w.apply("msg", &re, &mut done));
+            let r = w.room("r1", &w.full.iter().cloned().collect(), true, "main");
+            let from = r.messages.iter().find(|m| m.id == id).unwrap().reply_quote.as_ref().unwrap()["from"].as_str().unwrap().to_string();
+            assert!(from.starts_with(&format!("{name} <")), "{from}");
+        }
     }
 
     #[test]

@@ -2278,7 +2278,10 @@ impl App {
                     from: from.clone(),
                     text: item.text.clone(),
                     reply_to: item.reply_to,
-                    reply_quote: quote.map(|q| json!({"id": q.id, "from": q.from, "text": q.text})),
+                    reply_quote: quote.map(|q| {
+                        let from = if q.bot.is_some() { api::bot_from(q.via.as_deref(), &person(&q.from).1) } else { q.from.clone() };
+                        json!({"id": q.id, "from": from, "text": q.text})
+                    }),
                     files: item.files.clone(),
                     client_id: Some(item.client_id.clone()),
                     ..Default::default()
