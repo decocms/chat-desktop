@@ -46,6 +46,24 @@ pub fn bot_label(tag: &str) -> Option<&str> {
     (id.bytes().all(|b| b.is_ascii_hexdigit()) && !name.is_empty()).then_some(name)
 }
 
+/// Where a channel bot's picture is (web shared/avatar.ts channelBotAvatarUrl): `/api/books/<room>/bot-avatar/<id>`.
+pub fn bot_picture(room: &str, owner: &str) -> Option<String> {
+    let id = owner.strip_prefix("bot-")?.strip_suffix("@channel.invalid")?;
+    (channel_bot(owner) && !room.is_empty()).then(|| format!("/api/books/{room}/bot-avatar/{id}"))
+}
+
+/// A channel bot's face (web HookAvatar.svelte), the one its messages show: its picture under the open room, else the
+/// default tile (the zap on the primary colour). Its @ list row and its card draw it (Gimenes, thread 0865958b).
+pub fn paint_bot_face(ui: &Ui, rect: Rect, owner: &str, radius: f32) {
+    let c = ds::colors(ui.ctx());
+    let pic = bot_picture(&crate::md::open_room(), owner).is_some_and(|path| crate::avatar::paint_picture(ui.ctx(), ui.painter(), rect, &path, radius));
+    if !pic {
+        ui.painter().rect_filled(rect, radius, c.primary);
+        let s = rect.width() / 2.0;
+        crate::icons::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(s)), crate::icons::Icon::Zap, s, c.primary_foreground);
+    }
+}
+
 /// Who a mention chip names: the card it opens.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Who {
@@ -364,6 +382,7 @@ fn card(ui: &mut Ui, who: &Who, dm: bool) -> Option<String> {
             // not found or not yours to see: the web shows no card, only the button
             Some(None) => {}
         },
+        Who::Agent { owner, name } if bot_owner(owner) => bot_card(ui, rect, owner, name),
         Who::Agent { owner, name } => agent_card(ui, rect, owner, name),
     }
     if let (Who::Person(email), true) = (who, dm) {
@@ -506,6 +525,25 @@ pub fn kind_label(via: &str) -> &'static str {
     }
 }
 
+/// A bot's card (web AgentCard with `picture`): its own face, as its messages show it, its @name and the BOT tag. No
+/// person at the foot: a bot's owner is internal.
+fn bot_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
+    shell(ui, rect);
+    let painter = ui.painter().clone();
+    let inner = rect.shrink(16.0);
+    let tile = Rect::from_center_size(pos2(inner.center().x, inner.top() + 8.0 + 32.0), Vec2::splat(64.0));
+    paint_bot_face(ui, tile, owner, 16.0);
+    let t = fit(ui, &format!("@{}", crate::composer::fold(name)), 18.0, weight::SEMIBOLD, holo::FOREGROUND, inner.width());
+    let y = tile.bottom() + 4.0 + 8.0;
+    painter.galley(pos2(inner.center().x - t.size().x / 2.0, y + (24.0 - t.size().y) / 2.0), t.clone(), holo::FOREGROUND);
+    // the BOT tag (web BotTag.svelte): semibold 10 px on the purple pill
+    let c = ds::colors(ui.ctx());
+    let g = text(ui, "BOT", 10.0, weight::SEMIBOLD, c.background);
+    let pill = Rect::from_center_size(pos2(inner.center().x, y + 24.0 + 4.0 + 7.0), vec2(g.size().x + 12.0, 14.0));
+    painter.rect_filled(pill, 7.0, c.brand_purple_text);
+    painter.galley(pos2(pill.left() + 6.0, pill.center().y - g.size().y / 2.0), g, c.background);
+}
+
 /// AgentCard: its mark, `@<handle>-<name>`, its kind, and "de @handle" with its person's face at the foot.
 fn agent_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
     shell(ui, rect);
@@ -555,6 +593,11 @@ mod tests {
         let handles = HashMap::new();
         assert_eq!(crate::composer::agent_tag("dex", bot, &handles), "dex");
         assert_eq!(crate::composer::agent_tag("claude", "ana@x", &handles), "ana-claude");
+        // its card and its @ list row ask for the picture its messages show (web channelBotAvatarUrl)
+        assert_eq!(bot_picture("r1", bot).as_deref(), Some("/api/books/r1/bot-avatar/b139a2252ca7c314"));
+        assert_eq!(bot_picture("", bot), None);
+        assert_eq!(bot_picture("r1", "ana@x"), None);
+        assert_eq!(bot_picture("r1", "hook-0123456789abcdef@webhook.invalid"), None);
     }
 
     #[test]

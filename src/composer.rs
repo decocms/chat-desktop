@@ -1656,6 +1656,10 @@ impl App {
                                                 crate::avatar::paint_room(ui.ctx(), ui.painter(), r16, &pick.label, 4.0, None);
                                             }
                                         }
+                                        // a channel bot: its own face, as its messages show it (web MentionOptions HookAvatar)
+                                        None if pick.agent.is_some() && crate::mention::channel_bot(&pick.email) => {
+                                            crate::mention::paint_bot_face(ui, lead_rect, &pick.email, 6.0);
+                                        }
                                         // AgentMark xs: its kind's tile (Claude orange, Codex black…), a rounded square
                                         None if pick.agent.is_some() => {
                                             let kind = pick.agent.as_deref().unwrap_or("");

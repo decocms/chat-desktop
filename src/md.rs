@@ -90,6 +90,11 @@ pub fn set_epics(room: &str, epics: impl Iterator<Item = (String, String)>) {
     EPICS.with(|e| *e.borrow_mut() = epics.collect());
 }
 
+/// The open room's id (set_epics): where a bot's picture is asked (its card, the @ list).
+pub fn open_room() -> String {
+    EPICS_ROOM.with(|r| r.borrow().clone())
+}
+
 /// A link clicked elsewhere (a card's button): taken like a message's (`take_click`).
 pub fn click(href: String) {
     CLICKED.with(|c| *c.borrow_mut() = Some(href));
