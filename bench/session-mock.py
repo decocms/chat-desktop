@@ -19,10 +19,13 @@ mode groups : the person's token is good: /api/me has rooms, DMs and two private
 mode pills  : the person's token is good: room.get answers a room where Ana's Claude posts a card with its links (a place in
               the room →, a site ↗), a card with buttons that Ana answered, and a question with choices, for
               bench/pills.sh (every button in a message is the same DS pill).
+mode quote  : the person's token is good: room.get answers a long room whose newest line answers the twelfth (its quote
+              bar goes up to it), with a Markdown file and a picture in the middle; GET /api/books/<room>/files/<id> serves
+              them, for bench/quote-esc.sh (a quote's jump lands in the middle; Esc closes an expanded file).
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
-import base64, hashlib, json, sys, threading, time
+import base64, hashlib, json, struct, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
@@ -120,6 +123,8 @@ class H(BaseHTTPRequestHandler):
                           "epics": [], "members": members, "names": NAMES, "online": ["ana@example.test"], "doc": ""}
             elif method == "room.get" and mode == "pills":
                 result = pills_room()
+            elif method == "room.get" and mode == "quote":
+                result = quote_room()
             elif method == "room.get":
                 # the room the script cached, as the server would send it
                 now = int(time.time() * 1000)
@@ -164,6 +169,17 @@ class H(BaseHTTPRequestHandler):
                     break
             self.close_connection = True
             return
+        if mode == "quote" and self.path.startswith("/api/books/") and "/files/" in self.path:
+            fid = self.path.rsplit("/", 1)[-1]
+            raw, ctype = (QUOTE_PNG, "image/png") if fid == "f-print" else (QUOTE_MD.encode(), "text/markdown")
+            self.send_response(200)
+            self.send_header("content-type", ctype)
+            self.send_header("content-length", str(len(raw)))
+            self.send_header("connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            self.close_connection = True
+            return
         if mode == "groups" and self.path.startswith("/api/inbox"):
             return self.send(200, {"waits": [], "mentions": [], "tasks": [], "threads": []})
         if mode == "groups" and self.path.startswith("/api/books/") and "/search" in self.path:
@@ -205,6 +221,43 @@ def pills_room():
                          agent(5, "Faço o login por WhatsApp agora ou seguro?",
                                choices=json.dumps({"options": ["Faz o login por WhatsApp", "Segura"]}))],
             "epics": [], "members": [ana], "names": {ana: "Ana Teste"}, "online": [ana], "doc": ""}
+
+
+QUOTE_MD = "# Login por WhatsApp\n\nO código chega por WhatsApp e vale 10 minutos.\n\n- envio: pronto\n- leitura: pronta\n- login: falta\n"
+
+
+def png(w, h):
+    """A w×h gradient PNG, no imaging library."""
+    rows = b"".join(b"\0" + bytes(c for x in range(w) for c in (40 + x * 180 // w, 90 + y * 120 // h, 200)) for y in range(h))
+    chunk = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+QUOTE_PNG = png(480, 300)
+PROPOSAL = "Proposta: o login do Dex passa a ser pelo WhatsApp, com um código de 6 dígitos que vale 10 minutos."
+
+
+def quote_room():
+    now = int(time.time() * 1000)
+    ana, bia = "ana@example.test", "bia@example.test"
+    lines = ["Bom dia! Subi a versão nova do app.", "Valeu, vou testar agora.",
+             "Alguém viu o build de ontem?",
+             "Faz sentido. E quem não tem WhatsApp?", "Fica o e-mail como hoje.", "Beleza.", "Testei o envio: chegou.",
+             "A leitura também.", "Falta o login.", "Vou escrever o fluxo."]
+    msgs = []
+    for i in range(36):
+        who = ana if i % 2 else bia
+        msg = {"id": i + 1, "thread": "main", "author": who, "ts": now - (40 - i) * 60000, "text": lines[i] if i < len(lines) else f"Linha {i + 1} da conversa."}
+        if i == 11:
+            msg["text"] = PROPOSAL
+        if i == 31:
+            msg["files"] = [{"id": "f-fluxo", "name": "fluxo-login.md", "type": "text/markdown", "size": len(QUOTE_MD)}]
+        if i == 33:
+            msg["files"] = [{"id": "f-print", "name": "print.png", "type": "image/png", "size": len(QUOTE_PNG)}]
+        msgs.append(msg)
+    msgs.append({"id": 37, "thread": "main", "author": ana, "ts": now - 60000, "text": "Bora com essa, então.", "reply_to": 12})
+    return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": msgs, "epics": [],
+            "members": [ana, bia], "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana], "doc": ""}
 
 
 def rail_me():

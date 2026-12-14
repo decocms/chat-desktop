@@ -572,6 +572,11 @@ impl App {
         self.acts.editing.as_ref().is_some_and(|e| e.0 == id)
     }
 
+    /// A message's edit box is open (its Esc cancels the edit).
+    pub fn editing_any(&self) -> bool {
+        self.acts.editing.is_some()
+    }
+
     /// ↑ in an empty composer: your last message in the thread you write in goes into its edit box, like the web's
     /// lastEditable (yours, not an agent's, not deleted, with text). False when there is none.
     pub fn edit_last(&mut self) -> bool {

@@ -24,6 +24,11 @@ pub const THREAD_UNDO: Duration = Duration::from_secs(5);
 /// How long the notices stay (room-scope/controller.ts: searching 1.5 s, the others 7 s).
 pub const NOTICE_SEARCHING: Duration = Duration::from_millis(1500);
 pub const NOTICE_MISSING: Duration = Duration::from_secs(7);
+/// How long after a jump the list keeps its message in the middle (controller.ts JUMP_SETTLE_MS): the scroll's
+/// animation, a picture or a page that lays out late, the list's own "back to the newest line" all happen in it.
+pub const JUMP_SETTLE: Duration = Duration::from_millis(900);
+/// How far from the chat's middle a landed message may sit and still count as centred (surface.ts CENTER_SLACK).
+pub const CENTER_SLACK: f32 = 24.0;
 
 
 /// A message to go to, and how far the search went.
@@ -95,6 +100,28 @@ pub fn flash_level(from: f32, t: Duration, still: bool) -> Option<f32> {
         Some(1.0 - ease_out((t - b).as_secs_f32() / FLASH_OUT.as_secs_f32()))
     } else {
         None
+    }
+}
+
+/// A jump that found its message, while the list settles (the web's `landing`): every frame until JUMP_SETTLE the
+/// row is aimed at the middle again (where it is now, not where it was when the jump began), and nothing else moves
+/// the list: not the anchor of older pages, nor the list going back to its newest line. A scroll of yours ends it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Landing {
+    pub id: i64,
+    /// The room and thread it is in: another list never aims at it.
+    pub key: (String, String),
+    pub at: Instant,
+}
+
+impl Landing {
+    pub fn new(id: i64, key: (String, String), at: Instant) -> Self {
+        Landing { id, key, at }
+    }
+
+    /// Still settling in this list at `now`.
+    pub fn holds(&self, key: &(String, String), now: Instant) -> bool {
+        self.key == *key && now.saturating_duration_since(self.at) < JUMP_SETTLE
     }
 }
 
@@ -209,6 +236,17 @@ mod tests {
         assert_eq!(again.from, level);
         assert_eq!(again.level(mid_out, false), Some(level), "no blink");
         assert_eq!(Flash::start(Some(&first), 8, mid_out, false).from, 0.0, "another row starts from nothing");
+    }
+
+    #[test]
+    fn a_landing_holds_its_own_list_until_it_settles() {
+        let key = ("r1".to_string(), "main".to_string());
+        let l = Landing::new(7, key.clone(), Instant::now());
+        assert!(l.holds(&key, l.at));
+        assert!(l.holds(&key, l.at + JUMP_SETTLE - Duration::from_millis(1)));
+        assert!(!l.holds(&key, l.at + JUMP_SETTLE), "settled");
+        assert!(!l.holds(&("r1".into(), "e1".into()), l.at), "another thread's list never aims at it");
+        assert!(!l.holds(&("r2".into(), "main".into()), l.at), "nor another room's");
     }
 
     #[test]

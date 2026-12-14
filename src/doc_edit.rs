@@ -259,9 +259,7 @@ impl App {
         if self.doc.typed.is_some() || self.doc.sent.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
-        if self.doc.expanded && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.doc.expanded = false;
-        }
+        // Esc leaves ⤢: App::esc_expanded (viewer.rs), at the frame's top
 
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 47.0), Sense::hover());
         let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
