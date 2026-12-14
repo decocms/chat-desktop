@@ -21,6 +21,49 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+/// A channel bot's synthetic owner, `bot-<16 hex>@channel.invalid` (web shared/channelBot.ts channelBotId).
+pub fn channel_bot(email: &str) -> bool {
+    email.strip_prefix("bot-").and_then(|r| r.strip_suffix("@channel.invalid")).is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A bot's synthetic owner (web chat/model.ts isBotOwner): a channel bot's or a webhook's (`hook-<id>@webhook.invalid`).
+/// It is no person, and never shown to anyone.
+pub fn bot_owner(email: &str) -> bool {
+    channel_bot(email) || email.ends_with("@webhook.invalid")
+}
+
+/// An agent with its person, as its rows sign ("claude-3 de Ana", "Ana's claude-3"); a bot by its own name alone
+/// ("dex"), its owner being internal (web chat/model.ts agentOfPerson; Gimenes, deco.chat thread 0865958b).
+pub fn agent_of_person(via: &str, email: &str, person: &str) -> String {
+    if bot_owner(email) { via.to_string() } else { trf("{via} de {who}", &[("via", via), ("who", person)]) }
+}
+
+/// The label of a mention link to a channel bot written with its internal full form, `bot-<16 hex>-<name>` (the server
+/// labeled bots so before decocms/chat#1220): its own @name. None for any other label.
+pub fn bot_label(tag: &str) -> Option<&str> {
+    let rest = tag.strip_prefix("bot-")?;
+    let (id, name) = (rest.get(..16)?, rest.get(16..)?.strip_prefix('-')?);
+    (id.bytes().all(|b| b.is_ascii_hexdigit()) && !name.is_empty()).then_some(name)
+}
+
+/// Where a channel bot's picture is (web shared/avatar.ts channelBotAvatarUrl): `/api/books/<room>/bot-avatar/<id>`.
+pub fn bot_picture(room: &str, owner: &str) -> Option<String> {
+    let id = owner.strip_prefix("bot-")?.strip_suffix("@channel.invalid")?;
+    (channel_bot(owner) && !room.is_empty()).then(|| format!("/api/books/{room}/bot-avatar/{id}"))
+}
+
+/// A channel bot's face (web HookAvatar.svelte), the one its messages show: its picture under the open room, else the
+/// default tile (the zap on the primary colour). Its @ list row and its card draw it (Gimenes, thread 0865958b).
+pub fn paint_bot_face(ui: &Ui, rect: Rect, owner: &str, radius: f32) {
+    let c = ds::colors(ui.ctx());
+    let pic = bot_picture(&crate::md::open_room(), owner).is_some_and(|path| crate::avatar::paint_picture(ui.ctx(), ui.painter(), rect, &path, radius));
+    if !pic {
+        ui.painter().rect_filled(rect, radius, c.primary);
+        let s = rect.width() / 2.0;
+        crate::icons::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(s)), crate::icons::Icon::Zap, s, c.primary_foreground);
+    }
+}
+
 /// Who a mention chip names: the card it opens.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Who {
@@ -339,6 +382,7 @@ fn card(ui: &mut Ui, who: &Who, dm: bool) -> Option<String> {
             // not found or not yours to see: the web shows no card, only the button
             Some(None) => {}
         },
+        Who::Agent { owner, name } if bot_owner(owner) => bot_card(ui, rect, owner, name),
         Who::Agent { owner, name } => agent_card(ui, rect, owner, name),
     }
     if let (Who::Person(email), true) = (who, dm) {
@@ -481,6 +525,25 @@ pub fn kind_label(via: &str) -> &'static str {
     }
 }
 
+/// A bot's card (web AgentCard with `picture`): its own face, as its messages show it, its @name and the BOT tag. No
+/// person at the foot: a bot's owner is internal.
+fn bot_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
+    shell(ui, rect);
+    let painter = ui.painter().clone();
+    let inner = rect.shrink(16.0);
+    let tile = Rect::from_center_size(pos2(inner.center().x, inner.top() + 8.0 + 32.0), Vec2::splat(64.0));
+    paint_bot_face(ui, tile, owner, 16.0);
+    let t = fit(ui, &format!("@{}", crate::composer::fold(name)), 18.0, weight::SEMIBOLD, holo::FOREGROUND, inner.width());
+    let y = tile.bottom() + 4.0 + 8.0;
+    painter.galley(pos2(inner.center().x - t.size().x / 2.0, y + (24.0 - t.size().y) / 2.0), t.clone(), holo::FOREGROUND);
+    // the BOT tag (web BotTag.svelte): semibold 10 px on the purple pill
+    let c = ds::colors(ui.ctx());
+    let g = text(ui, "BOT", 10.0, weight::SEMIBOLD, c.background);
+    let pill = Rect::from_center_size(pos2(inner.center().x, y + 24.0 + 4.0 + 7.0), vec2(g.size().x + 12.0, 14.0));
+    painter.rect_filled(pill, 7.0, c.brand_purple_text);
+    painter.galley(pos2(pill.left() + 6.0, pill.center().y - g.size().y / 2.0), g, c.background);
+}
+
 /// AgentCard: its mark, `@<handle>-<name>`, its kind, and "de @handle" with its person's face at the foot.
 fn agent_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
     shell(ui, rect);
@@ -515,6 +578,27 @@ fn agent_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_bots_owner_is_never_shown() {
+        let bot = "bot-b139a2252ca7c314@channel.invalid";
+        assert!(channel_bot(bot) && bot_owner(bot) && bot_owner("hook-0123456789abcdef@webhook.invalid"));
+        assert!(!channel_bot("bot-x@channel.invalid") && !bot_owner("bot-dex@deco.cx") && !bot_owner("ana@x"));
+        assert_eq!(agent_of_person("dex", bot, "bot-b139a2252ca7c314"), "dex");
+        assert_eq!(agent_of_person("claude", "ana@x", "Ana"), trf("{via} de {who}", &[("via", "claude"), ("who", "Ana")]));
+        assert_eq!(bot_label("bot-b139a2252ca7c314-dex"), Some("dex"));
+        assert_eq!(bot_label("bot-b139a2252ca7c314-"), None);
+        assert_eq!(bot_label("ana-claude"), None);
+        // the composer and the chips name a channel bot by its own @name, a person's agent by its full form
+        let handles = HashMap::new();
+        assert_eq!(crate::composer::agent_tag("dex", bot, &handles), "dex");
+        assert_eq!(crate::composer::agent_tag("claude", "ana@x", &handles), "ana-claude");
+        // its card and its @ list row ask for the picture its messages show (web channelBotAvatarUrl)
+        assert_eq!(bot_picture("r1", bot).as_deref(), Some("/api/books/r1/bot-avatar/b139a2252ca7c314"));
+        assert_eq!(bot_picture("", bot), None);
+        assert_eq!(bot_picture("r1", "ana@x"), None);
+        assert_eq!(bot_picture("r1", "hook-0123456789abcdef@webhook.invalid"), None);
+    }
 
     #[test]
     fn links_name_people_and_agents() {

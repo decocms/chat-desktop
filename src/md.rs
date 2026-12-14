@@ -90,6 +90,11 @@ pub fn set_epics(room: &str, epics: impl Iterator<Item = (String, String)>) {
     EPICS.with(|e| *e.borrow_mut() = epics.collect());
 }
 
+/// The open room's id (set_epics): where a bot's picture is asked (its card, the @ list).
+pub fn open_room() -> String {
+    EPICS_ROOM.with(|r| r.borrow().clone())
+}
+
 /// A link clicked elsewhere (a card's button): taken like a message's (`take_click`).
 pub fn click(href: String) {
     CLICKED.with(|c| *c.borrow_mut() = Some(href));
@@ -329,7 +334,8 @@ fn mention_chip(job: &mut LayoutJob, shown: &str, mine: bool, who: Option<Who>, 
 fn mention_link(label: &str, href: &str) -> Option<(String, bool, Option<Who>)> {
     let entity = mention::entity_of(href, mention::origin())?;
     let tag = mention_label(label)?;
-    let fallback = format!("@{tag}");
+    // a bot's old internal label (`@bot-<id>-dex`) reads as its own @name even when the room's agents are not read yet
+    let fallback = format!("@{}", crate::mention::bot_label(&tag).unwrap_or(&tag));
     Some(match entity {
         Entity::Person(uid) => {
             let known = KNOWN.with(|k| {
@@ -356,6 +362,27 @@ fn mention_link(label: &str, href: &str) -> Option<(String, bool, Option<Who>)> 
             }
         }
     })
+}
+
+/// `text` with each mention link (`[@label](…/a/<id>)`, `(…/u/<uid>)`) as the @name its chip shows (`mention_link`):
+/// a quote's one line, which draws no chips (the web's quote snippet reads flatText, never the markdown).
+pub fn plain_mentions(text: &str) -> String {
+    let links = crate::composer::mention_links(text);
+    if links.is_empty() {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let (mut out, mut at) = (String::new(), 0);
+    for (start, end, label) in links {
+        let whole: String = chars[start..end].iter().collect();
+        let href = whole.rsplit_once("](").map_or("", |(_, h)| h.trim_end_matches(')'));
+        let shown = mention_link(&label, href).map_or_else(|| format!("@{}", label.trim_start_matches('@')), |(shown, _, _)| shown);
+        out.extend(&chars[at..start]);
+        out.push_str(&shown);
+        at = end;
+    }
+    out.extend(&chars[at..]);
+    out
 }
 
 /// A link's text when it is a name, as the tag it names (`@` dropped, `\]` unescaped): one word of 1-64 characters,
@@ -638,7 +665,7 @@ fn tag_of(raw: &str) -> Option<Tag> {
     if agent_name(&h) {
         let label = AUTHOR.with(|a| match &*a.borrow() {
             Some((email, name)) if KNOWN.with(|k| *email != k.borrow().me) && !name.is_empty() => {
-                crate::i18n::trf("{via} de {who}", &[("via", &h), ("who", name)])
+                crate::mention::agent_of_person(&h, email, name)
             }
             _ => format!("@{raw}"),
         });
@@ -2161,6 +2188,35 @@ mod rich_tests {
         let _ = take_mentions();
         let _ = person_text(&format!("**[@franca-vedita](https://chat.decocms.com/a/{id})** fez"), &p);
         assert_eq!(take_mentions(), vedita());
+        set_agents(None);
+        set_ids(&HashMap::new(), false);
+    }
+
+    #[test]
+    fn a_channel_bots_mention_reads_its_own_name() {
+        // Gimenes (deco.chat thread 0865958b): `@bot-<id>-dex` in a message and a raw `[@bot-…-dex](…/a/…)` in a quote
+        set_mentions(&["me@x @eu".into()], &HashMap::new(), "me@x");
+        set_ids(&HashMap::new(), true);
+        let p = crate::theme::LIGHT;
+        let bot = "bot-b139a2252ca7c314@channel.invalid";
+        let stored = "Responde aqui [@bot-b139a2252ca7c314-dex](https://chat.decocms.com/a/a_6dex) , o pagode";
+        let chips = |text: &str| {
+            let _ = take_chips();
+            let job = person_text(text, &p);
+            take_chips().into_iter().map(|(r, _)| job.text[r].trim_matches('\u{a0}').to_string()).collect::<Vec<_>>()
+        };
+        // the roster not read yet: the old internal label still reads as the bot's own name
+        assert_eq!(chips(stored), vec!["@dex".to_string()]);
+        assert_eq!(plain_mentions(stored), "Responde aqui @dex , o pagode");
+        // by its id in the roster: its own @name, whatever the label
+        set_agents(Some(&serde_json::json!({"roster": [{"email": bot, "name": "dex", "agent_id": "a_6dex", "kind": "channel"}]})));
+        assert_eq!(chips("oi [@x](https://chat.decocms.com/a/a_6dex)"), vec!["@dex".to_string()]);
+        assert_eq!(plain_mentions(stored), "Responde aqui @dex , o pagode");
+        // a person's agent keeps its full form; text with no link is as it was
+        set_mentions(&["me@x @eu".into(), "ana@x @ana".into()], &HashMap::new(), "me@x");
+        set_agents(Some(&serde_json::json!({"roster": [{"email": "ana@x", "name": "claude", "agent_id": "a_1", "kind": "claude"}]})));
+        assert_eq!(plain_mentions("vê [@old](https://chat.decocms.com/a/a_1) aí"), "vê @ana-claude aí");
+        assert_eq!(plain_mentions("sem link"), "sem link");
         set_agents(None);
         set_ids(&HashMap::new(), false);
     }

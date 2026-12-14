@@ -2191,6 +2191,34 @@ mod tests {
         assert!(workers_at(&done, "e2", now).is_empty());
     }
 
+    /// Gimenes (deco.chat thread 0865958b): "bot-b139a2252ca7c314's dex is working on this". A bot at work is named by its
+    /// own name; a person's agent keeps its person.
+    #[test]
+    fn a_bot_at_work_is_named_by_its_own_name() {
+        use crate::live_ui::workers_at;
+        let bot = "bot-b139a2252ca7c314@channel.invalid";
+        let w: Wire = serde_json::from_value(json!({
+            "me": "ana@x.test", "book": {"title": "Sala"}, "names": {"ana@x.test": "Ana"},
+            "messages": [{"id": 10, "thread": "main", "author": "ana@x.test", "ts": T as f64, "text": "@dex responde aqui"}],
+            "epics": [],
+            "acks": [
+                {"msg_id": 10, "agent": "a_dex", "email": bot, "who": "channel", "name": "dex", "status": "doing", "ts": T + 1_000},
+                {"msg_id": 10, "agent": "a1", "email": "ana@x.test", "who": "claude-opus-5-5", "name": "claude", "status": "doing", "ts": T + 1_000}
+            ],
+            "online": ["ana@x.test"]
+        }))
+        .unwrap();
+        let room = w.room("r1", &HashSet::new(), true, "main");
+        let mut labels: Vec<String> = workers_at(&room, "main", T + 60_000).into_iter().map(|w| w.label).collect();
+        labels.sort_by_key(|l| l.contains("Ana"));
+        assert_eq!(labels.len(), 2, "{labels:?}");
+        assert_eq!(labels[0], "dex");
+        assert!(labels[1].contains("claude") && labels[1].contains("Ana"), "{}", labels[1]);
+        // the bar's words for the bot alone (main.rs working_banner: "{names} {verb}")
+        assert_eq!(format!("{} {}", labels[0], crate::i18n::tr_in(true, "está trabalhando nisso")), "dex is working on this");
+        assert!(labels.iter().all(|l| !l.contains("bot-")), "{labels:?}");
+    }
+
     /// The moved work marked done: the agent's recent post in the thread no longer reads as work (web movedFinished).
     #[test]
     fn moved_work_marked_done_ends_the_threads_card() {

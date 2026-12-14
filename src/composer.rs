@@ -303,8 +303,12 @@ pub fn owner_handle(email: &str, handles: &HashMap<String, String>) -> String {
     fold(handles.get(email).filter(|h| !h.is_empty()).map_or_else(|| email.split('@').next().unwrap_or(""), |h| h.as_str()))
 }
 
-/// An agent's full form, `<handle>-<agent>` (agentTagOf): how everyone names it, its own human too.
+/// An agent's full form, `<handle>-<agent>` (agentTagOf): how everyone names it, its own human too. A channel bot has no
+/// person: its own @name (the web's agentsByIdOf and agentShownTag), never `bot-<id>-<name>`.
 pub fn agent_tag(name: &str, email: &str, handles: &HashMap<String, String>) -> String {
+    if crate::mention::channel_bot(email) {
+        return fold(name);
+    }
     fold(&format!("{}-{name}", owner_handle(email, handles)))
 }
 
@@ -1651,6 +1655,10 @@ impl App {
                                             } else {
                                                 crate::avatar::paint_room(ui.ctx(), ui.painter(), r16, &pick.label, 4.0, None);
                                             }
+                                        }
+                                        // a channel bot: its own face, as its messages show it (web MentionOptions HookAvatar)
+                                        None if pick.agent.is_some() && crate::mention::channel_bot(&pick.email) => {
+                                            crate::mention::paint_bot_face(ui, lead_rect, &pick.email, 6.0);
                                         }
                                         // AgentMark xs: its kind's tile (Claude orange, Codex black…), a rounded square
                                         None if pick.agent.is_some() => {

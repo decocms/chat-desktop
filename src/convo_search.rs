@@ -729,7 +729,7 @@ impl App {
         let name = if h.author == "ai" {
             "@vibe".to_string()
         } else if h.by_agent {
-            trf("{via} de {who}", &[("via", h.agent.as_deref().unwrap_or("agent")), ("who", &self.name_of_full(&h.author))])
+            crate::mention::agent_of_person(h.agent.as_deref().unwrap_or("agent"), &h.author, &self.name_of_full(&h.author))
         } else if h.author == self.me_email() {
             self.name_of_full(&h.author)
         } else {
