@@ -134,7 +134,7 @@ jobs:
             [ -n "$sheet" ] && echo "- [Todas numa imagem (screenshots.png)]($base/$sheet)"
             [ -n "$zip" ] && echo "- [Cada tela, claro e escuro (screenshots.zip)]($base/$zip)"
             echo
-            echo "Telas: sala, cards, inbox, grupo, notificações e painel da barra de menu. Gerar local: \`scripts/screenshots.sh\` (Linux sem tela: \`xvfb-run -a scripts/screenshots.sh\`)."
+            echo "Telas: sala, cards, inbox, grupo, notificações, painel da barra de menu e configurações. Gerar local: \`scripts/screenshots.sh\` (Linux sem tela: \`xvfb-run -a scripts/screenshots.sh\`)."
           } > body.md
           id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate --jq '.[] | select(.body | startswith("<!-- desktop-screenshots -->")) | .id' | head -1)
           if [ -n "$id" ]; then

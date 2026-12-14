@@ -335,6 +335,7 @@ impl App {
                 Job::Write(kind @ ("onb_profile" | "onb_rooms" | "onb_save" | "onb_join" | "onb_create")) => self.onboarding_answered(kind, r),
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
                 Job::Write(kind) if crate::room_menu::answers(kind) => self.room_wrote(kind, r),
+                Job::Write(kind) if crate::settings::answers(kind) => self.settings_answered(kind, r),
                 Job::App(generation) => self.app_answered(generation, r),
                 Job::Resolve(items) => {
                     if let Err(e) = &r {
@@ -484,7 +485,7 @@ impl App {
 
     /// The home over the room's surface (the room under it stays as it was, for when you go back).
     pub(crate) fn home_over(&mut self, ctx: &egui::Context, surface: egui::Rect, p: &Palette) {
-        if !self.nav.home {
+        if !self.nav.home || self.settings.open {
             return;
         }
         egui::Area::new(egui::Id::new("home_area")).order(egui::Order::Middle).fixed_pos(surface.min).sense(Sense::click()).show(ctx, |ui| {
@@ -561,7 +562,10 @@ impl App {
         let foot = home_foot_rect(l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
         // DmNav: the same sidebar a DM shows (main.rs `dm_nav`), the Caixa de entrada selected
         self.dm_nav(ui, egui::Rect::from_min_max(side.min, pos2(side.right(), foot.top() - 8.0)), None, p);
-        let row = home_foot(ui, foot, "home_update_row", &self.me, update.as_ref(), p);
+        let (row, account) = home_foot(ui, foot, "home_update_row", &self.me, update.as_ref(), p);
+        if account {
+            self.open_settings();
+        }
         self.foot_cards(ui, foot.left(), foot.right(), foot.top() + update_space(update.as_ref()), p);
         if let Some((rect, clicked)) = row {
             self.hits.insert("update_row".into(), rect);
@@ -2714,9 +2718,9 @@ pub(crate) fn home_foot_rect(l: f32, r: f32, bottom: f32, update: Option<&crate:
 
 /// Draws the home's foot in `foot` (home_foot_rect): the muted card, the update card first when `update` is up
 /// (update_ui.rs, as main.rs `sidebar_foot`'s: 4 pt in), then you (photo, name, Online) in the bottom 60. The update
-/// card's rect and the item a click on it sends, when drawn; `id` is its widget id (the home is drawn over the room's
-/// sidebar, which can draw this foot too).
-pub(crate) fn home_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, me: &str, update: Option<&crate::tray_menu::View>, p: &Palette) -> Option<(egui::Rect, Option<String>)> {
+/// card's rect and the item a click on it sends, when drawn, and whether you were clicked (web AccountRow: your
+/// settings); `id` is its widget id (the home is drawn over the room's sidebar, which can draw this foot too).
+pub(crate) fn home_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, me: &str, update: Option<&crate::tray_menu::View>, p: &Palette) -> (Option<(egui::Rect, Option<String>)>, bool) {
     let painter = ui.painter().clone();
     painter.rect_filled(foot, radius::SURFACE, p.muted);
     let resp = update.filter(|v| crate::update_ui::card_height(v) > 0.0).map(|v| {
@@ -2724,6 +2728,11 @@ pub(crate) fn home_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, me: &str,
         (row, crate::update_ui::card(ui, row, v, id, p))
     });
     let y = foot.bottom() - 30.0; // the middle of the bottom 60: where you sat before
+    let you = egui::Rect::from_min_max(pos2(foot.left() + 4.0, y - 26.0), pos2(foot.right() - 4.0, y + 26.0));
+    let account = ui.interact(you, egui::Id::new((id, "account_row")), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if account.hovered() {
+        painter.rect_filled(you, radius::MD, p.sidebar_accent);
+    }
     crate::avatar::paint(ui.ctx(), &painter, egui::Rect::from_center_size(pos2(foot.left() + 28.0, y), Vec2::splat(28.0)), me);
     let vx = version_at(&painter, foot.right() - 12.0, y, p);
     let mut job = egui::text::LayoutJob::simple_singleline(me.to_string(), FontId::proportional(14.0), p.foreground);
@@ -2731,7 +2740,7 @@ pub(crate) fn home_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, me: &str,
     let g = painter.layout_job(job);
     painter.galley(pos2(foot.left() + 52.0, y - 8.0 - g.size().y / 2.0), g, p.foreground);
     painter.text(pos2(foot.left() + 52.0, y + 9.0), Align2::LEFT_CENTER, tr("Online"), FontId::proportional(12.0), p.muted_fg);
-    resp
+    (resp, account.clicked())
 }
 
 /// The app's version, small and muted, its right edge at `right`, centred on `y` (your row at the sidebar's foot).
@@ -2900,7 +2909,7 @@ mod tests {
         let foot = home_foot_rect(9.0, 264.0, 800.0, view.as_ref(), 0.0);
         let mut drawn = false;
         let mut out = ctx.run_ui(Default::default(), |ui| {
-            drawn = home_foot(ui, foot, "home_update_row", "ana@x.test", view.as_ref(), &crate::theme::LIGHT).is_some();
+            drawn = home_foot(ui, foot, "home_update_row", "ana@x.test", view.as_ref(), &crate::theme::LIGHT).0.is_some();
         });
         out.textures_delta.clear();
         assert_eq!(update.as_deref(), drawn.then_some("update"), "a click goes to the core's update item");

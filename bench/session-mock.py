@@ -193,6 +193,21 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, GROUPS_ME)
         if mode == "inbox" and self.path.startswith("/api/inbox"):
             return self.send(200, INBOX)
+        # Configurações (src/settings.rs, scripts/screenshots.sh `settings`): your sign-ins, agents and profile
+        day = 86_400_000
+        now = int(time.time() * 1000)
+        if self.path == "/api/me/logins":
+            return self.send(200, {"logins": [{"method": "studio", "last": now - day, "n": 41},
+                                              {"method": "github", "last": now - 12 * day, "n": 3}]})
+        if self.path == "/api/agents":
+            return self.send(200, {"last_used": now - 3600_000, "agents": [
+                {"id": "g1", "client": "Claude Code", "connected_at": now - 30 * day, "used_at": now - 3600_000},
+                {"id": "g2", "client": "Claude Code", "connected_at": now - 60 * day, "used_at": now - 20 * day},
+                {"id": "g3", "client": "Codex", "connected_at": now - 2 * day, "used_at": None}]})
+        if self.path.startswith("/auth/profile/"):
+            return self.send(200, {"handle": "ana", "name": "Ana Teste", "avatar": None, "public": True, "self": True,
+                                   "since": now - 90 * day,
+                                   "totals": {"tokens": 48_000_000, "messages": 1200, "deploys": 30, "limits": 4}})
         if self.path.startswith("/api/me"):
             if mode == "inbox":
                 return self.send(200, {**INBOX_ME, "waits": INBOX["waits"]})

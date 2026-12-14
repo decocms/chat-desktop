@@ -5,14 +5,15 @@
 #   scripts/screenshots.sh [out dir] [state,…]     (default bench/out/screenshots; every state; the build in target/debug, or DECO_APP)
 #   Linux without a display: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/screenshots.sh
 # States: room (a room: rail with badges, chat, doc), cards (agent cards, links, buttons and choices), inbox (the home's
-# Inbox), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel).
+# Inbox), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel),
+# settings (Configurações, your row's page).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
 # Exits 1 when a state gave no PNG or a blank one.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,cards,inbox,group,notifications,panel}
+ONLY=${2:-room,cards,inbox,group,notifications,panel,settings}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -80,6 +81,7 @@ for state in ${ONLY//,/ }; do
       group) shot group "$theme" groups DECO_ROOM=g-lancamento ;;
       notifications) shot notifications "$theme" rail DECO_ROOM=room-expiry DECO_NAV=menu-notify:r-suporte ;;
       panel) shot panel "$theme" - DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo ;;
+      settings) shot settings "$theme" inbox DECO_HOME=1 DECO_SETTINGS=1 ;;
       *) echo "unknown state: $state" >&2; fail=1 ;;
     esac
   done
