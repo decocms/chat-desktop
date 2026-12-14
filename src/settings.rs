@@ -211,6 +211,8 @@ impl App {
     pub(crate) fn open_settings(&mut self) {
         self.settings.open = true;
         self.settings.asked = false;
+        (self.settings.note, self.settings.confirm, self.settings.copied) = (Note::Help, None, false);
+        self.settings.failed.clear();
         self.settings.scroll_to = Some(Section::Profile);
         self.settings.current = Section::Profile;
         self.notify.recheck(); // the banners' permission, for its help under Notificações
@@ -290,8 +292,12 @@ impl App {
                     s.note = Note::Saved;
                 }
                 Err(e) => {
-                    s.failed.remove(kind); // its line says why
-                    s.note = if e.contains("taken") { Note::Taken } else { Note::Invalid };
+                    // 409 taken and 400 invalid have their own line; anything else (offline, 5xx) the generic one
+                    let note = if e.contains("taken") { Some(Note::Taken) } else if e.contains("invalid") { Some(Note::Invalid) } else { None };
+                    if let Some(n) = note {
+                        s.failed.remove(kind);
+                        s.note = n;
+                    }
                 }
             },
             ("settings_public", Ok(v)) => {
@@ -331,7 +337,6 @@ impl App {
         let origin = jobs::origin();
         crate::person::Person::end_now();
         std::thread::spawn(move || crate::person::Person::logout(&origin));
-        self.settings = Settings::default();
         self.signed_out_here();
     }
 
@@ -661,7 +666,7 @@ impl App {
             if let Some(u) = link {
                 acts.push(Act::Url(u));
             }
-            let failed = ["settings_name", "settings_public", "settings_photo"].iter().any(|k| s.failed.contains(k));
+            let failed = ["settings_name", "settings_handle", "settings_public", "settings_photo"].iter().any(|k| s.failed.contains(k));
             if failed {
                 row(ui, p, true, 0.0, |ui| {
                     ui.add(egui::Label::new(RichText::new(tr("Não deu para salvar esta mudança. Confira os dados e tente de novo.")).size(14.0).color(p.destructive)).wrap());

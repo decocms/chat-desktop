@@ -3704,6 +3704,7 @@ impl App {
         (self.cards, self.stash, self.doc_apps, self.app, self.app_files) = Default::default();
         self.inbox.forget();
         self.me.clear();
+        self.settings = Default::default(); // Configurações showed the account that left
         self.signed_out = true;
     }
 
@@ -3881,7 +3882,7 @@ impl App {
         }
         // under the home (an Area over the room), the room's conversation is not drawn: the home's workspace draws
         // the same composer and messages for its item (one "composer", one message list on screen)
-        if rest.width() > 1.0 && !self.nav.home {
+        if rest.width() > 1.0 && !self.nav.home && !self.settings.open {
             self.hits.insert("chat_panel".into(), rest);
             let mut chat = ui.new_child(egui::UiBuilder::new().id_salt("chat_ui").max_rect(rest));
             chat.set_clip_rect(rest);
@@ -3959,7 +3960,7 @@ impl App {
             View::Main => "main".to_string(),
             View::Epic(id) => id.clone(),
         };
-        notify::Here { focused, looking: !self.nav.home, room: self.room_id.clone(), thread }
+        notify::Here { focused, looking: !self.nav.home && !self.settings.open, room: self.room_id.clone(), thread }
     }
 
     /// The Dock badge and the alerts waiting for their words; a clicked banner opens its room and thread.
