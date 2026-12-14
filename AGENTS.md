@@ -627,8 +627,12 @@ In this repo:
 - Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
   não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from
   `/api/books/<id>/agents` `callable`), then you (photo, full name from /api/me, Online / Reconectando… / Offline).
-  Clicking you opens Tema (the web's Settings → Dispositivo): automatic / light / dark, kept in eframe storage
-  (`theme`); `DECO_THEME` overrides it for the run. The "Salas com novidades" demo is only `DECO_NATIVE_APP=rooms-news`.
+  Clicking you (here, a DM's foot or the home's: panels.rs `home_foot`) opens Configurações (`src/settings.rs`, the
+  web's /settings: AccountPanel + SettingsNav) over the window as the home is: Perfil (photo, name, @, public profile),
+  Como você entra, Agents (connected grants, check to remove), Agents na nuvem (in the browser, as the picker's
+  "Nuvem"), Este aparelho (Notificações, Tema automatic / light / dark kept in eframe storage `theme`, Idioma PT / EN
+  kept in `lang`; `DECO_THEME` overrides the theme for the run) and Conta (read receipts, Aprovar tudo, via, Salas
+  arquivadas, Sair, Sair de tudo). The web's Face ID lock has no desktop counterpart. `DECO_SETTINGS=1` opens it. The "Salas com novidades" demo is only `DECO_NATIVE_APP=rooms-news`.
   The update card (web UpdateRow, "Nova versão · Clique pra atualizar") sits first in the foot everywhere: a room's, a
   DM's, the home's (panels.rs `home_foot`: the card over you, 50 pt more) and the sidebar with no room open (the home's
   foot); same look and same click (the core's update line, tray.rs `update_item`).
@@ -644,7 +648,7 @@ In this repo:
   the state a room opens with and lines older than 2 min are baselines, not news. Banners: UNUserNotificationCenter
   (`src/mac.rs`; crate objc2-user-notifications, needs the .app's bundle id: `cargo run` chimes instead), permission asked
   on the first banner, a newer banner of the same room+thread replaces the older; a click brings the app forward on that
-  room and thread. Preferences under Tema in the account menu (Banners / Som / Número no Dock) and per room on the rail's
+  room and thread. Preferences in Configurações → Este aparelho (Banners / Som / Número no Dock) and per room on the rail's
   right click (Silenciar notificações: no banner, no sound; its waits still count), in eframe storage `notify`. Runs in
   `App::logic`, which eframe also calls while the window is minimized or covered (no `ui` pass then). Off in scripted runs.
 - `src/tray.rs`: the menu bar icon; this app IS the deco.chat app (`.github/workflows/release.yml` builds it into
@@ -1064,7 +1068,8 @@ HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 DECO_PROBE=traffic_lights cargo run  # macOS: resize, zoom,
 #   unzoom, move; the traffic lights must stay at x 8 / 29 / 50 between frames (no account, no room)
 DECO_PROBE=messages_scroll_left|messages_scroll_right <scripted env> cargo run  # the wheel over the chat's side gutters scrolls it (its ScrollArea spans the panel)
-DECO_SKELETON=1 DECO_THEME_MENU=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken), Tema held open
+DECO_SKELETON=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken)
+DECO_SETTINGS=1 <live env> DECO_SCREENSHOT=/tmp/x.png cargo run  # Configurações (your row's page), read live
 DECO_DS_GALLERY=1 DECO_THEME=dark DECO_SCREENSHOT=/tmp/ds.png cargo run  # the design system: tokens, radius, type, spacing, tooltip (1440×900)
 DECO_DS_GALLERY=components DECO_SCREENSHOT=/tmp/c.png cargo run  # the primitives: button, icon button, menu, context menu, popover, input, textarea, dialog
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_NOTIFY_DEMO=1 "target/deco.chat.app/Contents/MacOS/deco-chat-desktop"  # sample waits: Dock badge 3, two banners; prints both at 5 s (no account touched)

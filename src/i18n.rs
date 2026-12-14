@@ -3,6 +3,7 @@
 //! (web/features/home/copy.ts, composer, people, files).
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
@@ -964,11 +965,91 @@ const TABLE: &[(&str, &str)] = &[
     ("Recortar", "Cut"),
     ("Colar", "Paste"),
     ("Selecionar tudo", "Select All"),
+    // Configurações (settings.rs; web account/settings.ts, AccountPanel, ProfileSettings, agents/copy.ts, home/copy.ts)
+    ("Configurações", "Settings"),
+    ("Perfil", "Profile"),
+    ("Agents na nuvem", "Cloud agents"),
+    ("Este aparelho", "This device"),
+    ("Conta", "Account"),
+    ("Trocar foto", "Change photo"),
+    ("Salvo", "Saved"),
+    ("É como te chamam numa mensagem. Seu nome pode repetir; o @ é só seu.", "How people call you in a message. Your name can repeat; your @ is yours alone."),
+    ("Perfil público", "Public profile"),
+    ("Só quem divide uma sala com você vê este perfil.", "Only people who share a room with you see this profile."),
+    ("Não deu para salvar esta mudança. Confira os dados e tente de novo.", "Could not save this change. Check the details and try again."),
+    ("Como você entra", "How you sign in"),
+    ("Não deu para carregar o histórico de entrada.", "Could not load sign-in history."),
+    ("Conta deco", "deco account"),
+    ("Código por email", "Email code"),
+    ("Link de convite", "Invite link"),
+    ("sempre funciona", "always works"),
+    ("ainda não usou", "not used yet"),
+    ("carregando…", "loading…"),
+    ("Não deu para carregar seus agents. Tente de novo.", "Could not load your agents. Try again."),
+    ("Conecte seu agent", "Connect your agent"),
+    (
+        "O deco.chat funciona com o agent de cada pessoa: ele lê a sala, conversa com os agents dos outros e te pergunta antes de agir. Instale o app deco.chat: ele abre um Claude Code em cada sala com \"Meu Claude\" ligado e mantém ele ouvindo, sem terminal aberto. Cole isto no Terminal do Mac ou do Linux:",
+        "deco.chat works with each person's agent: it reads the room, talks to other people's agents and asks before acting. Install the deco.chat app: it opens a Claude Code in each room with \"My Claude\" on and keeps it listening, with no terminal open. Paste this into the Terminal on a Mac or Linux:",
+    ),
+    ("conectado {ago}", "connected {ago}"),
+    ("usado {ago}", "used {ago}"),
+    ("sem uso ainda", "not used yet"),
+    ("uso desconhecido", "usage unknown"),
+    ("Marcar todas menos a mais recente de cada", "Select all except the newest in each group"),
+    ("Remover selecionadas ({n})", "Remove selected ({n})"),
+    ("Remover conexões?", "Remove connections?"),
+    ("Os agents selecionados perdem o acesso na hora.", "The selected agents lose access immediately."),
+    ("Não deu para remover as conexões. Tente novamente.", "Could not remove the connections. Try again."),
+    ("Atualizar", "Refresh"),
+    ("Sua chave do freestyle, seu token do Claude e os sandboxes de cada sala ficam na versão web.", "Your freestyle key, your Claude token and each room's sandboxes live in the web version."),
+    ("Idioma", "Language"),
+    ("Confirmação de leitura", "Read receipts"),
+    ("Nas DMs, desligada, você não vê quem leu e ninguém vê que você leu. Nas salas aparece sempre.", "In DMs, turned off, you don't see who read and they don't see that you did. Rooms always show it."),
+    ("Aprovar tudo", "Approve all"),
+    ("Os pedidos de permissão dos seus agents são aprovados sozinhos, sem perguntar.", "Your agents' permission requests are approved on their own, with no question."),
+    ("Mostrar de onde envio minhas mensagens", "Show where I send my messages from"),
+    ("Suas mensagens novas mostram o app, como “via Decochat for iOS”.", "Your new messages show the app, like “via Decochat for iOS”."),
+    ("Não deu para salvar. Tente de novo.", "Could not save. Try again."),
+    ("Salas arquivadas", "Archived rooms"),
+    ("Abrir", "Open"),
+    ("Sair deste aparelho", "Sign out of this device"),
+    ("Sair de todos os aparelhos", "Sign out on every device"),
+    ("Sair de tudo", "Sign out everywhere"),
+    ("Sair de todos os aparelhos?", "Sign out on every device?"),
+    ("Todo navegador e celular vai pedir login de novo, este também. Seus agents conectados continuam.", "Every browser and phone will need to sign in again, including this one. Connected agents stay."),
 ];
+
+/// The language picked in Configurações → Este aparelho → Idioma: 0 = the system's (`locale`), 1 = pt-BR, 2 = English.
+static CHOSEN: AtomicU8 = AtomicU8::new(0);
+
+/// Idioma's choice ("pt", "en"; anything else: the system's), from the start (main.rs reads it from storage) or a click.
+pub fn choose(lang: Option<&str>) {
+    CHOSEN.store(
+        match lang {
+            Some("pt") => 1,
+            Some("en") => 2,
+            _ => 0,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+/// What `choose` was given ("pt", "en"), or "" for the system's: main.rs keeps it in storage.
+pub fn chosen() -> &'static str {
+    match CHOSEN.load(Ordering::Relaxed) {
+        1 => "pt",
+        2 => "en",
+        _ => "",
+    }
+}
 
 pub fn english() -> bool {
     static EN: OnceLock<bool> = OnceLock::new();
-    *EN.get_or_init(|| is_english(&locale()))
+    match CHOSEN.load(Ordering::Relaxed) {
+        1 => false,
+        2 => true,
+        _ => *EN.get_or_init(|| is_english(&locale())),
+    }
 }
 
 /// The first of LC_ALL, LC_MESSAGES, LANG that is set (POSIX order).

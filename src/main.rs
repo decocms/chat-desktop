@@ -74,6 +74,7 @@ mod probe;
 mod rail;
 mod room_menu;
 mod rooms;
+mod settings;
 mod skeleton;
 mod theme;
 mod thread_menu;
@@ -591,6 +592,8 @@ struct Cache {
 }
 
 const THEME_KEY: &str = "theme";
+/// Configurações → Idioma: "pt", "en", or "" for the system's (i18n::chosen).
+const LANG_KEY: &str = "lang";
 /// The home's last visit, ms (web `vb:home-visit`).
 const HOME_VISIT_KEY: &str = "home_visit";
 /// "1" while the room sidebar is closed (the top bar's ◧ or ⌘\): a choice of this computer, like the theme.
@@ -934,6 +937,8 @@ struct App {
     browser_was_active: bool,
     /// Rooms' calls and the app's own (call_ui.rs, call/).
     calls: call_ui::Calls,
+    /// Configurações, opened from your row at a sidebar's foot (settings.rs).
+    settings: settings::Settings,
 }
 
 enum DocApp {
@@ -1065,6 +1070,8 @@ impl App {
         let kept = || cc.storage.filter(|_| cache_on() && !signed_out);
         let cache: Cache = kept().and_then(|s| eframe::get_value(s, CACHE_KEY)).unwrap_or_default();
         let saved = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(THEME_KEY)).unwrap_or_else(|| "auto".into());
+        // Configurações → Idioma, this device's like the theme (none: the system's)
+        i18n::choose(cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(LANG_KEY)).as_deref());
         let sidebar_closed = std::env::var("DECO_SIDEBAR").map(|v| v == "closed").unwrap_or_else(|_| cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(SIDEBAR_KEY)).is_some_and(|v| v == "1"));
         // the home's last visit (its "new" dots); `DECO_HOME_VISIT=<minutes ago>` sets it for a scripted run
         let home_visit = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(HOME_VISIT_KEY)).and_then(|v| v.parse::<f64>().ok()).or_else(|| {
@@ -1229,6 +1236,7 @@ impl App {
             browser_auto: None,
             browser_was_active: false,
             calls: call_ui::Calls::new(),
+            settings: Default::default(),
         };
         #[cfg(target_os = "macos")]
         mac::watch_reopen(&cc.egui_ctx);
@@ -1245,6 +1253,9 @@ impl App {
         app.apply_levels(); // the cached rail draws with its levels too
         if std::env::var_os("DECO_HOME").is_some() || std::env::var_os("DECO_INBOX_DEMO").is_some() {
             app.nav.home = true;
+        }
+        if std::env::var_os("DECO_SETTINGS").is_some() {
+            app.open_settings();
         }
         if std::env::var_os("DECO_INBOX_DEMO").is_some() {
             app.inbox.demo = true;
@@ -1339,6 +1350,7 @@ impl App {
             self.visit(from);
         }
         self.nav.home = false;
+        self.settings.open = false; // a room or a DM from the rail: off the settings page, as a web link
         if self.room_id.as_deref() != Some(id) {
             if let Some(old) = self.room_id.take() {
                 self.room_views.insert(old.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
@@ -1560,11 +1572,13 @@ impl App {
             self.inbox.pick();
         }
         self.nav.home = true;
+        self.settings.open = false;
         self.tx.send(Cmd::Home(true)).ok();
     }
 
     /// Off the home, back to the room under it: a step back can undo.
     pub(crate) fn leave_home(&mut self) {
+        self.settings.open = false;
         if self.nav.home {
             self.visit(None);
             self.nav.home = false;
@@ -3462,6 +3476,7 @@ impl eframe::App for App {
             eframe::set_value(storage, onboarding::KEY, &self.onb.seen);
             // the device's, not the account's (a sign-out keeps it, as the theme)
             storage.set_string(folders::WIDE_KEY, if self.rail_ui.wide { "1" } else { "0" }.into());
+            storage.set_string(LANG_KEY, i18n::chosen().into());
         }
         // `logout` ran (now, or before this launch): its account's rail, order and rooms go and aren't written back
         if let Some(who) = rooms::signed_out() {
@@ -3890,6 +3905,7 @@ impl App {
         self.confirms(&ctx, &p);
         self.history_dialog(&ctx, &p);
         self.home_over(&ctx, surface, &p);
+        self.settings_over(&ctx, surface, &p);
         self.overlays(&ctx, &p);
         self.ring_card(&ctx, &p);
         // the large file viewer / image stage, then every file webview where this frame drew it
@@ -4711,7 +4727,10 @@ impl App {
                     let update = self.foot_update();
                     if update.is_some() || self.foot_cards_height() > 0.0 {
                         let foot = panels::home_foot_rect(l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
-                        let row = panels::home_foot(ui, foot, "update_row", &self.me, update.as_ref(), p);
+                        let (row, account) = panels::home_foot(ui, foot, "update_row", &self.me, update.as_ref(), p);
+                        if account {
+                            self.open_settings();
+                        }
                         self.foot_cards(ui, foot.left(), foot.right(), foot.top() + panels::update_space(update.as_ref()), p);
                         if let Some((rect, clicked)) = row {
                             self.hits.insert("update_row".into(), rect);
@@ -5440,47 +5459,10 @@ impl App {
         let g = ui.fonts_mut(|f| f.layout_job(job));
         ui.painter().galley(pos2(c.x + 24.0, you.center().y - 8.0 - g.size().y / 2.0), g, p.foreground);
         ui.painter().text(pos2(c.x + 24.0, you.center().y + 9.0), egui::Align2::LEFT_CENTER, i18n::tr(status), ds::meta(), p.muted_fg);
-        self.theme_menu(&resp, p);
-    }
-
-    /// The web's Tema (Settings → Dispositivo): automatic (the system's), light, dark, a segmented row of icons.
-    /// `DECO_THEME_MENU=1` holds it open (screenshots).
-    fn theme_menu(&mut self, resp: &egui::Response, p: &Palette) {
-        let held = std::env::var_os("DECO_THEME_MENU").is_some();
+        // as the web's AccountRow: your settings page (Tema and Notificações are in it, under Este aparelho)
         if resp.clicked() {
-            self.notify.recheck(); // the banners' permission, for its help under Banners
+            self.open_settings();
         }
-        ds::menu::Dropdown::new(resp).width(240.0).open(held).show(|m| {
-            let ui = &mut *m.ui;
-            ui.spacing_mut().item_spacing = vec2(8.0, 3.0);
-            Frame::new().inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| ui.horizontal(|ui| {
-                ui.label(RichText::new(i18n::tr("Tema")).color(p.foreground));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    Frame::new().fill(p.muted).corner_radius(radius::MD).inner_margin(Margin::same(2)).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        // right to left: dark, light, automatic
-                        for (value, icon, tip) in [("dark", Icon::Moon, "Tema escuro"), ("light", Icon::Sun, "Tema claro"), ("auto", Icon::Contrast, "Tema automático (do sistema)")] {
-                            let (r, b) = ui.allocate_exact_size(vec2(32.0, 26.0), Sense::click());
-                            let on = self.theme == value;
-                            if on {
-                                ui.painter().rect(r, radius::SM, p.background, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
-                            } else if b.hovered() {
-                                ui.painter().rect_filled(r, radius::SM, p.sidebar_accent);
-                            }
-                            icons::paint(ui.painter(), r, icon, 16.0, if on || b.hovered() { p.foreground } else { p.muted_fg });
-                            self.hits.insert(format!("theme_{value}"), r);
-                            if b.ds_tooltip(i18n::tr(tip)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
-                                self.theme = value.to_string();
-                                set_theme(ui.ctx(), value);
-                            }
-                        }
-                    });
-                });
-            }));
-            if Frame::new().inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| self.notify.prefs_ui(ui, p, &mut self.hits)).inner {
-                self.apply_levels();
-            }
-        });
     }
 
     /// The open room is a DM: the other person's email (yours in your own DM).
