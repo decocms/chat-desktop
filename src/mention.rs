@@ -307,6 +307,69 @@ fn profile(ctx: &Context, email: &str) -> Option<Option<Profile>> {
     stale
 }
 
+/// What a bot's card says about it (web profile/botInfo.ts): its creator's display name (never an email) and when.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BotInfo {
+    pub by: Option<String>,
+    pub at: i64,
+}
+
+/// The room's bots list (`GET /api/books/<room>/bots`, decocms/chat#1223 `created_by_name`) as bot id → BotInfo.
+pub fn parse_bots(v: &Value) -> HashMap<String, BotInfo> {
+    v["bots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| {
+            let by = b["created_by_name"].as_str().map(str::trim).filter(|n| !n.is_empty()).map(String::from);
+            Some((b["id"].as_str()?.to_string(), BotInfo { by, at: b["created_at"].as_f64()? as i64 }))
+        })
+        .collect()
+}
+
+enum BotsSlot {
+    Fetching,
+    Ready(HashMap<String, BotInfo>, Instant),
+}
+
+static BOTS: LazyLock<Mutex<HashMap<String, BotsSlot>>> = LazyLock::new(Default::default);
+
+/// A channel bot's BotInfo in `room` once the room's bots list is here (asked once a minute at most, as `profile`).
+fn bot_info(ctx: &Context, room: &str, owner: &str) -> Option<BotInfo> {
+    let id = owner.strip_prefix("bot-")?.strip_suffix("@channel.invalid")?.to_string();
+    if room.is_empty() {
+        return None;
+    }
+    let mut g = BOTS.lock().unwrap_or_else(|e| e.into_inner());
+    match g.get(room) {
+        Some(BotsSlot::Ready(m, at)) if at.elapsed() < Duration::from_secs(60) => return m.get(&id).cloned(),
+        Some(BotsSlot::Fetching) => return None,
+        _ => {}
+    }
+    let stale = match g.insert(room.to_string(), BotsSlot::Fetching) {
+        Some(BotsSlot::Ready(m, _)) => m.get(&id).cloned(),
+        _ => None,
+    };
+    let (room, ctx) = (room.to_string(), ctx.clone());
+    std::thread::spawn(move || {
+        let path = format!("/api/books/{}/bots", crate::person::url_encode(&room));
+        let got = crate::person::saved(&crate::jobs::origin(), |p| p.get(&path)).ok().map(|v| parse_bots(&v)).unwrap_or_default();
+        BOTS.lock().unwrap_or_else(|e| e.into_inner()).insert(room, BotsSlot::Ready(got, Instant::now()));
+        ctx.request_repaint();
+    });
+    stale
+}
+
+/// "14 de dez. de 2026" / "Dec 14, 2026" (the web's Intl dateStyle medium), in local time.
+pub fn created_on(ms: i64, en: bool) -> String {
+    use chrono::{Datelike, TimeZone};
+    let Some(d) = chrono::Local.timestamp_millis_opt(ms).single() else { return String::new() };
+    const EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const PT: [&str; 12] = ["jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."];
+    let m = d.month0() as usize;
+    if en { format!("{} {}, {}", EN[m], d.day(), d.year()) } else { format!("{} de {} de {}", d.day(), PT[m], d.year()) }
+}
+
 // ---- when the card is open (CardPopover.svelte, #966) ----
 
 /// Which chip's card is open (one at a time), after this frame: a click on a chip toggles its card (another chip's
@@ -542,6 +605,18 @@ fn bot_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
     let pill = Rect::from_center_size(pos2(inner.center().x, y + 24.0 + 4.0 + 7.0), vec2(g.size().x + 12.0, 14.0));
     painter.rect_filled(pill, 7.0, c.brand_purple_text);
     painter.galley(pos2(pill.left() + 6.0, pill.center().y - g.size().y / 2.0), g, c.background);
+    // who made it and when (web AgentCard data-bot-info): a row in the card's row style, then a muted line
+    let Some(info) = bot_info(ui.ctx(), &crate::md::open_room(), owner) else { return };
+    let mut y = pill.bottom() + 12.0;
+    if let Some(by) = &info.by {
+        let t = fit(ui, &trf("Criado por {who}", &[("who", by)]), 12.0, weight::REGULAR, holo::FOREGROUND, inner.width() - 16.0);
+        let row = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), t.size().y + 12.0));
+        painter.rect_filled(row, 8.0, holo::LINE);
+        painter.galley(pos2(row.left() + 8.0, row.center().y - t.size().y / 2.0), t.clone(), holo::FOREGROUND);
+        y = row.bottom() + 6.0;
+    }
+    let on = text(ui, trf("Criado em {date}", &[("date", &created_on(info.at, english()))]), 11.0, weight::REGULAR, holo::MUTED);
+    painter.galley(pos2(inner.left() + 2.0, y), on, holo::MUTED);
 }
 
 /// AgentCard: its mark, `@<handle>-<name>`, its kind, and "de @handle" with its person's face at the foot.
@@ -598,6 +673,18 @@ mod tests {
         assert_eq!(bot_picture("", bot), None);
         assert_eq!(bot_picture("r1", "ana@x"), None);
         assert_eq!(bot_picture("r1", "hook-0123456789abcdef@webhook.invalid"), None);
+        // its card's "Criado por" / "Criado em" (decocms/chat#1223): a display name only, else nothing
+        let bots = parse_bots(&json!({"bots": [
+            {"id": "b139a2252ca7c314", "created_by": "ana@x", "created_by_name": "Ana", "created_at": 1_797_259_970_000.0},
+            {"id": "0123456789abcdef", "created_by": "bia@x", "created_at": 1_797_259_970_000.0},
+            {"id": "fedcba9876543210", "created_by": "c@x", "created_by_name": "  ", "created_at": 1_797_259_970_000.0}
+        ]}));
+        assert_eq!(bots["b139a2252ca7c314"], BotInfo { by: Some("Ana".into()), at: 1_797_259_970_000 });
+        assert_eq!(bots["0123456789abcdef"].by, None, "an older server: no name, never the email");
+        assert_eq!(bots["fedcba9876543210"].by, None);
+        let noon = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 12, 14, 12, 0, 0).unwrap().timestamp_millis();
+        assert_eq!(created_on(noon, true), "Dec 14, 2026");
+        assert_eq!(created_on(noon, false), "14 de dez. de 2026");
     }
 
     #[test]

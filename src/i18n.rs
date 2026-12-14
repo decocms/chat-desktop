@@ -407,6 +407,9 @@ const TABLE: &[(&str, &str)] = &[
     // room writes (actions.rs)
     ("Claude de {who}", "{who}'s Claude"),
     ("{via} de {who}", "{who}'s {via}"),
+    // a bot's card (mention.rs bot_card, web AgentCard data-bot-info)
+    ("Criado por {who}", "Created by {who}"),
+    ("Criado em {date}", "Created on {date}"),
     // the chat's footer, "Visto por", who works, a thread's end and its deploy (web chat/MessageFooter, Chat.svelte)
     ("{who} espera você no terminal", "{who} is waiting for you in the terminal"),
     ("{who} está fazendo isso", "{who} is on it"),
