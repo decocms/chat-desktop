@@ -1486,7 +1486,8 @@ impl App {
             self.link_file = Some((f, Instant::now()));
         }
         if t.doc {
-            self.show_doc = true;
+            // a bare `#doc` in a message or card (no thread) is the room's doc (the web's card LinkButton contract)
+            self.show_linked_doc(t.thread.is_none());
         }
         match t.app {
             Some((c, Some(tool))) if c == "room" => self.open_app(&tool),
@@ -1494,6 +1495,15 @@ impl App {
             // ponytail: a connection without a tool (the web opens its pane); the desktop has no such pane yet
             Some((_, None)) | None => {}
         }
+    }
+
+    /// A doc link: the pane shows the doc it names (the room's, else the open thread's own), whatever it showed
+    /// (another pane, an app, Decisões or the other doc). Only `show_doc` left any of them up, so the click did nothing.
+    fn show_linked_doc(&mut self, room_doc: bool) {
+        self.show_doc = true;
+        (self.nav.side, self.app, self.native) = (None, None, None);
+        self.doc.room_doc_in = if room_doc { self.current_epic().map(|e| e.id.clone()) } else { None };
+        self.doc.decisions = false;
     }
 
     /// A `#f<id>` link's file in the viewer, once the open room's messages show it.
@@ -1610,10 +1620,10 @@ impl App {
             self.card_link_in(url, Some((room.to_string(), None)));
         } else if let Some(e) = url.strip_prefix("#doc:") {
             self.open_room_at(room, e);
-            self.show_doc = true;
+            self.show_linked_doc(false);
         } else if url == "#doc" {
             self.open_room_at(room, "main");
-            self.show_doc = true;
+            self.show_linked_doc(true);
         } else if matches!(links::route(url, &jobs::origin(), Some(room)), Some(links::Route::Room(t)) if t.app.as_ref().is_some_and(|(c, tool)| c == "room" && tool.is_some())) {
             // `#app:room/<name>` (links.rs reads it as the web's router)
             self.open_room_at(room, "main");
