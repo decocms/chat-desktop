@@ -1486,7 +1486,11 @@ impl App {
             self.link_file = Some((f, Instant::now()));
         }
         if t.doc {
+            // the doc the link names, whatever the pane showed: not another pane, an app, Decisões or ⋯ → Doc da sala
+            // (the click on `#doc:<thread>` did nothing while the pane was already open on one of them)
             self.show_doc = true;
+            (self.nav.side, self.app, self.native) = (None, None, None);
+            (self.doc.room_doc_in, self.doc.decisions) = (None, false);
         }
         match t.app {
             Some((c, Some(tool))) if c == "room" => self.open_app(&tool),
