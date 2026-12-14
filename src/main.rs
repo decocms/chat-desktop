@@ -608,6 +608,7 @@ pub(crate) struct RoomCtx {
     cards: HashMap<i64, (serde_json::Value, NativeApp)>,
     pub(crate) jump: Option<jump::Jump>,
     flash: Option<jump::Flash>,
+    landing: Option<jump::Landing>,
     anchor: Option<jump::Anchor>,
     started: Option<jump::Started>,
     undo_to: Option<(i64, Instant)>,
@@ -781,6 +782,8 @@ struct App {
     jump: Option<jump::Jump>,
     /// The row highlighted after a jump (jump.rs Flash: in, hold, out).
     flash: Option<jump::Flash>,
+    /// A jump that found its message, while the list settles around it (jump.rs Landing).
+    landing: Option<jump::Landing>,
     /// The message list's first message and its offset last frame: older pages come in above without moving you.
     anchor: Option<jump::Anchor>,
     /// The thread you just started from a main-room message: its origin card offers "Desfazer" for 5 s.
@@ -1096,6 +1099,7 @@ impl App {
             link_file: None,
             jump: None,
             flash: None,
+            landing: None,
             anchor: None,
             started: None,
             undo_to: None,
@@ -1331,7 +1335,7 @@ impl App {
         self.forget_room_messages();
         self.forget_room_files();
         // and a jump or its highlight: ids restart in each room, so either would land on another message there
-        (self.jump, self.flash, self.anchor) = (None, None, None);
+        (self.jump, self.flash, self.landing, self.anchor) = (None, None, None, None);
         if let Some(old) = self.room.take() {
             self.cache.put(old, true);
         }
@@ -1555,6 +1559,7 @@ impl App {
         swap(&mut self.cards, &mut c.cards);
         swap(&mut self.jump, &mut c.jump);
         swap(&mut self.flash, &mut c.flash);
+        swap(&mut self.landing, &mut c.landing);
         swap(&mut self.anchor, &mut c.anchor);
         swap(&mut self.started, &mut c.started);
         swap(&mut self.undo_to, &mut c.undo_to);
@@ -3658,6 +3663,8 @@ impl App {
                 mac::lights_probe();
             }
         }
+        // Esc with a file (or the doc) expanded closes it before anything else drawn this frame sees the key
+        self.esc_expanded(&ctx);
         self.rail(ui, &p);
         // The room is a rounded card on the chrome colour, 7 px from the top and 6 from the right and bottom (web).
         let full = ui.available_rect_before_wrap();
@@ -4071,6 +4078,11 @@ impl App {
                     // the list's third row: its room and thread are where "Abrir na sala" must land
                     p.want = inbox_order.get(2).map(|c| format!("{:?}", c.target()));
                 }
+                if p.name.starts_with("esc_") && p.name.ends_with("_keeps_reply") {
+                    // a draft and a reply in the composer: Esc on the expanded file must leave both
+                    self.draft = "rascunho".into();
+                    self.acts.reply = self.room.as_ref().and_then(|r| r.messages.last()).map(|m| m.id);
+                }
                 if p.name == "quote_jump" {
                     // the newest reply's quote (the one drawn last, `quote_line`): its message is where it must land
                     p.want = self.room.as_ref().and_then(|r| r.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == thread).filter_map(|m| m.reply_to).next_back()).map(|id| id.to_string());
@@ -4247,7 +4259,19 @@ impl App {
                 if lit.is_none() && (self.jump.is_some() || self.notice.is_none()) && self.frames_loaded <= 1500 {
                     return;
                 }
-                (lit.is_some() && lit == p.want, format!("highlighted {lit:?}, want {:?}, notice {:?}", p.want, self.notice.as_ref().map(|n| &n.0)))
+                // and once the list settled, the message is where it landed: in the middle (or as close as the scroll
+                // goes), not sent back down to the newest line by the scroll's own animation
+                if lit.is_some() && self.landing.is_some() && self.frames_loaded <= 1500 {
+                    return;
+                }
+                let (row, list) = (self.hits.get("flash").copied(), self.hits.get("messages").copied());
+                let off = row.zip(list).map(|(r, l)| r.center().y - l.center().y);
+                let edge = self.msg_scroll <= 0.5 || self.msg_at_bottom;
+                let landed = off.is_some_and(|o| o.abs() <= jump::CENTER_SLACK || edge) && row.zip(list).is_some_and(|(r, l)| l.intersects(r));
+                (
+                    lit.is_some() && lit == p.want && landed,
+                    format!("highlighted {lit:?}, want {:?}, off the middle {off:?}, notice {:?}", p.want, self.notice.as_ref().map(|n| &n.0)),
+                )
             }
             // actions.rs: the owner's ⋯ "Ver histórico": the dialog is up and the room sent that message's versions
             "message_history" => {
@@ -4319,7 +4343,7 @@ impl App {
             }
             // now: the Undo toast lasts 5 s, a notice 2.4 s, a highlight 1.8; a scripted state is the one its last
             // step left
-            if p.name.starts_with("home_inbox") || p.name.ends_with("_jump") || p.name == "write_thread_start" || p.name.ends_with("steps") {
+            if p.name.starts_with("home_inbox") || p.name.ends_with("_jump") || p.name.ends_with("_keeps_reply") || p.name == "write_thread_start" || p.name.ends_with("steps") {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             return; // DECO_PROBE + DECO_SCREENSHOT: a picture of the state after the script instead of the verdict
@@ -5882,9 +5906,7 @@ impl App {
                     });
                 });
                 ui.separator();
-                if self.nav.full && !self.keys_elsewhere(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    self.nav.full = false;
-                }
+                // Esc leaves full screen: App::esc_expanded, at the frame's top
                 if close {
                     self.app = None; // dropping the WebView removes it from the window
                     return;
@@ -6006,7 +6028,18 @@ impl App {
                 // each row's top and day, and the day dividers' boxes, for the floating day pill
                 let mut day_rows: Vec<(f32, chrono::NaiveDate)> = Vec::new();
                 let mut dividers: Vec<egui::Rect> = Vec::new();
-                let jumping = reveal.is_some() || self.to_bottom;
+                // a jump that found its message keeps it in the middle while the list settles; a scroll of yours ends it
+                let list = ui.max_rect();
+                let yours = ui.input(|i| {
+                    i.smooth_scroll_delta.y != 0.0
+                        || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. }))
+                        || (i.pointer.primary_down() && i.pointer.interact_pos().is_some_and(|q| list.contains(q)))
+                });
+                if yours || self.to_bottom || self.landing.as_ref().is_some_and(|l| !l.holds(&anchor_key, Instant::now())) {
+                    self.landing = None;
+                }
+                let landing = self.landing.as_ref().map(|l| l.id).filter(|_| reveal.is_none());
+                let jumping = reveal.is_some() || landing.is_some() || self.to_bottom;
                 let mut revealed = false;
                 let mut area = egui::ScrollArea::vertical()
                     .id_salt("messages")
@@ -6200,6 +6233,10 @@ impl App {
                                 // nearest scroll (the web's block "nearest"); anything else centred
                                 ui.scroll_to_rect(r, if self.editing(m.id) { None } else { Some(egui::Align::Center) });
                                 revealed = true;
+                            } else if landing.is_some_and(&holds) {
+                                // settling: aimed at the middle again from where the row is this frame (a scroll still
+                                // under way goes on to the new place; one that arrived moves only if the row did)
+                                ui.scroll_to_rect(r, if self.editing(m.id) { None } else { Some(egui::Align::Center) });
                             }
                             skip_to = i + span.len();
                             prev = Some(span[span.len() - 1].m());
@@ -6302,7 +6339,7 @@ impl App {
                         ui.ctx().request_discard("messages: older ones came in above");
                         ui.ctx().request_repaint();
                     }
-                    self.anchor = Some(jump::Anchor { key: anchor_key, id, y });
+                    self.anchor = Some(jump::Anchor { key: anchor_key.clone(), id, y });
                 }
                 if let Some((thread, before)) = live_ui::wants_older(ui.ctx(), &room, &view_epic, older_near) {
                     let cmd = if self.elsewhere { Cmd::WorkOlder { thread, before } } else { Cmd::Older { thread, before } };
@@ -6345,13 +6382,21 @@ impl App {
                     // the edit box (↑ from the composer) is scrolled to, not lit
                     let lit = reveal.filter(|id| !self.editing(*id));
                     self.flash = lit.map(|id| jump::Flash::start(self.flash.as_ref(), id, now, ds::motion::reduce_motion())).or(self.flash);
+                    self.landing = reveal.map(|id| jump::Landing::new(id, anchor_key.clone(), now));
                     self.jump = None;
                 }
                 // stick_to_bottom follows content that grows, not a viewport that shrinks (the doc pane and the composer
                 // taking their place after the first frame) nor a discarded pass (egui keeps its scroll state): a list
                 // that was at its newest line and isn't now, with no scroll or jump of the person's, goes back there
                 let at_end = out.state.offset.y >= out.content_size.y - out.inner_rect.height() - 4.0;
-                if self.msg_at_bottom && !at_end && !theirs {
+                if revealed || self.landing.is_some() {
+                    // a jump's scroll animates from the newest line over the next frames: this frame's offset is still
+                    // the old one, and "it was at the end and isn't now" would send the list back down mid-way
+                    self.msg_at_bottom = false;
+                    if self.landing.is_some() {
+                        ui.ctx().request_repaint(); // the settle runs on frames, even with nothing else moving
+                    }
+                } else if self.msg_at_bottom && !at_end && !theirs {
                     self.to_bottom = true;
                     ui.ctx().request_repaint();
                 } else {

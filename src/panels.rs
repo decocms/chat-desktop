@@ -127,6 +127,8 @@ pub struct Nav {
     pub full: bool,
     /// The bench's file_full: the viewer was full screen at some point.
     pub(crate) was_full: bool,
+    /// The bench's esc_stage_keeps_reply: the large viewer or the image stage was open at some point.
+    pub(crate) was_big: bool,
     /// What a write would have sent, when the bench's probe swallows it.
     pub swallowed: Option<String>,
     /// The group just made from "Nova mensagem": listed from its chips until /api/me has it (main.rs Ev::Dms).
@@ -170,6 +172,7 @@ impl Nav {
             unplayable: HashSet::new(),
             full: false,
             was_full: false,
+            was_big: false,
             swallowed: None,
             made_group: None,
             probe_frames: 0,
@@ -2454,6 +2457,14 @@ impl App {
             }
             // full after the click, beside again after Esc: the steps record it
             "file_full" => out(matches!(self.nav.side, Some(Side::File(_))) && !self.nav.full && self.nav.was_full, format!("was full {}, full {}", self.nav.was_full, self.nav.full)),
+            // Esc with a file expanded closes it and only it: the reply above the composer and the draft stay
+            // (the probe starts with both: main.rs run_probe)
+            "esc_full_keeps_reply" | "esc_stage_keeps_reply" => {
+                let was = if name == "esc_full_keeps_reply" { self.nav.was_full } else { self.nav.was_big };
+                let closed = !self.nav.full && self.nav.viewer.big.is_none();
+                let kept = self.acts.reply.is_some() && self.draft == "rascunho";
+                out(was && closed && kept, format!("was open {was}, closed {closed}, reply {:?}, draft {:?}", self.acts.reply, self.draft))
+            }
             // an HTML page reads beside the chat, drawn by its sandboxed webview (Linux: in the browser)
             "file_html" => {
                 let open = matches!(&self.nav.side, Some(Side::File(f)) if f["name"] == "pagina.html");
