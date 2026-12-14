@@ -6450,7 +6450,7 @@ impl App {
                             if let (true, Some(m), Some(age @ 0..180)) = (e.status != "done", last, age) {
                                 let via = m.from_agent.clone().unwrap_or_default();
                                 let (name, email) = person(&m.from);
-                                let label = i18n::trf("{via} de {who}", &[("via", agent_base(&via)), ("who", &name)]);
+                                let label = mention::agent_of_person(agent_base(&via), &email, &name);
                                 working_banner(ui, &[live_ui::Worker { kind: via, label, email, epic: None }], row_w, p, &mut self.hits);
                                 ui.ctx().request_repaint_after(Duration::from_secs((180 - age) as u64));
                             }
@@ -6724,7 +6724,7 @@ impl App {
             }
             notices::Kind::Deploy => {
                 let (title, changes) = notices::deploy_parts(m).unwrap_or_default();
-                let (name, _) = person(&m.from);
+                let (name, email) = person(&m.from);
                 let mut rest = String::new();
                 let bold = if n > 1 {
                     rest.push_str(&format!(" · {title}"));
@@ -6735,7 +6735,7 @@ impl App {
                 if n == 1 && changes > 0 {
                     rest.push_str(&format!(" · {}", if changes == 1 { i18n::tr("1 mudança").to_string() } else { i18n::trf("{n} mudanças", &[("n", &changes.to_string())]) }));
                 }
-                let author = if m.by_agent { i18n::trf("{via} de {who}", &[("via", &m.via.clone().unwrap_or_else(|| agent_base(m.from_agent.as_deref().unwrap_or("")).to_string())), ("who", &name)]) } else { name };
+                let author = if m.by_agent { mention::agent_of_person(&m.via.clone().unwrap_or_else(|| agent_base(m.from_agent.as_deref().unwrap_or("")).to_string()), &email, &name) } else { name };
                 (bold, format!("{rest} · {author} · "))
             }
             _ => {
@@ -7657,7 +7657,8 @@ fn quote_line(ui: &mut egui::Ui, q: &serde_json::Value, row_w: f32, quiet: bool,
     let nw = n.size().x;
     painter.galley(pos2(x, y0 - n.size().y / 2.0), n, p.foreground);
     x += nw + 4.0;
-    let snippet: String = display_text(q["text"].as_str().unwrap_or("")).split_whitespace().collect::<Vec<_>>().join(" ");
+    // mention links as their @name (a bot's too), not their markdown
+    let snippet: String = md::plain_mentions(&display_text(q["text"].as_str().unwrap_or(""))).split_whitespace().collect::<Vec<_>>().join(" ");
     let mut job = egui::text::LayoutJob::simple_singleline(snippet, FontId::proportional(14.0), snippet_fg);
     job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - x - 12.0).max(10.0));
     let g = ui.fonts_mut(|f| f.layout_job(job));

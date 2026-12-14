@@ -240,7 +240,7 @@ const OPEN_DELAY: f64 = 0.12;
 pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: &Palette, hits: &mut Hits) -> f32 {
     let who = |name: &Option<String>, model: &str, email: &str| {
         let via = name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(model));
-        crate::i18n::trf("{via} de {who}", &[("via", &via), ("who", &live.name(email))])
+        crate::mention::agent_of_person(&via, email, &live.name(email))
     };
     let painter = ui.painter();
     let y = rect.center().y;
@@ -400,8 +400,12 @@ struct SeenRow {
     did: String,
 }
 
-/// "claude" and its person's part around it: " de ana" (pt), "ana's " (en).
-fn agent_name(via: String, person: &str) -> (String, String, String) {
+/// "claude" and its person's part around it: " de ana" (pt), "ana's " (en). A bot has no person part (`email`: its
+/// owner, mention::bot_owner).
+fn agent_name(via: String, email: &str, person: &str) -> (String, String, String) {
+    if crate::mention::bot_owner(email) {
+        return (String::new(), via, String::new());
+    }
     let whole = crate::i18n::trf("{via} de {who}", &[("via", "\u{0}"), ("who", person)]);
     let (before, after) = whole.split_once('\u{0}').unwrap_or(("", ""));
     (before.to_string(), via, after.to_string())
@@ -413,7 +417,7 @@ fn seen_rows(f: &Footer, live: &Extra) -> (Vec<SeenRow>, Vec<SeenRow>) {
         let (before, agent, after) = if r.person {
             (String::new(), live.name(&r.email), String::new())
         } else {
-            agent_name(r.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(&r.who)), &live.name(&r.email))
+            agent_name(r.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(&r.who)), &r.email, &live.name(&r.email))
         };
         SeenRow {
             email: r.email.clone(),
@@ -427,7 +431,7 @@ fn seen_rows(f: &Footer, live: &Extra) -> (Vec<SeenRow>, Vec<SeenRow>) {
     let people = f.readers.iter().filter(|(r, _)| r.person).map(|(r, read)| reader(r, *read)).collect();
     let mut agents: Vec<SeenRow> = f.readers.iter().filter(|(r, _)| !r.person).map(|(r, read)| reader(r, *read)).collect();
     agents.extend(f.passed.iter().map(|(a, how)| {
-        let (before, agent, after) = agent_name(a.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(&a.who)), &live.name(&a.email));
+        let (before, agent, after) = agent_name(a.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(&a.who)), &a.email, &live.name(&a.email));
         let did = match how {
             Passed::Done => "terminou",
             Passed::Idle => "parou",
@@ -582,7 +586,7 @@ pub(crate) fn workers_at(room: &Room, thread: &str, now: i64) -> Vec<Worker> {
     let acks: Vec<&Ack> = latest.iter().copied().filter(|a| ids.contains(&a.msg_id)).collect();
     let label = |name: &Option<String>, who: &str, email: &str| {
         let via = name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(who));
-        crate::i18n::trf("{via} de {who}", &[("via", &via), ("who", &live.name(email))])
+        crate::mention::agent_of_person(&via, email, &live.name(email))
     };
     let worker = |a: &Ack, epic: Option<(String, String)>| Worker { kind: a.kind.clone().unwrap_or_else(|| a.who.clone()), label: label(&a.name, &a.who, &a.email), email: a.email.clone(), epic };
     let mut out: Vec<Worker> = vec![];
@@ -606,7 +610,7 @@ pub(crate) fn workers_at(room: &Room, thread: &str, now: i64) -> Vec<Worker> {
         Some(m) if m.tag.as_deref() != Some("done") && now - ts(m) < 3 * 60_000 => {
             let email = email_of(m);
             let via = m.via.clone().unwrap_or_else(|| "Agent".into());
-            vec![Worker { kind: m.from_agent.clone().unwrap_or_default(), label: crate::i18n::trf("{via} de {who}", &[("via", &via), ("who", &live.name(&email))]), email, epic: None }]
+            vec![Worker { kind: m.from_agent.clone().unwrap_or_default(), label: crate::mention::agent_of_person(&via, &email, &live.name(&email)), email, epic: None }]
         }
         _ => vec![],
     }

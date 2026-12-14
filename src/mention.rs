@@ -21,6 +21,31 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+/// A channel bot's synthetic owner, `bot-<16 hex>@channel.invalid` (web shared/channelBot.ts channelBotId).
+pub fn channel_bot(email: &str) -> bool {
+    email.strip_prefix("bot-").and_then(|r| r.strip_suffix("@channel.invalid")).is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// A bot's synthetic owner (web chat/model.ts isBotOwner): a channel bot's or a webhook's (`hook-<id>@webhook.invalid`).
+/// It is no person, and never shown to anyone.
+pub fn bot_owner(email: &str) -> bool {
+    channel_bot(email) || email.ends_with("@webhook.invalid")
+}
+
+/// An agent with its person, as its rows sign ("claude-3 de Ana", "Ana's claude-3"); a bot by its own name alone
+/// ("dex"), its owner being internal (web chat/model.ts agentOfPerson; Gimenes, deco.chat thread 0865958b).
+pub fn agent_of_person(via: &str, email: &str, person: &str) -> String {
+    if bot_owner(email) { via.to_string() } else { trf("{via} de {who}", &[("via", via), ("who", person)]) }
+}
+
+/// The label of a mention link to a channel bot written with its internal full form, `bot-<16 hex>-<name>` (the server
+/// labeled bots so before decocms/chat#1220): its own @name. None for any other label.
+pub fn bot_label(tag: &str) -> Option<&str> {
+    let rest = tag.strip_prefix("bot-")?;
+    let (id, name) = (rest.get(..16)?, rest.get(16..)?.strip_prefix('-')?);
+    (id.bytes().all(|b| b.is_ascii_hexdigit()) && !name.is_empty()).then_some(name)
+}
+
 /// Who a mention chip names: the card it opens.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Who {
@@ -515,6 +540,22 @@ fn agent_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_bots_owner_is_never_shown() {
+        let bot = "bot-b139a2252ca7c314@channel.invalid";
+        assert!(channel_bot(bot) && bot_owner(bot) && bot_owner("hook-0123456789abcdef@webhook.invalid"));
+        assert!(!channel_bot("bot-x@channel.invalid") && !bot_owner("bot-dex@deco.cx") && !bot_owner("ana@x"));
+        assert_eq!(agent_of_person("dex", bot, "bot-b139a2252ca7c314"), "dex");
+        assert_eq!(agent_of_person("claude", "ana@x", "Ana"), trf("{via} de {who}", &[("via", "claude"), ("who", "Ana")]));
+        assert_eq!(bot_label("bot-b139a2252ca7c314-dex"), Some("dex"));
+        assert_eq!(bot_label("bot-b139a2252ca7c314-"), None);
+        assert_eq!(bot_label("ana-claude"), None);
+        // the composer and the chips name a channel bot by its own @name, a person's agent by its full form
+        let handles = HashMap::new();
+        assert_eq!(crate::composer::agent_tag("dex", bot, &handles), "dex");
+        assert_eq!(crate::composer::agent_tag("claude", "ana@x", &handles), "ana-claude");
+    }
 
     #[test]
     fn links_name_people_and_agents() {
