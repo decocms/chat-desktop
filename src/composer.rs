@@ -147,6 +147,8 @@ pub struct Composer {
     pub menu: bool,
     /// The emoji picker's search, while it is open.
     pub picker: Option<String>,
+    /// The @ / # suggestions showed last frame (their Esc closes them, not an expanded file).
+    pub picks_open: bool,
     pick_at: usize,
     /// Esc closed the suggestions; they open again as soon as the text changes.
     closed_for: Option<String>,
@@ -1204,6 +1206,7 @@ impl App {
         let full_forms = agent_data.map(|v| agent_full_forms(v, &handles)).unwrap_or_default();
         let who = Mentionable { members: &members, names: &names, me: &self.me, agents: &agents, handles: &handles, uids: &uids };
         let picks = if focused { self.comp.picks(&self.draft, &who, &places) } else { None };
+        self.comp.picks_open = picks.is_some();
         let known = known_handles(&members, &full_forms);
         let mut chosen: Option<usize> = None;
         let mut emoji_rect = egui::Rect::NOTHING;

@@ -255,6 +255,9 @@ impl Probe {
             // a message's files (bench: shots/files.ts's room): read beside, full screen, the system's app, Baixar, play
             "file_beside" => Some([tap("beside_card"), wait(4)].concat()),
             // beside, then its Expandir, then Esc: beside again
+            // Esc with the file full screen, or with the image stage up, while the composer has a draft and a reply
+            "esc_full_keeps_reply" => Some([tap("beside_card"), wait(20), tap("viewer_full"), wait(4), tap("composer"), wait(2), steps(key(Key::Escape, Modifiers::NONE)), wait(4)].concat()),
+            "esc_stage_keeps_reply" => Some([tap("composer"), wait(2), tap("message_image"), wait(20), steps(key(Key::Escape, Modifiers::NONE)), wait(6)].concat()),
             "file_full" => Some([tap("beside_card"), wait(20), tap("viewer_full"), wait(4), steps(key(Key::Escape, Modifiers::NONE)), wait(4)].concat()),
             // a card's ⤢: the large viewer (these wait for the list to settle: a tap on the first frames lands where the
             // card was before the list scrolled to its end)

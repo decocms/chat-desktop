@@ -85,7 +85,67 @@ impl Viewer {
     }
 }
 
+/// What Esc closes when something is expanded over the room, the one on top first: the large viewer or the image
+/// stage, then a file (or an app) taking the room, then the doc's ⤢. None: nothing expanded, or something over it
+/// owns Esc (a menu, a popover, a dialog, the palette, the composer's suggestions, a message's edit box).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EscClose {
+    Big,
+    Full,
+    Doc,
+}
+
+pub fn esc_closes(big: bool, full: bool, doc_expanded: bool, over: bool) -> Option<EscClose> {
+    if over {
+        None
+    } else if big {
+        Some(EscClose::Big)
+    } else if full {
+        Some(EscClose::Full)
+    } else if doc_expanded {
+        Some(EscClose::Doc)
+    } else {
+        None
+    }
+}
+
 impl App {
+    /// Esc with a file expanded closes it, at the top of the frame and once: the key is consumed there, so the
+    /// composer below never sees it (its reply bar would go, its suggestions close), nor anything else this frame.
+    pub(crate) fn esc_expanded(&mut self, ctx: &egui::Context) {
+        let full = self.nav.full
+            && self.show_doc
+            && !self.nav.home
+            && (matches!(self.nav.side, Some(crate::panels::Side::File(_))) || (self.nav.side.is_none() && self.app.is_some()));
+        let doc_expanded = self.doc.expanded && self.show_doc && !self.nav.home && self.nav.side.is_none();
+        let big = self.nav.viewer.big.is_some();
+        if !(big || full || doc_expanded) {
+            return;
+        }
+        // what sits over the expanded file and takes Esc itself (the large viewer is a modal: only a modal that
+        // isn't it counts, and with it open nothing under it does)
+        let over = self.nav.dialog.is_some()
+            || self.acts.confirm.is_some()
+            || self.acts.history.is_some()
+            || self.nav.search.open
+            || !self.switcher.items.is_empty()
+            || ds::float::any_open(ctx)
+            || egui::Popup::is_any_open(ctx)
+            || (!big && (self.comp.picks_open || self.comp.picker.is_some() || self.editing_any() || ctx.memory(|m| m.top_modal_layer()).is_some()));
+        let Some(what) = esc_closes(big, full, doc_expanded, over) else { return };
+        if !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            return;
+        }
+        match what {
+            EscClose::Big => {
+                self.nav.viewer.big = None;
+                self.nav.viewer.zoom = None;
+            }
+            EscClose::Full => self.nav.full = false,
+            EscClose::Doc => self.doc.expanded = false,
+        }
+    }
+
     /// The web's openFile: the large viewer (an image: its dark stage).
     pub(crate) fn open_viewer(&mut self, f: &Value) {
         self.nav.viewer.big = Some(f.clone());
@@ -155,9 +215,7 @@ impl App {
             self.open_in_browser(f);
         }
         self.nav.was_full |= self.nav.full;
-        if self.nav.full && !self.keys_elsewhere(ui.ctx()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.nav.full = false;
-        }
+        // Esc gives the chat back: App::esc_expanded, at the frame's top
         // a page or a PDF fills the pane edge to edge (under the bar's hairline); the rest reads 16 in
         let under = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
         let body = if matches!(kind, ViewerKind::Html | ViewerKind::Pdf) { under } else { under.shrink(16.0) };
@@ -359,6 +417,7 @@ impl App {
     /// The large viewer (an image: the stage). Call once a frame, after the room.
     pub(crate) fn file_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(f) = self.nav.viewer.big.clone() else { return };
+        self.nav.was_big = true;
         let kind = fileview::kind_of(&f);
         if kind == ViewerKind::Image {
             return self.image_stage(ctx, &f);
@@ -707,4 +766,24 @@ pub fn screenshot_webs(v: &mut Viewer) -> Vec<(Rect, Option<Vec<u8>>)> {
         out.push((web.rect, png));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn esc_closes_what_is_on_top() {
+        assert_eq!(esc_closes(true, true, true, false), Some(EscClose::Big), "the large viewer over a full file");
+        assert_eq!(esc_closes(false, true, true, false), Some(EscClose::Full));
+        assert_eq!(esc_closes(false, false, true, false), Some(EscClose::Doc));
+        assert_eq!(esc_closes(false, false, false, false), None, "nothing expanded: Esc is the composer's");
+    }
+
+    #[test]
+    fn esc_is_left_to_what_is_over_the_file() {
+        assert_eq!(esc_closes(true, false, false, true), None);
+        assert_eq!(esc_closes(false, true, false, true), None);
+        assert_eq!(esc_closes(false, false, true, true), None);
+    }
 }
