@@ -595,10 +595,24 @@ In this repo:
   resultados" / "N+ resultados", the loaded matches merged with `GET /api/books/<id>/search?q=&from=&before=` (as the
   person, saved session only, 300 ms after typing; `mergeHits`), words marked (brand/30), "Mostrar mais", "Nada
   encontrado nesta sala"; a click jumps (jump.rs). The search is its conversation's: `swap_room` ends it and its pane.
-  Not live: loaded matches only. Rooms keep theirs in the sidebar inbox. Divergence: the person list has no search
-  field and no faces (ds::menu rows). `bench/dm-search.sh [light|dark]` (session-mock.py `groups` answers the search):
-  shots of the bar, results, Mostrar mais, the people list, a person, nothing found, a jump and Esc; the searches
-  checked in the mock's log.
+  Not live: loaded matches only. A room's words come from its sidebar inbox's field (it still filters the threads): two
+  letters open the same Search pane, whose top row holds the person filter ("Filtrar por pessoa", the person as a chip
+  with ×; `room_person_row`); closing the field ends the search and gives the pane back. Divergence: the person list
+  has no search field and no faces (ds::menu rows); the web's desktop room lists the message hits inline under the
+  threads, the desktop beside the chat (chat-ux room-shell.room-search). `bench/dm-search.sh [light|dark]`
+  (session-mock.py `groups` answers the search): shots of the bar, results, Mostrar mais, the people list, a person,
+  nothing found, a jump and Esc; the searches checked in the mock's log (its `wait:60` after typing can beat the 300 ms
+  debounce on a fast, idle machine). `bench/room-search.sh [light|dark]`: a room's search (results, the people list, a
+  person) and the access page of a room that refuses you (session-mock.py's `r-fechada`).
+- Side pane memory (web room-layout restingPane / vb.docClosed / vb.docW): a new room opens on Doc or Equipe, the last
+  of the two you picked in a room's bar (`resting_people`); Arquivos, Apps, Lembretes or a file stay behind
+  (`resting_side`). ⌥⌘B (Ctrl+Alt+B) opens or closes the pane, from anywhere in a room. The pane's open/closed state, the
+  resting pane and the dragged width (`doc_w`, once its edge was dragged) are kept in eframe storage (`doc_closed`,
+  `resting_pane`, `doc_w`), so the next launch opens as you left it.
+- Access page (main.rs `no_access_ui`, web RoomStatus): a room that refuses you (`room.get` -32001) shows "Você foi
+  removido desta sala." when it was open here (`removed_from`), else "Sem acesso a esta sala. Peça para alguém de
+  dentro te convidar." with "Verificar acesso novamente" (live.rs reads a refused room again at once on its re-open),
+  plus the desktop's "Pedir acesso no navegador"; both have "suas salas" (the home).
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): a room's main thread shows no name (web `mainNoName`: the room's name is in the sidebar's top row); a thread
   ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill, 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
   Doc (d/n) and Equipe ("Team") as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge

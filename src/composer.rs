@@ -1041,6 +1041,74 @@ impl App {
         format!("{}:{t}", self.room_id.as_deref().unwrap_or(""))
     }
 
+    /// Your typing (typing.rs `Sender`, web composer/typing.ts): `typing.start` while the focused draft changes, at most
+    /// every 3 s; `typing.end` on a send or an empty draft, a blur, and another thread or room (sent to the one left).
+    fn typing_tick(&mut self, focused: bool) {
+        let room = self.room_id.clone().unwrap_or_default();
+        self.typers.room(&room); // who types elsewhere never shows here
+        if !self.live || self.expired || self.probe.is_some() {
+            return; // a scripted run sends nothing
+        }
+        let now = crate::typing::now_ms();
+        let thread = match &self.view {
+            View::Main => "main".to_string(),
+            View::Epic(e) => e.clone(),
+        };
+        let (was_room, was_thread, was_text) = self.typing_at.clone();
+        let mut out = vec![];
+        if (was_room != room || was_thread != thread || !focused)
+            && let Some(cmd) = self.typing.stop(now)
+        {
+            out.push((was_room.clone(), cmd));
+        }
+        if focused
+            && !room.is_empty()
+            && (was_room != room || was_thread != thread || was_text != self.draft)
+            && let Some(cmd) = self.typing.edit(&thread, &self.draft, now)
+        {
+            out.push((room.clone(), cmd));
+        }
+        self.typing_at = (room, thread, self.draft.clone());
+        for (room, cmd) in out.into_iter().filter(|(r, _)| !r.is_empty()) {
+            let _ = self.tx.send(crate::Cmd::Typing { room, cmd });
+        }
+    }
+
+    /// "Ana está digitando…" over the composer's top left (web TypingLine.svelte): a pill of the background colour,
+    /// ··· and the 12 px muted line, out of the layout so the chat doesn't move; never you, gone after 5 s.
+    fn typing_line(&mut self, ui: &egui::Ui, field: egui::Rect, p: &Palette) {
+        let now = crate::typing::now_ms();
+        let thread = match &self.view {
+            View::Main => "main",
+            View::Epic(e) => e.as_str(),
+        };
+        let names: Vec<String> = self.typers.typing_in(thread, &self.me_email(), now).iter().map(|e| self.name_of(e)).collect();
+        if let Some(at) = self.typers.next_change(now) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(at - now));
+        }
+        let text = crate::typing::line(&names);
+        if text.is_empty() {
+            return;
+        }
+        let max = field.width() - 24.0 - 26.0;
+        let g = ui.painter().layout(text, FontId::proportional(12.0), p.muted_fg, f32::INFINITY);
+        let g = if g.size().x > max {
+            let mut job = egui::text::LayoutJob::simple_singleline(g.text().to_string(), FontId::proportional(12.0), p.muted_fg);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(max);
+            ui.fonts_mut(|f| f.layout_job(job))
+        } else {
+            g
+        };
+        // left-2, bottom-full: its foot on the field's top edge; px-2 py-0.5, gap-1.5 after a 12 px icon
+        let size = vec2(8.0 + 12.0 + 6.0 + g.size().x + 8.0, g.size().y.max(16.0) + 4.0);
+        let rect = egui::Rect::from_min_size(pos2(field.left() + 8.0, field.top() - size.y), size);
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("typing_line")));
+        painter.rect_filled(rect, size.y / 2.0, p.background);
+        icons::paint(&painter, egui::Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), Vec2::splat(12.0)), Icon::MoreH, 12.0, p.muted_fg);
+        painter.galley(pos2(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, p.muted_fg);
+        self.hits.insert("typing_line".into(), rect);
+    }
+
     /// Drops on the window and ⌘V of an image go to the open room's composer.
     fn composer_input(&mut self, ctx: &egui::Context, focused: bool) {
         let Some(room) = self.room_id.clone() else { return };
@@ -1084,6 +1152,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let c = crate::ds::colors(&ctx);
         let focused = ctx.memory(|m| m.has_focus(id));
+        self.typing_tick(focused);
         self.composer_input(&ctx, focused);
         let (members, names) = self.room.as_ref().map(|r| (r.members.clone(), crate::panels::names(r))).unwrap_or_default();
         let rooms: Vec<(String, String)> = self.rooms.iter().map(|r| (r.room_id.clone(), r.title.clone())).collect();
@@ -1460,6 +1529,9 @@ impl App {
                 }
                 self.orphan_strip(ui, p);
                 crate::parity::mark(ui, "composer", card.response.rect); // web [data-composer-field]
+                if !has_picks {
+                    self.typing_line(ui, card.response.rect, p);
+                }
                 let top = card.response.rect.left_top();
                 // the + menu (ComposerMenuItems): above its trigger, mb-2, min-w-56
                 if self.comp.menu {

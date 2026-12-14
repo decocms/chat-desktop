@@ -326,6 +326,9 @@ struct WMsg {
     agent_name: Option<String>,
     #[serde(default)]
     agent_kind: Option<String>,
+    /// The agent's seat (`a_…`); a webhook's picture is under it (`hook-avatar/<agent_id>`).
+    #[serde(default)]
+    agent_id: Option<String>,
     #[serde(default)]
     edited: Option<f64>,
     #[serde(default)]
@@ -405,6 +408,14 @@ impl Wire {
         }
     }
 
+    /// A quoted line's `from`: a bot's (webhook, channel) by its own name, as its row shows it, not its email.
+    fn quote_from(&self, q: &WMsg) -> String {
+        match q.agent_kind.as_deref() {
+            Some("webhook" | "channel") => crate::api::bot_from(q.agent_name.as_deref().filter(|n| !n.is_empty()).or(q.via.as_deref()), &q.author),
+            _ => self.who(&q.author),
+        }
+    }
+
     fn message(&self, m: &WMsg, by_id: &HashMap<i64, &WMsg>) -> Message {
         let parse = |s: &Option<String>| s.as_deref().and_then(|s| serde_json::from_str(s).ok());
         Message {
@@ -416,7 +427,7 @@ impl Wire {
             from_agent: m.agent_kind.clone().or_else(|| m.via.clone()),
             text: m.text.clone(),
             reply_to: m.reply_to,
-            reply_quote: m.reply_to.and_then(|r| by_id.get(&r)).map(|q| json!({"id": q.id, "from": self.who(&q.author), "text": q.text})),
+            reply_quote: m.reply_to.and_then(|r| by_id.get(&r)).map(|q| json!({"id": q.id, "from": self.quote_from(q), "text": q.text})),
             choices: parse(&m.choices),
             files: m.files.clone().unwrap_or_default(),
             card: parse(&m.card),
@@ -434,6 +445,7 @@ impl Wire {
             agent_model: (m.kind.as_deref() == Some("agent") && m.agent_name.as_deref().is_some_and(|n| !n.is_empty()))
                 .then(|| m.via.clone())
                 .flatten(),
+            bot: crate::api::Bot::of(m.agent_kind.as_deref(), m.agent_id.as_deref(), &m.author),
         }
     }
 
@@ -781,6 +793,34 @@ pub fn needs_you(counts: &Value, waits: &[Value]) -> HashMap<String, u32> {
     out
 }
 
+/// Room → thread → the conversations unread for you there (1 each, never capped).
+pub type ThreadCounts = HashMap<String, HashMap<String, u32>>;
+
+/// "Precisa de você" per thread (web waits/model.ts threadNeedsYou): /api/me's `counts` ({room: {thread: n}}) when the
+/// server sends them; else, from an older server, 1 for each thread with a `u<thread>` wait. The room's number
+/// (`needs_you`) is the sum of its threads', so a room's tile and its thread rows add up.
+pub fn thread_counts(counts: &Value, waits: &[Value]) -> ThreadCounts {
+    let mut out: ThreadCounts = HashMap::new();
+    if let Some(rooms) = counts.as_object() {
+        for (room, threads) in rooms {
+            for (thread, n) in threads.as_object().into_iter().flatten() {
+                if let Some(n) = n.as_u64().filter(|n| *n > 0) {
+                    out.entry(room.clone()).or_default().insert(thread.clone(), n as u32);
+                }
+            }
+        }
+        return out;
+    }
+    for w in waits {
+        if let (Some(room), Some(r)) = (w["book_id"].as_str(), w["ref"].as_str())
+            && r.starts_with('u')
+        {
+            out.entry(room.to_string()).or_default().insert(w["thread"].as_str().unwrap_or("main").to_string(), 1);
+        }
+    }
+    out
+}
+
 /// One /api/me book as a list row: its unread state, waits (`needs`, needs_you), busy_until and call.
 fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) -> RoomRef {
     let n = |k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
@@ -852,11 +892,13 @@ pub enum Out {
     /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`) is how many; notify.rs banners
     /// the new ones.
     Waiting(Vec<crate::api::Wait>),
+    /// /api/me `counts` per room and thread (`thread_counts`): the red number on a thread's row in the room.
+    Counts(ThreadCounts),
     /// /api/me's room invites waiting for your yes (invites.rs).
     Invites(Vec<crate::invites::Invite>),
     /// `/realtime` `alert {book}`: something in a room you don't have open is for you (a mention, a DM, your agent
     /// asks; sent with the web push, src/book.ts notify). The room's title (DMs too, which the rail leaves out).
-    Alert { book: String, title: String },
+    Alert { book: String, title: String, thread: String, unread: bool },
     /// The person's socket connected (true) or can't (false: no network, the app runs on its cache).
     Online(bool),
     /// The person's session can't be renewed (true: nothing connects until "Entrar de novo"), or is back (false).
@@ -865,8 +907,11 @@ pub enum Out {
     Unreachable(bool),
     /// Who you can DM at once (/api/me `people`, then `friends`): the new-message search, as (email, name).
     Contacts(Vec<(String, String)>),
-    /// `/api/inbox` (the home is open), with the /api/me it was read after; or why it could not be read.
+    /// `/api/inbox/threads`' first page (the home is open), with the /api/me it was read after; or why it could not be
+    /// read.
     HomeInbox(Result<crate::inbox::InboxResult, String>),
+    /// The Inbox's next page (`inbox_more`), or why it could not be read.
+    HomeInboxMore(Result<crate::inbox::ThreadsPage, String>),
     /// The home's open item: its room at its thread, a look of its own (`In::Work`).
     Work(Room),
     /// A room's call (call/mod.rs): its `call` event (`/realtime` live, for the rooms shown and the call you are in),
@@ -877,6 +922,9 @@ pub enum Out {
     Ring(Value),
     /// /api/me's `flags` (decocms/chat src/flags.ts): who may use calls in this app.
     Flags(Value),
+    /// Someone types in a room's thread or stopped (`/realtime` live `typingStart` / `typingEnd`), or wrote a new
+    /// message there, which ends their typing (`start` false). typing.rs keeps who shows.
+    Typing { book: String, by: String, thread: String, start: bool, message: bool },
 }
 
 enum In {
@@ -895,11 +943,15 @@ enum In {
     Me,
     /// The home opened (read the Inbox now, and again on each change) or closed (stop).
     Home(bool),
+    /// The Inbox's next page, from this cursor (its list's foot came into view).
+    InboxMore(String),
     /// The home's open item: look at this room on this thread (None: stop).
     Work(Option<(String, String)>),
     /// "Sair da conta": the open, warm and home rooms go (the session is over: nothing to tell the server), so a next
     /// login doesn't read the last account's rooms.
     Forget,
+    /// Your `typing.start` / `typing.end` in a room: never reported, never retried (the next keystroke sends again).
+    Typing(String, Value),
     /// The room of the call this app is in (None: none): its `call.get` every 30 s and after a reconnect or a resync
     /// (the web's call hub: the room's word on who is in, wherever you are).
     CallRoom(Option<String>),
@@ -929,6 +981,11 @@ impl Live {
         let _ = self.tx.send(In::Send(room.into(), cmd));
     }
 
+    /// Your typing in `room` (typing.rs `Sender`): quiet, as `thread.open`; a `typing.end` may go to the room you left.
+    pub fn typing(&self, room: &str, cmd: Value) {
+        let _ = self.tx.send(In::Typing(room.into(), cmd));
+    }
+
     pub fn warm(&self, rooms: Vec<String>) {
         let _ = self.tx.send(In::Warm(rooms));
     }
@@ -946,6 +1003,11 @@ impl Live {
     /// The home opened (its Inbox is read now and on each `me` change) or closed.
     pub fn home(&self, open: bool) {
         let _ = self.tx.send(In::Home(open));
+    }
+
+    /// The Inbox's next page after `cursor` (web inbox.ts loadMore).
+    pub fn inbox_more(&self, cursor: String) {
+        let _ = self.tx.send(In::InboxMore(cursor));
     }
 
     /// The home's open item (room, thread), looked at as a peek of its own (web TaskWorkspace's `peekRoom`: live
@@ -986,8 +1048,9 @@ pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
 
 /// What goes out over `POST /api/rpc` without an answer the live thread waits on.
 enum Job {
-    /// `room.here`: this app shows the room (on `thread`), or left it; `peek`: only a look (a warm room).
-    Here { room: String, thread: String, here: bool, peek: bool },
+    /// `room.here`: this app shows the room (on `thread`), or left it; `peek`: only a look (a warm room); `reads`: a
+    /// look that reads its thread (the Inbox's open thread, web `?peek=1&reads=1`: opening it reads it).
+    Here { room: String, thread: String, here: bool, peek: bool, reads: bool },
     /// `room.command`; `report`: the UI hears it was taken (`Out::Done`).
     Command { room: String, cmd: Value, report: bool },
 }
@@ -1065,13 +1128,16 @@ fn sender(person: Person) -> (Jobs, Receiver<Answer>, Receiver<String>) {
     let mut p = person.clone();
     std::thread::spawn(move || {
         for job in beat_rx {
-            let Job::Here { room, thread, here, peek } = job else { continue };
+            let Job::Here { room, thread, here, peek, reads } = job else { continue };
             if p.expired() {
                 continue;
             }
             let mut params = json!({"room": room, "thread": thread, "here": here});
             if peek {
                 params["peek"] = json!(true);
+                if reads {
+                    params["reads"] = json!(true);
+                }
             }
             // best effort, as the web's: the next beat says it again
             if let Err(e) = p.rpc("room.here", params) {
@@ -1300,6 +1366,8 @@ struct Worker<F> {
     /// The home is open: its Inbox is read when due (on open, then after each /api/me while open, INBOX_GAP apart).
     home: bool,
     inbox_due: Option<Instant>,
+    /// The Inbox's next page asked for (its cursor).
+    inbox_more: Option<String>,
     inbox_at: Option<Instant>,
     /// When the open room was opened: warm rooms wait for its state, at most PEEK_HOLD after this.
     opened: Instant,
@@ -1317,7 +1385,7 @@ const CALL_EVERY: Duration = Duration::from_secs(30);
 impl<F: Fn(Out)> Worker<F> {
     fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>, left: Receiver<String>) -> Self {
         let logins = person.logins();
-        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
+        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_more: None, inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
     }
 
     fn job(&self, j: Job) {
@@ -1344,7 +1412,14 @@ impl<F: Fn(Out)> Worker<F> {
 
     fn cmd(&mut self, c: In) {
         match c {
-            In::Open(id) if self.room.as_ref().is_some_and(|r| r.id == id) => self.emit_room(),
+            In::Open(id) if self.room.as_ref().is_some_and(|r| r.id == id) => {
+                // opened again with nothing read (it refused you: "Verificar acesso novamente"): read it now, the
+                // backoff starts over
+                if let Some(v) = self.room.as_mut().filter(|v| v.wire.is_none()) {
+                    v.reread();
+                }
+                self.emit_room()
+            }
             In::Open(id) => {
                 trace(None, || format!("open {id} (warm: {})", self.peeks.iter().any(|p| p.id == id)));
                 self.opened = Instant::now();
@@ -1353,7 +1428,7 @@ impl<F: Fn(Out)> Worker<F> {
                     Some(i) => {
                         // a look is not an open: it goes first, so this open reads the room for you
                         let mut v = self.peeks.remove(i);
-                        self.job(Job::Here { room: id.clone(), thread: "main".into(), here: false, peek: true });
+                        self.job(Job::Here { room: id.clone(), thread: "main".into(), here: false, peek: true, reads: false });
                         // read again (what only came live while it was warm: acks, receipts, who is online); its copy
                         // draws meanwhile
                         v.peek = false;
@@ -1364,7 +1439,7 @@ impl<F: Fn(Out)> Worker<F> {
                 };
                 if let Some(mut old) = self.room.replace(view) {
                     // the room you leave stays warm: left, then looked at
-                    self.job(Job::Here { room: old.id.clone(), thread: old.thread.clone(), here: false, peek: false });
+                    self.job(Job::Here { room: old.id.clone(), thread: old.thread.clone(), here: false, peek: false, reads: false });
                     (old.peek, old.thread, old.here_at) = (true, "main".into(), Instant::now());
                     self.peeks.insert(0, old);
                     self.trim_peeks();
@@ -1408,6 +1483,8 @@ impl<F: Fn(Out)> Worker<F> {
                     self.job(Job::Command { room: v.id.clone(), cmd, report: false });
                 }
             }
+            In::Typing(room, cmd) if !self.expired => self.job(Job::Command { room, cmd, report: false }),
+            In::Typing(..) => {}
             In::Warm(ids) => self.warm(ids),
             In::Forget => {
                 (self.room, self.work) = (None, None);
@@ -1417,7 +1494,7 @@ impl<F: Fn(Out)> Worker<F> {
             In::Work(at) if at.as_ref().is_some_and(|(id, t)| self.work.as_ref().is_some_and(|v| &v.id == id && &v.thread == t)) => self.emit_work(),
             In::Work(at) => {
                 if let Some(old) = self.work.take() {
-                    self.job(Job::Here { room: old.id, thread: old.thread, here: false, peek: true });
+                    self.job(Job::Here { room: old.id, thread: old.thread, here: false, peek: true, reads: false });
                 }
                 if let Some((id, thread)) = at {
                     let mut v = View::new(id, true);
@@ -1430,6 +1507,7 @@ impl<F: Fn(Out)> Worker<F> {
                 self.call_due = room.as_ref().map(|_| Instant::now());
                 self.call_room = room;
             }
+            In::InboxMore(cursor) => self.inbox_more = Some(cursor),
             In::Home(open) => {
                 self.home = open;
                 self.inbox_due = open.then(Instant::now);
@@ -1466,7 +1544,7 @@ impl<F: Fn(Out)> Worker<F> {
     /// At most PEEKS warm rooms: the others stop being looked at.
     fn trim_peeks(&mut self) {
         for p in self.peeks.split_off(PEEKS.min(self.peeks.len())) {
-            self.job(Job::Here { room: p.id, thread: "main".into(), here: false, peek: true });
+            self.job(Job::Here { room: p.id, thread: "main".into(), here: false, peek: true, reads: false });
         }
     }
 
@@ -1653,6 +1731,10 @@ impl<F: Fn(Out)> Worker<F> {
         let want: Vec<i64> = ids.iter().map(|x| x.0).collect();
         let got = read_ids(&mut self.person, book, &want);
         trace(Some(t), || format!("messages.getMany {book} ({} ids)", want.len()));
+        // a new message a person wrote (not their agent's) ends their typing in that thread (web typersAfter)
+        for m in got.iter().flat_map(|(_, msgs)| msgs).filter(|m| m.kind.as_deref() != Some("agent") && ids.iter().any(|x| x.0 == m.id && x.1)) {
+            (self.on)(Out::Typing { book: book.to_string(), by: m.author.clone(), thread: m.thread.clone(), start: false, message: true });
+        }
         if let Some(v) = self.work.as_mut().filter(|v| v.id == book) {
             let changed = match (&got, v.wire.as_mut()) {
                 (Ok((acks, msgs)), Some(w)) => {
@@ -1729,6 +1811,11 @@ impl<F: Fn(Out)> Worker<F> {
                     {
                         (self.on)(Out::Call { book: book.to_string(), call });
                     }
+                    let e = &p["event"];
+                    if let (Some(t @ ("typingStart" | "typingEnd")), Some(by), Some(thread)) = (e["t"].as_str(), e["by"].as_str(), e["thread"].as_str()) {
+                        (self.on)(Out::Typing { book: book.to_string(), by: by.to_string(), thread: thread.to_string(), start: t == "typingStart", message: false });
+                        continue;
+                    }
                     changed |= self.event(book, &p["event"], true)
                 }
                 // a socket opened without since: where the log is now (one we had is kept)
@@ -1757,7 +1844,9 @@ impl<F: Fn(Out)> Worker<F> {
                 "alert" => {
                     let book = p["book"].as_str().unwrap_or("").to_string();
                     let title = self.books.iter().find(|b| b["id"] == book.as_str()).and_then(|b| b["title"].as_str()).unwrap_or("").to_string();
-                    (self.on)(Out::Alert { book, title });
+                    // `unread`: the conversation became unread for you (src/book.ts pingUnread): the push's signal
+                    let (thread, unread) = (p["thread"].as_str().unwrap_or("main").to_string(), p["unread"].as_u64() == Some(1) || p["unread"] == true);
+                    (self.on)(Out::Alert { book, title, thread, unread });
                     self.me_due = Some(Instant::now()); // its wait (an ask), if any, is in /api/me now: the banner's words
                 }
                 "ring" => (self.on)(Out::Ring(p.clone())),
@@ -1791,7 +1880,7 @@ impl<F: Fn(Out)> Worker<F> {
             // offline, no beats piling up: the socket coming back beats again (reread)
             if now >= v.here_at && !offline {
                 v.here_at = now + HERE_EVERY;
-                let _ = self.jobs.send(Job::Here { room: v.id.clone(), thread: v.thread.clone(), here: true, peek: v.peek });
+                let _ = self.jobs.send(Job::Here { room: v.id.clone(), thread: v.thread.clone(), here: true, peek: v.peek, reads: v.work });
             }
             // warm rooms wait for the open room's first state, and for the network
             if v.read_at.is_none_or(|at| now < at) || (v.peek && (loading || offline)) {
@@ -1882,6 +1971,7 @@ impl<F: Fn(Out)> Worker<F> {
                     self.waits = me["waits"].as_array().cloned().unwrap_or_default();
                     self.needs = needs_you(&me["counts"], &self.waits);
                     (self.on)(Out::Waiting(self.waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()));
+                    (self.on)(Out::Counts(thread_counts(&me["counts"], &self.waits)));
                     (self.on)(Out::Invites(crate::invites::parse(&me)));
                     (self.on)(Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()));
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.needs)));
@@ -1926,9 +2016,22 @@ impl<F: Fn(Out)> Worker<F> {
         if self.home && self.online != Some(false) && !self.expired && self.inbox_due.is_some_and(|t| Instant::now() >= t) {
             (self.inbox_due, self.inbox_at) = (None, Some(Instant::now()));
             let t = Instant::now();
-            let r = self.person.get("/api/inbox").and_then(|v| crate::inbox::parse(v, &self.me_raw));
-            trace(Some(t), || "GET /api/inbox".into());
-            (self.on)(Out::HomeInbox(r.map_err(|e| format!("/api/inbox: {e:#}"))));
+            // the one list (web inbox.ts): the threads for you, the shown ones again (at most 50); an older server
+            // without the route: its /api/inbox
+            let path = format!("/api/inbox/threads?limit={}", crate::inbox::THREADS_FIRST);
+            let r = self.person.get(&path).and_then(|v| crate::inbox::parse_threads(v, &self.me_raw)).or_else(|e| {
+                trace(None, || format!("GET /api/inbox/threads: {e:#}"));
+                self.person.get("/api/inbox").and_then(|v| crate::inbox::parse(v, &self.me_raw))
+            });
+            trace(Some(t), || "GET /api/inbox/threads".into());
+            self.inbox_more = None;
+            (self.on)(Out::HomeInbox(r.map_err(|e| format!("/api/inbox/threads: {e:#}"))));
+        }
+        // its next page, as the list's foot comes into view (the cursor is base64url: nothing to escape)
+        if let Some(cursor) = self.inbox_more.take().filter(|c| self.home && !self.expired && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')) {
+            let path = format!("/api/inbox/threads?limit={}&cursor={cursor}", crate::inbox::INBOX_PAGE);
+            let r = self.person.get(&path).and_then(|v| Ok(serde_json::from_value::<crate::inbox::ThreadsPage>(v)?));
+            (self.on)(Out::HomeInboxMore(r.map_err(|e| format!("/api/inbox/threads: {e:#}"))));
         }
         if self.rt.sock.is_none() {
             std::thread::sleep(Duration::from_millis(50)); // the socket's read timeout paces the loop; without it, don't spin
@@ -2141,6 +2244,36 @@ mod tests {
         let r = w.room("r1", &w.full.iter().cloned().collect(), true, "main");
         let h = r.messages.iter().find(|m| m.id == 8).unwrap();
         assert_eq!((h.sent_via.as_deref(), h.agent_model.as_deref()), (Some("ios"), None));
+    }
+
+    #[test]
+    fn a_webhooks_and_a_channel_bots_lines_are_bots_with_their_own_picture() {
+        let mut w = wire();
+        let mut done = HashSet::new();
+        let hook = json!({"m": {"id": 9, "thread": "main", "author": "hook-h1@webhook.invalid", "ts": 1700000004000.0, "text": "deploy ok",
+            "kind": "agent", "agent_kind": "webhook", "agent_name": "CI", "agent_id": "a_hook 1"}});
+        let bot = json!({"m": {"id": 10, "thread": "main", "author": "bot-0123456789abcdef@channel.invalid", "ts": 1700000005000.0,
+            "text": "oi do slack", "kind": "agent", "agent_kind": "channel", "agent_name": "Slack"}});
+        let odd = json!({"m": {"id": 11, "thread": "main", "author": "bot-x@channel.invalid", "ts": 1700000006000.0, "text": "?",
+            "kind": "agent", "agent_kind": "channel"}});
+        for m in [&hook, &bot, &odd] {
+            assert!(w.apply("msg", m, &mut done));
+        }
+        let r = w.room("r1", &w.full.iter().cloned().collect(), true, "main");
+        let get = |id: i64| r.messages.iter().find(|m| m.id == id).unwrap();
+        assert_eq!(get(9).bot.as_ref().unwrap().picture.as_deref(), Some("hook-avatar/a_hook%201"), "by its agent id");
+        assert_eq!(get(9).via.as_deref(), Some("CI"), "its own name on the name line");
+        assert_eq!(get(10).bot.as_ref().unwrap().picture.as_deref(), Some("bot-avatar/0123456789abcdef"), "by the id in its email");
+        assert_eq!(get(11).bot, Some(crate::api::Bot { picture: None }), "no id: the default tile");
+        assert_eq!(r.messages[1].bot, None, "an agent's line is no bot's");
+        // a reply to a bot quotes it by its name, not its internal email
+        for (id, to, name) in [(12, 9, "CI"), (13, 10, "Slack"), (14, 11, "Webhook")] {
+            let re = json!({"m": {"id": id, "thread": "main", "author": "ana@x.test", "ts": 1700000007000.0, "text": "vi", "reply_to": to}});
+            assert!(w.apply("msg", &re, &mut done));
+            let r = w.room("r1", &w.full.iter().cloned().collect(), true, "main");
+            let from = r.messages.iter().find(|m| m.id == id).unwrap().reply_quote.as_ref().unwrap()["from"].as_str().unwrap().to_string();
+            assert!(from.starts_with(&format!("{name} <")), "{from}");
+        }
     }
 
     #[test]
@@ -2392,6 +2525,18 @@ mod tests {
 
     /// The rail tile's number as the web's needsYou (shared/needsYou.ts): /api/me's `counts` summed per room when sent,
     /// else one per thread with a `u` wait (two `u` in a thread still count 1); m, t, a, b, e never count.
+    #[test]
+    fn thread_counts_are_the_rooms_split_by_thread() {
+        let counts = json!({"a": {"main": 1, "e1": 1, "e2": 0}, "b": {"e3": 1}});
+        let got = thread_counts(&counts, &[]);
+        assert_eq!(got["a"], HashMap::from([("main".to_string(), 1), ("e1".to_string(), 1)]));
+        assert_eq!(got["b"]["e3"], 1);
+        let summed: u32 = got["a"].values().sum();
+        assert_eq!(Some(&summed), needs_you(&counts, &[]).get("a"), "a room's number is the sum of its threads'");
+        let waits = [json!({"book_id": "a", "ref": "ue1", "thread": "e1"}), json!({"book_id": "a", "ref": "m3", "thread": "e2"})];
+        assert_eq!(thread_counts(&Value::Null, &waits)["a"], HashMap::from([("e1".to_string(), 1)]), "an older server: its u waits");
+    }
+
     #[test]
     fn needs_you_as_the_web() {
         let counts = json!({"a": {"main": 1, "e2": 1, "e9": 1}, "b": {"main": 0}, "c": {"e1": 140}});

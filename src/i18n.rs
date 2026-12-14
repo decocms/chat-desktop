@@ -7,6 +7,11 @@ use std::sync::OnceLock;
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
     ("ocultar", "hide"),
+    // a bot's line (web BotTag.svelte, messageAuthor) and who types in the thread (web composer/typing.ts typingLine)
+    ("Mensagem enviada por um bot", "Message sent by a bot"),
+    ("{name} está digitando…", "{name} is typing…"),
+    ("{a} e {b} estão digitando…", "{a} and {b} are typing…"),
+    ("Várias pessoas estão digitando…", "Several people are typing…"),
     // the Inbox's briefing (web application/briefing.ts + copy.ts, Pamela's Inbox v2): the phrase bank, the summary's
     // fragments, the date line, the zero state and the key hints
     ("Zerado. Pode desligar, sério.", "All clear. Log off, really."),
@@ -312,6 +317,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Banners", "Banners"),
     ("Som", "Sound"),
     ("Número no Dock", "Number on the Dock"),
+    ("Bloqueadas no macOS. Permita as notificações do deco.chat nos Ajustes do Sistema.", "Blocked in macOS. Allow deco.chat's notifications in System Settings."),
+    ("Como permitir", "How to allow"),
     ("Notificações silenciadas", "Notifications muted"),
     // notification levels (mute.rs): a room's or folder's Notificações ▸, the account menu's Silenciar tudo
     ("Tudo", "All messages"),
@@ -427,8 +434,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Reagir com {emoji}", "React with {emoji}"),
     ("Sala privada", "Private room"),
     // a room that refused you (main.rs no_access_ui, the web's auth/copy.ts access page)
-    ("Você não está nesta sala", "You're not in this room"),
-    ("Ela é fechada, ou o link está errado. Peça acesso no navegador: quem está nela libera.", "It's closed, or the link is wrong. Ask to join in the browser: someone in it lets you in."),
+    ("Você foi removido desta sala.", "You were removed from this room."),
+    ("Sem acesso a esta sala. Peça para alguém de dentro te convidar.", "No access to this room. Ask someone in it to invite you."),
+    ("Verificar acesso novamente", "Check access again"),
+    ("suas salas", "your rooms"),
     ("Pedir acesso no navegador", "Ask to join in the browser"),
     ("Nenhum emoji encontrado", "No emoji found"),
     ("Chat da call", "Call chat"),

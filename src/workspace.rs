@@ -2,7 +2,7 @@
 //! room's own conversation and composer (`App::messages`, `App::composer`) on a RoomCtx of its own: the same rows,
 //! reactions, hover toolbar, quote, edit, cards, polls, attachments, @ / # / emoji, every action going to the item's
 //! room. The room is read as a peek of its own (`Cmd::Work`, live.rs `Worker::work`: `room.here` peek + `room.get`,
-//! no read mark, no presence) and written through the same connection (`Live::send`). The item's actions sit over
+//! no presence) that reads its thread (`reads`, web `?peek=1&reads=1`: opening a row reads it, here and in the room) and written through the same connection (`Live::send`). The item's actions sit over
 //! the composer; your Claude's question takes the composer's place (web ComposerAsk, one question: numbered options,
 //! "Outra coisa…" hands over to the composer, as a reply to it). The demo (no server) keeps the item card
 //! (`inbox_detail`).

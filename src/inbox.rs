@@ -6,6 +6,12 @@
 //! then your open tasks. ✓ hides a card at once and tells the server 5 s later (`POST /api/waits/resolve`), so Desfazer
 //! only puts it back (web inbox.ts `resolveLater`, INBOX_UNDO_MS).
 //! No egui here: live.rs fetches, panels.rs draws, main.rs sends what the Undo window lets go.
+//!
+//! The one list (Pamela's Inbox v2) reads `GET /api/inbox/threads` (src/forYou.ts, web application/threadInbox.ts):
+//! every open thread that is for you across your rooms, in pages (`?limit=&cursor=`), with /api/me's waits for what
+//! each asks of you and its red number (`one_list`, `thread_rows_of`). Those rows have no action: opening one reads it (the
+//! workspace's look reads its thread, live.rs `reads`). The conversations (your DM, DMs, groups, a room's main) are
+//! the rows `lists` makes of /api/me's waits. The older `/api/inbox` answer is still read by `parse` (the parity bench).
 
 use crate::api::Wait;
 use crate::i18n::{tr, trf};
@@ -69,9 +75,84 @@ pub struct InboxResult {
     pub tasks: Vec<InboxTask>,
     #[serde(deserialize_with = "rows")]
     pub threads: Vec<Wait>,
+    /// `GET /api/inbox/threads`' threads (None: this answer is the older `/api/inbox`): the one list's thread rows.
+    #[serde(skip)]
+    pub for_you: Option<Vec<InboxThread>>,
+    /// The next page's cursor (None: the list is whole).
+    #[serde(skip)]
+    pub next: Option<String>,
     /// Who you are and whom you know (/api/me), for the cards' names: not in the answer, live.rs adds it.
     #[serde(skip)]
     pub who: Who,
+}
+
+/// Who opened a thread when an agent did: its kind or model (its mark).
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct CreatorAgent {
+    pub via: Option<String>,
+}
+
+/// A thread's newest public line (flattened, at most 280 chars). `kind` "agent": an agent wrote it.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct ThreadLast {
+    pub id: i64,
+    pub author: String,
+    pub author_name: Option<String>,
+    pub kind: Option<String>,
+    pub name: Option<String>,
+    pub via: Option<String>,
+    pub text: String,
+}
+
+/// Tasks done / total.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct ThreadTasks {
+    pub done: u64,
+    pub total: u64,
+}
+
+/// One thread that is for you (shared/schemas.ts InboxThread). A `why` or a `status` this app does not know is kept
+/// and ignored (the server only adds values).
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct InboxThread {
+    pub book_id: String,
+    pub room: String,
+    pub thread: String,
+    pub title: String,
+    pub why: Vec<String>,
+    pub creator: Option<String>,
+    pub creator_agent: Option<CreatorAgent>,
+    pub last: Option<ThreadLast>,
+    pub ts: f64,
+    pub done: bool,
+    pub status: String,
+    pub tasks: ThreadTasks,
+}
+
+/// `GET /api/inbox/threads`: a page of threads and the next one's cursor (null at the end).
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct ThreadsPage {
+    #[serde(deserialize_with = "rows")]
+    pub threads: Vec<InboxThread>,
+    pub next: Option<String>,
+}
+
+/// The threads a page asks for at first and on each refresh (web: min(50, max(10, shown))); the next pages as you
+/// scroll take INBOX_PAGE.
+pub const THREADS_FIRST: usize = 50;
+pub const INBOX_PAGE: usize = 10;
+
+/// The one list's answer: `/api/inbox/threads`' first page with /api/me's waits (the requests, the red numbers and
+/// the conversations' rows), as the web reads it: no `/api/inbox` fan-out over your rooms.
+pub fn parse_threads(page: Value, me: &Value) -> anyhow::Result<InboxResult> {
+    let page: ThreadsPage = serde_json::from_value(page)?;
+    let waits = me["waits"].as_array().into_iter().flatten().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect();
+    Ok(InboxResult { waits, for_you: Some(page.threads), next: page.next, who: Who::from_me(me), ..Default::default() })
 }
 
 /// The answer read with the /api/me it goes with.
@@ -94,6 +175,8 @@ pub struct Who {
     pub names: HashMap<String, String>,
     /// Your friends' names: who a card is from reads only these (web homeInboxWho).
     pub friends: HashMap<String, String>,
+    /// Your group conversations (books with `group` 1): a conversation's row, not a thread's.
+    pub groups: HashSet<String>,
 }
 
 impl Who {
@@ -125,7 +208,13 @@ impl Who {
             }
         }
         let friends = list("friends").iter().filter(|f| !s(&f["name"]).is_empty()).map(|f| (s(&f["email"]), s(&f["name"]))).collect();
-        Self { name: s(&me["name"]), email, dm, dms, names, friends }
+        let groups = list("books").iter().filter(|b| b["group"].as_f64() == Some(1.0) || b["group"] == true).map(|b| s(&b["id"])).collect();
+        Self { name: s(&me["name"]), email, dm, dms, names, friends, groups }
+    }
+
+    /// A conversation (your DM, a DM, a group): its rows are the conversation's, never a thread's.
+    pub fn is_conversation(&self, book: &str) -> bool {
+        book == self.dm || self.dms.contains_key(book) || self.groups.contains(book) || crate::live::is_dm_id(book)
     }
 
     /// Their name when your home knows it, else their email (web personName).
@@ -624,6 +713,9 @@ pub struct Card {
     /// Pra você: the thread's other items under this one (its tasks in review, the thread ready to close); ✓ on the
     /// row clears them too (web homeInboxThreadRows).
     pub folded: Vec<Card>,
+    /// A thread of `/api/inbox/threads` (the one list): its row is the room's thread row with the room's name, and has
+    /// no action (opening it reads it).
+    pub item: Option<InboxThread>,
 }
 
 /// What ✓ clears on the server: a wait, or a held @mention as `d<msg_id>` (POST /api/waits/resolve `{book_id, ref}`).
@@ -799,6 +891,7 @@ pub fn lists(data: &InboxResult, hidden: &HashSet<String>) -> Lists {
         mentions: vec![],
         count: 1,
         folded: vec![],
+        item: None,
     };
     let from_message = |msg: &Message| Card {
         place: msg.topic.clone().unwrap_or_default(),
@@ -982,34 +1075,104 @@ pub fn list_rows(lists: &Lists, who: &Who) -> Vec<Row> {
     let mut cards: Vec<Card> = lists.foryou.clone();
     let listed: HashSet<String> = cards.iter().flat_map(|c| std::iter::once(c).chain(&c.folded)).map(place).collect();
     cards.extend(lists.tasks.iter().filter(|c| c.kind == Kind::Thread && !listed.contains(&place(c))).cloned());
+    sectioned(cards, who)
+}
+
+/// A thread of `/api/inbox/threads` as a row of the one list (web threadInbox.ts threadInboxRows): the room's thread
+/// row with the room's name; its waits (/api/me's, that thread's) give its request (the verb) and its red number (1
+/// when it is unread for you). Your agent's question leads as your Claude's card, so the open thread asks it.
+fn thread_card(item: InboxThread, waits: Vec<Wait>, who: &Who) -> Card {
+    let request = crate::briefing::request_of(&waits);
+    let claude = request.as_ref().filter(|r| matches!(r.kind, crate::briefing::DoneKind::A | crate::briefing::DoneKind::B)).map(|r| r.wait.clone());
+    let wait = claude.clone().or_else(|| request.as_ref().map(|r| r.wait.clone())).or_else(|| waits.iter().find(|w| w.r#ref.starts_with('u')).cloned());
+    let last = item.last.clone().unwrap_or_default();
+    Card {
+        key: format!("th:{}:{}", item.book_id, item.thread),
+        kind: if claude.is_some() { Kind::Claude } else { Kind::Reply },
+        book: item.book_id.clone(),
+        room: who.room_label(&item.book_id, &item.room),
+        thread: item.thread.clone(),
+        place: item.title.clone(),
+        author: last.author.clone(),
+        author_name: last.author_name.clone(),
+        text: last.text.clone(),
+        about: String::new(),
+        ts: item.ts,
+        choices: claude.as_ref().filter(|w| w.r#ref.starts_with('a')).and_then(|w| choices_of(w.about.as_deref())),
+        message_id: wait.as_ref().and_then(|w| message_id(&w.r#ref)),
+        wait,
+        mention: None,
+        task: None,
+        open: None,
+        waits,
+        mentions: vec![],
+        count: 1,
+        folded: vec![],
+        item: Some(item),
+    }
+}
+
+/// The thread rows of `/api/inbox/threads` (web threadInboxRows + waitingThreadRows): every open thread for you, one
+/// row each; then the requests whose thread is not on a loaded page yet (a message for you, a thread to close), drawn
+/// from the wait, so every request has its row from the start. Not a room's main thread nor a conversation's: their
+/// rows are the conversation's.
+pub fn thread_rows_of(threads: &[InboxThread], waits: &[Wait], who: &Who) -> Vec<Card> {
+    let here = |book: &str, thread: &str| -> Vec<Wait> { waits.iter().filter(|w| w.book_id == book && w.thread == thread).cloned().collect() };
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out = vec![];
+    for item in threads {
+        let key = format!("{}/{}", item.book_id, item.thread);
+        let done = item.done || matches!(item.status.as_str(), "done" | "dismissed");
+        if done || !seen.insert(key) {
+            continue;
+        }
+        out.push(thread_card(item.clone(), here(&item.book_id, &item.thread), who));
+    }
+    for w in waits {
+        let key = format!("{}/{}", w.book_id, w.thread);
+        if w.thread.is_empty() || w.thread == "main" || who.is_conversation(&w.book_id) || seen.contains(&key) {
+            continue;
+        }
+        let ws = here(&w.book_id, &w.thread);
+        let Some(request) = crate::briefing::request_of(&ws) else { continue };
+        seen.insert(key);
+        let item = InboxThread {
+            book_id: w.book_id.clone(),
+            room: w.room.clone(),
+            thread: w.thread.clone(),
+            title: w.topic.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| w.room.clone()),
+            why: vec!["need".into()],
+            creator: Some(request.wait.author.clone()).filter(|a| !a.is_empty() && a != "ai"),
+            ts: request.ts,
+            status: "doing".into(),
+            ..Default::default()
+        };
+        out.push(thread_card(item, ws, who));
+    }
+    out
+}
+
+/// The one list: from `/api/inbox/threads` when the answer has it (`thread_rows_of` + the conversations' rows), else
+/// the older `/api/inbox` cards (`list_rows`). "Você" pinned on top, then the requests in the briefing's order, then
+/// the rest, the latest first (web inboxListRows). The conversations are Pra você's rows of your DM, a DM or a group
+/// (what waits on you there, from /api/me's waits); the DM list beside it has the others. A room's main thread has
+/// no row (web waitingThreadRows): its number is on the room's tile.
+pub fn one_list(data: &InboxResult, lists: &Lists) -> Vec<Row> {
+    let Some(threads) = data.for_you.as_ref() else { return list_rows(lists, &data.who) };
+    let who = &data.who;
+    let conversations: Vec<Card> = lists.foryou.iter().filter(|c| who.is_conversation(&c.book)).cloned().collect();
+    let cards = thread_rows_of(threads, &data.waits, who).into_iter().chain(conversations).collect();
+    sectioned(cards, who)
+}
+
+/// "Você" pinned (your own DM's main conversation, or a row that opens it), then the requests, then the rest.
+fn sectioned(mut cards: Vec<Card>, who: &Who) -> Vec<Row> {
     let mut pinned = None;
     if !who.dm.is_empty() {
         let own = cards.iter().position(|c| c.book == who.dm && (c.thread.is_empty() || c.thread == "main") && c.kind != Kind::Claude);
         pinned = Some(match own {
             Some(i) => cards.remove(i),
-            None => Card {
-                key: YOU.into(),
-                kind: Kind::Reply,
-                book: who.dm.clone(),
-                room: tr("Você").into(),
-                thread: "main".into(),
-                place: String::new(),
-                author: who.email.clone(),
-                author_name: None,
-                text: tr("notas, rascunhos e lembretes").into(),
-                about: String::new(),
-                ts: 0.0,
-                wait: None,
-                mention: None,
-                task: None,
-                message_id: None,
-                choices: None,
-                open: None,
-                waits: vec![],
-                mentions: vec![],
-                count: 1,
-                folded: vec![],
-            },
+            None => you_card(who),
         });
     }
     let row = |card: Card, section: Section| {
@@ -1029,6 +1192,34 @@ pub fn list_rows(lists: &Lists, who: &Who) -> Vec<Row> {
     requests.sort_by(|a, b| crate::briefing::request_order(a.request.as_ref().expect("a request"), b.request.as_ref().expect("a request")));
     rest.sort_by(|a, b| b.card.ts.total_cmp(&a.card.ts));
     pinned.map(|c| row(c, Section::Pinned)).into_iter().chain(requests).chain(rest).collect()
+}
+
+/// The pinned "Você" when your own DM has no row of its own: a click opens it.
+fn you_card(who: &Who) -> Card {
+    Card {
+        key: YOU.into(),
+        kind: Kind::Reply,
+        book: who.dm.clone(),
+        room: tr("Você").into(),
+        thread: "main".into(),
+        place: String::new(),
+        author: who.email.clone(),
+        author_name: None,
+        text: tr("notas, rascunhos e lembretes").into(),
+        about: String::new(),
+        ts: 0.0,
+        wait: None,
+        mention: None,
+        task: None,
+        message_id: None,
+        choices: None,
+        open: None,
+        waits: vec![],
+        mentions: vec![],
+        count: 1,
+        folded: vec![],
+        item: None,
+    }
 }
 
 /// The requests of the list, in the briefing's order (the pinned row's too): its buttons and its summary.
@@ -1090,8 +1281,10 @@ pub fn resolve_all(foryou: &[Card]) -> (Vec<Clear>, usize) {
 /// sent in parts, or the server refuses all of it.
 pub const RESOLVE_MANY_MAX: usize = 200;
 
-/// The Inbox's number (web waits/model.ts inboxCount): one per thread for the messages, tasks in review and threads
-/// (m/r/t/e), one per wait for your Claude's questions. The Caixa de entrada row and the cube show it.
+/// The web's old Inbox number (waits/model.ts inboxCount): one per thread for the messages, tasks in review and
+/// threads (m/r/t/e), one per wait for your Claude's questions. Only the parity test reads it now: the cube, the Caixa
+/// de entrada row and the Dock show the tray's number (notify::tray_count, the sum of /api/me `counts`).
+#[cfg(test)]
 pub fn inbox_count(waits: &[Wait]) -> usize {
     waits
         .iter()
@@ -1257,6 +1450,8 @@ pub struct Inbox {
     pub acting: HashSet<String>,
     /// The row a briefing button or name points at (pointer or focus): it lights in the list (web `onlight`).
     pub light: Option<String>,
+    /// The next page asked for (its cursor), until it comes.
+    pub asked_more: Option<String>,
 }
 
 impl Inbox {
@@ -1293,6 +1488,19 @@ impl Inbox {
         });
         self.data = Some(data);
         self.error = None;
+        self.asked_more = None;
+    }
+
+    /// The next page of `/api/inbox/threads` (web inbox.ts loadMore): its rows join the list, once each. An empty
+    /// page with no cursor (it failed) lets the foot ask again.
+    pub fn more(&mut self, page: ThreadsPage) {
+        let failed = page.threads.is_empty() && page.next.is_none();
+        let asked = self.asked_more.take();
+        let Some(data) = self.data.as_mut().filter(|d| d.for_you.is_some() && !failed && asked.is_some() && asked == d.next) else { return };
+        let list = data.for_you.get_or_insert_with(Vec::new);
+        let known: HashSet<String> = list.iter().map(|t| format!("{}/{}", t.book_id, t.thread)).collect();
+        list.extend(page.threads.into_iter().filter(|t| !known.contains(&format!("{}/{}", t.book_id, t.thread))));
+        data.next = page.next;
     }
 
     /// ✓ on a card: it leaves the list now and goes to the server when the Undo window closes. A window still open
@@ -1589,7 +1797,34 @@ pub fn demo(now: f64) -> InboxResult {
         task("r1", "Lançamento", "be7c4b3e", "Paridade do desktop", "tq3", "Capturar web e desktop", "todo", None),
     ];
     let who = Who { email: me.into(), name: "Ana Silva".into(), dm: "dm1".into(), ..Default::default() };
-    InboxResult { waits, mentions, tasks, threads, who }
+    // the one list's threads (/api/inbox/threads): the ones above, and two that are for you with nothing asked
+    let t = |book: &str, room: &str, thread: &str, title: &str, why: &[&str], author: &str, name: &str, text: &str, ago: f64, status: &str, tasks: (u64, u64)| InboxThread {
+        book_id: book.into(),
+        room: room.into(),
+        thread: thread.into(),
+        title: title.into(),
+        why: why.iter().map(|w| w.to_string()).collect(),
+        creator: Some(author.into()).filter(|a: &String| !a.is_empty()),
+        creator_agent: None,
+        last: Some(ThreadLast { id: 1, author: author.into(), author_name: Some(name.into()).filter(|n: &String| !n.is_empty()), text: text.into(), ..Default::default() }),
+        ts: now - ago * min,
+        done: false,
+        status: status.into(),
+        tasks: ThreadTasks { done: tasks.0, total: tasks.1 },
+    };
+    let for_you = vec![
+        t("r1", "Lançamento", "be7c4b3e", "Paridade do desktop", &["agent", "need"], me, "Ana", "Rodando os testes do inbox…", 12.0, "doing", (1, 3)),
+        t("r2", "Vendas", "5e000001", "Proposta do cliente", &["need"], "bia@example.test", "Bia Souza", "Subi a versão 2, dá uma olhada", 40.0, "review", (2, 2)),
+        t("r1", "Lançamento", "5e000002", "Checklist do lançamento", &["wrote", "need"], me, "Ana", "Tudo marcado ✅", 60.0 * 5.0, "review", (3, 3)),
+        t("r2", "Vendas", "5e000003", "Planilha de metas", &["wrote"], "davi@example.test", "Davi", "Atualizei a aba de dezembro", 60.0 * 30.0, "doing", (1, 4)),
+        t("r1", "Lançamento", "5e000004", "Roteiro do vídeo", &["mentioned"], "carla@example.test", "Carla", "@ana o que acha da abertura?", 25.0, "todo", (0, 0)),
+        t("r3", "Design", "5e000005", "Ícones novos", &["wrote"], "bia@example.test", "Bia Souza", "Mandei no Figma", 60.0 * 50.0, "doing", (0, 0)),
+    ];
+    let mut waits = waits;
+    // unread for you (u<thread>): the red number on those rows
+    waits.push(w("r1", "Lançamento", "u5e000004", "5e000004", Some("Roteiro do vídeo"), "carla@example.test", Some("Carla"), "@ana o que acha da abertura?", 25.0));
+    waits.push(w("r1", "Lançamento", "ube7c4b3e", "be7c4b3e", Some("Paridade do desktop"), "", None, "Seu agent espera você", 12.0));
+    InboxResult { waits, mentions, tasks, threads, for_you: Some(for_you), next: None, who }
 }
 
 #[cfg(test)]
@@ -1766,6 +2001,7 @@ pub(crate) mod tests {
             mentions: vec![],
             count: 1,
             folded: vec![],
+            item: None,
         };
         assert_eq!(card(Kind::Ask, "zé@x.test", Some("Zé")).who(&who), "Zé");
         assert_eq!(card(Kind::Ask, "bia@x.test", None).who(&who), "Bia");
@@ -2343,6 +2579,75 @@ pub(crate) mod tests {
     fn the_inbox_number_is_one_per_thread() {
         let ws = vec![wait("m1", 1.0, "a"), wait("m2", 1.0, "a"), Wait { thread: "t".into(), ..wait("tq", 1.0, "a") }, Wait { thread: "t".into(), ..wait("et", 1.0, "a") }, wait("a3", 1.0, "a"), wait("b4", 1.0, "a")];
         assert_eq!(inbox_count(&ws), 4, "main's asks, thread t's review and thread, and each Claude question");
+    }
+
+    #[test]
+    fn the_one_list_reads_inbox_threads_with_mes_waits() {
+        let me = json!({
+            "email": "ana@x.test", "name": "Ana", "dm": "dmself",
+            "books": [{"id": "dmbia", "dm": 1, "members": "ana@x.test,bia@x.test", "peer_name": "Bia"}, {"id": "g1", "group": 1}],
+            "waits": [
+                {"book_id": "r1", "room": "Vendas", "ref": "ue1", "thread": "e1", "author": "bia@x.test", "text": "oi", "ts": 5},
+                {"book_id": "r1", "room": "Vendas", "ref": "a9", "thread": "e2", "author": "ana@x.test", "text": "⏸ Seu Claude pede permissão: x", "ts": 7, "about": "{\"options\":[\"Sim\",\"Não\"]}"},
+                {"book_id": "r2", "room": "Suporte", "ref": "m4", "thread": "e9", "topic": "Fila", "author": "caio@x.test", "author_name": "Caio", "text": "@ana olha", "ts": 3},
+                {"book_id": "dmbia", "room": "Bia", "ref": "umain", "thread": "main", "author": "bia@x.test", "text": "tudo bem?", "ts": 9}
+            ]
+        });
+        let page = json!({"threads": [
+            {"book_id": "r1", "room": "Vendas", "thread": "e1", "title": "Proposta", "why": ["wrote"], "creator": "ana@x.test", "creator_agent": null,
+             "last": {"id": 3, "author": "bia@x.test", "author_name": "Bia", "kind": null, "name": null, "via": null, "text": "oi"},
+             "ts": 50, "done": false, "status": "doing", "tasks": {"done": 1, "total": 2}},
+            {"book_id": "r1", "room": "Vendas", "thread": "e2", "title": "Deploy", "why": ["agent", "need"], "creator": "ana@x.test",
+             "creator_agent": {"via": "claude"}, "last": null, "ts": 40, "done": false, "status": "todo", "tasks": {"done": 0, "total": 0}},
+            {"book_id": "r1", "room": "Vendas", "thread": "e3", "title": "Velha", "why": ["wrote"], "ts": 90, "done": true, "status": "done"},
+            {"book_id": "r3", "room": "Design", "thread": "e4", "title": "Ícones", "why": ["mentioned", "novo"], "ts": 30, "status": "todo", "odd": 1}
+        ], "next": "abc_-1"});
+        let data = parse_threads(page, &me).unwrap();
+        assert_eq!(data.next.as_deref(), Some("abc_-1"));
+        let rows = one_list(&data, &lists(&data, &HashSet::new()));
+        let keys: Vec<&str> = rows.iter().map(|r| r.card.key.as_str()).collect();
+        // "Você" pinned; requests: your agent (a), then the message for you on a thread not loaded yet (m, drawn from
+        // its wait); the rest by the latest: the unread thread, the quiet one, the DM's news; no done thread
+        assert_eq!(keys[..5], [YOU, "th:r1:e2", "th:r2:e9", "th:r1:e1", "th:r3:e4"]);
+        assert!(rows[5].card.book == "dmbia" && rows[5].card.item.is_none() && rows.len() == 6, "a DM's news is the conversation's row");
+        let e1 = &rows[3].card;
+        assert_eq!((e1.place.as_str(), e1.room.as_str(), e1.needs_you()), ("Proposta", "Vendas", 1), "the thread's title, its room, its red number");
+        assert!(e1.clears().iter().all(|c| c.r#ref == "ue1") && rows[3].request.is_none(), "unread, nothing asked: no verb");
+        let e2 = &rows[1].card;
+        assert_eq!(e2.kind, Kind::Claude, "your agent's question leads: the open thread asks it");
+        assert_eq!(crate::workspace::question(e2).map(|q| q.0), Some(9));
+        assert_eq!(rows[1].request.as_ref().map(|r| r.verb), Some("Responder"));
+        assert_eq!(e2.needs_you(), 0, "a request with nothing unread: the dot, no number");
+        let e9 = &rows[2].card;
+        assert_eq!((e9.place.as_str(), e9.item.as_ref().map(|i| i.why.clone())), ("Fila", Some(vec!["need".to_string()])), "drawn from its wait");
+        assert!(rows.iter().all(|r| r.card.book != "g1"), "nothing of the group");
+    }
+
+    #[test]
+    fn the_next_page_joins_the_list_once() {
+        let mut inbox = Inbox::default();
+        let t = |thread: &str| InboxThread { book_id: "r".into(), thread: thread.into(), title: thread.into(), ..Default::default() };
+        inbox.answered(InboxResult { for_you: Some(vec![t("a"), t("b")]), next: Some("c1".into()), ..Default::default() }, Instant::now());
+        inbox.more(ThreadsPage { threads: vec![t("x")], next: None });
+        assert_eq!(inbox.data.as_ref().unwrap().for_you.as_ref().unwrap().len(), 2, "a page nobody asked for (an older cursor) is dropped");
+        inbox.asked_more = Some("c1".into());
+        inbox.more(ThreadsPage { threads: vec![t("b"), t("c")], next: Some("c2".into()) });
+        let d = inbox.data.as_ref().unwrap();
+        assert_eq!(d.for_you.as_ref().unwrap().iter().map(|t| t.thread.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(d.next.as_deref(), Some("c2"));
+        inbox.asked_more = Some("c2".into());
+        inbox.more(ThreadsPage::default());
+        assert_eq!(inbox.data.as_ref().unwrap().next.as_deref(), Some("c2"), "a page that failed: asked again later");
+        assert_eq!(inbox.asked_more, None);
+    }
+
+    #[test]
+    fn the_demo_lists_threads_with_their_room_and_numbers() {
+        let d = demo(1_700_000_000_000.0);
+        let rows = one_list(&d, &lists(&d, &HashSet::new()));
+        assert_eq!(rows[0].section, Section::Pinned);
+        assert!(rows.iter().filter(|r| r.card.item.is_some()).count() >= 6, "every thread for you is a row");
+        assert!(rows.iter().any(|r| r.card.item.is_some() && r.card.needs_you() == 1 && r.request.is_none()), "an unread thread: its number");
     }
 
     #[test]

@@ -188,7 +188,50 @@ pub fn notifications_start(ctx: &egui::Context) {
     }
     let d = delegate::Delegate::new();
     UNUserNotificationCenter::currentNotificationCenter().setDelegate(Some(ProtocolObject::from_ref(&*d)));
-    std::mem::forget(d); // the center holds its delegate weakly: this one lives as long as the app
+    std::mem::forget(d); // the center holds its delegate weakly: this one lives as long as the app    read_permission();
+}
+
+/// The permission as macOS has it now, without asking (no dialog): a refusal shows its help in the account menu
+/// (notify.rs `prefs_ui`, web NotifyOffer's "Bloqueadas no navegador") before any banner was tried. Read at start and
+/// when that menu opens (System Settings may have changed it).
+pub fn read_permission() {
+    use block2::RcBlock;
+    use objc2_user_notifications::{UNAuthorizationStatus, UNNotificationSettings, UNUserNotificationCenter};
+    use std::sync::atomic::Ordering;
+    if !banners_supported() {
+        return;
+    }
+    let answer = RcBlock::new(|settings: std::ptr::NonNull<UNNotificationSettings>| {
+        // SAFETY: the center passes a valid settings object for the block's call.
+        let status = unsafe { settings.as_ref() }.authorizationStatus();
+        if status == UNAuthorizationStatus::Denied {
+            AUTH.store(3, Ordering::Release);
+        } else if status == UNAuthorizationStatus::NotDetermined {
+            // never asked (or reset): the next banner asks
+            let _ = AUTH.compare_exchange(3, 0, Ordering::AcqRel, Ordering::Acquire);
+        } else {
+            // allowed now (also after a refusal turned on in System Settings): what waits for the answer goes out
+            if AUTH.swap(2, Ordering::AcqRel) == 1 {
+                std::mem::take(&mut *QUEUE.lock().unwrap_or_else(|e| e.into_inner())).iter().for_each(post);
+            }
+        }
+        if let Some(ctx) = WAKE.get() {
+            ctx.request_repaint();
+        }
+    });
+    UNUserNotificationCenter::currentNotificationCenter().getNotificationSettingsWithCompletionHandler(&answer);
+}
+
+/// macOS refused this app's banners (its "Não permitir", or deco.chat's Notifications off in System Settings).
+pub fn banners_refused() -> bool {
+    AUTH.load(std::sync::atomic::Ordering::Acquire) == 3
+}
+
+/// "Como permitir": System Settings on deco.chat's Notifications pane (the list of apps on an older macOS).
+pub fn open_notification_settings() {
+    let id = objc2_foundation::NSBundle::mainBundle().bundleIdentifier().map(|i| i.to_string()).unwrap_or_default();
+    let url = format!("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={id}");
+    let _ = std::process::Command::new("open").arg(url).spawn();
 }
 
 /// Posts a banner; the first one asks for permission (macOS asks once per app, then answers at once).
