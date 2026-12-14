@@ -3882,7 +3882,7 @@ impl App {
         }
         // under the home (an Area over the room), the room's conversation is not drawn: the home's workspace draws
         // the same composer and messages for its item (one "composer", one message list on screen)
-        if rest.width() > 1.0 && !self.nav.home && !self.settings.open {
+        if rest.width() > 1.0 && self.room_in_view() {
             self.hits.insert("chat_panel".into(), rest);
             let mut chat = ui.new_child(egui::UiBuilder::new().id_salt("chat_ui").max_rect(rest));
             chat.set_clip_rect(rest);
@@ -3898,7 +3898,7 @@ impl App {
             self.doc_handle(ui, doc, max, &p);
         }
         // the live stream runs only while its pane is on screen
-        let watching = self.show_doc && self.nav.side == Some(panels::Side::Browser) && !self.nav.home;
+        let watching = self.show_doc && self.nav.side == Some(panels::Side::Browser) && self.room_in_view();
         self.browser.watch(watching);
         // Square corners of the panels inside, covered by the chrome colour, then the card's outline.
         ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(8.0, p.sidebar), egui::StrokeKind::Outside);
@@ -3953,6 +3953,11 @@ fn my_limits(v: &serde_json::Value, me: &str, now_ms: i64) -> Option<(Vec<(&'sta
 }
 
 impl App {
+    /// The open room is on screen: neither the home nor Configurações covers it (notifications, the ring, the chat).
+    pub(crate) fn room_in_view(&self) -> bool {
+        !self.nav.home && !self.settings.open
+    }
+
     /// Where the person is, for notify.rs: the window's focus, the open room and thread, and whether Home covers it.
     fn here(&self, ctx: &egui::Context) -> notify::Here {
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(false) && !i.viewport().minimized.unwrap_or(false));
@@ -3960,7 +3965,7 @@ impl App {
             View::Main => "main".to_string(),
             View::Epic(id) => id.clone(),
         };
-        notify::Here { focused, looking: !self.nav.home && !self.settings.open, room: self.room_id.clone(), thread }
+        notify::Here { focused, looking: self.room_in_view(), room: self.room_id.clone(), thread }
     }
 
     /// The Dock badge and the alerts waiting for their words; a clicked banner opens its room and thread.

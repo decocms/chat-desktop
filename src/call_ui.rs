@@ -460,7 +460,7 @@ impl App {
     /// IncomingCall.svelte: the ring's card in the window's top-right corner, over everything, wherever you are (Home
     /// too); not while that DM is open (its chat shows the ring: `ring_row`).
     pub(crate) fn ring_card(&mut self, ctx: &egui::Context, p: &Palette) {
-        let open = |book: &str| !self.nav.home && self.room_id.as_deref() == Some(book);
+        let open = |book: &str| self.room_in_view() && self.room_id.as_deref() == Some(book);
         let Some(ring) = self.calls.ring.clone().filter(|r| self.calls.allowed && !open(&r.book)) else { return };
         let screen = ctx.content_rect();
         let w = (screen.width() - 32.0).min(320.0);

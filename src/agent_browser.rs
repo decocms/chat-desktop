@@ -324,7 +324,7 @@ impl crate::App {
     /// browser closes. A click on the top bar's Browser keeps it open.
     pub(crate) fn browser_frame(&mut self) {
         let Some(st) = self.browser.state() else { return }; // no hub with the live view: nothing changes
-        let here = !self.nav.home && st.room.is_some() && st.room == self.room_id;
+        let here = self.room_in_view() && st.room.is_some() && st.room == self.room_id;
         if st.active && !self.browser_was_active && here && self.nav.side.is_none() {
             self.browser_auto = Some(self.show_doc);
             self.nav.side = Some(Side::Browser);
