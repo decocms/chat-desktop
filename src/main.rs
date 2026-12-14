@@ -1486,11 +1486,7 @@ impl App {
             self.link_file = Some((f, Instant::now()));
         }
         if t.doc {
-            // the doc the link names, whatever the pane showed: not another pane, an app, Decisões or ⋯ → Doc da sala
-            // (the click on `#doc:<thread>` did nothing while the pane was already open on one of them)
-            self.show_doc = true;
-            (self.nav.side, self.app, self.native) = (None, None, None);
-            (self.doc.room_doc_in, self.doc.decisions) = (None, false);
+            self.show_linked_doc();
         }
         match t.app {
             Some((c, Some(tool))) if c == "room" => self.open_app(&tool),
@@ -1498,6 +1494,14 @@ impl App {
             // ponytail: a connection without a tool (the web opens its pane); the desktop has no such pane yet
             Some((_, None)) | None => {}
         }
+    }
+
+    /// A `#doc[:<thread>]` link: the pane shows the open thread's own doc, whatever it showed (another pane, an app,
+    /// Decisões or ⋯ → Doc da sala). Only `show_doc` left any of them up, so the click on the link did nothing.
+    fn show_linked_doc(&mut self) {
+        self.show_doc = true;
+        (self.nav.side, self.app, self.native) = (None, None, None);
+        (self.doc.room_doc_in, self.doc.decisions) = (None, false);
     }
 
     /// A `#f<id>` link's file in the viewer, once the open room's messages show it.
@@ -1614,10 +1618,10 @@ impl App {
             self.card_link_in(url, Some((room.to_string(), None)));
         } else if let Some(e) = url.strip_prefix("#doc:") {
             self.open_room_at(room, e);
-            self.show_doc = true;
+            self.show_linked_doc();
         } else if url == "#doc" {
             self.open_room_at(room, "main");
-            self.show_doc = true;
+            self.show_linked_doc();
         } else if matches!(links::route(url, &jobs::origin(), Some(room)), Some(links::Route::Room(t)) if t.app.as_ref().is_some_and(|(c, tool)| c == "room" && tool.is_some())) {
             // `#app:room/<name>` (links.rs reads it as the web's router)
             self.open_room_at(room, "main");
