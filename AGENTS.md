@@ -357,7 +357,7 @@ In this repo:
   buttons ("<verb> <thread or conversation>", the first filled), "+N marcados na lista" with the dot past three, then
   the keys (J K anda na lista · ↵ abre · Esc volta pra cá). A button or a thread's name in a sentence lights its row
   (`Inbox::light`, `bg-highlight`) while the pointer or the focus is on it, and opens it. No request: the cube on a
-  brand tile, a zero title, "Nada te esperando. O que anda sem você continua na lista." and "Se chegar algo, aparece
+  brand tile, a zero title, "Nada te esperando. O que anda sem você fica em Todas." and "Se chegar algo, aparece
   aqui.". Esc and ⌘[ close the open item: back to the briefing (main.rs `back`: a ⌘[ with an item open does only
   that). `src/briefing.rs` ports briefing.ts rule by rule (same pt/en strings, `i18n::trf_in`), its tests are the
   web's scripts/briefing.test.ts: the first rule that matches wins, two variants take turns by the device's calendar
@@ -369,6 +369,17 @@ In this repo:
   /api/inbox/threads, which this app does not fetch), the zero tile is the brand colour mixed into the background
   (no `brand-lime-tint` token here) and the morning sun takes the warning colour. Probes (`DECO_INBOX_DEMO=1`):
   `home_inbox_briefing` (a button lights its row), `home_inbox_back` (⌘[), `home_inbox_esc` (Esc).
+- The list's filter (Bia, Dec 2026; the web has none: its Inbox v2 dropped the tabs, and Gimenes took "Concluídas" out
+  of its list in chat#1167, so here done threads show only when picked): one button beside the title with the current
+  option and a chevron (panels.rs `filter_menu`, the DS dropdown, the current one checked). inbox.rs `Filter`: Pendentes
+  (a red number or a request, exactly what the row draws: `waits_on_you`), Todas (the whole list), Concluídas
+  (`Inbox::done_threads`). Every start is on Pendentes: the choice is never stored. "Você" stays pinned in each. The
+  open row is held in Pendentes once read (`hold`, until another opens or Esc; ✓ takes it at once); another filter never
+  closes the open item (`known`). j/k walk the rows on screen (`shown`) and go on from where a row left (`cursor_at`).
+  The briefing always reads every row. Concluídas is `GET /api/inbox/threads` without `limit` (the pages have only open
+  threads): the 20 latest done threads that are for you, read when the filter is on it and after each Inbox answer, 5 s
+  apart at most. What is done is `is_done`. While x has picks, "Resolver selecionados" takes the button's place.
+  Screenshots: `DECO_INBOX_FILTER=all|done|menu` (menu: held open).
 - `src/panels.rs`: home (cube or grid on the rail; the web's HomeDesk: Caixa de entrada selected in the sidebar with
   /api/me's wait count, the ask box over the one list (Inbox v2 above; the tabs Pra você / Menções / Tarefas are
   gone), one card per item in the web's
@@ -641,7 +652,8 @@ In this repo:
   (NSDockTile, set only when it changes): the cube's red number (every /api/me wait, the web tab title's `(N)`), else "•"
   while a rail room has news from people (not the open room, not a muted one). What alerts is the web's
   (notifications/policy.ts) and the server's pushes (src/book.ts `notify`): never your own lines, quiet lines or an agent's
-  line not for you. The open room's lines → a banner while the window is not focused; focused, the chime (NSSound "Glass";
+  line not for you; in a thread, no line at all that is not for you (it names you or your agent, answers one of you, or
+  is your agent's: decocms/chat `shared/threadForYou.ts` `newsFor`; `alerts`). The open room's lines → a banner while the window is not focused; focused, the chime (NSSound "Glass";
   Windows MessageBeep's Asterisk, Linux `canberra-gtk-play -i message-new-instant` when installed) when the line is in another thread or names you. A new /api/me wait (m ask, a/b your agent, r answer to your Home ask,
   t task to review; e… open threads are not news) and `/realtime` `alert {book}` (a mention or DM in a room you don't have
   open) → a banner unless you look at that very thread (then the chime); an alert takes its words from a new wait or the
@@ -720,7 +732,11 @@ In this repo:
   run (macOS). "Reconectar" runs the bundled `deco-chat login` (it opens the browser and waits on its loopback; its
   output goes nowhere): "Abrindo o navegador…", exit 0 clears it (the CLI's watch restarts the runner on the new
   session.json), else "Não deu para reconectar" and the button again. The browser never opens without that click.
-  `DECO_RELOGIN_DEMO=needed|opening|failed` draws the card (screenshots).
+  `DECO_RELOGIN_DEMO=needed|opening|failed` draws the card (screenshots). The card alone went unseen (Hugo's Windows,
+  2026-12-15: inside a room the agent popover covers it and the row said "Abrindo o Claude Code…" for good), so a
+  dialog says it too (panels.rs `relogin_dialog`: "Entrar" = the card's click, "Agora não" hides it until the login is
+  fine and refused again), the first refusal of a run brings the window back unfocused with a taskbar/Dock attention
+  request (not in scripted runs), and the agent row reads "desconectado · entre de novo".
 - `src/updater.rs`: the update in place (Thales, Dec 2026: "Nova versão" flashed, closed and reopened the app: setup.sh
   killed it at once, replaced the bundle, ran its other steps and `open`ed a fresh one). Now "Instalar atualização"
   downloads the release file of `/api/tray/latest`'s `assets` (macOS `.app.tar.gz`, Linux AppImage, Windows .msi; GitHub

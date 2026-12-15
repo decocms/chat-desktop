@@ -169,6 +169,8 @@ enum Cmd {
     Home(bool),
     /// Live only: the Inbox's next page after this cursor.
     InboxMore(String),
+    /// Live only: the threads for you that are done (the Inbox's Concluídas).
+    InboxDone,
     /// Live only: peek at the home's open item's room and thread (None: stop).
     Work(Option<(String, String)>),
     /// Live only: the home's item's page of `thread` before message `before` (its conversation scrolled to the top).
@@ -233,6 +235,7 @@ enum Ev {
     /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
     HomeInbox(inbox::InboxResult),
     HomeInboxMore(inbox::ThreadsPage),
+    HomeInboxDone(Result<Vec<inbox::InboxThread>, String>),
     HomeInboxFailed(String),
     /// Who you can DM at once (/api/me people + friends): the new-message search.
     Contacts(Vec<(String, String)>),
@@ -260,7 +263,7 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && matches!(
             ev,
             Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_) | Ev::Counts(_) | Ev::Invites(_)
-                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::HomeInboxMore(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_)
+                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::HomeInboxMore(_) | Ev::HomeInboxDone(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_)
         )
 }
 
@@ -356,6 +359,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
                     live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
                     live::Out::HomeInboxMore(Ok(page)) => Ev::HomeInboxMore(page),
+                    live::Out::HomeInboxDone(r) => Ev::HomeInboxDone(r),
                     // a page that did not come: the foot asks again when it comes into view
                     live::Out::HomeInboxMore(Err(e)) => {
                         eprintln!("{e}");
@@ -438,6 +442,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::InboxDone, l) => {
+                    if let Some(l) = l {
+                        l.inbox_done();
+                    }
+                    continue;
+                }
                 (Cmd::Work(at), l) => {
                     if let Some(l) = l {
                         l.work(at);
@@ -516,7 +526,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     Err(e) => Ev::Failed(room, format!("{e:#}")),
                 }),
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -745,6 +755,9 @@ struct App {
     company: company::Company,
     /// Room invites waiting for your yes, in the foot (invites.rs).
     invites: invites::Invites,
+    /// The agents' login dialog (panels.rs `relogin_dialog`): "Agora não" was clicked / this refusal was seen.
+    relogin_hidden: bool,
+    relogin_seen: bool,
     /// The guided onboarding after a login (onboarding.rs).
     onb: onboarding::Onboarding,
     room_menu: room_menu::RoomMenuUi,
@@ -1119,6 +1132,8 @@ impl App {
             room_menu: room_menu::RoomMenuUi::new(),
             company: Default::default(),
             invites: invites::Invites::demo().unwrap_or_default(),
+            relogin_hidden: false,
+            relogin_seen: false,
             onb: onboarding::Onboarding::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, onboarding::KEY)).unwrap_or_default()),
             signed_out,
             rail_ui: folders::RailUi::new(
@@ -1260,6 +1275,13 @@ impl App {
         if std::env::var_os("DECO_INBOX_DEMO").is_some() {
             app.inbox.demo = true;
             app.inbox.data = Some(inbox::demo(live_ui::now_ms() as f64));
+            app.inbox.done_threads = Some(inbox::demo_done(live_ui::now_ms() as f64));
+        }
+        // screenshots: the Inbox's filter on another option (`menu` holds its dropdown open, panels.rs)
+        match std::env::var("DECO_INBOX_FILTER").as_deref() {
+            Ok("all") => app.inbox.set_filter(inbox::Filter::All),
+            Ok("done") => app.inbox.set_filter(inbox::Filter::Done),
+            _ => {}
         }
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
@@ -1873,6 +1895,9 @@ impl App {
                 eprintln!("error: {e}");
             }
             if let Ev::Room(r) = &ev {
+                // your agents here, for a line that names one (read only for the open room)
+                let agents = self.nav.agents.as_ref().filter(|(id, _)| *id == r.room_id);
+                self.notify.agents = agents.map(|(_, v)| notify::my_agents(v, &self.me)).unwrap_or_default();
                 self.notify.room(r, here); // the open room's lines, a warm room's words for an alert
             }
             match ev {
@@ -1934,6 +1959,12 @@ impl App {
                 Ev::HomeInbox(r) if !self.inbox.demo => self.inbox.answered(r, Instant::now()),
                 Ev::HomeInbox(_) => {}
                 Ev::HomeInboxMore(page) => self.inbox.more(page),
+                Ev::HomeInboxDone(r) => {
+                    if let Err(e) = &r {
+                        eprintln!("error: {e}");
+                    }
+                    self.inbox.done_answered(r);
+                }
                 Ev::HomeInboxFailed(e) => {
                     eprintln!("error: {e}");
                     self.inbox.error = Some(outbox::readable(e));
@@ -3437,6 +3468,7 @@ impl eframe::App for App {
         self.call_frame();
         self.ring_frame(ctx);
         self.tray_frame(ctx);
+        self.relogin_frame(ctx);
         self.updated_fade_in(ctx);
         self.panel_frame(ctx);
         self.inbox_frame(ctx);
@@ -5418,6 +5450,9 @@ impl App {
         let listening: Vec<&people::AgentRow> = rows.iter().filter(|r| r.listening).collect();
         let busy = agents::busy(room, &me, live_ui::now_ms());
         let (status, dot) = agents::foot(data.as_ref(), &me, busy, p);
+        // the agents' login refused (tray.rs): no Claude opens until a new login, whatever the room's list wants
+        let out = self.relogin() != crate::tray_menu::Relogin::Fine && status == i18n::tr("Abrindo o Claude Code…");
+        let status = if out { i18n::tr("desconectado · entre de novo").to_string() } else { status };
         if resp.hovered() {
             ui.painter().rect_filled(agent, radius::MD, p.sidebar_accent);
         }
@@ -5440,7 +5475,7 @@ impl App {
         let tx = tile.right() + 10.0;
         let title = if listening.len() > 1 { i18n::tr("Seus agents") } else { i18n::tr("Seu agent") };
         ui.painter().text(pos2(tx, agent.center().y - 8.0), egui::Align2::LEFT_CENTER, title, ds::body(ds::weight::REGULAR), p.foreground);
-        let sub_c = if status == i18n::tr("computador offline") { p.warning } else { p.muted_fg };
+        let sub_c = if out || status == i18n::tr("computador offline") { p.warning } else { p.muted_fg };
         ui.painter().text(pos2(tx, agent.center().y + 9.0), egui::Align2::LEFT_CENTER, &status, ds::meta(), sub_c);
         if dot.is_none() {
             // the web's "Conectar": opens the picker on its three ways in
