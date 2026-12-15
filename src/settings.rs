@@ -942,9 +942,11 @@ fn row(ui: &mut Ui, p: &Palette, divide: bool, right_w: f32, left: impl FnOnce(&
         l.add_space(pad);
         left(&mut l);
         let lnow = l.min_rect().height() - pad;
-        // a band of no height on the line's centre: each widget keeps its own height, centred there (a taller
-        // band would stretch every frame to it, and the height read back would only ever grow)
-        let mut r = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(pos2(top.x + lw, top.y + h / 2.0), vec2(w - lw, 0.0))).layout(Layout::right_to_left(Align::Center)));
+        // a band as tall as the right side was last frame, centred on the line: egui stretches each frame to the
+        // band and centres the widget in it. Its height read back can grow but not shrink (a band never reads back
+        // below itself), harmless as each row's controls are fixed. Not a zero-height band: egui moves a frame that
+        // starts above the cursor down, so every widget would hang below the centre
+        let mut r = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(pos2(top.x + lw, top.y + (h - rwas) / 2.0), vec2(w - lw, rwas))).layout(Layout::right_to_left(Align::Center)));
         r.spacing_mut().item_spacing.x = 8.0;
         right(&mut r);
         let rnow = r.min_rect().height();
