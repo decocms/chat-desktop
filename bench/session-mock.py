@@ -7,7 +7,7 @@ mode relogin: like refuse, plus a working login (register, authorization_code) w
 mode rail   : the person's token (fake-new-access) is already good: /api/me lists rooms with news, waits on you (`u`
               waits and their `counts`), a busy agent, a call and a closed folder, for a picture of the rail's badges;
               more rooms than fit at a short DECO_SIZE, the last one busy with a red 1 (DECO_RAIL_END=1: the list's end).
-mode inbox  : the person's token is good too: /api/me, /api/inbox and /api/inbox/threads (open and done) carry the Pra você of 8/12 (your Claude's posts as
+mode inbox  : the person's token is good too: /api/me (three starred rooms), /api/inbox and /api/inbox/threads (open and done) carry the Pra você of 8/12 (your Claude's posts as
               `u` waits beside threads ready to close and tasks in review, an ask, a question); POST /api/waits/resolve
               and resolve-many answer ok, log their items and drop them, for pictures of the home's Inbox and its ✓.
 mode groups : the person's token is good: /api/me has rooms, DMs and two private group conversations (decocms/chat#1094:
@@ -366,6 +366,9 @@ def inbox_data():
     ]
     books = [{"id": rid, "title": title, "position": i, "created_at": i, "updated_at": now, "last_human_id": 1,
               "last_agent_id": 0, "read_id": 1, "owner": me} for i, (rid, title) in enumerate(rooms.items())]
+    # three starred rooms, pinned under the cube (convos.rs), Studio starred first
+    for b, at in ((desk, 2), (studio, 1), (carrier, 3)):
+        next(x for x in books if x["id"] == b)["favorite_at"] = at
     who = {"email": me, "name": "Ana Teste", "books": books,
            "friends": [{"email": "marcos@example.test", "name": "Marcos Hollmann"}, {"email": "gui@example.test", "name": "Guilherme Rodrigues"}]}
     return who, {"waits": waits, "mentions": [], "tasks": [], "threads": []}

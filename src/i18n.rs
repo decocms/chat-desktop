@@ -328,8 +328,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Tema escuro", "Dark theme"),
     // notifications (notify.rs; the web's Settings → Dispositivo and the server's push titles, src/book.ts)
     ("Notificações", "Notifications"),
-    ("Conversas ativas", "Active conversations"),
-    ("Abra para carregar", "Open it to load"),
+    // the pinned rooms' hover list (convos.rs)
+    ("Nenhuma thread sua nesta sala.", "None of your threads in this room."),
+    ("Não foi possível carregar suas threads.", "Could not load your threads."),
+    ("Abrir sala", "Open room"),
     ("Thread", "Thread"),
     ("Banners", "Banners"),
     ("Som", "Sound"),
