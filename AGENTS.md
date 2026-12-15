@@ -640,7 +640,8 @@ In this repo:
   (NSDockTile, set only when it changes): the cube's red number (every /api/me wait, the web tab title's `(N)`), else "•"
   while a rail room has news from people (not the open room, not a muted one). What alerts is the web's
   (notifications/policy.ts) and the server's pushes (src/book.ts `notify`): never your own lines, quiet lines or an agent's
-  line not for you. The open room's lines → a banner while the window is not focused; focused, the chime (NSSound "Glass";
+  line not for you; in a thread, no line at all that is not for you (it names you or your agent, answers one of you, or
+  is your agent's: decocms/chat `shared/threadForYou.ts` `newsFor`; `alerts`). The open room's lines → a banner while the window is not focused; focused, the chime (NSSound "Glass";
   Windows MessageBeep's Asterisk, Linux `canberra-gtk-play -i message-new-instant` when installed) when the line is in another thread or names you. A new /api/me wait (m ask, a/b your agent, r answer to your Home ask,
   t task to review; e… open threads are not news) and `/realtime` `alert {book}` (a mention or DM in a room you don't have
   open) → a banner unless you look at that very thread (then the chime); an alert takes its words from a new wait or the
