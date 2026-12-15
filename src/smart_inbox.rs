@@ -753,7 +753,7 @@ impl App {
                 tab_now = if i == 1 { Tab::Usage } else { Tab::Agents };
             }
             ui.add_space(12.0);
-            egui::ScrollArea::vertical().id_salt("smart_modal_scroll").max_height((ctx.content_rect().height() * 0.6).max(200.0)).show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("smart_modal_scroll").min_scrolled_height((ctx.content_rect().height() * 0.6).clamp(200.0, 440.0)).max_height((ctx.content_rect().height() * 0.6).max(200.0)).show(ui, |ui| {
                 ui.set_width(w);
                 match tab {
                     Tab::Agents => {
