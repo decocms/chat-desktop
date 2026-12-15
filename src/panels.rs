@@ -726,11 +726,22 @@ impl App {
         self.inbox.hold(&all);
         let rows = self.inbox.shown(&all);
         let known = self.inbox.known(&all);
-        // the list's header where the tabs were: its name (the web's "Conversas" header; no count: the red number is
-        // the sidebar's Caixa de entrada, the unread conversations)
+        // the list's header where the tabs were: its name and, beside it, what is unread, else how many threads
+        // (web InboxNav `data-inbox-nav-count`, Inbox v3), of the rows the filter shows
         let g = painter.layout_no_wrap(tr("Caixa de entrada").into(), semibold(14.0), p.foreground);
         let mut x = tabs.left() + g.size().x + 12.0;
         painter.galley(pos2(tabs.left(), tabs.center().y - g.size().y / 2.0), g, p.foreground);
+        // "Não lidas" (the toggle after the filter) and the filter, measured first: in a narrow column the count gives way
+        let toggle = Button::new(tr("Não lidas")).variant(Variant::Outline).size(ButtonSize::Sm).selected(self.inbox.unread_first);
+        let toggle_w = toggle.measure(ui).x;
+        let filter_w = Button::new(self.inbox.filter.label()).variant(Variant::Outline).size(ButtonSize::Sm).trailing(Icon::ChevronDown).measure(ui).x;
+        let count = inbox::head_count(&rows).filter(|_| self.inbox.data.is_some()).map(|c| painter.layout_no_wrap(c, FontId::proportional(12.0), p.muted_fg));
+        let fits = |count_w: f32| x + count_w - 4.0 + filter_w + 12.0 - 8.0 + toggle_w <= tabs.right() - 48.0;
+        if let Some(cg) = count.filter(|cg| fits(cg.size().x + 6.0)) {
+            painter.galley(pos2(x - 6.0, tabs.center().y - cg.size().y / 2.0), cg.clone(), p.muted_fg);
+            self.hits.insert("home_list_count".into(), egui::Rect::from_min_size(pos2(x - 6.0, tabs.center().y - cg.size().y / 2.0), cg.size()));
+            x += cg.size().x + 6.0;
+        }
         self.hits.insert("home_list_head".into(), tabs);
         // x's picks (web data-inbox-selection, ml-auto before ⋯): "{n} selecionados" and "Resolver selecionados". When
         // the row has no room, it does as the web's flex row: the text wraps to its longest word right after the tabs
@@ -752,6 +763,19 @@ impl App {
             if let Some(filter) = f.picked {
                 self.inbox.set_filter(filter);
                 ui.ctx().request_repaint(); // the list changes on the next frame
+            }
+            // "Não lidas": the unread rows first (on), or the latest first (off); kept between runs (main.rs)
+            let b = toggle;
+            let size = b.measure(ui);
+            let tr_ = egui::Rect::from_min_size(pos2(x - 8.0, tabs.center().y - size.y / 2.0), size);
+            if tr_.right() <= more_x {
+                let resp = ui.put(tr_, b).ds_tooltip(tr("Não lidas primeiro"));
+                self.hits.insert("home_unread_first".into(), tr_);
+                if resp.clicked() {
+                    self.inbox.unread_first = !self.inbox.unread_first;
+                    ui.ctx().request_repaint();
+                }
+                x = tr_.right() + 12.0;
             }
         }
         let tnow = std::time::Instant::now();
@@ -847,11 +871,6 @@ impl App {
             // e on nothing picked by the keyboard: the item open on the right (what you are reading is what e takes)
             let on = self.inbox.current(&order).cloned().or_else(|| if e { self.inbox.open(&known).filter(|c| known.iter().any(|o| o.key == c.key)).cloned() } else { None });
             if let Some(c) = on {
-                if (enter || reply) && c.key == inbox::YOU {
-                    // the pinned "Você" with nothing of its own: your DM opens
-                    self.open_card(&c);
-                    return;
-                }
                 if enter || reply {
                     self.inbox.choose(&known, &c.key);
                     self.inbox.ring = true;
@@ -901,15 +920,9 @@ impl App {
                 loading_rows(ui, list.width(), p);
                 return;
             }
-            let mut section = None;
+            // one list, no parts (web Inbox v3): the latest first, or the unread first (`Inbox::shown`)
             for (i, row) in rows.iter().enumerate() {
                 let c = &row.card;
-                // a line between the list's parts (pinned, requests, the rest)
-                if section.is_some_and(|s| s != row.section) {
-                    let (r, _) = ui.allocate_exact_size(vec2(list.width(), 9.0), Sense::hover());
-                    ui.painter().hline(r.left() + 8.0..=r.right() - 8.0, r.center().y, Stroke::new(1.0, p.border));
-                }
-                section = Some(row.section);
                 let selected = open.as_ref().is_some_and(|o| o.key == c.key);
                 let req = row.request.as_ref();
                 // ✓'d: the row folds away (web data-leaving: grid-rows 1fr → 0fr, opacity 1 → 0, 200 ms ease-out)
@@ -947,7 +960,7 @@ impl App {
                 }
                 return;
             }
-            if rows.iter().all(|r| r.section == inbox::Section::Pinned && !(filter == inbox::Filter::Pending && inbox::waits_on_you(r))) {
+            if rows.is_empty() {
                 empty_list(ui, filter, p);
             } else if filter == inbox::Filter::Done && self.inbox.done_threads.as_ref().is_some_and(|d| d.len() >= inbox::DONE_MAX) {
                 // the server gives no more than these
@@ -980,10 +993,6 @@ impl App {
             self.open_card(&c);
             return;
         } else if let Some(c) = picked {
-            if c.key == inbox::YOU {
-                self.open_card(&c);
-                return;
-            }
             self.inbox.choose(&known, &c.key);
         }
         // the right: the item open (the briefing, drawn above, when nothing is)
@@ -1317,25 +1326,26 @@ impl App {
         // the face (web HomeDesk `face`): a thread's bubble, your Claude's mark, a review's check, @vibe's cube, a person
         let face = egui::Rect::from_center_size(pos2(row.left() + 26.0, l1), Vec2::splat(24.0));
         match c.kind {
-            // a thread of the one list: who opened it (web ThreadInbox `avatar`): an agent's mark with the person in
-            // the corner, else the person; nobody known, the thread's bubble
+            // a thread of the one list: who spoke last (web ThreadInbox `lastSpeaker`: an agent's mark, else the
+            // person; nobody yet, whoever opened it) with the room's tile in the corner, as the web draws it
             _ if c.item.is_some() => {
                 let item = c.item.as_ref().expect("an item");
-                match (&item.creator_agent, item.creator.as_deref().filter(|e| !e.is_empty())) {
-                    (Some(agent), Some(creator)) => {
-                        let (glyph, bg, fg) = crate::theme::agent_glyph(agent.via.as_deref().unwrap_or("claude"));
+                match inbox::last_speaker(item) {
+                    Ok(via) => {
+                        let (glyph, bg, fg) = crate::theme::agent_glyph(if via.is_empty() { "claude" } else { &via });
                         let mark = egui::Rect::from_center_size(face.center(), Vec2::splat(28.0));
                         painter.rect_filled(mark, 8.0, bg);
                         painter.text(mark.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(13.0), fg);
-                        let corner = egui::Rect::from_center_size(mark.max - vec2(2.0, 2.0), Vec2::splat(14.0));
-                        painter.circle_filled(corner.center(), 8.0, p.background);
-                        crate::avatar::paint(ui.ctx(), painter, corner, creator);
                     }
-                    (None, Some(creator)) => {
-                        crate::avatar::paint(ui.ctx(), painter, face, creator);
+                    Err(email) if !email.is_empty() => {
+                        crate::avatar::paint(ui.ctx(), painter, face, &email);
                     }
-                    _ => icons::paint(painter, face, Icon::MessageCircle, 16.0, p.muted_fg),
+                    Err(_) => icons::paint(painter, face, Icon::MessageCircle, 16.0, p.muted_fg),
                 }
+                let corner = egui::Rect::from_center_size(face.max + vec2(1.0, 1.0), Vec2::splat(14.0));
+                painter.rect_filled(corner.expand(2.0), 5.0, p.background);
+                let icon = self.rooms.iter().find(|r| r.room_id == c.book).and_then(|r| r.icon);
+                crate::avatar::paint_room(ui.ctx(), painter, corner, &item.room, 4.0, icon.map(|v| (c.book.as_str(), v)));
             }
             Kind::Thread => icons::paint(painter, face, Icon::MessageCircle, 16.0, p.muted_fg),
             Kind::Task => {}
@@ -1399,7 +1409,10 @@ impl App {
             }
         }
         if matches!(out, CardHit::None) && !leaving {
-            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let mut resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if let Some(item) = c.item.as_ref().filter(|_| !checking) {
+                resp = resp.ds_tooltip(inbox::why_tip(item));
+            }
             if resp.double_clicked() {
                 out = CardHit::Leave;
             } else if resp.clicked() {
@@ -2784,8 +2797,7 @@ pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card
             }
         }
         _ => {
-            // the pinned "Você" with nothing of its own says what it is for, with no name before it
-            let name = if c.key == inbox::YOU { String::new() } else { c.who(who) };
+            let name = c.who(who);
             if !name.is_empty() {
                 job.append(&format!("{name}: "), 0.0, egui::TextFormat::simple(semibold(13.0), p.foreground));
             }
@@ -2942,7 +2954,8 @@ fn filter_menu(ui: &mut egui::Ui, at: egui::Pos2, current: inbox::Filter) -> Fil
 fn empty_list(ui: &mut egui::Ui, filter: inbox::Filter, p: &Palette) {
     let (title, body) = match filter {
         inbox::Filter::Pending => (tr("Tudo em dia"), tr("Nada espera você agora. As outras conversas ficam em Todas.")),
-        inbox::Filter::All => (tr("Nenhuma conversa por aqui"), tr("Se chegar algo, aparece aqui.")),
+        // the web's empty Inbox (InboxNav `empty`)
+        inbox::Filter::All => (tr("Nada pra você agora."), tr("Se chegar algo, aparece aqui.")),
         inbox::Filter::Done => (tr("Nada concluído ainda"), tr("As threads que você concluir aparecem aqui.")),
     };
     let w = ui.available_width();

@@ -369,6 +369,18 @@ In this repo:
   /api/inbox/threads, which this app does not fetch), the zero tile is the brand colour mixed into the background
   (no `brand-lime-tint` token here) and the morning sun takes the warning colour. Probes (`DECO_INBOX_DEMO=1`):
   `home_inbox_briefing` (a button lights its row), `home_inbox_back` (⌘[), `home_inbox_esc` (Esc).
+- The list as the web's Inbox v3 (Gimenes, Dec 2026, "copia como está no web"; web application/threadInbox.ts
+  threadInboxRows + InboxNav + ThreadInbox): one list, the latest first, with no "Você" pinned and no part for the
+  requests (`sectioned`: a request keeps its verb and dot on its row, `Section::Requests`, and its place by time; the
+  briefing still orders them its way). The header shows "N não lidas", else "N threads" (`inbox::head_count`; dropped when the column is too narrow for it, the filter and the toggle; of the
+  rows on screen). A thread row's avatar is who spoke last (`inbox::last_speaker`: an agent's mark, else the person;
+  nothing said yet, who opened it) with the room's tile in its corner; its tooltip is the title and "Por que está
+  aqui: …" (`inbox::why_tip`). Todas empty: "Nada pra você agora.". "Não lidas" (a toggle beside the filter, Gimenes):
+  on, the unread rows (`is_unread`, the red number) first, each part the latest first (`unread_first`); off, the
+  latest first; one global choice of this device, off by default, in eframe storage (`inbox_unread_first`; `DECO_INBOX_UNREAD=1` for a scripted run).
+  Still apart from the web: the list stays in the home's column (the web's is the sidebar's, beside Threads | Salas |
+  DMs), the right side is the briefing (the web's HomeNotice), the DMs' rows stay in the list, the right-click thread
+  menu (Copiar link, Marcar como feita) is not here, and the filter and #197's ✓ are this app's.
 - The list's filter (Bia, Dec 2026; the web has none: its Inbox v2 dropped the tabs, and Gimenes took "Concluídas" out
   of its list in chat#1167, so here done threads show only when picked): one button beside the title with the current
   option and a chevron (panels.rs `filter_menu`, the DS dropdown, the current one checked). inbox.rs `Filter`: Pendentes

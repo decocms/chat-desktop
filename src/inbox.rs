@@ -1031,11 +1031,10 @@ fn clearable(r: &str) -> bool {
 
 // ---- the one list (Pamela's Inbox v2, web application/threadInbox.ts inboxListRows) ----
 
-/// Where a row stands in the Inbox's one list: "Você" pinned on top, then the rows that ask something of you
-/// (requests), then the rest, newest first.
+/// What a row of the Inbox's one list is: one that asks something of you (a request: its verb and dot), or the rest.
+/// Both go by time in one list (the web's Inbox v3 has no parts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
-    Pinned,
     Requests,
     Rest,
 }
@@ -1047,9 +1046,6 @@ pub struct Row {
     pub section: Section,
     pub request: Option<crate::briefing::Request>,
 }
-
-/// The pinned "Você" row's key when your own DM has no row of its own (a click opens the DM).
-pub const YOU: &str = "you";
 
 /// Every wait a card stands for: its own, its thread's, its folded items' (web needsYouHere's waits for the row).
 pub fn card_waits(c: &Card) -> Vec<&Wait> {
@@ -1170,61 +1166,20 @@ pub fn one_list(data: &InboxResult, lists: &Lists) -> Vec<Row> {
     sectioned(cards, who)
 }
 
-/// "Você" pinned (your own DM's main conversation, or a row that opens it), then the requests, then the rest.
-fn sectioned(mut cards: Vec<Card>, who: &Who) -> Vec<Row> {
-    let mut pinned = None;
-    if !who.dm.is_empty() {
-        let own = cards.iter().position(|c| c.book == who.dm && (c.thread.is_empty() || c.thread == "main") && c.kind != Kind::Claude);
-        pinned = Some(match own {
-            Some(i) => cards.remove(i),
-            None => you_card(who),
-        });
-    }
-    let row = |card: Card, section: Section| {
-        let request = crate::briefing::request_of(card_waits(&card));
-        Row { card, section, request }
-    };
-    let mut requests: Vec<Row> = vec![];
-    let mut rest: Vec<Row> = vec![];
-    for c in cards {
-        let r = row(c, Section::Rest);
-        if r.request.is_some() {
-            requests.push(Row { section: Section::Requests, ..r });
-        } else {
-            rest.push(r);
-        }
-    }
-    requests.sort_by(|a, b| crate::briefing::request_order(a.request.as_ref().expect("a request"), b.request.as_ref().expect("a request")));
-    rest.sort_by(|a, b| b.card.ts.total_cmp(&a.card.ts));
-    pinned.map(|c| row(c, Section::Pinned)).into_iter().chain(requests).chain(rest).collect()
-}
-
-/// The pinned "Você" when your own DM has no row of its own: a click opens it.
-fn you_card(who: &Who) -> Card {
-    Card {
-        key: YOU.into(),
-        kind: Kind::Reply,
-        book: who.dm.clone(),
-        room: tr("Você").into(),
-        thread: "main".into(),
-        place: String::new(),
-        author: who.email.clone(),
-        author_name: None,
-        text: tr("notas, rascunhos e lembretes").into(),
-        about: String::new(),
-        ts: 0.0,
-        wait: None,
-        mention: None,
-        task: None,
-        message_id: None,
-        choices: None,
-        open: None,
-        waits: vec![],
-        mentions: vec![],
-        count: 1,
-        folded: vec![],
-        item: None,
-    }
+/// The rows in the web's order (Inbox v3, web application/threadInbox.ts threadInboxRows): one list, the latest
+/// first. No "Você" pinned and no part for the requests (the web dropped both): a request keeps its verb and dot on its
+/// row (`Section::Requests`) and its place by time; the briefing still reads them in its own order (`list_requests`).
+fn sectioned(cards: Vec<Card>, _who: &Who) -> Vec<Row> {
+    let mut rows: Vec<Row> = cards
+        .into_iter()
+        .map(|card| {
+            let request = crate::briefing::request_of(card_waits(&card));
+            let section = if request.is_some() { Section::Requests } else { Section::Rest };
+            Row { card, section, request }
+        })
+        .collect();
+    rows.sort_by(|a, b| b.card.ts.total_cmp(&a.card.ts));
+    rows
 }
 
 /// The requests of the list, in the briefing's order (the pinned row's too): its buttons and its summary.
@@ -1427,6 +1382,9 @@ impl Filter {
     }
 }
 
+/// eframe storage's key for "Não lidas primeiro" ("1" on, "0" off; none: off).
+pub const UNREAD_FIRST_KEY: &str = "inbox_unread_first";
+
 /// The done threads `GET /api/inbox/threads` gives at most (decocms/chat src/forYou.ts FOR_YOU_DONE_MAX).
 pub const DONE_MAX: usize = 20;
 /// The done threads are read again at most this often while they are on screen.
@@ -1435,6 +1393,62 @@ const DONE_EVERY: Duration = Duration::from_secs(5);
 /// Whether a row waits on you: exactly what it draws, its red number or its request's verb and dot.
 pub fn waits_on_you(row: &Row) -> bool {
     row.request.is_some() || row.card.badge().is_some()
+}
+
+/// Whether a row is unread for you: its conversation has a `u` wait (web threadInbox.ts `strong`: bold, the red
+/// number). What "Não lidas" counts and what "Não lidas primeiro" puts first.
+pub fn is_unread(row: &Row) -> bool {
+    row.card.needs_you() > 0
+}
+
+/// "Não lidas primeiro" (Gimenes, Dec 2026; web decocms/chat#1272 `inboxUnreadOrder`): the unread rows first, then
+/// the others; inside each, the list's order (open before done, then the last interaction first, `Card::ts`).
+pub fn unread_first(rows: &mut [Row]) {
+    let done = |r: &Row| r.card.item.as_ref().is_some_and(is_done);
+    rows.sort_by(|a, b| is_unread(b).cmp(&is_unread(a)).then(done(a).cmp(&done(b))).then(b.card.ts.total_cmp(&a.card.ts)));
+}
+
+/// The list's header count (web InboxNav `data-inbox-nav-count`): the unread rows, else how many rows; None when the
+/// list is empty.
+pub fn head_count(rows: &[Row]) -> Option<String> {
+    let unread = rows.iter().filter(|r| is_unread(r)).count();
+    match (unread, rows.len()) {
+        (1, _) => Some(tr("1 não lida").into()),
+        (n, _) if n > 1 => Some(trf("{n} não lidas", &[("n", &n.to_string())])),
+        (_, 0) => None,
+        (_, 1) => Some(tr("1 thread").into()),
+        (_, n) => Some(trf("{n} threads", &[("n", &n.to_string())])),
+    }
+}
+
+/// A thread row's tooltip (web ThreadInbox `tip`): its title, then why it is in the list in the web's words (a reason
+/// this app does not know is left out).
+pub fn why_tip(item: &InboxThread) -> String {
+    let why: Vec<&str> = item
+        .why
+        .iter()
+        .filter_map(|w| match w.as_str() {
+            "need" => Some(tr("Espera você")),
+            "mentioned" => Some(tr("Você foi marcado")),
+            "wrote" => Some(tr("Você abriu ou escreveu")),
+            "agent" => Some(tr("Seu agent falou")),
+            _ => None,
+        })
+        .collect();
+    format!("{}\n{}", item.title, trf("Por que está aqui: {why}", &[("why", &why.join(", "))]))
+}
+
+/// Who spoke last in a thread (web ThreadInbox `lastSpeaker`, the row's avatar): `Ok(via)` an agent (its mark),
+/// `Err(email)` a person; none written yet: whoever opened it.
+pub fn last_speaker(item: &InboxThread) -> Result<String, String> {
+    match &item.last {
+        Some(l) if l.kind.as_deref() == Some("agent") => Ok(l.via.clone().unwrap_or_default()),
+        Some(l) => Err(l.author.clone()),
+        None => match &item.creator_agent {
+            Some(a) => Ok(a.via.clone().unwrap_or_default()),
+            None => Err(item.creator.clone().unwrap_or_default()),
+        },
+    }
 }
 
 /// A row that stays only because it is open: what it asked is answered or read, so no number and no verb.
@@ -1500,6 +1514,8 @@ pub struct Inbox {
     pub asked_more: Option<String>,
     /// The list's filter (not stored: each start is on Pending).
     pub filter: Filter,
+    /// "Não lidas primeiro": the unread rows on top (stored in eframe storage, `UNREAD_FIRST_KEY`).
+    pub unread_first: bool,
     /// The open row of Pending: it stays in the list once read or answered, until another opens or it is closed.
     held: Option<Card>,
     /// Where the keyboard's row was in the list: j/k go on from there when it left.
@@ -1552,23 +1568,27 @@ impl Inbox {
         out
     }
 
-    /// The rows on screen: `all` through the filter. "Você" stays pinned in each.
+    /// The rows on screen: `all` through the filter, the latest first; with "Não lidas primeiro" on, the unread ones
+    /// go first (each part still the latest first).
     pub fn shown(&self, all: &[Row]) -> Vec<Row> {
-        let pinned = |r: &&Row| r.section == Section::Pinned;
-        match self.filter {
+        let mut out = match self.filter {
             Filter::All => all.to_vec(),
-            Filter::Done => all.iter().filter(pinned).cloned().chain(self.done_rows(all)).collect(),
+            Filter::Done => self.done_rows(all),
             Filter::Pending => {
                 let held = self.held.as_ref();
-                let mut out: Vec<Row> = all.iter().filter(|r| pinned(r) || waits_on_you(r) || held.is_some_and(|h| h.key == r.card.key)).cloned().collect();
+                let mut out: Vec<Row> = all.iter().filter(|r| waits_on_you(r) || held.is_some_and(|h| h.key == r.card.key)).cloned().collect();
                 // read, it may be in no answer any more (a conversation's row, a thread past the first page)
                 if let Some(h) = held.filter(|h| !out.iter().any(|r| r.card.key == h.key)) {
-                    let at = out.iter().position(|r| r.section == Section::Rest && r.card.ts < h.ts).unwrap_or(out.len());
+                    let at = out.iter().position(|r| r.card.ts < h.ts).unwrap_or(out.len());
                     out.insert(at, quiet(h));
                 }
                 out
             }
+        };
+        if self.unread_first {
+            unread_first(&mut out);
         }
+        out
     }
 
     /// Every card an open item can be, whatever the filter: changing it never closes what you are reading.
@@ -2451,33 +2471,27 @@ pub(crate) mod tests {
         assert_eq!(inbox.open(&[]), None);
     }
 
-    /// Pamela's Inbox v2 (web threadInbox.ts inboxListRows, scripts/thread-inbox.test.ts): "Você" pinned on top, then
-    /// the requests in the briefing's order (b/a 0, t 1, e 2, m 3; the oldest first), then the rest by recency.
+    /// The web's Inbox v3 (threadInbox.ts threadInboxRows): one list, the latest first; no "Você" pinned and no part
+    /// for the requests. A request keeps its verb on its row; the briefing reads them in its own order.
     #[test]
-    fn the_one_list_pins_you_then_the_requests_then_the_rest() {
+    fn the_one_list_is_the_latest_first() {
         let d = demo(1e12);
         let l = lists(&d, &HashSet::new());
         let rows = list_rows(&l, &d.who);
         let at = |k: &str| rows.iter().position(|r| r.card.key == k);
-        let sections: Vec<Section> = rows.iter().map(|r| r.section).collect();
-        // the parts in order, each once
-        let mut seen = sections.clone();
-        seen.dedup();
-        assert_eq!(seen, vec![Section::Pinned, Section::Requests, Section::Rest]);
-        // "Você": the demo's own DM has an answer (r52), its main conversation: that row, pinned, not a request
-        assert_eq!(rows[0].card.book, "dm1");
-        assert_eq!(rows[0].request, None);
-        let verbs: Vec<(&str, &str)> = rows.iter().filter_map(|r| r.request.as_ref().map(|q| (r.card.key.as_str(), q.verb))).collect();
-        // your Claude (a) first, then the task to approve (t), the thread to close (e), then the messages (m), oldest first
-        assert_eq!(
-            verbs,
-            vec![("w:r1:a41", "Responder"), ("w:r2:tk9", "Aprovar"), ("e:r1:e5e000002", "Fechar"), ("th:r2:main", "Responder"), ("th:r1:main", "Responder")]
-        );
-        // the rest: the held mention's row has none (its thread has an m wait, so it is a request); the quiet thread of
-        // Tarefas (doing 1/4) is in the list, without a verb
+        assert!(rows.windows(2).all(|w| w[0].card.ts >= w[1].card.ts), "the latest first, requests or not");
+        assert!(rows.iter().all(|r| (r.section == Section::Requests) == r.request.is_some()));
+        // your own DM's conversation is a row like the others, not pinned
+        let own = rows.iter().position(|r| r.card.book == "dm1").expect("its answer (r52) is a row");
+        assert!(own > 0 || rows.len() == 1);
+        let mut verbs: Vec<(&str, &str)> = rows.iter().filter_map(|r| r.request.as_ref().map(|q| (r.card.key.as_str(), q.verb))).collect();
+        verbs.sort();
+        let mut want = vec![("w:r1:a41", "Responder"), ("w:r2:tk9", "Aprovar"), ("e:r1:e5e000002", "Fechar"), ("th:r2:main", "Responder"), ("th:r1:main", "Responder")];
+        want.sort();
+        assert_eq!(verbs, want);
+        // the quiet thread of Tarefas (doing 1/4) is in the list, without a verb
         let quiet = at("e:r2:e5e000003").expect("your other open threads are rows too");
-        assert_eq!(rows[quiet].section, Section::Rest);
-        assert!(rows[quiet].request.is_none());
+        assert_eq!((rows[quiet].section, rows[quiet].request.is_none()), (Section::Rest, true));
         // a u wait is the red number, never a request
         let u = Wait { book_id: "r9".into(), room: "Nova".into(), r#ref: "uabc".into(), thread: "abc".into(), ts: 1e12 as i64, ..Default::default() };
         let mut d2 = d.clone();
@@ -2485,25 +2499,65 @@ pub(crate) mod tests {
         let rows2 = list_rows(&lists(&d2, &HashSet::new()), &d2.who);
         let news = rows2.iter().find(|r| r.card.book == "r9").unwrap();
         assert_eq!((news.section, news.request.is_none()), (Section::Rest, true));
-        // the rest is newest first
-        let rest: Vec<f64> = rows2.iter().filter(|r| r.section == Section::Rest).map(|r| r.card.ts).collect();
-        assert!(rest.windows(2).all(|w| w[0] >= w[1]), "{rest:?}");
-        // the briefing reads the requests in the same order
+        // the briefing reads the requests in its order: your Claude (a), the task (t), the thread to close (e), the messages (m)
         let reqs: Vec<&str> = list_requests(&rows).iter().map(|r| r.card.key.as_str()).collect();
-        assert_eq!(reqs, verbs.iter().map(|v| v.0).collect::<Vec<_>>());
+        assert_eq!(reqs, ["w:r1:a41", "w:r2:tk9", "e:r1:e5e000002", "th:r2:main", "th:r1:main"]);
     }
 
     #[test]
-    fn you_is_pinned_even_with_nothing_of_its_own() {
+    fn nothing_is_pinned() {
         let mut d = demo(1e12);
         d.waits.retain(|w| w.book_id != "dm1");
         let rows = list_rows(&lists(&d, &HashSet::new()), &d.who);
-        assert_eq!((rows[0].card.key.as_str(), rows[0].section), (YOU, Section::Pinned));
-        assert_eq!(rows[0].card.target(), ("dm1".to_string(), "main".to_string()), "a click opens your DM");
-        assert!(rows[0].card.clears().is_empty() && rows[0].card.badge().is_none());
-        // no own DM known: nothing pinned
-        d.who.dm.clear();
-        assert!(list_rows(&lists(&d, &HashSet::new()), &d.who).iter().all(|r| r.section != Section::Pinned));
+        assert!(rows.iter().all(|r| r.card.book != "dm1"), "no \"Você\" row for your DM with nothing of its own");
+    }
+
+    /// "Não lidas" (Gimenes, Dec 2026): on, the unread rows first, each part the latest first; off, the latest first.
+    #[test]
+    fn unread_first_sorts_the_unread_rows_on_top() {
+        let mut inbox = Inbox { data: Some(filtered(&[])), ..Default::default() };
+        inbox.set_filter(Filter::All);
+        let all = inbox.all_rows();
+        let off = row_keys(&inbox.shown(&all));
+        assert_eq!(off[..3], ["th:r1:quiet", "th:r1:news", "th:r1:old"], "off: by the last interaction");
+        inbox.unread_first = true;
+        let on = inbox.shown(&all);
+        let unread: Vec<bool> = on.iter().map(is_unread).collect();
+        let n = unread.iter().filter(|u| **u).count();
+        assert!(n >= 2 && unread[..n].iter().all(|u| *u) && unread[n..].iter().all(|u| !*u), "the unread first: {unread:?}");
+        assert!(on[..n].windows(2).all(|w| w[0].card.ts >= w[1].card.ts) && on[n..].windows(2).all(|w| w[0].card.ts >= w[1].card.ts), "ties by the latest");
+        assert_eq!(row_keys(&on)[0], "th:r1:news", "the newest unread leads; quiet (newer, read) goes under");
+        assert!(row_keys(&on)[..n].contains(&"th:r1:late".to_string()), "an old unread one comes up");
+        // the same in Pending; forget keeps the choice (this device's)
+        inbox.set_filter(Filter::Pending);
+        assert!(is_unread(&inbox.shown(&all)[0]));
+        inbox.forget();
+        assert!(inbox.unread_first);
+    }
+
+    #[test]
+    fn the_header_counts_the_unread_else_the_threads() {
+        let inbox = Inbox { data: Some(filtered(&[])), ..Default::default() };
+        let all = inbox.all_rows();
+        let unread = all.iter().filter(|r| is_unread(r)).count();
+        assert_eq!(head_count(&all), Some(trf("{n} não lidas", &[("n", &unread.to_string())])));
+        let read = Inbox { data: Some(filtered(&["news", "late", "main"])), ..Default::default() }.all_rows();
+        assert_eq!(head_count(&read), Some(trf("{n} threads", &[("n", &read.len().to_string())])));
+        assert_eq!(head_count(&read[..1]), Some(tr("1 thread").to_string()));
+        assert_eq!(head_count(&[]), None);
+    }
+
+    #[test]
+    fn a_thread_row_says_why_it_is_here_and_who_spoke_last() {
+        let mut t = InboxThread { title: "Deploy".into(), why: vec!["mentioned".into(), "novo".into(), "agent".into()], creator: Some("ana@x.test".into()), ..Default::default() };
+        assert_eq!(why_tip(&t), format!("Deploy\n{}", trf("Por que está aqui: {why}", &[("why", &format!("{}, {}", tr("Você foi marcado"), tr("Seu agent falou")))])));
+        assert_eq!(last_speaker(&t), Err("ana@x.test".into()), "nothing said yet: who opened it");
+        t.creator_agent = Some(CreatorAgent { via: Some("codex".into()) });
+        assert_eq!(last_speaker(&t), Ok("codex".into()));
+        t.last = Some(ThreadLast { author: "bia@x.test".into(), ..Default::default() });
+        assert_eq!(last_speaker(&t), Err("bia@x.test".into()));
+        t.last = Some(ThreadLast { author: "ana@x.test".into(), kind: Some("agent".into()), via: Some("claude".into()), ..Default::default() });
+        assert_eq!(last_speaker(&t), Ok("claude".into()));
     }
 
     #[test]
@@ -2811,19 +2865,19 @@ pub(crate) mod tests {
         assert_eq!(data.next.as_deref(), Some("abc_-1"));
         let rows = one_list(&data, &lists(&data, &HashSet::new()));
         let keys: Vec<&str> = rows.iter().map(|r| r.card.key.as_str()).collect();
-        // "Você" pinned; requests: your agent (a), then the message for you on a thread not loaded yet (m, drawn from
-        // its wait); the rest by the latest: the unread thread, the quiet one, the DM's news; no done thread
-        assert_eq!(keys[..5], [YOU, "th:r1:e2", "th:r2:e9", "th:r1:e1", "th:r3:e4"]);
-        assert!(rows[5].card.book == "dmbia" && rows[5].card.item.is_none() && rows.len() == 6, "a DM's news is the conversation's row");
-        let e1 = &rows[3].card;
+        // one list by the latest (web Inbox v3): the unread thread, your agent's question, the quiet one, the message for
+        // you on a thread not loaded yet (drawn from its wait), the DM's news; no done thread, nothing pinned
+        assert_eq!(keys, ["th:r1:e1", "th:r1:e2", "th:r3:e4", "th:dmbia:main", "th:r2:e9"]);
+        assert!(rows[3].card.book == "dmbia" && rows[3].card.item.is_none(), "a DM's news is the conversation's row");
+        let e1 = &rows[0].card;
         assert_eq!((e1.place.as_str(), e1.room.as_str(), e1.needs_you()), ("Proposta", "Vendas", 1), "the thread's title, its room, its red number");
-        assert!(e1.clears().iter().all(|c| c.r#ref == "ue1") && rows[3].request.is_none(), "unread, nothing asked: no verb");
+        assert!(e1.clears().iter().all(|c| c.r#ref == "ue1") && rows[0].request.is_none(), "unread, nothing asked: no verb");
         let e2 = &rows[1].card;
         assert_eq!(e2.kind, Kind::Claude, "your agent's question leads: the open thread asks it");
         assert_eq!(crate::workspace::question(e2).map(|q| q.0), Some(9));
         assert_eq!(rows[1].request.as_ref().map(|r| r.verb), Some("Responder"));
         assert_eq!(e2.needs_you(), 0, "a request with nothing unread: the dot, no number");
-        let e9 = &rows[2].card;
+        let e9 = &rows[4].card;
         assert_eq!((e9.place.as_str(), e9.item.as_ref().map(|i| i.why.clone())), ("Fila", Some(vec!["need".to_string()])), "drawn from its wait");
         assert!(rows.iter().all(|r| r.card.book != "g1"), "nothing of the group");
     }
@@ -2850,7 +2904,7 @@ pub(crate) mod tests {
     fn the_demo_lists_threads_with_their_room_and_numbers() {
         let d = demo(1_700_000_000_000.0);
         let rows = one_list(&d, &lists(&d, &HashSet::new()));
-        assert_eq!(rows[0].section, Section::Pinned);
+        assert!(rows.windows(2).all(|w| w[0].card.ts >= w[1].card.ts), "one list, the latest first");
         assert!(rows.iter().filter(|r| r.card.item.is_some()).count() >= 6, "every thread for you is a row");
         assert!(rows.iter().any(|r| r.card.item.is_some() && r.card.needs_you() == 1 && r.request.is_none()), "an unread thread: its number");
     }
@@ -2891,24 +2945,24 @@ pub(crate) mod tests {
     fn pending_is_the_red_and_the_purple_rows() {
         let mut inbox = Inbox { data: Some(filtered(&[])), ..Default::default() };
         let all = inbox.all_rows();
-        assert_eq!(row_keys(&all), [YOU, "th:r1:close", "th:r1:ask", "th:r1:quiet", "th:r1:news", "th:r1:old", &all[6].card.key, "th:r1:late"]);
-        assert_eq!(all[6].card.book, "dmbia");
+        assert_eq!(row_keys(&all), ["th:r1:quiet", "th:r1:news", "th:r1:old", &all[3].card.key, "th:r1:ask", "th:r1:close", "th:r1:late"]);
+        assert_eq!(all[3].card.book, "dmbia");
         let pending = inbox.shown(&all);
-        assert_eq!(row_keys(&pending), [YOU, "th:r1:close", "th:r1:ask", "th:r1:news", &all[6].card.key, "th:r1:late"], "in the list's order");
+        assert_eq!(row_keys(&pending), ["th:r1:news", &all[3].card.key, "th:r1:ask", "th:r1:close", "th:r1:late"], "in the list's order");
         // as many as the list draws red or purple
         let marked = all.iter().filter(|r| r.card.badge().is_some() || r.request.is_some()).count();
-        assert_eq!((marked, pending.len() - 1), (5, 5));
+        assert_eq!((marked, pending.len()), (5, 5));
         // All is the list as it was
         inbox.set_filter(Filter::All);
         assert_eq!(inbox.shown(&all), all);
     }
 
     #[test]
-    fn pending_with_nothing_is_only_you() {
+    fn pending_with_nothing_is_empty() {
         let inbox = Inbox { data: Some(filtered(&["ask", "close", "news", "late", "main"])), ..Default::default() };
         let all = inbox.all_rows();
-        assert_eq!(row_keys(&inbox.shown(&all)), [YOU]);
-        assert_eq!(all.len(), 7, "they are all in Todas");
+        assert!(inbox.shown(&all).is_empty(), "no \"Você\" pinned (web Inbox v3)");
+        assert_eq!(all.len(), 6, "they are all in Todas");
     }
 
     #[test]
@@ -2923,14 +2977,14 @@ pub(crate) mod tests {
         inbox.done_answered(Ok(vec![done_thread("d1", 5.0), done_thread("d2", 9.0), done_thread("quiet", 99.0), InboxThread { thread: "open".into(), ..Default::default() }]));
         let all = inbox.all_rows();
         let rows = inbox.shown(&all);
-        assert_eq!(row_keys(&rows), [YOU, "th:r1:d2", "th:r1:d1"], "the latest first");
+        assert_eq!(row_keys(&rows), ["th:r1:d2", "th:r1:d1"], "the latest first");
         assert!(rows.iter().all(|r| r.request.is_none()));
         // a new answer of the Inbox: read again, not before DONE_EVERY; a failure keeps what was read
         inbox.answered(filtered(&[]), now);
         assert!(!inbox.ask_done(now + Duration::from_secs(1)) && inbox.done_left(now).is_some());
         assert!(inbox.ask_done(now + DONE_EVERY));
         inbox.done_answered(Err("down".into()));
-        assert_eq!((inbox.shown(&all).len(), inbox.done_error.as_deref()), (3, Some("down")));
+        assert_eq!((inbox.shown(&all).len(), inbox.done_error.as_deref()), (2, Some("down")));
         inbox.retry_done();
         assert!(inbox.done_error.is_none() && inbox.ask_done(now + DONE_EVERY));
         // signed out with a read on its way: its answer is the last account's
@@ -2988,7 +3042,7 @@ pub(crate) mod tests {
     #[test]
     fn a_dm_read_while_open_stays_and_a_resolved_one_leaves() {
         let mut inbox = Inbox { data: Some(filtered(&[])), ..Default::default() };
-        let dm = inbox.all_rows()[6].card.clone();
+        let dm = inbox.all_rows()[3].card.clone();
         open(&mut inbox, &dm.key);
         frame(&mut inbox);
         inbox.answered(filtered(&["main"]), Instant::now());
@@ -3033,22 +3087,23 @@ pub(crate) mod tests {
             inbox.step(&o, true);
             seen.push(inbox.cursor.clone().unwrap());
         }
-        assert_eq!(seen[..4], [YOU, "th:r1:close", "th:r1:ask", "th:r1:news"], "quiet is not stepped on");
-        // on news (Enter), read, then Esc: it leaves; j goes on with the row now at its place, k with the one before
+        assert_eq!(seen[..5], ["th:r1:news", &seen[1], "th:r1:ask", "th:r1:close", "th:r1:late"], "quiet and old are not stepped on");
+        // on ask (Enter), answered, then Esc: it leaves; j goes on with the row now at its place, k with the one before
         inbox.step(&order(&inbox), false);
-        assert_eq!(inbox.cursor.as_deref(), Some("th:r1:news"));
-        open(&mut inbox, "th:r1:news");
+        inbox.step(&order(&inbox), false);
+        assert_eq!(inbox.cursor.as_deref(), Some("th:r1:ask"));
+        open(&mut inbox, "th:r1:ask");
         frame(&mut inbox);
-        inbox.answered(filtered(&["news"]), Instant::now());
+        inbox.answered(filtered(&["ask"]), Instant::now());
         frame(&mut inbox);
         inbox.closed = true;
         frame(&mut inbox);
         let o = order(&inbox);
         inbox.step(&o, true);
-        assert_eq!(inbox.cursor.as_deref(), Some(seen[4].as_str()), "not back to the top");
-        inbox.cursor = Some("th:r1:news".into());
+        assert_eq!(inbox.cursor.as_deref(), Some("th:r1:close"), "not back to the top");
+        inbox.cursor = Some("th:r1:ask".into());
         inbox.step(&o, false);
-        assert_eq!(inbox.cursor.as_deref(), Some("th:r1:ask"));
+        assert_eq!(inbox.cursor.as_deref(), Some(seen[1].as_str()));
         // another list: from its top
         inbox.set_filter(Filter::All);
         assert_eq!(inbox.cursor, None);

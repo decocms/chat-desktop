@@ -1265,6 +1265,11 @@ impl App {
         // `DECO_HOME=1`: open on the home (the bench's home states); `DECO_INBOX_DEMO=1`: with sample Inbox data and no
         // account (screenshots, the ✓/Desfazer probe): nothing is read or sent.
         app.inbox.this_visit = home_visit;
+        // the Inbox's "Não lidas" (unread first), this device's like the sidebar; `DECO_INBOX_UNREAD=1|0` for a scripted run
+        app.inbox.unread_first = std::env::var("DECO_INBOX_UNREAD")
+            .ok()
+            .or_else(|| cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(inbox::UNREAD_FIRST_KEY)))
+            .is_some_and(|v| v == "1");
         app.apply_levels(); // the cached rail draws with its levels too
         if std::env::var_os("DECO_HOME").is_some() || std::env::var_os("DECO_INBOX_DEMO").is_some() {
             app.nav.home = true;
@@ -3542,6 +3547,7 @@ impl eframe::App for App {
             }
             if cache_on() {
                 storage.set_string(SIDEBAR_KEY, if self.sidebar_open { "0" } else { "1" }.into());
+            storage.set_string(inbox::UNREAD_FIRST_KEY, if self.inbox.unread_first { "1" } else { "0" }.into());
             }
             self.comp.save(storage, &self.draft, self.acts.reply);
             self.notify.save(storage);
@@ -3557,6 +3563,7 @@ impl eframe::App for App {
         }
         if cache_on() {
             storage.set_string(SIDEBAR_KEY, if self.sidebar_open { "0" } else { "1" }.into());
+            storage.set_string(inbox::UNREAD_FIRST_KEY, if self.inbox.unread_first { "1" } else { "0" }.into());
             save_pane(self, storage);
         }
         if cache_on()
