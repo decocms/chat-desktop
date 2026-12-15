@@ -602,8 +602,6 @@ struct Cache {
     folders: Vec<rail::Folder>,
     /// Your Inbox room (smart_inbox.rs), once the server named it: the cube opens it at once.
     smart_id: Option<String>,
-    /// Todas puts what is unread on top (web "Não lidas primeiro", kept per viewer).
-    smart_unread_first: bool,
 }
 
 const THEME_KEY: &str = "theme";
@@ -1162,7 +1160,7 @@ impl App {
             waits: vec![],
             contacts: vec![],
             spin: Default::default(),
-            smart: smart_inbox::Smart { id: cache.smart_id.clone().filter(|id| smart_inbox::is_id(id)), unread_first: cache.smart_unread_first, ..Default::default() },
+            smart: smart_inbox::Smart { id: cache.smart_id.clone().filter(|id| smart_inbox::is_id(id)), ..Default::default() },
             theme,
             sidebar_open: !sidebar_closed,
             view,
@@ -3560,7 +3558,7 @@ impl eframe::App for App {
         }
         if cache_on() && !self.me.is_empty() {
             let room_id = self.room_id.clone();
-            eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room_id, name: self.my_name.clone(), folders: self.folders.clone(), smart_id: self.smart.id.clone(), smart_unread_first: self.smart.unread_first });
+            eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room_id, name: self.my_name.clone(), folders: self.folders.clone(), smart_id: self.smart.id.clone() });
             eframe::set_value(storage, folders::OPEN_KEY, &self.rail_ui.open);
         }
         if cache_on() && std::env::var_os("DECO_THEME").is_none() {
@@ -4804,7 +4802,7 @@ impl App {
                 // A DM or a group conversation: the sidebar is the home's (web Sidebar with a DM and appNavigation →
                 // DmNav; a group too, decocms/chat#1098: no thread list, no room bar), you at its foot.
                 let dm = self.room_id.clone().filter(|id| self.is_conversation(id));
-                // the Inbox room, a DM once the Inbox is known and a thread opened from Todas: Todas | DMs (smart_inbox.rs)
+                // the Inbox room, and a DM once the Inbox is known: Conversas | DMs (smart_inbox.rs, web SmartSidebar)
                 let smart = self.smart_sidebar_here();
                 if smart || dm.is_some() {
                     let id = dm.unwrap_or_default();
@@ -5287,8 +5285,7 @@ impl App {
     pub(crate) fn dm_nav_in(&mut self, ui: &mut egui::Ui, list: egui::Rect, current: Option<&str>, inbox_row: bool, p: &Palette) {
         let ptr = egui::CursorIcon::PointingHand;
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("dm_nav").max_rect(list));
-        // inside the sidebar's clip: the Inbox's tab switch slides the list in (smart_nav)
-        lui.set_clip_rect(list.intersect(ui.clip_rect()));
+        lui.set_clip_rect(list);
         lui.spacing_mut().scroll.fade = SIDEBAR_FADE;
         let me = self.me.clone();
         let now = live_ui::now_ms();
