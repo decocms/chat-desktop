@@ -369,6 +369,29 @@ In this repo:
   /api/inbox/threads, which this app does not fetch), the zero tile is the brand colour mixed into the background
   (no `brand-lime-tint` token here) and the morning sun takes the warning colour. Probes (`DECO_INBOX_DEMO=1`):
   `home_inbox_briefing` (a button lights its row), `home_inbox_back` (⌘[), `home_inbox_esc` (Esc).
+- The new Inbox (`src/smart_inbox.rs`; Pamela, Dec 2026; the web's smart Inbox, decocms/chat#1238/#1254/#1267/#1270,
+  with no client flag: the server decides). The rail's cube sends `POST /api/smart-inbox` as the person (saved session
+  only) on every click, as the web's open does: it answers your Inbox room's id (`si` + 20 hex) and asks your agents for
+  the day's review there (server side, at most once a day). With the id known (kept in the account's `cache`) the room
+  opens at once and the POST still goes; a 403/404 forgets it and the cube is the old home again (also with no person
+  session, or no id and no answer). In that room: the sidebar is "Conversas | DMs" (`smart_nav`, also in a DM or group
+  once the Inbox is known): Conversas one list, newest first, of your open threads (`/api/inbox/threads`, the home's
+  read, asked while it shows: `smart_reads`) and your rooms (thread rows: the opener's face with the room's icon in its
+  corner, "Sala · Nome: texto", time, the red number of its waits; room rows: its icon); DMs is DmNav's list without
+  its header and Caixa de entrada row (`dm_nav_in`). No Equipe; the bar says "Inbox · Só você e seus agents veem". The
+  doc opens beside the chat with "Uso da semana" (from the room's agents read: `mine[].usage`, one line per computer +
+  client, the bar with the warning mark of what the pace would have used by now, the pace as muted text, red only when
+  the week runs out first) and "Precisa de você" (/api/me waits by Responder / Aprovar / Revisar / Decidir, newest
+  first, red word past a day; a click opens the thread) over the doc; with no agent of yours on, "Ligue um agent para
+  receber a revisão do dia". The foot's "Seu agent" box opens "Seus agents" (a DS Dialog): Agents (agents.rs
+  `picker_body` with `team`: logos, switches, remove, Conectar agent; then "Ligar como @nome" for an agent installed on
+  an open computer that never joined, `POST /room-agents`) and Uso e ritmo (a card per plan: % of the week, the bar,
+  Esperado hoje, Renova, the pace line, the 5-hour window). Pure parts unit-tested (the web's groups.ts, usagePace.ts,
+  usage.ts, agents.ts). `DECO_SMART=1|dms|agents|usage` opens it on launch; screenshots `smart*` (session-mock.py
+  `smart`; /api/me `counts` and an unread DM, for the red numbers). A thread opened from the list opens beside it
+  (`Smart.beside`: the sidebar stays the Inbox's while that room is open, as the web's `?inbox=1`), and a thread's
+  unsent draft takes its row's last line ("Rascunho: …", `LastWho::Draft`, composer.rs `unsent`; Gimenes #12809). Not
+  here yet: the phone's foot bar (no phone), the review's action buttons (the web has none either).
 - The list's filter (Bia, Dec 2026; the web has none: its Inbox v2 dropped the tabs, and Gimenes took "Concluídas" out
   of its list in chat#1167, so here done threads show only when picked): one button beside the title with the current
   option and a chevron (panels.rs `filter_menu`, the DS dropdown, the current one checked). inbox.rs `Filter`: Pendentes

@@ -330,6 +330,7 @@ impl App {
                 }
                 Job::Write("reminder") => self.reminder_saved(r),
                 Job::Write("guide") => self.guide_opened(r),
+                Job::Write("smart_inbox") => self.smart_answered(r),
                 Job::Write("invite_answer") => self.invite_answered(r),
                 Job::Write(kind @ ("org_rooms" | "org_join" | "org_seen")) => self.company_answered(kind, r),
                 Job::Write(kind @ ("onb_profile" | "onb_rooms" | "onb_save" | "onb_join" | "onb_create")) => self.onboarding_answered(kind, r),
@@ -479,6 +480,7 @@ impl App {
         self.palette(ctx, p);
         self.dialogs(ctx, p);
         self.relogin_dialog(ctx, p);
+        self.smart_agents_modal(ctx, p);
         self.room_overlays(ctx, p);
     }
 
@@ -1636,9 +1638,11 @@ impl App {
     /// Undo window let go goes to the server (all of it when the home closes, as the web's Inbox flushes on close).
     pub(crate) fn inbox_frame(&mut self, ctx: &egui::Context) {
         self.work_frame(ctx);
+        self.smart_frame();
         if self.nav.home != self.home_told {
             self.home_told = self.nav.home;
-            self.tx.send(Cmd::Home(self.nav.home)).ok();
+            // Conversas (smart_inbox.rs) reads the same list while it shows
+            self.tx.send(Cmd::Home(self.nav.home || self.smart_reads())).ok();
             // the "new" dots: what came after the visit before this one; this one starts now (and ends as it closes)
             let now = crate::live_ui::now_ms() as f64;
             if self.nav.home {
