@@ -731,7 +731,11 @@ In this repo:
   run (macOS). "Reconectar" runs the bundled `deco-chat login` (it opens the browser and waits on its loopback; its
   output goes nowhere): "Abrindo o navegador…", exit 0 clears it (the CLI's watch restarts the runner on the new
   session.json), else "Não deu para reconectar" and the button again. The browser never opens without that click.
-  `DECO_RELOGIN_DEMO=needed|opening|failed` draws the card (screenshots).
+  `DECO_RELOGIN_DEMO=needed|opening|failed` draws the card (screenshots). The card alone went unseen (Hugo's Windows,
+  2026-12-15: inside a room the agent popover covers it and the row said "Abrindo o Claude Code…" for good), so a
+  dialog says it too (panels.rs `relogin_dialog`: "Entrar" = the card's click, "Agora não" hides it until the login is
+  fine and refused again), the first refusal of a run brings the window back unfocused with a taskbar/Dock attention
+  request (not in scripted runs), and the agent row reads "desconectado · entre de novo".
 - `src/updater.rs`: the update in place (Thales, Dec 2026: "Nova versão" flashed, closed and reopened the app: setup.sh
   killed it at once, replaced the bundle, ran its other steps and `open`ed a fresh one). Now "Instalar atualização"
   downloads the release file of `/api/tray/latest`'s `assets` (macOS `.app.tar.gz`, Linux AppImage, Windows .msi; GitHub
