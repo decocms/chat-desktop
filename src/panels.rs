@@ -482,23 +482,27 @@ impl App {
         self.room_overlays(ctx, p);
     }
 
-    /// The agents' login refused (tray.rs `read_relogin`): without it no agent of this computer answers, and the foot's
-    /// card alone went unseen (Hugo, 2026-12-15: "Abrindo o Claude Code…" for good). So a dialog says it and its
-    /// "Entrar" runs the CLI's login (the browser), as the card's "Reconectar". The first time a run sees it, the
-    /// window comes back (never focused) and asks for attention; "Agora não" hides the dialog until the login is fine
-    /// and refused again (the card stays). The browser opens only on a click.
-    fn relogin_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
-        use crate::tray_menu::Relogin;
-        let state = self.relogin();
-        if state == Relogin::Fine {
+    /// The agents' login refused (tray.rs `read_relogin`), from `logic`: it runs while the window is hidden or
+    /// minimized too (`ui` doesn't). The first refusal of a run brings the window back (never focused) and asks for
+    /// attention, after a hidden start has hidden it; back to fine, the next refusal does it again and the dialog
+    /// comes back after "Agora não".
+    pub(crate) fn relogin_frame(&mut self, ctx: &egui::Context) {
+        if self.relogin() == crate::tray_menu::Relogin::Fine {
             (self.relogin_hidden, self.relogin_seen) = (false, false);
-            return;
-        }
-        if !std::mem::replace(&mut self.relogin_seen, true) && crate::cache_on() {
+        } else if !self.start_hidden && !std::mem::replace(&mut self.relogin_seen, true) && crate::cache_on() {
             crate::tray::show(ctx, false);
             ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
         }
-        if self.relogin_hidden {
+    }
+
+    /// The dialog of that refusal: without a login no agent of this computer answers, and the foot's card alone went
+    /// unseen (Hugo, 2026-12-15: "Abrindo o Claude Code…" for good). "Entrar" runs the CLI's login (the browser), as
+    /// the card's "Reconectar"; "Agora não" hides it until the login is fine and refused again (the card stays). The
+    /// browser opens only on a click.
+    fn relogin_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        use crate::tray_menu::Relogin;
+        let state = self.relogin();
+        if state == Relogin::Fine || self.relogin_hidden {
             return;
         }
         let opening = state == Relogin::Opening;

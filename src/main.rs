@@ -3468,6 +3468,7 @@ impl eframe::App for App {
         self.call_frame();
         self.ring_frame(ctx);
         self.tray_frame(ctx);
+        self.relogin_frame(ctx);
         self.updated_fade_in(ctx);
         self.panel_frame(ctx);
         self.inbox_frame(ctx);
