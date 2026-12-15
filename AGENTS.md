@@ -374,11 +374,11 @@ In this repo:
   only) on every click, as the web's open does: it answers your Inbox room's id (`si` + 20 hex) and asks your agents for
   the day's review there (server side, at most once a day). With the id known (kept in the account's `cache`) the room
   opens at once and the POST still goes; a 403/404 forgets it and the cube is the old home again (also with no person
-  session, or no id and no answer). In that room: the sidebar is "Conversas | DMs" (`smart_nav`, also in a DM or group
-  once the Inbox is known): Conversas one list, newest first, of your open threads (`/api/inbox/threads`, the home's
-  read, asked while it shows: `smart_reads`) and your rooms (thread rows: the opener's face with the room's icon in its
+  session, or no id and no answer). In that room: the sidebar is "Todas | DMs" (`smart_nav`, also in a DM or group
+  once the Inbox is known): Todas one list, newest first or unread first, of your open threads (`/api/inbox/threads`, the home's
+  read, asked while it shows: `smart_reads`) and your DMs and groups (thread rows: the opener's face with the room's icon in its
   corner, "Sala · Nome: texto", time, the red number from `thread_counts`; room rows: its icon); DMs is DmNav's list without
-  its header and Caixa de entrada row (`dm_nav_in`). No Equipe; the bar says "Inbox · Só você e seus agents veem". The
+  its header and Caixa de entrada row (`dm_nav_in`). Both tabs hold the open row in place. Only DMs shows +. No Equipe; the bar says "Inbox · Só você e seus agents veem". The
   doc opens beside the chat with "Uso da semana" (from the room's agents read: `mine[].usage`, one line per computer +
   client, the bar with the warning mark of what the pace would have used by now, the pace as muted text, red only when
   the week runs out first) and "Precisa de você" (/api/me waits by Responder / Aprovar / Revisar / Decidir, newest

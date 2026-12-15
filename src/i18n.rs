@@ -289,6 +289,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Sala principal", "Main room"),
     ("Fixados", "Pinned"),
     ("Todas", "All"),
+    ("Não lidas primeiro", "Unread first"),
+    ("Mais recentes primeiro", "Newest first"),
     ("Done", "Done"),
     ("Buscar threads e mensagens", "Search threads and messages"),
     ("Fechar busca", "Close search"),

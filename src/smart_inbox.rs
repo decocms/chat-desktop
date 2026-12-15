@@ -6,8 +6,8 @@
 //! flag here: the server decides.
 //!
 //! In that room (`is_id`: "si" + 20 hex, shared/dm.ts isSmartInboxId):
-//! - the sidebar is "Conversas | DMs" (web SmartSidebar): Conversas one flat list, newest first, of your threads
-//!   (`/api/inbox/threads`, the home's read, kept while the list shows) and your rooms; a thread's row has the face of
+//! - the sidebar is "Todas | DMs" (web SmartSidebar): Todas one flat list, newest first, of your threads
+//!   (`/api/inbox/threads`, the home's read, kept while the list shows) and your DMs and groups; a thread's row has the face of
 //!   who opened it with its room's icon in the corner, a room's row its icon. DMs is the DM list (DmNav without its
 //!   header). A DM opened while the Inbox is known keeps the same sidebar.
 //! - no Equipe (a room of one person); the top bar says "Inbox · Só você e seus agents veem".
@@ -251,7 +251,7 @@ pub fn ligar(v: &Value) -> Vec<Ligar> {
     out
 }
 
-/// One row of Conversas: a thread for you, or one of your rooms.
+/// One row of Todas: a thread, DM or group.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Conv<'a> {
     Thread(&'a InboxThread),
@@ -277,11 +277,38 @@ fn thread_unread(counts: &crate::live::ThreadCounts, t: &InboxThread) -> u64 {
     counts.get(&t.book_id).and_then(|room| room.get(&t.thread)).copied().unwrap_or(0).into()
 }
 
-/// Conversas (web SmartSidebar `chats`): the open threads for you (the Inbox's own too) and your rooms (not DMs, not
-/// group conversations) in one list, the newest first.
-pub fn conversas<'a>(threads: &'a [InboxThread], rooms: &'a [RoomRef]) -> Vec<Conv<'a>> {
+/// Preserve the position seen before opening, including when reading clears the badge.
+#[derive(Default)]
+pub(crate) struct ListOrder {
+    drawn: Vec<String>,
+    anchor: Option<(String, usize)>,
+}
+
+impl ListOrder {
+    pub(crate) fn hold<T>(&mut self, rows: &mut Vec<T>, open: Option<&str>, key: impl Fn(&T) -> String) {
+        if self.anchor.as_ref().map(|a| a.0.as_str()) != open {
+            self.anchor = open.and_then(|id| self.drawn.iter().position(|k| k == id).map(|i| (id.to_owned(), i)));
+        }
+        if let Some((id, index)) = &self.anchor {
+            if let Some(at) = rows.iter().position(|row| key(row) == *id) {
+                let item = rows.remove(at);
+                rows.insert((*index).min(rows.len()), item);
+            } else {
+                self.anchor = None;
+            }
+        }
+        self.drawn = rows.iter().map(key).collect();
+    }
+}
+
+fn dm_unread(r: &RoomRef, current: Option<&str>) -> bool {
+    current != Some(r.room_id.as_str()) && (r.waits > 0 || r.unread.is_some())
+}
+
+/// Conversations are the talked DMs and groups from DmNav, never ordinary rooms.
+fn conversas<'a>(threads: &'a [InboxThread], conversations: impl Iterator<Item = &'a RoomRef>) -> Vec<Conv<'a>> {
     let mut out: Vec<Conv> = threads.iter().filter(|t| !crate::inbox::is_done(t)).map(Conv::Thread).collect();
-    out.extend(rooms.iter().filter(|r| !r.group && !is_id(&r.room_id) && !crate::live::is_dm_id(&r.room_id)).map(Conv::Room));
+    out.extend(conversations.map(Conv::Room));
     out.sort_by_key(|c| std::cmp::Reverse(c.at()));
     out
 }
@@ -296,19 +323,22 @@ pub enum Tab {
 /// The Inbox's state in the app.
 #[derive(Default)]
 pub struct Smart {
+    pub unread_first: bool,
+    pub(crate) dm_order: ListOrder,
+    pub(crate) all_order: ListOrder,
     /// The Inbox's room, once the server named it (kept in the account's cache).
     pub id: Option<String>,
     /// A cube click waits for the server's answer to know where to go.
     pub want: bool,
     /// `POST /api/smart-inbox` on its way.
     pub asking: bool,
-    /// The sidebar shows the DMs (else Conversas).
+    /// The sidebar shows the DMs (else Todas).
     pub dms: bool,
     /// "Seus agents" open, on this tab.
     pub modal: Option<Tab>,
     /// "Ligar como" failed: "Não ligou. Tente de novo."
     pub ligar_failed: bool,
-    /// The home's Inbox read was asked for Conversas (live.rs `In::Home`).
+    /// The home's Inbox read was asked for Todas (live.rs `In::Home`).
     pub told: bool,
     /// `DECO_SMART` ran.
     pub started: bool,
@@ -331,7 +361,7 @@ fn meter(painter: &egui::Painter, r: Rect, value: f64, expected: Option<f64>, p:
 
 /// A segmented control (web ToggleGroup `segmented`): a muted track, the chosen one on a card. Answers the index
 /// clicked.
-fn segmented(ui: &mut egui::Ui, r: Rect, labels: &[&str], chosen: usize, salt: &str, p: &Palette) -> Option<usize> {
+fn segmented(ui: &mut egui::Ui, r: Rect, labels: &[&str], counts: &[usize], chosen: usize, salt: &str, p: &Palette) -> Option<usize> {
     ui.painter().rect_filled(r, radius::LG, p.muted);
     let w = (r.width() - 4.0) / labels.len() as f32;
     let mut hit = None;
@@ -343,7 +373,14 @@ fn segmented(ui: &mut egui::Ui, r: Rect, labels: &[&str], chosen: usize, salt: &
             ui.painter().rect_stroke(cell, radius::MD, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
         }
         let ink = if i == chosen || resp.hovered() { p.foreground } else { p.muted_fg };
-        ui.painter().text(cell.center(), Align2::CENTER_CENTER, *label, crate::ds::body(crate::ds::weight::MEDIUM), ink);
+        let mut center = cell.center();
+        if let Some(&count) = counts.get(i).filter(|&&n| n > 0) {
+            let text = crate::ds::badge::label(count as u64);
+            let width = crate::ds::badge::measure(ui.painter(), &text, crate::ds::badge::SIZE);
+            crate::ds::badge::count_at_right(ui.painter(), cell.right() - 5.0, center.y, count as u64, None, p);
+            center.x -= (width + 5.0) / 2.0;
+        }
+        ui.painter().text(center, Align2::CENTER_CENTER, *label, crate::ds::body(crate::ds::weight::MEDIUM), ink);
         if resp.clicked() && i != chosen {
             hit = Some(i);
         }
@@ -439,7 +476,7 @@ impl App {
         }
     }
 
-    /// Once a frame (panels.rs inbox_frame): `DECO_SMART` on launch, and the home's Inbox read while Conversas shows.
+    /// Once a frame (panels.rs inbox_frame): `DECO_SMART` on launch, and the home's Inbox read while Todas shows.
     pub(crate) fn smart_frame(&mut self) {
         if !self.smart.started && self.live {
             if let Ok(v) = std::env::var("DECO_SMART") {
@@ -464,32 +501,48 @@ impl App {
         }
     }
 
-    /// Conversas shows (the home's Inbox read, live.rs `In::Home`, feeds it).
+    /// Todas shows (the home's Inbox read, live.rs `In::Home`, feeds it).
     pub(crate) fn smart_reads(&self) -> bool {
         !self.nav.home && self.smart_sidebar_here() && !self.smart.dms
     }
 
-    /// The sidebar is the Inbox's (Conversas | DMs): in the Inbox, and in a DM or group once the Inbox is known.
+    /// The sidebar is the Inbox's (Todas | DMs): in the Inbox, and in a DM or group once the Inbox is known.
     pub(crate) fn smart_sidebar_here(&self) -> bool {
         self.in_smart() || (self.smart.id.is_some() && self.room_id.as_deref().is_some_and(|id| self.is_conversation(id)) && !self.nav.home)
     }
 
-    /// The sidebar's list part (web SmartSidebar): Conversas | DMs and +, then the list picked.
+    /// The sidebar's list part (web SmartSidebar): Todas | DMs and +, then the list picked.
     pub(crate) fn smart_nav(&mut self, ui: &mut egui::Ui, area: Rect, p: &Palette) {
         let head = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
         let plus = Rect::from_center_size(pos2(area.right() - 20.0, head.center().y), Vec2::splat(24.0));
         let seg = Rect::from_min_max(pos2(area.left() + 8.0, head.center().y - 16.0), pos2(plus.left() - 8.0, head.center().y + 16.0));
         self.hits.insert("smart_tabs".into(), seg);
-        if let Some(i) = segmented(ui, seg, &[tr("Conversas"), tr("DMs")], usize::from(self.smart.dms), "smart_tab", p) {
+        let dm_count = self.dms.iter().map(|(r, _)| r).chain(self.groups.iter().map(|g| &g.room))
+            .filter(|r| dm_unread(r, self.room_id.as_deref())).count();
+        let threads = self.inbox.data.as_ref().and_then(|d| d.for_you.as_deref()).unwrap_or_default();
+        let total = dm_count + threads.iter().filter(|t| !crate::inbox::is_done(t) && thread_unread(&self.thread_counts, t) > 0).count();
+        if let Some(i) = segmented(ui, seg, &[tr("Todas"), tr("DMs")], &[total, dm_count], usize::from(self.smart.dms), "smart_tab", p) {
             self.smart.dms = i == 1;
         }
-        let pr = ui.interact(plus, egui::Id::new("smart_new_dm"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        if pr.hovered() {
-            ui.painter().rect_filled(plus, 12.0, p.accent);
-        }
-        icons::paint(ui.painter(), plus, Icon::Plus, 16.0, p.foreground);
-        if crate::ds::tooltip::DsTooltip::ds_tooltip(pr, tr("Nova mensagem")).clicked() {
-            self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
+        if self.smart.dms {
+            let pr = ui.interact(plus, egui::Id::new("smart_new_dm"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if pr.hovered() {
+                ui.painter().rect_filled(plus, 12.0, p.accent);
+            }
+            icons::paint(ui.painter(), plus, Icon::Plus, 16.0, p.foreground);
+            if crate::ds::tooltip::DsTooltip::ds_tooltip(pr, tr("Nova mensagem")).clicked() {
+                self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
+            }
+        } else {
+            let order = ui.interact(plus, egui::Id::new("smart_order"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if order.hovered() || self.smart.unread_first {
+                ui.painter().rect_filled(plus, 12.0, p.accent);
+            }
+            icons::paint(ui.painter(), plus, Icon::ArrowDown, 16.0, p.foreground);
+            let label = if self.smart.unread_first { tr("Mais recentes primeiro") } else { tr("Não lidas primeiro") };
+            if crate::ds::tooltip::DsTooltip::ds_tooltip(order, label).clicked() {
+                self.smart.unread_first = !self.smart.unread_first;
+            }
         }
         ui.painter().hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         let list = Rect::from_min_max(pos2(area.left(), head.bottom() + 8.0), area.max);
@@ -509,7 +562,23 @@ impl App {
         let me = self.me.clone();
         let current = (self.room_id.clone(), self.view.clone());
         let mut open: Option<(String, String)> = None;
-        let rows = conversas(&threads, &rooms);
+        let dms = self.dms.clone();
+        let groups = self.groups.clone();
+        let mut rows = conversas(&threads, dms.iter().map(|(r, _)| r).chain(groups.iter().map(|g| &g.room)));
+        if self.smart.unread_first {
+            rows.sort_by_key(|c| !match c {
+                Conv::Thread(t) => thread_unread(&self.thread_counts, t) > 0,
+                Conv::Room(r) => dm_unread(r, current.0.as_deref()),
+            });
+        }
+        let selected = current.0.as_ref().map(|id| match &current.1 {
+            View::Main => id.clone(),
+            View::Epic(thread) => format!("{id}/{thread}"),
+        });
+        self.smart.all_order.hold(&mut rows, selected.as_deref(), |c| match c {
+            Conv::Thread(t) => format!("{}/{}", t.book_id, t.thread),
+            Conv::Room(r) => r.room_id.clone(),
+        });
         egui::ScrollArea::vertical().id_salt("smart_conversas_scroll").auto_shrink(false).show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if rows.is_empty() {
@@ -582,7 +651,9 @@ impl App {
                                 LastWho::Name(if r.last_by_name.is_empty() { r.last_by.split('@').next().unwrap_or("").to_string() } else { r.last_by_name.clone() })
                             }
                         });
-                        let signal = if r.waits > 0 {
+                        let signal = if !dm_unread(r, current.0.as_deref()) {
+                            Signal::None
+                        } else if r.waits > 0 {
                             Signal::Unread(r.waits as u64)
                         } else if r.unread.as_deref() == Some("human") {
                             Signal::Unread(r.new_messages.max(1))
@@ -753,7 +824,7 @@ impl App {
             let w = ui.available_width();
             let (seg, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
             self.hits.insert("smart_modal_tabs".into(), seg);
-            if let Some(i) = segmented(ui, seg, &[tr("Agents"), tr("Uso e ritmo")], usize::from(tab == Tab::Usage), "smart_modal_tab", p) {
+            if let Some(i) = segmented(ui, seg, &[tr("Agents"), tr("Uso e ritmo")], &[], usize::from(tab == Tab::Usage), "smart_modal_tab", p) {
                 tab_now = if i == 1 { Tab::Usage } else { Tab::Agents };
             }
             ui.add_space(12.0);
@@ -1014,20 +1085,36 @@ mod tests {
         assert_eq!(thread_unread(&legacy, &row("b", "e1")), 0);
     }
 
-    /// Conversas: threads (the Inbox's too) and rooms in one list, newest first; done threads, DMs and groups out.
+    #[test]
+    fn open_dm_holds_its_slot_until_closed() {
+        let mut order = ListOrder::default();
+        let mut rows = vec!["a", "b", "c"];
+        order.hold(&mut rows, None, |v| v.to_string());
+        rows.reverse();
+        order.hold(&mut rows, Some("a"), |v| v.to_string());
+        assert_eq!(rows, ["a", "c", "b"]);
+        rows = vec!["b", "a"];
+        order.hold(&mut rows, Some("b"), |v| v.to_string());
+        assert_eq!(rows, ["a", "b"]);
+        rows = vec!["b", "a"];
+        order.hold(&mut rows, None, |v| v.to_string());
+        assert_eq!(rows, ["b", "a"]);
+    }
+
+    /// Todas includes DMs and groups, excluding done threads.
     #[test]
     fn conversas_newest_first() {
         let t = |book: &str, thread: &str, ts: f64, done: bool| InboxThread { book_id: book.into(), thread: thread.into(), ts, done, status: if done { "done".into() } else { "doing".into() }, ..Default::default() };
         let threads = vec![t("r1", "e1", 3_000_000_000_000.0, false), t("r1", "e2", 5_000_000_000_000.0, true), t("si0123456789abcdef0123", "e3", 9_000_000_000_000.0, false)];
         let room = |id: &str, at: &str, group: bool| RoomRef { room_id: id.into(), title: id.into(), last_activity: at.into(), group, ..Default::default() };
-        let rooms = vec![room("r1", "4000000000000", false), room("r2", "1000000000", false), room("g1", "8000000000000", true), room("dm000000000000000000b1", "9500000000000", false)];
-        let got: Vec<String> = conversas(&threads, &rooms)
+        let rooms = vec![room("g1", "8000000000000", true), room("dm000000000000000000b1", "9500000000000", false)];
+        let got: Vec<String> = conversas(&threads, rooms.iter())
             .iter()
             .map(|c| match c {
                 Conv::Thread(t) => format!("{}/{}", t.book_id, t.thread),
                 Conv::Room(r) => r.room_id.clone(),
             })
             .collect();
-        assert_eq!(got, ["si0123456789abcdef0123/e3", "r1", "r1/e1", "r2"]);
+        assert_eq!(got, ["dm000000000000000000b1", "si0123456789abcdef0123/e3", "g1", "r1/e1"]);
     }
 }
