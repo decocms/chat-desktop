@@ -72,9 +72,25 @@ impl App {
 
     /// "Copiar link da thread": the web's link on the clipboard, and the foot's pill says so.
     pub(crate) fn copy_thread_link(&mut self, room: &str, epic: &str) {
-        let link = thread_link(&jobs::origin(), room, epic);
+        self.copy_url(thread_link(&jobs::origin(), room, epic));
+    }
+
+    /// "Copiar link do app" (links::app_link), as `copy_thread_link`. Built on the click: `origin` reads the disk.
+    pub(crate) fn copy_app_link(&mut self, room: &str, conn: Option<&str>, tool: &str) -> bool {
+        match crate::links::app_link(&jobs::origin(), room, conn, tool) {
+            Some(link) => self.copy_url(link),
+            None => {
+                self.say(tr("Não consegui copiar o link."));
+                false
+            }
+        }
+    }
+
+    /// `link` on the clipboard, and the foot's pill says so. Whether it got there.
+    pub(crate) fn copy_url(&mut self, link: String) -> bool {
         let ok = arboard::Clipboard::new().and_then(|mut c| c.set_text(link)).is_ok();
         self.say(tr(if ok { "Link copiado" } else { "Não consegui copiar o link." }));
+        ok
     }
 
     /// "Webhooks": the thread in the browser, where its menu opens the web's HooksDialog (no such dialog here).

@@ -1726,7 +1726,15 @@ impl App {
             );
         }
         let name = |e: &str| room.live.as_ref().map_or_else(|| e.split('@').next().unwrap_or(e).to_string(), |l| l.name(e));
-        let mut open = None;
+        let (mut open, mut copy) = (None, None);
+        // a right click on a row: the app's link
+        let mut link_menu = |row: &egui::Response, conn: Option<&str>, tool: &str| {
+            crate::ds::menu::ContextMenu::new(row).width(200.0).show(|m| {
+                if m.item(crate::ds::menu::Item::new(tr("Copiar link do app")).icon(Icon::Link)).clicked() {
+                    copy = Some((conn.map(String::from), tool.to_string()));
+                }
+            });
+        };
         // one row: a 36 tile (the pane's icon, or the app's initial), name, the line under it, › on hover
         let mut row = |ui: &mut egui::Ui, hit: &str, tile: Result<Icon, String>, title: &str, sub: &str| {
             let w = ui.available_width();
@@ -1754,7 +1762,7 @@ impl App {
                 icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), Vec2::splat(16.0)), Icon::ChevronRight, 16.0, p.muted_fg);
             }
             self.hits.entry(hit.into()).or_insert(r);
-            resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         };
         if !apps.is_empty() {
             ui.add_space(8.0);
@@ -1763,7 +1771,9 @@ impl App {
             for (tool, f) in &apps {
                 let when = f["ts"].as_i64().map(crate::live_ui::ago).unwrap_or_default();
                 let sub = [name(f["author"].as_str().unwrap_or("")), when].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                if row(ui, "room_app", Ok(Icon::Poll), tool, &sub) {
+                let r = row(ui, "room_app", Ok(Icon::Poll), tool, &sub);
+                link_menu(&r, None, tool);
+                if r.clicked() {
                     open = Some((None, tool.clone()));
                 }
             }
@@ -1790,13 +1800,18 @@ impl App {
             for a in shown {
                 let (tool, title) = (a["tool"].as_str().unwrap_or(""), a["title"].as_str().unwrap_or(""));
                 let letter = title.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-                if row(ui, "connection_app", Err(letter), title, a["description"].as_str().unwrap_or("")) {
+                let r = row(ui, "connection_app", Err(letter), title, a["description"].as_str().unwrap_or(""));
+                link_menu(&r, c["id"].as_str(), tool);
+                if r.clicked() {
                     open = Some((c["id"].as_str().map(String::from), tool.to_string()));
                 }
             }
         }
         if let Some((conn, tool)) = open {
             self.open_app_in(conn, &tool);
+        }
+        if let Some((conn, tool)) = copy {
+            self.copy_app_link(&id, conn.as_deref(), &tool);
         }
     }
 

@@ -421,7 +421,8 @@ In this repo:
   the whole file list (`files.get` on the room socket each time the pane opens; the state has only the newest 12);
   without live, the files of read_room's messages. Then each connection (`GET /api/books/<id>/connections` as the
   person) with its apps (screens when it has any). Rows: tile, name, author · when (a connection app: its description).
-  A click opens the app in the pane as a pin does (`open_app_in`). Empty: "Nenhum app ainda". `DECO_SIDE=apps` opens it;
+  A click opens the app in the pane as a pin does (`open_app_in`). "Copiar link do app" (`links::app_link`, the web's
+  `/b/<room>#app:<connection>/<tool>`): the open app's header, a right click on a row here or on an app's pin. Empty: "Nenhum app ainda". `DECO_SIDE=apps` opens it;
   `DECO_PROBE=apps_panel` (bench check) opens bridge-test from it.
 - `src/agents.rs`: the sidebar foot's agent picker, as the web's AgentFoot/AgentPersonas: ⌃⌄ on "Seu agent" opens a
   popover above the row (288 wide, rounded 16, shadow). "Seus agents nesta sala": each agent (persona) and hand-opened
