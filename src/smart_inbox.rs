@@ -364,14 +364,14 @@ fn meter(painter: &egui::Painter, r: Rect, value: f64, expected: Option<f64>, p:
 fn segmented(ui: &mut egui::Ui, r: Rect, labels: &[&str], counts: &[usize], chosen: usize, salt: &str, p: &Palette) -> Option<usize> {
     ui.painter().rect_filled(r, radius::LG, p.muted);
     let w = (r.width() - 4.0) / labels.len() as f32;
+    let position = crate::ds::motion::tween(ui.ctx(), egui::Id::new((salt, "pill")), chosen as f32, 0.2, crate::ds::motion::EASE_TW);
+    let pill = Rect::from_min_size(pos2(r.left() + 2.0 + position * w, r.top() + 2.0), vec2(w, r.height() - 4.0));
+    ui.painter().rect_filled(pill, radius::MD, p.card);
+    ui.painter().rect_stroke(pill, radius::MD, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     let mut hit = None;
     for (i, label) in labels.iter().enumerate() {
         let cell = Rect::from_min_size(pos2(r.left() + 2.0 + i as f32 * w, r.top() + 2.0), vec2(w, r.height() - 4.0));
         let resp = ui.interact(cell, egui::Id::new((salt, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        if i == chosen {
-            ui.painter().rect_filled(cell, radius::MD, p.card);
-            ui.painter().rect_stroke(cell, radius::MD, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-        }
         let ink = if i == chosen || resp.hovered() { p.foreground } else { p.muted_fg };
         let mut center = cell.center();
         if let Some(&count) = counts.get(i).filter(|&&n| n > 0) {
@@ -514,14 +514,14 @@ impl App {
     /// The sidebar's list part (web SmartSidebar): Todas | DMs and +, then the list picked.
     pub(crate) fn smart_nav(&mut self, ui: &mut egui::Ui, area: Rect, p: &Palette) {
         let head = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
-        let plus = Rect::from_center_size(pos2(area.right() - 20.0, head.center().y), Vec2::splat(24.0));
-        let seg = Rect::from_min_max(pos2(area.left() + 8.0, head.center().y - 16.0), pos2(plus.left() - 8.0, head.center().y + 16.0));
+        let plus = Rect::from_center_size(pos2(area.right() - 24.0, head.center().y), Vec2::splat(32.0));
+        let seg = Rect::from_min_max(pos2(area.left() + 8.0, head.center().y - 16.0), pos2((plus.left() - 8.0).min(area.left() + 164.0), head.center().y + 16.0));
         self.hits.insert("smart_tabs".into(), seg);
         let dm_count = self.dms.iter().map(|(r, _)| r).chain(self.groups.iter().map(|g| &g.room))
             .filter(|r| dm_unread(r, self.room_id.as_deref())).count();
         let threads = self.inbox.data.as_ref().and_then(|d| d.for_you.as_deref()).unwrap_or_default();
         let total = dm_count + threads.iter().filter(|t| !crate::inbox::is_done(t) && thread_unread(&self.thread_counts, t) > 0).count();
-        if let Some(i) = segmented(ui, seg, &[tr("Todas"), tr("DMs")], &[total, dm_count], usize::from(self.smart.dms), "smart_tab", p) {
+        if let Some(i) = segmented(ui, seg, &[tr("Todas"), tr("DMs")], &[total], usize::from(self.smart.dms), "smart_tab", p) {
             self.smart.dms = i == 1;
         }
         if self.smart.dms {
@@ -538,7 +538,7 @@ impl App {
             if order.hovered() || self.smart.unread_first {
                 ui.painter().rect_filled(plus, 12.0, p.accent);
             }
-            icons::paint(ui.painter(), plus, Icon::ArrowDown, 16.0, p.foreground);
+            icons::paint(ui.painter(), plus, Icon::SwitchVertical, 16.0, p.foreground);
             let label = if self.smart.unread_first { tr("Mais recentes primeiro") } else { tr("Não lidas primeiro") };
             if crate::ds::tooltip::DsTooltip::ds_tooltip(order, label).clicked() {
                 self.smart.unread_first = !self.smart.unread_first;
@@ -546,11 +546,18 @@ impl App {
         }
         ui.painter().hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         let list = Rect::from_min_max(pos2(area.left(), head.bottom() + 8.0), area.max);
+        // The native tween starts at its target on first draw and respects reduced motion.
+        let tab = usize::from(self.smart.dms) as f32;
+        let position = crate::ds::motion::tween(ui.ctx(), egui::Id::new("smart_pane"), tab, 0.2, crate::ds::motion::EASE_OUT_CUBIC);
+        let mut pane = ui.new_child(egui::UiBuilder::new().id_salt("smart_pane_body").max_rect(list));
+        pane.shrink_clip_rect(list);
+        pane.multiply_opacity(1.0 - (tab - position).abs());
+        let list = list.translate(vec2(12.0 * (tab - position), 0.0));
         if self.smart.dms {
             let current = self.room_id.clone();
-            return self.dm_nav_in(ui, list, current.as_deref(), false, p);
+            return self.dm_nav_in(&mut pane, list, current.as_deref(), false, p);
         }
-        self.conversas_list(ui, list, p);
+        self.conversas_list(&mut pane, list, p);
     }
 
     fn conversas_list(&mut self, ui: &mut egui::Ui, list: Rect, p: &Palette) {
