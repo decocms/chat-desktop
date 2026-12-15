@@ -588,7 +588,7 @@ pub fn msi_script(pid: u32, msi: &Path, exe: &Path) -> String {
     let exe_s = exe.display().to_string();
     let hc = PathBuf::from(format!("{}hc.exe", exe_s.rfind(['\\', '/']).map_or("", |i| &exe_s[..=i])));
     format!(
-        "Wait-Process -Id {pid} -Timeout 30 -ErrorAction SilentlyContinue; $p = Start-Process msiexec -ArgumentList '/i','\"{}\"','/passive','/norestart' -Wait -PassThru; if ($p.ExitCode -eq 0) {{ Remove-Item -LiteralPath '{}' -ErrorAction SilentlyContinue; $hc = '{}'; if (Get-Process -Name hc -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq $hc }}) {{ $r = Start-Process -FilePath $hc -ArgumentList 'server','restart' -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue; if ($r -and -not $r.WaitForExit(20000)) {{ $r.Kill() }} }} }}; Start-Process -FilePath '{}' -ArgumentList '--updated'",
+        "Wait-Process -Id {pid} -Timeout 30 -ErrorAction SilentlyContinue; $p = Start-Process msiexec -ArgumentList '/i','\"{}\"','/passive','/norestart' -Wait -PassThru; if ($p.ExitCode -in 0,3010) {{ Remove-Item -LiteralPath '{}' -ErrorAction SilentlyContinue; $hc = '{}'; if (Get-Process -Name hc -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq $hc }}) {{ $r = Start-Process -FilePath $hc -ArgumentList 'server','restart' -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue; if ($r -and -not $r.WaitForExit(20000)) {{ $r.Kill() }} }} }}; Start-Process -FilePath '{}' -ArgumentList '--updated'",
         q(msi),
         q(msi),
         q(hc.as_path()),
@@ -613,7 +613,10 @@ fn detach(cmd: &mut std::process::Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000 | 0x0000_0008); // CREATE_NO_WINDOW | DETACHED_PROCESS
+        // CREATE_NO_WINDOW only: with DETACHED_PROCESS (no console at all) Windows PowerShell 5.1 exits before running a
+        // line, so "Reiniciar agora" closed the app and nothing installed or reopened it. The child outlives the app
+        // either way: Windows ends a child with its parent only through a kill-on-close job.
+        cmd.creation_flags(0x0800_0000);
     }
 }
 
@@ -1018,7 +1021,22 @@ mod tests {
         let s = msi_script(42, Path::new(r"C:\Users\ana\AppData\Local\deco-chat-desktop\update\deco.chat.msi"), Path::new(r"C:\Program Files\deco.chat\deco-chat-desktop.exe"));
         assert!(s.starts_with("Wait-Process -Id 42"), "{s}");
         assert!(s.contains("'/passive','/norestart'") && s.ends_with("-ArgumentList '--updated'"), "{s}");
+        assert!(s.contains("ExitCode -in 0,3010"), "3010 (installed, reboot pending) is a success: {s}");
         let hc = s.find(r"$hc = 'C:\Program Files\deco.chat\hc.exe'").expect(&s);
         assert!(s.contains("-ArgumentList 'server','restart'") && hc < s.find("Start-Process -FilePath 'C:").unwrap(), "hc restarts before the app opens: {s}");
+    }
+
+    /// The restart's PowerShell, spawned as `apply` spawns it, really runs its script (DETACHED_PROCESS killed it).
+    #[cfg(windows)]
+    #[test]
+    fn detached_powershell_runs() {
+        let d = temp("detach");
+        let said = d.join("ran.txt");
+        let mut cmd = std::process::Command::new("powershell");
+        let script = format!("Set-Content -LiteralPath '{}' -Value ok", said.display());
+        cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script]);
+        detach(&mut cmd);
+        cmd.spawn().unwrap().wait().unwrap();
+        assert_eq!(std::fs::read_to_string(&said).unwrap_or_default().trim(), "ok");
     }
 }
