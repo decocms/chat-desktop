@@ -272,6 +272,11 @@ impl Conv<'_> {
     }
 }
 
+/// Match the room sidebar: counts cover every unread thread, while waits can be capped and include other actions.
+fn thread_unread(counts: &crate::live::ThreadCounts, t: &InboxThread) -> u64 {
+    counts.get(&t.book_id).and_then(|room| room.get(&t.thread)).copied().unwrap_or(0).into()
+}
+
 /// Conversas (web SmartSidebar `chats`): the open threads for you (the Inbox's own too) and your rooms (not DMs, not
 /// group conversations) in one list, the newest first.
 pub fn conversas<'a>(threads: &'a [InboxThread], rooms: &'a [RoomRef]) -> Vec<Conv<'a>> {
@@ -500,7 +505,6 @@ impl App {
         lui.set_clip_rect(list);
         let threads: Vec<InboxThread> = self.inbox.data.as_ref().and_then(|d| d.for_you.clone()).unwrap_or_default();
         let rooms = self.rooms.clone();
-        let waits = self.waits.clone();
         let now = crate::live_ui::now_ms();
         let me = self.me.clone();
         let current = (self.room_id.clone(), self.view.clone());
@@ -518,7 +522,7 @@ impl App {
             for (i, c) in rows.iter().enumerate() {
                 match c {
                     Conv::Thread(t) => {
-                        let n = waits.iter().filter(|w| w.book_id == t.book_id && w.thread == t.thread).count() as u64;
+                        let n = thread_unread(&self.thread_counts, t);
                         let last = t.last.as_ref();
                         let who_name = last.map(|l| {
                             if l.author == me {
@@ -991,6 +995,23 @@ mod tests {
         });
         let got: Vec<(String, &str, String)> = ligar(&v).into_iter().map(|o| (o.machine, o.kind, o.name)).collect();
         assert_eq!(got, vec![("m1".into(), "codex", "codex".into()), ("m2".into(), "claude", "claude-2".into())]);
+    }
+
+    #[test]
+    fn conversas_badge_uses_unread_by_room_and_thread() {
+        let waits = [
+            json!({"book_id":"a", "thread":"e1", "ref":"ue1"}),
+            json!({"book_id":"a", "thread":"e1", "ref":"m2"}),
+            json!({"book_id":"b", "thread":"e1", "ref":"a3"}),
+        ];
+        let counts = crate::live::thread_counts(&json!({"a":{"e1":1,"e2":1}}), &waits);
+        let row = |book: &str, id: &str| InboxThread { book_id: book.into(), thread: id.into(), ..Default::default() };
+        assert_eq!(thread_unread(&counts, &row("a", "e1")), 1, "a mention does not add another unread");
+        assert_eq!(thread_unread(&counts, &row("a", "e2")), 1, "an unread outside the waits page");
+        assert_eq!(thread_unread(&counts, &row("b", "e1")), 0, "an approval alone is not an unread");
+        let legacy = crate::live::thread_counts(&Value::Null, &waits);
+        assert_eq!(thread_unread(&legacy, &row("a", "e1")), 1);
+        assert_eq!(thread_unread(&legacy, &row("b", "e1")), 0);
     }
 
     /// Conversas: threads (the Inbox's too) and rooms in one list, newest first; done threads, DMs and groups out.
