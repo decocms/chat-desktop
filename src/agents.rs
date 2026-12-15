@@ -55,7 +55,7 @@ fn s(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
 }
 
-fn kind_name(k: &str) -> &str {
+pub(crate) fn kind_name(k: &str) -> &str {
     KINDS.iter().find(|(id, _)| *id == k).map_or(k, |(_, n)| n)
 }
 
@@ -66,12 +66,12 @@ fn machine_name(n: &str) -> String {
 }
 
 /// The web's freeName: the kind, then kind-2, kind-3…
-fn free_name(kind: &str, taken: &[String]) -> String {
+pub(crate) fn free_name(kind: &str, taken: &[String]) -> String {
     (1..).map(|i| if i == 1 { kind.to_string() } else { format!("{kind}-{i}") }).find(|n| !taken.contains(n)).unwrap_or_default()
 }
 
 /// Your agents in this room (the server's `mine`, src/api.ts; `personas` before 1.10.10).
-fn yours(v: &Value) -> Vec<Value> {
+pub(crate) fn yours(v: &Value) -> Vec<Value> {
     v["mine"].as_array().or(v["personas"].as_array()).cloned().unwrap_or_default()
 }
 
@@ -200,7 +200,7 @@ pub fn foot(v: Option<&Value>, me: &str, busy: bool, p: &Palette) -> (String, Op
 }
 
 /// The agent's tile: its kind's mark on its colour (OpenCode: a muted tile with a computer).
-fn logo(painter: &egui::Painter, r: Rect, kind: &str, dim: bool, p: &Palette) {
+pub(crate) fn logo(painter: &egui::Painter, r: Rect, kind: &str, dim: bool, p: &Palette) {
     let fade = |c: Color32| if dim { theme::mix(p.popover, c, 0.5) } else { c };
     let radius = if r.width() > 28.0 { 8.0 } else { 6.0 };
     if kind == "opencode" {
@@ -734,6 +734,10 @@ impl App {
                 }
             }
             Some(e) => {
+                // "Ligar como @nome" in the Inbox's "Seus agents" (smart_inbox.rs): no wizard to say it
+                if self.picker.wizard.is_none() {
+                    self.smart.ligar_failed = true;
+                }
                 if let Some(a) = self.picker.wizard.as_mut() {
                     a.error = Some(
                         if e.contains("already") {

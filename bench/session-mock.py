@@ -20,6 +20,11 @@ mode groups : the person's token is good: /api/me has rooms, DMs and two private
 mode pills  : the person's token is good: room.get answers a room where Ana's Claude posts a card with its links (a place in
               the room →, a site ↗), a card with buttons that Ana answered, and a question with choices, for
               bench/pills.sh (every button in a message is the same DS pill).
+mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). POST /api/smart-inbox logs and answers the
+              Inbox room's id (SMART_ID); room.get of it answers the daily review in its chat and the doc "Hoje";
+              /api/me has rooms, DMs and waits (Precisa de você), /api/inbox/threads the threads for Conversas, and
+              /api/books/<id>/agents your agents with their plans' week (Claude on pace, Codex running out) and a
+              computer with an agent that never joined (Ligar como), for scripts/screenshots.sh `smart*`.
 mode quote  : the person's token is good: room.get answers a long room whose newest line answers the twelfth (its quote
               bar goes up to it), with a Markdown file and a picture in the middle; GET /api/books/<room>/files/<id> serves
               them, for bench/quote-esc.sh (a quote's jump lands in the middle; Esc closes an expanded file).
@@ -101,6 +106,11 @@ class H(BaseHTTPRequestHandler):
             with lock:
                 GROUPS_ME["books"].append(group_book("g-new000000", "", ["ana@example.test", *emails], 0))
             return self.send(200, {"id": "g-new000000", "invited": []})
+        if mode == "smart" and self.path == "/api/smart-inbox":
+            log(f"POST /api/smart-inbox {self.who()}")
+            if self.who() != "new":
+                return self.send(401, {"error": "unauthenticated"})
+            return self.send(200, {"id": SMART_ID})
         if self.path == "/api/rpc":
             # the content API (docs/content-rpc.md): only the calls the app makes, with a room of its own
             try:
@@ -125,6 +135,8 @@ class H(BaseHTTPRequestHandler):
                           "messages": [{"id": 21 + i, "thread": "main", "author": who, "ts": now - (3 - i) * 60000, "text": text}
                                        for i, (who, text) in enumerate(said)],
                           "epics": [], "members": members, "names": NAMES, "online": ["ana@example.test"], "doc": ""}
+            elif method == "room.get" and mode == "smart" and (call.get("params") or {}).get("room") == SMART_ID:
+                result = smart_room()
             elif method == "room.get" and mode == "pills":
                 result = pills_room()
             elif method == "room.get" and mode == "quote":
@@ -184,6 +196,14 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(raw)
             self.close_connection = True
             return
+        if mode == "smart" and self.path.startswith("/api/inbox/threads"):
+            return self.send(200, {"threads": SMART_THREADS, "next": None})
+        if mode == "smart" and self.path.startswith("/api/me"):
+            return self.send(200, SMART_ME)
+        if mode == "smart" and self.path.startswith("/api/books/") and self.path.endswith("/agents"):
+            return self.send(200, smart_agents())
+        if mode == "smart" and self.path.startswith("/api/books/") and self.path.endswith("/org"):
+            return self.send(200, {})
         if mode == "groups" and self.path.startswith("/api/inbox"):
             return self.send(200, {"waits": [], "mentions": [], "tasks": [], "threads": []})
         if mode == "groups" and self.path.startswith("/api/books/") and "/search" in self.path:
@@ -435,6 +455,97 @@ def groups_me():
             "people": people, "friends": [], "archived_dms": 2, "folders": []}
 
 
+SMART_ID = "si0123456789abcdef0123"
+
+
+def smart_room():
+    """room.get of the Inbox room: Ana's daily review asked of her agent, its answer, and the doc "Hoje"."""
+    now = int(time.time() * 1000)
+    ana = "ana@example.test"
+    review = ("Bom dia! Revisei suas salas: **3 coisas** precisam de você.\n\n"
+              "1. **Produto** · Bia pergunta se o onboarding novo sobe hoje. Próximo passo: responder sim ou não.\n"
+              "2. **Design** · a task \"Ícones do menu\" está em revisão. Próximo passo: aprovar ou pedir ajuste.\n"
+              "3. **Vendas** · a thread \"Proposta Acme\" está pronta pra fechar.\n\n"
+              "No ritmo atual o Codex acaba quinta: deixei as tarefas longas no Claude.")
+    msgs = [{"id": 1, "thread": "main", "author": ana, "ts": now - 20 * 60000, "text": "Revisão do dia @ana-claude", "tag": "reminder"},
+            {"id": 2, "thread": "main", "author": ana, "kind": "agent", "agent_name": "claude", "ts": now - 19 * 60000, "text": review}]
+    doc = ("# Hoje\n\n## Andando sem você\n\n- **deco.chat desktop**: o Claude da Bia está no PR do Inbox novo.\n"
+           "- **Infra**: deploy de ontem estável, nada a fazer.\n\n## O que eu li\n\n- 14 mensagens em 5 salas desde ontem.\n")
+    return {"t": "state", "me": ana, "book": {"title": "Inbox inteligente", "owner": ana}, "messages": msgs, "epics": [],
+            "members": [ana], "names": {ana: "Ana Teste"}, "online": [ana], "doc": doc}
+
+
+def smart_me():
+    """/api/me for mode smart: rooms with their newest line, two DMs, and waits of each kind (Precisa de você)."""
+    now = int(time.time() * 1000)
+    me = "ana@example.test"
+    rooms = [("r-produto", "Produto", 12, "bia@example.test", "Bia Souza", "Sobe hoje o onboarding novo?", 1),
+             ("r-design", "Design", 50, "caio@example.test", "Caio Lima", "Subi os ícones novos no Figma", 0),
+             ("room-expiry", "deco.chat desktop", 95, me, "Ana Teste", "Bora testar a versão nova", 0),
+             ("r-vendas", "Vendas", 300, "duda@example.test", "Duda Reis", "Proposta enviada pra Acme", 0),
+             ("r-infra", "Infra", 1500, "edu@example.test", "Edu Prado", "Deploy estável", 0)]
+    books = [{"id": rid, "title": t, "position": i + 1, "created_at": i, "updated_at": now - ago * 60000, "owner": me,
+              "last_human_id": 5, "read_id": 5 - unread, "last_by": by, "last_by_name": name, "last_text": text}
+             for i, (rid, t, ago, by, name, text, unread) in enumerate(rooms)]
+
+    def dm(did, other, ago, by, text):
+        return {"id": did, "title": "", "dm": 1, "members": f"{me},{other}", "updated_at": now - ago * 60000,
+                "last_human_id": 3, "read_id": 3, "last_by": by, "last_by_name": NAMES.get(by, ""), "last_text": text,
+                "peer_name": NAMES[other]}
+    books += [{"id": "dm0000000000000000self", "title": "", "dm": 1, "members": me, "updated_at": now - 86400000},
+              dm("dm000000000000000000b1", "bia@example.test", 8, "bia@example.test", "Te mando o link já já"),
+              dm("dm000000000000000000c1", "caio@example.test", 240, me, "Fechado, valeu!")]
+
+    def w(book, room, ref, thread, topic, author, text, ago):
+        return {"book_id": book, "room": room, "ref": ref, "thread": thread, "topic": topic, "author": author,
+                "author_name": NAMES.get(author), "text": text, "ts": now - ago * 60000}
+    waits = [w("r-produto", "Produto", "m31", "e1", "Onboarding novo", "bia@example.test", "@ana sobe hoje?", 12),
+             w("r-design", "Design", "t9", "e2", "Ícones do menu", "caio@example.test", "Ícones do menu", 50),
+             w("room-expiry", "deco.chat desktop", "a40", "main", None, me, "Posso subir a 1.12?", 95),
+             w("r-vendas", "Vendas", "ee3", "e3", "Proposta Acme", "", "review|4/4", 26 * 60),
+             w("r-produto", "Produto", "ue1", "e1", "Onboarding novo", "bia@example.test", "", 12)]
+    people = [{"email": e, "name": n} for e, n in NAMES.items() if e != me]
+    return {"email": me, "name": "Ana Teste", "dm": "dm0000000000000000self", "books": books, "waits": waits,
+            "counts": {}, "people": people, "friends": [], "folders": []}
+
+
+def smart_threads():
+    now = int(time.time() * 1000)
+    me = "ana@example.test"
+
+    def t(book, room, thread, title, creator, author, text, ago):
+        return {"book_id": book, "room": room, "thread": thread, "title": title, "why": ["wrote"], "creator": creator,
+                "creator_agent": None, "last": {"id": 1, "author": author, "author_name": NAMES.get(author), "kind": None,
+                                                "name": None, "via": None, "text": text},
+                "ts": now - ago * 60000, "done": False, "status": "doing", "tasks": {"done": 0, "total": 0}}
+    return [t("r-produto", "Produto", "e1", "Onboarding novo", "bia@example.test", "bia@example.test", "@ana sobe hoje?", 12),
+            t("r-design", "Design", "e2", "Ícones do menu", "caio@example.test", "caio@example.test", "Subi os ícones novos no Figma", 50),
+            t("r-vendas", "Vendas", "e3", "Proposta Acme", me, "duda@example.test", "Proposta enviada pra Acme", 300)]
+
+
+def smart_agents():
+    """GET /api/books/<id>/agents for mode smart: Claude on (41% of the week, on pace), Codex off (62%: it runs out
+    before the reset), and a Mac mini whose Claude never joined (Ligar como @claude-2)."""
+    now = time.time()
+    day = 86400
+    ana = "ana@example.test"
+    claude = {"id": "a1", "name": "claude", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana",
+              "managed": True, "online": True, "on": True, "listening": True,
+              "usage": {"seven_day": {"pct": 41, "resets_at": int(now + 3 * day)},
+                        "five_hour": {"pct": 18, "resets_at": int(now + 7200)}, "at": int(now * 1000)}}
+    codex = {"id": "a2", "name": "codex", "kind": "codex", "machine": "m1", "machine_name": "MacBook da Ana",
+             "managed": True, "online": True, "on": False, "listening": False,
+             "usage": {"seven_day": {"pct": 62, "resets_at": int(now + 3 * day)}, "at": int(now * 1000)}}
+    return {"mine": [claude, codex],
+            "callable": [{"id": a["id"], "email": ana, "source": "agent", "name": a["name"], "kind": a["kind"],
+                          "on": a["on"], "listening": a["listening"]} for a in (claude, codex)],
+            "machines": [{"id": "m1", "name": "MacBook da Ana", "online": True, "kinds": {"claude": "2.1.0", "codex": "0.50.0"}},
+                         {"id": "m2", "name": "Mac mini", "online": True, "kinds": {"claude": "2.1.0"}}],
+            "roster": [], "claude_on": True}
+
+
+SMART_ME = smart_me() if mode == "smart" else None
+SMART_THREADS = smart_threads() if mode == "smart" else None
 GROUPS_ME = groups_me() if mode == "groups" else None
 RAIL_ME = rail_me() if mode == "rail" else None
 INBOX_ME, INBOX = inbox_data() if mode == "inbox" else (None, None)

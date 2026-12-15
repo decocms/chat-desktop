@@ -1,0 +1,1014 @@
+//! The new Inbox (Pamela, Dec 2026; the web's smart Inbox: decocms/chat#1238, #1254, #1267, #1270): your own room,
+//! where you and your agents go through what waits for you. The rail's cube opens it: `POST /api/smart-inbox` as the
+//! person answers its id (made the first time; the server also asks your agents for the day's review there, at most
+//! once a day: `Book.smartReview`), so every opening sends it, as the web's does. A server that refuses (403: the
+//! server still gates it) or can't be reached with no room known yet: the cube opens the old home, as before. No
+//! flag here: the server decides.
+//!
+//! In that room (`is_id`: "si" + 20 hex, shared/dm.ts isSmartInboxId):
+//! - the sidebar is "Conversas | DMs" (web SmartSidebar): Conversas one flat list, newest first, of your threads
+//!   (`/api/inbox/threads`, the home's read, kept while the list shows) and your rooms; a thread's row has the face of
+//!   who opened it with its room's icon in the corner, a room's row its icon. DMs is the DM list (DmNav without its
+//!   header). A DM opened while the Inbox is known keeps the same sidebar.
+//! - no Equipe (a room of one person); the top bar says "Inbox · Só você e seus agents veem".
+//! - the doc "Hoje" opens beside the chat with "Uso da semana" (your plans' week: bars, the pace as quiet text, red
+//!   only when the week runs out first) and "Precisa de você" (what waits for you in your other rooms, from /api/me's
+//!   waits, by what you do: Responder, Aprovar, Revisar, Decidir) over the doc your agent keeps.
+//! - the "Seu agent" box over your name opens "Seus agents": Agents (the app's own list, agents.rs `picker_body`, with
+//!   each agent's logo and switch, then "Ligar como @nome" for an agent installed on an open computer that never
+//!   joined) and "Uso e ritmo" (one card per plan: the week, the mark of what the pace would have used by now, what is
+//!   left at the week's end, the 5-hour window).
+//!
+//! The pure parts (`waits_by_action`, `usage_pace`, `usage_lines`, `pace_text`, `ligar`, `conversas`) port the web's
+//! smart-inbox/groups.ts, shared/usagePace.ts, smart-inbox/usage.ts and agents.ts, and are unit-tested here.
+//! `DECO_SMART=1|dms|agents|usage` opens it on launch (screenshots: scripts/screenshots.sh `smart*`).
+
+use crate::api::{RoomRef, Wait};
+use crate::ds::radius;
+use crate::i18n::{tr, trf};
+use crate::icons::{self, Icon};
+use crate::inbox::InboxThread;
+use crate::jobs::{self, Job};
+use crate::theme::{self, Palette};
+use crate::{App, Cmd, Item, LastWho, Signal, View};
+use chrono::{Datelike, Local, TimeZone, Timelike};
+use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+
+/// The web's isSmartInboxId: "si" + 20 hex.
+pub fn is_id(id: &str) -> bool {
+    id.len() == 22 && id.starts_with("si") && id[2..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// What you do about a wait (groups.ts ACTIONS), in the approved mock's order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// m/r/u: asks, answers to what you asked, unread conversations.
+    Reply,
+    /// a/b: your agent asks.
+    Approve,
+    /// t: a task in review.
+    Review,
+    /// e: a thread ready to close or that stood still.
+    Decide,
+}
+
+const ACTIONS: [Action; 4] = [Action::Reply, Action::Approve, Action::Review, Action::Decide];
+
+impl Action {
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::Reply => tr("Responder"),
+            Action::Approve => tr("Aprovar"),
+            Action::Review => tr("Revisar"),
+            Action::Decide => tr("Decidir"),
+        }
+    }
+
+    fn has(self, w: &Wait) -> bool {
+        let r = w.r#ref.as_str();
+        match self {
+            Action::Reply => r.starts_with(['m', 'r', 'u']),
+            Action::Approve => r.starts_with(['a', 'b']),
+            Action::Review => r.starts_with('t'),
+            Action::Decide => r.starts_with('e'),
+        }
+    }
+}
+
+/// groups.ts waitsByAction, flattened: what waits for you in your other rooms, by what you do about it, the newest
+/// first inside each kind. A thread wait only when it is for you now (ready to close, or stood still); an unread
+/// conversation that already has a wait is listed once, under that wait.
+pub fn waits_by_action(waits: &[Wait]) -> Vec<(Action, &Wait)> {
+    let here: Vec<&Wait> = waits
+        .iter()
+        .filter(|w| !is_id(&w.book_id) && (!w.r#ref.starts_with('e') || crate::inbox::thread_wait(w).is_some_and(|t| t.ready || t.stale)))
+        .collect();
+    let asked: HashSet<(&str, &str)> = here.iter().filter(|w| !w.r#ref.starts_with('u')).map(|w| (w.book_id.as_str(), w.thread.as_str())).collect();
+    let mut out = Vec::new();
+    for a in ACTIONS {
+        let mut group: Vec<&Wait> = here.iter().copied().filter(|w| a.has(w) && !(w.r#ref.starts_with('u') && asked.contains(&(w.book_id.as_str(), w.thread.as_str())))).collect();
+        group.sort_by(|x, y| y.ts.cmp(&x.ts));
+        out.extend(group.into_iter().map(|w| (a, w)));
+    }
+    out
+}
+
+pub const WEEK_MS: f64 = 7.0 * 24.0 * 3_600_000.0;
+/// Before this part of the week has passed a projection says too little (usagePace.ts EARLY).
+const EARLY: f64 = 0.03;
+/// Older than a day: its word shows in red (WaitsForYou LATE_MS).
+const LATE_MS: i64 = 86_400_000;
+
+/// shared/usagePace.ts UsagePace: % of the week used, what the same pace would have used by now, what is left at the
+/// week's end at this pace (0 when it runs out first), when it runs out (before the reset), the reset, the 5-hour window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pace {
+    pub week: f64,
+    pub expected: Option<f64>,
+    pub left: Option<f64>,
+    pub out_at: Option<i64>,
+    pub resets_at: i64,
+    pub five: Option<(f64, i64)>,
+}
+
+fn window(w: &Value) -> Option<(f64, i64)> {
+    let pct = w.get("pct")?.as_f64()?;
+    let at = w["resets_at"].as_f64().filter(|r| *r > 0.0).map_or(0, |r| (r * 1000.0).round() as i64);
+    Some((pct, at))
+}
+
+/// usagePace: one account's week, or None without a weekly reading (or when its week already reset).
+pub fn usage_pace(usage: &Value, now: i64) -> Option<Pace> {
+    let (week, resets_at) = window(usage.get("seven_day")?)?;
+    if resets_at != 0 && resets_at < now {
+        return None;
+    }
+    let five = usage.get("five_hour").and_then(window).filter(|(_, at)| !(*at != 0 && *at < now));
+    let base = Pace { week, expected: None, left: None, out_at: None, resets_at, five };
+    if resets_at == 0 {
+        return Some(base);
+    }
+    let passed = (1.0 - (resets_at - now) as f64 / WEEK_MS).clamp(0.0, 1.0);
+    let expected = Some((passed * 100.0).round());
+    if passed < EARLY {
+        return Some(Pace { expected, ..base });
+    }
+    let projected = week / passed;
+    let left = Some((100.0 - projected).round().max(0.0));
+    let start = resets_at as f64 - WEEK_MS;
+    let out_at = (projected > 100.0 && week > 0.0).then(|| (start + (100.0 / week) * (now as f64 - start)).round() as i64);
+    Some(Pace { expected, left, out_at, ..base })
+}
+
+/// One plan of yours (usage.ts UsageLine): two agents of one client on one computer share the account, so one line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageLine {
+    pub key: String,
+    pub name: String,
+    pub kind: String,
+    pub pace: Option<Pace>,
+}
+
+/// usage.ts usageLines, from the room's agents read (`mine`).
+pub fn usage_lines(v: &Value, now: i64) -> Vec<UsageLine> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for a in crate::agents::yours(v) {
+        let kind = a["kind"].as_str().unwrap_or("").to_string();
+        let key = format!("{}:{kind}", a["machine"].as_str().unwrap_or(""));
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        out.push(UsageLine { key, name: a["name"].as_str().unwrap_or("").to_string(), kind, pace: a.get("usage").and_then(|u| usage_pace(u, now)) });
+    }
+    out
+}
+
+/// usage.ts paceTone: "no ritmo, sobra X%" (Ok), "acaba antes" (Tight), nothing to say yet (None).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone {
+    Ok,
+    Tight,
+    None,
+}
+
+pub fn tone(p: Option<&Pace>) -> Tone {
+    match p {
+        Some(p) if p.left.is_some() => {
+            if p.out_at.is_some() {
+                Tone::Tight
+            } else {
+                Tone::Ok
+            }
+        }
+        _ => Tone::None,
+    }
+}
+
+/// The weekday of `ms` (local), as the web's `toLocaleDateString(weekday long)` without "-feira".
+pub fn weekday(ms: i64, en: bool) -> &'static str {
+    let d = Local.timestamp_millis_opt(ms).single().map_or(0, |t| t.weekday().num_days_from_sunday() as usize);
+    if en {
+        ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"][d]
+    } else {
+        ["domingo", "segunda", "terça", "quarta", "quinta", "sexta", "sábado"][d]
+    }
+}
+
+/// SmartUsage's "Renova sábado, 21h".
+fn when(ms: i64, en: bool) -> String {
+    let h = Local.timestamp_millis_opt(ms).single().map_or(0, |t| t.hour());
+    if en {
+        let (n, ap) = match h {
+            0 => (12, "AM"),
+            1..12 => (h, "AM"),
+            12 => (12, "PM"),
+            _ => (h - 12, "PM"),
+        };
+        format!("{}, {n} {ap}", weekday(ms, en))
+    } else {
+        format!("{}, {h}h", weekday(ms, en))
+    }
+}
+
+/// SmartUsage paceText: the pace line ("no ritmo, sobra 28%", "no ritmo atual, acaba quinta", "sem dado").
+pub fn pace_text(p: Option<&Pace>, long: bool, en: bool) -> String {
+    let Some(pace) = p else { return crate::i18n::tr_in(en, "sem dado").into() };
+    match (tone(p), pace.out_at) {
+        (Tone::None, _) => crate::i18n::tr_in(en, "cedo pra saber o ritmo").into(),
+        (Tone::Tight, Some(at)) => crate::i18n::trf_in(en, "no ritmo atual, acaba {day}", &[("day", weekday(at, en))]),
+        _ => {
+            let n = format!("{}", pace.left.unwrap_or(0.0));
+            crate::i18n::trf_in(en, if long { "no ritmo atual, sobra {n}%" } else { "no ritmo, sobra {n}%" }, &[("n", &n)])
+        }
+    }
+}
+
+/// An agent installed on an open computer that never joined this room (agents.ts ligarOptions, the ones not here):
+/// "Ligar como @nome" adds it in one click with the name it gets.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ligar {
+    pub machine: String,
+    pub machine_name: String,
+    pub kind: &'static str,
+    pub name: String,
+}
+
+pub fn ligar(v: &Value) -> Vec<Ligar> {
+    let mine = crate::agents::yours(v);
+    let taken: Vec<String> = mine.iter().filter_map(|p| p["name"].as_str().map(String::from)).collect();
+    let mut out = Vec::new();
+    for card in crate::agents::cards(v).into_iter().filter(|c| c.state == "ready") {
+        for a in card.agents.iter().filter(|a| a.ok) {
+            let here = mine.iter().any(|p| p["kind"] == a.kind && p["machine"] == card.id.as_str());
+            if !here {
+                out.push(Ligar { machine: card.id.clone(), machine_name: card.name.clone(), kind: a.kind, name: crate::agents::free_name(a.kind, &taken) });
+            }
+        }
+    }
+    out
+}
+
+/// One row of Conversas: a thread for you, or one of your rooms.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Conv<'a> {
+    Thread(&'a InboxThread),
+    Room(&'a RoomRef),
+}
+
+/// A time in ms (a server's seconds read as such, as main.rs short_ago).
+fn ms(t: i64) -> i64 {
+    if t < 1_000_000_000_000 { t * 1000 } else { t }
+}
+
+impl Conv<'_> {
+    pub fn at(&self) -> i64 {
+        match self {
+            Conv::Thread(t) => ms(t.ts as i64),
+            Conv::Room(r) => r.last_activity.parse::<i64>().map(ms).unwrap_or(0),
+        }
+    }
+}
+
+/// Conversas (web SmartSidebar `chats`): the open threads for you (the Inbox's own too) and your rooms (not DMs, not
+/// group conversations) in one list, the newest first.
+pub fn conversas<'a>(threads: &'a [InboxThread], rooms: &'a [RoomRef]) -> Vec<Conv<'a>> {
+    let mut out: Vec<Conv> = threads.iter().filter(|t| !crate::inbox::is_done(t)).map(Conv::Thread).collect();
+    out.extend(rooms.iter().filter(|r| !r.group && !is_id(&r.room_id) && !crate::live::is_dm_id(&r.room_id)).map(Conv::Room));
+    out.sort_by_key(|c| std::cmp::Reverse(c.at()));
+    out
+}
+
+/// The modal's tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Agents,
+    Usage,
+}
+
+/// The Inbox's state in the app.
+#[derive(Default)]
+pub struct Smart {
+    /// The Inbox's room, once the server named it (kept in the account's cache).
+    pub id: Option<String>,
+    /// A cube click waits for the server's answer to know where to go.
+    pub want: bool,
+    /// `POST /api/smart-inbox` on its way.
+    pub asking: bool,
+    /// The sidebar shows the DMs (else Conversas).
+    pub dms: bool,
+    /// "Seus agents" open, on this tab.
+    pub modal: Option<Tab>,
+    /// "Ligar como" failed: "Não ligou. Tente de novo."
+    pub ligar_failed: bool,
+    /// The home's Inbox read was asked for Conversas (live.rs `In::Home`).
+    pub told: bool,
+    /// `DECO_SMART` ran.
+    pub started: bool,
+}
+
+/// A usage bar (web PaceMeter): a grey track, the used part in ink, a warning mark taller than the track where the
+/// same pace each day would be by now.
+fn meter(painter: &egui::Painter, r: Rect, value: f64, expected: Option<f64>, p: &Palette) {
+    let track = Rect::from_center_size(r.center(), vec2(r.width(), 6.0));
+    painter.rect_filled(track, 3.0, theme::mix(p.card, p.foreground, 0.1));
+    let w = (value.clamp(0.0, 100.0) / 100.0) as f32 * track.width();
+    if w > 0.0 {
+        painter.rect_filled(Rect::from_min_size(track.min, vec2(w.max(6.0), track.height())), 3.0, p.primary);
+    }
+    if let Some(e) = expected {
+        let x = track.left() + (e.clamp(0.0, 100.0) / 100.0) as f32 * track.width();
+        painter.rect_filled(Rect::from_center_size(pos2(x - 1.0, r.center().y), vec2(2.0, 12.0)), 1.0, p.warning);
+    }
+}
+
+/// A segmented control (web ToggleGroup `segmented`): a muted track, the chosen one on a card. Answers the index
+/// clicked.
+fn segmented(ui: &mut egui::Ui, r: Rect, labels: &[&str], chosen: usize, salt: &str, p: &Palette) -> Option<usize> {
+    ui.painter().rect_filled(r, radius::LG, p.muted);
+    let w = (r.width() - 4.0) / labels.len() as f32;
+    let mut hit = None;
+    for (i, label) in labels.iter().enumerate() {
+        let cell = Rect::from_min_size(pos2(r.left() + 2.0 + i as f32 * w, r.top() + 2.0), vec2(w, r.height() - 4.0));
+        let resp = ui.interact(cell, egui::Id::new((salt, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if i == chosen {
+            ui.painter().rect_filled(cell, radius::MD, p.card);
+            ui.painter().rect_stroke(cell, radius::MD, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+        }
+        let ink = if i == chosen || resp.hovered() { p.foreground } else { p.muted_fg };
+        ui.painter().text(cell.center(), Align2::CENTER_CENTER, *label, crate::ds::body(crate::ds::weight::MEDIUM), ink);
+        if resp.clicked() && i != chosen {
+            hit = Some(i);
+        }
+    }
+    hit
+}
+
+/// A bordered card (rounded-surface border bg-card).
+fn card_frame(p: &Palette) -> egui::Frame {
+    egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::SURFACE).inner_margin(egui::Margin::same(12))
+}
+
+impl App {
+    /// The Inbox is the open room.
+    pub(crate) fn in_smart(&self) -> bool {
+        self.room_id.as_deref().is_some_and(is_id)
+    }
+
+    /// The rail's cube: the Inbox room (the old home when the server has none for you).
+    pub(crate) fn cube_click(&mut self) {
+        // no person session and no Inbox known: the home, or back to the room under it (as before)
+        if !self.live && self.smart.id.is_none() {
+            return if self.nav.home { self.leave_home() } else { self.go_home(false) };
+        }
+        match self.smart.id.clone() {
+            Some(id) => {
+                self.open_smart(&id);
+                self.smart.want = false;
+            }
+            None => self.smart.want = true,
+        }
+        self.smart_ask();
+    }
+
+    fn open_smart(&mut self, id: &str) {
+        if self.room_id.as_deref() != Some(id) || self.nav.home {
+            self.open_room(id);
+        }
+        self.go(View::Main);
+        // the doc "Hoje" beside the chat, open (approved mock v5, item 5)
+        self.show_doc = true;
+        self.nav.side = None;
+    }
+
+    /// `POST /api/smart-inbox` as the person (saved session only): the room's id, and the day's review asked there.
+    fn smart_ask(&mut self) {
+        if self.smart.asking || !self.live {
+            if !self.live && self.smart.want {
+                self.smart.want = false;
+                self.go_home(false);
+            }
+            return;
+        }
+        self.smart.asking = true;
+        let origin = jobs::origin();
+        self.nav.jobs.run(Job::Write("smart_inbox"), move || {
+            crate::person::saved(&origin, |pe| {
+                let (status, body) = pe.api_post_status("/api/smart-inbox", json!({}))?;
+                Ok(json!({"status": status, "body": body}))
+            })
+        });
+    }
+
+    /// The server's answer (panels.rs nav_frame).
+    pub(crate) fn smart_answered(&mut self, r: Result<Value, String>) {
+        self.smart.asking = false;
+        let want = std::mem::take(&mut self.smart.want);
+        let (status, id) = match &r {
+            Ok(v) => (v["status"].as_u64().unwrap_or(0), v["body"]["id"].as_str().filter(|id| is_id(id)).map(String::from)),
+            Err(e) => {
+                eprintln!("POST /api/smart-inbox: {e}");
+                (0, None)
+            }
+        };
+        match id {
+            Some(id) if status == 200 => {
+                self.smart.id = Some(id.clone());
+                if want {
+                    self.open_smart(&id);
+                }
+            }
+            _ => {
+                if status == 403 || status == 404 {
+                    // no Inbox room for you on this server: the cube is the home again
+                    self.smart.id = None;
+                } else if status != 0 {
+                    eprintln!("POST /api/smart-inbox: {status}");
+                }
+                if want {
+                    self.go_home(false);
+                }
+            }
+        }
+    }
+
+    /// Once a frame (panels.rs inbox_frame): `DECO_SMART` on launch, and the home's Inbox read while Conversas shows.
+    pub(crate) fn smart_frame(&mut self) {
+        if !self.smart.started && self.live {
+            if let Ok(v) = std::env::var("DECO_SMART") {
+                self.smart.started = true;
+                self.smart.dms = v == "dms";
+                self.smart.modal = match v.as_str() {
+                    "agents" => Some(Tab::Agents),
+                    "usage" => Some(Tab::Usage),
+                    _ => None,
+                };
+                self.cube_click();
+            }
+        }
+        // an Inbox room opened another way (a link, back): the cube's from now on
+        if let Some(id) = self.room_id.clone().filter(|id| is_id(id) && self.smart.id.as_deref() != Some(id.as_str())) {
+            self.smart.id = Some(id);
+        }
+        let want = self.smart_reads();
+        if want != self.smart.told {
+            self.smart.told = want;
+            self.tx.send(Cmd::Home(self.nav.home || want)).ok();
+        }
+    }
+
+    /// Conversas shows (the home's Inbox read, live.rs `In::Home`, feeds it).
+    pub(crate) fn smart_reads(&self) -> bool {
+        !self.nav.home && self.smart_sidebar_here() && !self.smart.dms
+    }
+
+    /// The sidebar is the Inbox's (Conversas | DMs): in the Inbox, and in a DM or group once the Inbox is known.
+    pub(crate) fn smart_sidebar_here(&self) -> bool {
+        self.in_smart() || (self.smart.id.is_some() && self.room_id.as_deref().is_some_and(|id| self.is_conversation(id)) && !self.nav.home)
+    }
+
+    /// The sidebar's list part (web SmartSidebar): Conversas | DMs and +, then the list picked.
+    pub(crate) fn smart_nav(&mut self, ui: &mut egui::Ui, area: Rect, p: &Palette) {
+        let head = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
+        let plus = Rect::from_center_size(pos2(area.right() - 20.0, head.center().y), Vec2::splat(24.0));
+        let seg = Rect::from_min_max(pos2(area.left() + 8.0, head.center().y - 16.0), pos2(plus.left() - 8.0, head.center().y + 16.0));
+        self.hits.insert("smart_tabs".into(), seg);
+        if let Some(i) = segmented(ui, seg, &[tr("Conversas"), tr("DMs")], usize::from(self.smart.dms), "smart_tab", p) {
+            self.smart.dms = i == 1;
+        }
+        let pr = ui.interact(plus, egui::Id::new("smart_new_dm"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if pr.hovered() {
+            ui.painter().rect_filled(plus, 12.0, p.accent);
+        }
+        icons::paint(ui.painter(), plus, Icon::Plus, 16.0, p.foreground);
+        if crate::ds::tooltip::DsTooltip::ds_tooltip(pr, tr("Nova mensagem")).clicked() {
+            self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
+        }
+        ui.painter().hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
+        let list = Rect::from_min_max(pos2(area.left(), head.bottom() + 8.0), area.max);
+        if self.smart.dms {
+            let current = self.room_id.clone();
+            return self.dm_nav_in(ui, list, current.as_deref(), false, p);
+        }
+        self.conversas_list(ui, list, p);
+    }
+
+    fn conversas_list(&mut self, ui: &mut egui::Ui, list: Rect, p: &Palette) {
+        let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("smart_conversas").max_rect(list));
+        lui.set_clip_rect(list);
+        let threads: Vec<InboxThread> = self.inbox.data.as_ref().and_then(|d| d.for_you.clone()).unwrap_or_default();
+        let rooms = self.rooms.clone();
+        let waits = self.waits.clone();
+        let now = crate::live_ui::now_ms();
+        let me = self.me.clone();
+        let current = (self.room_id.clone(), self.view.clone());
+        let mut open: Option<(String, String)> = None;
+        let rows = conversas(&threads, &rooms);
+        egui::ScrollArea::vertical().id_salt("smart_conversas_scroll").auto_shrink(false).show(&mut lui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if rows.is_empty() {
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    ui.label(egui::RichText::new(tr("Nada por aqui ainda.")).color(p.muted_fg));
+                });
+            }
+            for (i, c) in rows.iter().enumerate() {
+                match c {
+                    Conv::Thread(t) => {
+                        let n = waits.iter().filter(|w| w.book_id == t.book_id && w.thread == t.thread).count() as u64;
+                        let last = t.last.as_ref();
+                        let who_name = last.map(|l| {
+                            if l.author == me {
+                                tr("Você").to_string()
+                            } else if l.kind.as_deref() == Some("agent") {
+                                l.name.clone().unwrap_or_else(|| "agent".into())
+                            } else {
+                                l.author_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| l.author.split('@').next().unwrap_or("").to_string())
+                            }
+                        });
+                        let who = LastWho::Name(match &who_name {
+                            Some(n) => format!("{} · {n}", t.room),
+                            None => t.room.clone(),
+                        });
+                        let text = last.map(|l| l.text.as_str()).unwrap_or("");
+                        let title = if t.title.is_empty() { tr("Thread sem título") } else { t.title.as_str() };
+                        let it = Item {
+                            title,
+                            time: Some(crate::short_ago(c.at(), now)),
+                            strong: n > 0,
+                            muted: false,
+                            done: false,
+                            preview: Some((Some(&who), text)),
+                            signal: if n > 0 { Signal::Unread(n) } else { Signal::None },
+                            count: crate::Count::None,
+                            selected: current.0.as_deref() == Some(t.book_id.as_str()) && current.1 == View::Epic(t.thread.clone()),
+                            action: false,
+                            quiet: false,
+                        };
+                        let face = t.creator.clone().filter(|c| !c.is_empty()).or_else(|| last.map(|l| l.author.clone())).unwrap_or_default();
+                        let icon = rooms.iter().find(|r| r.room_id == t.book_id).and_then(|r| r.icon);
+                        let (book, room_title) = (t.book_id.clone(), t.room.clone());
+                        let resp = crate::inbox_item(
+                            ui,
+                            &it,
+                            |painter, rect| {
+                                crate::avatar::paint(painter.ctx(), painter, rect, &face);
+                                // the room's icon in the face's corner (the web's composite avatar)
+                                let small = Rect::from_center_size(rect.right_bottom() - vec2(3.0, 3.0), Vec2::splat(16.0));
+                                painter.rect_filled(small.expand(2.0), 6.0, p.sidebar);
+                                crate::avatar::paint_room(painter.ctx(), painter, small, &room_title, 4.0, icon.map(|v| (book.as_str(), v)));
+                            },
+                            p,
+                        );
+                        self.hits.insert(format!("smart_row_{i}"), resp.rect);
+                        if resp.clicked() {
+                            open = Some((t.book_id.clone(), t.thread.clone()));
+                        }
+                    }
+                    Conv::Room(r) => {
+                        let who = (!r.last_text.is_empty()).then(|| {
+                            if r.last_agent {
+                                LastWho::Name(if r.last_agent_name.is_empty() { "agent".into() } else { r.last_agent_name.clone() })
+                            } else if r.last_by == me {
+                                LastWho::You
+                            } else {
+                                LastWho::Name(if r.last_by_name.is_empty() { r.last_by.split('@').next().unwrap_or("").to_string() } else { r.last_by_name.clone() })
+                            }
+                        });
+                        let signal = if r.waits > 0 {
+                            Signal::Unread(r.waits as u64)
+                        } else if r.unread.as_deref() == Some("human") {
+                            Signal::Unread(r.new_messages.max(1))
+                        } else if r.unread.is_some() {
+                            Signal::Dot
+                        } else {
+                            Signal::None
+                        };
+                        let at = c.at();
+                        let it = Item {
+                            title: &r.title,
+                            time: (at > 0).then(|| crate::short_ago(at, now)),
+                            strong: signal != Signal::None,
+                            muted: false,
+                            done: false,
+                            preview: who.as_ref().map(|w| (Some(w), r.last_text.as_str())),
+                            signal,
+                            count: crate::Count::None,
+                            selected: current.0.as_deref() == Some(r.room_id.as_str()) && current.1 == View::Main,
+                            action: false,
+                            quiet: false,
+                        };
+                        let resp = crate::inbox_item(ui, &it, |painter, rect| {
+                            crate::avatar::paint_room(painter.ctx(), painter, rect, &r.title, radius::LG, r.icon.map(|v| (r.room_id.as_str(), v)));
+                        }, p);
+                        self.hits.insert(format!("smart_row_{i}"), resp.rect);
+                        if resp.clicked() {
+                            open = Some((r.room_id.clone(), "main".into()));
+                        }
+                    }
+                }
+            }
+        });
+        if let Some((room, thread)) = open {
+            self.open_room_at(&room, &thread);
+        }
+    }
+
+    /// The doc "Hoje"'s top (approved mock v5, item 5): the daily review's hint without an agent, "Uso da semana",
+    /// then "Precisa de você"; the doc your agent keeps follows.
+    pub(crate) fn smart_today(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let w = ui.available_width();
+        let data = self.room_id.as_ref().and_then(|r| self.nav.agents.as_ref().filter(|(x, _)| x == r)).map(|(_, v)| v.clone());
+        let en = crate::i18n::english();
+        let now = crate::live_ui::now_ms();
+        // no agent of yours on here: nothing wakes for the day's review (SmartReviewHint)
+        if let Some(v) = &data
+            && !crate::agents::yours(v).iter().any(|a| a["on"] == true)
+        {
+            card_frame(p).show(ui, |ui| {
+                ui.set_width(w - 26.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(tr("Ligue um agent para receber a revisão do dia")).color(p.foreground));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let b = ui.add(crate::ds::button::Button::new(tr("Ligar agent")).size(crate::ds::button::Size::Sm));
+                        if b.clicked() {
+                            self.smart.modal = Some(Tab::Agents);
+                        }
+                    });
+                });
+            });
+            ui.add_space(12.0);
+        }
+        // Uso da semana: one line per plan; a click opens "Seus agents" on Uso e ritmo
+        let lines = data.as_ref().map(|v| usage_lines(v, now)).unwrap_or_default();
+        let renews = lines.iter().find_map(|l| l.pace.as_ref().map(|p| p.resets_at).filter(|r| *r > 0));
+        let lh = 22.0;
+        let body_h = if lines.is_empty() { 20.0 } else { lines.iter().map(|l| if l.pace.is_some() { lh + 18.0 } else { lh }).sum::<f32>() + (lines.len() - 1) as f32 * 8.0 };
+        let (card, resp) = ui.allocate_exact_size(vec2(w, 24.0 + 32.0 + body_h), Sense::click());
+        self.hits.insert("smart_usage_card".into(), card);
+        let painter = ui.painter();
+        painter.rect_filled(card, radius::SURFACE, if resp.hovered() { theme::mix(p.card, p.accent, 0.4) } else { p.card });
+        painter.rect_stroke(card, radius::SURFACE, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+        let (x0, x1) = (card.left() + 12.0, card.right() - 12.0);
+        let mut y = card.top() + 12.0 + 10.0;
+        painter.text(pos2(x0, y), Align2::LEFT_CENTER, tr("Uso da semana"), crate::ds::body(crate::ds::weight::SEMIBOLD), p.foreground);
+        icons::paint(painter, Rect::from_center_size(pos2(x1 - 7.0, y), Vec2::splat(14.0)), Icon::ChevronRight, 14.0, p.muted_fg);
+        if let Some(at) = renews {
+            painter.text(pos2(x1 - 20.0, y), Align2::RIGHT_CENTER, trf("Renova {day}", &[("day", weekday(at, en))]), crate::ds::meta(), p.muted_fg);
+        }
+        y += 10.0 + 12.0;
+        if lines.is_empty() {
+            painter.text(pos2(x0, y + 10.0), Align2::LEFT_CENTER, tr("Nenhum agent seu com leitura de plano ainda."), crate::ds::meta(), p.muted_fg);
+        }
+        for l in &lines {
+            let cy = y + lh / 2.0;
+            crate::agents::logo(painter, Rect::from_center_size(pos2(x0 + 10.0, cy), Vec2::splat(20.0)), &l.kind, false, p);
+            painter.text(pos2(x0 + 28.0, cy), Align2::LEFT_CENTER, crate::agents::kind_name(&l.kind), crate::ds::body(crate::ds::weight::REGULAR), p.foreground);
+            match &l.pace {
+                Some(pace) => {
+                    painter.text(pos2(x1, cy), Align2::RIGHT_CENTER, format!("{}%", pace.week), crate::ds::body(crate::ds::weight::REGULAR), p.foreground);
+                    meter(painter, Rect::from_min_max(pos2(x0 + 128.0, cy - 6.0), pos2(x1 - 44.0, cy + 6.0)), pace.week, pace.expected, p);
+                    let tight = tone(Some(pace)) == Tone::Tight;
+                    let font = if tight { crate::ds::font(crate::ds::META, crate::ds::weight::MEDIUM) } else { crate::ds::meta() };
+                    painter.text(pos2(x0 + 28.0, cy + lh / 2.0 + 8.0), Align2::LEFT_CENTER, pace_text(Some(pace), false, en), font, if tight { p.destructive } else { p.muted_fg });
+                    y += lh + 18.0 + 8.0;
+                }
+                None => {
+                    painter.text(pos2(x0 + 128.0, cy), Align2::LEFT_CENTER, tr("sem dado"), crate::ds::meta(), p.muted_fg);
+                    y += lh + 8.0;
+                }
+            }
+        }
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.smart.modal = Some(Tab::Usage);
+        }
+        ui.add_space(16.0);
+        // Precisa de você (WaitsForYou): one line per item, the most urgent kind first
+        ui.label(egui::RichText::new(tr("Precisa de você")).font(crate::ds::body(crate::ds::weight::SEMIBOLD)).color(p.foreground));
+        ui.add_space(8.0);
+        let waits = self.waits.clone();
+        let items = waits_by_action(&waits);
+        if items.is_empty() {
+            ui.label(egui::RichText::new(tr("Nada espera você agora.")).color(p.muted_fg));
+        } else {
+            let row_h = 40.0;
+            let (list, _) = ui.allocate_exact_size(vec2(w, row_h * items.len() as f32), Sense::hover());
+            ui.painter().rect_filled(list, radius::SURFACE, p.card);
+            let mut open = None;
+            for (i, (a, wt)) in items.iter().enumerate() {
+                let r = Rect::from_min_size(pos2(list.left(), list.top() + i as f32 * row_h), vec2(w, row_h));
+                let resp = ui.interact(r, egui::Id::new(("smart_wait", &wt.book_id, &wt.r#ref)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.hovered() {
+                    ui.painter().rect_filled(r.shrink(1.0), radius::SURFACE, theme::mix(p.card, p.accent, 0.4));
+                }
+                if i > 0 {
+                    ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
+                }
+                let icon = self.rooms.iter().find(|x| x.room_id == wt.book_id).and_then(|x| x.icon);
+                let tile = Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), Vec2::splat(20.0));
+                crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, &wt.room, radius::SM, icon.map(|v| (wt.book_id.as_str(), v)));
+                let late = now - wt.ts > LATE_MS;
+                let word = a.label().to_lowercase();
+                let wg = ui.painter().layout_no_wrap(word, crate::ds::meta(), if late { p.destructive } else { p.muted_fg });
+                let wx = r.right() - 12.0 - wg.size().x;
+                ui.painter().galley(pos2(wx, r.center().y - wg.size().y / 2.0), wg, p.muted_fg);
+                let title = wt.topic.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| wt.room.clone());
+                let mut job = egui::text::LayoutJob::simple_singleline(title, crate::ds::body(crate::ds::weight::REGULAR), p.foreground);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(wx - 8.0 - (tile.right() + 10.0));
+                let g = ui.painter().layout_job(job);
+                ui.painter().galley(pos2(tile.right() + 10.0, r.center().y - g.size().y / 2.0), g, p.foreground);
+                self.hits.insert(format!("smart_wait_{i}"), r);
+                if resp.clicked() {
+                    open = Some((wt.book_id.clone(), if wt.thread.is_empty() { "main".to_string() } else { wt.thread.clone() }));
+                }
+            }
+            ui.painter().rect_stroke(list, radius::SURFACE, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+            if let Some((room, thread)) = open {
+                self.open_room_at(&room, &thread);
+            }
+        }
+        ui.add_space(20.0);
+    }
+
+    /// "Seus agents" (web SmartAgents): Agents | Uso e ritmo. Drawn over the window while open (panels.rs overlays).
+    pub(crate) fn smart_agents_modal(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(tab) = self.smart.modal else { return };
+        let Some(room) = self.room_id.clone().filter(|r| is_id(r)) else {
+            self.smart.modal = None;
+            return;
+        };
+        let me = self.me.clone();
+        let data = self.nav.agents.as_ref().filter(|(r, _)| *r == room).map(|(_, v)| v.clone()).unwrap_or(Value::Null);
+        let en = crate::i18n::english();
+        let now = crate::live_ui::now_ms();
+        let width = crate::ds::dialog::width(ctx.content_rect().width(), 480.0);
+        let mut tab_now = tab;
+        let mut ligar_click: Option<Ligar> = None;
+        let shown = crate::ds::dialog::Dialog::new("smart_agents").title(tr("Seus agents")).description(tr("Desligado nesta sala não gasta plano.")).width(width).show(ctx, |ui| {
+            let w = ui.available_width();
+            let (seg, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
+            self.hits.insert("smart_modal_tabs".into(), seg);
+            if let Some(i) = segmented(ui, seg, &[tr("Agents"), tr("Uso e ritmo")], usize::from(tab == Tab::Usage), "smart_modal_tab", p) {
+                tab_now = if i == 1 { Tab::Usage } else { Tab::Agents };
+            }
+            ui.add_space(12.0);
+            egui::ScrollArea::vertical().id_salt("smart_modal_scroll").max_height((ctx.content_rect().height() * 0.6).max(200.0)).show(ui, |ui| {
+                ui.set_width(w);
+                match tab {
+                    Tab::Agents => {
+                        // today's list of your agents in a room (as in Equipe): logo, state, switch, remove, Conectar agent
+                        egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::SURFACE).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+                            ui.set_width(w - 10.0);
+                            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                            self.picker_body(ui, &data, &room, &me, true, p);
+                        });
+                        let never = ligar(&data);
+                        if !never.is_empty() {
+                            ui.add_space(12.0);
+                            card_frame(p).show(ui, |ui| {
+                                ui.set_width(w - 26.0);
+                                for (i, o) in never.iter().enumerate() {
+                                    if i > 0 {
+                                        ui.add_space(8.0);
+                                        let (r, _) = ui.allocate_exact_size(vec2(w - 26.0, 1.0), Sense::hover());
+                                        ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, p.border));
+                                        ui.add_space(8.0);
+                                    }
+                                    let (r, _) = ui.allocate_exact_size(vec2(w - 26.0, 40.0), Sense::hover());
+                                    let tile = Rect::from_center_size(pos2(r.left() + 18.0, r.center().y), Vec2::splat(32.0));
+                                    crate::agents::logo(ui.painter(), tile, o.kind, true, p);
+                                    let never_g = ui.painter().layout_no_wrap(tr("nunca conectado").into(), crate::ds::meta(), p.muted_fg);
+                                    let nx = r.right() - never_g.size().x;
+                                    ui.painter().galley(pos2(nx, r.center().y - never_g.size().y / 2.0), never_g, p.muted_fg);
+                                    let x = tile.right() + 12.0;
+                                    let mut job = egui::text::LayoutJob::default();
+                                    job.append(crate::agents::kind_name(o.kind), 0.0, egui::TextFormat::simple(crate::ds::body(crate::ds::weight::MEDIUM), p.foreground));
+                                    job.append(&format!("  @{}", o.name), 0.0, egui::TextFormat::simple(crate::ds::body(crate::ds::weight::REGULAR), p.muted_fg));
+                                    job.wrap = egui::text::TextWrapping::truncate_at_width(nx - 8.0 - x);
+                                    let g = ui.painter().layout_job(job);
+                                    ui.painter().galley(pos2(x, r.center().y - 9.0 - g.size().y / 2.0), g, p.foreground);
+                                    ui.painter().text(pos2(x, r.center().y + 10.0), Align2::LEFT_CENTER, &o.machine_name, crate::ds::meta(), p.muted_fg);
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(44.0);
+                                        let b = ui.add_enabled(!self.nav.busy, crate::ds::button::Button::new(trf("Ligar como @{name}", &[("name", &o.name)])).size(crate::ds::button::Size::Sm));
+                                        self.hits.insert(format!("smart_ligar_{i}"), b.rect);
+                                        if b.clicked() {
+                                            ligar_click = Some(o.clone());
+                                        }
+                                        ui.add_space(8.0);
+                                        ui.label(egui::RichText::new(tr("o nome que já tem nesta máquina")).font(crate::ds::meta()).color(p.muted_fg));
+                                    });
+                                }
+                            });
+                        }
+                        if self.smart.ligar_failed {
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new(tr("Não ligou. Tente de novo.")).color(p.destructive));
+                        }
+                    }
+                    Tab::Usage => {
+                        let lines = usage_lines(&data, now);
+                        if lines.is_empty() {
+                            ui.label(egui::RichText::new(tr("Nenhum agent seu com leitura de plano ainda.")).color(p.muted_fg));
+                        }
+                        for (i, l) in lines.iter().enumerate() {
+                            if i > 0 {
+                                ui.add_space(12.0);
+                            }
+                            card_frame(p).show(ui, |ui| {
+                                let iw = w - 26.0;
+                                ui.set_width(iw);
+                                let (r, _) = ui.allocate_exact_size(vec2(iw, 24.0), Sense::hover());
+                                crate::agents::logo(ui.painter(), Rect::from_center_size(pos2(r.left() + 10.0, r.center().y), Vec2::splat(20.0)), &l.kind, false, p);
+                                let right = match &l.pace {
+                                    Some(pace) => trf("{n}% da semana", &[("n", &pace.week.to_string())]),
+                                    None => tr("sem dado").into(),
+                                };
+                                let rg = ui.painter().layout_no_wrap(right, crate::ds::body(crate::ds::weight::REGULAR), p.foreground);
+                                let rx = r.right() - rg.size().x;
+                                ui.painter().galley(pos2(rx, r.center().y - rg.size().y / 2.0), rg, p.foreground);
+                                let mut job = egui::text::LayoutJob::default();
+                                job.append(crate::agents::kind_name(&l.kind), 0.0, egui::TextFormat::simple(crate::ds::body(crate::ds::weight::MEDIUM), p.foreground));
+                                job.append(&format!("  @{}", l.name), 0.0, egui::TextFormat::simple(crate::ds::body(crate::ds::weight::REGULAR), p.muted_fg));
+                                job.wrap = egui::text::TextWrapping::truncate_at_width(rx - 8.0 - (r.left() + 28.0));
+                                let g = ui.painter().layout_job(job);
+                                ui.painter().galley(pos2(r.left() + 28.0, r.center().y - g.size().y / 2.0), g, p.foreground);
+                                let Some(pace) = &l.pace else { return };
+                                ui.add_space(8.0);
+                                let (m, _) = ui.allocate_exact_size(vec2(iw, 12.0), Sense::hover());
+                                meter(ui.painter(), m, pace.week, pace.expected, p);
+                                ui.add_space(8.0);
+                                let mut info = Vec::new();
+                                if let Some(e) = pace.expected {
+                                    info.push(trf("Esperado hoje: {n}%.", &[("n", &e.to_string())]));
+                                }
+                                if pace.resets_at > 0 {
+                                    info.push(trf("Renova {when}.", &[("when", &when(pace.resets_at, en))]));
+                                }
+                                if !info.is_empty() {
+                                    ui.label(egui::RichText::new(info.join(" ")).font(crate::ds::meta()).color(p.muted_fg));
+                                }
+                                let tight = tone(Some(pace)) == Tone::Tight;
+                                let font = if tight { crate::ds::font(crate::ds::META, crate::ds::weight::MEDIUM) } else { crate::ds::meta() };
+                                ui.label(egui::RichText::new(pace_text(Some(pace), true, en)).font(font).color(if tight { p.destructive } else { p.muted_fg }));
+                                // the 5-hour window, when the plan has one
+                                if let Some((pct, at)) = pace.five {
+                                    ui.add_space(6.0);
+                                    let mut five = trf("Janela de 5h: {n}% usado", &[("n", &pct.to_string())]);
+                                    if at > 0 {
+                                        let t = Local.timestamp_millis_opt(at).single().map(|t| format!("{:02}:{:02}", t.hour(), t.minute())).unwrap_or_default();
+                                        five = format!("{five} · {}", trf("Renova às {time}.", &[("time", &t)]));
+                                    }
+                                    ui.label(egui::RichText::new(five).font(crate::ds::meta()).color(p.muted_fg));
+                                }
+                            });
+                        }
+                    }
+                }
+            });
+        });
+        self.hits.insert("smart_modal".into(), shown.rect);
+        if let Some(o) = ligar_click {
+            self.smart.ligar_failed = false;
+            let body = json!({"machine": o.machine, "kind": o.kind, "name": o.name});
+            self.person_write("persona", format!("{room} {body}"), move |pe| pe.api_post(&format!("/api/books/{room}/room-agents"), body));
+        }
+        // "Conectar agent" opened the wizard: it takes the window
+        if shown.close || self.picker.wizard.is_some() {
+            self.smart.modal = None;
+            self.smart.ligar_failed = false;
+        } else {
+            self.smart.modal = Some(tab_now);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wait(book: &str, r: &str, thread: &str, ts: i64, text: &str, author: &str) -> Wait {
+        Wait { book_id: book.into(), r#ref: r.into(), thread: thread.into(), ts, text: text.into(), author: author.into(), room: "Sala".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn ids() {
+        assert!(is_id("si0123456789abcdef0123"));
+        assert!(!is_id("si0123456789abcdef012")); // short
+        assert!(!is_id("dm0123456789abcdef0123"));
+        assert!(!is_id("si0123456789ABCDEF0123"));
+    }
+
+    /// groups.ts: by kind in the mock's order, newest first; the Inbox's own waits out; a thread wait only when it is
+    /// for you now; an unread conversation that already has a wait listed once.
+    #[test]
+    fn waits_grouped_by_action() {
+        let w = vec![
+            wait("r1", "u1", "e1", 10, "", "bia"),
+            wait("r1", "m5", "e1", 20, "", "bia"),
+            wait("r2", "a7", "main", 30, "", "me"),
+            wait("r2", "t3", "e2", 40, "", "me"),
+            wait("r3", "ee4", "e4", 50, "review|3/3", ""),
+            wait("r3", "ee5", "e5", 60, "doing|1/3", ""),
+            wait("r3", "ee6", "e6", 70, "todo|0/1", "ai"),
+            wait("r4", "u9", "e9", 80, "", "bia"),
+            wait("r4", "m6", "e8", 15, "", "bia"),
+            wait("si0123456789abcdef0123", "m1", "main", 90, "", "bia"),
+        ];
+        let got: Vec<(Action, &str)> = waits_by_action(&w).into_iter().map(|(a, w)| (a, w.r#ref.as_str())).collect();
+        assert_eq!(
+            got,
+            vec![
+                (Action::Reply, "u9"),
+                (Action::Reply, "m5"),
+                (Action::Reply, "m6"),
+                (Action::Approve, "a7"),
+                (Action::Review, "t3"),
+                (Action::Decide, "ee6"),
+                (Action::Decide, "ee4"),
+            ]
+        );
+    }
+
+    /// usagePace.ts: the week, the pace's mark, what is left, when it runs out; nothing past the reset or too early.
+    #[test]
+    fn pace_of_a_week() {
+        let now = 1_000_000_000_000i64;
+        let day = 86_400_000i64;
+        // 4 of 7 days passed, 41% used: 72% projected, 28 left
+        let u = json!({"seven_day": {"pct": 41, "resets_at": (now + 3 * day) / 1000}, "five_hour": {"pct": 20, "resets_at": (now + 3_600_000) / 1000}, "at": 1});
+        let p = usage_pace(&u, now).unwrap();
+        assert_eq!((p.week, p.expected, p.left, p.out_at), (41.0, Some(57.0), Some(28.0), None));
+        assert_eq!(p.five, Some((20.0, now + 3_600_000)));
+        assert_eq!(tone(Some(&p)), Tone::Ok);
+        assert_eq!(pace_text(Some(&p), false, false), "no ritmo, sobra 28%");
+        assert_eq!(pace_text(Some(&p), true, true), "at this pace, 28% left");
+        // 62% in 4 days: it runs out before the reset (in red, the day named)
+        let u = json!({"seven_day": {"pct": 62, "resets_at": (now + 3 * day) / 1000}, "at": 1});
+        let p = usage_pace(&u, now).unwrap();
+        assert_eq!(p.left, Some(0.0));
+        let out = p.out_at.unwrap();
+        assert!(out > now && out < now + 3 * day);
+        assert_eq!(tone(Some(&p)), Tone::Tight);
+        assert_eq!(pace_text(Some(&p), true, false), format!("no ritmo atual, acaba {}", weekday(out, false)));
+        // the week reset already: no reading; the first hour: too early to say
+        assert_eq!(usage_pace(&json!({"seven_day": {"pct": 5, "resets_at": (now - day) / 1000}}), now), None);
+        let early = usage_pace(&json!({"seven_day": {"pct": 1, "resets_at": (now + 7 * day - 3_600_000) / 1000}}), now).unwrap();
+        assert_eq!((early.left, tone(Some(&early))), (None, Tone::None));
+        assert_eq!(pace_text(Some(&early), false, false), "cedo pra saber o ritmo");
+        assert_eq!(pace_text(None, false, false), "sem dado");
+        assert_eq!(usage_pace(&json!({}), now), None);
+    }
+
+    /// usage.ts: one line per computer and client; the agents read's `mine`.
+    #[test]
+    fn usage_lines_one_per_plan() {
+        let v = json!({"mine": [
+            {"name": "claude", "kind": "claude", "machine": "m1", "usage": {"seven_day": {"pct": 10, "resets_at": 0}}},
+            {"name": "claude-2", "kind": "claude", "machine": "m1"},
+            {"name": "codex", "kind": "codex", "machine": "m1"},
+        ]});
+        let l = usage_lines(&v, 0);
+        assert_eq!(l.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["claude", "codex"]);
+        assert_eq!(l[0].pace.as_ref().map(|p| p.week), Some(10.0));
+        assert_eq!(l[1].pace, None);
+    }
+
+    /// agents.ts ligarOptions: each agent installed on an open computer that has no agent of its kind here, with the
+    /// next free name; offline computers and agents already here are not offered.
+    #[test]
+    fn ligar_offers_the_never_connected() {
+        let v = json!({
+            "mine": [{"id": "a1", "name": "claude", "kind": "claude", "machine": "m1"}],
+            "machines": [
+                {"id": "m1", "name": "MacBook", "online": true, "kinds": {"claude": "2.1", "codex": "0.5"}},
+                {"id": "m2", "name": "Mac mini", "online": true, "kinds": {"claude": "2.1"}},
+                {"id": "m3", "name": "Velho", "online": false, "kinds": {"claude": "2.1"}},
+                {"id": "s1", "name": "sandbox", "kind": "sandbox", "online": true},
+            ]
+        });
+        let got: Vec<(String, &str, String)> = ligar(&v).into_iter().map(|o| (o.machine, o.kind, o.name)).collect();
+        assert_eq!(got, vec![("m1".into(), "codex", "codex".into()), ("m2".into(), "claude", "claude-2".into())]);
+    }
+
+    /// Conversas: threads (the Inbox's too) and rooms in one list, newest first; done threads, DMs and groups out.
+    #[test]
+    fn conversas_newest_first() {
+        let t = |book: &str, thread: &str, ts: f64, done: bool| InboxThread { book_id: book.into(), thread: thread.into(), ts, done, status: if done { "done".into() } else { "doing".into() }, ..Default::default() };
+        let threads = vec![t("r1", "e1", 3_000_000_000_000.0, false), t("r1", "e2", 5_000_000_000_000.0, true), t("si0123456789abcdef0123", "e3", 9_000_000_000_000.0, false)];
+        let room = |id: &str, at: &str, group: bool| RoomRef { room_id: id.into(), title: id.into(), last_activity: at.into(), group, ..Default::default() };
+        let rooms = vec![room("r1", "4000000000000", false), room("r2", "1000000000", false), room("g1", "8000000000000", true), room("dm000000000000000000b1", "9500000000000", false)];
+        let got: Vec<String> = conversas(&threads, &rooms)
+            .iter()
+            .map(|c| match c {
+                Conv::Thread(t) => format!("{}/{}", t.book_id, t.thread),
+                Conv::Room(r) => r.room_id.clone(),
+            })
+            .collect();
+        assert_eq!(got, ["si0123456789abcdef0123/e3", "r1", "r1/e1", "r2"]);
+    }
+}

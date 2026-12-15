@@ -83,6 +83,7 @@ mod tray_menu;
 mod typing;
 mod update_ui;
 mod updater;
+mod smart_inbox;
 mod viewer;
 mod workspace;
 
@@ -599,6 +600,8 @@ struct Cache {
     name: String,
     /// Your folders on the rail (/api/me); the rooms carry which one they are in.
     folders: Vec<rail::Folder>,
+    /// Your Inbox room (smart_inbox.rs), once the server named it: the cube opens it at once.
+    smart_id: Option<String>,
 }
 
 const THEME_KEY: &str = "theme";
@@ -791,6 +794,8 @@ struct App {
     contacts: Vec<(String, String)>,
     /// The rail cube's turn (while an agent works in one of your rooms).
     spin: cube::Spin,
+    /// The Inbox (smart_inbox.rs): its room, the sidebar's tab, "Seus agents".
+    smart: smart_inbox::Smart,
     /// The Tema control's choice ("auto", "light", "dark"), kept in eframe storage.
     theme: String,
     /// The room sidebar is shown (false: closed with the top bar's ◧ or ⌘\, kept in eframe storage).
@@ -1155,6 +1160,7 @@ impl App {
             waits: vec![],
             contacts: vec![],
             spin: Default::default(),
+            smart: smart_inbox::Smart { id: cache.smart_id.clone().filter(|id| smart_inbox::is_id(id)), ..Default::default() },
             theme,
             sidebar_open: !sidebar_closed,
             view,
@@ -1615,11 +1621,6 @@ impl App {
             self.visit(None);
             self.nav.home = false;
         }
-    }
-
-    /// The rail's cube and grid: the home, or back to the room under it.
-    fn toggle_home(&mut self) {
-        if self.nav.home { self.leave_home() } else { self.go_home(false) }
     }
 
     /// A room archived or left: back and forward don't return to it.
@@ -3549,7 +3550,7 @@ impl eframe::App for App {
         }
         if cache_on() && !self.me.is_empty() {
             let room_id = self.room_id.clone();
-            eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room_id, name: self.my_name.clone(), folders: self.folders.clone() });
+            eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room_id, name: self.my_name.clone(), folders: self.folders.clone(), smart_id: self.smart.id.clone() });
             eframe::set_value(storage, folders::OPEN_KEY, &self.rail_ui.open);
         }
         if cache_on() && std::env::var_os("DECO_THEME").is_none() {
@@ -4622,7 +4623,8 @@ impl App {
                     _ => i18n::tr("Caixa de entrada").to_string(),
                 };
                 if ui.interact(home, egui::Id::new("rail_home"), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0).clicked() {
-                    self.toggle_home();
+                    // the Inbox room (smart_inbox.rs); the old home when the server has none for you
+                    self.cube_click();
                 }
                 rule(ui.painter(), full.top() + lift + 62.0 + below);
                 // bottom: home (grid), search (⌘K), new room
@@ -4792,7 +4794,10 @@ impl App {
                 // A DM or a group conversation: the sidebar is the home's (web Sidebar with a DM and appNavigation →
                 // DmNav; a group too, decocms/chat#1098: no thread list, no room bar), you at its foot.
                 let dm = self.room_id.clone().filter(|id| self.is_conversation(id));
-                if let Some(id) = dm {
+                // the Inbox room, and a DM once the Inbox is known: Conversas | DMs (smart_inbox.rs, web SmartSidebar)
+                let smart = self.smart_sidebar_here();
+                if smart || dm.is_some() {
+                    let id = dm.unwrap_or_default();
                     let update_h = panels::update_space(self.foot_update().as_ref()) + self.foot_cards_height();
                     let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
                     self.sidebar_foot(ui, foot, &room, p);
@@ -4801,7 +4806,12 @@ impl App {
                     if call_h > 0.0 {
                         self.call_panel(ui, egui::Rect::from_min_max(pos2(l, foot.top() - call_h), pos2(r, foot.top() - 8.0)), p);
                     }
-                    self.dm_nav(ui, egui::Rect::from_min_max(full.min, pos2(full.right(), foot.top() - call_h - 8.0)), Some(&id), p);
+                    let area = egui::Rect::from_min_max(full.min, pos2(full.right(), foot.top() - call_h - 8.0));
+                    if smart {
+                        self.smart_nav(ui, area, p);
+                    } else {
+                        self.dm_nav(ui, area, Some(&id), p);
+                    }
                     return;
                 }
                 // the room's bar: marble, name; opens the main thread
@@ -5237,6 +5247,14 @@ impl App {
     /// Você:", "claude:", or the other person's text alone) and one signal (@, waits on you, unread count). Bold while
     /// it has a signal. A click opens that DM.
     pub(crate) fn dm_nav(&mut self, ui: &mut egui::Ui, area: egui::Rect, current: Option<&str>, p: &Palette) {
+        let head = egui::Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
+        let list = egui::Rect::from_min_max(pos2(area.left(), head.bottom() + 12.0), area.max);
+        self.dm_nav_head(ui, area, p);
+        self.dm_nav_in(ui, list, current, true, p);
+    }
+
+    /// DmNav's header: "Mensagens diretas" and + (Nova mensagem), its rule.
+    fn dm_nav_head(&mut self, ui: &mut egui::Ui, area: egui::Rect, p: &Palette) {
         let painter = ui.painter().clone();
         let ptr = egui::CursorIcon::PointingHand;
         let head = egui::Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
@@ -5252,7 +5270,12 @@ impl App {
             self.nav.dialog = Some(panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
         }
         painter.hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
-        let list = egui::Rect::from_min_max(pos2(area.left(), head.bottom() + 12.0), area.max);
+    }
+
+    /// DmNav's list in `list`: the Caixa de entrada row (`inbox_row`; not in the Inbox's sidebar, where the cube is
+    /// the Inbox), "Você", then the conversations.
+    pub(crate) fn dm_nav_in(&mut self, ui: &mut egui::Ui, list: egui::Rect, current: Option<&str>, inbox_row: bool, p: &Palette) {
+        let ptr = egui::CursorIcon::PointingHand;
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("dm_nav").max_rect(list));
         lui.set_clip_rect(list);
         lui.spacing_mut().scroll.fade = SIDEBAR_FADE;
@@ -5280,20 +5303,22 @@ impl App {
             ui.spacing_mut().item_spacing.y = 0.0;
             let w = ui.available_width();
             // Caixa de entrada (navRow sidebar: min-h-9 px-2 gap-2 rounded-lg, inset 8 by the list's px-2)
-            let (cell, ir) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
-            let row = cell.shrink2(vec2(8.0, 0.0));
-            let selected = current.is_none();
-            if selected || ir.hovered() {
-                ui.painter().rect_filled(row, radius::LG, p.sidebar_accent);
+            if inbox_row {
+                let (cell, ir) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+                let row = cell.shrink2(vec2(8.0, 0.0));
+                let selected = current.is_none();
+                if selected || ir.hovered() {
+                    ui.painter().rect_filled(row, radius::LG, p.sidebar_accent);
+                }
+                icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), Vec2::splat(16.0)), Icon::Inbox, 16.0, p.muted_fg);
+                let f = if selected { ds::body(ds::weight::MEDIUM) } else { ds::body(ds::weight::REGULAR) };
+                ui.painter().text(pos2(row.left() + 32.0, row.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Caixa de entrada"), f, p.foreground);
+                if waiting > 0 {
+                    ds::badge::count_at_right(ui.painter(), row.right() - 8.0, row.center().y, waiting as u64, None, p);
+                }
+                self.hits.insert("home_inbox_row".into(), row);
+                inbox |= ir.on_hover_cursor(ptr).clicked();
             }
-            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 16.0, row.center().y), Vec2::splat(16.0)), Icon::Inbox, 16.0, p.muted_fg);
-            let f = if selected { ds::body(ds::weight::MEDIUM) } else { ds::body(ds::weight::REGULAR) };
-            ui.painter().text(pos2(row.left() + 32.0, row.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Caixa de entrada"), f, p.foreground);
-            if waiting > 0 {
-                ds::badge::count_at_right(ui.painter(), row.right() - 8.0, row.center().y, waiting as u64, None, p);
-            }
-            self.hits.insert("home_inbox_row".into(), row);
-            inbox |= ir.on_hover_cursor(ptr).clicked();
             // a DM's row: its InboxRow, the face with its presence dot; a group's (`group`: its people's emails): two of
             // their faces (GroupAvatar), no presence, and another person's last line names them ("Bia: …")
             let dm_row = |ui: &mut egui::Ui, id: &str, title: &str, email: &str, r: Option<&RoomRef>, is_self: bool, group: Option<&groups::Group>| {
@@ -5487,7 +5512,12 @@ impl App {
             icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(agent.right() - 18.0, agent.center().y), Vec2::splat(16.0)), Icon::ChevronsUpDown, 16.0, p.muted_fg);
         }
         let toggled = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-        self.agent_picker(ui.ctx(), agent, toggled, p);
+        // the Inbox: the box opens "Seus agents" (smart_inbox.rs), not the popover
+        let smart = self.in_smart();
+        if smart && toggled {
+            self.smart.modal = Some(smart_inbox::Tab::Agents);
+        }
+        self.agent_picker(ui.ctx(), agent, toggled && !smart, p);
         // 2: you
         let you = egui::Rect::from_min_max(pos2(foot.left() + 4.0, agent.bottom() + 2.0), pos2(foot.right() - 4.0, agent.bottom() + 46.0));
         let resp = ui.interact(you, egui::Id::new("account_row"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -5576,7 +5606,9 @@ impl App {
                 // leaves after the title's minimum and the fixed pieces, measured: all labelled, else all icons,
                 // else icons and a trailing ⋯ with the rest (fit_bar).
                 let count = epic.as_ref().filter(|e| !e.tasks.is_empty()).map(|e| format!("{}/{}", e.tasks.iter().filter(|t| t.done).count(), e.tasks.len()));
-                let buttons: Vec<_> = bar_buttons().into_iter().filter(|b| !conversation || b.0.as_ref().is_some_and(|s| *s != panels::Side::People)).collect();
+                // a DM, a group and the Inbox (a room of one person, smart_inbox.rs) have no Equipe
+                let solo = conversation || self.in_smart();
+                let buttons: Vec<_> = bar_buttons().into_iter().filter(|b| !solo || b.0.as_ref().is_some_and(|s| *s != panels::Side::People)).collect();
                 let (shown, open) = (self.show_doc, self.nav.side.clone());
                 let on = |s: &Option<panels::Side>| shown && open == *s;
                 let widths: Vec<(f32, f32)> = buttons.iter().map(|(s, _, label, _)| (tab_width(ui, label, s.is_none().then(|| count.clone()).flatten()), 32.0)).collect();
@@ -5761,6 +5793,18 @@ impl App {
                                 ui.painter().galley(r.min, gl, p.foreground);
                                 self.hits.insert("group_title".into(), r);
                             }
+                            // the Inbox's main thread (web RoomHeader data-smart-title): "Inbox", and that only you see it
+                            None if self.in_smart() => {
+                                ui.add_space(4.0);
+                                let mut job = egui::text::LayoutJob::default();
+                                job.append("Inbox", 0.0, egui::TextFormat::simple(ds::body(ds::weight::MEDIUM), p.foreground));
+                                job.append(&format!(" · {}", i18n::tr("Só você e seus agents veem")), 0.0, egui::TextFormat::simple(ds::body(ds::weight::REGULAR), p.muted_fg));
+                                job.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width().max(40.0));
+                                let g = ui.fonts_mut(|f| f.layout_job(job));
+                                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                                ui.painter().galley(r.min, g, p.foreground);
+                                self.hits.insert("smart_title".into(), r);
+                            }
                             // a room's main thread: no name in the bar (web RoomHeader `mainNoName`: the room's name and
                             // actions are in the sidebar's top row)
                             None => {}
@@ -5812,6 +5856,11 @@ impl App {
                 }
                 egui::ScrollArea::vertical().id_salt("doc").auto_shrink(false).show(ui, |ui| {
                     Frame::new().inner_margin(Margin { left: 16, right: 16, top: 23, bottom: 12 }).show(ui, |ui| {
+                        // the Inbox's doc "Hoje": the week's usage and what needs you over the doc (smart_inbox.rs)
+                        if epic.is_none() && self.in_smart() {
+                            ui.set_max_width(ui.clip_rect().width() - 34.0);
+                            self.smart_today(ui, p);
+                        }
                         if doc.trim().is_empty() {
                             ui.label(RichText::new(i18n::tr("Sem doc ainda.")).color(p.muted_fg));
                         } else {
