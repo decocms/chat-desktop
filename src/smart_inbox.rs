@@ -6,7 +6,7 @@
 //! flag here: the server decides.
 //!
 //! In that room (`is_id`: "si" + 20 hex, shared/dm.ts isSmartInboxId):
-//! - the sidebar is "Todas | DMs" (web SmartSidebar, as Gimenes left it on Dec 15: #12773 to #12887): Todas one flat
+//! - the sidebar is "Pra você | DMs" (web SmartSidebar, web d38765e6): Pra você one flat
 //!   list, newest first, of the threads you follow (`/api/inbox/threads`, the home's read, kept while the list shows;
 //!   no rooms: being in one is not following its threads) and your DMs and groups, with the red number of what is
 //!   unread for you (99+; the DMs counted there, none on DMs) and unread conversations first;
@@ -375,22 +375,35 @@ fn meter(painter: &egui::Painter, r: Rect, value: f64, expected: Option<f64>, p:
     }
 }
 
+// Desktop sidebar filter chips use 13 px.
+fn sidebar_tab_font() -> egui::FontId {
+    crate::ds::font(13.0, crate::ds::weight::MEDIUM)
+}
+
 /// A segmented control (web ToggleGroup `segmented`): a muted track, the chosen one on a card. Answers the index
 /// clicked.
 /// Each label with its red number after it (none at 0; 99+ past 99), the two centered together in the tab.
-fn segmented(ui: &mut egui::Ui, r: Rect, labels: &[(&str, u64)], chosen: usize, salt: &str, p: &Palette) -> Option<usize> {
-    ui.painter().rect_filled(r, radius::LG, p.muted);
-    let w = (r.width() - 4.0) / labels.len() as f32;
+fn segmented(ui: &mut egui::Ui, r: Rect, labels: &[(&str, u64); 2], chosen: usize, salt: &str, p: &Palette, sidebar: Option<f32>) -> Option<usize> {
+    let round = sidebar.is_some();
+    ui.painter().rect_filled(r, if round { r.height() / 2.0 } else { radius::LG }, p.muted);
+    let gap = if round { 2.0 } else { 0.0 };
+    let available = (r.width() - 4.0 - gap).max(0.0);
+    let first = sidebar.unwrap_or(available / 2.0).min(available);
+    let cell_at = |t: f32| Rect::from_min_size(
+        pos2(r.left() + 2.0 + t * (first + gap), r.top() + 2.0),
+        vec2(egui::lerp(first..=available - first, t), r.height() - 4.0),
+    );
     let position = crate::ds::motion::tween(ui.ctx(), egui::Id::new((salt, "pill")), chosen as f32, 0.2, crate::ds::motion::EASE_TW);
-    let pill = Rect::from_min_size(pos2(r.left() + 2.0 + position * w, r.top() + 2.0), vec2(w, r.height() - 4.0));
-    ui.painter().rect_filled(pill, radius::MD, p.card);
-    ui.painter().rect_stroke(pill, radius::MD, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    let pill = cell_at(position);
+    let corner = if round { pill.height() / 2.0 } else { radius::MD };
+    ui.painter().rect_filled(pill, corner, p.card);
+    ui.painter().rect_stroke(pill, corner, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     let mut hit = None;
     for (i, (label, count)) in labels.iter().enumerate() {
-        let cell = Rect::from_min_size(pos2(r.left() + 2.0 + i as f32 * w, r.top() + 2.0), vec2(w, r.height() - 4.0));
+        let cell = cell_at(i as f32);
         let resp = ui.interact(cell, egui::Id::new((salt, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let ink = if i == chosen || resp.hovered() { p.foreground } else { p.muted_fg };
-        let g = ui.painter().layout_no_wrap((*label).to_string(), crate::ds::body(crate::ds::weight::MEDIUM), ink);
+        let g = ui.painter().layout_no_wrap((*label).to_string(), if round { sidebar_tab_font() } else { crate::ds::body(crate::ds::weight::MEDIUM) }, ink);
         let pill = (*count > 0).then(|| crate::ds::badge::label(*count));
         let pill_w = pill.as_ref().map_or(0.0, |t| 4.0 + crate::ds::badge::measure(ui.painter(), t, crate::ds::badge::SIZE));
         let x = cell.center().x - (g.size().x + pill_w) / 2.0;
@@ -529,7 +542,7 @@ impl App {
         !self.nav.home && self.smart_sidebar_here() && !self.smart.dms
     }
 
-    /// The sidebar is the Inbox's (Todas | DMs): in the Inbox, in a DM or group once the Inbox is known, and beside a
+    /// The sidebar is the Inbox's (Pra você | DMs): in the Inbox, in a DM or group once the Inbox is known, and beside a
     /// thread opened from Todas.
     pub(crate) fn smart_sidebar_here(&self) -> bool {
         self.in_smart()
@@ -544,10 +557,14 @@ impl App {
         let plus = Rect::from_center_size(pos2(area.right() - 24.0, head.center().y), Vec2::splat(32.0));
         let current = self.room_id.clone();
         let all = self.todas_count(current.as_deref());
+        let labels = [(tr("Pra você"), all), (tr("DMs"), 0)];
+        let width = |label: &str| ui.painter().layout_no_wrap(label.into(), sidebar_tab_font(), p.foreground).size().x + 20.0;
         let badge = if all == 0 { 0.0 } else { 4.0 + crate::ds::badge::measure(ui.painter(), &crate::ds::badge::label(all), crate::ds::badge::SIZE) };
-        let seg = Rect::from_min_max(pos2(area.left() + 8.0, head.center().y - 16.0), pos2((plus.left() - 8.0).min(area.left() + 114.5 + badge * 2.0), head.center().y + 16.0));
+        let first = width(labels[0].0) + badge;
+        let natural = first + width(labels[1].0) + 6.0;
+        let seg = Rect::from_min_max(pos2(area.left() + 8.0, head.center().y - 16.0), pos2((plus.left() - 8.0).min(area.left() + 8.0 + natural), head.center().y + 16.0));
         self.hits.insert("smart_tabs".into(), seg);
-        if let Some(i) = segmented(ui, seg, &[(tr("Todas"), all), (tr("DMs"), 0)], usize::from(self.smart.dms), "smart_tab", p) {
+        if let Some(i) = segmented(ui, seg, &labels, usize::from(self.smart.dms), "smart_tab", p, Some(first)) {
             self.smart.dms = i == 1;
             let now = ui.input(|i| i.time);
             self.smart.switched = (!crate::ds::motion::reduce_motion()).then_some((now, self.smart.dms));
@@ -897,7 +914,7 @@ impl App {
             let w = ui.available_width();
             let (seg, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
             self.hits.insert("smart_modal_tabs".into(), seg);
-            if let Some(i) = segmented(ui, seg, &[(tr("Agents"), 0), (tr("Uso e ritmo"), 0)], usize::from(tab == Tab::Usage), "smart_modal_tab", p) {
+            if let Some(i) = segmented(ui, seg, &[(tr("Agents"), 0), (tr("Uso e ritmo"), 0)], usize::from(tab == Tab::Usage), "smart_modal_tab", p, None) {
                 tab_now = if i == 1 { Tab::Usage } else { Tab::Agents };
             }
             ui.add_space(12.0);
