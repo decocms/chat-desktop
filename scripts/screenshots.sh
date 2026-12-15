@@ -6,8 +6,8 @@
 #   Linux without a display: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/screenshots.sh
 # States: room (a room: rail with badges, chat, doc), cards (agent cards, links, buttons and choices), inbox (the home's
 # Inbox, on Pendentes), inbox-filter (its filter open), inbox-done (on Concluídas), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel),
-# settings (Configurações, your row's page), smart (the new Inbox the cube opens: Conversas, the doc Hoje), smart-dms (its
-# DMs tab), smart-agents and smart-usage ("Seus agents" on Agents / Uso e ritmo).
+# settings (Configurações, your row's page), smart (the new Inbox the cube opens: Todas, the doc Hoje), smart-dms (its DMs tab), smart-agents and smart-usage ("Seus agents" on Agents / Uso e
+# ritmo).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
 # Exits 1 when a state gave no PNG or a blank one.
 set -u

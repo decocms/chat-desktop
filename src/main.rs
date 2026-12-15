@@ -3725,6 +3725,7 @@ impl App {
     /// What the last account showed: its rail, DMs, rooms (open, cached in memory, their cards and apps), waits and home
     /// Inbox, as when another account signs in (Ev::Me). The next account's /api/me fills them again.
     fn forget_account(&mut self) {
+        self.smart = Default::default();
         self.rooms.clear();
         (self.own_dm, self.own_dm_ref, self.dms, self.groups, self.archived_dms) = Default::default();
         self.room = None;
@@ -4802,7 +4803,7 @@ impl App {
                 // A DM or a group conversation: the sidebar is the home's (web Sidebar with a DM and appNavigation →
                 // DmNav; a group too, decocms/chat#1098: no thread list, no room bar), you at its foot.
                 let dm = self.room_id.clone().filter(|id| self.is_conversation(id));
-                // the Inbox room, and a DM once the Inbox is known: Conversas | DMs (smart_inbox.rs, web SmartSidebar)
+                // the Inbox room, a DM once the Inbox is known and a thread opened from Todas: Todas | DMs (smart_inbox.rs)
                 let smart = self.smart_sidebar_here();
                 if smart || dm.is_some() {
                     let id = dm.unwrap_or_default();
@@ -5285,7 +5286,8 @@ impl App {
     pub(crate) fn dm_nav_in(&mut self, ui: &mut egui::Ui, list: egui::Rect, current: Option<&str>, inbox_row: bool, p: &Palette) {
         let ptr = egui::CursorIcon::PointingHand;
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("dm_nav").max_rect(list));
-        lui.set_clip_rect(list);
+        // inside the sidebar's clip: the Inbox's tab switch slides the list in (smart_nav)
+        lui.set_clip_rect(list.intersect(ui.clip_rect()));
         lui.spacing_mut().scroll.fade = SIDEBAR_FADE;
         let me = self.me.clone();
         let now = live_ui::now_ms();
@@ -5400,13 +5402,16 @@ impl App {
                 }
             }
             // "Conversas": the DMs you talked in and your group conversations, newest first (groups.rs)
-            let convos = groups::conversations(&dms, &groups);
+            let mut convos = groups::conversations(&dms, &groups);
+            if !inbox_row {
+                smart_inbox::hold_dm(&mut convos, |c| c.room().room_id.clone(), current, &mut self.smart.dm_hold);
+            }
             if !convos.is_empty() {
                 // SectionHeader (mt-3, h-7, pl-2 inside the list's inset): "Conversas"
                 let (h, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
                 ui.painter().text(pos2(h.left() + 16.0, h.bottom() - 14.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas"), ds::body(ds::weight::MEDIUM), p.muted_fg);
             }
-            for c in convos {
+            for (index, c) in convos.into_iter().enumerate() {
                 let (r, resp, dm) = match c {
                     groups::Convo::Dm(r, email) => (r, dm_row(ui, &r.room_id, &r.title, email, Some(r), false, None), true),
                     groups::Convo::Group(g) => {
@@ -5416,6 +5421,9 @@ impl App {
                     }
                 };
                 if resp.clicked() {
+                    if !inbox_row {
+                        self.smart.dm_hold = Some((r.room_id.clone(), index));
+                    }
                     open = Some(r.room_id.clone());
                 }
                 // a group's menu is a room's (web RoomMenu: it is not a DM), without Mover (it is not on the rail)
