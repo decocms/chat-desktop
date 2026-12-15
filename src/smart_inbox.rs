@@ -295,6 +295,36 @@ pub fn todas<'a>(threads: &'a [InboxThread], convos: Vec<crate::groups::Convo<'a
     out
 }
 
+#[derive(Debug, PartialEq)]
+enum Speaker<'a> {
+    Person(&'a str),
+    Agent(&'a str),
+}
+
+// ThreadInbox.svelte: the creator is the fallback only until the first message.
+fn thread_speaker<'a>(t: &'a InboxThread, me: &str) -> (Speaker<'a>, Option<LastWho>) {
+    let Some(last) = &t.last else {
+        let face = match &t.creator_agent {
+            Some(agent) => Speaker::Agent(agent.via.as_deref().unwrap_or("")),
+            None => Speaker::Person(t.creator.as_deref().unwrap_or("")),
+        };
+        return (face, None);
+    };
+    let owner = last.author_name.as_deref().filter(|n| !n.is_empty()).unwrap_or_else(|| last.author.split('@').next().unwrap_or(""));
+    if last.kind.as_deref() == Some("agent") {
+        let agent = last.name.as_deref().filter(|n| !n.is_empty()).unwrap_or("agent");
+        let name = if last.author.is_empty() || last.author == me || last.author == "ai" {
+            agent.to_owned()
+        } else {
+            trf("{agent} de {name}", &[("agent", agent), ("name", owner)])
+        };
+        (Speaker::Agent(last.via.as_deref().unwrap_or("")), Some(LastWho::Name(name)))
+    } else {
+        let who = if last.author == me { LastWho::You } else { LastWho::Name(owner.to_owned()) };
+        (Speaker::Person(&last.author), Some(who))
+    }
+}
+
 /// Match the room sidebar: counts cover every unread thread, while waits can be capped and include other actions.
 fn thread_unread(counts: &crate::live::ThreadCounts, t: &InboxThread) -> u64 {
     counts.get(&t.book_id).and_then(|room| room.get(&t.thread)).copied().unwrap_or(0).into()
@@ -656,19 +686,7 @@ impl App {
                     Conv::Thread(t) => {
                         let n = thread_unread(&self.thread_counts, t);
                         let last = t.last.as_ref();
-                        let who_name = last.map(|l| {
-                            if l.author == me {
-                                tr("Você").to_string()
-                            } else if l.kind.as_deref() == Some("agent") {
-                                l.name.clone().unwrap_or_else(|| "agent".into())
-                            } else {
-                                l.author_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| l.author.split('@').next().unwrap_or("").to_string())
-                            }
-                        });
-                        let who = LastWho::Name(match &who_name {
-                            Some(n) => format!("{} · {n}", t.room),
-                            None => t.room.clone(),
-                        });
+                        let (face, who) = thread_speaker(t, &me);
                         let text = last.map(|l| l.text.as_str()).unwrap_or("");
                         let title = if t.title.is_empty() { tr("Thread sem título") } else { t.title.as_str() };
                         let it = Item {
@@ -679,7 +697,7 @@ impl App {
                             done: false,
                             preview: Some(match &drafts[i] {
                                 Some(d) => (Some(&draft_who), d.as_str()),
-                                None => (Some(&who), text),
+                                None => (who.as_ref(), text),
                             }),
                             signal: if n > 0 { Signal::Unread(n) } else { Signal::None },
                             count: crate::Count::None,
@@ -687,14 +705,17 @@ impl App {
                             action: false,
                             quiet: false,
                         };
-                        let face = t.creator.clone().filter(|c| !c.is_empty()).or_else(|| last.map(|l| l.author.clone())).unwrap_or_default();
                         let icon = rooms.iter().find(|r| r.room_id == t.book_id).and_then(|r| r.icon);
                         let (book, room_title) = (t.book_id.clone(), t.room.clone());
-                        let resp = crate::inbox_item(
+                        let resp = crate::inbox_item_at(
                             ui,
                             &it,
+                            &room_title,
                             |painter, rect| {
-                                crate::avatar::paint(painter.ctx(), painter, rect, &face);
+                                match face {
+                                    Speaker::Agent(via) => crate::agents::logo(painter, rect, via, false, p),
+                                    Speaker::Person(email) => { crate::avatar::paint(painter.ctx(), painter, rect, email); }
+                                }
                                 // the room's icon in the face's corner (the web's composite avatar)
                                 let small = Rect::from_center_size(rect.right_bottom() - vec2(3.0, 3.0), Vec2::splat(16.0));
                                 painter.rect_filled(small.expand(2.0), 6.0, p.sidebar);
@@ -1057,6 +1078,22 @@ mod tests {
 
     fn wait(book: &str, r: &str, thread: &str, ts: i64, text: &str, author: &str) -> Wait {
         Wait { book_id: book.into(), r#ref: r.into(), thread: thread.into(), ts, text: text.into(), author: author.into(), room: "Sala".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn inbox_speaker_follows_the_latest_line_and_distinguishes_agents() {
+        let mut t = InboxThread { creator: Some("creator@test".into()), ..Default::default() };
+        assert!(matches!(thread_speaker(&t, "me"), (Speaker::Person("creator@test"), None)));
+        t.creator_agent = Some(crate::inbox::CreatorAgent { via: Some("claude".into()) });
+        assert!(matches!(thread_speaker(&t, "me"), (Speaker::Agent("claude"), None)));
+        t.last = Some(crate::inbox::ThreadLast { author: "me".into(), ..Default::default() });
+        assert!(matches!(thread_speaker(&t, "me"), (Speaker::Person("me"), Some(LastWho::You))));
+        t.last = Some(crate::inbox::ThreadLast {
+            author: "bia@test".into(), author_name: Some("Bia".into()), name: Some("Dex".into()),
+            kind: Some("agent".into()), via: Some("codex".into()), ..Default::default()
+        });
+        assert!(matches!(thread_speaker(&t, "bia@test"), (Speaker::Agent("codex"), Some(LastWho::Name(n))) if n == "Dex"));
+        assert!(matches!(thread_speaker(&t, "me"), (Speaker::Agent("codex"), Some(LastWho::Name(n))) if n.contains("Bia") && n.contains("Dex")));
     }
 
     #[test]

@@ -2976,6 +2976,10 @@ const DONE_FACE_OPACITY: f32 = 0.45;
 /// time (12), the last line (14, muted, "Name:" and "✓✓ Você:" at 500 in the same muted ink, as WhatsApp), the signal at its end
 /// and an optional 2 px bar. 14 px where the web has 13/12 (Rafael, desktop's call: the web's read small here). The highlight sits inset 4 × 2, rounded-lg (selected `sidebar-accent`, hover at 70%).
 fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, egui::Rect), p: &Palette) -> egui::Response {
+    inbox_item_at(ui, it, "", face, p)
+}
+
+fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, face: impl FnOnce(&egui::Painter, egui::Rect), p: &Palette) -> egui::Response {
     let w = ui.available_width();
     // 14 px text (Rafael: the web's 13/12 read small here): two 20 pt lines 2 apart, py 10; the bar 6 under
     let h = 62.0;
@@ -3061,18 +3065,28 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
         let small = ds::body(ds::weight::REGULAR);
         let fmt = |f: FontId, c: Color32| egui::TextFormat::simple(f, c);
         let mut px = tx;
+        if !place.is_empty() {
+            // Keep the room visible before a speaker, draft pencil or receipt.
+            let limit = ((pend - tx) * 0.55).max(0.0);
+            let mut prefix = egui::text::LayoutJob::default();
+            prefix.append(&format!("{place} · "), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.muted_fg));
+            prefix.wrap = egui::text::TextWrapping::truncate_at_width(limit);
+            let label = ui.painter().layout_job(prefix);
+            px += label.size().x;
+            ui.painter().galley(pos2(tx, cy - label.size().y / 2.0), label, p.muted_fg);
+        }
         match who {
             Some(LastWho::You) => {
                 // ✓✓ as WhatsApp draws it (Rafael): the two ticks almost on top of each other, then "Você:"
-                icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(tx, cy - 8.0), Vec2::splat(16.0)), Icon::CheckCheck, 16.0, p.muted_fg);
-                px = tx + 20.0;
+                icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(px, cy - 8.0), Vec2::splat(16.0)), Icon::CheckCheck, 16.0, p.muted_fg);
+                px += 20.0;
                 job.append(&format!("{}: ", i18n::tr("Você")), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.muted_fg));
             }
             // the author as WhatsApp's (Rafael, 2026-12-09): the preview's muted ink, a step heavier, never the title's
             Some(LastWho::Name(n)) => job.append(&format!("{n}: "), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.muted_fg)),
             Some(LastWho::Draft) => {
-                icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(tx, cy - 6.0), Vec2::splat(12.0)), Icon::Pencil, 12.0, p.warning);
-                px = tx + 16.0;
+                icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(px, cy - 6.0), Vec2::splat(12.0)), Icon::Pencil, 12.0, p.warning);
+                px += 16.0;
                 job.append(&format!("{}: ", i18n::tr("Rascunho")), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.warning));
             }
             None => {}

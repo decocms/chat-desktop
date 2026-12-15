@@ -655,6 +655,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Não deu para criar o grupo. Tente de novo.", "Couldn't start the group. Try again."),
     ("Arquivadas", "Archived"),
     ("Pra você", "For you"),
+    ("{agent} de {name}", "{name}'s {agent}"),
     ("O que vamos resolver?", "What are we getting done?"),
     // panels
     ("Pessoas e agents", "People & agents"),
