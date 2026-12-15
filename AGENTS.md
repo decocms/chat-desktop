@@ -357,7 +357,7 @@ In this repo:
   buttons ("<verb> <thread or conversation>", the first filled), "+N marcados na lista" with the dot past three, then
   the keys (J K anda na lista · ↵ abre · Esc volta pra cá). A button or a thread's name in a sentence lights its row
   (`Inbox::light`, `bg-highlight`) while the pointer or the focus is on it, and opens it. No request: the cube on a
-  brand tile, a zero title, "Nada te esperando. O que anda sem você continua na lista." and "Se chegar algo, aparece
+  brand tile, a zero title, "Nada te esperando. O que anda sem você fica em Todas." and "Se chegar algo, aparece
   aqui.". Esc and ⌘[ close the open item: back to the briefing (main.rs `back`: a ⌘[ with an item open does only
   that). `src/briefing.rs` ports briefing.ts rule by rule (same pt/en strings, `i18n::trf_in`), its tests are the
   web's scripts/briefing.test.ts: the first rule that matches wins, two variants take turns by the device's calendar
@@ -369,6 +369,17 @@ In this repo:
   /api/inbox/threads, which this app does not fetch), the zero tile is the brand colour mixed into the background
   (no `brand-lime-tint` token here) and the morning sun takes the warning colour. Probes (`DECO_INBOX_DEMO=1`):
   `home_inbox_briefing` (a button lights its row), `home_inbox_back` (⌘[), `home_inbox_esc` (Esc).
+- The list's filter (Bia, Dec 2026; the web has none: its Inbox v2 dropped the tabs, and Gimenes took "Concluídas" out
+  of its list in chat#1167, so here done threads show only when picked): one button beside the title with the current
+  option and a chevron (panels.rs `filter_menu`, the DS dropdown, the current one checked). inbox.rs `Filter`: Pendentes
+  (a red number or a request, exactly what the row draws: `waits_on_you`), Todas (the whole list), Concluídas
+  (`Inbox::done_threads`). Every start is on Pendentes: the choice is never stored. "Você" stays pinned in each. The
+  open row is held in Pendentes once read (`hold`, until another opens or Esc; ✓ takes it at once); another filter never
+  closes the open item (`known`). j/k walk the rows on screen (`shown`) and go on from where a row left (`cursor_at`).
+  The briefing always reads every row. Concluídas is `GET /api/inbox/threads` without `limit` (the pages have only open
+  threads): the 20 latest done threads that are for you, read when the filter is on it and after each Inbox answer, 5 s
+  apart at most. What is done is `is_done`. While x has picks, "Resolver selecionados" takes the button's place.
+  Screenshots: `DECO_INBOX_FILTER=all|done|menu` (menu: held open).
 - `src/panels.rs`: home (cube or grid on the rail; the web's HomeDesk: Caixa de entrada selected in the sidebar with
   /api/me's wait count, the ask box over the one list (Inbox v2 above; the tabs Pra você / Menções / Tarefas are
   gone), one card per item in the web's

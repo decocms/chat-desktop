@@ -7,7 +7,7 @@ mode relogin: like refuse, plus a working login (register, authorization_code) w
 mode rail   : the person's token (fake-new-access) is already good: /api/me lists rooms with news, waits on you (`u`
               waits and their `counts`), a busy agent, a call and a closed folder, for a picture of the rail's badges;
               more rooms than fit at a short DECO_SIZE, the last one busy with a red 1 (DECO_RAIL_END=1: the list's end).
-mode inbox  : the person's token is good too: /api/me and /api/inbox carry the Pra você of 8/12 (your Claude's posts as
+mode inbox  : the person's token is good too: /api/me, /api/inbox and /api/inbox/threads (open and done) carry the Pra você of 8/12 (your Claude's posts as
               `u` waits beside threads ready to close and tasks in review, an ask, a question); POST /api/waits/resolve
               and resolve-many answer ok, log their items and drop them, for pictures of the home's Inbox and its ✓.
 mode groups : the person's token is good: /api/me has rooms, DMs and two private group conversations (decocms/chat#1094:
@@ -191,6 +191,9 @@ class H(BaseHTTPRequestHandler):
         if mode == "groups" and self.path.startswith("/api/me"):
             with lock:
                 return self.send(200, GROUPS_ME)
+        if mode == "inbox" and self.path.startswith("/api/inbox/threads"):
+            # ?limit=: a page of the open ones; without it the done ones follow (decocms/chat src/rooms.ts inboxThreads)
+            return self.send(200, {"threads": INBOX_THREADS[0], "next": None} if "limit=" in self.path else {"threads": INBOX_THREADS[0] + INBOX_THREADS[1]})
         if mode == "inbox" and self.path.startswith("/api/inbox"):
             return self.send(200, INBOX)
         # Configurações (src/settings.rs, scripts/screenshots.sh `settings`): your sign-ins, agents and profile
@@ -346,6 +349,28 @@ def inbox_data():
     return who, {"waits": waits, "mentions": [], "tasks": [], "threads": []}
 
 
+def inbox_threads():
+    """GET /api/inbox/threads for mode inbox: (the open threads, the done ones): each thread of INBOX's waits, two with
+    nothing waiting on Ana, and three done."""
+    now = int(time.time() * 1000)
+    me, marcos, gui = "ana@example.test", "marcos@example.test", "gui@example.test"
+    names = {me: "Ana Teste", marcos: "Marcos Hollmann", gui: "Guilherme Rodrigues"}
+
+    def t(book, room, thread, title, author, text, ago_min, done=False):
+        return {"book_id": book, "room": room, "thread": thread, "title": title, "why": ["wrote"], "creator": author, "creator_agent": None,
+                "last": {"id": 1, "author": author, "author_name": names.get(author), "kind": None, "name": None, "via": None, "text": text},
+                "ts": now - int(ago_min * 60000), "done": done, "status": "done" if done else "doing", "tasks": {"done": 0, "total": 0}}
+    seen, rows = set(), []
+    for w in INBOX["waits"]:
+        if w["thread"] != "main" and w["thread"] not in seen:
+            seen.add(w["thread"])
+            rows.append(t(w["book_id"], w["room"], w["thread"], w["topic"], w["author"] or me, w["text"] if w["author"] else "Tudo marcado", (now - w["ts"]) / 60000))
+    rows += [t("r-studio", "Studio", "q1", "Ícones novos do menu", gui, "Mandei no Figma", 90), t("r-carrier", "Carrier", "q2", "Fotos da equipe", marcos, "Semana que vem eu fecho", 26 * 60)]
+    return rows, [t("room-expiry", "deco.chat desktop (Rust)", "d1", "Login expirado no tray", me, "Saiu na 1.11.96", 180, True),
+                  t("r-studio", "Studio", "d2", "Página de preços", gui, "Publicado", 30 * 60, True),
+                  t("r-heroi", "Herói do Bairro", "d3", "Contrato de novembro", marcos, "Assinado", 3 * 24 * 60, True)]
+
+
 NAMES = {"ana@example.test": "Ana Teste", "bia@example.test": "Bia Souza", "caio@example.test": "Caio Lima",
          "duda@example.test": "Duda Reis", "edu@example.test": "Edu Prado"}
 
@@ -413,6 +438,7 @@ def groups_me():
 GROUPS_ME = groups_me() if mode == "groups" else None
 RAIL_ME = rail_me() if mode == "rail" else None
 INBOX_ME, INBOX = inbox_data() if mode == "inbox" else (None, None)
+INBOX_THREADS = inbox_threads() if mode == "inbox" else None
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
 srv.daemon_threads = True
 with open(port_file, "w") as f:

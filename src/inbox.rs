@@ -1112,6 +1112,12 @@ fn thread_card(item: InboxThread, waits: Vec<Wait>, who: &Who) -> Card {
     }
 }
 
+/// Whether a thread is done: out of the open list, under the filter's Concluídas. The one place that says so (another
+/// source of "done", such as one of your own per thread, goes here).
+pub fn is_done(item: &InboxThread) -> bool {
+    item.done || matches!(item.status.as_str(), "done" | "dismissed")
+}
+
 /// The thread rows of `/api/inbox/threads` (web threadInboxRows + waitingThreadRows): every open thread for you, one
 /// row each; then the requests whose thread is not on a loaded page yet (a message for you, a thread to close), drawn
 /// from the wait, so every request has its row from the start. Not a room's main thread nor a conversation's: their
@@ -1122,8 +1128,7 @@ pub fn thread_rows_of(threads: &[InboxThread], waits: &[Wait], who: &Who) -> Vec
     let mut out = vec![];
     for item in threads {
         let key = format!("{}/{}", item.book_id, item.thread);
-        let done = item.done || matches!(item.status.as_str(), "done" | "dismissed");
-        if done || !seen.insert(key) {
+        if is_done(item) || !seen.insert(key) {
             continue;
         }
         out.push(thread_card(item.clone(), here(&item.book_id, &item.thread), who));
@@ -1397,6 +1402,47 @@ pub const LEAVE: Duration = Duration::from_millis(200);
 /// How long a notice ("Tarefa aprovada") stays (web `say`).
 pub const NOTICE: Duration = Duration::from_millis(2400);
 
+// ---- the list's filter (Bia, Dec 2026: "see only the pending ones, or only done, or all") ----
+
+/// Which rows the one list shows. The app always starts on Pending; the choice lasts while it runs (never stored).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Filter {
+    /// The rows that wait on you: a red number, or a request (its purple verb).
+    #[default]
+    Pending,
+    All,
+    /// The threads for you that are done: the server gives the latest DONE_MAX (`Inbox::done_threads`).
+    Done,
+}
+
+impl Filter {
+    pub const EACH: [Filter; 3] = [Filter::Pending, Filter::All, Filter::Done];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Filter::Pending => tr("Pendentes"),
+            Filter::All => tr("Todas"),
+            Filter::Done => tr("Concluídas"),
+        }
+    }
+}
+
+/// The done threads `GET /api/inbox/threads` gives at most (decocms/chat src/forYou.ts FOR_YOU_DONE_MAX).
+pub const DONE_MAX: usize = 20;
+/// The done threads are read again at most this often while they are on screen.
+const DONE_EVERY: Duration = Duration::from_secs(5);
+
+/// Whether a row waits on you: exactly what it draws, its red number or its request's verb and dot.
+pub fn waits_on_you(row: &Row) -> bool {
+    row.request.is_some() || row.card.badge().is_some()
+}
+
+/// A row that stays only because it is open: what it asked is answered or read, so no number and no verb.
+fn quiet(card: &Card) -> Row {
+    let card = Card { wait: None, waits: vec![], mentions: vec![], folded: vec![], count: 1, choices: None, message_id: None, ..card.clone() };
+    Row { card, section: Section::Rest, request: None }
+}
+
 // ---- the home's state: the answer, the tab, the open item, ✓'s Undo window (web inbox.ts + HomeDesk) ----
 
 #[derive(Default)]
@@ -1452,6 +1498,19 @@ pub struct Inbox {
     pub light: Option<String>,
     /// The next page asked for (its cursor), until it comes.
     pub asked_more: Option<String>,
+    /// The list's filter (not stored: each start is on Pending).
+    pub filter: Filter,
+    /// The open row of Pending: it stays in the list once read or answered, until another opens or it is closed.
+    held: Option<Card>,
+    /// Where the keyboard's row was in the list: j/k go on from there when it left.
+    cursor_at: usize,
+    /// The done threads (None: not read yet), and why the last read failed.
+    pub done_threads: Option<Vec<InboxThread>>,
+    pub done_error: Option<String>,
+    /// They may have changed since they were read; a read is on its way; when the last one was asked for.
+    done_stale: bool,
+    done_asking: bool,
+    done_at: Option<Instant>,
 }
 
 impl Inbox {
@@ -1462,6 +1521,116 @@ impl Inbox {
         (self.at, self.closed, self.gone, self.failed) = (0, false, false, false);
         self.hidden.clear();
         self.sent.clear();
+        (self.filter, self.held, self.cursor) = (Filter::default(), None, None);
+        (self.done_threads, self.done_error, self.done_stale, self.done_asking, self.done_at) = (None, None, false, false, None);
+    }
+}
+
+/// The filter.
+impl Inbox {
+    /// Every row of the one list, whatever the filter (the briefing reads these).
+    pub fn all_rows(&self) -> Vec<Row> {
+        self.data.as_ref().map(|d| one_list(d, &self.lists())).unwrap_or_default()
+    }
+
+    /// The done threads as rows, the latest first. One open again (it is in `all`) is no longer done.
+    fn done_rows(&self, all: &[Row]) -> Vec<Row> {
+        let Some(data) = &self.data else { return vec![] };
+        let mut out: Vec<Row> = self
+            .done_threads
+            .iter()
+            .flatten()
+            .filter(|t| is_done(t))
+            .map(|t| {
+                // its red number, when something new was said there; nothing done asks for an action
+                let waits = data.waits.iter().filter(|w| w.book_id == t.book_id && w.thread == t.thread && w.r#ref.starts_with('u')).cloned().collect();
+                Row { card: thread_card(t.clone(), waits, &data.who), section: Section::Rest, request: None }
+            })
+            .filter(|r| !all.iter().any(|a| a.card.key == r.card.key))
+            .collect();
+        out.sort_by(|a, b| b.card.ts.total_cmp(&a.card.ts));
+        out
+    }
+
+    /// The rows on screen: `all` through the filter. "Você" stays pinned in each.
+    pub fn shown(&self, all: &[Row]) -> Vec<Row> {
+        let pinned = |r: &&Row| r.section == Section::Pinned;
+        match self.filter {
+            Filter::All => all.to_vec(),
+            Filter::Done => all.iter().filter(pinned).cloned().chain(self.done_rows(all)).collect(),
+            Filter::Pending => {
+                let held = self.held.as_ref();
+                let mut out: Vec<Row> = all.iter().filter(|r| pinned(r) || waits_on_you(r) || held.is_some_and(|h| h.key == r.card.key)).cloned().collect();
+                // read, it may be in no answer any more (a conversation's row, a thread past the first page)
+                if let Some(h) = held.filter(|h| !out.iter().any(|r| r.card.key == h.key)) {
+                    let at = out.iter().position(|r| r.section == Section::Rest && r.card.ts < h.ts).unwrap_or(out.len());
+                    out.insert(at, quiet(h));
+                }
+                out
+            }
+        }
+    }
+
+    /// Every card an open item can be, whatever the filter: changing it never closes what you are reading.
+    pub fn known(&self, all: &[Row]) -> Vec<Card> {
+        all.iter().cloned().chain(self.done_rows(all)).map(|r| r.card).collect()
+    }
+
+    /// Once a frame, before `shown`: the open row is held while Pending shows it.
+    pub fn hold(&mut self, all: &[Row]) {
+        let open = self.chosen.as_deref().filter(|_| self.filter == Filter::Pending && !self.closed);
+        let was = self.held.take().filter(|h| open == Some(h.key.as_str()));
+        self.held = match open.and_then(|k| all.iter().find(|r| r.card.key == k)) {
+            Some(r) => (was.is_some() || waits_on_you(r)).then(|| r.card.clone()),
+            None => was,
+        };
+    }
+
+    /// Another filter: the open item stays open; the keyboard's row and x's picks were the other list's.
+    pub fn set_filter(&mut self, filter: Filter) {
+        if filter == self.filter {
+            return;
+        }
+        (self.filter, self.held, self.cursor, self.ring) = (filter, None, None, false);
+        self.selected.clear();
+        if filter == Filter::Done {
+            self.retry_done();
+        }
+    }
+
+    /// Read the done threads now.
+    pub fn retry_done(&mut self) {
+        (self.done_stale, self.done_at, self.done_error) = (true, None, None);
+    }
+
+    /// Whether to ask for the done threads now: only while they are on screen, and not again and again.
+    pub fn ask_done(&mut self, now: Instant) -> bool {
+        let ask = self.filter == Filter::Done && self.done_stale && !self.done_asking && !self.demo && self.done_wait(now).is_zero();
+        if ask {
+            (self.done_stale, self.done_asking, self.done_at) = (false, true, Some(now));
+        }
+        ask
+    }
+
+    /// How long until they may be read again.
+    fn done_wait(&self, now: Instant) -> Duration {
+        self.done_at.map_or(Duration::ZERO, |at| DONE_EVERY.saturating_sub(now.duration_since(at)))
+    }
+
+    /// Until the next read of the done threads is due (a repaint then).
+    pub fn done_left(&self, now: Instant) -> Option<Duration> {
+        (self.filter == Filter::Done && self.done_stale && !self.done_asking && !self.demo).then(|| self.done_wait(now))
+    }
+
+    /// The done threads came, or why not (what was read before stays).
+    pub fn done_answered(&mut self, r: Result<Vec<InboxThread>, String>) {
+        if !std::mem::take(&mut self.done_asking) {
+            return; // asked before the account signed out
+        }
+        match r {
+            Ok(threads) => (self.done_threads, self.done_error) = (Some(threads), None),
+            Err(e) => self.done_error = Some(e),
+        }
     }
 }
 
@@ -1489,6 +1658,7 @@ impl Inbox {
         self.data = Some(data);
         self.error = None;
         self.asked_more = None;
+        self.done_stale = true;
     }
 
     /// The next page of `/api/inbox/threads` (web inbox.ts loadMore): its rows join the list, once each. An empty
@@ -1517,6 +1687,10 @@ impl Inbox {
             return None;
         }
         let flushed = self.flush();
+        // resolved on purpose: an open row of Pending goes too
+        if self.held.as_ref().is_some_and(|h| h.clears().iter().any(|c| picked.contains(c))) {
+            self.held = None;
+        }
         for c in &picked {
             self.trace.push(format!("hide {}", c.key()));
             self.hidden.insert(c.key());
@@ -1617,15 +1791,25 @@ impl Inbox {
         order.iter().filter(|c| c.kind == Kind::Ask && self.selected.contains(&c.key)).cloned().collect()
     }
 
-    /// j/k: the cursor one row down / up (from none: the first row).
+    /// j/k: the cursor one row down / up (from none: the first row; from a row that left: the one at its place).
     pub fn step(&mut self, order: &[Card], down: bool) {
         if order.is_empty() {
             return;
         }
-        let at = self.cursor.as_ref().and_then(|k| order.iter().position(|c| &c.key == k)).map_or(-1, |i| i as i64);
+        let at = match &self.cursor {
+            None => -1,
+            Some(k) => order.iter().position(|c| &c.key == k).map_or(self.cursor_at as i64 - i64::from(down), |i| i as i64),
+        };
         let to = (at + if down { 1 } else { -1 }).clamp(0, order.len() as i64 - 1);
         if let Some(c) = order.get(to.max(0) as usize) {
-            (self.cursor, self.ring) = (Some(c.key.clone()), true);
+            (self.cursor, self.ring, self.cursor_at) = (Some(c.key.clone()), true, to.max(0) as usize);
+        }
+    }
+
+    /// Once a frame: where the keyboard's row is in the list on screen.
+    pub fn place_cursor(&mut self, order: &[Card]) {
+        if let Some(i) = self.cursor.as_ref().and_then(|k| order.iter().position(|c| &c.key == k)) {
+            self.cursor_at = i;
         }
     }
 
@@ -1724,6 +1908,9 @@ impl Inbox {
         if ok && !cmd.hide.is_empty() {
             self.hidden.insert(cmd.hide.clone());
             self.sent.push((cmd.hide.clone(), now));
+            if self.held.as_ref().is_some_and(|h| h.key == cmd.card) {
+                self.held = None;
+            }
         }
         self.trace.push(format!("{} {}", if ok { "acted" } else { "refused" }, cmd.hide));
         if !ok || !cmd.notice.is_empty() {
@@ -1825,6 +2012,24 @@ pub fn demo(now: f64) -> InboxResult {
     waits.push(w("r1", "Lançamento", "u5e000004", "5e000004", Some("Roteiro do vídeo"), "carla@example.test", Some("Carla"), "@ana o que acha da abertura?", 25.0));
     waits.push(w("r1", "Lançamento", "ube7c4b3e", "be7c4b3e", Some("Paridade do desktop"), "", None, "Seu agent espera você", 12.0));
     InboxResult { waits, mentions, tasks, threads, for_you: Some(for_you), next: None, who }
+}
+
+/// The demo's done threads.
+pub fn demo_done(now: f64) -> Vec<InboxThread> {
+    let t = |book: &str, room: &str, thread: &str, title: &str, text: &str, hours: f64| InboxThread {
+        book_id: book.into(),
+        room: room.into(),
+        thread: thread.into(),
+        title: title.into(),
+        why: vec!["wrote".into()],
+        creator: Some("bia@example.test".into()),
+        last: Some(ThreadLast { id: 1, author: "bia@example.test".into(), author_name: Some("Bia Souza".into()), text: text.into(), ..Default::default() }),
+        ts: now - hours * 3_600_000.0,
+        done: true,
+        status: "done".into(),
+        ..Default::default()
+    };
+    vec![t("r1", "Lançamento", "5e000006", "Texto da página", "Publicado", 3.0), t("r2", "Vendas", "5e000007", "Contrato de novembro", "Assinado", 50.0)]
 }
 
 #[cfg(test)]
@@ -2648,6 +2853,205 @@ pub(crate) mod tests {
         assert_eq!(rows[0].section, Section::Pinned);
         assert!(rows.iter().filter(|r| r.card.item.is_some()).count() >= 6, "every thread for you is a row");
         assert!(rows.iter().any(|r| r.card.item.is_some() && r.card.needs_you() == 1 && r.request.is_none()), "an unread thread: its number");
+    }
+
+    fn row_keys(rows: &[Row]) -> Vec<String> {
+        rows.iter().map(|r| r.card.key.clone()).collect()
+    }
+
+    /// An Inbox with: an ask (m, purple), a thread to close (e, purple), two unread threads (u, red), two quiet ones and
+    /// a DM's news, "Você" pinned. `reads`: the threads whose waits are gone (read or answered).
+    fn filtered(reads: &[&str]) -> InboxResult {
+        let wait = |r: &str, thread: &str, ts: i64| json!({"book_id": "r1", "room": "Vendas", "ref": r, "thread": thread, "topic": thread, "author": "bia@x.test", "text": if r.starts_with('e') { "review|3/3" } else { "oi" }, "ts": ts});
+        let mut waits = vec![wait("m4", "ask", 1), wait("eclose", "close", 2), wait("unews", "news", 3), wait("ulate", "late", 4)];
+        waits.push(json!({"book_id": "dmbia", "room": "Bia", "ref": "umain", "thread": "main", "author": "bia@x.test", "text": "tudo bem?", "ts": 60}));
+        waits.retain(|w| !reads.contains(&w["thread"].as_str().unwrap()));
+        let me = json!({"email": "ana@x.test", "name": "Ana", "dm": "dmself", "books": [{"id": "dmbia", "dm": 1, "members": "ana@x.test,bia@x.test", "peer_name": "Bia"}], "waits": waits});
+        let t = |thread: &str, ts: i64| json!({"book_id": "r1", "room": "Vendas", "thread": thread, "title": thread, "ts": ts, "status": "doing"});
+        parse_threads(json!({"threads": [t("quiet", 90), t("news", 80), t("old", 70), t("ask", 50), t("close", 40), t("late", 10)], "next": "c1"}), &me).unwrap()
+    }
+
+    fn done_thread(thread: &str, ts: f64) -> InboxThread {
+        InboxThread { book_id: "r1".into(), room: "Vendas".into(), thread: thread.into(), title: thread.into(), ts, done: true, status: "done".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn the_inbox_starts_on_pending() {
+        assert_eq!(Inbox::default().filter, Filter::Pending, "every start: the choice is stored nowhere");
+        let mut inbox = Inbox::default();
+        inbox.set_filter(Filter::All);
+        inbox.pick();
+        assert_eq!(inbox.filter, Filter::All, "the choice holds while the app runs, back on the briefing too");
+        inbox.forget();
+        assert_eq!(inbox.filter, Filter::Pending, "another account starts over");
+        assert_eq!(Filter::EACH, [Filter::Pending, Filter::All, Filter::Done]);
+    }
+
+    #[test]
+    fn pending_is_the_red_and_the_purple_rows() {
+        let mut inbox = Inbox { data: Some(filtered(&[])), ..Default::default() };
+        let all = inbox.all_rows();
+        assert_eq!(row_keys(&all), [YOU, "th:r1:close", "th:r1:ask", "th:r1:quiet", "th:r1:news", "th:r1:old", &all[6].card.key, "th:r1:late"]);
+        assert_eq!(all[6].card.book, "dmbia");
+        let pending = inbox.shown(&all);
+        assert_eq!(row_keys(&pending), [YOU, "th:r1:close", "th:r1:ask", "th:r1:news", &all[6].card.key, "th:r1:late"], "in the list's order");
+        // as many as the list draws red or purple
+        let marked = all.iter().filter(|r| r.card.badge().is_some() || r.request.is_some()).count();
+        assert_eq!((marked, pending.len() - 1), (5, 5));
+        // All is the list as it was
+        inbox.set_filter(Filter::All);
+        assert_eq!(inbox.shown(&all), all);
+    }
+
+    #[test]
+    fn pending_with_nothing_is_only_you() {
+        let inbox = Inbox { data: Some(filtered(&["ask", "close", "news", "late", "main"])), ..Default::default() };
+        let all = inbox.all_rows();
+        assert_eq!(row_keys(&inbox.shown(&all)), [YOU]);
+        assert_eq!(all.len(), 7, "they are all in Todas");
+    }
+
+    #[test]
+    fn done_is_the_servers_done_threads() {
+        let mut inbox = Inbox { data: Some(filtered(&[])), ..Default::default() };
+        let now = Instant::now();
+        assert!(!inbox.ask_done(now), "not read until the filter is on it");
+        inbox.set_filter(Filter::Done);
+        assert_eq!(inbox.done_left(now), Some(Duration::ZERO));
+        assert!(inbox.ask_done(now) && !inbox.ask_done(now), "asked once");
+        // "quiet" was open again since; an open thread in the answer is not done
+        inbox.done_answered(Ok(vec![done_thread("d1", 5.0), done_thread("d2", 9.0), done_thread("quiet", 99.0), InboxThread { thread: "open".into(), ..Default::default() }]));
+        let all = inbox.all_rows();
+        let rows = inbox.shown(&all);
+        assert_eq!(row_keys(&rows), [YOU, "th:r1:d2", "th:r1:d1"], "the latest first");
+        assert!(rows.iter().all(|r| r.request.is_none()));
+        // a new answer of the Inbox: read again, not before DONE_EVERY; a failure keeps what was read
+        inbox.answered(filtered(&[]), now);
+        assert!(!inbox.ask_done(now + Duration::from_secs(1)) && inbox.done_left(now).is_some());
+        assert!(inbox.ask_done(now + DONE_EVERY));
+        inbox.done_answered(Err("down".into()));
+        assert_eq!((inbox.shown(&all).len(), inbox.done_error.as_deref()), (3, Some("down")));
+        inbox.retry_done();
+        assert!(inbox.done_error.is_none() && inbox.ask_done(now + DONE_EVERY));
+        // signed out with a read on its way: its answer is the last account's
+        inbox.forget();
+        inbox.done_answered(Ok(vec![done_thread("d1", 5.0)]));
+        assert_eq!(inbox.done_threads, None);
+    }
+
+    /// One frame of the home: what is held, the rows on screen, the open item.
+    fn frame(inbox: &mut Inbox) -> (Vec<String>, Option<String>) {
+        let all = inbox.all_rows();
+        inbox.hold(&all);
+        let rows = inbox.shown(&all);
+        let order: Vec<Card> = rows.iter().map(|r| r.card.clone()).collect();
+        let known = inbox.known(&all);
+        inbox.place_cursor(&order);
+        let open = inbox.open(&known).cloned();
+        inbox.keep(open.as_ref(), &known);
+        (row_keys(&rows), open.map(|c| c.key))
+    }
+
+    fn open(inbox: &mut Inbox, key: &str) {
+        let known = inbox.known(&inbox.all_rows());
+        inbox.choose(&known, key);
+    }
+
+    #[test]
+    fn the_open_row_stays_in_pending_until_you_move_away() {
+        let has = |rows: &[String], k: &str| rows.iter().any(|r| r == k);
+        let mut inbox = Inbox { data: Some(filtered(&[])), ..Default::default() };
+        open(&mut inbox, "th:r1:news");
+        let before = frame(&mut inbox).0;
+        // it gets read: no number left, still there, in its place, and open
+        inbox.answered(filtered(&["news"]), Instant::now());
+        assert_eq!(frame(&mut inbox), (before.clone(), Some("th:r1:news".into())));
+        // and when the answer no longer has it (past the first page)
+        let mut paged = filtered(&["news"]);
+        paged.for_you.as_mut().unwrap().retain(|t| t.thread != "news");
+        inbox.answered(paged, Instant::now());
+        assert_eq!(frame(&mut inbox), (before, Some("th:r1:news".into())));
+        let all = inbox.all_rows();
+        let held = inbox.shown(&all).into_iter().find(|r| r.card.key == "th:r1:news").unwrap();
+        assert!(!waits_on_you(&held), "drawn read: no number, no verb");
+        // another one opens: it goes, the new one is held
+        open(&mut inbox, "th:r1:late");
+        frame(&mut inbox);
+        inbox.answered(filtered(&["news", "late"]), Instant::now());
+        let rows = frame(&mut inbox).0;
+        assert!(!has(&rows, "th:r1:news") && has(&rows, "th:r1:late"));
+        // Esc: it goes too
+        inbox.closed = true;
+        assert!(!has(&frame(&mut inbox).0, "th:r1:late"));
+    }
+
+    #[test]
+    fn a_dm_read_while_open_stays_and_a_resolved_one_leaves() {
+        let mut inbox = Inbox { data: Some(filtered(&[])), ..Default::default() };
+        let dm = inbox.all_rows()[6].card.clone();
+        open(&mut inbox, &dm.key);
+        frame(&mut inbox);
+        inbox.answered(filtered(&["main"]), Instant::now());
+        assert!(frame(&mut inbox).0.contains(&dm.key), "its row is made of its wait: gone from the answer, held here");
+        // ✓ is on purpose
+        let mut inbox = Inbox { data: Some(filtered(&[])), ..Default::default() };
+        open(&mut inbox, &dm.key);
+        frame(&mut inbox);
+        inbox.resolve_later(dm.clears(), Instant::now());
+        assert!(!frame(&mut inbox).0.contains(&dm.key));
+        inbox.undo();
+        assert!(frame(&mut inbox).0.contains(&dm.key));
+    }
+
+    #[test]
+    fn changing_the_filter_keeps_the_conversation_open() {
+        let mut inbox = Inbox { data: Some(filtered(&[])), ..Default::default() };
+        inbox.set_filter(Filter::All);
+        open(&mut inbox, "th:r1:quiet");
+        frame(&mut inbox);
+        inbox.set_filter(Filter::Pending);
+        let (rows, on) = frame(&mut inbox);
+        assert!(!rows.contains(&"th:r1:quiet".to_string()), "nothing waits there: not a row of Pending");
+        assert_eq!((on.as_deref(), inbox.gone), (Some("th:r1:quiet"), false), "still open, with its actions");
+        // a done one too
+        inbox.done_asking = true;
+        inbox.done_answered(Ok(vec![done_thread("d1", 5.0)]));
+        inbox.set_filter(Filter::Done);
+        open(&mut inbox, "th:r1:d1");
+        assert_eq!(frame(&mut inbox).1.as_deref(), Some("th:r1:d1"));
+        inbox.set_filter(Filter::All);
+        assert_eq!((frame(&mut inbox).1.as_deref(), inbox.gone), (Some("th:r1:d1"), false));
+    }
+
+    #[test]
+    fn the_keys_walk_the_filtered_list() {
+        let mut inbox = Inbox { data: Some(filtered(&[])), ..Default::default() };
+        let order = |i: &Inbox| -> Vec<Card> { i.shown(&i.all_rows()).into_iter().map(|r| r.card).collect() };
+        let mut seen = vec![];
+        for _ in 0..5 {
+            let o = order(&inbox);
+            inbox.step(&o, true);
+            seen.push(inbox.cursor.clone().unwrap());
+        }
+        assert_eq!(seen[..4], [YOU, "th:r1:close", "th:r1:ask", "th:r1:news"], "quiet is not stepped on");
+        // on news (Enter), read, then Esc: it leaves; j goes on with the row now at its place, k with the one before
+        inbox.step(&order(&inbox), false);
+        assert_eq!(inbox.cursor.as_deref(), Some("th:r1:news"));
+        open(&mut inbox, "th:r1:news");
+        frame(&mut inbox);
+        inbox.answered(filtered(&["news"]), Instant::now());
+        frame(&mut inbox);
+        inbox.closed = true;
+        frame(&mut inbox);
+        let o = order(&inbox);
+        inbox.step(&o, true);
+        assert_eq!(inbox.cursor.as_deref(), Some(seen[4].as_str()), "not back to the top");
+        inbox.cursor = Some("th:r1:news".into());
+        inbox.step(&o, false);
+        assert_eq!(inbox.cursor.as_deref(), Some("th:r1:ask"));
+        // another list: from its top
+        inbox.set_filter(Filter::All);
+        assert_eq!(inbox.cursor, None);
     }
 
     #[test]
