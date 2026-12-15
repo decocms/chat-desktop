@@ -380,6 +380,13 @@ In this repo:
   threads): the 20 latest done threads that are for you, read when the filter is on it and after each Inbox answer, 5 s
   apart at most. What is done is `is_done`. While x has picks, "Resolver selecionados" takes the button's place.
   Screenshots: `DECO_INBOX_FILTER=all|done|menu` (menu: held open).
+- ✓ on a thread of the one list (Bia, Dec 2026; the web's row has none on purpose, chat#1153/#1154: opening is reading):
+  done for you alone, `POST /api/inbox/threads/done` (chat#1261); the room, its status and the others do not change. On
+  hover it takes the time's place, as on the other rows; `e` does it too. The row goes to Concluídas at once
+  (`Inbox::mine`), with the 5 s Desfazer, and comes back when something new waits on you (`came_back`, else the server's
+  list). A thread with your agent's question or your task in review (`needs_answer`: a, b, t waits) has no ✓ and `e` only
+  says so: ✓ never answers or approves. On a "Fechar" row it only leaves your list; it does not close the thread. What ✓
+  means is `Clear::thread_done` + panels.rs `resolve_requests`.
 - `src/panels.rs`: home (cube or grid on the rail; the web's HomeDesk: Caixa de entrada selected in the sidebar with
   /api/me's wait count, the ask box over the one list (Inbox v2 above; the tabs Pra você / Menções / Tarefas are
   gone), one card per item in the web's
