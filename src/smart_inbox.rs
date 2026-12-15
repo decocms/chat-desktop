@@ -542,10 +542,11 @@ impl App {
     pub(crate) fn smart_nav(&mut self, ui: &mut egui::Ui, area: Rect, p: &Palette) {
         let head = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
         let plus = Rect::from_center_size(pos2(area.right() - 24.0, head.center().y), Vec2::splat(32.0));
-        let seg = Rect::from_min_max(pos2(area.left() + 8.0, head.center().y - 16.0), pos2((plus.left() - 8.0).min(area.left() + 172.0), head.center().y + 16.0));
-        self.hits.insert("smart_tabs".into(), seg);
         let current = self.room_id.clone();
         let all = self.todas_count(current.as_deref());
+        let badge = if all == 0 { 0.0 } else { 4.0 + crate::ds::badge::measure(ui.painter(), &crate::ds::badge::label(all), crate::ds::badge::SIZE) };
+        let seg = Rect::from_min_max(pos2(area.left() + 8.0, head.center().y - 16.0), pos2((plus.left() - 8.0).min(area.left() + 114.5 + badge * 2.0), head.center().y + 16.0));
+        self.hits.insert("smart_tabs".into(), seg);
         if let Some(i) = segmented(ui, seg, &[(tr("Todas"), all), (tr("DMs"), 0)], usize::from(self.smart.dms), "smart_tab", p) {
             self.smart.dms = i == 1;
             let now = ui.input(|i| i.time);
