@@ -928,27 +928,29 @@ fn row(ui: &mut Ui, p: &Palette, divide: bool, right_w: f32, left: impl FnOnce(&
         let (top, w) = (ui.cursor().min, ui.available_width());
         if right_w <= 0.0 {
             ui.set_width(w);
+            ui.set_min_height(32.0);
             left(ui);
             return;
         }
-        // the web's items-center: both sides centred on one line as tall as the left (its height from the last
-        // frame) or 32, the right drawn right to left
+        // the web's items-center: both sides centred on one line as tall as the taller side (their heights from
+        // the last frame: neither depends on the line's) or 32, the right drawn right to left
         let lw = (w - right_w - 16.0).max(120.0);
-        let was: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(0.0);
-        let h = was.max(32.0);
-        let pad = (h - was) / 2.0;
+        let (lwas, rwas): (f32, f32) = ui.data(|d| d.get_temp(key)).unwrap_or((0.0, 0.0));
+        let h = lwas.max(rwas).max(32.0);
+        let pad = (h - lwas) / 2.0;
         let mut l = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(top, vec2(lw, h))).layout(Layout::top_down(Align::Min)));
         l.add_space(pad);
         left(&mut l);
-        let now = l.min_rect().height() - pad;
+        let lnow = l.min_rect().height() - pad;
         let mut r = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(pos2(top.x + lw, top.y), vec2(w - lw, h))).layout(Layout::right_to_left(Align::Center)));
         r.spacing_mut().item_spacing.x = 8.0;
         right(&mut r);
-        if (now - was).abs() > 0.5 {
-            ui.data_mut(|d| d.insert_temp(key, now));
-            ui.ctx().request_repaint();
+        let rnow = r.min_rect().height();
+        if (lnow - lwas).abs() > 0.5 || (rnow - rwas).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(key, (lnow, rnow)));
+            ui.ctx().request_discard("settings row height"); // the first frame's guess is never shown
         }
-        ui.advance_cursor_after_rect(egui::Rect::from_min_size(top, vec2(w, now.max(32.0))));
+        ui.advance_cursor_after_rect(egui::Rect::from_min_size(top, vec2(w, lnow.max(rnow).max(32.0))));
     });
 }
 
