@@ -806,7 +806,9 @@ impl App {
                 if reply {
                     self.work.focus();
                 }
-                if e {
+                if e && c.needs_answer() && self.inbox.picked(&order).is_empty() {
+                    self.inbox.say(tr("Essa conversa espera sua resposta"), tnow);
+                } else if e {
                     let picked = self.inbox.picked(&order);
                     self.done(if picked.is_empty() { vec![c.clone()] } else { picked }, &order);
                 }
@@ -945,7 +947,7 @@ impl App {
         if n > 0 {
             // the HomeDesk section: the list and the item beside it (not the sidebar)
             let full = egui::Rect::from_min_max(pos2(list.left() - 8.0, ui.max_rect().top()), pos2(right.right(), ui.max_rect().bottom()));
-            let text = if n == 1 { tr("1 pedido resolvido").to_string() } else { trf("{n} pedidos resolvidos", &[("n", &n.to_string())]) };
+            let text = self.inbox.undo_text();
             let g = painter.layout_no_wrap(text, FontId::proportional(14.0), p.background);
             let u = painter.layout_no_wrap(tr("Desfazer").into(), semibold(14.0), p.background);
             let w = 16.0 + 14.0 + 8.0 + g.size().x + 12.0 + u.size().x + 20.0 + 8.0;
@@ -1236,8 +1238,9 @@ impl App {
         let painter = ui.painter();
         let check = egui::Rect::from_min_size(pos2(row.right() - 32.0, row.top() + 8.0), Vec2::splat(24.0));
         // ✓ on every row but a task's (its face is its Concluir); an open thread's is Concluir too
-        // a thread of the one list (/api/inbox/threads) has none: opening it reads it (web threadInbox.ts, chat#1154)
-        let can_check = c.item.is_none() && c.kind != Kind::Task && (c.kind == Kind::Thread || !c.clears().is_empty());
+        // a thread of the one list (/api/inbox/threads): done for you alone, and none while it asks something only you can
+        // answer (Card::clears). The web's row has no ✓ (chat#1154)
+        let can_check = c.kind != Kind::Task && (c.kind == Kind::Thread || !c.clears().is_empty());
         let hovered = !leaving && (resp.hovered() || ui.rect_contains_pointer(row));
         // the time gives way to ✓ on hover and on the keyboard's row (web group-hover / group-focus-within)
         let focused = !leaving && self.inbox.ring && self.inbox.cursor.as_deref() == Some(c.key.as_str());
@@ -1640,12 +1643,10 @@ impl App {
                 return;
             }
         }
-        // at most RESOLVE_MANY_MAX a request: a longer list in one was refused whole, and every row came back
-        for part in items.chunks(inbox::RESOLVE_MANY_MAX) {
-            let (path, body) = resolve_request(part);
+        for (part, path, body) in resolve_requests(&items) {
             let origin = jobs::origin();
             // the saved session only: the Inbox exists only live, so there is one (never a login from here)
-            self.nav.jobs.run(Job::Resolve(part.to_vec()), move || crate::person::saved(&origin, |pe| pe.api_post(path, body)));
+            self.nav.jobs.run(Job::Resolve(part), move || crate::person::saved(&origin, |pe| pe.api_post(path, body)));
         }
     }
 
@@ -1656,8 +1657,7 @@ impl App {
         if self.inbox.demo || self.probe.is_some() {
             return;
         }
-        for part in items.chunks(inbox::RESOLVE_MANY_MAX) {
-            let (path, body) = resolve_request(part);
+        for (_, path, body) in resolve_requests(&items) {
             if let Err(e) = crate::person::saved(&jobs::origin(), |pe| pe.api_post(path, body)) {
                 eprintln!("error: resolve on quit: {e:#}");
             }
@@ -2791,6 +2791,21 @@ pub(crate) fn version_at(painter: &egui::Painter, right: f32, y: f32, p: &Palett
     x
 }
 
+/// The requests of these ✓s, each with its own items: a thread done for you alone is one request, the waits go together,
+/// at most RESOLVE_MANY_MAX a request (a longer list in one was refused whole, and every row came back).
+fn resolve_requests(items: &[inbox::Clear]) -> Vec<(Vec<inbox::Clear>, &'static str, Value)> {
+    let (threads, waits): (Vec<_>, Vec<_>) = items.iter().cloned().partition(|c| c.done_thread().is_some());
+    let done = threads.into_iter().map(|c| {
+        let body = json!({"book_id": c.book_id, "thread": c.done_thread()});
+        (vec![c], "/api/inbox/threads/done", body)
+    });
+    let waits = waits.chunks(inbox::RESOLVE_MANY_MAX).map(|part| {
+        let (path, body) = resolve_request(part);
+        (part.to_vec(), path, body)
+    });
+    done.chain(waits).collect()
+}
+
 /// ✓'s request: one wait (`/api/waits/resolve {book_id, ref}`) or several (`/api/waits/resolve-many {items}`).
 fn resolve_request(items: &[inbox::Clear]) -> (&'static str, Value) {
     match items {
@@ -2954,6 +2969,18 @@ fn paint_cover(ui: &egui::Ui, t: &TextureHandle, r: egui::Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_thread_done_for_you_is_its_own_request() {
+        let wait = |n: usize| inbox::Clear { book_id: "b".into(), r#ref: format!("m{n}"), thread: None };
+        let thread = inbox::Clear { book_id: "b".into(), r#ref: "done:e1".into(), thread: Some("e1".into()) };
+        let one = resolve_requests(std::slice::from_ref(&thread));
+        assert_eq!((one.len(), one[0].1, &one[0].2), (1, "/api/inbox/threads/done", &json!({"book_id": "b", "thread": "e1"})));
+        let both = resolve_requests(&[wait(1), thread.clone(), wait(2)]);
+        assert_eq!(both.iter().map(|r| (r.1, r.0.len())).collect::<Vec<_>>(), [("/api/inbox/threads/done", 1), ("/api/waits/resolve-many", 2)]);
+        let many: Vec<_> = (0..inbox::RESOLVE_MANY_MAX + 1).map(wait).collect();
+        assert_eq!(resolve_requests(&many).iter().map(|r| (r.1, r.0.len())).collect::<Vec<_>>(), [("/api/waits/resolve-many", inbox::RESOLVE_MANY_MAX), ("/api/waits/resolve", 1)]);
+    }
 
     #[test]
     fn an_audio_caption_is_one_line_cut_at_the_player() {
