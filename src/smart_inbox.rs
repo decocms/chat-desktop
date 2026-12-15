@@ -6,10 +6,10 @@
 //! flag here: the server decides.
 //!
 //! In that room (`is_id`: "si" + 20 hex, shared/dm.ts isSmartInboxId):
-//! - the sidebar is "Todas | DMs" (web SmartSidebar, as Gimenes left it on Dec 15: #12773 to #12860): Todas one flat
+//! - the sidebar is "Todas | DMs" (web SmartSidebar, as Gimenes left it on Dec 15: #12773 to #12887): Todas one flat
 //!   list, newest first, of the threads you follow (`/api/inbox/threads`, the home's read, kept while the list shows;
 //!   no rooms: being in one is not following its threads) and your DMs and groups, with the red number of what is
-//!   unread for you (99+; the DMs counted there, none on DMs) and the "Não lidas primeiro" toggle (kept per account);
+//!   unread for you (99+; the DMs counted there, none on DMs) and unread conversations first;
 //!   DMs is the DM list (DmNav without its header), always by time, with the + of a new DM. A thread's row has the face
 //!   of who opened it with its room's icon in the corner, and its unsent draft ("Rascunho: …") over the last line. A
 //!   row opens beside the list (the sidebar stays: `beside`), and keeps its place while open (`hold_open`). The list
@@ -25,7 +25,7 @@
 //!
 //! The pure parts (`waits_by_action`, `usage_pace`, `usage_lines`, `pace_text`, `ligar`, `todas`, `unread_on_top`, `hold_open`) port the web's
 //! smart-inbox/groups.ts, shared/usagePace.ts, smart-inbox/usage.ts and agents.ts, and are unit-tested here.
-//! `DECO_SMART=1|unread|dms|agents|usage` opens it on launch (screenshots: scripts/screenshots.sh `smart*`).
+//! `DECO_SMART=1|dms|agents|usage` opens it on launch (screenshots: scripts/screenshots.sh `smart*`).
 
 use crate::api::Wait;
 use crate::ds::radius;
@@ -342,8 +342,6 @@ pub struct Smart {
     pub asking: bool,
     /// The sidebar shows the DMs (else Todas).
     pub dms: bool,
-    /// Todas puts what is unread on top (kept in the account's cache).
-    pub unread_first: bool,
     /// The room of a thread opened from Todas: the list stays beside it (web `?inbox=1`) while it is open.
     pub beside: Option<String>,
     /// The last tab switch (seconds) and whether the list comes in from the right: it slides in, fading.
@@ -507,7 +505,6 @@ impl App {
             if let Ok(v) = std::env::var("DECO_SMART") {
                 self.smart.started = true;
                 self.smart.dms = v == "dms";
-                self.smart.unread_first |= v == "unread";
                 self.smart.modal = match v.as_str() {
                     "agents" => Some(Tab::Agents),
                     "usage" => Some(Tab::Usage),
@@ -540,7 +537,7 @@ impl App {
     }
 
     /// The sidebar's list part (web SmartSidebar): Todas (with the red number of what is unread for you, the DMs
-    /// counted in it) | DMs (no number), then on Todas the "Não lidas primeiro" toggle, on DMs the + of a new DM; then
+    /// counted in it) | DMs (no number), the + of a new DM on both tabs; then
     /// the list picked, sliding in from the side of the tab you went to.
     pub(crate) fn smart_nav(&mut self, ui: &mut egui::Ui, area: Rect, p: &Palette) {
         let head = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
@@ -554,26 +551,14 @@ impl App {
             let now = ui.input(|i| i.time);
             self.smart.switched = (!crate::ds::motion::reduce_motion()).then_some((now, self.smart.dms));
         }
-        let pr = ui.interact(plus, egui::Id::new(if self.smart.dms { "smart_new_dm" } else { "smart_unread_first" }), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        self.hits.insert(if self.smart.dms { "smart_new_dm" } else { "smart_unread_first" }.into(), plus);
-        if self.smart.dms {
-            if pr.hovered() {
-                ui.painter().rect_filled(plus, 12.0, p.accent);
-            }
-            icons::paint(ui.painter(), plus, Icon::Plus, 16.0, p.foreground);
-            if crate::ds::tooltip::DsTooltip::ds_tooltip(pr, tr("Nova mensagem")).clicked() {
-                self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
-            }
-        } else {
-            let on = self.smart.unread_first;
-            if on || pr.hovered() {
-                ui.painter().rect_filled(plus, radius::MD, p.accent);
-            }
-            icons::paint(ui.painter(), plus, Icon::SwitchVertical, 16.0, if on { p.foreground } else { p.muted_fg });
-            let tip = if on { tr("Não lidas primeiro (ligado)") } else { tr("Não lidas primeiro") };
-            if crate::ds::tooltip::DsTooltip::ds_tooltip(pr, tip).clicked() {
-                self.smart.unread_first = !on;
-            }
+        let pr = ui.interact(plus, egui::Id::new("smart_new_dm"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        self.hits.insert("smart_new_dm".into(), plus);
+        if pr.hovered() {
+            ui.painter().rect_filled(plus, 12.0, p.accent);
+        }
+        icons::paint(ui.painter(), plus, Icon::Plus, 16.0, p.foreground);
+        if crate::ds::tooltip::DsTooltip::ds_tooltip(pr, tr("Nova mensagem")).clicked() {
+            self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
         }
         ui.painter().hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         let mut list = Rect::from_min_max(pos2(area.left(), head.bottom() + 8.0), area.max);
@@ -619,9 +604,7 @@ impl App {
             Conv::Thread(t) => thread_unread(&self.thread_counts, t) > 0,
             Conv::Convo(c) => c.room().unread.is_some() && current.0.as_deref() != Some(c.room().room_id.as_str()),
         };
-        if self.smart.unread_first {
-            unread_on_top(&mut rows, unread);
-        }
+        unread_on_top(&mut rows, unread);
         // the row open beside the list keeps its place (none open: the anchor is gone)
         let open_key = match (&current.0, &current.1) {
             (Some(r), View::Epic(t)) => format!("{r}/{t}"),

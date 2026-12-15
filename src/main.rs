@@ -602,8 +602,6 @@ struct Cache {
     folders: Vec<rail::Folder>,
     /// Your Inbox room (smart_inbox.rs), once the server named it: the cube opens it at once.
     smart_id: Option<String>,
-    /// Todas puts what is unread on top (web "Não lidas primeiro", kept per viewer).
-    smart_unread_first: bool,
 }
 
 const THEME_KEY: &str = "theme";
@@ -1162,7 +1160,7 @@ impl App {
             waits: vec![],
             contacts: vec![],
             spin: Default::default(),
-            smart: smart_inbox::Smart { id: cache.smart_id.clone().filter(|id| smart_inbox::is_id(id)), unread_first: cache.smart_unread_first, ..Default::default() },
+            smart: smart_inbox::Smart { id: cache.smart_id.clone().filter(|id| smart_inbox::is_id(id)), ..Default::default() },
             theme,
             sidebar_open: !sidebar_closed,
             view,
@@ -3560,7 +3558,7 @@ impl eframe::App for App {
         }
         if cache_on() && !self.me.is_empty() {
             let room_id = self.room_id.clone();
-            eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room_id, name: self.my_name.clone(), folders: self.folders.clone(), smart_id: self.smart.id.clone(), smart_unread_first: self.smart.unread_first });
+            eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room_id, name: self.my_name.clone(), folders: self.folders.clone(), smart_id: self.smart.id.clone() });
             eframe::set_value(storage, folders::OPEN_KEY, &self.rail_ui.open);
         }
         if cache_on() && std::env::var_os("DECO_THEME").is_none() {

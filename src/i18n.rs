@@ -1043,8 +1043,6 @@ const TABLE: &[(&str, &str)] = &[
     ("no ritmo atual, sobra {n}%", "at this pace, {n}% left"),
     ("no ritmo, sobra {n}%", "on pace, {n}% left"),
     ("DMs", "DMs"),
-    ("Não lidas primeiro", "Unread first"),
-    ("Não lidas primeiro (ligado)", "Unread first (on)"),
     ("Rascunho", "Draft"),
     ("Thread sem título", "Untitled thread"),
     ("Nada por aqui ainda.", "Nothing here yet."),

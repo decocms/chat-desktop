@@ -387,13 +387,11 @@ In this repo:
   `picker_body` with `team`: logos, switches, remove, Conectar agent; then "Ligar como @nome" for an agent installed on
   an open computer that never joined, `POST /room-agents`) and Uso e ritmo (a card per plan: % of the week, the bar,
   Esperado hoje, Renova, the pace line, the 5-hour window). Pure parts unit-tested (the web's groups.ts, usagePace.ts,
-  usage.ts, agents.ts). `DECO_SMART=1|unread|dms|agents|usage` opens it on launch; screenshots `smart*` (session-mock.py
+  usage.ts, agents.ts). `DECO_SMART=1|dms|agents|usage` opens it on launch; screenshots `smart*` (session-mock.py
   `smart`). Since Gimenes's web changes of Dec 15 (#12773 to #12860) the sidebar is "Todas | DMs", and what is said
   above of Conversas is Todas': one list of the threads you follow and your DMs and groups (`todas`; no rooms: being
-  in one is not following its threads; an agent's reaction is not following either, server side), newest first or,
-  with "Não lidas primeiro" (the toggle at the tabs' end, `Smart.unread_first`, kept in the account's cache) what is
-  unread on top (`unread_on_top`); Todas has the red pill (/api/me `counts` but main, plus your unread DMs; 99+,
-  centered with its label), DMs none and only the + (always by time). A row opens beside the list (`Smart.beside`: the
+  in one is not following its threads; an agent's reaction is not following either, server side), unread first, then by time (`unread_on_top`); Todas has the red pill (/api/me `counts` but main, plus your unread DMs; 99+,
+  centered with its label), DMs none (always by time). Both tabs show +. A row opens beside the list (`Smart.beside`: the
   sidebar stays while that room is open) and keeps its place while open (`hold_open`, web holdOpen.ts); a thread's
   unsent draft takes its last line ("Rascunho: …", `LastWho::Draft`, composer.rs `unsent`). Switching tabs slides the
   list in from the tab's side, 12 pt, 200 ms, fading (none with reduced motion). Not here yet: the phone's foot bar
