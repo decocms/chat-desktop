@@ -488,12 +488,12 @@ def smart_me():
               "last_human_id": 5, "read_id": 5 - unread, "last_by": by, "last_by_name": name, "last_text": text}
              for i, (rid, t, ago, by, name, text, unread) in enumerate(rooms)]
 
-    def dm(did, other, ago, by, text):
+    def dm(did, other, ago, by, text, read=3):
         return {"id": did, "title": "", "dm": 1, "members": f"{me},{other}", "updated_at": now - ago * 60000,
-                "last_human_id": 3, "read_id": 3, "last_by": by, "last_by_name": NAMES.get(by, ""), "last_text": text,
+                "last_human_id": 3, "read_id": read, "last_by": by, "last_by_name": NAMES.get(by, ""), "last_text": text,
                 "peer_name": NAMES[other]}
     books += [{"id": "dm0000000000000000self", "title": "", "dm": 1, "members": me, "updated_at": now - 86400000},
-              dm("dm000000000000000000b1", "bia@example.test", 8, "bia@example.test", "Te mando o link já já"),
+              dm("dm000000000000000000b1", "bia@example.test", 8, "bia@example.test", "Te mando o link já já", read=2),
               dm("dm000000000000000000c1", "caio@example.test", 240, me, "Fechado, valeu!")]
 
     def w(book, room, ref, thread, topic, author, text, ago):
@@ -506,7 +506,7 @@ def smart_me():
              w("r-produto", "Produto", "ue1", "e1", "Onboarding novo", "bia@example.test", "", 12)]
     people = [{"email": e, "name": n} for e, n in NAMES.items() if e != me]
     return {"email": me, "name": "Ana Teste", "dm": "dm0000000000000000self", "books": books, "waits": waits,
-            "counts": {}, "people": people, "friends": [], "folders": []}
+            "counts": {"r-produto": {"e1": 2}, "r-design": {"e2": 1}}, "people": people, "friends": [], "folders": []}
 
 
 def smart_threads():
