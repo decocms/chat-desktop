@@ -478,7 +478,57 @@ impl App {
     pub(crate) fn overlays(&mut self, ctx: &egui::Context, p: &Palette) {
         self.palette(ctx, p);
         self.dialogs(ctx, p);
+        self.relogin_dialog(ctx, p);
         self.room_overlays(ctx, p);
+    }
+
+    /// The agents' login refused (tray.rs `read_relogin`): without it no agent of this computer answers, and the foot's
+    /// card alone went unseen (Hugo, 2026-12-15: "Abrindo o Claude Code…" for good). So a dialog says it and its
+    /// "Entrar" runs the CLI's login (the browser), as the card's "Reconectar". The first time a run sees it, the
+    /// window comes back (never focused) and asks for attention; "Agora não" hides the dialog until the login is fine
+    /// and refused again (the card stays). The browser opens only on a click.
+    fn relogin_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        use crate::tray_menu::Relogin;
+        let state = self.relogin();
+        if state == Relogin::Fine {
+            (self.relogin_hidden, self.relogin_seen) = (false, false);
+            return;
+        }
+        if !std::mem::replace(&mut self.relogin_seen, true) && crate::cache_on() {
+            crate::tray::show(ctx, false);
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        }
+        if self.relogin_hidden {
+            return;
+        }
+        let opening = state == Relogin::Opening;
+        let shown = DsDialog::new("relogin_dialog")
+            .title(tr("Seus agents estão desconectados"))
+            .description(tr("O login dos agents deste computador expirou. Até você entrar de novo, eles não respondem nas salas."))
+            .busy(opening)
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let line = match state {
+                    Relogin::Failed => Some((tr("Não deu para reconectar. Tente de novo."), p.destructive)),
+                    Relogin::Opening => Some((tr("Termine o login no navegador que abriu."), p.muted_fg)),
+                    _ => None,
+                };
+                if let Some((t, c)) = line {
+                    ui.label(RichText::new(t).font(FontId::proportional(14.0)).color(c));
+                }
+                dialog::footer(ui, |ui| {
+                    let go = button(ui, if opening { tr("Abrindo o navegador…") } else { tr("Entrar") }, true, p).clicked() && !opening;
+                    (go, button(ui, tr("Agora não"), false, p).clicked())
+                })
+            });
+        let (go, later) = shown.inner;
+        self.hits.insert("relogin_dialog".into(), shown.rect);
+        if go && let Some(t) = self.tray.as_mut() {
+            t.click("login");
+        }
+        if later || shown.close {
+            self.relogin_hidden = true;
+        }
     }
 
     // ---- home ----

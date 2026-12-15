@@ -755,6 +755,9 @@ struct App {
     company: company::Company,
     /// Room invites waiting for your yes, in the foot (invites.rs).
     invites: invites::Invites,
+    /// The agents' login dialog (panels.rs `relogin_dialog`): "Agora não" was clicked / this refusal was seen.
+    relogin_hidden: bool,
+    relogin_seen: bool,
     /// The guided onboarding after a login (onboarding.rs).
     onb: onboarding::Onboarding,
     room_menu: room_menu::RoomMenuUi,
@@ -1129,6 +1132,8 @@ impl App {
             room_menu: room_menu::RoomMenuUi::new(),
             company: Default::default(),
             invites: invites::Invites::demo().unwrap_or_default(),
+            relogin_hidden: false,
+            relogin_seen: false,
             onb: onboarding::Onboarding::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, onboarding::KEY)).unwrap_or_default()),
             signed_out,
             rail_ui: folders::RailUi::new(
@@ -5442,6 +5447,9 @@ impl App {
         let listening: Vec<&people::AgentRow> = rows.iter().filter(|r| r.listening).collect();
         let busy = agents::busy(room, &me, live_ui::now_ms());
         let (status, dot) = agents::foot(data.as_ref(), &me, busy, p);
+        // the agents' login refused (tray.rs): no Claude opens until a new login, whatever the room's list wants
+        let out = self.relogin() != crate::tray_menu::Relogin::Fine && status == i18n::tr("Abrindo o Claude Code…");
+        let status = if out { i18n::tr("desconectado · entre de novo").to_string() } else { status };
         if resp.hovered() {
             ui.painter().rect_filled(agent, radius::MD, p.sidebar_accent);
         }
@@ -5464,7 +5472,7 @@ impl App {
         let tx = tile.right() + 10.0;
         let title = if listening.len() > 1 { i18n::tr("Seus agents") } else { i18n::tr("Seu agent") };
         ui.painter().text(pos2(tx, agent.center().y - 8.0), egui::Align2::LEFT_CENTER, title, ds::body(ds::weight::REGULAR), p.foreground);
-        let sub_c = if status == i18n::tr("computador offline") { p.warning } else { p.muted_fg };
+        let sub_c = if out || status == i18n::tr("computador offline") { p.warning } else { p.muted_fg };
         ui.painter().text(pos2(tx, agent.center().y + 9.0), egui::Align2::LEFT_CENTER, &status, ds::meta(), sub_c);
         if dot.is_none() {
             // the web's "Conectar": opens the picker on its three ways in
