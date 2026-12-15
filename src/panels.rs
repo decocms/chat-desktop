@@ -667,19 +667,45 @@ impl App {
         let painter = ui.painter().clone();
         let lists = self.inbox.lists();
         let who = self.inbox.data.as_ref().map(|d| d.who.clone()).unwrap_or_default();
-        let rows = self.inbox.data.as_ref().map(|d| inbox::one_list(d, &lists)).unwrap_or_default();
+        // every row (the briefing's, and what can be open), and the ones the filter shows (what j/k walk)
+        let all = self.inbox.all_rows();
+        self.inbox.hold(&all);
+        let rows = self.inbox.shown(&all);
+        let known = self.inbox.known(&all);
         // the list's header where the tabs were: its name (the web's "Conversas" header; no count: the red number is
         // the sidebar's Caixa de entrada, the unread conversations)
         let g = painter.layout_no_wrap(tr("Caixa de entrada").into(), semibold(14.0), p.foreground);
-        let x = tabs.left() + g.size().x + 12.0;
+        let mut x = tabs.left() + g.size().x + 12.0;
         painter.galley(pos2(tabs.left(), tabs.center().y - g.size().y / 2.0), g, p.foreground);
         self.hits.insert("home_list_head".into(), tabs);
         // x's picks (web data-inbox-selection, ml-auto before ⋯): "{n} selecionados" and "Resolver selecionados". When
         // the row has no room, it does as the web's flex row: the text wraps to its longest word right after the tabs
         // and the button and ⋯ run past the column.
         let order: Vec<inbox::Card> = rows.iter().map(|r| r.card.clone()).collect();
+        self.inbox.place_cursor(&order);
         let picked = self.inbox.picked(&order);
         let mut more_x = tabs.right() - 48.0;
+        // the filter, beside the title; x's picks take its place while there are some (the row has no room for both)
+        let mut menu = false;
+        if picked.is_empty() {
+            let f = filter_menu(ui, pos2(x - 4.0, tabs.center().y), self.inbox.filter);
+            self.hits.insert("home_filter".into(), f.rect);
+            for (filter, r) in f.items {
+                self.hits.insert(format!("home_filter_{filter:?}").to_lowercase(), r);
+            }
+            menu = f.open;
+            x = f.rect.right() + 12.0;
+            if let Some(filter) = f.picked {
+                self.inbox.set_filter(filter);
+                ui.ctx().request_repaint(); // the list changes on the next frame
+            }
+        }
+        let tnow = std::time::Instant::now();
+        if self.inbox.ask_done(tnow) {
+            self.tx.send(Cmd::InboxDone).ok();
+        } else if let Some(left) = self.inbox.done_left(tnow) {
+            ui.ctx().request_repaint_after(left);
+        }
         if !picked.is_empty() {
             let b = Button::new(tr("Resolver selecionados")).variant(Variant::Ghost).size(ButtonSize::Sm);
             let bs = b.measure(ui);
@@ -714,7 +740,7 @@ impl App {
         // everything ✓ clears on Pra você's rows, not only the asks (inbox::resolve_all); n: the rows it empties
         let (everything, emptied) = inbox::resolve_all(&lists.foryou);
         let hits = &mut self.hits;
-        let all = crate::ds::menu::Dropdown::new(&mr)
+        let resolve = crate::ds::menu::Dropdown::new(&mr)
             .align(crate::ds::float::Align::End)
             .width(224.0)
             .open(std::env::var_os("DECO_HOME_MENU").is_some())
@@ -725,7 +751,7 @@ impl App {
                 item.clicked()
             })
             .unwrap_or(false);
-        if all {
+        if resolve {
             let now = std::time::Instant::now();
             if let Some(items) = self.inbox.resolve_later(everything, now) {
                 self.resolve_send(items);
@@ -734,7 +760,7 @@ impl App {
         // the keys (web HomeDesk `keys`), with nothing focused: j/k (↓/↑) move the cursor, Enter / o open its item,
         // r too (its reply comes with the workspace), e resolves the picked asks (else the cursor's), x picks an ask,
         // ? shows the hints, Esc hides them, then closes the open item
-        let keys = !self.nav.search.open && self.nav.dialog.is_none() && ui.ctx().memory(|m| m.focused().is_none());
+        let keys = !menu && !self.nav.search.open && self.nav.dialog.is_none() && ui.ctx().memory(|m| m.focused().is_none());
         if keys {
             let k = |i: &mut egui::InputState, key| i.consume_key(egui::Modifiers::NONE, key);
             let (down, up, enter, reply, e, x, esc, hint) = ui.input_mut(|i| {
@@ -765,7 +791,7 @@ impl App {
                 self.inbox.step(&order, down);
             }
             // e on nothing picked by the keyboard: the item open on the right (what you are reading is what e takes)
-            let on = self.inbox.current(&order).cloned().or_else(|| if e { self.inbox.open(&order).filter(|c| order.iter().any(|o| o.key == c.key)).cloned() } else { None });
+            let on = self.inbox.current(&order).cloned().or_else(|| if e { self.inbox.open(&known).filter(|c| known.iter().any(|o| o.key == c.key)).cloned() } else { None });
             if let Some(c) = on {
                 if (enter || reply) && c.key == inbox::YOU {
                     // the pinned "Você" with nothing of its own: your DM opens
@@ -773,7 +799,7 @@ impl App {
                     return;
                 }
                 if enter || reply {
-                    self.inbox.choose(&order, &c.key);
+                    self.inbox.choose(&known, &c.key);
                     self.inbox.ring = true;
                 }
                 // r: its thread's composer takes the keyboard (web focusComposer)
@@ -789,14 +815,13 @@ impl App {
                 }
             }
         }
-        let open = self.inbox.open(&order).cloned();
-        self.inbox.keep(open.as_ref(), &order);
+        let open = self.inbox.open(&known).cloned();
+        self.inbox.keep(open.as_ref(), &known);
         let now = crate::live_ui::now_ms() as f64;
-        let tnow = std::time::Instant::now();
         // the briefing first (nothing open): what its buttons and names point at lights its row in the list below
         let mut brief: Option<inbox::Card> = None;
         if open.is_none() && self.inbox.data.is_some() && right.width() > 200.0 {
-            brief = self.briefing(ui, right, &rows, p);
+            brief = self.briefing(ui, right, &all, p);
         } else {
             self.inbox.light = None;
         }
@@ -806,7 +831,7 @@ impl App {
         let mut picked: Option<inbox::Card> = None;
         let mut leave: Option<inbox::Card> = None;
         let mut check: Option<inbox::Card> = None;
-        egui::ScrollArea::vertical().id_salt("home_scroll").auto_shrink(false).show(&mut lui, |ui| {
+        egui::ScrollArea::vertical().id_salt(("home_scroll", self.inbox.filter)).auto_shrink(false).show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             if self.inbox.failed {
                 notice_line(ui, tr("Não deu pra resolver agora. Tente de novo."), p);
@@ -819,14 +844,7 @@ impl App {
                 return;
             }
             if self.inbox.data.is_none() {
-                // loading (web data-inbox-loading): four rows of bars
-                for i in 0..4 {
-                    let (r, _) = ui.allocate_exact_size(vec2(list.width(), 62.0), Sense::hover());
-                    let bar = |x: f32, y: f32, w: f32| egui::Rect::from_min_size(pos2(r.left() + x, r.top() + y), vec2(w, 14.0));
-                    ui.painter().circle_filled(pos2(r.left() + 26.0, r.top() + 20.0), 12.0, p.muted);
-                    ui.painter().rect_filled(bar(52.0, 13.0, (r.width() - 64.0) * 0.4), 4.0, p.muted);
-                    ui.painter().rect_filled(bar(52.0, 35.0, (r.width() - 64.0) * if i % 2 == 1 { 0.75 } else { 0.92 }), 4.0, p.muted);
-                }
+                loading_rows(ui, list.width(), p);
                 return;
             }
             let mut section = None;
@@ -863,6 +881,28 @@ impl App {
                     CardHit::None => {}
                 }
             }
+            let filter = self.inbox.filter;
+            if filter == inbox::Filter::Done && self.inbox.done_threads.is_none() {
+                if self.inbox.done_error.is_none() {
+                    loading_rows(ui, list.width(), p);
+                    return;
+                }
+                notice_line(ui, tr("Não foi possível carregar as concluídas."), p);
+                if button(ui, tr("Tentar de novo"), false, p).clicked() {
+                    self.inbox.retry_done();
+                }
+                return;
+            }
+            if rows.iter().all(|r| r.section == inbox::Section::Pinned && !(filter == inbox::Filter::Pending && inbox::waits_on_you(r))) {
+                empty_list(ui, filter, p);
+            } else if filter == inbox::Filter::Done && self.inbox.done_threads.as_ref().is_some_and(|d| d.len() >= inbox::DONE_MAX) {
+                // the server gives no more than these
+                notice_line(ui, &trf("As {n} concluídas mais recentes", &[("n", &inbox::DONE_MAX.to_string())]), p);
+            }
+            // (Pending needs no other page: the first one has every thread that waits on you, whatever its age)
+            if filter != inbox::Filter::All {
+                return;
+            }
             // more threads on the server: the list's foot (a loading row) asks for the next page as it comes into view
             // (web ThreadInbox `nearEnd` → inbox.ts loadMore), once per cursor
             if let Some(next) = self.inbox.data.as_ref().and_then(|d| d.next.clone()) {
@@ -890,7 +930,7 @@ impl App {
                 self.open_card(&c);
                 return;
             }
-            self.inbox.choose(&order, &c.key);
+            self.inbox.choose(&known, &c.key);
         }
         // the right: the item open (the briefing, drawn above, when nothing is)
         if right.width() > 200.0 {
@@ -967,7 +1007,7 @@ impl App {
         let ctx = b::context(&reqs, crate::live_ui::now_ms() as f64, hour, date.weekday().num_days_from_sunday());
         let title = b::title(&ctx, en, b::local_day(date));
         let summary: Vec<b::Sentence> = if requests.is_empty() {
-            vec![vec![b::Part { text: tr("Nada te esperando. O que anda sem você continua na lista.").into(), key: None }]]
+            vec![vec![b::Part { text: tr("Nada te esperando. O que anda sem você fica em Todas.").into(), key: None }]]
         } else {
             let items: Vec<b::Item> = requests
                 .iter()
@@ -1493,10 +1533,9 @@ impl App {
         }
     }
 
-    /// The Inbox's one list, in its order (inbox::rows): the cards j/k, ✓ and the open item walk.
+    /// The Inbox's one list as its filter shows it, in its order: the cards j/k and ✓ walk.
     pub(crate) fn inbox_order(&self) -> Vec<inbox::Card> {
-        let lists = self.inbox.lists();
-        self.inbox.data.as_ref().map(|d| inbox::one_list(d, &lists)).unwrap_or_default().into_iter().map(|r| r.card).collect()
+        self.inbox.shown(&self.inbox.all_rows()).into_iter().map(|r| r.card).collect()
     }
 
     /// Aprovar / Reprovar / a choice on `c`: its room command, once while on its way.
@@ -2781,6 +2820,90 @@ enum CardHit {
 }
 
 /// A quiet line at the top of the home's list (web ErrorState compact).
+/// What the Inbox's filter drew, and the option picked.
+struct FilterMenu {
+    rect: egui::Rect,
+    items: Vec<(inbox::Filter, egui::Rect)>,
+    /// Open this frame (as it closes too): its keys are not the list's.
+    open: bool,
+    picked: Option<inbox::Filter>,
+}
+
+/// The Inbox's filter: one button with the current option and a chevron, its left middle at `at`; it opens the DS
+/// dropdown with each option, the current one checked.
+fn filter_menu(ui: &mut egui::Ui, at: egui::Pos2, current: inbox::Filter) -> FilterMenu {
+    let id = egui::Id::new("home_filter");
+    let ctx = ui.ctx().clone();
+    let held = std::env::var("DECO_INBOX_FILTER").is_ok_and(|v| v == "menu");
+    let was = crate::ds::menu::is_open(&ctx, id) || held;
+    let b = Button::new(current.label()).variant(Variant::Outline).size(ButtonSize::Sm).trailing(Icon::ChevronDown).selected(was);
+    let size = b.measure(ui);
+    let drawn = ui.put(egui::Rect::from_min_size(pos2(at.x, at.y - size.y / 2.0), size), b);
+    let trigger = ui.interact(drawn.rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).union(drawn);
+    let mut items = vec![];
+    let picked = crate::ds::menu::Dropdown::new(&trigger)
+        .min_width(160.0)
+        .open(held)
+        .show(|m| {
+            let mut picked = None;
+            for f in inbox::Filter::EACH {
+                let r = m.item(Item::new(f.label()).checked(f == current));
+                items.push((f, r.rect));
+                if r.clicked() {
+                    picked = Some(f);
+                }
+            }
+            picked
+        })
+        .flatten();
+    let open = was || crate::ds::menu::is_open(&ctx, id);
+    if open {
+        // opened from the keyboard, the button would keep the focus: Enter would close the menu, not choose, and j/k
+        // would stay off after it
+        ctx.memory_mut(|m| {
+            if let Some(f) = m.focused() {
+                m.surrender_focus(f);
+            }
+        });
+    }
+    FilterMenu { rect: trigger.rect, items, open, picked }
+}
+
+/// The list with nothing under "Você": what the filter means, and where the rest is.
+fn empty_list(ui: &mut egui::Ui, filter: inbox::Filter, p: &Palette) {
+    let (title, body) = match filter {
+        inbox::Filter::Pending => (tr("Tudo em dia"), tr("Nada espera você agora. As outras conversas ficam em Todas.")),
+        inbox::Filter::All => (tr("Nenhuma conversa por aqui"), tr("Se chegar algo, aparece aqui.")),
+        inbox::Filter::Done => (tr("Nada concluído ainda"), tr("As threads que você concluir aparecem aqui.")),
+    };
+    let w = ui.available_width();
+    let wrap = (w - 64.0).max(80.0);
+    let centred = |text: &str, font: FontId, color: Color32| {
+        let mut job = egui::text::LayoutJob::simple(text.to_string(), font, color, wrap);
+        job.halign = egui::Align::Center;
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let (tg, bg) = (centred(title, semibold(14.0), p.foreground), centred(body, FontId::proportional(13.0), p.muted_fg));
+    let (r, _) = ui.allocate_exact_size(vec2(w, 40.0 + 24.0 + 12.0 + tg.size().y + 4.0 + bg.size().y + 16.0), Sense::hover());
+    let mut y = r.top() + 40.0;
+    icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.center().x, y + 12.0), Vec2::splat(24.0)), Icon::CircleCheck, 24.0, p.muted_fg);
+    y += 36.0;
+    let th = tg.size().y;
+    ui.painter().galley(pos2(r.center().x, y), tg, p.foreground);
+    ui.painter().galley(pos2(r.center().x, y + th + 4.0), bg, p.muted_fg);
+}
+
+/// Loading (web data-inbox-loading): four rows of bars.
+fn loading_rows(ui: &mut egui::Ui, width: f32, p: &Palette) {
+    for i in 0..4 {
+        let (r, _) = ui.allocate_exact_size(vec2(width, 62.0), Sense::hover());
+        let bar = |x: f32, y: f32, w: f32| egui::Rect::from_min_size(pos2(r.left() + x, r.top() + y), vec2(w, 14.0));
+        ui.painter().circle_filled(pos2(r.left() + 26.0, r.top() + 20.0), 12.0, p.muted);
+        ui.painter().rect_filled(bar(52.0, 13.0, (r.width() - 64.0) * 0.4), 4.0, p.muted);
+        ui.painter().rect_filled(bar(52.0, 35.0, (r.width() - 64.0) * if i % 2 == 1 { 0.75 } else { 0.92 }), 4.0, p.muted);
+    }
+}
+
 fn notice_line(ui: &mut egui::Ui, text: &str, p: &Palette) {
     ui.add_space(4.0);
     ui.label(RichText::new(text).size(14.0).color(p.muted_fg));
@@ -2897,6 +3020,93 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// One frame of the Inbox's filter; the texts painted and what it gave back.
+    fn filter_frame(ctx: &egui::Context, current: inbox::Filter, events: Vec<egui::Event>) -> (FilterMenu, Vec<String>) {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))), events, ..Default::default() };
+        let mut got = None;
+        let mut out = ctx.run_ui(input, |ui| got = Some(filter_menu(ui, pos2(100.0, 50.0), current)));
+        out.textures_delta.clear();
+        (got.unwrap(), texts(&out.shapes).into_iter().map(|t| t.0).collect())
+    }
+
+    fn press(key: egui::Key) -> Vec<egui::Event> {
+        [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }).to_vec()
+    }
+
+    fn click(at: egui::Pos2) -> [Vec<egui::Event>; 3] {
+        let b = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        [vec![egui::Event::PointerMoved(at)], vec![b(true)], vec![b(false)]]
+    }
+
+    /// Bia: one control, its current option on it; a click lists the three, picking one is the choice.
+    #[test]
+    fn the_inbox_filter_is_one_dropdown() {
+        use inbox::Filter;
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let (f, texts) = filter_frame(&ctx, Filter::Pending, vec![]);
+        assert_eq!(texts, [Filter::Pending.label()], "closed: only the current option");
+        assert!(!f.open && f.items.is_empty() && f.picked.is_none());
+        for e in click(f.rect.center()) {
+            filter_frame(&ctx, Filter::Pending, e);
+        }
+        let (f, texts) = filter_frame(&ctx, Filter::Pending, vec![]);
+        assert!(f.open);
+        assert_eq!(f.items.iter().map(|i| i.0).collect::<Vec<_>>(), Filter::EACH);
+        for o in Filter::EACH {
+            assert!(texts.iter().any(|t| t == o.label()), "{o:?} listed: {texts:?}");
+        }
+        // Concluídas clicked: picked once, and it closes
+        let at = f.items[2].1.center();
+        let picked: Vec<Filter> = click(at).into_iter().filter_map(|e| filter_frame(&ctx, Filter::Pending, e).0.picked).collect();
+        assert_eq!(picked, [Filter::Done]);
+        let (f, _) = filter_frame(&ctx, Filter::Done, vec![]);
+        assert!(!f.open && f.items.is_empty());
+    }
+
+    /// From the keyboard: Tab to it, Enter opens, ↓ and Enter choose, and the list has its keys back; Esc only closes.
+    #[test]
+    fn the_inbox_filter_works_from_the_keyboard() {
+        use inbox::Filter;
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let open = |ctx: &egui::Context| {
+            filter_frame(ctx, Filter::Pending, vec![]);
+            filter_frame(ctx, Filter::Pending, press(egui::Key::Tab));
+            filter_frame(ctx, Filter::Pending, vec![]);
+            assert!(filter_frame(ctx, Filter::Pending, press(egui::Key::Enter)).0.open);
+            assert!(filter_frame(ctx, Filter::Pending, vec![]).0.open);
+        };
+        open(&ctx);
+        filter_frame(&ctx, Filter::Pending, press(egui::Key::ArrowDown));
+        filter_frame(&ctx, Filter::Pending, press(egui::Key::ArrowDown));
+        let (f, _) = filter_frame(&ctx, Filter::Pending, press(egui::Key::Enter));
+        assert_eq!(f.picked, Some(Filter::All));
+        assert!(f.open, "the Enter that chose is the menu's, not the list's");
+        assert!(!filter_frame(&ctx, Filter::All, vec![]).0.open);
+        assert_eq!(ctx.memory(|m| m.focused()), None, "j/k walk the list again");
+        open(&ctx);
+        let (f, _) = filter_frame(&ctx, Filter::Pending, press(egui::Key::Escape));
+        assert!(f.picked.is_none() && f.open, "this Esc is the menu's: it does not close the conversation");
+        assert!(!filter_frame(&ctx, Filter::Pending, vec![]).0.open);
+    }
+
+    #[test]
+    fn an_empty_list_says_what_the_filter_means() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let drawn = |f: inbox::Filter| {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                ui.set_max_width(400.0);
+                empty_list(ui, f, &crate::theme::LIGHT);
+            });
+            out.textures_delta.clear();
+            texts(&out.shapes).into_iter().map(|t| t.0).collect::<Vec<_>>().join("|")
+        };
+        assert!(drawn(inbox::Filter::Pending).contains(tr("Tudo em dia")));
+        assert!(drawn(inbox::Filter::Done).contains(tr("Nada concluído ainda")));
     }
 
     /// Draws the home's foot as App::home does, from a core menu (bench/fake-core.sh's frame).
