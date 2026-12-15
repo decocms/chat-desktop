@@ -853,6 +853,7 @@ impl App {
         // Precisa de você (WaitsForYou): one line per item, the most urgent kind first
         ui.label(egui::RichText::new(tr("Precisa de você")).font(crate::ds::body(crate::ds::weight::SEMIBOLD)).color(p.foreground));
         ui.add_space(8.0);
+        let waits = self.waits.clone();
         let items = waits_by_action(&waits);
         if items.is_empty() {
             ui.label(egui::RichText::new(tr("Nada espera você agora.")).color(p.muted_fg));
