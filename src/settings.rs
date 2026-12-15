@@ -922,23 +922,33 @@ fn row(ui: &mut Ui, p: &Palette, divide: bool, right_w: f32, left: impl FnOnce(&
     if divide {
         divider(ui, p);
     }
+    let key = ui.next_auto_id().with("settings_row");
     Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
-        let w = ui.available_width();
-        ui.horizontal(|ui| {
-            ui.set_min_height(32.0);
-            let lw = if right_w > 0.0 { (w - right_w - 16.0).max(120.0) } else { w };
-            ui.allocate_ui_with_layout(vec2(lw, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(lw);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                left(ui);
-            });
-            if right_w > 0.0 {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    right(ui);
-                });
-            }
-        });
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let (top, w) = (ui.cursor().min, ui.available_width());
+        if right_w <= 0.0 {
+            ui.set_width(w);
+            left(ui);
+            return;
+        }
+        // the web's items-center: both sides centred on one line as tall as the left (its height from the last
+        // frame) or 32, the right drawn right to left
+        let lw = (w - right_w - 16.0).max(120.0);
+        let was: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(0.0);
+        let h = was.max(32.0);
+        let pad = (h - was) / 2.0;
+        let mut l = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(top, vec2(lw, h))).layout(Layout::top_down(Align::Min)));
+        l.add_space(pad);
+        left(&mut l);
+        let now = l.min_rect().height() - pad;
+        let mut r = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(pos2(top.x + lw, top.y), vec2(w - lw, h))).layout(Layout::right_to_left(Align::Center)));
+        r.spacing_mut().item_spacing.x = 8.0;
+        right(&mut r);
+        if (now - was).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(key, now));
+            ui.ctx().request_repaint();
+        }
+        ui.advance_cursor_after_rect(egui::Rect::from_min_size(top, vec2(w, now.max(32.0))));
     });
 }
 
