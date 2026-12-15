@@ -650,18 +650,25 @@ In this repo:
   plus the desktop's "Pedir acesso no navegador"; both have "suas salas" (the home).
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): a room's main thread shows no name (web `mainNoName`: the room's name is in the sidebar's top row); a thread
   ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill, 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
-  one icon button (layout-right, hit `doc_toggle`, "Abrir painel" / "Fechar painel", ⌥⌘B in its tooltip) that opens
-  or closes the room side panel. No row of pane buttons (Rafael, Dec 2026; web counterpart decocms/chat
-  feat/room-side-panel). The browser tab (while the agent browser is open), the call and a file's chip stay in the bar.
-- Room side panel (main.rs `side_card`, `panel_strip`, `Pane`, `panel_tabs`): with no pane open, a compact card on the
-  chat's right (`SIDE_CARD_W` 184) lists every pane, icon + label, all visible: Doc (d/n), Equipe, Arquivos, Apps,
-  Lembretes (a DM or a group: Arquivos, Apps, Lembretes). A row opens its pane. When the chat would get narrower than
-  `CHAT_MIN` the card is not drawn (the top bar's button still opens the panel). With a pane open, the panel starts
-  with a tab strip (44 pt, `tab_button`s): the pane opened, Equipe always in a room (Rafael), the panes added with +
-  (a dropdown of the panes not yet tabs), then × "Fechar painel" (back to the card). Labels while they fit, else icons
-  with their label as tooltip. A row and its tab share a hit (`doc_button`, `people_button`, `files_button`,
-  `apps_button`, `reminders_button`), so the probes open a pane from either. `DECO_DOC=0` draws the card
-  (screenshots). Tests: `the_side_panel_tabs`, `the_side_card_lists_every_pane`.
+  then, right-aligned, the open panes as chips and the panel button: `[Doc ×] [Equipe ×] [+] [◫]` (Rafael's mockups,
+  Dec 2026; web counterpart decocms/chat feat/room-side-panel). No row of pane buttons. ◫ (layout-right, hit
+  `doc_toggle`, "Abrir painel" / "Fechar painel", ⌥⌘B in its tooltip) opens or closes the right panel; while it is
+  closed the bar has only ◫. A room's search ("Buscar em <sala>", the DM's field `convo_search_field` 104 pt wider, the
+  same Search pane) is on the bar's left, after the thread's title; a DM's stays at the bar's end. The browser tab
+  (while the agent browser is open), the call and a file's chip stay in the bar.
+- Room side panel (main.rs `side_card`, `Pane`, `pane_chips`, `close_chip`, `open_chip`): with no pane open, a card on
+  the chat's right (`SIDE_CARD_W` 184) has a muted heading "Abrir nesta sala" ("Open in this room") and every pane, icon
+  + label: Doc (d/n), Equipe, Arquivos, Apps, Lembretes (a DM or a group: Arquivos, Apps, Lembretes). A row opens its
+  pane and makes the chips that pane, then Equipe (`opened_from_card`). With the panel open, each open pane is a chip
+  in the top bar (the one on screen on `accent`, the others plain, accent on hover): a click shows it, its × closes
+  only that chip (the one on screen gives way to its left neighbour, else the first; the last one closes the panel
+  and the card comes back). + lists the panes not yet chips; a pick adds that one and shows it. The panel has no tab
+  row and no × of its own: it starts with the pane's own header. The chips stay in memory while you switch rooms. When
+  the chat would get narrower than `CHAT_MIN` the card is not drawn (◫ still opens the panel). Obvious before clean
+  (decocms/chat rule 14): Doc and Equipe are always visible on the card or as chips, never only inside a menu. A row
+  and its chip share a hit (`doc_button`, `people_button`, `files_button`, `apps_button`, `reminders_button`; the ×
+  `<hit>_close`, + `panel_add`, its rows `add_<hit>`). Screenshots: `DECO_DOC=0` (the card), `DECO_PANEL_ADD=1` (+ held
+  open). Tests: `the_open_panes_are_chips`, `closing_a_chip`, `the_side_card_lists_every_pane`.
 - Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
   não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from
   `/api/books/<id>/agents` `callable`), then you (photo, full name from /api/me, Online / Reconectando… / Offline).

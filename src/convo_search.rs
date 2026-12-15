@@ -9,6 +9,7 @@
 //! (jump.rs). Esc and × clear the search; Backspace in an empty field takes the person out. The search belongs to its
 //! conversation: another room starts without it. A room's words come from its sidebar's search field (main.rs): typing
 //! there opens the same Search pane, whose top row holds the person filter ("Filtrar por pessoa", the chip with ×).
+//! A room also has this field on its top bar's left ("Buscar em <sala>", 104 pt wider; Rafael's mockups, Dec 2026).
 
 use crate::App;
 use crate::api::Message;
@@ -369,7 +370,9 @@ impl App {
         let room = self.room_id.clone().unwrap_or_default();
         let f = self.csearch.of(&room);
         let focused = ctx.memory(|m| m.has_focus(egui::Id::new(FIELD_ID)));
-        ctx.animate_value_with_time(egui::Id::new((FIELD_ID, "w")), field_width(focused, !f.person.is_empty()), 0.15) + 8.0
+        // a room's field, on its bar's left, has room for "Buscar em <sala>" (Rafael's mockups: about 320)
+        let extra = if self.is_conversation(&room) { 0.0 } else { 104.0 };
+        ctx.animate_value_with_time(egui::Id::new((FIELD_ID, "w")), field_width(focused, !f.person.is_empty()) + extra, 0.15) + 8.0
     }
 
     /// The search changed: kept for this conversation, and the Search pane opened or given back (pane_step).
@@ -498,7 +501,13 @@ impl App {
         }
         let mut fui = ui.new_child(egui::UiBuilder::new().id_salt("convo_search_text").max_rect(text_r).layout(egui::Layout::left_to_right(egui::Align::Center)));
         fui.visuals_mut().weak_text_color = Some(p.muted_fg);
-        let hint = if f.person.is_empty() { tr("Buscar na conversa") } else { tr("Buscar palavras") };
+        let room_title = self.room.as_ref().filter(|r| r.room_id == room).map(|r| r.title.clone()).unwrap_or_default();
+        let hint = match (f.person.is_empty(), self.is_conversation(&room) || room_title.is_empty()) {
+            (false, _) => tr("Buscar palavras").to_string(),
+            (true, true) => tr("Buscar na conversa").to_string(),
+            // a room's field, on its bar's left (Rafael's mockups)
+            (true, false) => trf("Buscar em {room}", &[("room", &room_title)]),
+        };
         let edit = fui.add(
             egui::TextEdit::singleline(&mut next.text)
                 .id(id)
