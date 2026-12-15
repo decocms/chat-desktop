@@ -581,6 +581,16 @@ impl Composer {
         parts.join("\n\n")
     }
 
+    /// Another thread's unsent draft text (web composer/drafts.ts `unsent`): the Inbox's row shows it. Not the open
+    /// one's (its composer is in view).
+    pub fn unsent(&self, room: &str, thread: &str) -> Option<&str> {
+        let key = format!("{room}:{thread}");
+        if key == self.key {
+            return None;
+        }
+        self.drafts.get(&key).map(|d| d.text.trim()).filter(|t| !t.is_empty())
+    }
+
     /// The open room/thread's key ("room:thread").
     pub fn open_key(&self) -> &str {
         &self.key
