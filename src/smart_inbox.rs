@@ -558,7 +558,7 @@ impl App {
         let current = self.room_id.clone();
         let all = self.todas_count(current.as_deref());
         let labels = [(tr("Pra você"), all), (tr("DMs"), 0)];
-        let width = |label: &str| ui.painter().layout_no_wrap(label.into(), sidebar_tab_font(), p.foreground).size().x + 20.0;
+        let width = |label: &str| ui.painter().layout_no_wrap(label.into(), sidebar_tab_font(), p.foreground).size().x + 16.0;
         let badge = if all == 0 { 0.0 } else { 4.0 + crate::ds::badge::measure(ui.painter(), &crate::ds::badge::label(all), crate::ds::badge::SIZE) };
         let first = width(labels[0].0) + badge;
         let natural = first + width(labels[1].0) + 6.0;
