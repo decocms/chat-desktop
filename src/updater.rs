@@ -588,7 +588,7 @@ pub fn msi_script(pid: u32, msi: &Path, exe: &Path) -> String {
     let exe_s = exe.display().to_string();
     let hc = PathBuf::from(format!("{}hc.exe", exe_s.rfind(['\\', '/']).map_or("", |i| &exe_s[..=i])));
     format!(
-        "Wait-Process -Id {pid} -Timeout 30 -ErrorAction SilentlyContinue; $p = Start-Process msiexec -ArgumentList '/i','\"{}\"','/passive','/norestart' -Wait -PassThru; if ($p.ExitCode -eq 0) {{ Remove-Item -LiteralPath '{}' -ErrorAction SilentlyContinue; $hc = '{}'; if (Get-Process -Name hc -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq $hc }}) {{ $r = Start-Process -FilePath $hc -ArgumentList 'server','restart' -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue; if ($r -and -not $r.WaitForExit(20000)) {{ $r.Kill() }} }} }}; Start-Process -FilePath '{}' -ArgumentList '--updated'",
+        "Wait-Process -Id {pid} -Timeout 30 -ErrorAction SilentlyContinue; $p = Start-Process msiexec -ArgumentList '/i','\"{}\"','/passive','/norestart' -Wait -PassThru; if ($p.ExitCode -in 0,3010) {{ Remove-Item -LiteralPath '{}' -ErrorAction SilentlyContinue; $hc = '{}'; if (Get-Process -Name hc -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq $hc }}) {{ $r = Start-Process -FilePath $hc -ArgumentList 'server','restart' -WindowStyle Hidden -PassThru -ErrorAction SilentlyContinue; if ($r -and -not $r.WaitForExit(20000)) {{ $r.Kill() }} }} }}; Start-Process -FilePath '{}' -ArgumentList '--updated'",
         q(msi),
         q(msi),
         q(hc.as_path()),
@@ -1021,6 +1021,7 @@ mod tests {
         let s = msi_script(42, Path::new(r"C:\Users\ana\AppData\Local\deco-chat-desktop\update\deco.chat.msi"), Path::new(r"C:\Program Files\deco.chat\deco-chat-desktop.exe"));
         assert!(s.starts_with("Wait-Process -Id 42"), "{s}");
         assert!(s.contains("'/passive','/norestart'") && s.ends_with("-ArgumentList '--updated'"), "{s}");
+        assert!(s.contains("ExitCode -in 0,3010"), "3010 (installed, reboot pending) is a success: {s}");
         let hc = s.find(r"$hc = 'C:\Program Files\deco.chat\hc.exe'").expect(&s);
         assert!(s.contains("-ArgumentList 'server','restart'") && hc < s.find("Start-Process -FilePath 'C:").unwrap(), "hc restarts before the app opens: {s}");
     }
