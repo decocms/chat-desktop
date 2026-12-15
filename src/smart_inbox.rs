@@ -736,10 +736,8 @@ impl App {
     /// "Seus agents" (web SmartAgents): Agents | Uso e ritmo. Drawn over the window while open (panels.rs overlays).
     pub(crate) fn smart_agents_modal(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(tab) = self.smart.modal else { return };
-        let Some(room) = self.room_id.clone().filter(|r| is_id(r)) else {
-            self.smart.modal = None;
-            return;
-        };
+        // only over the Inbox room (asked before it opened, as DECO_SMART=agents does: it shows once the room is open)
+        let Some(room) = self.room_id.clone().filter(|r| is_id(r) && !self.nav.home) else { return };
         let me = self.me.clone();
         let data = self.nav.agents.as_ref().filter(|(r, _)| *r == room).map(|(_, v)| v.clone()).unwrap_or(Value::Null);
         let en = crate::i18n::english();
