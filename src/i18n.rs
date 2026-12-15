@@ -729,6 +729,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Pronto. Pode voltar pro app.", "Done. You can go back to the app."),
     ("Pode fechar esta aba.", "You can close this tab."),
     ("Copiar link", "Copy link"),
+    ("Copiar link do app", "Copy app link"),
     ("Tente de novo pelo app.", "Try again from the app."),
     ("Login cancelado.", "Sign-in cancelled."),
     ("Resposta inválida.", "Invalid response."),

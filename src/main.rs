@@ -5078,7 +5078,8 @@ impl App {
                             PinTarget::None => None,
                         };
                         let link = match &target {
-                            PinTarget::Link(url) => Some(url.clone()),
+                            PinTarget::Link(_) => Some("Copiar link"),
+                            PinTarget::App(..) => Some("Copiar link do app"),
                             _ => None,
                         };
                         let mut copy = false;
@@ -5086,8 +5087,8 @@ impl App {
                             if let Some(label) = open_label {
                                 open |= m.item(ds::menu::Item::new(label).icon(Icon::Expand)).clicked();
                             }
-                            if link.is_some() {
-                                copy = m.item(ds::menu::Item::new(i18n::tr("Copiar link")).icon(Icon::Link)).clicked();
+                            if let Some(label) = link {
+                                copy = m.item(ds::menu::Item::new(i18n::tr(label)).icon(Icon::Link)).clicked();
                             }
                             if open_label.is_some() {
                                 m.separator();
@@ -5098,9 +5099,10 @@ impl App {
                                 unpin = pin["id"].as_str().map(String::from);
                             }
                         });
-                        if let (true, Some(url)) = (copy, &link) {
-                            let ok = arboard::Clipboard::new().and_then(|mut c| c.set_text(url.clone())).is_ok();
-                            self.say(i18n::tr(if ok { "Link copiado" } else { "Não consegui copiar o link." }));
+                        match &target {
+                            PinTarget::Link(url) if copy => _ = self.copy_url(url.clone()),
+                            PinTarget::App(conn, tool) if copy => _ = self.copy_app_link(&room.room_id, conn.as_deref(), tool),
+                            _ => {}
                         }
                         if open {
                             match target {
@@ -6102,6 +6104,20 @@ impl App {
                             self.hits.insert("app_full".into(), r.rect);
                             if r.clicked() {
                                 self.nav.full = !self.nav.full;
+                            }
+                            // the app's link, for someone in the room (beside the chat and in full screen)
+                            let app = self.app.as_ref().map(|a| (a.generation, a.bridge.conn.clone(), a.name.clone()));
+                            if let (Some((g, conn, tool)), Some(room)) = (app, self.room_id.clone()) {
+                                // the button answers too: in full screen the app's webview draws over the foot's pill
+                                let (key, now) = (egui::Id::new("app_link_copied"), ui.input(|i| i.time));
+                                let copied = ui.data(|d| d.get_temp::<(u64, f64)>(key)).is_some_and(|(of, at)| of == g && now - at < 1.5);
+                                let (icon, tip) = if copied { (Icon::Check, "Link copiado") } else { (Icon::Link, "Copiar link do app") };
+                                let r = icon_button(ui, icon, p, i18n::tr(tip));
+                                self.hits.insert("app_link".into(), r.rect);
+                                if r.clicked() && self.copy_app_link(&room, conn.as_deref(), &tool) {
+                                    ui.data_mut(|d| d.insert_temp(key, (g, now)));
+                                    ui.ctx().request_repaint_after(Duration::from_millis(1550));
+                                }
                             }
                         });
                     });

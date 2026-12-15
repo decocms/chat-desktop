@@ -46,6 +46,15 @@ fn app_of(hash: &str) -> Option<(String, Option<String>)> {
     (name(conn) && tool.is_none_or(name)).then(|| (conn.to_string(), tool.map(String::from)))
 }
 
+/// The link to an app of `room` (`conn` None: the room's own `apps/<tool>.html`), as the web's appRouteHash writes it
+/// and `route` reads it back: `<origin>/b/<room>#app:<connection>/<tool>`. None: a name the web's router refuses. No
+/// arguments (`?a=b`): the desktop opens apps without them.
+pub fn app_link(origin: &str, room: &str, conn: Option<&str>, tool: &str) -> Option<String> {
+    let app = format!("{}/{tool}", conn.unwrap_or("room"));
+    crate::apps::pin_app(&app)?; // the web's appConnection and appTool rules
+    Some(format!("{}/b/{}#app:{app}", origin.trim_end_matches('/'), crate::person::url_encode(room)))
+}
+
 fn word(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
@@ -127,6 +136,22 @@ mod tests {
         assert_eq!(room("/b/abc123#app:room/topbar").app, Some(("room".into(), Some("topbar".into()))));
         assert_eq!(room("/b/abc123#app:c1").app, Some(("c1".into(), None)));
         assert_eq!(room("/b/abc123#app:room/../x").app, None);
+    }
+
+    #[test]
+    fn a_copied_app_link_opens_the_same_app() {
+        let link = app_link("https://chat.decocms.com/", "e557920a4fe6", None, "sales_board-2.0").unwrap();
+        assert_eq!(link, "https://chat.decocms.com/b/e557920a4fe6#app:room/sales_board-2.0");
+        let app = |c: &str, t: &str| Target { room: "e557920a4fe6".into(), thread: Some("main".into()), app: Some((c.into(), Some(t.into()))), ..Default::default() };
+        assert_eq!(room(&link), app("room", "sales_board-2.0"));
+        // a click asks applinks.rs first: it must leave this link to `route`, or only the room would open
+        assert_eq!(crate::applinks::parse_at(&link, O), None);
+        // a connection's app, by its id
+        assert_eq!(room(&app_link(O, "e557920a4fe6", Some("0a1b2c3d4e5f"), "list").unwrap()), app("0a1b2c3d4e5f", "list"));
+        // what the web's router refuses is not a link
+        for (conn, tool) in [(None, ""), (None, "a b"), (None, "a/b"), (Some("other"), "list")] {
+            assert_eq!(app_link(O, "e557920a4fe6", conn, tool), None, "{conn:?} {tool}");
+        }
     }
 
     #[test]
