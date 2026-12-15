@@ -879,6 +879,9 @@ struct App {
     doc_dragged: bool,
     /// The pane a room opens on is People, not the doc (web restingPane): the last of the two you chose.
     resting_people: bool,
+    /// The room side panel's tabs (Rafael, Dec 2026): the pane opened from the card, then the ones added with +. Equipe
+    /// is always one of them in a room (`panel_tabs`).
+    pane_tabs: Vec<Pane>,
     /// (pointer x, width) when the drag started: the edge follows the pointer, as on the web.
     resize_from: Option<(f32, f32)>,
     /// Message list scroll offset, for the bench's scroll check.
@@ -1203,6 +1206,7 @@ impl App {
             doc_w: saved_doc_w.unwrap_or(0.0),
             doc_dragged: saved_doc_w.is_some(),
             resting_people,
+            pane_tabs: Vec::new(),
             resize_from: None,
             msg_scroll: 0.0,
             msg_content_h: 0.0,
@@ -2622,47 +2626,119 @@ fn tab_width(ui: &egui::Ui, label: &str, count: Option<String>) -> f32 {
     12.0 + 16.0 + 8.0 + g.size().x + n.as_ref().map_or(0.0, |n| 8.0 + n.size().x) + 12.0
 }
 
-/// The top bar's buttons, left to right, with the web's icons (documents/paneIcons.ts); None = Doc. Not Fixados (the
-/// sidebar's Fixados adds, opens and unpins) nor Decisões (the doc bar's ⋯ opens them inside the Doc pane: Gui, Dec 2026).
-fn bar_buttons() -> [(Option<panels::Side>, Icon, &'static str, &'static str); 5] {
-    [
-        (None, Icon::Doc, "Doc", "doc_toggle"),
-        (Some(panels::Side::People), Icon::Users, i18n::tr("Equipe"), "people_button"),
-        (Some(panels::Side::Files), Icon::Paperclip, i18n::tr("Arquivos"), "files_button"),
-        (Some(panels::Side::Apps), Icon::Poll, "Apps", "apps_button"),
-        (Some(panels::Side::Reminders), Icon::Clock, i18n::tr("Lembretes"), "reminders_button"),
-    ]
+/// A pane of the room side panel (Rafael, Dec 2026, web counterpart decocms/chat feat/room-side-panel): what the card
+/// beside the chat lists when no pane is open, and what the panel's tabs and its + show when one is. The web's icons
+/// (documents/paneIcons.ts). Not Fixados (the sidebar's Fixados has them) nor Decisões (the doc bar's ⋯, Gui, Dec 2026).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pane {
+    Doc,
+    People,
+    Files,
+    Apps,
+    Reminders,
 }
 
-/// The thread title's width before the bar's buttons give up their labels, then their places.
-const TITLE_MIN: f32 = 160.0;
+impl Pane {
+    /// Every pane, in the card's order (the old top bar's).
+    const ALL: [Pane; 5] = [Pane::Doc, Pane::People, Pane::Files, Pane::Apps, Pane::Reminders];
 
-/// How a top bar button shows (fit_bar).
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Fit {
-    Label,
-    Icon,
-    More,
+    /// The side pane it opens; None = the Doc.
+    fn side(self) -> Option<panels::Side> {
+        match self {
+            Pane::Doc => None,
+            Pane::People => Some(panels::Side::People),
+            Pane::Files => Some(panels::Side::Files),
+            Pane::Apps => Some(panels::Side::Apps),
+            Pane::Reminders => Some(panels::Side::Reminders),
+        }
+    }
+
+    /// The pane a side shows, if it is one of these (a file, the browser or the search is not).
+    fn of(side: &Option<panels::Side>) -> Option<Pane> {
+        match side {
+            None => Some(Pane::Doc),
+            Some(panels::Side::People) => Some(Pane::People),
+            Some(panels::Side::Files) => Some(Pane::Files),
+            Some(panels::Side::Apps) => Some(Pane::Apps),
+            Some(panels::Side::Reminders) => Some(Pane::Reminders),
+            Some(panels::Side::File(_) | panels::Side::Browser | panels::Side::Search) => None,
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Pane::Doc => Icon::Doc,
+            Pane::People => Icon::Users,
+            Pane::Files => Icon::Paperclip,
+            Pane::Apps => Icon::Poll,
+            Pane::Reminders => Icon::Clock,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Pane::Doc => "Doc",
+            Pane::People => i18n::tr("Equipe"),
+            Pane::Files => i18n::tr("Arquivos"),
+            Pane::Apps => "Apps",
+            Pane::Reminders => i18n::tr("Lembretes"),
+        }
+    }
+
+    /// Its hit (probes): the same name on the card's row and on its tab.
+    fn hit(self) -> &'static str {
+        match self {
+            Pane::Doc => "doc_button",
+            Pane::People => "people_button",
+            Pane::Files => "files_button",
+            Pane::Apps => "apps_button",
+            Pane::Reminders => "reminders_button",
+        }
+    }
+
+    /// The panes a conversation has: a DM or a group has no Doc and no Equipe.
+    fn available(conversation: bool) -> Vec<Pane> {
+        Pane::ALL.into_iter().filter(|p| !conversation || !matches!(p, Pane::Doc | Pane::People)).collect()
+    }
 }
 
-/// The bar's buttons fitted into `room` (the bar less the title's minimum and the fixed pieces); `w` is each one's
-/// (labelled, icon-only) width, `more` the ⋯'s, 4 apart. All labelled when they fit, else all icons at once (calmer
-/// than a bar half labelled), else as many icons as fit beside the ⋯, the rest in it.
-fn fit_bar(w: &[(f32, f32)], room: f32, more: f32) -> Vec<Fit> {
-    const GAP: f32 = 4.0;
-    if w.iter().map(|x| x.0 + GAP).sum::<f32>() <= room {
-        return vec![Fit::Label; w.len()];
+/// The panel's tabs: the open pane, the ones added with + (in their order), and in a room Equipe always, second
+/// (Rafael). Nothing twice, nothing the conversation lacks.
+fn panel_tabs(tabs: &[Pane], open: Option<Pane>, conversation: bool) -> Vec<Pane> {
+    let can = Pane::available(conversation);
+    let mut out: Vec<Pane> = Vec::new();
+    for t in open.into_iter().chain(tabs.iter().copied()) {
+        if can.contains(&t) && !out.contains(&t) {
+            out.push(t);
+        }
     }
-    if w.iter().map(|x| x.1 + GAP).sum::<f32>() <= room {
-        return vec![Fit::Icon; w.len()];
+    if !conversation && !out.contains(&Pane::People) {
+        out.insert(out.len().min(1), Pane::People);
     }
-    let mut used = more + GAP;
-    w.iter()
-        .map(|x| {
-            used += x.1 + GAP;
-            if used <= room { Fit::Icon } else { Fit::More }
-        })
-        .collect()
+    out
+}
+
+/// What the panel's + offers: every pane of the conversation that is not a tab yet.
+fn panel_more(tabs: &[Pane], conversation: bool) -> Vec<Pane> {
+    Pane::available(conversation).into_iter().filter(|p| !tabs.contains(p)).collect()
+}
+
+/// The room side card's width (the card and its 12 pt margin), and the chat it must leave: under that the card
+/// folds into the top bar's panel button.
+const SIDE_CARD_W: f32 = 184.0;
+
+/// The top bar's one panel button (layout-right, the bar's 32 px ghost IconButton): opens or closes the side panel;
+/// its tooltip names the keys (⌥⌘B, Ctrl+Alt+B).
+fn panel_toggle(ui: &mut egui::Ui, open: bool, p: &Palette) -> egui::Response {
+    let label = i18n::tr(if open { "Fechar painel" } else { "Abrir painel" });
+    let keys: [&str; 3] = if cfg!(target_os = "macos") { ["⌥", "⌘", "B"] } else { ["Ctrl", "Alt", "B"] };
+    ui.add(
+        ds::button::Button::icon(Icon::LayoutRight, label)
+            .size(ds::button::Size::Icon)
+            .tip(Tip::new(label).keys(keys))
+            .color(if open { p.foreground } else { p.muted_fg })
+            .hover(p.accent, p.foreground),
+    )
 }
 
 /// status_pill's width (pill: 8 in, its icon, 4, the label, 4, the chevron, 8 in).
@@ -3870,7 +3946,7 @@ impl App {
         let app_full = self.nav.full && self.show_doc && self.nav.side.is_none() && self.app.is_some() && !self.nav.home;
         // ⌥⌘B (Ctrl+Alt+B): closes or opens the side pane, from anywhere in a room (web isPanelToggleKey)
         if !self.nav.home && ctx.memory(|m| m.top_modal_layer()).is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::ALT, Key::B)) {
-            self.show_doc = !self.show_doc;
+            self.toggle_panel();
         }
         // ⌘\ (Ctrl+\): closes or opens the room sidebar, from anywhere in a room (a text field has no use for it)
         if !self.nav.home && ctx.memory(|m| m.top_modal_layer()).is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Backslash)) {
@@ -3916,8 +3992,15 @@ impl App {
                 doc.max.y = under.available_rect_before_wrap().max.y;
             }
             self.hits.insert("doc".into(), doc);
-            let mut doc_ui = ui.new_child(egui::UiBuilder::new().id_salt("doc_ui").max_rect(doc));
-            doc_ui.set_clip_rect(doc);
+            // the panel's tabs over the pane (not over a pane taking the whole room)
+            let mut pane = doc;
+            if !full && !(self.doc.expanded && self.nav.side.is_none()) {
+                let strip = egui::Rect::from_min_size(doc.min, vec2(doc.width(), 44.0));
+                self.panel_strip(ui, strip, &p);
+                pane.min.y = strip.max.y;
+            }
+            let mut doc_ui = ui.new_child(egui::UiBuilder::new().id_salt("doc_ui").max_rect(pane));
+            doc_ui.set_clip_rect(pane);
             if self.side_pane(&mut doc_ui, &p) {
                 self.app = None; // another pane took the right side: its webview would float over it
             } else {
@@ -3930,6 +4013,10 @@ impl App {
             }
         } else {
             self.app = None; // hiding the doc pane closes its app (the webview would float over the chat)
+        }
+        // no pane open: the card of panes beside the chat
+        if !(self.show_doc && !dm_doc) && !file_full && !app_full && self.room_in_view() && self.room_id.is_some() {
+            rest = self.side_card(ui, rest, &p);
         }
         // under the home (an Area over the room), the room's conversation is not drawn: the home's workspace draws
         // the same composer and messages for its item (one "composer", one message list on screen)
@@ -5581,6 +5668,144 @@ impl App {
     /// thread's face, 14/500, its status pill (Feito is in its menu); a room's main thread nothing, as the web), then at
     /// the end Doc and Pessoas as tab buttons (no tooltip: they show their text) and ⋮ "Mais opções". The room's
     /// search is in the sidebar's inbox (InboxList), not here.
+    /// A DM or a group whose panel has nothing to show (they have no Doc and no Equipe).
+    fn dm_without_pane(&self) -> bool {
+        (self.dm_peer().is_some() || self.open_group().is_some()) && matches!(self.nav.side, None | Some(panels::Side::People)) && self.app.is_none() && self.native.is_none()
+    }
+
+    fn in_conversation(&self) -> bool {
+        self.dm_peer().is_some() || self.open_group().is_some()
+    }
+
+    /// The top bar's panel button and ⌥⌘B: closes the panel (back to the card), or opens it on the pane it had.
+    fn toggle_panel(&mut self) {
+        if self.show_doc && !self.dm_without_pane() {
+            self.show_doc = false;
+        } else if self.dm_without_pane() {
+            self.open_pane(Pane::Files); // a DM has no Doc: its first pane
+        } else {
+            self.show_doc = true;
+        }
+    }
+
+    /// Opens a pane in the side panel (a card row, a tab, a + item).
+    fn open_pane(&mut self, pane: Pane) {
+        let conversation = self.in_conversation();
+        match pane {
+            Pane::Doc => {
+                if !conversation {
+                    self.resting_people = false;
+                }
+            }
+            Pane::People => {
+                if !conversation {
+                    self.resting_people = true;
+                }
+            }
+            Pane::Apps => self.nav.apps_for = None, // the web's loadFiles on each opening: the list read anew
+            Pane::Files | Pane::Reminders => {}
+        }
+        self.nav.side = pane.side();
+        self.show_doc = true;
+    }
+
+    /// The doc's task count for its row and tab ("2/4").
+    fn doc_count(&self) -> Option<String> {
+        self.current_epic().filter(|e| !e.tasks.is_empty()).map(|e| format!("{}/{}", e.tasks.iter().filter(|t| t.done).count(), e.tasks.len()))
+    }
+
+    /// No pane open: a compact card on the right of the chat lists every pane, icon and label, all visible (Rafael,
+    /// Dec 2026; AGENTS "Obvious before clean": nothing behind a ⋯). A row opens its pane. Returns the chat's rect;
+    /// when the chat would get narrower than `CHAT_MIN` the card folds into the top bar's panel button.
+    fn side_card(&mut self, ui: &mut egui::Ui, rest: egui::Rect, p: &Palette) -> egui::Rect {
+        if rest.width() < CHAT_MIN + SIDE_CARD_W {
+            return rest;
+        }
+        let items = Pane::available(self.in_conversation());
+        let count = self.doc_count();
+        const ROW: f32 = 32.0;
+        let card = egui::Rect::from_min_size(pos2(rest.max.x - SIDE_CARD_W, rest.min.y + 12.0), vec2(SIDE_CARD_W - 12.0, 12.0 + ROW * items.len() as f32));
+        ui.painter().rect(card, radius::LG, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+        self.hits.insert("side_card".into(), card);
+        let mut picked = None;
+        for (i, pane) in items.iter().enumerate() {
+            let row = egui::Rect::from_min_size(pos2(card.left() + 6.0, card.top() + 6.0 + ROW * i as f32), vec2(card.width() - 12.0, ROW));
+            let r = ui.interact(row, ui.id().with(("side_card", pane.hit())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if r.hovered() {
+                ui.painter().rect_filled(row, radius::MD, p.accent);
+            }
+            let ink = if r.hovered() { p.foreground } else { p.muted_fg };
+            icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(row.left() + 8.0, row.center().y - 8.0), Vec2::splat(16.0)), pane.icon(), 16.0, ink);
+            ui.painter().text(pos2(row.left() + 32.0, row.center().y), egui::Align2::LEFT_CENTER, pane.label(), ds::body(ds::weight::MEDIUM), p.foreground);
+            if let (Pane::Doc, Some(n)) = (pane, &count) {
+                ui.painter().text(pos2(row.right() - 8.0, row.center().y), egui::Align2::RIGHT_CENTER, n, ds::meta(), p.muted_fg);
+            }
+            self.hits.insert(pane.hit().into(), row);
+            if r.clicked() {
+                picked = Some(*pane);
+            }
+        }
+        if let Some(pane) = picked {
+            self.pane_tabs = vec![pane];
+            self.open_pane(pane);
+        }
+        egui::Rect::from_min_max(rest.min, pos2(rest.max.x - SIDE_CARD_W, rest.max.y))
+    }
+
+    /// The open panel's tab strip (44 tall, a hairline under it): the open pane, Equipe always in a room, the panes
+    /// added with +, then + (the panes not yet tabs) and × (close: back to the card). Labels while they fit, else icons
+    /// with their label as tooltip.
+    fn panel_strip(&mut self, ui: &mut egui::Ui, strip: egui::Rect, p: &Palette) {
+        let conversation = self.in_conversation();
+        let open = Pane::of(&self.nav.side);
+        let tabs = panel_tabs(&self.pane_tabs, open, conversation);
+        self.pane_tabs = tabs.clone();
+        let more = panel_more(&tabs, conversation);
+        let count = self.doc_count();
+        ui.painter().rect_filled(strip, 0.0, p.background);
+        ui.painter().hline(strip.x_range(), strip.bottom() - 0.5, Stroke::new(1.0, p.border));
+        self.hits.insert("panel_strip".into(), strip);
+        let mut sui = ui.new_child(egui::UiBuilder::new().id_salt("panel_strip").max_rect(strip.shrink2(vec2(8.0, 6.0))).layout(Layout::left_to_right(Align::Center)));
+        sui.spacing_mut().item_spacing.x = 4.0;
+        let labelled: f32 = tabs.iter().map(|t| tab_width(&sui, t.label(), (*t == Pane::Doc).then(|| count.clone()).flatten()) + 4.0).sum();
+        let labels = labelled + 32.0 * 2.0 + 8.0 <= sui.available_width();
+        let mut picked = None;
+        for t in &tabs {
+            let n = if *t == Pane::Doc && labels { count.clone() } else { None };
+            let b = tab_button(&mut sui, t.icon(), if labels { t.label() } else { "" }, n, open == Some(*t), p);
+            self.hits.insert(t.hit().into(), b.rect);
+            let b = if labels { b } else { b.ds_tooltip(t.label()) };
+            if b.clicked() {
+                picked = Some(*t);
+            }
+        }
+        if !more.is_empty() {
+            let plus = tab_button(&mut sui, Icon::Plus, "", None, false, p).ds_tooltip(i18n::tr("Adicionar aba"));
+            self.hits.insert("panel_add".into(), plus.rect);
+            ds::menu::Dropdown::new(&plus).width(200.0).show(|menu| {
+                for m in &more {
+                    let r = menu.item(ds::menu::Item::new(m.label()).icon(m.icon()));
+                    if r.clicked() {
+                        picked = Some(*m);
+                    }
+                }
+            });
+        }
+        sui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let close = icon_button(ui, Icon::X, p, i18n::tr("Fechar painel"));
+            self.hits.insert("panel_close".into(), close.rect);
+            if close.clicked() {
+                self.show_doc = false;
+            }
+        });
+        if let Some(t) = picked {
+            if !self.pane_tabs.contains(&t) {
+                self.pane_tabs.push(t);
+            }
+            self.open_pane(t);
+        }
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let epic = self.current_epic().cloned();
         let peer = self.dm_peer();
@@ -5610,32 +5835,8 @@ impl App {
                 ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, p.border));
                 window_drag(ui, bar, "top_drag");
                 let browser = self.browser.state().filter(|s| s.open);
-                // The buttons (Doc, Pessoas, Arquivos, Apps, Lembretes; a DM or group has no Doc or Pessoas) fit what the bar
-                // leaves after the title's minimum and the fixed pieces, measured: all labelled, else all icons,
-                // else icons and a trailing ⋯ with the rest (fit_bar).
-                let count = epic.as_ref().filter(|e| !e.tasks.is_empty()).map(|e| format!("{}/{}", e.tasks.iter().filter(|t| t.done).count(), e.tasks.len()));
-                // a DM, a group and the Inbox (a room of one person, smart_inbox.rs) have no Equipe
-                let solo = conversation || self.in_smart();
-                let buttons: Vec<_> = bar_buttons().into_iter().filter(|b| !solo || b.0.as_ref().is_some_and(|s| *s != panels::Side::People)).collect();
-                let (shown, open) = (self.show_doc, self.nav.side.clone());
-                let on = |s: &Option<panels::Side>| shown && open == *s;
-                let widths: Vec<(f32, f32)> = buttons.iter().map(|(s, _, label, _)| (tab_width(ui, label, s.is_none().then(|| count.clone()).flatten()), 32.0)).collect();
-                let title = match (&epic, conversation) {
-                    (Some(e), _) => e.title.clone(),
-                    (None, true) => room_title.clone(),
-                    (None, false) => String::new(),
-                };
-                let title_w = ui.painter().layout_no_wrap(title, ds::body(ds::weight::MEDIUM), p.foreground).size().x;
-                // the left side's pieces around the title: back, face; status pill and link after it (a DM: its face)
+                // the title's pieces after it: the status pill and the link
                 let after_title = epic.as_ref().map_or(0.0, |e| 4.0 + status_pill_w(ui, e) + 4.0 + 32.0);
-                let left_min = match (&epic, conversation) {
-                    (Some(_), _) => 32.0 + 4.0 + 4.0 + 24.0 + 4.0 + 4.0 + title_w.min(TITLE_MIN) + after_title,
-                    (None, true) => 4.0 + 24.0 + 4.0 + 4.0 + title_w.min(TITLE_MIN),
-                    (None, false) => 0.0,
-                } + 8.0
-                    // the ◧ that closes or opens the sidebar, first in the bar
-                    + 32.0
-                    + 4.0;
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     // web data-header-pane-chip: the file open beside the chat (it has no button), its name and
@@ -5653,59 +5854,14 @@ impl App {
                     // the room's call: "Iniciar chamada" after the tabs, the green phone before them (CallControls)
                     let peer_name = peer.as_ref().map(|_| room_title.split_whitespace().next().unwrap_or("").to_string());
                     self.call_start_button(ui, peer_name.as_deref(), p);
-                    let fixed = left_min
-                        + browser.as_ref().filter(|_| !conversation).map_or(0.0, |_| tab_width(ui, i18n::tr("Browser"), None) + 4.0)
-                        + if conversation { self.convo_search_w(ui.ctx()) } else { 0.0 }
-                        + self.call_controls_w(ui);
-                    let fit = fit_bar(&widths, ui.available_width() - fixed, 32.0);
-                    let mut clicked = None;
-                    let more: Vec<_> = buttons.iter().zip(&fit).filter(|(_, f)| **f == Fit::More).map(|(b, _)| b).collect();
-                    if !more.is_empty() {
-                        let any_on = more.iter().any(|b| on(&b.0));
-                        let m = tab_button(ui, Icon::MoreH, "", None, any_on, p).ds_tooltip(i18n::tr("Mais opções"));
-                        self.hits.insert("bar_more".into(), m.rect);
-                        ds::menu::Dropdown::new(&m).align(ds::float::Align::End).width(200.0).show(|menu| {
-                            for (side, icon, label, hit) in &more {
-                                let r = menu.item(ds::menu::Item::new(*label).icon(*icon).current(on(side)));
-                                self.hits.insert((*hit).into(), r.rect);
-                                if r.clicked() {
-                                    clicked = Some(side.clone());
-                                }
-                            }
-                        });
-                    }
-                    for ((side, icon, label, hit), f) in buttons.iter().zip(&fit).rev().filter(|(_, f)| **f != Fit::More) {
-                        let labels = *f == Fit::Label;
-                        let n = if side.is_none() && labels { count.clone() } else { None };
-                        let b = tab_button(ui, *icon, if labels { label } else { "" }, n, on(side), p);
-                        self.hits.insert((*hit).into(), b.rect);
-                        let b = if labels { b } else { b.ds_tooltip(*label) };
-                        if b.clicked() {
-                            clicked = Some(side.clone());
-                        }
-                    }
-                    match clicked {
-                        // Doc: with another pane open it brings the doc back; otherwise it opens or closes the pane
-                        Some(None) => {
-                            if self.nav.side.take().is_none() || !self.show_doc {
-                                self.show_doc = !self.show_doc;
-                            }
-                            if !conversation {
-                                self.resting_people = false;
-                            }
-                        }
-                        Some(Some(side)) => {
-                            if side == panels::Side::People && !conversation {
-                                self.resting_people = true;
-                            }
-                            if side == panels::Side::Apps {
-                                self.nav.apps_for = None; // the web's loadFiles on each opening: the list read anew
-                            }
-                            let was = on(&Some(side.clone()));
-                            self.nav.side = if was { None } else { Some(side) };
-                            self.show_doc = true;
-                        }
-                        None => {}
+                    // The room side panel (Rafael, Dec 2026): one icon button opens and closes the panel on the right; the
+                    // panes themselves are the card beside the chat (closed) or the panel's tabs (open): no row of pane
+                    // buttons here any more.
+                    let open = self.show_doc && !self.dm_without_pane();
+                    let toggle = panel_toggle(ui, open, p);
+                    self.hits.insert("doc_toggle".into(), toggle.rect);
+                    if toggle.clicked() {
+                        self.toggle_panel();
                     }
                     // a DM's or a group's search, before the tabs (web RoomHeader: "a DM (no inbox) keeps it here, at
                     // the bar's end"); a room's is in its sidebar inbox
@@ -8433,28 +8589,36 @@ mod tests {
     use crate::theme;
     use serde_json::json;
 
-    /// Gui (Dec 2026): the bar's buttons show what fits. Measured widths in: all labelled, else all icons at once,
-    /// else icons from the left and the rest in one trailing ⋯; never a label beside an icon-only button.
+    /// The room side panel (Rafael, Dec 2026): the pane opened from the card is the first tab and Equipe is always
+    /// one in a room; + adds the others; a DM or a group has neither Doc nor Equipe.
     #[test]
-    fn bar_buttons_fit_labels_then_icons_then_more() {
-        use super::{Fit::*, fit_bar};
-        // Doc 3/5, Pessoas, Arquivos, Apps, Lembretes: labelled 440 with the gaps, icons 180
-        let w = [(96.0, 32.0), (100.0, 32.0), (96.0, 32.0), (70.0, 32.0), (58.0, 32.0)];
-        assert_eq!(fit_bar(&w, 440.0, 32.0), [Label; 5]);
-        assert_eq!(fit_bar(&w, 439.0, 32.0), [Icon; 5]);
-        assert_eq!(fit_bar(&w, 300.0, 32.0), [Icon; 5]);
-        assert_eq!(fit_bar(&w, 180.0, 32.0), [Icon; 5]);
-        // beside the ⋯ (36) three icons fit in 179; a fourth would need 180
-        assert_eq!(fit_bar(&w, 179.0, 32.0), [Icon, Icon, Icon, More, More]);
-        assert_eq!(fit_bar(&w, 72.0, 32.0), [Icon, More, More, More, More]);
-        assert_eq!(fit_bar(&w, 20.0, 32.0), [More; 5]);
+    fn the_side_panel_tabs() {
+        use super::{Pane::*, panel_more, panel_tabs};
+        assert_eq!(panel_tabs(&[], Some(Doc), false), [Doc, People]);
+        assert_eq!(panel_tabs(&[Files], Some(Files), false), [Files, People]);
+        assert_eq!(panel_tabs(&[People], Some(People), false), [People]);
+        // added with +, in their order, nothing twice; the open pane stays first
+        assert_eq!(panel_tabs(&[Doc, People, Apps], Some(Apps), false), [Apps, Doc, People]);
+        // a file, the browser or the search: the tabs stay, none of them open
+        assert_eq!(panel_tabs(&[Doc, People], None, false), [Doc, People]);
+        assert_eq!(panel_tabs(&[], None, false), [People]);
+        // a DM: no Doc, no Equipe
+        assert_eq!(panel_tabs(&[Doc, People, Files], Some(Files), true), [Files]);
+        assert_eq!(panel_more(&[Doc, People], false), [Files, Apps, Reminders]);
+        assert_eq!(panel_more(&[Files], true), [Apps, Reminders]);
+        assert!(panel_more(&super::Pane::ALL, false).is_empty());
     }
 
-    /// Decisões left the bar for the doc bar's ⋯; Fixados lives in the sidebar (Rafael). Doc first, as the web.
+    /// The card lists every pane, in the old bar's order; each pane has its own hit for the probes.
     #[test]
-    fn the_top_bar_buttons() {
-        let names: Vec<&str> = super::bar_buttons().iter().map(|(_, _, _, hit)| *hit).collect();
-        assert_eq!(names, ["doc_toggle", "people_button", "files_button", "apps_button", "reminders_button"]);
+    fn the_side_card_lists_every_pane() {
+        use super::Pane;
+        let names: Vec<&str> = Pane::available(false).iter().map(|p| p.hit()).collect();
+        assert_eq!(names, ["doc_button", "people_button", "files_button", "apps_button", "reminders_button"]);
+        assert_eq!(Pane::available(true), [Pane::Files, Pane::Apps, Pane::Reminders]);
+        for p in Pane::ALL {
+            assert_eq!(Pane::of(&p.side()), Some(p));
+        }
     }
 
     /// Thales' screenshot: the Conversas ativas block's rounded top (18 pt down the rail) touched the traffic lights

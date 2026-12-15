@@ -650,15 +650,18 @@ In this repo:
   plus the desktop's "Pedir acesso no navegador"; both have "suas salas" (the home).
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): a room's main thread shows no name (web `mainNoName`: the room's name is in the sidebar's top row); a thread
   ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill, 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
-  Doc (d/n) and Equipe ("Team") as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
-  shadow while open), then Arquivos, Apps, Lembretes the same way (`bar_buttons`; no Fixados: Rafael, Dec 2026, the
-  sidebar has it; no Decisões: the doc bar's ⋯). They show what fits (Gui, Dec 2026), measured each frame (each label's
-  galley + icon + padding, the status pill's text, the call controls, the Browser tab) against the bar less the
-  title's minimum (`TITLE_MIN` 160) and its pieces: all labelled, else all icons at once (calmer than half labelled;
-  icon-only ones get their label as tooltip), else icons from the left and the rest in one trailing ⋯ (hit `bar_more`,
-  rows icon + label, the open pane marked). `fit_bar` is the pure part, unit-tested. The right side is laid out first;
-  the title takes what is left. Tooltips follow the web: a button that shows its text has none; an icon
-  button's is its label; no delay except the inbox rows (400 ms).
+  one icon button (layout-right, hit `doc_toggle`, "Abrir painel" / "Fechar painel", ⌥⌘B in its tooltip) that opens
+  or closes the room side panel. No row of pane buttons (Rafael, Dec 2026; web counterpart decocms/chat
+  feat/room-side-panel). The browser tab (while the agent browser is open), the call and a file's chip stay in the bar.
+- Room side panel (main.rs `side_card`, `panel_strip`, `Pane`, `panel_tabs`): with no pane open, a compact card on the
+  chat's right (`SIDE_CARD_W` 184) lists every pane, icon + label, all visible: Doc (d/n), Equipe, Arquivos, Apps,
+  Lembretes (a DM or a group: Arquivos, Apps, Lembretes). A row opens its pane. When the chat would get narrower than
+  `CHAT_MIN` the card is not drawn (the top bar's button still opens the panel). With a pane open, the panel starts
+  with a tab strip (44 pt, `tab_button`s): the pane opened, Equipe always in a room (Rafael), the panes added with +
+  (a dropdown of the panes not yet tabs), then × "Fechar painel" (back to the card). Labels while they fit, else icons
+  with their label as tooltip. A row and its tab share a hit (`doc_button`, `people_button`, `files_button`,
+  `apps_button`, `reminders_button`), so the probes open a pane from either. `DECO_DOC=0` draws the card
+  (screenshots). Tests: `the_side_panel_tabs`, `the_side_card_lists_every_pane`.
 - Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
   não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from
   `/api/books/<id>/agents` `callable`), then you (photo, full name from /api/me, Online / Reconectando… / Offline).
