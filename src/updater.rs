@@ -613,7 +613,10 @@ fn detach(cmd: &mut std::process::Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000 | 0x0000_0008); // CREATE_NO_WINDOW | DETACHED_PROCESS
+        // CREATE_NO_WINDOW only: with DETACHED_PROCESS (no console at all) Windows PowerShell 5.1 exits before running a
+        // line, so "Reiniciar agora" closed the app and nothing installed or reopened it. The child outlives the app
+        // either way: Windows ends a child with its parent only through a kill-on-close job.
+        cmd.creation_flags(0x0800_0000);
     }
 }
 
@@ -1020,5 +1023,19 @@ mod tests {
         assert!(s.contains("'/passive','/norestart'") && s.ends_with("-ArgumentList '--updated'"), "{s}");
         let hc = s.find(r"$hc = 'C:\Program Files\deco.chat\hc.exe'").expect(&s);
         assert!(s.contains("-ArgumentList 'server','restart'") && hc < s.find("Start-Process -FilePath 'C:").unwrap(), "hc restarts before the app opens: {s}");
+    }
+
+    /// The restart's PowerShell, spawned as `apply` spawns it, really runs its script (DETACHED_PROCESS killed it).
+    #[cfg(windows)]
+    #[test]
+    fn detached_powershell_runs() {
+        let d = temp("detach");
+        let said = d.join("ran.txt");
+        let mut cmd = std::process::Command::new("powershell");
+        let script = format!("Set-Content -LiteralPath '{}' -Value ok", said.display());
+        cmd.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script]);
+        detach(&mut cmd);
+        cmd.spawn().unwrap().wait().unwrap();
+        assert_eq!(std::fs::read_to_string(&said).unwrap_or_default().trim(), "ok");
     }
 }
