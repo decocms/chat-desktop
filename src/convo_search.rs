@@ -5,7 +5,8 @@
 //! picking a person opens the Search pane beside the chat; clearing it gives the column back as it was (the pane open
 //! before, or none). The pane lists the matches this room has loaded and the server's pages of the conversation
 //! (`GET /api/books/<id>/search?q=&from=&before=` as the person, 300 ms after typing stops), newest first, with the
-//! words marked, "N resultados", "Mostrar mais" and "Nada encontrado nesta sala"; a click jumps to the message
+//! words marked, "N resultados", "Mostrar mais" and, when nothing came back, "Nada encontrado para “<words>”" (the
+//! words of the search that came back empty; "Nada encontrado nesta sala" with a person alone); a click jumps to the message
 //! (jump.rs). Esc and × clear the search; Backspace in an empty field takes the person out. The search belongs to its
 //! conversation: another room starts without it. A room's words come from its sidebar's search field (main.rs): typing
 //! there opens the same Search pane, whose top row holds the person filter ("Filtrar por pessoa", the chip with ×).
@@ -14,7 +15,7 @@ use crate::App;
 use crate::api::Message;
 use crate::ds::{self, radius};
 use crate::ds::tooltip::DsTooltip;
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trf_in};
 use crate::icons::{self, Icon};
 use crate::jobs::Job;
 use crate::panels::Side;
@@ -250,6 +251,25 @@ pub fn marks(text: &str, query: &str) -> Vec<(String, bool)> {
     out
 }
 
+/// The line of a search that came back empty (web RoomSearch's empty `li`): its words, trimmed and as typed (`{q}`,
+/// `%s` or `<b>` stay text: one slot, filled once), or "Nada encontrado nesta sala" with a person alone. Words are two
+/// characters or more once trimmed (the server ignores less): a person and one character is a person alone.
+pub fn empty_label(en: bool, came_back: &Filter) -> String {
+    let term = came_back.text.trim();
+    if term.chars().count() < 2 {
+        return crate::i18n::tr_in(en, "Nada encontrado nesta sala").to_string();
+    }
+    trf_in(en, "Nada encontrado para “{q}”", &[("q", term)])
+}
+
+/// The empty line's layout: centred, at most two lines in `width`, then "…" (a long term never widens the pane).
+fn empty_job(text: &str, width: f32, color: egui::Color32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), ds::body(ds::weight::REGULAR), color, width);
+    job.halign = egui::Align::Center;
+    job.wrap = egui::text::TextWrapping { max_width: width, max_rows: 2, break_anywhere: false, overflow_character: Some('…') };
+    job
+}
+
 /// The search's state: whose it is, what it asks, the server's pages.
 #[derive(Default)]
 pub struct Search {
@@ -270,6 +290,9 @@ pub struct Search {
     pub generation: u64,
     /// The pane beside the chat before the search opened its own (pane_step).
     pub before: Option<(bool, Option<Side>)>,
+    /// The question the list answers (trimmed): the last first page that came back, or the loaded matches when no
+    /// server is asked. The empty line names its words, not the field's while a newer search is on its way.
+    pub came_back: Filter,
 }
 
 impl Search {
@@ -326,6 +349,7 @@ impl Search {
             self.paging = false;
         } else {
             self.loading = false;
+            self.came_back = self.filter.asked();
         }
         let Ok(v) = r else { return };
         let (hits, more) = parse(&v);
@@ -341,6 +365,7 @@ impl Search {
     pub fn offline(&mut self) {
         self.due = None;
         self.loading = false;
+        self.came_back = self.filter.asked();
     }
 
     /// Back to nothing (another room opened).
@@ -619,7 +644,7 @@ impl App {
         }
     }
 
-    /// The Search pane (web RoomSearch): "N resultados", the hits, "Mostrar mais", or "Nada encontrado nesta sala".
+    /// The Search pane (web RoomSearch): "N resultados", the hits, "Mostrar mais", or `empty_label`.
     pub(crate) fn convo_search_pane(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let room = self.room_id.clone().unwrap_or_default();
         let f = self.csearch.of(&room);
@@ -675,8 +700,14 @@ impl App {
             }
         }
         if !loading && hits.is_empty() {
+            // px-4 py-10 text-center: two lines at most, then "…"
             ui.add_space(40.0);
-            ui.vertical_centered(|ui| ui.label(egui::RichText::new(tr("Nada encontrado nesta sala")).font(ds::body(ds::weight::REGULAR)).color(p.muted_fg)));
+            let w = ui.available_width();
+            let job = empty_job(&empty_label(crate::i18n::english(), &self.csearch.came_back), (w - 32.0).max(40.0), p.muted_fg);
+            let g = ui.fonts_mut(|fo| fo.layout_job(job));
+            let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
+            self.hits.insert("convo_search_empty".into(), r);
+            ui.painter().galley(pos2(r.center().x, r.top()), g, p.muted_fg);
         }
         if let Some((id, thread)) = go {
             self.jump_to(id, Some(thread).filter(|t| t != "main"));
@@ -900,5 +931,47 @@ mod tests {
         s.set("dm1", filter("ok", ""), t0);
         assert_eq!(s.of("dm2"), Filter::default());
         assert_eq!(s.of("dm1").text, "ok");
+    }
+
+    #[test]
+    fn the_empty_line_names_the_words_of_the_search_that_came_back() {
+        let pt = |f: &Filter| empty_label(false, f);
+        let en = |f: &Filter| empty_label(true, f);
+        // words (with a person too): the term, trimmed, in typographic quotes (U+201C, U+201D)
+        assert_eq!(pt(&filter("boleto", "")), "Nada encontrado para \u{201C}boleto\u{201D}");
+        assert_eq!(en(&filter("boleto", "")), "Nothing found for \u{201C}boleto\u{201D}");
+        assert_eq!(pt(&filter("  boleto  ", "bia@x.test")), "Nada encontrado para “boleto”");
+        assert_eq!(en(&filter("boleto", "bia@x.test")), "Nothing found for “boleto”");
+        // a person alone: the room's line
+        assert_eq!(pt(&filter("", "bia@x.test")), "Nada encontrado nesta sala");
+        assert_eq!(en(&filter("   ", "bia@x.test")), "Nothing found in this room");
+        // words are two characters or more, trimmed: a person and one character is a person alone
+        assert_eq!(pt(&filter(" b ", "bia@x.test")), "Nada encontrado nesta sala");
+        assert_eq!(en(&filter("é", "bia@x.test")), "Nothing found in this room");
+        assert_eq!(pt(&filter(" pi ", "bia@x.test")), "Nada encontrado para “pi”");
+        assert_eq!(en(&filter("ão", "")), "Nothing found for “ão”");
+        // what was typed stays text: no second fill, no format, no markup
+        assert_eq!(pt(&filter("%s {q} <b>x</b> “a”", "")), "Nada encontrado para “%s {q} <b>x</b> “a””");
+        assert_eq!(en(&filter("{n}", "")), "Nothing found for “{n}”");
+        // the words of the search that came back, not the field's while a newer one is on its way
+        let t0 = Instant::now();
+        let mut s = Search::default();
+        s.set("r1", filter("boleto ", ""), t0);
+        let (g, _) = s.due_now(t0 + DEBOUNCE).expect("asked");
+        s.answered(g, false, Ok(json!({"messages": [], "more": false})));
+        assert_eq!(s.came_back, filter("boleto", ""));
+        s.set("r1", filter("boletos", ""), t0);
+        assert_eq!(pt(&s.came_back), "Nada encontrado para “boleto”", "unchanged until the new answer");
+        let (g, _) = s.due_now(t0 + DEBOUNCE).expect("asked");
+        s.answered(g, false, Err("offline".into()));
+        assert_eq!(pt(&s.came_back), "Nada encontrado para “boletos”", "a failed ask came back too");
+        // no server: the loaded matches answer the field
+        s.set("r1", filter("pix", "bia@x.test"), t0);
+        s.offline();
+        assert_eq!(s.came_back, filter("pix", "bia@x.test"));
+        // two lines at most, then "…", in the pane's width
+        let job = empty_job("x", 200.0, egui::Color32::GRAY);
+        assert_eq!((job.wrap.max_rows, job.wrap.max_width, job.wrap.overflow_character), (2, 200.0, Some('…')));
+        assert_eq!(job.halign, egui::Align::Center);
     }
 }

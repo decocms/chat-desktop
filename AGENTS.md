@@ -628,8 +628,12 @@ In this repo:
   the empty field takes it out) and × "Limpar busca"; Esc clears and leaves the field. Two letters or a person open the
   right pane's `Side::Search` (clearing gives back the pane open before, `pane_step` = web searchPaneStep): "N
   resultados" / "N+ resultados", the loaded matches merged with `GET /api/books/<id>/search?q=&from=&before=` (as the
-  person, saved session only, 300 ms after typing; `mergeHits`), words marked (brand/30), "Mostrar mais", "Nada
-  encontrado nesta sala"; a click jumps (jump.rs). The search is its conversation's: `swap_room` ends it and its pane.
+  person, saved session only, 300 ms after typing; `mergeHits`), words marked (brand/30), "Mostrar mais", and when
+  nothing comes back "Nada encontrado para “<words>”" (the trimmed words of the search that came back, `came_back`, not
+  the field's; typed text stays literal; two lines then …) or, with a person alone (or a person and one character:
+  words are two characters or more, trimmed), "Nada encontrado nesta sala" (`empty_label`; screenshots.sh
+  `search-empty*`, session-mock.py's QUIET member); a click jumps (jump.rs). The search is its conversation's:
+  `swap_room` ends it and its pane.
   Not live: loaded matches only. A room's words come from its sidebar inbox's field (it still filters the threads): two
   letters open the same Search pane, whose top row holds the person filter ("Filtrar por pessoa", the person as a chip
   with ×; `room_person_row`); closing the field ends the search and gives the pane back. Divergence: the person list
