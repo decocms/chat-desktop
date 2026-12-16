@@ -6,10 +6,11 @@
 //! flag here: the server decides.
 //!
 //! In that room (`is_id`: "si" + 20 hex, shared/dm.ts isSmartInboxId):
-//! - the sidebar is "Conversas | DMs" (web SmartSidebar): Conversas one flat list, newest first, of your threads
-//!   (`/api/inbox/threads`, the home's read, kept while the list shows) and your rooms; a thread's row has the face of
-//!   who opened it with its room's icon in the corner, a room's row its icon. DMs is the DM list (DmNav without its
-//!   header). A DM opened while the Inbox is known keeps the same sidebar.
+//! - the sidebar is "Pra você | DMs" (web SmartSidebar's label), as a room sidebar's chips (`smart_tabs`, no number
+//!   on them: Pamela, Dec 2026): Pra você one flat list, newest first, of your threads (`/api/inbox/threads`, the
+//!   home's read, kept while the list shows) and your rooms; a thread's row has the face of who opened it with its
+//!   room's icon in the corner, a room's row its icon. DMs the same pattern: one list of the DM rows by time, "Você"
+//!   among them (`dm_tab`, DmNav without its header). A DM opened while the Inbox is known keeps the same sidebar.
 //! - no Equipe (a room of one person); the top bar says "Inbox · Só você e seus agents veem".
 //! - the doc "Hoje" opens beside the chat with "Uso da semana" (your plans' week: bars, the pace as quiet text, red
 //!   only when the week runs out first) and "Precisa de você" (what waits for you in your other rooms, from /api/me's
@@ -326,8 +327,40 @@ fn meter(painter: &egui::Painter, r: Rect, value: f64, expected: Option<f64>, p:
     }
 }
 
+/// The DMs tab's conversations (Pamela, Dec 2026: Pra você's pattern, one list): the DMs you talked in and your own
+/// ("Você", always: the tab is its shortcut), each placed by its time with the groups (groups.rs `conversations`).
+pub fn dm_tab(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
+    let mut entries = talked.to_vec();
+    if let Some(room) = own.filter(|r| !r.room_id.is_empty() && !me.is_empty()) {
+        entries.retain(|(r, _)| r.room_id != room.room_id);
+        let mut row = room.clone();
+        row.title = tr("Você").to_string();
+        entries.insert(0, (row, me.to_string()));
+    }
+    entries
+}
+
+/// The sidebar's tabs, "Pra você" and "DMs" (Pamela, Dec 2026: the pattern of a room's sidebar, not a segmented
+/// control): the room's filter chips (main.rs `filter_chip`), two separate pills from `at`, the chosen one inverted.
+/// No number on them: what is unread is on its row. Answers the tab clicked (never the one chosen) and the bar's rect.
+pub(crate) fn smart_tabs(ui: &mut egui::Ui, at: egui::Pos2, h: f32, dms: bool, p: &Palette) -> (Option<bool>, Rect) {
+    let mut x = at.x;
+    let mut bar = Rect::NOTHING;
+    let mut hit = None;
+    for (i, label) in [tr("Pra você"), tr("DMs")].into_iter().enumerate() {
+        let on = (i == 1) == dms;
+        let resp = crate::filter_chip(ui, pos2(x, at.y), h, label, on, egui::Id::new(("smart_tab", i)), p);
+        x = resp.rect.right() + 4.0;
+        bar = bar.union(resp.rect);
+        if resp.clicked() && !on {
+            hit = Some(i == 1);
+        }
+    }
+    (hit, bar)
+}
+
 /// A segmented control (web ToggleGroup `segmented`): a muted track, the chosen one on a card. Answers the index
-/// clicked.
+/// clicked. Only the "Seus agents" dialog's tabs; the sidebar's are chips (`smart_tabs`).
 fn segmented(ui: &mut egui::Ui, r: Rect, labels: &[&str], chosen: usize, salt: &str, p: &Palette) -> Option<usize> {
     ui.painter().rect_filled(r, radius::LG, p.muted);
     let w = (r.width() - 4.0) / labels.len() as f32;
@@ -470,21 +503,23 @@ impl App {
         !self.nav.home && self.smart_sidebar_here() && !self.smart.dms
     }
 
-    /// The sidebar is the Inbox's (Conversas | DMs): in the Inbox, and in a DM or group once the Inbox is known.
+    /// The sidebar is the Inbox's (Pra você | DMs): in the Inbox, and in a DM or group once the Inbox is known.
     pub(crate) fn smart_sidebar_here(&self) -> bool {
         // also beside a thread opened from the list (`beside`)
         self.in_smart()
             || (self.smart.id.is_some() && self.room_id.as_deref().is_some_and(|id| self.is_conversation(id) || self.smart.beside.as_deref() == Some(id)) && !self.nav.home)
     }
 
-    /// The sidebar's list part (web SmartSidebar): Conversas | DMs and +, then the list picked.
+    /// The sidebar's list part (web SmartSidebar): the chips Pra você | DMs (`smart_tabs`, a room sidebar's look, no
+    /// number) and +, then the list picked.
     pub(crate) fn smart_nav(&mut self, ui: &mut egui::Ui, area: Rect, p: &Palette) {
         let head = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
         let plus = Rect::from_center_size(pos2(area.right() - 20.0, head.center().y), Vec2::splat(24.0));
-        let seg = Rect::from_min_max(pos2(area.left() + 8.0, head.center().y - 16.0), pos2(plus.left() - 8.0, head.center().y + 16.0));
+        // 12 in from the sidebar's edge and 30 high, as a room's chips (main.rs `sidebar`)
+        let (tab, seg) = smart_tabs(ui, pos2(area.left() + 12.0, head.center().y - 15.0), 30.0, self.smart.dms, p);
         self.hits.insert("smart_tabs".into(), seg);
-        if let Some(i) = segmented(ui, seg, &[tr("Conversas"), tr("DMs")], usize::from(self.smart.dms), "smart_tab", p) {
-            self.smart.dms = i == 1;
+        if let Some(dms) = tab {
+            self.smart.dms = dms;
         }
         let pr = ui.interact(plus, egui::Id::new("smart_new_dm"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         if pr.hovered() {
@@ -914,6 +949,61 @@ mod tests {
         assert!(!is_id("si0123456789abcdef012")); // short
         assert!(!is_id("dm0123456789abcdef0123"));
         assert!(!is_id("si0123456789ABCDEF0123"));
+    }
+
+    /// The DMs tab is Pra você's pattern (Pamela, Dec 2026): one list by time, "Você" among the others where its time
+    /// puts it (not pinned over a "Conversas" header), even before anything was written there (the tab is its shortcut).
+    #[test]
+    fn the_dms_tab_is_one_list_by_time_with_you_in_it() {
+        let room = |id: &str, at: &str| RoomRef { room_id: id.into(), last_activity: at.into(), ..Default::default() };
+        let talked = vec![(room("new", "3000"), "bia@x".into()), (room("old", "1000"), "caio@x".into())];
+        let own = room("self", "2000");
+        let entries = dm_tab(&talked, Some(&own), "me@x");
+        let rows = crate::groups::conversations(&entries, &[]);
+        assert_eq!(rows.iter().map(|c| c.room().room_id.as_str()).collect::<Vec<_>>(), ["new", "self", "old"]);
+        assert_eq!(rows[1].room().title, tr("Você"));
+        assert_eq!(dm_tab(&entries, Some(&own), "me@x").len(), 3, "never twice");
+        assert_eq!(dm_tab(&talked, None, "me@x").len(), 2);
+    }
+
+    /// The Inbox's tabs are a room sidebar's chips (main.rs `filter_chip`): two pills apart, the chosen one inverted,
+    /// the other muted, the same shapes as a room's chip; only "Pra você" and "DMs" as text, no number.
+    #[test]
+    fn the_inbox_tabs_are_the_rooms_chips_with_no_number() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let p = &theme::LIGHT;
+        let draw = |f: &dyn Fn(&mut egui::Ui)| {
+            let mut out = ctx.run_ui(Default::default(), |ui| f(ui));
+            out.textures_delta.clear();
+            let mut pills = vec![];
+            let mut texts = vec![];
+            for c in out.shapes {
+                match c.shape {
+                    egui::Shape::Rect(r) => pills.push((r.rect, r.fill, r.corner_radius)),
+                    egui::Shape::Text(t) => texts.push(t.galley.job.text.clone()),
+                    _ => {}
+                }
+            }
+            (pills, texts)
+        };
+        let (pills, texts) = draw(&|ui| {
+            smart_tabs(ui, pos2(12.0, 11.0), 30.0, false, p);
+        });
+        assert_eq!(texts, [tr("Pra você"), tr("DMs")], "no count beside the labels");
+        assert_eq!(pills.len(), 2);
+        assert_eq!((pills[0].1, pills[1].1), (p.foreground, p.muted), "the chosen one inverted, the other muted");
+        assert!(pills[1].0.left() > pills[0].0.right(), "two pills apart, not one track");
+        assert!(pills.iter().all(|(r, _, c)| r.height() == 30.0 && *c == egui::CornerRadius::same(15)), "round pills");
+        let (dms, _) = draw(&|ui| {
+            smart_tabs(ui, pos2(12.0, 11.0), 30.0, true, p);
+        });
+        assert_eq!((dms[0].1, dms[1].1), (p.muted, p.foreground));
+        // a room's chip with the same label and state draws the same pill
+        let (room, _) = draw(&|ui| {
+            crate::filter_chip(ui, pos2(12.0, 11.0), 30.0, tr("Pra você"), true, egui::Id::new("room_chip"), p);
+        });
+        assert_eq!(room[0], pills[0]);
     }
 
     /// groups.ts: by kind in the mock's order, newest first; the Inbox's own waits out; a thread wait only when it is
