@@ -403,6 +403,7 @@ const TABLE: &[(&str, &str)] = &[
     ("1 resultado", "1 result"),
     ("{n}+ resultados", "{n}+ results"),
     ("Nada encontrado nesta sala", "Nothing found in this room"),
+    ("Nada encontrado para “{q}”", "Nothing found for “{q}”"),
     ("Mostrar mais", "Show more"),
     ("Doc", "Doc"),
     ("A fazer", "To do"),

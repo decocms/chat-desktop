@@ -15,6 +15,7 @@ mode groups : the person's token is good: /api/me has rooms, DMs and two private
               members; POST /api/groups logs its emails and answers {id, invited} (400 under two people), and the new
               group joins /api/me, for bench/groups.sh. GET /api/books/<id>/search answers a conversation's search
               (older lines than room.get loads, three a page) and logs it, for bench/dm-search.sh and bench/room-search.sh;
+              the room Produto has a member who never wrote (QUIET: her search finds nothing, scripts/screenshots.sh);
               room.get of r-fechada is refused (-32001, not a member).
 
 mode pills  : the person's token is good: room.get answers a room where Ana's Claude posts a card with its links (a place in
@@ -130,11 +131,12 @@ class H(BaseHTTPRequestHandler):
                     book = next((b for b in GROUPS_ME["books"] if b["id"] == room), None)
                 now = int(time.time() * 1000)
                 members = book["members"].split(",") if book else ["ana@example.test"]
-                said = [(m, line) for m, line in zip(members[1:] + members[:1], ["Oi, gente! Bora alinhar a entrega?", "Eu topo, amanhã às 10?", "Fechado."])]
+                speakers = [m for m in members if m != QUIET]
+                said = [(m, line) for m, line in zip(speakers[1:] + speakers[:1], ["Oi, gente! Bora alinhar a entrega?", "Eu topo, amanhã às 10?", "Fechado."])]
                 result = {"t": "state", "me": "ana@example.test", "book": {"title": book["title"] if book else room, "owner": members[0]},
                           "messages": [{"id": 21 + i, "thread": "main", "author": who, "ts": now - (3 - i) * 60000, "text": text}
                                        for i, (who, text) in enumerate(said)],
-                          "epics": [], "members": members, "names": NAMES, "online": ["ana@example.test"], "doc": ""}
+                          "epics": [], "members": members, "names": {**NAMES, QUIET: "Fabi Rocha"}, "online": ["ana@example.test"], "doc": ""}
             elif method == "room.get" and mode == "smart" and (call.get("params") or {}).get("room") == SMART_ID:
                 result = smart_room()
             elif method == "room.get" and mode == "pills":
@@ -391,6 +393,8 @@ def inbox_threads():
                   t("r-heroi", "Herói do Bairro", "d3", "Contrato de novembro", marcos, "Assinado", 3 * 24 * 60, True)]
 
 
+# a member of the room Produto who never wrote (room.get and the search give her no line)
+QUIET = "fabi@example.test"
 NAMES = {"ana@example.test": "Ana Teste", "bia@example.test": "Bia Souza", "caio@example.test": "Caio Lima",
          "duda@example.test": "Duda Reis", "edu@example.test": "Edu Prado"}
 
@@ -412,7 +416,7 @@ def conversation_search(path):
     q, who, before = query.get("q", "").lower(), query.get("from", ""), int(query.get("before", "0") or 0)
     with lock:
         book = next((b for b in GROUPS_ME["books"] if b["id"] == room), None)
-    members = book["members"].split(",") if book else ["ana@example.test"]
+    members = [m for m in (book["members"].split(",") if book else ["ana@example.test"]) if m != QUIET]
     now = int(time.time() * 1000)
     older = {4: "Quem fecha a entrega do app?", 9: "Mandei o checklist da entrega no doc", 12: "Bom dia!",
              15: "A entrega passou pra sexta", 18: "Revisei a entrega de ontem, tudo certo"}
@@ -440,7 +444,7 @@ def groups_me():
         {"id": "room-expiry", "title": "Sala de teste", "position": 1, "created_at": 1, "updated_at": now - 3600000, "owner": me,
          "members": f"{me},bia@example.test", "last_human_id": 3, "read_id": 3},
         {"id": "r-produto", "title": "Produto", "position": 2, "created_at": 2, "updated_at": now - 7200000, "owner": me,
-         "members": f"{me},caio@example.test", "last_human_id": 2, "read_id": 2},
+         "members": f"{me},caio@example.test,{QUIET}", "last_human_id": 2, "read_id": 2},
         {"id": "dm0000000000000000self", "title": "", "dm": 1, "members": me, "updated_at": now - 86400000},
         dm("dm000000000000000000b1", "bia@example.test", 2, 9, 9, me, "Te mando o link já já"),
         dm("dm000000000000000000c1", "caio@example.test", 90, 4, 2, "caio@example.test", "Viu o deploy de ontem?"),
