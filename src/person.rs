@@ -665,6 +665,26 @@ impl Person {
         self.store.call(&self.origin, |token| Ok(checked(http()?.get(format!("{}{path}", self.origin)).bearer_auth(token).send()?)?.url().to_string()))
     }
 
+    /// The room comes from the host. Never follow a redirect or buffer an unbounded response.
+    pub fn app_audio(&mut self, room: &str, id: &str) -> Result<(String, Vec<u8>)> {
+        use std::io::Read;
+        const LIMIT: u64 = 25 * 1024 * 1024;
+        let client = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(60)).build()?;
+        self.store.call(&self.origin, |token| {
+            let res = checked(client.get(format!("{}/api/books/{room}/files/{id}", self.origin)).bearer_auth(token).send()?)?;
+            if !res.status().is_success() { bail!("audio unavailable"); }
+            let mime = res.headers().get("content-type").and_then(|h| h.to_str().ok()).unwrap_or("")
+                .split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+            if !["audio/mp4", "audio/x-m4a", "audio/m4a", "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/wave", "audio/aac", "audio/x-aac", "audio/ogg", "audio/webm", "audio/flac", "audio/x-flac"].contains(&mime.as_str()) { bail!("not an audio file"); }
+            if res.content_length().is_some_and(|n| n > LIMIT) { bail!("file over 25 MB"); }
+            let mut data = Vec::new();
+            res.take(LIMIT + 1).read_to_end(&mut data)?;
+            if data.len() as u64 > LIMIT { bail!("file over 25 MB"); }
+            Ok((mime, data))
+        })
+    }
+
     /// GET raw bytes (an avatar, a file) as the person.
     pub fn get_bytes(&mut self, path: &str) -> Result<Vec<u8>> {
         self.store.call(&self.origin, |token| Ok(checked(http()?.get(format!("{}{path}", self.origin)).bearer_auth(token).send()?)?.bytes()?.to_vec()))
