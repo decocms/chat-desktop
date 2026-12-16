@@ -3152,6 +3152,27 @@ struct Item<'a> {
 /// A done thread's face in its inbox row (web InboxRow.svelte `opacity-45`).
 const DONE_FACE_OPACITY: f32 = 0.45;
 
+/// One of a sidebar's filter chips (web room-sidebar InboxList's tablist): a pill `h` high from `at`, its label at 13 px
+/// (Rafael's call: a step under the 14 px rows) with 8 either side (#212: three chips fit in 272 pt); the chosen one
+/// inverted (foreground fill), the others muted, accent on hover. The Inbox's "Pra você / DMs" (smart_inbox.rs
+/// `smart_tabs`) draws a room's "Pra você / Todas / Done" chip with it.
+pub(crate) fn filter_chip(ui: &mut egui::Ui, at: egui::Pos2, h: f32, label: &str, on: bool, id: egui::Id, p: &Palette) -> egui::Response {
+    let font = ds::font(13.0, ds::weight::REGULAR);
+    let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), p.foreground).size().x;
+    let cell = egui::Rect::from_min_size(at, vec2(w + 16.0, h));
+    let resp = ui.interact(cell, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let (fill, ink) = if on {
+        (p.foreground, p.background)
+    } else if resp.hovered() {
+        (p.accent, p.foreground)
+    } else {
+        (p.muted, p.foreground)
+    };
+    ui.painter().rect(cell, h / 2.0, fill, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    ui.painter().text(cell.center(), egui::Align2::CENTER_CENTER, label, font, ink);
+    resp
+}
+
 /// InboxRow: `px-3 py-2.5 gap-2.5`, a 32 px face (`face` paints it), the title (14/20, 500; 600 when strong) and its
 /// time (12), the last line (14, muted, "Name:" and "✓✓ Você:" at 500 in the same muted ink, as WhatsApp), the signal at its end
 /// and an optional 2 px bar. 14 px where the web has 13/12 (Rafael, desktop's call: the web's read small here). The highlight sits inset 4 × 2, rounded-lg (selected `sidebar-accent`, hover at 70%).
@@ -4979,7 +5000,7 @@ impl App {
                 // A DM or a group conversation: the sidebar is the home's (web Sidebar with a DM and appNavigation →
                 // DmNav; a group too, decocms/chat#1098: no thread list, no room bar), you at its foot.
                 let dm = self.room_id.clone().filter(|id| self.is_conversation(id));
-                // the Inbox room, and a DM once the Inbox is known: Conversas | DMs (smart_inbox.rs, web SmartSidebar)
+                // the Inbox room, and a DM once the Inbox is known: Pra você | DMs (smart_inbox.rs, web SmartSidebar)
                 let smart = self.smart_sidebar_here();
                 if smart || dm.is_some() {
                     let id = dm.unwrap_or_default();
@@ -5466,7 +5487,9 @@ impl App {
     }
 
     /// DmNav's list in `list`: the Caixa de entrada row (`inbox_row`; not in the Inbox's sidebar, where the cube is
-    /// the Inbox), "Você", then the conversations.
+    /// the Inbox), "Você", then the conversations. In the Inbox's DMs tab (no `inbox_row`) it is the Pra você list's
+    /// pattern instead (Pamela, Dec 2026): one list of the same rows, newest first, "Você" among them by its time, no
+    /// "Conversas" header (smart_inbox.rs `dm_tab`).
     pub(crate) fn dm_nav_in(&mut self, ui: &mut egui::Ui, list: egui::Rect, current: Option<&str>, inbox_row: bool, p: &Palette) {
         let ptr = egui::CursorIcon::PointingHand;
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("dm_nav").max_rect(list));
@@ -5575,7 +5598,10 @@ impl App {
                 // names and photos can be anyone's (Gui #7256): the row tells whose email it is
                 if !is_self && title != email { resp.ds_tip(Tip::new(title).meta(email).side(Side::Right, 6.0).max_width(256.0).delay(400)) } else { resp }
             };
-            if !own.is_empty() {
+            // the Inbox's DMs tab: "Você" goes into the one list by its time (below), not pinned over a header, also
+            // before you ever wrote there (no room yet: at the bottom, web DmNav `flat`, decocms/chat#1328)
+            let flat = !inbox_row;
+            if !own.is_empty() && !flat {
                 let resp = dm_row(ui, &own, i18n::tr("Você"), &me, own_ref.as_ref(), true, None);
                 if resp.clicked() {
                     open = Some(own.clone());
@@ -5585,15 +5611,19 @@ impl App {
                 }
             }
             // "Conversas": the DMs you talked in and your group conversations, newest first (groups.rs)
-            let convos = groups::conversations(&dms, &groups);
-            if !convos.is_empty() {
+            let talked = if flat { smart_inbox::dm_tab(&dms, &own, own_ref.as_ref(), &me) } else { dms.clone() };
+            let convos = groups::conversations(&talked, &groups);
+            if !convos.is_empty() && !flat {
                 // SectionHeader (mt-3, h-7, pl-2 inside the list's inset): "Conversas"
                 let (h, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
                 ui.painter().text(pos2(h.left() + 16.0, h.bottom() - 14.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas"), ds::body(ds::weight::MEDIUM), p.muted_fg);
             }
             for c in convos {
+                let own_dm = matches!(c, groups::Convo::Dm(r, _) if r.room_id == own);
+                // "Você" with no room yet (never written in): a row to open it, no room behind it for a menu
+                let unborn = own_dm && own_ref.is_none();
                 let (r, resp, dm) = match c {
-                    groups::Convo::Dm(r, email) => (r, dm_row(ui, &r.room_id, &r.title, email, Some(r), false, None), true),
+                    groups::Convo::Dm(r, email) => (r, dm_row(ui, &r.room_id, &r.title, email, (!unborn).then_some(r), own_dm, None), true),
                     groups::Convo::Group(g) => {
                         let resp = dm_row(ui, &g.room.room_id, &g.title(), "", Some(&g.room), false, Some(g));
                         self.hits.insert(format!("dm_group:{}", g.room.room_id), resp.rect);
@@ -5605,7 +5635,9 @@ impl App {
                 }
                 // a group's menu is a room's (web RoomMenu: it is not a DM), without Mover (it is not on the rail)
                 let held = self.room_menu.held_menu(&r.room_id).then(|| resp.rect.center());
-                ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, dm, false, p));
+                if !unborn {
+                    ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, dm, own_dm, p));
+                }
             }
             // the DMs and groups you archived stay out of the list: one row says how many (web DmNav data-dm-archived:
             // RoomRow faded, archive icon, the count at its end); the Archive is the web's, so it opens there
