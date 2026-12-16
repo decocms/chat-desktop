@@ -671,7 +671,14 @@ In this repo:
   inside a menu. A row and its chip share a hit (`doc_button`, `people_button`, `files_button`, `apps_button`,
   `reminders_button`; the × `<hit>_close`, + `panel_add`, its rows `add_<hit>`, ⤢ `doc_expand`). Screenshots:
   `DECO_DOC=0` (the card), `DECO_PANEL_ADD=1` (+ held open), `DECO_SIDE=people` (Equipe on screen, chips Doc and
-  Equipe). Tests: `the_open_panes_are_chips`, `closing_a_chip`, `the_side_card_lists_every_pane`.
+  Equipe), `DECO_EXPAND=1` (the doc expanded), `DECO_OPEN_FILE=<file id>` (a room file beside the chat). A file open
+  beside the chat is a chip too (its name, on screen; its × goes back to the last pane chip, else closes the panel), and
+  the column's ⤢ is its full screen and an app's (`nav.full`), the doc's expand otherwise: the file viewer's and the
+  app's own bars have no ⤢ and the file viewer no ×. The header stays over a file or an app in full screen (its ⤢ and
+  Esc come back). Equipe at a wide column, a question for the team: `DECO_TEAM_WIDE=a` snaps the column to 360 while
+  Equipe is on screen (the doc's width comes back with Doc), `b` keeps the width and draws people as cards in a grid
+  (`people.rs` `people_cards`, `grid_columns`: two or more columns of 200+) with your agents under them; unset, the
+  column is at most 330 while Equipe is on screen. Tests: `the_open_panes_are_chips`, `closing_a_chip`, `the_side_card_lists_every_pane`.
 - Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
   não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from
   `/api/books/<id>/agents` `callable`), then you (photo, full name from /api/me, Online / Reconectando… / Offline).

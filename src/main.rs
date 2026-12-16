@@ -1307,6 +1307,14 @@ impl App {
             app.resting_people = true;
             app.pane_tabs = vec![Pane::Doc, Pane::People]; // as after a card's Doc row, then the Equipe chip
         }
+        // DECO_EXPAND=1: the doc expanded with the column's ⤢ (screenshots)
+        if std::env::var("DECO_EXPAND").as_deref() == Ok("1") {
+            app.doc.expanded = true;
+        }
+        // DECO_OPEN_FILE=<file id>: the room's file opens beside the chat once its messages show it (screenshots)
+        if let Ok(id) = std::env::var("DECO_OPEN_FILE") {
+            app.link_file = Some((id, Instant::now()));
+        }
         if std::env::var("DECO_SIDE").as_deref() == Ok("apps") {
             app.nav.side = Some(panels::Side::Apps); // the Apps pane, for screenshots
         }
@@ -2825,29 +2833,6 @@ fn status_pill_w(ui: &egui::Ui, e: &Epic) -> f32 {
     8.0 + 14.0 + 4.0 + ui.painter().layout_no_wrap(label.into(), ds::body(ds::weight::MEDIUM), Color32::WHITE).size().x + 4.0 + 14.0 + 8.0
 }
 
-/// web data-header-pane-chip: h-8 rounded-lg bg-accent pl-2.5 pr-0.5, the name (14/500, at most 160 wide) and an
-/// icon-xs × (24, hover bg-background). Whether the × was clicked.
-fn pane_chip(ui: &mut egui::Ui, label: &str, hits: &mut Hits, p: &Palette) -> bool {
-    let c = ds::colors(ui.ctx());
-    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), ds::body(ds::weight::MEDIUM), p.foreground);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(160.0);
-    let g = ui.fonts_mut(|f| f.layout_job(job));
-    let w = 10.0 + g.size().x + 4.0 + 24.0 + 2.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
-    ui.painter().rect_filled(rect, radius::LG, c.accent);
-    ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
-    let x = egui::Rect::from_min_size(pos2(rect.right() - 26.0, rect.center().y - 12.0), Vec2::splat(24.0));
-    let close = ui.interact(x, ui.id().with(("pane_chip", label)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    if close.hovered() {
-        ui.painter().rect_filled(x, radius::MD, c.background);
-    }
-    icons::paint(ui.painter(), x, Icon::X, 14.0, if close.hovered() { p.foreground } else { p.muted_fg });
-    let close = close.ds_tooltip(i18n::tr("Fechar {pane}").replace("{pane}", label));
-    hits.insert("pane_chip".into(), rect);
-    hits.insert("pane_chip_close".into(), x);
-    close.clicked()
-}
-
 /// A pin's tile in the sidebar (web PinnedItems `data-pin-icon`).
 #[derive(Debug, PartialEq)]
 enum PinTile {
@@ -4051,7 +4036,14 @@ impl App {
             }
             col_w = if (self.doc.expanded && self.nav.side.is_none()) || full { area.width() } else { self.doc_w.clamp(DOC_MIN, max) };
             if self.nav.side == Some(panels::Side::People) {
-                col_w = col_w.min(330.0); // a member list never needs more, whatever the doc was dragged to (web max-w-[330px])
+                // a member list never needs more, whatever the doc was dragged to (web max-w-[330px]); the team's
+                // options at a wide column (people.rs TeamWide): a, the column snaps to 360 while Equipe is on screen
+                // (the doc's width comes back with the Doc chip); b, the column keeps its width and Equipe is a grid
+                col_w = match people::team_wide() {
+                    None => col_w.min(330.0),
+                    Some(people::TeamWide::Snap) => col_w.min(360.0),
+                    Some(people::TeamWide::Grid) => col_w,
+                };
             }
         }
         // The room's top bar ends at the column's left border (Rafael, Dec 2026: the panel is a full-height column)
@@ -4064,12 +4056,11 @@ impl App {
         }
         if panel {
             let mut doc = egui::Rect::from_min_max(pos2(area.max.x - col_w, area.min.y), area.max);
-            // the column's own header (52, aligned with the room's top bar): chips, +, ⤢ and ◫
-            if !file_full && !app_full {
-                let head = egui::Rect::from_min_size(doc.min, vec2(doc.width(), 52.0));
-                self.column_header(ui, head, &p);
-                doc.min.y = head.max.y;
-            }
+            // the column's own header (52, aligned with the room's top bar): chips, +, ⤢ and ◫; also over a file or an
+            // app in full screen, where its ⤢ is the way back (and Esc)
+            let head = egui::Rect::from_min_size(doc.min, vec2(doc.width(), 52.0));
+            self.column_header(ui, head, &p);
+            doc.min.y = head.max.y;
             // a file or an app expanded keeps the conversation's composer floating at its foot, centered (web paneFocus:
             // max-w-3xl): a card with a border and a shadow; the pane ends above it (a webview can't be drawn over)
             if (file_full || app_full) && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
@@ -5869,12 +5860,22 @@ impl App {
         if toggle.clicked() {
             self.toggle_panel();
         }
-        if self.nav.side.is_none() && self.app.is_none() && self.native.is_none() {
-            let (icon, tip) = if self.doc.expanded { (Icon::Shrink, i18n::tr("Sair da tela cheia")) } else { (Icon::Expand, i18n::tr("Expandir")) };
+        // ⤢: the doc's expand, a file's or an app's full screen (the one expand: their own bars have none)
+        let file_open = matches!(self.nav.side, Some(panels::Side::File(_)));
+        let app_open = self.nav.side.is_none() && (self.app.is_some() || self.native.is_some());
+        let doc_open = self.nav.side.is_none() && !app_open;
+        if doc_open || file_open || (self.nav.side.is_none() && self.app.is_some()) {
+            let big = if doc_open { self.doc.expanded } else { self.nav.full };
+            let (icon, tip) = if big { (Icon::Shrink, i18n::tr("Sair da tela cheia")) } else { (Icon::Expand, i18n::tr("Expandir")) };
             let e = icon_button(&mut right, icon, p, tip);
-            self.hits.insert("doc_expand".into(), e.rect);
+            let hit = if doc_open { "doc_expand" } else if file_open { "viewer_full" } else { "app_full" };
+            self.hits.insert(hit.into(), e.rect);
             if e.clicked() {
-                self.doc.expanded = !self.doc.expanded;
+                if doc_open {
+                    self.doc.expanded = !self.doc.expanded;
+                } else {
+                    self.nav.full = !self.nav.full;
+                }
             }
         }
         let used = inner.right() - right.min_rect().left();
@@ -5900,6 +5901,15 @@ impl App {
                 closed = Some(i);
             }
         }
+        // a file open beside the chat is a chip too, on screen, its × closes it (back to the chip on its left)
+        let mut file_closed = false;
+        if let Some(panels::Side::File(f)) = &self.nav.side {
+            let name = f["name"].as_str().unwrap_or("").to_string();
+            let (_, x, rect) = open_chip(ui, "file", &name, true, p);
+            self.hits.insert("file_chip".into(), rect);
+            self.hits.insert("viewer_close".into(), egui::Rect::from_min_size(pos2(rect.right() - 28.0, rect.center().y - 12.0), Vec2::splat(24.0)));
+            file_closed = x;
+        }
         if !more.is_empty() {
             let plus = icon_button(ui, Icon::Plus, p, i18n::tr("Adicionar painel"));
             self.hits.insert("panel_add".into(), plus.rect);
@@ -5915,7 +5925,13 @@ impl App {
                 }
             });
         }
-        if let Some(i) = closed {
+        if file_closed {
+            self.nav.full = false;
+            match self.pane_tabs.last().copied() {
+                Some(t) => self.open_pane(t),
+                None => self.show_doc = false,
+            }
+        } else if let Some(i) = closed {
             match close_chip(&mut self.pane_tabs, i, on) {
                 AfterClose::Keep => {}
                 AfterClose::Show(next) => self.open_pane(next),
@@ -5971,18 +5987,6 @@ impl App {
                         if toggle.clicked() {
                             self.toggle_panel();
                         }
-                    }
-                    // web data-header-pane-chip: the file open beside the chat (it has no button), its name and
-                    // a × that closes it
-                    let chip = match self.nav.side.as_ref().filter(|_| self.show_doc && !self.nav.home) {
-                        Some(panels::Side::File(f)) => Some(f["name"].as_str().unwrap_or("").to_string()),
-                        _ => None,
-                    };
-                    if let Some(label) = chip
-                        && pane_chip(ui, &label, &mut self.hits, p)
-                    {
-                        self.nav.side = None;
-                        self.nav.full = false;
                     }
                     // the room's call: "Iniciar chamada", the green phone before it (CallControls)
                     let peer_name = peer.as_ref().map(|_| room_title.split_whitespace().next().unwrap_or("").to_string());
@@ -6441,13 +6445,7 @@ impl App {
                         ui.label(RichText::new(name).font(semibold(14.0)));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             close = ui.add(ds::button::Button::new(i18n::tr("Fechar")).variant(ds::button::Variant::Ghost).size(ds::button::Size::Sm)).clicked();
-                            // "Expandir" from its card: the app takes the room; this (or Esc) gives the chat back
-                            let (icon, tip) = if self.nav.full { (Icon::Shrink, i18n::tr("Sair da tela cheia")) } else { (Icon::Expand, i18n::tr("Expandir")) };
-                            let r = icon_button(ui, icon, p, tip);
-                            self.hits.insert("app_full".into(), r.rect);
-                            if r.clicked() {
-                                self.nav.full = !self.nav.full;
-                            }
+                            // its full screen is the side panel column's ⤢ (column_header), and Esc
                             // the app's link, for someone in the room (beside the chat and in full screen)
                             let app = self.app.as_ref().map(|a| (a.generation, a.bridge.conn.clone(), a.name.clone()));
                             if let (Some((g, conn, tool)), Some(room)) = (app, self.room_id.clone()) {
