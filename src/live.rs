@@ -89,6 +89,9 @@ pub fn history_seq() -> u64 {
     HISTORY_SEQ.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Numbers each `openSide`, so the app shows each one once (live.rs `openSide`, main.rs `reload_changed_apps`).
+static OPEN_SIDE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// What the room socket knows beyond read_room.
 #[derive(Clone, Debug, Default)]
 pub struct Extra {
@@ -145,6 +148,9 @@ pub struct Extra {
     /// The room's newest files, newest first ({id, name, …}: the state's newest 12 and pinned ones, then each
     /// `fileAdd`): a re-uploaded app shows here under a new id (main.rs `reload_changed_apps`).
     pub files: Vec<Value>,
+    /// The last `openSide` (an agent's `open_file` for this person): its number (`OPEN_SIDE_SEQ`), when it came, and
+    /// the file. main.rs `reload_changed_apps` shows it beside the chat once, if it is fresh.
+    pub open_side: Option<(u64, Instant, Value)>,
 }
 
 impl Extra {
@@ -270,6 +276,8 @@ struct Wire {
     doc_version: Option<Value>,
     #[serde(skip)]
     history: HashMap<i64, (u64, Vec<Value>)>,
+    #[serde(skip)]
+    open_side: Option<(u64, Instant, Value)>,
     #[serde(default)]
     full: Vec<String>,
     /// Each thread's message count (state `counts`): an inbox row with none loaded says "N respostas".
@@ -530,6 +538,7 @@ impl Wire {
                 declined: self.declined.iter().filter(|e| !self.pending.contains(e)).cloned().collect(),
                 requests: self.requests.clone(),
                 files: self.files.clone(),
+                open_side: self.open_side.clone(),
             }),
         }
     }
@@ -619,6 +628,24 @@ impl Wire {
             "requests" => self.requests = get(&p["requests"]).unwrap_or_default(),
             "pins" => self.pins = get(&p["pins"]).unwrap_or_default(),
             "fileAdd" => self.files.insert(0, p["file"].clone()),
+            // files that changed or left the room (a deleted message takes its files): a deleted app's newest version
+            // must not stay the one the app checks its apps against
+            "filesPatch" => {
+                let removed: Vec<Value> = get(&p["removed"]).unwrap_or_default();
+                let changed: Vec<Value> = get(&p["changed"]).unwrap_or_default();
+                self.files.retain(|f| !removed.contains(&f["id"]));
+                for c in changed {
+                    match self.files.iter_mut().find(|f| f["id"] == c["id"]) {
+                        Some(f) => *f = c,
+                        None => self.files.insert(0, c),
+                    }
+                }
+            }
+            // an agent's `open_file` for this person: the file beside the chat (web room-scope openSideFile)
+            "openSide" => {
+                let seq = OPEN_SIDE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                self.open_side = Some((seq, Instant::now(), p["file"].clone()));
+            }
             // files.get's answer: the whole list, newest first (the Apps pane)
             "files" => self.files = get(&p["files"]).unwrap_or_default(),
             "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
@@ -2442,6 +2469,28 @@ mod tests {
         assert!(w.apply("fileAdd", &json!({"file": {"id": "a2", "name": "apps/x.html"}}), &mut done));
         let files = w.room("r", &done, true, "main").live.unwrap().files;
         assert_eq!(crate::apps::app_file(&files, "x").as_deref(), Some("a2"));
+    }
+
+    #[test]
+    fn open_side_and_files_patch_land() {
+        let mut w = wire();
+        let mut done = HashSet::new();
+        // an agent's open_file: the file, numbered, for the app to show once
+        assert!(w.apply("openSide", &json!({"file": {"id": "p1", "name": "pagina.html"}}), &mut done));
+        let first = w.room("r", &done, true, "main").live.unwrap().open_side.unwrap();
+        assert_eq!(first.2["id"], "p1");
+        w.apply("openSide", &json!({"file": {"id": "p2", "name": "pagina.html"}}), &mut done);
+        let second = w.room("r", &done, true, "main").live.unwrap().open_side.unwrap();
+        assert!(second.0 > first.0, "each one a new number");
+        // a deleted message takes its files: the newest version of an app goes, the one before is the app's again
+        w.files = vec![json!({"id": "a2", "name": "apps/x.html"}), json!({"id": "a1", "name": "apps/x.html"})];
+        assert!(w.apply("filesPatch", &json!({"changed": [], "removed": ["a2"], "filesN": 1}), &mut done));
+        let files = w.room("r", &done, true, "main").live.unwrap().files;
+        assert_eq!(crate::apps::app_file(&files, "x").as_deref(), Some("a1"));
+        // a changed file is replaced where it is, a new one goes first
+        w.apply("filesPatch", &json!({"changed": [{"id": "a1", "name": "apps/x.html", "size": 2}, {"id": "n", "name": "n.md"}], "removed": []}), &mut done);
+        assert_eq!(w.files.iter().map(|f| f["id"].as_str().unwrap()).collect::<Vec<_>>(), ["n", "a1"]);
+        assert_eq!(w.files[1]["size"], 2);
     }
 
     #[test]
