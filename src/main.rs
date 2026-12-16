@@ -5141,13 +5141,14 @@ impl App {
                     }
                     self.convo_search_frame(ui.ctx());
                 } else {
-                    // the filter chips' labels at 13 px (Rafael's call: a step under the 14 px rows)
+                    // the filter chips' labels at 13 px (Rafael's call: a step under the 14 px rows), 8 either side: the
+                    // three chips always show now and fit beside 🔍 📌 (12 either side ran Done under the 🔍)
                     let font = ds::font(13.0, ds::weight::REGULAR);
                     let mut x = bl;
                     let mut row = egui::Rect::NOTHING;
                     for (key, label) in &chips {
                         let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), p.foreground).size().x;
-                        let cell = egui::Rect::from_min_size(pos2(x, bar_y), vec2(w + 24.0, bar_h));
+                        let cell = egui::Rect::from_min_size(pos2(x, bar_y), vec2(w + 16.0, bar_h));
                         x = cell.right() + 4.0;
                         row = row.union(cell);
                         let on = self.filter == *key;
