@@ -3067,7 +3067,9 @@ fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, face: impl FnOnce(&e
         let mut px = tx;
         if !place.is_empty() {
             // Keep the room visible before a speaker, draft pencil or receipt.
-            let limit = ((pend - tx) * 0.55).max(0.0);
+            // An empty thread has no speaker or message competing for space.
+            let share = if who.is_none() && text.is_empty() { 1.0 } else { 0.55 };
+            let limit = ((pend - tx) * share).max(0.0);
             let mut prefix = egui::text::LayoutJob::default();
             prefix.append(&format!("{place} · "), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.muted_fg));
             prefix.wrap = egui::text::TextWrapping::truncate_at_width(limit);
