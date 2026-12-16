@@ -227,6 +227,20 @@ In this repo:
 - `src/thread_menu.rs`: also ⌘⇧E (Ctrl+Shift+E off a Mac), the web's RoomHeader key: the open thread is done, or open again
   (the same `row_status` as the menu, its notice). Nothing in the main thread; the composer keeps it for its code block.
   The status pill's tooltip and the menu's status item show the keys.
+- `src/thread_actions.rs`: "Deletar thread" and "Renomear thread" (web threadActions.ts, session.ts, shared/threadKill.ts;
+  contract decocms/chat-ux `room-sidebar.kill-thread`, `room-shell.rename-thread`). Deletar: the thread menu's last
+  item, after a separator, red, only for who may (`can_kill_thread`: your email in the epic's `can_kill`, or without it
+  its owner); no confirmation, the row leaves at once (a room copy that still has it is drawn without it), `epic.kill
+  {id, via}` (`menu` from the row, `header` from the title's right click), the open thread goes back to main, and the
+  room's notice says "Thread deletada" with "Desfazer" for 5 s (`epic.restore`; "Thread de volta" or "Não deu pra
+  desfazer…"; the thread comes back with the room's copy). A refusal puts the row back in its place and says "Não deu
+  pra deletar a thread…". Renomear: a click on the open thread's title (any member, not main/call; `can_rename_thread`)
+  makes it a frameless field, all selected, ≤ 200 characters; on hover the title is on `accent` with a pencil after
+  it (its place always kept). Enter or a click away saves the trimmed title when it is new (`renamed_title`), drawn at
+  once; Esc cancels; a refusal puts the old title back with "Não deu pra renomear a thread…". These answers come back
+  by thread (live.rs `Out::Epic`), never as the error banner; a lost answer (timeout, network) keeps what is drawn.
+  Someone else's delete or rename arrives as `epicsPatch` (no notice). Prints: screenshots.sh `thread-*` (session-mock.py
+  `threads`; `THREADS_REFUSE=kill|rename` makes the mock refuse them).
 - `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧E/⌘⇧9/⌘⇧K in the composer, a URL pasted over a
   selection makes a link, a formatting bar (DS popover + icon buttons, each tip shows its keys) over the selection
   while text is selected (the selection is mapped through the field's chip view; the web has only a hints strip). The

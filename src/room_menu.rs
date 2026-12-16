@@ -35,8 +35,9 @@ const NOTICE: Duration = Duration::from_millis(2500);
 #[derive(Default)]
 pub struct RoomMenuUi {
     pub dialog: Option<RoomDialog>,
-    /// "Copiado", or why a change didn't go through, with when it was said.
-    notice: Option<(String, Instant)>,
+    /// "Copiado", or why a change didn't go through, with when it was said, and whether it offers "Desfazer"
+    /// ("Thread deletada", thread_actions.rs: 5 s instead of NOTICE).
+    notice: Option<(String, Instant, bool)>,
     /// "Editar sala…" on a room that wasn't open: its dialog opens once the room is.
     edit_after_open: Option<String>,
     /// DECO_NAV (screenshots): a state held open, `search:<query>`, `menu:<id>`, `edit:<id>`, `archive:<id>`, `leave:<id>`, `delete:<id>`, `copied:<id>`, `guide:`, `company:`.
@@ -403,7 +404,12 @@ impl App {
     }
 
     pub(crate) fn say(&mut self, text: impl Into<String>) {
-        self.room_menu.notice = Some((text.into(), Instant::now()));
+        self.room_menu.notice = Some((text.into(), Instant::now(), false));
+    }
+
+    /// A notice with "Desfazer" (thread_menu.rs `thread_undo`), for thread_actions.rs UNDO.
+    pub(crate) fn say_undo(&mut self, text: impl Into<String>) {
+        self.room_menu.notice = Some((text.into(), Instant::now(), true));
     }
 
     /// A room-menu write answered (panels.rs nav_frame).
@@ -514,23 +520,56 @@ impl App {
     }
 
     /// The web's status pill: `bottom-4`, centred, rounded-full, `bg-foreground text-background px-4 py-2 text-sm shadow-lg`.
+    /// With "Desfazer" (a thread just deleted): the button after the text (`gap-3`, `pl-4 pr-1.5 py-1.5`), for 5 s; a
+    /// click on it closes the notice and brings the thread back (thread_menu.rs `thread_undo`).
     fn notice_pill(&mut self, ctx: &egui::Context, p: &Palette) {
-        let Some((text, at)) = self.room_menu.notice.clone() else { return };
-        let left = NOTICE.saturating_sub(at.elapsed());
+        let Some((text, at, undo)) = self.room_menu.notice.clone() else { return };
+        let life = if undo { crate::thread_actions::UNDO } else { NOTICE };
+        let left = life.saturating_sub(at.elapsed());
         if left.is_zero() && self.screenshot.is_none() {
             self.room_menu.notice = None;
             return;
         }
         ctx.request_repaint_after(left.max(Duration::from_millis(16)));
         let screen = ctx.content_rect();
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("room_notice")));
-        let galley = painter.layout_no_wrap(text, crate::ds::font(14.0, crate::ds::weight::REGULAR), p.background);
-        let size = galley.size() + vec2(32.0, 16.0);
+        let font = crate::ds::font(14.0, crate::ds::weight::REGULAR);
+        if !undo {
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("room_notice")));
+            let galley = painter.layout_no_wrap(text, font, p.background);
+            let size = galley.size() + vec2(32.0, 16.0);
+            let rect = Rect::from_center_size(pos2(screen.center().x, screen.bottom() - 16.0 - size.y / 2.0), size);
+            painter.extend(crate::ds::elevation::outer(rect, rect.height() / 2.0, &crate::ds::elevation::SHADOW_LG));
+            painter.rect_filled(rect, rect.height() / 2.0, p.foreground);
+            painter.galley(rect.center() - galley.size() / 2.0, galley, p.background);
+            self.hits.insert("room_notice".into(), rect);
+            return;
+        }
+        // laid out first: the area sits on the pill alone (only it takes the pointer)
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("room_notice_undo_area")));
+        let galley = painter.layout_no_wrap(text, font, p.background);
+        let label = painter.layout_no_wrap(tr("Desfazer").into(), crate::ds::font(14.0, crate::ds::weight::MEDIUM), p.background);
+        // a small ghost button (h-7, px-2.5) inside the pill
+        let button = vec2(label.size().x + 20.0, 28.0);
+        let size = vec2(16.0 + galley.size().x + 12.0 + button.x + 6.0, button.y + 12.0);
         let rect = Rect::from_center_size(pos2(screen.center().x, screen.bottom() - 16.0 - size.y / 2.0), size);
-        painter.extend(crate::ds::elevation::outer(rect, rect.height() / 2.0, &crate::ds::elevation::SHADOW_LG));
-        painter.rect_filled(rect, rect.height() / 2.0, p.foreground);
-        painter.galley(rect.center() - galley.size() / 2.0, galley, p.background);
+        let b = Rect::from_min_size(pos2(rect.right() - 6.0 - button.x, rect.center().y - button.y / 2.0), button);
         self.hits.insert("room_notice".into(), rect);
+        self.hits.insert("room_notice_undo".into(), b);
+        let clicked = egui::Area::new(egui::Id::new("room_notice_undo_area")).order(egui::Order::Tooltip).fixed_pos(rect.min).show(ctx, |ui| {
+            ui.allocate_exact_size(rect.size(), Sense::hover());
+            let painter = ui.painter();
+            painter.extend(crate::ds::elevation::outer(rect, rect.height() / 2.0, &crate::ds::elevation::SHADOW_LG));
+            painter.rect_filled(rect, rect.height() / 2.0, p.foreground);
+            painter.galley(pos2(rect.left() + 16.0, rect.center().y - galley.size().y / 2.0), galley, p.background);
+            let r = ui.interact(b, egui::Id::new("room_notice_undo"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.painter().rect_filled(b, b.height() / 2.0, p.background.gamma_multiply(if r.hovered() { 0.24 } else { 0.14 }));
+            ui.painter().galley(b.center() - label.size() / 2.0, label, p.background);
+            r.clicked()
+        }).inner;
+        if clicked {
+            self.room_menu.notice = None;
+            self.thread_undo();
+        }
     }
 
     fn room_dialog(&mut self, ctx: &egui::Context, p: &Palette) {

@@ -31,13 +31,17 @@ mode smart-off: mode smart with none of your agents on: Hoje shows the daily rev
 mode foryou : the person's token is good: room.get of r-foryou-<n> answers a room with n open threads (n = 0, 1 or 3)
               where colleagues and Caio's Claude wrote and nothing is for Ana, and one done thread of hers, for
               scripts/screenshots.sh `for-you-*` (the room lands on Todas; its empty Pra você and the open-threads pill).
+mode threads: like groups (the same /api/me), and room.get of r-produto answers a room with threads: two of Ana's, one
+              of Bia's and one whose `can_kill` lets Ana and Caio delete it, the first open with two lines; room.command
+              answers ok (THREADS_REFUSE=kill|rename refuses those, as a room without the right would), for
+              scripts/screenshots.sh `thread-*` (Deletar thread, Renomear thread).
 mode quote  : the person's token is good: room.get answers a long room whose newest line answers the twelfth (its quote
               bar goes up to it), with a Markdown file and a picture in the middle; GET /api/books/<room>/files/<id> serves
               them, for bench/quote-esc.sh (a quote's jump lands in the middle; Esc closes an expanded file).
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
-import base64, hashlib, json, struct, sys, threading, time, zlib
+import base64, hashlib, json, os, struct, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
@@ -133,7 +137,15 @@ class H(BaseHTTPRequestHandler):
             if method == "room.get" and mode == "groups" and (call.get("params") or {}).get("room") == "r-fechada":
                 # a room you are not in (bench/room-search.sh: the access page)
                 return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32001, "message": "not a member"}})
-            if method == "room.get" and mode == "groups":
+            if method == "room.get" and mode == "threads" and (call.get("params") or {}).get("room") == "r-produto":
+                return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "result": threads_room()})
+            if method == "room.command" and mode == "threads":
+                cmd = ((call.get("params") or {}).get("command") or {})
+                log(f"command {json.dumps(cmd, ensure_ascii=False, sort_keys=True)}")
+                refuse = {"epic.kill": "kill", "epic.restore": "kill", "epic.rename": "rename"}.get(cmd.get("t", ""))
+                if refuse and refuse in os.environ.get("THREADS_REFUSE", "").split(","):
+                    return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32000, "message": "unknown epic"}})
+            if method == "room.get" and mode in ("groups", "threads"):
                 room = (call.get("params") or {}).get("room", "")
                 with lock:
                     book = next((b for b in GROUPS_ME["books"] if b["id"] == room), None)
@@ -216,11 +228,11 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, smart_agents())
         if mode == "smart" and self.path.startswith("/api/books/") and self.path.endswith("/org"):
             return self.send(200, {})
-        if mode == "groups" and self.path.startswith("/api/inbox"):
+        if mode in ("groups", "threads") and self.path.startswith("/api/inbox"):
             return self.send(200, {"waits": [], "mentions": [], "tasks": [], "threads": []})
         if mode == "groups" and self.path.startswith("/api/books/") and "/search" in self.path:
             return self.send(200, conversation_search(self.path))
-        if mode == "groups" and self.path.startswith("/api/me"):
+        if mode in ("groups", "threads") and self.path.startswith("/api/me"):
             with lock:
                 return self.send(200, GROUPS_ME)
         if mode == "inbox" and self.path.startswith("/api/inbox/threads"):
@@ -491,6 +503,28 @@ def groups_me():
             "people": people, "friends": [], "archived_dms": 2, "folders": []}
 
 
+def threads_room():
+    """room.get of r-produto for mode threads: four threads (test data), the first with its two lines."""
+    now = int(time.time() * 1000)
+    ana, bia, caio = "ana@example.test", "bia@example.test", "caio@example.test"
+
+    def epic(eid, title, owner, ago_min, status="doing", tasks=0, done=0, **more):
+        return {"id": eid, "title": title, "owner": owner, "status": status, "created": now - ago_min * 60000,
+                "last": now - ago_min * 60000, "from_msg": 1,
+                "tasks": [{"id": f"{eid}t{i}", "title": f"Passo {i + 1}", "done": i < done, "status": "done" if i < done else "todo",
+                           "owner": owner} for i in range(tasks)], **more}
+    msgs = [{"id": 1, "thread": "main", "author": ana, "ts": now - 40 * 60000, "text": "Bom dia! Vamos priorizar o login."},
+            {"id": 2, "thread": "e1", "author": ana, "ts": now - 30 * 60000, "text": "O login cai quando troca de rede."},
+            {"id": 3, "thread": "e1", "author": ana, "kind": "agent", "via": "claude-2", "ts": now - 29 * 60000,
+             "text": "Reproduzi. Vou abrir um PR."}]
+    return {"t": "state", "me": ana, "book": {"title": "Produto", "owner": ana}, "messages": msgs,
+            "epics": [epic("e1", "Corrigir login no Android", ana, 5, tasks=3, done=1),
+                      epic("e2", "Ajustar onboarding do app", bia, 20, status="todo"),
+                      epic("e3", "Relatório de uso semanal", ana, 60),
+                      epic("e4", "Revisar contrato de API", caio, 90, status="todo", can_kill=[ana, caio])],
+            "members": [ana, bia, caio], "names": NAMES, "online": [ana], "doc": "", "full": ["e1", "main"]}
+
+
 SMART_ID = "si0123456789abcdef0123"
 
 
@@ -582,7 +616,7 @@ def smart_agents():
 
 SMART_ME = smart_me() if mode == "smart" else None
 SMART_THREADS = smart_threads() if mode == "smart" else None
-GROUPS_ME = groups_me() if mode == "groups" else None
+GROUPS_ME = groups_me() if mode in ("groups", "threads") else None
 RAIL_ME = rail_me() if mode == "rail" else None
 INBOX_ME, INBOX = inbox_data() if mode == "inbox" else (None, None)
 INBOX_THREADS = inbox_threads() if mode == "inbox" else None

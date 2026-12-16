@@ -77,6 +77,7 @@ mod rooms;
 mod settings;
 mod skeleton;
 mod theme;
+mod thread_actions;
 mod thread_menu;
 mod tray;
 mod tray_menu;
@@ -217,6 +218,8 @@ enum Ev {
     Done(String, String),
     /// A command or post that didn't go (its room, why): that room's composer stops "sending".
     Failed(String, String),
+    /// The answer to a thread's delete, restore or rename (live.rs `Out::Epic`).
+    Epic { room: String, method: String, id: String, refused: bool },
     /// A room's agents changed ("*" = any): People reads them again.
     Agents(String),
     /// Reading live as the person (true) or polling /mcp as the agent (false).
@@ -352,6 +355,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::NoAccess(r) => Ev::NoAccess(r),
                     live::Out::Done(room, m) => Ev::Done(room, m),
                     live::Out::Failed(room, e) => Ev::Failed(room, e),
+                    live::Out::Epic { room, method, id, refused } => Ev::Epic { room, method, id, refused },
                     live::Out::Left(c) => Ev::Left(c),
                     live::Out::Sent(c, r) => Ev::Sent(c, r),
                     live::Out::Agents(b) => Ev::Agents(b),
@@ -536,10 +540,22 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     Ev::Live(true)
                 }),
                 // not live: `room.command` over /api/rpc on this thread
-                Cmd::RoomCmd { room, cmd } => Ok(match person::with(&origin, |p| p.command(&room, cmd)) {
-                    Ok(_) => Ev::Posted(room),
-                    Err(e) => Ev::Failed(room, format!("{e:#}")),
-                }),
+                Cmd::RoomCmd { room, cmd } => {
+                    let epic = live::epic_answer(&cmd).map(|id| (cmd["t"].as_str().unwrap_or("").to_string(), id));
+                    let out = person::with(&origin, |p| p.command(&room, cmd));
+                    // a thread's delete, restore or rename: its own answer, never the "Failed" banner
+                    if let Some((method, id)) = epic {
+                        let refused = out.as_ref().err().is_some_and(thread_actions::refused);
+                        send(Ev::Epic { room: room.clone(), method, id, refused });
+                        if out.is_err() {
+                            continue;
+                        }
+                    }
+                    Ok(match out {
+                        Ok(_) => Ev::Posted(room),
+                        Err(e) => Ev::Failed(room, format!("{e:#}")),
+                    })
+                }
                 // handled above (the fetches on their own thread)
                 Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
@@ -778,6 +794,9 @@ struct App {
     /// The guided onboarding after a login (onboarding.rs).
     onb: onboarding::Onboarding,
     room_menu: room_menu::RoomMenuUi,
+    /// "Deletar thread" and "Renomear thread" (thread_actions.rs): what is drawn before the room takes it, the
+    /// notice's Desfazer, the title being edited.
+    thread_acts: thread_actions::ThreadActs,
     room_id: Option<String>,
     room: Option<Room>,
     /// Whether each room's live connection was up when last seen (outbox.live_again fires on false → true).
@@ -1151,6 +1170,7 @@ impl App {
             online: Default::default(),
             folders: cache.folders,
             room_menu: room_menu::RoomMenuUi::new(),
+            thread_acts: Default::default(),
             company: Default::default(),
             invites: invites::Invites::demo().unwrap_or_default(),
             relogin_hidden: false,
@@ -1905,10 +1925,14 @@ impl App {
     fn drain(&mut self, here: &notify::Here) {
         // any call as the person may be the one that found the session over (live, a write, an avatar)
         self.expired = person::expired();
-        while let Ok(ev) = self.rx.try_recv() {
+        while let Ok(mut ev) = self.rx.try_recv() {
             // after "Sair da conta", until a login: what was on its way for the old account doesn't bring it back
             if stale_after_sign_out(&ev, self.signed_out, person::expired()) {
                 continue;
+            }
+            // a room's copy: the threads deleted here stay gone, the titles renamed here stay new, until it shows them
+            if let Ev::Room(r) = &mut ev {
+                self.thread_acts.apply(r, Instant::now());
             }
             if let Ev::Error(e) = &ev {
                 eprintln!("error: {e}");
@@ -2110,6 +2134,12 @@ impl App {
                     }
                 }
                 Ev::Left(client) => self.outbox.left(&client, Instant::now()),
+                Ev::Epic { room, method, id, refused } => {
+                    let open = self.room.as_mut();
+                    if let Some(text) = self.thread_acts.answered(&room, &method, &id, refused, open, Instant::now()) {
+                        self.say(i18n::tr(text));
+                    }
+                }
                 Ev::Sent(client, r) => self.sent(&client, r),
                 Ev::App { name, html, tool } => {
                     if let Some(a) = self.app.as_mut().filter(|a| a.name == name && a.view.is_none()) {
@@ -2655,6 +2685,8 @@ fn bar_buttons() -> [(Option<panels::Side>, Icon, &'static str, &'static str); 5
 
 /// The thread title's width before the bar's buttons give up their labels, then their places.
 const TITLE_MIN: f32 = 160.0;
+/// The pencil after a title that renames (web `size-5`, after the title's `gap-1`): its place is always kept.
+const PENCIL_W: f32 = 24.0;
 
 /// How a top bar button shows (fit_bar).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3435,6 +3467,7 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
         avatar::paint(painter.ctx(), painter, r, &e.face);
     }, p);
     hits.entry("epic_row".into()).or_insert(resp.rect);
+    hits.insert(format!("epic_row_{}", e.id), resp.rect); // each row by its thread (probe steps: rclick:epic_row_<id>)
     let row = resp.rect;
     // the ✓ always in the count's place, under the time (the time stays): on the row's hover, in place of "3/7" (muted)
     // or of the green "7/7" (green); also on a thread without tasks. The green "7/7" takes the click at rest too. A
@@ -5431,7 +5464,7 @@ impl App {
                         }
                         // a right click: the thread's menu at the pointer (web ThreadMenu)
                         let action = row_action(e);
-                        ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room.room_id, &e.id, action));
+                        ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room.room_id, &e.id, action, thread_actions::Via::Menu));
                     }
                 });
                 // the pill opens Todas, as a click on its chip
@@ -5800,6 +5833,11 @@ impl App {
     /// search is in the sidebar's inbox (InboxList), not here.
     fn top_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let epic = self.current_epic().cloned();
+        // a click on the open thread's title renames it (web RoomBarTitle); the field closes without saving when the
+        // thread changes or can't be renamed any more
+        let me = self.me_email();
+        let renamable = epic.as_ref().is_some_and(|e| self.room.as_ref().is_some_and(|r| thread_actions::can_rename_thread(r, &e.id, &me)));
+        self.thread_acts.keep_edit(self.room.as_ref().map(|r| r.room_id.as_str()), epic.as_ref().map(|e| e.id.as_str()), renamable);
         let peer = self.dm_peer();
         // a group conversation (decocms/chat#1098): a DM's bar with its two faces and its title, no Doc, no Pessoas
         // (#1104), no "Ligar para" (a DM's)
@@ -5844,7 +5882,8 @@ impl App {
                 };
                 let title_w = ui.painter().layout_no_wrap(title, ds::body(ds::weight::MEDIUM), p.foreground).size().x;
                 // the left side's pieces around the title: back, face; status pill and link after it (a DM: its face)
-                let after_title = epic.as_ref().map_or(0.0, |e| 4.0 + status_pill_w(ui, e) + 4.0 + 32.0);
+                // the pencil's place after a title that renames is always kept (nothing moves when it shows)
+                let after_title = epic.as_ref().map_or(0.0, |e| 4.0 + status_pill_w(ui, e) + 4.0 + 32.0) + if renamable { PENCIL_W } else { 0.0 };
                 let left_min = match (&epic, conversation) {
                     (Some(_), _) => 32.0 + 4.0 + 4.0 + 24.0 + 4.0 + 4.0 + title_w.min(TITLE_MIN) + after_title,
                     (None, true) => 4.0 + 24.0 + 4.0 + 4.0 + title_w.min(TITLE_MIN),
@@ -5974,16 +6013,40 @@ impl App {
                                 ui.add_space(4.0); // the h2's pl-1
                                 face(ui, &owner, 24.0);
                                 ui.add_space(4.0);
-                                let mut job = egui::text::LayoutJob::simple_singleline(e.title.clone(), ds::body(ds::weight::MEDIUM), p.foreground);
-                                job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - after_title - 8.0).max(40.0));
-                                let g = ui.fonts_mut(|f| f.layout_job(job));
-                                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                                ui.painter().galley(r.min, g, p.foreground);
-                                // a right click on the title: the thread's menu; a drag still moves the window
-                                let title = window_drag(ui, r, "thread_title");
-                                self.hits.insert("thread_title".into(), r);
-                                if let Some(room) = self.room_id.clone() {
-                                    ds::menu::ContextMenu::new(&title).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room, &e.id, epic_action(e)));
+                                let room_id = self.room_id.clone();
+                                let editing = self.thread_acts.editing.as_ref().is_some_and(|x| x.id == e.id);
+                                if editing {
+                                    self.thread_title_field(ui, (ui.available_width() - after_title - 8.0).max(40.0), p);
+                                } else {
+                                    let mut job = egui::text::LayoutJob::simple_singleline(e.title.clone(), ds::body(ds::weight::MEDIUM), p.foreground);
+                                    job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - after_title - 8.0).max(40.0));
+                                    let g = ui.fonts_mut(|f| f.layout_job(job));
+                                    let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                                    // a right click on the title: the thread's menu; a drag still moves the window; a click
+                                    // (no drag) renames
+                                    let title = window_drag(ui, r, "thread_title");
+                                    self.hits.insert("thread_title".into(), r);
+                                    let pencil = renamable.then(|| ui.allocate_exact_size(vec2(PENCIL_W - 4.0, PENCIL_W - 4.0), Sense::click()));
+                                    let pencil_hot = pencil.as_ref().is_some_and(|(_, pr)| pr.hovered());
+                                    if renamable && (title.hovered() || pencil_hot) {
+                                        // hover: the title on `accent`, the pencil after it
+                                        ui.painter().rect_filled(r.expand2(vec2(4.0, 2.0)), radius::SM, p.accent);
+                                    }
+                                    ui.painter().galley(r.min, g, p.foreground);
+                                    let mut rename = renamable && title.clicked();
+                                    if let Some((pr, presp)) = pencil {
+                                        self.hits.insert("thread_title_edit".into(), pr);
+                                        if title.hovered() || pencil_hot {
+                                            icons::paint(ui.painter(), pr, Icon::Pencil, 14.0, if pencil_hot { p.foreground } else { p.muted_fg });
+                                        }
+                                        rename |= presp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(i18n::tr("Renomear thread")).clicked();
+                                    }
+                                    if rename && let Some(room) = room_id.as_deref() {
+                                        self.thread_acts.start_edit(room, &e.id, &e.title);
+                                    }
+                                    if let Some(room) = room_id.clone() {
+                                        ds::menu::ContextMenu::new(&title).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room, &e.id, epic_action(e), thread_actions::Via::Header));
+                                    }
                                 }
                                 act = status_pill(ui, e, &mut self.hits, p);
                                 let link = icon_button(ui, Icon::Link, p, i18n::tr("Copiar link da thread"));
