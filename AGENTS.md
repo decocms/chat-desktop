@@ -579,8 +579,14 @@ In this repo:
   storage (`sidebar_closed`, this computer's choice like the theme); the home keeps its own sidebar. `DECO_SIDEBAR=closed`
   starts closed (screenshots); probes `sidebar_shortcut`, `sidebar_toggle_button`, `shot_sidebar_tip`.
 - Sidebar inbox (main.rs `sidebar`, `inbox_lines`, `inbox_row`; web room-sidebar/InboxList + InboxRow + inbox.ts): a
-  bar of 26 pt chips "Pra você" / "Todas" / "Done" (Pra você and Done only with threads; the selected one inverted),
-  then 🔍 (or "/") that opens "Buscar threads e mensagens" over the bar (it filters the rows by title and the chat's
+  bar of 26 pt chips "Pra você" / "Todas" / "Done" (always the three, in this order, no count: `INBOX_CHIPS`; the
+  selected one inverted; Pamela, 2026-12-16, web decocms/chat#1322). A room opens on the chip you last picked, but on
+  Todas when Pra você has nothing (`inbox_landing`, `ChipLanding`): once per room, when its threads are there, so
+  closing your last thread there keeps you on Pra você. Its empty state (`for_you_empty`), centred in the list: "Nada
+  esperando você" (muted) and, with open threads, a pill (row accent at 70%, full on hover, focusable) with up to 3
+  faces of the last people / agents / bots who wrote in them (the creator when none of a thread is loaded;
+  `open_threads`) and "N threads abertas"; a click (or Enter) opens Todas. Probe hit `for_you_open_threads`; shots
+  `for-you-*` (session-mock.py `foryou`). Then 🔍 (or "/") that opens "Buscar threads e mensagens" over the bar (it filters the rows by title and the chat's
   messages; Esc or × closes) and 📌 that slides Fixados open under it (header + "Fixar um link", the pins, a rule). Fixados is all there is of pins
   (no top bar pane): + opens the "Fixar um link" dialog (link and optional name, `panels::Dialog::Pin`), a click opens
   the pin (an app or file beside the chat, a link in the browser), a right click its menu (open, Copiar link,
