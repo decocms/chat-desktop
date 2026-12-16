@@ -7,14 +7,16 @@
 # States: room (a room: rail with badges, chat, doc), cards (agent cards, links, buttons and choices), inbox (the home's
 # Inbox, on Pendentes), inbox-filter (its filter open), inbox-done (on Concluídas), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel),
 # settings (Configurações, your row's page), smart (the new Inbox the cube opens: Conversas, the doc Hoje), smart-dms (its
-# DMs tab), smart-agents and smart-usage ("Seus agents" on Agents / Uso e ritmo).
+# DMs tab), smart-agents and smart-usage ("Seus agents" on Agents / Uso e ritmo), search-empty (a room's search that
+# finds nothing: "Nada encontrado para “boleto”"), search-empty-person (the same words and a person), search-empty-only-person
+# (a person alone: "Nada encontrado nesta sala") and search-empty-long (a long term with %s {q} <b>: two lines, then …).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
 # Exits 1 when a state gave no PNG or a blank one.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,cards,inbox,inbox-filter,inbox-done,group,notifications,panel,settings,smart,smart-dms,smart-agents,smart-usage}
+ONLY=${2:-room,cards,inbox,inbox-filter,inbox-done,group,notifications,panel,settings,smart,smart-dms,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -89,6 +91,15 @@ for state in ${ONLY//,/ }; do
       smart-dms) shot smart-dms "$theme" smart DECO_SMART=dms ;;
       smart-agents) shot smart-agents "$theme" smart DECO_SMART=agents ;;
       smart-usage) shot smart-usage "$theme" smart DECO_SMART=usage ;;
+      # the room Produto's search (its sidebar field, the Search pane beside the chat); Fabi never wrote there
+      search-empty) shot search-empty "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:room_search,wait:5,text:boleto,wait:120 ;;
+      search-empty-person) shot search-empty-person "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:room_search,wait:5,text:boleto,wait:60,tap:room_search_people,wait:10,tap:room_search_option_caio@example.test,wait:120 ;;
+      search-empty-only-person) shot search-empty-only-person "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:room_search,wait:5,text:zz,wait:60,tap:room_search_people,wait:10,tap:room_search_option_fabi@example.test,wait:10,tap:room_search,wait:5,key:Backspace,key:Backspace,wait:120 ;;
+      search-empty-long) shot search-empty-long "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,tap:room_search,wait:5,text:%s {q} <b>negrito</b> e um termo bem comprido que não cabe em duas linhas do painel de busca da sala de jeito nenhum mesmo,wait:120" ;;
       *) echo "unknown state: $state" >&2; fail=1 ;;
     esac
   done
