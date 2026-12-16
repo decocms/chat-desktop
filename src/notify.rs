@@ -283,8 +283,9 @@ impl Notifier {
         }
         let Some(prev) = prev else { return };
         let now = crate::live_ui::now_ms();
+        let dm = self.dms.contains(&room.room_id) || crate::live::is_dm_id(&room.room_id);
         for m in room.messages.iter().filter(|m| m.id > prev && now - ts(m) < FRESH_MS) {
-            let Some(names_you) = alerts(m, room, &me) else { continue };
+            let Some(names_you) = alerts(m, room, &me, dm) else { continue };
             let line = Line { key: format!("{} m{}", room.room_id, m.id), thread: m.epic_id.clone().unwrap_or_else(|| "main".into()), title: title(m, room), body: body(&m.text) };
             if open {
                 self.open_line(&room.room_id, line, names_you, here);
@@ -599,8 +600,9 @@ pub fn badge_label(waiting: u32, rooms: &[RoomRef], open: Option<&str>) -> Optio
 /// to you; else whether it is direct, which chimes even in the thread you look at. Direct: it names you (your @handle or
 /// a link to you; also your own agent's line), calls the room (@room, @sala, @todos, whoever wrote it) or replies to a
 /// message you wrote (yours, not your agent's). Addressed to you: direct, a reminder for you, or a person's line in a
-/// DM. Taking part in a thread, a line that names your agent and your agent's other lines are only bold.
-pub fn alerts(m: &Message, room: &Room, me: &str) -> Option<bool> {
+/// DM (`dm`: the rail says so, or its id is a DM's). Taking part in a thread, a line that names your agent and your
+/// agent's other lines are only bold.
+pub fn alerts(m: &Message, room: &Room, me: &str, dm: bool) -> Option<bool> {
     let author = crate::person(&m.from).1;
     let bot = m.by_agent || m.from == "@vibe";
     if (author == me && !bot) || m.quiet || m.deleted {
@@ -614,8 +616,7 @@ pub fn alerts(m: &Message, room: &Room, me: &str) -> Option<bool> {
     let to_me = m.reply_to.and_then(|r| room.messages.iter().find(|x| x.id == r)).is_some_and(|x| !x.by_agent && x.from != "@vibe" && crate::person(&x.from).1 == me);
     let direct = named || to_all || to_me;
     let for_me = m.for_who.as_deref() == Some(me);
-    let dm = !bot && crate::live::is_dm_id(&room.room_id);
-    (direct || for_me || dm).then_some(direct)
+    (direct || for_me || (dm && !bot)).then_some(direct)
 }
 
 /// The people and agents that `text` names by a mention link (`[@label](…/u/<uid>)`, `(…/a/<id>)`): the id counts, the
@@ -777,19 +778,19 @@ mod tests {
     fn policy_as_the_web() {
         let bia = "Bia <bia@x.test>";
         let r = room("r1", vec![msg(1, "main", "Ana <ana@x.test>", "minha"), msg(2, "main", bia, "oi")]);
-        assert_eq!(alerts(&r.messages[0], &r, ME), None, "your own line");
-        assert_eq!(alerts(&r.messages[1], &r, ME), None, "someone else's line, not for you: bold only");
-        assert_eq!(alerts(&msg(3, "main", bia, "fala @aninha!"), &r, ME), Some(true), "the room's handle for you");
-        assert_eq!(alerts(&msg(3, "main", bia, "(@ana) olha"), &r, ME), Some(true), "your email's name");
-        assert_eq!(alerts(&msg(3, "main", bia, "mail ana@x.test"), &r, ME), None, "an email is no mention");
+        assert_eq!(alerts(&r.messages[0], &r, ME, false), None, "your own line");
+        assert_eq!(alerts(&r.messages[1], &r, ME, false), None, "someone else's line, not for you: bold only");
+        assert_eq!(alerts(&msg(3, "main", bia, "fala @aninha!"), &r, ME, false), Some(true), "the room's handle for you");
+        assert_eq!(alerts(&msg(3, "main", bia, "(@ana) olha"), &r, ME, false), Some(true), "your email's name");
+        assert_eq!(alerts(&msg(3, "main", bia, "mail ana@x.test"), &r, ME, false), None, "an email is no mention");
         let mut agent = msg(4, "main", bia, "feito");
         agent.by_agent = true;
-        assert_eq!(alerts(&agent, &r, ME), None, "someone's agent, not for you");
+        assert_eq!(alerts(&agent, &r, ME, false), None, "someone's agent, not for you");
         agent.reply_to = Some(1);
-        assert_eq!(alerts(&agent, &r, ME), Some(true), "an agent answering your message");
+        assert_eq!(alerts(&agent, &r, ME, false), Some(true), "an agent answering your message");
         let mut quiet = msg(5, "main", bia, "@aninha shh");
         quiet.quiet = true;
-        assert_eq!(alerts(&quiet, &r, ME), None);
+        assert_eq!(alerts(&quiet, &r, ME, false), None);
     }
 
     #[test]
@@ -801,7 +802,7 @@ mod tests {
         let mut r = room("r1", vec![msg(1, "e1", "Ana <ana@x.test>", "minha"), own_agent, msg(3, "e1", bia, "dela")]);
         r.live.as_mut().unwrap().uids.insert(ME.into(), UID.into());
         let link = |path: &str| format!("[@qualquer-nome](https://chat.decocms.com/{path}) olha");
-        let alert = |thread: &str, text: &str, reply_to: Option<i64>, by_agent: bool| alerts(&Message { reply_to, by_agent, ..msg(4, thread, bia, text) }, &r, ME);
+        let alert = |thread: &str, text: &str, reply_to: Option<i64>, by_agent: bool| alerts(&Message { reply_to, by_agent, ..msg(4, thread, bia, text) }, &r, ME, false);
         assert_eq!(alert("e1", "segue o papo", None, false), None, "someone goes on in a thread where you wrote");
         assert_eq!(alert("main", "bom dia", None, false), None, "main: a person's line not for you");
         assert_eq!(alert("e1", "pra ela", Some(3), false), None, "a reply to someone else");
@@ -816,19 +817,19 @@ mod tests {
         assert_eq!(alert("e1", "@sala", None, false), Some(true), "@sala");
         let mut own = msg(5, "e1", "Ana <ana@x.test>", "pronto");
         own.by_agent = true;
-        assert_eq!(alerts(&own, &r, ME), None, "your own agent's routine line");
+        assert_eq!(alerts(&own, &r, ME, false), None, "your own agent's routine line");
         own.text = "@aninha pronto, pode revisar?".into();
-        assert_eq!(alerts(&own, &r, ME), Some(true), "your own agent names you");
+        assert_eq!(alerts(&own, &r, ME, false), Some(true), "your own agent names you");
         own.by_agent = false;
-        assert_eq!(alerts(&own, &r, ME), None, "your own line, even naming yourself");
+        assert_eq!(alerts(&own, &r, ME, false), None, "your own line, even naming yourself");
         let mut reminder = msg(6, "e1", "@vibe", "lembrete");
         reminder.for_who = Some(ME.into());
-        assert_eq!(alerts(&reminder, &r, ME), Some(false), "a reminder for you");
+        assert_eq!(alerts(&reminder, &r, ME, false), Some(false), "a reminder for you");
         let dm = room("dm0123456789abcdef0123", vec![]);
-        assert_eq!(alerts(&msg(7, "main", bia, "oi"), &dm, ME), Some(false), "a DM: a person's line is for you");
+        assert_eq!(alerts(&msg(7, "main", bia, "oi"), &dm, ME, true), Some(false), "a DM: a person's line is for you");
         let mut dm_agent = msg(8, "main", bia, "feito");
         dm_agent.by_agent = true;
-        assert_eq!(alerts(&dm_agent, &dm, ME), None, "a DM: the other one's agent, unless it names you");
+        assert_eq!(alerts(&dm_agent, &dm, ME, true), None, "a DM: the other one's agent, unless it names you");
     }
 
     #[test]
