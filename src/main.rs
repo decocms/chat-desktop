@@ -7776,13 +7776,14 @@ fn unanswered_rows(msgs: &[&Message], me: &str, waits: &[api::Wait], book: &str,
     let pending: HashSet<i64> = waits.iter().filter(|w| w.book_id == book)
         .filter_map(|w| w.r#ref.strip_prefix('m')?.parse().ok()).collect();
     for m in msgs.iter().rev() {
+        if m.deleted || m.id <= 0 { continue; }
         let (name, email) = split_from(&m.from);
         let author = if email.is_empty() { name } else { email };
         if author == me {
             if !m.by_agent && m.bot.is_none() { break; }
             continue;
         }
-        if m.deleted || m.id <= 0 || m.reactions.as_ref().is_some_and(|rx| rx.values().any(|v|
+        if m.reactions.as_ref().is_some_and(|rx| rx.values().any(|v|
             v.as_array().is_some_and(|people| people.iter().any(|who| who.as_str() == Some(me))))) {
             continue;
         }
@@ -8751,7 +8752,9 @@ mod tests {
             {"id":5,"at":"","from":"bia@x","text":"@ana"},
             {"id":6,"at":"","from":"ana@x","by_agent":true,"text":"@ana"},
             {"id":7,"at":"","from":"bia@x","text":"@ana","deleted":true},
-            {"id":8,"at":"","from":"bia@x","text":"[@old](https://chat.decocms.com/u/00000000000000000000000001)"}
+            {"id":8,"at":"","from":"bia@x","text":"[@old](https://chat.decocms.com/u/00000000000000000000000001)"},
+            {"id":9,"at":"","from":"ana@x","text":"ok","deleted":true},
+            {"id":0,"at":"","from":"ana@x","text":"draft"}
         ])).unwrap();
         let waits = serde_json::from_str::<Vec<crate::api::Wait>>(r#"[{"book_id":"r","ref":"m5"},{"book_id":"s","ref":"m3"},{"book_id":"r","ref":"m4"}]"#).unwrap();
         let rows = messages.iter().collect::<Vec<_>>();
