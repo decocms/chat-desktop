@@ -921,6 +921,8 @@ struct App {
     toolbar: Option<(i64, egui::Rect)>,
     /// The sidebar inbox's chip: "you" (Pra você), "all" (Todas) or "done".
     filter: &'static str,
+    /// The chip you last picked and the room whose landing chip is decided (ChipLanding).
+    chip_landing: ChipLanding,
     /// DECO_FRAMES: the UI's time per frame.
     frame_times: Vec<Duration>,
     born: Instant,
@@ -1232,6 +1234,7 @@ impl App {
             new_task: String::new(),
             toolbar: None,
             filter: "you",
+            chip_landing: ChipLanding::default(),
             frame_times: vec![],
             born: Instant::now(),
             acts: actions::Acts::default(),
@@ -2844,6 +2847,167 @@ fn inbox_passes(r: &InboxLine, filter: &str) -> bool {
         "done" => r.done,
         _ => true,
     }
+}
+
+/// The room inbox's chips (web inbox.ts `inboxChips`, Pamela 2026-12-16): "Pra você", "Todas" and "Done", always, in
+/// this order, with no count. An empty chip shows its empty state, so the bar keeps its shape from room to room.
+const INBOX_CHIPS: [(&str, &str); 3] = [("you", "Pra você"), ("all", "Todas"), ("done", "Done")];
+
+/// The chip a room opens on (web inbox.ts `inboxLanding`): the one you last picked, but "Todas" when "Pra você" has
+/// nothing.
+fn inbox_landing(picked: &'static str, n_you: usize) -> &'static str {
+    if picked == "you" && n_you == 0 { "all" } else { picked }
+}
+
+/// Which room's landing chip is decided and the chip you last picked (web InboxList `landed` / `picked`). One pick
+/// follows you from room to room, as before; there is no per-room memory of the chip.
+struct ChipLanding {
+    picked: &'static str,
+    room: String,
+}
+
+impl Default for ChipLanding {
+    fn default() -> Self {
+        ChipLanding { picked: "you", room: String::new() }
+    }
+}
+
+impl ChipLanding {
+    /// Once per room, when its threads are there (`loading` false): `filter` becomes `inbox_landing`. A later change in
+    /// the room does not move it, so "Pra você" shows its empty state after you close your last thread there.
+    fn land(&mut self, room: &str, loading: bool, n_you: usize, filter: &mut &'static str) {
+        if self.room == room {
+            return;
+        }
+        if loading {
+            *filter = self.picked;
+            return;
+        }
+        self.room = room.to_string();
+        *filter = inbox_landing(self.picked, n_you);
+    }
+
+    /// A chip (or the open-threads pill) picked in `room`.
+    fn pick(&mut self, room: &str, key: &'static str, filter: &mut &'static str) {
+        self.room = room.to_string();
+        self.picked = key;
+        *filter = key;
+    }
+}
+
+/// One face of the empty "Pra você" pill (web inbox.ts `InboxFace`): a person, an agent (its person and its name) or a
+/// bot.
+#[derive(Clone, Debug, PartialEq)]
+enum OpenFace {
+    Person(String),
+    Agent { email: String, name: String },
+    Bot { author: String, bot: api::Bot },
+}
+
+impl OpenFace {
+    fn of(m: &Message) -> OpenFace {
+        let email = person(&m.from).1;
+        if let Some(bot) = &m.bot {
+            OpenFace::Bot { author: email, bot: bot.clone() }
+        } else if m.by_agent {
+            OpenFace::Agent { email, name: m.from_agent.clone().unwrap_or_default() }
+        } else {
+            OpenFace::Person(email)
+        }
+    }
+}
+
+/// The empty "Pra você" pill (web inbox.ts `openThreads`): how many of the room's threads are open (not done: the rows
+/// "Todas" shows above "Done"), and the last `max` distinct people, agents and bots who posted in them, newest first.
+/// It reads only the loaded messages; an open thread with none loaded gives its row's face (its creator).
+fn open_threads(lines: &[InboxLine], messages: &[Message], max: usize) -> (usize, Vec<OpenFace>) {
+    let open: Vec<&InboxLine> = lines.iter().filter(|r| !r.done).collect();
+    let ids: HashSet<&str> = open.iter().map(|r| r.id.as_str()).collect();
+    let mut posts: Vec<&Message> = messages.iter().filter(|m| !m.deleted && m.epic_id.as_deref().is_some_and(|t| ids.contains(t))).collect();
+    posts.sort_by(|a, b| msg_ms(b).cmp(&msg_ms(a)).then(b.id.cmp(&a.id)));
+    let mut faces: Vec<OpenFace> = vec![];
+    let mut add = |f: OpenFace| {
+        if faces.len() < max && !faces.contains(&f) {
+            faces.push(f);
+        }
+    };
+    for m in &posts {
+        if !person(&m.from).1.is_empty() {
+            add(OpenFace::of(m));
+        }
+    }
+    let loaded: HashSet<&str> = posts.iter().filter_map(|m| m.epic_id.as_deref()).collect();
+    let mut rest: Vec<&&InboxLine> = open.iter().filter(|r| !loaded.contains(r.id.as_str()) && !r.face.is_empty()).collect();
+    rest.sort_by(|a, b| b.at.cmp(&a.at));
+    for r in rest {
+        add(OpenFace::Person(r.face.clone()));
+    }
+    (open.len(), faces)
+}
+
+/// "Nada esperando você" of the empty "Pra você" in English, as the web's copy.ts: "Nothing waiting on you". The same
+/// pt-BR key is the home Inbox's and the menu bar panel's "Nothing waiting for you" (i18n.rs), which stays theirs.
+fn nothing_waiting(en: bool) -> &'static str {
+    if en { "Nothing waiting on you" } else { "Nada esperando você" }
+}
+
+/// "N threads abertas" (web InboxList `openLabel`).
+fn open_threads_label(n: usize) -> String {
+    if n == 1 { i18n::tr("1 thread aberta").to_string() } else { i18n::trf("{n} threads abertas", &[("n", &n.to_string())]) }
+}
+
+/// The empty "Pra você" (web InboxList `data-inbox-empty="you"`, mock v3 "linha viva"), centred in `area`: "Nada
+/// esperando você" (13 px, muted, no icon) and, with open threads, a pill (h-7 rounded-full, pl 6 pr 10, gap 8, 12 px):
+/// up to three 18 px faces 5 apart, each ringed 2 in the pill's colour, and "N threads abertas". The pill rests on the
+/// row accent at 70% (frame 2's hover look is the default) and takes the full accent on hover; it takes the keyboard
+/// focus (Tab, then Enter or Space) with the ring. Returns the pill's rect and whether it was clicked (→ "Todas").
+fn for_you_empty(ui: &mut egui::Ui, area: egui::Rect, room: &str, count: usize, faces: &[OpenFace], p: &Palette) -> (Option<egui::Rect>, bool) {
+    let painter = ui.painter().clone();
+    let phrase = painter.layout_no_wrap(nothing_waiting(i18n::english()).to_string(), ds::font(13.0, ds::weight::REGULAR), p.muted_fg);
+    let line_h = 20.0;
+    let (pill_h, gap) = (28.0, 10.0);
+    let label = open_threads_label(count);
+    let text = painter.layout_no_wrap(label.clone(), ds::font(12.0, ds::weight::REGULAR), p.foreground);
+    let (face, step) = (18.0, 13.0);
+    let faces_w = if faces.is_empty() { 0.0 } else { face + step * (faces.len() - 1) as f32 + 8.0 };
+    let block_h = if count > 0 { line_h + gap + pill_h } else { line_h };
+    let top = area.center().y - block_h / 2.0;
+    painter.galley(pos2(area.center().x - phrase.size().x / 2.0, top + (line_h - phrase.size().y) / 2.0), phrase, p.muted_fg);
+    if count == 0 {
+        return (None, false);
+    }
+    let w = 6.0 + faces_w + text.size().x + 10.0;
+    let pill = egui::Rect::from_min_size(pos2(area.center().x - w / 2.0, top + line_h + gap), vec2(w, pill_h));
+    let resp = ui.interact(pill, egui::Id::new(("for_you_open_threads", room)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let aria = i18n::trf("Ver {label} em Todas", &[("label", &label)]);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &aria));
+    let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.15);
+    let fill = theme::mix(p.sidebar, p.sidebar_accent, 0.7).lerp_to_gamma(p.sidebar_accent, t);
+    painter.rect_filled(pill, radius::FULL, fill);
+    if resp.has_focus() {
+        ds::elevation::focus_ring(&painter, pill, pill_h / 2.0, ds::colors(ui.ctx()).ring);
+    }
+    let mut x = pill.left() + 6.0;
+    for f in faces {
+        let r = egui::Rect::from_min_size(pos2(x, pill.center().y - face / 2.0), Vec2::splat(face));
+        painter.circle_filled(r.center(), face / 2.0 + 2.0, fill);
+        match f {
+            OpenFace::Person(email) => {
+                avatar::paint(ui.ctx(), &painter, r, email);
+            }
+            OpenFace::Agent { name, .. } => {
+                // AgentMark `tint`: its provider's mark on its colour, round at this size
+                let (glyph, bg, fg) = theme::agent_glyph(name);
+                painter.circle_filled(r.center(), face / 2.0, bg);
+                painter.text(r.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(face / 2.0), fg);
+            }
+            OpenFace::Bot { bot, .. } => paint_bot(ui, r, room, bot, p),
+        }
+        x += step;
+    }
+    let tx = pill.left() + 6.0 + faces_w;
+    painter.galley(ds::text_pos(tx, pill.center().y, &text), text, p.foreground);
+    (Some(pill), resp.clicked())
 }
 
 /// When you last sent in each of `room`'s threads, from the sends it has not echoed yet (the web's
@@ -4924,19 +5088,12 @@ impl App {
                         l.needs_you = counts.get(&l.id).copied().unwrap_or(0);
                     }
                 }
-                let (n_you, n_done) = (lines.iter().filter(|r| r.for_you).count(), lines.iter().filter(|r| r.done).count());
-                // inboxChips: "Pra você" and "Done" only with threads, "Todas" always; a chip gone hands over
-                let mut chips = vec![];
-                if n_you > 0 {
-                    chips.push(("you", i18n::tr("Pra você")));
-                }
-                chips.push(("all", i18n::tr("Todas")));
-                if n_done > 0 {
-                    chips.push(("done", i18n::tr("Done")));
-                }
-                if !loading && !chips.iter().any(|c| c.0 == self.filter) {
-                    self.filter = if n_you > 0 { "you" } else { "all" };
-                }
+                let n_you = lines.iter().filter(|r| r.for_you).count();
+                // inboxChips: the three, always (INBOX_CHIPS); the room lands on Todas when Pra você is empty
+                // (inbox_landing), once, when its threads are there
+                let chips: Vec<(&'static str, &'static str)> = INBOX_CHIPS.iter().map(|(k, l)| (*k, i18n::tr(l))).collect();
+                self.chip_landing.land(&room.room_id, loading, n_you, &mut self.filter);
+                let landed_on = self.filter;
                 let pins_id = egui::Id::new("inbox_pins_open");
                 let mut searching = self.inbox_search;
                 let mut pins_open = ui.ctx().data(|d| d.get_temp::<bool>(pins_id)).unwrap_or(false);
@@ -4990,13 +5147,14 @@ impl App {
                     }
                     self.convo_search_frame(ui.ctx());
                 } else {
-                    // the filter chips' labels at 13 px (Rafael's call: a step under the 14 px rows)
+                    // the filter chips' labels at 13 px (Rafael's call: a step under the 14 px rows), 8 either side: the
+                    // three chips always show now and fit beside 🔍 📌 (12 either side ran Done under the 🔍)
                     let font = ds::font(13.0, ds::weight::REGULAR);
                     let mut x = bl;
                     let mut row = egui::Rect::NOTHING;
                     for (key, label) in &chips {
                         let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), p.foreground).size().x;
-                        let cell = egui::Rect::from_min_size(pos2(x, bar_y), vec2(w + 24.0, bar_h));
+                        let cell = egui::Rect::from_min_size(pos2(x, bar_y), vec2(w + 16.0, bar_h));
                         x = cell.right() + 4.0;
                         row = row.union(cell);
                         let on = self.filter == *key;
@@ -5051,6 +5209,11 @@ impl App {
                     }
                 }
                 self.inbox_search = searching;
+                // a chip clicked above is your pick: the next rooms open on it too (ChipLanding)
+                if self.filter != landed_on {
+                    let key = self.filter;
+                    self.chip_landing.pick(&room.room_id, key, &mut self.filter);
+                }
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(pins_id, pins_open);
                 });
@@ -5220,17 +5383,22 @@ impl App {
                 } else {
                     rows.sort_by(|a, b| inbox_order(a, b));
                 }
+                // "Pra você" with nothing in it: the room's open threads and who posted in them last (open_threads)
+                let open_now = (rows.is_empty() && filter == "you" && !(searching && !query.is_empty())).then(|| open_threads(&lines, &room.messages, 3));
+                let mut to_all = false;
                 egui::ScrollArea::vertical().id_salt("epics").auto_shrink(false).show(&mut mid_ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    if rows.is_empty() {
+                    if let Some((count, faces)) = &open_now {
+                        // in the middle of the list's area, both ways
+                        let (b, _) = ui.allocate_exact_size(vec2(mid.width(), mid.height()), Sense::hover());
+                        let (pill, clicked) = for_you_empty(ui, b, &room.room_id, *count, faces, p);
+                        if let Some(pill) = pill {
+                            self.hits.insert("for_you_open_threads".into(), pill); // probes: the pill
+                        }
+                        to_all = clicked;
+                    } else if rows.is_empty() {
                         let (b, _) = ui.allocate_exact_size(vec2(mid.width(), 68.0), Sense::hover());
-                        let msg = if room.epics.is_empty() {
-                            "Nenhuma conversa ainda"
-                        } else if filter == "you" {
-                            "Nada pra você agora."
-                        } else {
-                            "Nenhuma thread aqui."
-                        };
+                        let msg = if room.epics.is_empty() { "Nenhuma conversa ainda" } else { "Nenhuma thread aqui." };
                         ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, i18n::tr(msg), ds::body(ds::weight::REGULAR), p.muted_fg);
                     }
                     for e in rows {
@@ -5245,6 +5413,10 @@ impl App {
                         ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room.room_id, &e.id, action));
                     }
                 });
+                // the pill opens Todas, as a click on its chip
+                if to_all {
+                    self.chip_landing.pick(&room.room_id, "all", &mut self.filter);
+                }
             });
     }
 
@@ -8930,5 +9102,180 @@ mod limits_tests {
         assert_eq!(of, "@claude · Claude Code");
         assert_eq!(s.iter().map(|x| x.1).collect::<Vec<_>>(), vec![25, 42, 12]);
         assert!(super::my_limits(&json!({"callable": []}), "a@x", now).is_none());
+    }
+}
+
+/// The room inbox's chips and its empty "Pra você" (Pamela, 2026-12-16; web decocms/chat#1322).
+#[cfg(test)]
+mod for_you_tests {
+    use super::*;
+
+    /// A room of four threads: `a` and `b` open (Bia, then your Claude, then Caio in `a`), `c` open with none of its
+    /// lines loaded (Duda made it), `d` done (Edu wrote there).
+    fn room() -> Room {
+        serde_json::from_value(json!({
+            "room_id": "r", "title": "R",
+            "epics": [
+                {"id": "a", "title": "A", "status": "doing"},
+                {"id": "b", "title": "B", "status": "todo"},
+                {"id": "c", "title": "C", "status": "todo", "owner": "Duda <duda@x.test>", "last": 1764500000000.0},
+                {"id": "d", "title": "D", "status": "done"}
+            ],
+            "messages": [
+                {"id": 1, "at": "2026-12-01T10:00:00Z", "epic_id": "a", "from": "Bia <bia@x.test>", "text": "oi"},
+                {"id": 2, "at": "2026-12-01T11:00:00Z", "epic_id": "b", "from": "Ana <ana@x.test>", "by_agent": true, "from_agent": "claude", "text": "feito"},
+                {"id": 3, "at": "2026-12-01T12:00:00Z", "epic_id": "a", "from": "Caio <caio@x.test>", "text": "vi"},
+                {"id": 4, "at": "2026-12-01T13:00:00Z", "epic_id": "d", "from": "Edu <edu@x.test>", "text": "fechado"},
+                {"id": 5, "at": "2026-12-01T13:30:00Z", "epic_id": "a", "from": "Bia <bia@x.test>", "text": "apagada", "deleted": true}
+            ]
+        }))
+        .unwrap()
+    }
+
+    fn lines(room: &Room) -> Vec<InboxLine> {
+        inbox_lines(room, "zoe@x.test", &["zoe".to_string()], &Default::default(), &Default::default())
+    }
+
+    #[test]
+    fn the_three_chips_always_show_in_order() {
+        // the bar never changes shape: Pra você, Todas and Done whatever the counts (no `n_you > 0` / `n_done > 0`)
+        assert_eq!(INBOX_CHIPS.map(|c| c.0), ["you", "all", "done"]);
+        assert_eq!(INBOX_CHIPS.map(|c| i18n::tr_in(false, c.1)), ["Pra você", "Todas", "Done"]);
+        assert_eq!(INBOX_CHIPS.map(|c| i18n::tr_in(true, c.1)), ["For you", "All", "Done"]);
+        let room = room();
+        assert_eq!(lines(&room).iter().filter(|r| r.for_you).count(), 0, "nothing for you here, and still three chips");
+    }
+
+    #[test]
+    fn a_room_with_nothing_for_you_lands_on_todas_once() {
+        assert_eq!(inbox_landing("you", 0), "all");
+        assert_eq!(inbox_landing("you", 2), "you");
+        assert_eq!(inbox_landing("done", 0), "done", "another pick is kept");
+        let (mut l, mut filter) = (ChipLanding::default(), "you");
+        // the room is loading: its chip waits for its threads (your pick shows meanwhile)
+        l.land("r1", true, 0, &mut filter);
+        assert_eq!(filter, "you");
+        l.land("r1", false, 0, &mut filter);
+        assert_eq!(filter, "all", "nothing for you: Todas");
+        // a room with threads for you opens on Pra você (the pick is still Pra você)
+        l.land("r2", false, 3, &mut filter);
+        assert_eq!(filter, "you");
+        // you close your last thread there: you stay on Pra você and see its empty state
+        l.land("r2", false, 0, &mut filter);
+        assert_eq!(filter, "you", "decided once per room");
+        // a chip you click follows you to the next room
+        l.pick("r2", "done", &mut filter);
+        l.land("r3", false, 0, &mut filter);
+        assert_eq!(filter, "done");
+        // back to a room: decided again when it opens
+        l.pick("r3", "you", &mut filter);
+        l.land("r1", false, 0, &mut filter);
+        assert_eq!(filter, "all");
+    }
+
+    #[test]
+    fn open_threads_count_the_open_ones_and_their_last_authors() {
+        let room = room();
+        let (n, faces) = open_threads(&lines(&room), &room.messages, 3);
+        assert_eq!(n, 3, "a, b and c: d is done");
+        // newest first: Caio (12h), Ana's Claude (11h), Bia (10h; her deleted line does not count); with three faces
+        // taken, Duda (c, nothing loaded) has no room
+        assert_eq!(
+            faces,
+            [
+                OpenFace::Person("caio@x.test".into()),
+                OpenFace::Agent { email: "ana@x.test".into(), name: "claude".into() },
+                OpenFace::Person("bia@x.test".into()),
+            ]
+        );
+        let (_, two) = open_threads(&lines(&room), &room.messages, 4);
+        assert_eq!(two.last(), Some(&OpenFace::Person("duda@x.test".into())), "a thread with nothing loaded gives its creator");
+        // Edu wrote only in the done thread: never a face
+        assert!(!two.contains(&OpenFace::Person("edu@x.test".into())));
+        assert_eq!(open_threads_label(1), i18n::tr("1 thread aberta"));
+        assert_eq!(i18n::trf_in(true, "{n} threads abertas", &[("n", "3")]), "3 open threads");
+        assert_eq!(i18n::tr_in(true, "1 thread aberta"), "1 open thread");
+        assert_eq!((nothing_waiting(false), nothing_waiting(true)), ("Nada esperando você", "Nothing waiting on you"));
+    }
+
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// One frame of the empty "Pra você" in a 272 × 600 list: the texts painted, the pill and its click.
+    fn frame(ctx: &egui::Context, count: usize, faces: &[OpenFace], events: Vec<egui::Event>) -> (Vec<String>, Option<egui::Rect>, bool) {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(272.0, 600.0))), events, ..Default::default() };
+        let mut got = (None, false);
+        let mut out = ctx.run_ui(input, |ui| got = for_you_empty(ui, egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(272.0, 600.0)), "r", count, faces, &theme::LIGHT));
+        out.textures_delta.clear();
+        (texts(&out.shapes), got.0, got.1)
+    }
+
+    fn click(at: egui::Pos2) -> [Vec<egui::Event>; 3] {
+        let b = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        [vec![egui::Event::PointerMoved(at)], vec![b(true)], vec![b(false)]]
+    }
+
+    #[test]
+    fn the_empty_for_you_says_so_and_offers_the_open_threads() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let face = |e: &str| OpenFace::Person(e.into());
+        // N = 0: only the phrase, in the middle
+        let (t, pill, _) = frame(&ctx, 0, &[], vec![]);
+        assert_eq!(t, [nothing_waiting(i18n::english())]);
+        assert!(pill.is_none());
+        // N = 1: the phrase and the pill, singular
+        let (t, pill, _) = frame(&ctx, 1, &[face("bia@x.test")], vec![]);
+        assert_eq!(t, [nothing_waiting(i18n::english()), i18n::tr("1 thread aberta")]);
+        let pill = pill.unwrap();
+        assert!((pill.center().x - 136.0).abs() < 1.0 && pill.height() == 28.0, "centred, h-7: {pill:?}");
+        // N = 3: three faces, plural; the block sits in the middle of the list both ways
+        let three = [face("bia@x.test"), face("caio@x.test"), face("duda@x.test")];
+        let (t, pill3, _) = frame(&ctx, 3, &three, vec![]);
+        assert_eq!(t[1], i18n::trf("{n} threads abertas", &[("n", "3")]));
+        let pill3 = pill3.unwrap();
+        assert!(pill3.width() > pill.width() + 26.0 - 1.0, "two more faces, 13 apart: {pill:?} {pill3:?}");
+        // the phrase (20) + 10 + the pill (28) = 58, centred on 300: the pill from 301 to 329
+        assert!((pill3.top() - 301.0).abs() < 0.5 && (pill3.bottom() - 329.0).abs() < 0.5, "{pill3:?}");
+    }
+
+    #[test]
+    fn the_pill_opens_todas_by_click_and_by_keyboard() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let faces = [OpenFace::Person("bia@x.test".into())];
+        let (_, pill, _) = frame(&ctx, 2, &faces, vec![]);
+        let pill = pill.unwrap();
+        let mut clicked = false;
+        for e in click(pill.center()) {
+            clicked |= frame(&ctx, 2, &faces, e).2;
+        }
+        assert!(clicked, "a click on the pill");
+        let (mut l, mut filter) = (ChipLanding::default(), "you");
+        l.land("r", false, 0, &mut filter);
+        l.pick("r", "you", &mut filter);
+        assert_eq!(filter, "you", "on the empty Pra você");
+        l.pick("r", "all", &mut filter); // what the sidebar does with the click
+        assert_eq!(filter, "all");
+        assert_eq!(l.picked, "all", "Todas is now your pick");
+        // the keyboard: Tab focuses it, Enter opens it
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        frame(&ctx, 2, &faces, vec![]);
+        let key = |key| [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }).to_vec();
+        frame(&ctx, 2, &faces, key(egui::Key::Tab));
+        assert!(ctx.memory(|m| m.focused()).is_some(), "Tab reaches the pill");
+        let mut entered = false;
+        for _ in 0..2 {
+            entered |= frame(&ctx, 2, &faces, key(egui::Key::Enter)).2;
+        }
+        assert!(entered, "Enter on the focused pill");
     }
 }

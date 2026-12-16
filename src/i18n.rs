@@ -297,7 +297,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Ao vivo", "Live"),
     ("Arquivo", "File"),
     ("Nenhuma conversa ainda", "No conversations yet"),
-    ("Nada pra você agora.", "Nothing for you right now."),
+    // the empty "Pra você" of a room (main.rs for_you_empty)
+    ("1 thread aberta", "1 open thread"),
+    ("{n} threads abertas", "{n} open threads"),
+    ("Ver {label} em Todas", "See {label} in All"),
     ("Nenhuma thread aqui.", "No threads here."),
     ("Voltar pra sala principal", "Back to the main room"),
     ("Ver mais ({n})", "Show more ({n})"),
