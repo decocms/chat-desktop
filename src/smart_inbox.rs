@@ -325,6 +325,18 @@ fn thread_speaker<'a>(t: &'a InboxThread, me: &str) -> (Speaker<'a>, Option<Last
     }
 }
 
+/// Web threadInbox.waitAsk: a question or blocker wins over a newer request or review.
+/// Low priority and unread-only rows have no pill.
+fn row_request<'a>(waits: &'a [Wait], book: &str, thread: &str) -> Option<(bool, &'a Wait)> {
+    waits.iter().filter(|w| w.book_id == book && w.thread == thread)
+        .filter_map(|w| match w.r#ref.as_bytes().first()? {
+            b'a' | b'b' => Some((true, w)),
+            b'm' | b't' => Some((false, w)),
+            _ => None,
+        })
+        .max_by_key(|(high, w)| (*high, w.ts))
+}
+
 /// Match the room sidebar: counts cover every unread thread, while waits can be capped and include other actions.
 fn thread_unread(counts: &crate::live::ThreadCounts, t: &InboxThread) -> u64 {
     counts.get(&t.book_id).and_then(|room| room.get(&t.thread)).copied().unwrap_or(0).into()
@@ -707,10 +719,15 @@ impl App {
                         };
                         let icon = rooms.iter().find(|r| r.room_id == t.book_id).and_then(|r| r.icon);
                         let (book, room_title) = (t.book_id.clone(), t.room.clone());
+                        let request = row_request(&self.waits, &t.book_id, &t.thread);
+                        let priority = request.map(|(high, _)| {
+                            if high { (tr("Alta"), p.destructive) } else { (tr("Média"), p.warning) }
+                        });
                         let resp = crate::inbox_item_at(
                             ui,
                             &it,
                             &room_title,
+                            priority,
                             |painter, rect| {
                                 match face {
                                     Speaker::Agent(via) => crate::agents::logo(painter, rect, via, false, p),
@@ -723,6 +740,12 @@ impl App {
                             },
                             p,
                         );
+                        let resp = if let Some((_, w)) = request {
+                            let next = if w.r#ref.starts_with('b') { tr("Responder ao agent no terminal") }
+                                else if w.r#ref.starts_with('t') { tr("Revisar") }
+                                else { tr("Responder") };
+                            resp.on_hover_text(format!("{}\n{}", w.text.trim(), next))
+                        } else { resp };
                         self.hits.insert(format!("smart_row_{i}"), resp.rect);
                         if resp.clicked() {
                             open = Some((t.book_id.clone(), t.thread.clone(), c.key(), i));
@@ -1102,6 +1125,23 @@ mod tests {
         assert!(!is_id("si0123456789abcdef012")); // short
         assert!(!is_id("dm0123456789abcdef0123"));
         assert!(!is_id("si0123456789ABCDEF0123"));
+    }
+
+    #[test]
+    fn row_request_matches_room_and_thread_then_priority_and_time() {
+        let waits = [
+            wait("r1", "u1", "e1", 50, "", "bia"),
+            wait("r2", "a2", "e1", 60, "", "me"),
+            wait("r1", "b3", "e2", 70, "", "me"),
+            wait("r1", "m4", "e1", 40, "", "bia"),
+            wait("r1", "t5", "e1", 45, "", "bia"),
+            wait("r1", "a6", "e1", 20, "", "me"),
+            wait("r1", "b7", "e1", 30, "", "me"),
+        ];
+        assert!(row_request(&waits[..3], "r1", "e1").is_none());
+        let pick = |n: usize| row_request(&waits[..n], "r1", "e1").map(|(high, w)| (high, w.r#ref.as_str()));
+        assert_eq!(pick(5), Some((false, "t5")));
+        assert_eq!(pick(7), Some((true, "b7")));
     }
 
     /// groups.ts: by kind in the mock's order, newest first; the Inbox's own waits out; a thread wait only when it is
