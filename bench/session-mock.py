@@ -26,6 +26,9 @@ mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). PO
               /api/me has rooms, DMs and waits (Precisa de você), /api/inbox/threads the threads for Conversas, and
               /api/books/<id>/agents your agents with their plans' week (Claude on pace, Codex running out) and a
               computer with an agent that never joined (Ligar como), for scripts/screenshots.sh `smart*`.
+mode foryou : the person's token is good: room.get of r-foryou-<n> answers a room with n open threads (n = 0, 1 or 3)
+              where colleagues and Caio's Claude wrote and nothing is for Ana, and one done thread of hers, for
+              scripts/screenshots.sh `for-you-*` (the room lands on Todas; its empty Pra você and the open-threads pill).
 mode quote  : the person's token is good: room.get answers a long room whose newest line answers the twelfth (its quote
               bar goes up to it), with a Markdown file and a picture in the middle; GET /api/books/<room>/files/<id> serves
               them, for bench/quote-esc.sh (a quote's jump lands in the middle; Esc closes an expanded file).
@@ -143,6 +146,8 @@ class H(BaseHTTPRequestHandler):
                 result = pills_room()
             elif method == "room.get" and mode == "quote":
                 result = quote_room()
+            elif method == "room.get" and mode == "foryou":
+                result = foryou_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get":
                 # the room the script cached, as the server would send it
                 now = int(time.time() * 1000)
@@ -265,6 +270,25 @@ def pills_room():
                          agent(5, "Faço o login por WhatsApp agora ou seguro?",
                                choices=json.dumps({"options": ["Faz o login por WhatsApp", "Segura"]}))],
             "epics": [], "members": [ana], "names": {ana: "Ana Teste"}, "online": [ana], "doc": ""}
+
+
+def foryou_room(room):
+    """r-foryou-<n>: n open threads that are not Ana's (Bia, Caio's Claude, Duda), newest last, and Ana's done one."""
+    now = int(time.time() * 1000)
+    ana, bia, caio, duda = "ana@example.test", "bia@example.test", "caio@example.test", "duda@example.test"
+    n = int(room.rsplit("-", 1)[-1]) if room.rsplit("-", 1)[-1].isdigit() else 3
+    threads = [("e1", "Onboarding novo", bia, {}, "Subi o fluxo novo pra revisão.", 40),
+               ("e2", "Build do Windows", caio, {"kind": "agent", "agent_name": "claude"}, "O MSI passou nos testes.", 25),
+               ("e3", "Copy da landing", duda, {}, "Mandei duas opções de título.", 10)][:n]
+    epics = [{"id": t, "title": title, "status": "doing", "owner": who, "created": now - (ago + 60) * 60000,
+              "tasks": []} for t, title, who, _, _, ago in threads]
+    epics.append({"id": "e9", "title": "Release 1.11", "status": "done", "owner": ana, "created": now - 3 * 86400000, "tasks": []})
+    msgs = [{"id": i + 1, "thread": t, "author": who, "ts": now - ago * 60000, "text": text, **extra}
+            for i, (t, _, who, extra, text, ago) in enumerate(threads)]
+    msgs.append({"id": 50, "thread": "e9", "author": ana, "ts": now - 2 * 86400000, "text": "Saiu."})
+    msgs.append({"id": 51, "thread": "main", "author": bia, "ts": now - 5 * 60000, "text": "Bom dia, gente!"})
+    return {"t": "state", "me": ana, "book": {"title": "Produto", "owner": ana}, "messages": msgs, "epics": epics,
+            "members": [ana, bia, caio, duda], "names": NAMES, "online": [ana], "doc": ""}
 
 
 QUOTE_MD = "# Login por WhatsApp\n\nO código chega por WhatsApp e vale 10 minutos.\n\n- envio: pronto\n- leitura: pronta\n- login: falta\n"
