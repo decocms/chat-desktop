@@ -6428,6 +6428,8 @@ impl App {
                         let target = reveal.and_then(|id| rows.iter().position(|r| r.holds(id)));
                         // your unsent messages at the end of the thread (outbox.rs, web withOutbox), until the room's copy
                         let unsent = self.unsent_rows(&room, &view_epic);
+                        let marks = unanswered_rows(&msgs, &me, &self.waits, &room.room_id,
+                            unsent.iter().any(|(_, item)| item.status == outbox::Status::Sending));
                         // the rows that pop in (arrive.rs): yours by client_id, so the room's copy goes on from the unsent row
                         let row_key = |m: &Message| match &m.client_id {
                             Some(c) if !m.by_agent && person(&m.from).1 == me => format!("c:{c}"),
@@ -6526,7 +6528,7 @@ impl App {
                                         // group (web: only a regular message continues one)
                                         let run = prev.is_some_and(|pm| continues(pm, m) && pm.tag.as_deref() != Some("call") && !notices::is_presence(pm) && notices::kind(pm) == notices::Kind::Regular);
                                         let lead = lead_of(new_day, run);
-                                        self.message_row(ui, &room, m, lead, foot, row_w, false, p);
+                                        self.message_row(ui, &room, m, lead, foot, row_w, false, marks.get(&m.id).copied(), p);
                                     }
                                 })
                                 .inner
@@ -6568,7 +6570,7 @@ impl App {
                             let (_, h) = arrive::row(ui, t, full, |ui| {
                                 ui.scope(|ui| {
                                     ui.multiply_opacity(fade);
-                                    self.message_row(ui, &room, m, lead, Foot::None, row_w, false, p);
+                                    self.message_row(ui, &room, m, lead, Foot::None, row_w, false, None, p);
                                 });
                                 self.unsent_status(ui, item, row_w, p);
                             });
@@ -7006,7 +7008,7 @@ impl App {
     /// `origin`: drawn inside the thread's origin card (no toolbar, no thread cards). `lead` sets the space above it;
     /// `foot` is what goes under it.
     #[allow(clippy::too_many_arguments)]
-    fn message_row(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, lead: Lead, foot: Foot, row_w: f32, origin: bool, p: &Palette) {
+    fn message_row(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, lead: Lead, foot: Foot, row_w: f32, origin: bool, attention: Option<Attention>, p: &Palette) {
         let cont = lead == Lead::Run;
         let (name, email) = person(&m.from);
         let via = m.from_agent.clone().unwrap_or_default();
@@ -7223,6 +7225,9 @@ impl App {
             ui.painter().set(hover_bg, flash_shape(row, a, ui.ctx()));
             if still { ui.ctx().request_repaint_after(jump::FLASH_HOLD) } else { ui.ctx().request_repaint() }
             self.hits.insert("flash".into(), row);
+        } else if let Some(mark) = attention {
+            let color = match mark { Attention::Wait => p.warning, Attention::Mention => p.purple_text };
+            ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, color, 0.12)));
         }
         // while its text is a box, the row looks hovered (the web's bg-accent/55), the mouse anywhere
         if self.editing(m.id) && !origin {
@@ -7338,7 +7343,7 @@ impl App {
             .outer_margin(Margin { left: 12, right: 12, top: 0, bottom: 0 })
             .show(ui, |ui| {
                 ui.set_width(row_w - 26.0);
-                self.message_row(ui, room, m, Lead::Group, Foot::None, row_w - 26.0, true, p);
+                self.message_row(ui, room, m, Lead::Group, Foot::None, row_w - 26.0, true, None, p);
                 let (line, _) = ui.allocate_exact_size(vec2(row_w - 26.0, 1.0), Sense::hover());
                 ui.painter().rect_filled(line, 0.0, p.border);
                 Frame::new().inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
@@ -7758,6 +7763,36 @@ enum RowKind {
     Presence,
     Notice,
     Message,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Attention { Wait, Mention }
+
+/// The open thread's rows only, oldest first. An in-flight reply counts, a failed one does not.
+/// A person's own reaction is stored under the email, their agent's under a different key.
+fn unanswered_rows(msgs: &[&Message], me: &str, waits: &[api::Wait], book: &str, sending: bool) -> HashMap<i64, Attention> {
+    let mut marks = HashMap::new();
+    if sending || me.is_empty() { return marks; }
+    let pending: HashSet<i64> = waits.iter().filter(|w| w.book_id == book)
+        .filter_map(|w| w.r#ref.strip_prefix('m')?.parse().ok()).collect();
+    for m in msgs.iter().rev() {
+        let (name, email) = split_from(&m.from);
+        let author = if email.is_empty() { name } else { email };
+        if author == me {
+            if !m.by_agent && m.bot.is_none() { break; }
+            continue;
+        }
+        if m.deleted || m.id <= 0 || m.reactions.as_ref().is_some_and(|rx| rx.values().any(|v|
+            v.as_array().is_some_and(|people| people.iter().any(|who| who.as_str() == Some(me))))) {
+            continue;
+        }
+        if pending.contains(&m.id) {
+            marks.insert(m.id, Attention::Wait);
+        } else if md::mentions_reader(&m.text) {
+            marks.insert(m.id, Attention::Mention);
+        }
+    }
+    marks
 }
 
 fn flash_shape(row: egui::Rect, a: f32, ctx: &egui::Context) -> egui::Shape {
@@ -8700,6 +8735,28 @@ mod tests {
         room.epics[1].status = "done".into();
         let rows = super::inbox_lines(&room, "ana@x.test", &[], &Default::default(), &Default::default());
         assert!(rows[1].done && super::inbox_passes(&rows[1], "done") && !super::inbox_passes(&rows[1], "you"));
+    }
+
+    #[test]
+    fn answered_attention_is_scoped_to_the_reader_and_current_thread() {
+        use super::Attention::{Mention, Wait};
+        let me = "ana@x";
+        crate::md::set_mentions(&["ana@x @ana".into(), "bia@x @bia".into()], &Default::default(), me);
+        crate::md::set_ids(&[(me.into(), "00000000000000000000000001".into())].into(), true);
+        let messages: Vec<crate::api::Message> = serde_json::from_value(serde_json::json!([
+            {"id":1,"at":"","from":"bia@x","text":"@ana"},
+            {"id":2,"at":"","from":"ana@x","text":"ok"},
+            {"id":3,"at":"","from":"bia@x","text":"@ana","reactions":{"👍":["ana@x#agent"]}},
+            {"id":4,"at":"","from":"bia@x","text":"@ana","reactions":{"👍":["ana@x"]}},
+            {"id":5,"at":"","from":"bia@x","text":"@ana"},
+            {"id":6,"at":"","from":"ana@x","by_agent":true,"text":"@ana"},
+            {"id":7,"at":"","from":"bia@x","text":"@ana","deleted":true},
+            {"id":8,"at":"","from":"bia@x","text":"[@old](https://chat.decocms.com/u/00000000000000000000000001)"}
+        ])).unwrap();
+        let waits = serde_json::from_str::<Vec<crate::api::Wait>>(r#"[{"book_id":"r","ref":"m5"},{"book_id":"s","ref":"m3"},{"book_id":"r","ref":"m4"}]"#).unwrap();
+        let rows = messages.iter().collect::<Vec<_>>();
+        assert_eq!(super::unanswered_rows(&rows, me, &waits, "r", false), [(3, Mention), (5, Wait), (8, Mention)].into());
+        assert!(super::unanswered_rows(&rows, me, &waits, "r", true).is_empty());
     }
 
     #[test]

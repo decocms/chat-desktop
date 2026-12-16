@@ -325,6 +325,20 @@ fn mention_chip(job: &mut LayoutJob, shown: &str, mine: bool, who: Option<Who>, 
     }
 }
 
+/// Use the same resolved identity as the chip, including a renamed person's stable link.
+pub fn mentions_reader(text: &str) -> bool {
+    if !text.contains('@') { return false; }
+    if crate::inbox::mention_spans(text).into_iter().any(|(a, b)| matches!(tag_of(&text[a + 1..b]), Some(Tag::Person { mine: true, .. }))) {
+        return true;
+    }
+    if !text.contains("[@") { return false; }
+    let chars: Vec<char> = text.chars().collect();
+    crate::composer::mention_links(text).into_iter().any(|(a, b, label)| {
+        let link: String = chars[a..b].iter().collect();
+        link.rsplit_once("](").is_some_and(|(_, href)| matches!(mention_link(&label, href.trim_end_matches(')')), Some((_, true, Some(Who::Person(_))))))
+    })
+}
+
 /// A link to a person or an agent (`…/u/<uid>`, `…/a/<id>`, shared/inline/urls.ts entityOf; the composer writes
 /// `[@label](…)`) whose text is a name (`mention_label`): it draws the @mention chip, what it reads, yours, whose
 /// card (None: no one here knows it; its chip opens the link, the agent's or person's page). Any other link: None.
