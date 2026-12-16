@@ -630,8 +630,8 @@ In this repo:
   resultados" / "N+ resultados", the loaded matches merged with `GET /api/books/<id>/search?q=&from=&before=` (as the
   person, saved session only, 300 ms after typing; `mergeHits`), words marked (brand/30), "Mostrar mais", and when
   nothing comes back "Nada encontrado para “<words>”" (the trimmed words of the search that came back, `came_back`, not
-  the field's; typed text stays literal; two lines then …) or, with a person alone (or a person and one character:
-  words are two characters or more, trimmed), "Nada encontrado nesta sala" (`empty_label`; screenshots.sh
+  the field's; typed text stays literal; two lines then …) or, with a person alone (no word of two letters or more,
+  `words`: a person and "a b" too), "Nada encontrado nesta sala" (`empty_label`; screenshots.sh
   `search-empty*`, session-mock.py's QUIET member); a click jumps (jump.rs). The search is its conversation's:
   `swap_room` ends it and its pane.
   Not live: loaded matches only. A room's words come from its sidebar inbox's field (it still filters the threads): two

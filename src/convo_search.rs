@@ -252,11 +252,12 @@ pub fn marks(text: &str, query: &str) -> Vec<(String, bool)> {
 }
 
 /// The line of a search that came back empty (web RoomSearch's empty `li`): its words, trimmed and as typed (`{q}`,
-/// `%s` or `<b>` stay text: one slot, filled once), or "Nada encontrado nesta sala" with a person alone. Words are two
-/// characters or more once trimmed (the server ignores less): a person and one character is a person alone.
+/// `%s` or `<b>` stay text: one slot, filled once), or "Nada encontrado nesta sala" with a person alone. There are words
+/// when `words` finds one (a word of two letters or more, as the server and the web's searchActive): a person and "a" or
+/// "a b" is a person alone; the term shown is the whole text, trimmed.
 pub fn empty_label(en: bool, came_back: &Filter) -> String {
     let term = came_back.text.trim();
-    if term.chars().count() < 2 {
+    if words(term).is_empty() {
         return crate::i18n::tr_in(en, "Nada encontrado nesta sala").to_string();
     }
     trf_in(en, "Nada encontrado para “{q}”", &[("q", term)])
@@ -945,11 +946,16 @@ mod tests {
         // a person alone: the room's line
         assert_eq!(pt(&filter("", "bia@x.test")), "Nada encontrado nesta sala");
         assert_eq!(en(&filter("   ", "bia@x.test")), "Nothing found in this room");
-        // words are two characters or more, trimmed: a person and one character is a person alone
+        // words as the server's: a word of two letters or more; a person and "a" or "a b" is a person alone
         assert_eq!(pt(&filter(" b ", "bia@x.test")), "Nada encontrado nesta sala");
         assert_eq!(en(&filter("é", "bia@x.test")), "Nothing found in this room");
+        assert_eq!(pt(&filter("a b", "bia@x.test")), "Nada encontrado nesta sala");
+        assert_eq!(en(&filter(" a b ", "bia@x.test")), "Nothing found in this room");
         assert_eq!(pt(&filter(" pi ", "bia@x.test")), "Nada encontrado para “pi”");
         assert_eq!(en(&filter("ão", "")), "Nothing found for “ão”");
+        // the term shown is the whole trimmed text, one-letter words too
+        assert_eq!(pt(&filter(" a boleto ", "bia@x.test")), "Nada encontrado para “a boleto”");
+        assert_eq!(en(&filter("a boleto", "")), "Nothing found for “a boleto”");
         // what was typed stays text: no second fill, no format, no markup
         assert_eq!(pt(&filter("%s {q} <b>x</b> “a”", "")), "Nada encontrado para “%s {q} <b>x</b> “a””");
         assert_eq!(en(&filter("{n}", "")), "Nothing found for “{n}”");
