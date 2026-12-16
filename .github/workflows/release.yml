@@ -198,7 +198,10 @@ jobs:
               # What setup.sh checks after unpacking: the CLI inside, and the version the core compares.
               test -x "$b/deco.chat.app/Contents/MacOS/deco-chat"
               grep -q "<string>$APP_VERSION</string>" "$b/deco.chat.app/Contents/Info.plist"
-              tar -czf "out/deco.chat-${{ matrix.name }}.app.tar.gz" -C "$b" deco.chat.app
+              # xz -9, still named .app.tar.gz: the updater (src/updater.rs) and setup.sh run macOS's tar -xzf, and bsdtar
+              # reads the format from the bytes, not the flag (57 MB as gzip, 38 MB as xz). Not for Linux/Windows.
+              tar --options xz:compression-level=9 -cJf "out/deco.chat-${{ matrix.name }}.app.tar.gz" -C "$b" deco.chat.app
+              tar -tzf "out/deco.chat-${{ matrix.name }}.app.tar.gz" deco.chat.app/Contents/MacOS/deco-chat >/dev/null
               cp "$b/deco.chat.dmg" "out/deco.chat-${{ matrix.name }}.dmg"
               ;;
             Windows)
