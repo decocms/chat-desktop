@@ -173,7 +173,8 @@ enum Cmd {
     /// Live only: the threads for you that are done (the Inbox's Concluídas).
     InboxDone,
     /// The pinned rooms' hover list opened (convos.rs): your threads of every room.
-    Pins,
+    /// `via`: "pins" (a hover list) or "folder" (the star opened the folder), counted apart by the server.
+    Pins(&'static str),
     /// Live only: peek at the home's open item's room and thread (None: stop).
     Work(Option<(String, String)>),
     /// Live only: the home's item's page of `thread` before message `before` (its conversation scrolled to the top).
@@ -454,9 +455,9 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
-                (Cmd::Pins, l) => {
+                (Cmd::Pins(via), l) => {
                     match l {
-                        Some(l) => l.pins(),
+                        Some(l) => l.pins(via),
                         // no person session: nothing reads it (the list says it could not)
                         None => send(Ev::Pins(Err("no person session".into()))),
                     }
@@ -540,7 +541,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     Err(e) => Ev::Failed(room, format!("{e:#}")),
                 }),
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -1246,7 +1247,11 @@ impl App {
                 pinned: std::env::var_os("DECO_SWITCHER").is_some(),
                 ..Default::default()
             },
-            convos: Default::default(),
+            convos: {
+                let mut c = convos::Convos::default();
+                c.closed = std::env::var("DECO_PINS").map(|v| v == "closed").unwrap_or_else(|_| kept().and_then(|s| s.get_string(convos::PINS_CLOSED_KEY)).is_some_and(|v| v == "1"));
+                c
+            },
             picker: Default::default(),
             notify: notify::Notifier::new(cc.storage, &cc.egui_ctx),
             // Scripted runs start a core only when DECO_CHAT_TRAY_CORE or DECO_CHAT_TRAY_CLI names one (a fake): never the real one.
@@ -3597,6 +3602,7 @@ impl eframe::App for App {
             }
             eframe::set_value(storage, ROOM_VIEWS_KEY, &views);
             eframe::set_value(storage, PROD_DISMISSED_KEY, &self.prod_dismissed);
+            storage.set_string(convos::PINS_CLOSED_KEY, if self.convos.closed { "1" } else { "0" }.into());
         }
         self.notify.save(storage);
     }

@@ -478,8 +478,11 @@ In this repo:
   their switches; no agent and no sandbox = the foot's "Conectar", which opens the wizard. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
   Abrindo o Claude Code…, computador offline, desligado nesta sala). `DECO_AGENTS_OPEN=1` holds it open.
 - `src/convos.rs`: the rooms you starred, pinned on the rail (Gui, 2026-12-15, in place of "Conversas ativas", its 3
-  recent rooms). Under the home cube, in one rounded block with it (an open folder's look: 48 wide, rounded 16,
-  sidebar-accent), one tile per starred room, as many as you star (tiles past the window's height are not drawn; the
+  recent rooms). A star right under the home cube (Gui, 2026-12-16) opens and closes their folder; it stays as you
+  left it (eframe storage `pins_closed`, open when never set, `DECO_PINS=closed|open` for a run; opening it reads the
+  threads ahead with `via=folder`). Open: the star and the tiles in one rounded block (an open folder's look: 48 wide,
+  rounded 16, sidebar-accent); closed: only the star (the selected bar on it when the room on screen is starred). One
+  tile per starred room, as many as you star (tiles past the window's height are not drawn; the
   room stays in its rail place), in the order of the stars (/api/me `favorite_at`; a star clicked and not confirmed yet,
   `room_menu.stars`, wins). The star: the room's name (`toggle_favorite`) or the room's menu. Never a DM. Each tile
   carries its room's marks as the room's rail tile (`live_ui::rail_badges`). The tiles are extra: their rooms stay in
