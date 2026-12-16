@@ -332,6 +332,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Nenhuma thread sua nesta sala.", "None of your threads in this room."),
     ("Não foi possível carregar suas threads.", "Could not load your threads."),
     ("Abrir sala", "Open room"),
+    ("Salas fixadas", "Pinned rooms"),
     ("Thread", "Thread"),
     ("Banners", "Banners"),
     ("Som", "Sound"),
