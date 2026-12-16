@@ -1,6 +1,6 @@
 //! The bits of AppKit egui doesn't reach: the native open panel (the composer's "Anexar arquivo"), a ⌘V watch,
 //! because egui-winit drops ⌘V when the clipboard holds an image and no text (no event reaches egui at all), and the
-//! notification outputs notify.rs decides on: the Dock badge, the chime (NSSound) and banners (UNUserNotificationCenter).
+//! notification outputs notify.rs decides on: the Dock badge, the chime (AudioServices) and banners (UNUserNotificationCenter).
 
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSWindowButton, NSWorkspace};
@@ -78,13 +78,40 @@ pub fn dock_badge_label() -> Option<String> {
     NSApplication::sharedApplication(mtm).dockTile().badgeLabel().map(|l| l.to_string())
 }
 
-/// A system sound by name (/System/Library/Sounds): the in-app chime. An NSSound already playing is not restarted.
+/// A system sound by name (/System/Library/Sounds/<name>.aiff): the in-app chime. Played by the system's sound server
+/// (AudioServicesPlaySystemSound), not in this process: NSSound opened the audio here, and on macOS 26 that made
+/// coreaudiod ask for the microphone in the app's name (with Info.plist's NSMicrophoneUsageDescription: the TCC
+/// prompt, the main thread held until it was answered, then the chime). Fire and forget, never blocks.
 pub fn play_sound(name: &str) {
-    use objc2_app_kit::NSSound;
-    use objc2_foundation::NSString;
-    if let Some(s) = NSSound::soundNamed(&NSString::from_str(name)) {
-        s.play();
+    if let Some(id) = sound_id(name) {
+        unsafe { AudioServicesPlaySystemSound(id) }
     }
+}
+
+#[link(name = "AudioToolbox", kind = "framework")]
+unsafe extern "C" {
+    fn AudioServicesCreateSystemSoundID(url: *const std::ffi::c_void, out: *mut u32) -> i32;
+    fn AudioServicesPlaySystemSound(id: u32);
+}
+
+/// The sound's id, made once per name (kept for the app's life).
+fn sound_id(name: &str) -> Option<u32> {
+    use objc2_foundation::{NSString, NSURL};
+    static IDS: std::sync::Mutex<Vec<(String, u32)>> = std::sync::Mutex::new(Vec::new());
+    let mut ids = IDS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, id)) = ids.iter().find(|(n, _)| n == name) {
+        return Some(*id);
+    }
+    let path = format!("/System/Library/Sounds/{name}.aiff");
+    if !std::path::Path::new(&path).exists() {
+        return None;
+    }
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path));
+    let mut id = 0;
+    // NSURL is toll-free bridged to CFURLRef
+    let status = unsafe { AudioServicesCreateSystemSoundID(objc2::rc::Retained::as_ptr(&url).cast(), &mut id) };
+    (status == 0).then(|| ids.push((name.to_string(), id)))?;
+    Some(id)
 }
 
 /// One banner. `id` names it in Notification Center (a newer one with the same id replaces it, like the web push's
@@ -860,5 +887,24 @@ mod url_handler {
             // SAFETY: NSObject's init on a freshly allocated object.
             unsafe { msg_send![super(this), init] }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The chime is a system sound (played out of process, no microphone request): its id is made once and kept.
+    #[test]
+    fn the_chime_is_a_system_sound() {
+        let glass = super::sound_id("Glass").expect("Glass as a system sound");
+        assert_eq!(super::sound_id("Glass"), Some(glass));
+        assert_eq!(super::sound_id("no such sound"), None);
+    }
+
+    /// Plays it (by hand: `cargo test plays_the_chime -- --ignored`; tccd's log should show no kTCCServiceMicrophone).
+    #[test]
+    #[ignore]
+    fn plays_the_chime() {
+        super::play_sound("Glass");
+        std::thread::sleep(std::time::Duration::from_secs(2));
     }
 }

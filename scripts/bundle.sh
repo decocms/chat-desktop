@@ -41,6 +41,13 @@ cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 cp -R herdr "$APP/Contents/Resources/herdr"
 mkdir -p "$APP/Contents/Resources/assets"
 cp assets/Inter-Regular.ttf assets/Inter-SemiBold.ttf assets/Inter-LICENSE.txt "$APP/Contents/Resources/assets/"
+# The microphone's usage text only in a build with native calls: with it, any audio this app opens in-process can make
+# macOS ask for the microphone (TCC); without it, a request is refused without a prompt.
+MIC_KEY=
+case ",$(printf %s "${APP_FEATURES:-}" | tr " " ,)," in *,calls,*)
+  MIC_KEY='  <key>NSMicrophoneUsageDescription</key><string>O deco.chat usa o microfone nas calls das suas salas.</string>
+' ;;
+esac
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -59,8 +66,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.social-networking</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
-  <key>NSMicrophoneUsageDescription</key><string>O deco.chat usa o microfone nas calls das suas salas.</string>
-  <key>CFBundleURLTypes</key><array><dict>
+$MIC_KEY  <key>CFBundleURLTypes</key><array><dict>
     <key>CFBundleURLName</key><string>com.decocms.chat.link</string>
     <key>CFBundleURLSchemes</key><array><string>decochat</string></array>
   </dict></array>
