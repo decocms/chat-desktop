@@ -677,10 +677,12 @@ In this repo:
 - `src/notify.rs`: native notifications (macOS), fed by what the rail already has, no count of its own. Dock badge
   (NSDockTile, set only when it changes): the cube's red number (every /api/me wait, the web tab title's `(N)`), else "•"
   while a rail room has news from people (not the open room, not a muted one). What alerts is the web's
-  (notifications/policy.ts) and the server's pushes (src/book.ts `notify`): never your own lines, quiet lines or an agent's
-  line not for you; in a thread, no line at all that is not for you (it names you or your agent, answers one of you, or
-  is your agent's: decocms/chat `shared/threadForYou.ts` `newsFor`; `alerts`). The open room's lines → a banner while the window is not focused; focused, the chime ("Glass" via AudioServicesPlaySystemSound, played out of process: NSSound made macOS ask for the microphone;
-  Windows MessageBeep's Asterisk, Linux `canberra-gtk-play -i message-new-instant` when installed) when the line is in another thread or names you. A new /api/me wait (m ask, a/b your agent, r answer to your Home ask,
+  (notifications/policy.ts) and the server's pushes (src/book.ts `notify`, `shared/threadForYou.ts` `unreadWaitTargets`):
+  only a line addressed to you (`alerts`): it names you (by @handle or link, your own agent's line too), calls the room
+  (@room / @sala / @todos, from anyone), replies to a message you wrote, is a reminder for you, or is a person's line in
+  a DM. Taking part in a thread, a line naming your agent and your agent's other lines only make the room bold
+  (decocms/chat#1325). The open room's lines → a banner while the window is not focused; focused, the chime ("Glass" via AudioServicesPlaySystemSound, played out of process: NSSound made macOS ask for the microphone;
+  Windows MessageBeep's Asterisk, Linux `canberra-gtk-play -i message-new-instant` when installed) when the line is in another thread or is direct (names you or the room, or replies to you). A new /api/me wait (m ask, a/b your agent, r answer to your Home ask,
   t task to review; e… open threads are not news) and `/realtime` `alert {book}` (a mention or DM in a room you don't have
   open) → a banner unless you look at that very thread (then the chime); an alert takes its words from a new wait or the
   room's warm state, else "Nova mensagem pra você" after 2.5 s. Each message once (room + id); what was there at launch,
