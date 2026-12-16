@@ -5,7 +5,7 @@
 #   scripts/screenshots.sh [out dir] [state,…]     (default bench/out/screenshots; every state; the build in target/debug, or DECO_APP)
 #   Linux without a display: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/screenshots.sh
 # States: room (a room: rail with badges, chat, doc), cards (agent cards, links, buttons and choices), inbox (the home's
-# Inbox, on Pendentes), inbox-filter (its filter open), inbox-done (on Concluídas), pins (the starred rooms under the cube, the first one's hover list open), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel),
+# Inbox, on Pendentes), inbox-filter (its filter open), inbox-done (on Concluídas), pins (the star under the cube, its folder open with the starred rooms, the first one's hover list open), pins-closed (the folder closed: only the star), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel),
 # settings (Configurações, your row's page), smart (the new Inbox the cube opens: Conversas, the doc Hoje), smart-dms (its
 # DMs tab), smart-agents and smart-usage ("Seus agents" on Agents / Uso e ritmo), search-empty (a room's search that
 # finds nothing: "Nada encontrado para “boleto”"), search-empty-person (the same words and a person), search-empty-only-person
@@ -19,7 +19,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,cards,inbox,inbox-filter,inbox-done,pins,group,notifications,panel,settings,smart,smart-dms,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover}
+ONLY=${2:-room,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -86,7 +86,8 @@ for state in ${ONLY//,/ }; do
       inbox) shot inbox "$theme" inbox DECO_HOME=1 ;;
       inbox-filter) shot inbox-filter "$theme" inbox DECO_HOME=1 DECO_INBOX_FILTER=menu ;;
       inbox-done) shot inbox-done "$theme" inbox DECO_HOME=1 DECO_INBOX_FILTER=done ;;
-      pins) shot pins "$theme" inbox DECO_HOME=1 DECO_ACTIVE_CONVOS=hover ;;
+      pins) shot pins "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=hover ;;
+      pins-closed) shot pins-closed "$theme" inbox DECO_HOME=1 DECO_PINS=closed DECO_ACTIVE_CONVOS=1 ;;
       group) shot group "$theme" groups DECO_ROOM=g-lancamento ;;
       notifications) shot notifications "$theme" rail DECO_ROOM=room-expiry DECO_NAV=menu-notify:r-suporte ;;
       panel) shot panel "$theme" - DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo ;;

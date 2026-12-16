@@ -8,6 +8,10 @@
 //! one D1 read, no room wakes up; `via` counts its use), once for every tile, at most once per FRESH, failed reads
 //! included. `DECO_ACTIVE_CONVOS=0` turns it off for a run (the parity bench), `=hover` holds the first tile's panel
 //! open (screenshots).
+//!
+//! The tiles are in a folder behind a star right after the cube (Gui, 2026-12-16, as the web's): a click on the star
+//! opens or closes it, and it stays as you left it (eframe storage `PINS_CLOSED_KEY`, cleared on sign-out; open when
+//! never set; `DECO_PINS=closed` for a run). Closed: only the star. Opening it reads ahead (`via=folder`, counted).
 
 use crate::App;
 use crate::api::RoomRef;
@@ -16,12 +20,15 @@ use crate::ds::{self, radius};
 use crate::inbox::InboxThread;
 use crate::theme::Palette;
 use crate::{Cmd, i18n, live_ui, palette};
+use crate::ds::tooltip::{DsTooltip, Side, Tip};
 use egui::{Rect, Sense, Vec2, pos2, vec2};
 use std::time::{Duration, Instant};
 
 /// eframe storage keys of "Conversas ativas" (no longer written): sign-out still clears what an older version kept.
 pub const KEY: &str = "active_convos";
 pub const SLOTS_KEY: &str = "active_convos_slots";
+/// eframe storage: "1" when you closed the star's folder.
+pub const PINS_CLOSED_KEY: &str = "pins_closed";
 /// A panel opened again within this time shows what it has: at most one read per FRESH for all the tiles.
 const FRESH: Duration = Duration::from_secs(30);
 
@@ -43,6 +50,8 @@ pub struct Convos {
     asked: Option<Instant>,
     /// The room whose panel is open, and the top of its tile.
     room: Option<(String, f32)>,
+    /// The star's folder is closed: only the star on the rail.
+    pub closed: bool,
 }
 
 impl Convos {
@@ -122,19 +131,19 @@ impl App {
             .collect()
     }
 
-    /// A panel opened: read the threads if due.
-    fn pins_read(&mut self, again: bool) {
+    /// A panel opened (`folder`: the star opened the folder): read the threads if due.
+    fn pins_read(&mut self, again: bool, folder: bool) {
         let now = Instant::now();
         if !self.convos.due(again, now) {
             return;
         }
         self.convos.asked = Some(now);
         self.convos.phase = Phase::Loading;
-        self.tx.send(Cmd::Pins).ok();
+        self.tx.send(Cmd::Pins(if folder { "folder" } else { "pins" })).ok();
     }
 
-    /// On the rail, under the home cube: one tile per starred room in one rounded block with the cube, and their hover
-    /// panel. `cube`: the cube's centre. Returns how much lower the rail's list starts (0 when off or with no star: the
+    /// On the rail, under the home cube: the star, and when its folder is open one tile per starred room under it in
+    /// one rounded block (an open folder's), and their hover panel. `cube`: the cube's centre. Returns how much lower the rail's list starts (0 when off or with no star: the
     /// rail as before). Paint it before the cube (the block is under it).
     pub(crate) fn rail_convos(&mut self, ui: &mut egui::Ui, cube: egui::Pos2, edge: f32, p: &Palette) -> f32 {
         if !enabled() {
@@ -150,10 +159,39 @@ impl App {
             self.convos.room = None;
             return 0.0;
         }
-        let center = |i: usize| pos2(cube.x, cube.y + step * (i + 1) as f32);
-        // the block: an open folder's (48 wide, rounded 16, sidebar-accent), from the cube down around the tiles
-        let block = Rect::from_min_max(pos2(cube.x - 24.0, cube.y - 24.0), pos2(cube.x + 24.0, center(n - 1).y + 24.0));
-        ui.painter().rect_filled(block, 16.0, p.sidebar_accent);
+        // the star right under the cube, the tiles under the star
+        let star_c = pos2(cube.x, cube.y + step);
+        let center = |i: usize| pos2(cube.x, star_c.y + step * (i + 1) as f32);
+        let open = !self.convos.closed;
+        // the block: an open folder's (48 wide, rounded 16, sidebar-accent), around the star and the tiles; closed: none
+        let block = Rect::from_min_max(pos2(cube.x - 24.0, star_c.y - 24.0), pos2(cube.x + 24.0, if open { center(n - 1).y + 24.0 } else { star_c.y + 24.0 }));
+        if open {
+            ui.painter().rect_filled(block, 16.0, p.sidebar_accent);
+        }
+        let here = !self.nav.home && self.room_id.as_deref().is_some_and(|id| tiles.iter().any(|r| r.room_id == id));
+        let star_tile = Rect::from_center_size(star_c, Vec2::splat(36.0));
+        let sr = ui.interact(star_tile, egui::Id::new("convos_star"), Sense::click());
+        if sr.hovered() {
+            ui.painter().rect_filled(star_tile, 12.0, if open { p.sidebar } else { p.sidebar_accent });
+        }
+        let (icon, _) = crate::room_menu::star_look(open);
+        crate::icons::paint(ui.painter(), Rect::from_center_size(star_c, Vec2::splat(20.0)), icon, 20.0, p.foreground);
+        // closed with the room on screen inside: the rail's selected bar on the star
+        if !open && here {
+            live_ui::rail_mark(ui.painter(), Rect::from_min_size(pos2(edge, star_c.y - 12.0), vec2(3.0, 24.0)), p.foreground);
+        }
+        self.hits.insert("convos_star".into(), star_tile);
+        if sr.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tip(Tip::new(i18n::tr("Salas fixadas")).side(Side::Right, 6.0)).clicked() {
+            self.convos.closed = open;
+            self.convos.room = None;
+            if !self.convos.closed {
+                self.pins_read(false, true);
+            }
+        }
+        if !open {
+            self.convos.room = None;
+            return block.bottom() + 4.0 - (cube.y + 20.5);
+        }
         let mut hot = None;
         let mut go = None;
         let still = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some();
@@ -225,7 +263,7 @@ impl App {
         if let Some(h) = hot.filter(|_| !shut) {
             if self.convos.room.as_ref().map(|r| &r.0) != Some(&h.0) {
                 self.convos.room = Some(h);
-                self.pins_read(false);
+                self.pins_read(false, false);
             }
         }
         let open = held || (!shut && panel_open(on_tiles, was_open, left.map(|l| t - l)));
@@ -344,7 +382,7 @@ impl App {
             ui.painter().set(under, egui::Shape::Vec(elevation::outer(framed.response.rect, radius::SURFACE, &shadow(dark))));
         });
         if retry {
-            self.pins_read(true);
+            self.pins_read(true, false);
         }
         if turning && !still {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
