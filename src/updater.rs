@@ -976,7 +976,8 @@ mod tests {
         let signed = std::process::Command::new("/usr/bin/codesign").args(["--force", "--deep", "-s", "-"]).arg(&build).output().unwrap();
         assert!(signed.status.success(), "{}", String::from_utf8_lossy(&signed.stderr));
         let tgz = d.join("app.tar.gz");
-        assert!(std::process::Command::new("tar").arg("-czf").arg(&tgz).arg("-C").arg(d.join("build")).arg("deco.chat.app").status().unwrap().success());
+        // as release.yml packs it: xz under the .tar.gz name, which the updater's `tar -xzf` reads (bsdtar detects xz)
+        assert!(std::process::Command::new("tar").args(["--options", "xz:compression-level=9", "-cJf"]).arg(&tgz).arg("-C").arg(d.join("build")).arg("deco.chat.app").status().unwrap().success());
         let body = std::fs::read(&tgz).unwrap();
         let sums = format!("{}  deco.chat-macos-aarch64.app.tar.gz\n", sha(&body));
         let origin = serve(vec![("/r/SHA256SUMS.txt".into(), sums.into_bytes()), ("/r/deco.chat-macos-aarch64.app.tar.gz".into(), body)], 2);
