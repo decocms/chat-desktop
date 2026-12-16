@@ -1,6 +1,6 @@
-//! UI text in one table, pt-BR or English by the system locale (`LC_ALL`, `LC_MESSAGES`, `LANG`), like the web's
-//! `t("Fechar")`: the Portuguese text is the key, `tr` gives it back or its English. Words from the web's copy
-//! (web/features/home/copy.ts, composer, people, files).
+//! UI text in one table, pt-BR or English by the system's language (`LC_ALL`, `LC_MESSAGES`, `LANG`, else the OS's
+//! preferred languages: `pick`), like the web's `t("Fechar")`: the Portuguese text is the key, `tr` gives it back or
+//! its English. Words from the web's copy (web/features/home/copy.ts, composer, people, files).
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -1097,18 +1097,68 @@ pub fn english() -> bool {
     match CHOSEN.load(Ordering::Relaxed) {
         1 => false,
         2 => true,
-        _ => *EN.get_or_init(|| is_english(&locale())),
+        _ => *EN.get_or_init(|| pick(locale().as_deref(), &system_languages())),
     }
 }
 
 /// The first of LC_ALL, LC_MESSAGES, LANG that is set (POSIX order).
-fn locale() -> String {
-    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_default()
+fn locale() -> Option<String> {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
 }
 
-/// pt-BR only when the locale says Portuguese; English otherwise, also unset (an app opened from Finder has no LANG).
+/// The system's language for Idioma "do sistema" (true = English). A locale in the environment wins (POSIX order: a
+/// terminal's `LANG`); an app opened from Finder or the LaunchAgent has none, so then the OS's preferred UI languages
+/// (`system`, in the person's order) decide: the first that is Portuguese or English, as macOS picks a bundle's
+/// localization. English when nothing says (Linux with no locale, or no Portuguese or English in the list).
+fn pick(env: Option<&str>, system: &[String]) -> bool {
+    if let Some(env) = env {
+        return is_english(env);
+    }
+    system
+        .iter()
+        .find_map(|l| match l.split(['-', '_']).next().map(str::to_ascii_lowercase).as_deref() {
+            Some("pt") => Some(false),
+            Some("en") => Some(true),
+            _ => None,
+        })
+        .unwrap_or(true)
+}
+
+/// pt-BR only when the locale says Portuguese; English otherwise.
 fn is_english(locale: &str) -> bool {
     !locale.starts_with("pt")
+}
+
+/// The person's preferred UI languages, most wanted first ("pt-BR", "en-US"): System Settings → General → Language &
+/// Region (NSLocale.preferredLanguages, the AppleLanguages default).
+#[cfg(target_os = "macos")]
+fn system_languages() -> Vec<String> {
+    objc2_foundation::NSLocale::preferredLanguages().to_vec().iter().map(|l| l.to_string()).collect()
+}
+
+/// The person's Windows display languages, most wanted first ("pt-BR"): GetUserPreferredUILanguages, a list of names
+/// each ended by a NUL and the list by another.
+#[cfg(windows)]
+fn system_languages() -> Vec<String> {
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+    let (mut n, mut len) = (0u32, 0u32);
+    // SAFETY: the first call only writes the two counts; the second writes at most `len` u16s into a buffer of `len`.
+    unsafe {
+        if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, std::ptr::null_mut(), &mut len) == 0 || len == 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u16; len as usize];
+        if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, buf.as_mut_ptr(), &mut len) == 0 {
+            return Vec::new();
+        }
+        buf.split(|&c| c == 0).filter(|l| !l.is_empty()).map(String::from_utf16_lossy).collect()
+    }
+}
+
+/// Linux: the environment's locale is the system's language; nothing else to ask.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn system_languages() -> Vec<String> {
+    Vec::new()
 }
 
 /// The UI text for this pt-BR key.
@@ -1150,7 +1200,6 @@ mod tests {
     #[test]
     fn picks_by_locale() {
         assert!(!is_english("pt_BR.UTF-8"));
-        assert!(is_english(""));
         assert!(is_english("en_US.UTF-8"));
         assert!(is_english("de_DE"));
         // every key is unique, so a lookup never hits the wrong row
@@ -1158,6 +1207,33 @@ mod tests {
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), TABLE.len());
+    }
+
+    /// Opened from Finder there is no LANG: the OS's preferred languages decide (a Mac in Portuguese showed English).
+    #[test]
+    fn no_env_locale_follows_the_system_languages() {
+        let langs = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(!pick(None, &langs(&["pt-BR", "en-US"])), "Portuguese first → pt-BR");
+        assert!(pick(None, &langs(&["en-US"])), "English → English");
+        assert!(pick(None, &langs(&["en-BR", "pt-BR"])), "English first → English");
+        assert!(!pick(None, &langs(&["de-DE", "pt-PT", "en-US"])), "the first we have: Portuguese");
+        assert!(pick(None, &langs(&["de-DE", "fr-FR"])), "none we have → English");
+        assert!(!pick(None, &langs(&["PT_br"])), "case and separator");
+    }
+
+    /// A locale in the environment (a terminal's LANG, a scripted run) still wins over the system's languages.
+    #[test]
+    fn env_locale_wins_over_the_system_languages() {
+        let pt = ["pt-BR".to_string()];
+        assert!(pick(Some("en_US.UTF-8"), &pt));
+        assert!(!pick(Some("pt_BR.UTF-8"), &["en-US".to_string()]));
+        assert!(pick(Some("C"), &pt), "C/POSIX is English, as before");
+    }
+
+    /// Nothing at all (Linux opened with no locale, or an empty list): English, as before.
+    #[test]
+    fn nothing_at_all_is_english() {
+        assert!(pick(None, &[]));
     }
 
     /// The pt-BR literals passed to `tr("…")` / `trf("…")` in `src`.

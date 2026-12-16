@@ -853,8 +853,10 @@ In this repo:
   open (a green dot while an agent drives it); the pane opens by itself over the doc when an agent starts in the open
   room and closes again when it stops (30 s after its last call); a click keeps it open until the browser closes.
   `DECO_BROWSER_LIVE=0` turns it off; `DECO_SIDE=browser` opens on the pane (screenshots).
-- `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt → pt-BR, anything else or
-  unset → English). Every `tr("…")`/`trf("…")` literal in src/ needs its English row in `TABLE` (a test checks).
+- `src/i18n.rs`: UI text, pt-BR key → English. Idioma's choice wins; "do sistema" is `pick`: the first of
+  `LC_ALL`/`LC_MESSAGES`/`LANG` that is set (pt → pt-BR, anything else → English), else (opened from Finder: no `LANG`)
+  the OS's preferred languages in order (macOS `NSLocale.preferredLanguages`, Windows `GetUserPreferredUILanguages`;
+  none on Linux), the first that is pt or en; English when nothing says. Every `tr("…")`/`trf("…")` literal in src/ needs its English row in `TABLE` (a test checks).
 - `src/ds/`: the design system's foundations. `tokens.rs` is generated (`bun scripts/gen-tokens.ts`) from vendored
   copies of decocms/chat `scripts/data/studio-tokens.json` and `web/styles/tailwind.css` (`assets/ds/`, README there):
   67 colour tokens light/dark, the web's own scales (radius `xl` 14, `control` 10, `surface` 16, `button` pill; text
@@ -1049,7 +1051,7 @@ In this repo:
   again; an app run from outside /Applications and ~/Applications has no `DECO_CHAT_APP`, so setup.sh installs the
   usual one and this copy says the install stopped. The core still writes (and its quiet check still
   reads) its own menu and update state, ignored (it installs nothing without a click);
-  the language is the app's (`LANG`, no `AppleLocale` like the CLI's); after "Sair da conta" the window shows the
+  the language is the app's (`LANG`, else the system's preferred languages; not the CLI's `AppleLocale`); after "Sair da conta" the window shows the
   expired session's "Entrar de novo" bar (its words say expired) over an empty rail; a real setup.sh run was not tested (only the fake
   one, by design: never the person's app).
 - Menu bar: the real menu bar rendering (icon, menu, clicks from the menu itself) is unverified by scripts (no OS
@@ -1140,7 +1142,7 @@ VIBEBOOK_HOME=<dir with session.json + needs-login.json> <fake-core env> DECO_HO
   DECO_PROBE_STEPS=wait:60,tap:relogin_card,wait:120 [FAKE_LOGIN_FAIL=1] DECO_SCREENSHOT=/tmp/r.png cargo run  # the agents' login refused → Reconectar
 DECO_CHAT_TRAY_CLI=<wrapper running bench/fake-core.sh> <scripted env> cargo run  # a fake as the bundled CLI: probed, run as watch --app/--menu
 bench/tray-menu.sh                                     # the Rust menu end to end: loopback origin, fake setup.sh, fake core, panel PNGs
-LANG=en_US.UTF-8 cargo run                            # English UI (pt-BR when the locale is Portuguese or unset)
+LANG=en_US.UTF-8 cargo run                            # English UI (no LANG: the system's preferred languages; English if none)
 DECO_ORIGIN=http://127.0.0.1:8797 DECO_NO_BROWSER=1 cargo run -- post-me …  # against a local chat Worker
 DECO_PERSON_FILE=/tmp/p.json DECO_ORIGIN=… cargo run   # live as the person from that file session
 DECO_LIVE=0 cargo run                                  # force /mcp polling
