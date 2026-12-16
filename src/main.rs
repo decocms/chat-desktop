@@ -1305,6 +1305,7 @@ impl App {
         if std::env::var("DECO_SIDE").as_deref() == Ok("people") {
             app.nav.side = Some(panels::Side::People); // the web's remembered pane (vb.restingPane), for the bench
             app.resting_people = true;
+            app.pane_tabs = vec![Pane::Doc, Pane::People]; // as after a card's Doc row, then the Equipe chip
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("apps") {
             app.nav.side = Some(panels::Side::Apps); // the Apps pane, for screenshots
@@ -2696,21 +2697,39 @@ impl Pane {
         }
     }
 
-    /// The panes a conversation has: a DM or a group has no Doc and no Equipe.
-    fn available(conversation: bool) -> Vec<Pane> {
-        Pane::ALL.into_iter().filter(|p| !conversation || !matches!(p, Pane::Doc | Pane::People)).collect()
+    /// The panes a place has: a DM or a group has no Doc and no Equipe; the Inbox (a room of one person,
+    /// smart_inbox.rs) has no Equipe.
+    fn available(place: PaneSet) -> Vec<Pane> {
+        Pane::ALL
+            .into_iter()
+            .filter(|p| match place {
+                PaneSet::Room => true,
+                PaneSet::Inbox => *p != Pane::People,
+                PaneSet::Conversation => !matches!(p, Pane::Doc | Pane::People),
+            })
+            .collect()
     }
+}
+
+/// Where the side panel is: its panes differ (`Pane::available`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PaneSet {
+    Room,
+    /// The smart Inbox's room (one person: no Equipe).
+    Inbox,
+    /// A DM or a group conversation (no Doc, no Equipe).
+    Conversation,
 }
 
 /// The top bar's chips of open panes (Rafael's mockups, Dec 2026): the ones kept, in order, with the pane on screen
 /// added when it is missing. None kept yet (a launch on an open panel): the pane on screen, then Equipe in a room, as a
 /// card row opens them. Nothing twice, nothing the conversation lacks.
-fn pane_chips(chips: &[Pane], open: Option<Pane>, conversation: bool) -> Vec<Pane> {
-    let can = Pane::available(conversation);
+fn pane_chips(chips: &[Pane], open: Option<Pane>, place: PaneSet) -> Vec<Pane> {
+    let can = Pane::available(place);
     let mut out: Vec<Pane> = chips.iter().copied().filter(|c| can.contains(c)).collect();
     out.dedup();
     if out.is_empty() {
-        return open.map(|o| opened_from_card(o, conversation)).unwrap_or_default();
+        return open.map(|o| opened_from_card(o, place)).unwrap_or_default();
     }
     if let Some(o) = open.filter(|o| can.contains(o) && !out.contains(o)) {
         out.push(o);
@@ -2719,13 +2738,13 @@ fn pane_chips(chips: &[Pane], open: Option<Pane>, conversation: bool) -> Vec<Pan
 }
 
 /// A card row opens its pane and adds Equipe as the second chip (unless it is Equipe, or a DM has none).
-fn opened_from_card(pane: Pane, conversation: bool) -> Vec<Pane> {
-    if conversation || pane == Pane::People { vec![pane] } else { vec![pane, Pane::People] }
+fn opened_from_card(pane: Pane, place: PaneSet) -> Vec<Pane> {
+    if Pane::available(place).contains(&Pane::People) && pane != Pane::People { vec![pane, Pane::People] } else { vec![pane] }
 }
 
 /// What the top bar's + offers: every pane of the conversation that is not a chip yet.
-fn panel_more(chips: &[Pane], conversation: bool) -> Vec<Pane> {
-    Pane::available(conversation).into_iter().filter(|p| !chips.contains(p)).collect()
+fn panel_more(chips: &[Pane], place: PaneSet) -> Vec<Pane> {
+    Pane::available(place).into_iter().filter(|p| !chips.contains(p)).collect()
 }
 
 /// After a chip's ×.
@@ -4008,32 +4027,49 @@ impl App {
         }
         if !file_full && !app_full {
             self.sidebar(ui, &p);
-            self.top_bar(ui, &p);
         }
-        let mut rest = ui.available_rect_before_wrap();
+        // what is right of the sidebar: the room's top bar and chat on the left, the side panel's column on the right
+        let area = ui.available_rect_before_wrap();
         let mut handle = None;
         // a DM has no doc (web RoomHeader: no Doc or Pessoas there): its pane shows only what ⋮ opens (People left
         // open in a room doesn't follow you into a DM, whose bar has no button to close it)
         let dm_doc = (self.dm_peer().is_some() || self.open_group().is_some()) && matches!(self.nav.side, None | Some(panels::Side::People)) && self.app.is_none() && self.native.is_none();
-        if self.show_doc && !dm_doc {
-            // 260 ≤ doc ≤ room − sidebar − 320 of chat (web/features/room-layout/model.ts); until its edge is dragged
-            // the doc is half of what is right of the sidebar (chat and doc 50/50, dashboards and apps too).
+        let panel = self.show_doc && !dm_doc;
+        // the column's width: 260 ≤ doc ≤ room − sidebar − 320 of chat (web/features/room-layout/model.ts); until its
+        // edge is dragged the doc is half of what is right of the sidebar (chat and doc 50/50, dashboards and apps too).
+        let max = (area.width() - CHAT_MIN).max(DOC_MIN);
+        let mut col_w = 0.0;
+        if panel {
             if !self.doc_dragged {
-                self.doc_w = doc_default(rest.width());
+                self.doc_w = doc_default(area.width());
             }
-            let max = (rest.width() - CHAT_MIN).max(DOC_MIN);
-            // ⤢ (doc_edit.rs): the doc takes the room, the chat waits behind it
+            // ⤢ (the column header): the doc takes the room, the chat waits behind it
             // a file viewer or an app opened full screen (panels.rs `full`) too
             let full = self.nav.full && (matches!(self.nav.side, Some(panels::Side::File(_))) || (self.nav.side.is_none() && self.app.is_some()));
             if self.nav.full && !full {
                 self.nav.full = false; // what was full closed: the next viewer opens beside again
             }
-            let mut w = if (self.doc.expanded && self.nav.side.is_none()) || full { rest.width() } else { self.doc_w.clamp(DOC_MIN, max) };
+            col_w = if (self.doc.expanded && self.nav.side.is_none()) || full { area.width() } else { self.doc_w.clamp(DOC_MIN, max) };
             if self.nav.side == Some(panels::Side::People) {
-                w = w.min(330.0); // a member list never needs more, whatever the doc was dragged to (web max-w-[330px])
+                col_w = col_w.min(330.0); // a member list never needs more, whatever the doc was dragged to (web max-w-[330px])
             }
-            let mut doc = egui::Rect::from_min_max(egui::pos2(rest.max.x - w, rest.min.y), rest.max);
-            rest.max.x = doc.min.x;
+        }
+        // The room's top bar ends at the column's left border (Rafael, Dec 2026: the panel is a full-height column)
+        let left = egui::Rect::from_min_max(area.min, pos2(area.max.x - col_w, area.max.y));
+        let mut rest = left;
+        if !file_full && !app_full && left.width() > 1.0 {
+            let mut bar_ui = ui.new_child(egui::UiBuilder::new().id_salt("room_bar").max_rect(left));
+            self.top_bar(&mut bar_ui, &p);
+            rest = bar_ui.available_rect_before_wrap();
+        }
+        if panel {
+            let mut doc = egui::Rect::from_min_max(pos2(area.max.x - col_w, area.min.y), area.max);
+            // the column's own header (52, aligned with the room's top bar): chips, +, ⤢ and ◫
+            if !file_full && !app_full {
+                let head = egui::Rect::from_min_size(doc.min, vec2(doc.width(), 52.0));
+                self.column_header(ui, head, &p);
+                doc.min.y = head.max.y;
+            }
             // a file or an app expanded keeps the conversation's composer floating at its foot, centered (web paneFocus:
             // max-w-3xl): a card with a border and a shadow; the pane ends above it (a webview can't be drawn over)
             if (file_full || app_full) && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
@@ -4053,10 +4089,10 @@ impl App {
             } else {
                 self.doc_pane(&mut doc_ui, &p, frame);
             }
-            handle = Some((doc, max)).filter(|_| doc.min.x > rest.min.x);
-            // one hairline between the chat and the pane (web border-l)
-            if doc.min.x > rest.min.x {
-                ui.painter().vline(doc.min.x + 0.5, doc.y_range(), Stroke::new(1.0, p.border));
+            handle = Some((doc, max)).filter(|_| doc.min.x > area.min.x);
+            // one hairline between the chat and the column, the whole height (web border-l)
+            if doc.min.x > area.min.x {
+                ui.painter().vline(doc.min.x + 0.5, area.y_range(), Stroke::new(1.0, p.border));
             }
         } else {
             self.app = None; // hiding the doc pane closes its app (the webview would float over the chat)
@@ -5724,6 +5760,17 @@ impl App {
         self.dm_peer().is_some() || self.open_group().is_some()
     }
 
+    /// Which panes the side panel offers here.
+    fn pane_set(&self) -> PaneSet {
+        if self.in_conversation() {
+            PaneSet::Conversation
+        } else if self.in_smart() {
+            PaneSet::Inbox
+        } else {
+            PaneSet::Room
+        }
+    }
+
     /// The top bar's panel button and ⌥⌘B: closes the panel (back to the card), or opens it on the pane it had.
     fn toggle_panel(&mut self) {
         if self.show_doc && !self.dm_without_pane() {
@@ -5769,7 +5816,7 @@ impl App {
         if rest.width() < CHAT_MIN + SIDE_CARD_W {
             return rest;
         }
-        let items = Pane::available(self.in_conversation());
+        let items = Pane::available(self.pane_set());
         let count = self.doc_count();
         const ROW: f32 = 32.0;
         const HEAD: f32 = 26.0;
@@ -5797,10 +5844,89 @@ impl App {
             }
         }
         if let Some(pane) = picked {
-            self.pane_tabs = opened_from_card(pane, self.in_conversation());
+            self.pane_tabs = opened_from_card(pane, self.pane_set());
             self.open_pane(pane);
         }
         egui::Rect::from_min_max(rest.min, pos2(rest.max.x - SIDE_CARD_W, rest.max.y))
+    }
+
+    /// The side panel column's header (Rafael, Dec 2026: the panel is a full-height column; 52 tall, aligned with
+    /// the room's top bar, a hairline under it): the open panes as chips on the left, `[Doc ×] [Equipe ×] [+]` (the one
+    /// on screen on accent, each closes with its ×; + adds a pane not open yet), and on the right ⤢ (the doc's expand:
+    /// the only one, the doc's own bar has none) and ◫ (closes the panel: the card comes back).
+    fn column_header(&mut self, ui: &mut egui::Ui, head: egui::Rect, p: &Palette) {
+        let place = self.pane_set();
+        ui.painter().rect_filled(head, 0.0, p.background);
+        ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
+        window_drag(ui, head, "column_drag");
+        self.hits.insert("column_header".into(), head);
+        let inner = egui::Rect::from_min_max(pos2(head.left() + 12.0, head.top()), pos2(head.right() - 13.0, head.bottom()));
+        // the right side first: ◫, then ⤢ (only for the doc; a file and an app have their own)
+        let mut right = ui.new_child(egui::UiBuilder::new().id_salt("column_right").max_rect(inner).layout(Layout::right_to_left(Align::Center)));
+        right.spacing_mut().item_spacing.x = 4.0;
+        let toggle = panel_toggle(&mut right, true, p);
+        self.hits.insert("doc_toggle".into(), toggle.rect);
+        if toggle.clicked() {
+            self.toggle_panel();
+        }
+        if self.nav.side.is_none() && self.app.is_none() && self.native.is_none() {
+            let (icon, tip) = if self.doc.expanded { (Icon::Shrink, i18n::tr("Sair da tela cheia")) } else { (Icon::Expand, i18n::tr("Expandir")) };
+            let e = icon_button(&mut right, icon, p, tip);
+            self.hits.insert("doc_expand".into(), e.rect);
+            if e.clicked() {
+                self.doc.expanded = !self.doc.expanded;
+            }
+        }
+        let used = inner.right() - right.min_rect().left();
+        let chips_rect = egui::Rect::from_min_max(inner.min, pos2(inner.right() - used - 8.0, inner.bottom()));
+        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("column_chips").max_rect(chips_rect).layout(Layout::left_to_right(Align::Center)));
+        ui.set_clip_rect(chips_rect.intersect(head));
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let ui = &mut ui;
+        let on = Pane::of(&self.nav.side);
+        let chips = pane_chips(&self.pane_tabs, on, place);
+        self.pane_tabs = chips.clone();
+        let more = panel_more(&chips, place);
+        let mut picked = None;
+        let mut closed = None;
+        for (i, c) in chips.iter().enumerate() {
+            let (body, x, rect) = open_chip(ui, c.hit(), c.label(), on == Some(*c), p);
+            self.hits.insert(c.hit().into(), rect);
+            self.hits.insert(format!("{}_close", c.hit()), egui::Rect::from_min_size(pos2(rect.right() - 28.0, rect.center().y - 12.0), Vec2::splat(24.0)));
+            if body {
+                picked = Some(*c);
+            }
+            if x {
+                closed = Some(i);
+            }
+        }
+        if !more.is_empty() {
+            let plus = icon_button(ui, Icon::Plus, p, i18n::tr("Adicionar painel"));
+            self.hits.insert("panel_add".into(), plus.rect);
+            // DECO_PANEL_ADD=1 holds it open (screenshots)
+            let held = std::env::var("DECO_PANEL_ADD").is_ok_and(|v| v == "1");
+            ds::menu::Dropdown::new(&plus).width(200.0).open(held).show(|menu| {
+                for m in &more {
+                    let r = menu.item(ds::menu::Item::new(m.label()).icon(m.icon()));
+                    self.hits.insert(format!("add_{}", m.hit()), r.rect);
+                    if r.clicked() {
+                        picked = Some(*m);
+                    }
+                }
+            });
+        }
+        if let Some(i) = closed {
+            match close_chip(&mut self.pane_tabs, i, on) {
+                AfterClose::Keep => {}
+                AfterClose::Show(next) => self.open_pane(next),
+                AfterClose::ClosePanel => self.show_doc = false,
+            }
+        } else if let Some(t) = picked {
+            if !self.pane_tabs.contains(&t) {
+                self.pane_tabs.push(t);
+            }
+            self.open_pane(t);
+        }
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -5837,59 +5963,13 @@ impl App {
                 let after_title = epic.as_ref().map_or(0.0, |e| 4.0 + status_pill_w(ui, e) + 4.0 + 32.0) + if room_search { 8.0 + self.convo_search_w(ui.ctx()) } else { 0.0 };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    // The room side panel (Rafael's mockups, Dec 2026): right-aligned, `[Doc ×] [Equipe ×] [+] [◫]`. ◫ opens
-                    // and closes the panel; while it is open the open panes are chips (the one on screen on accent, each
-                    // with its ×) and + adds one. Closed: only ◫ (the card beside the chat lists the panes).
-                    let open = self.show_doc && !self.dm_without_pane();
-                    let toggle = panel_toggle(ui, open, p);
-                    self.hits.insert("doc_toggle".into(), toggle.rect);
-                    if toggle.clicked() {
-                        self.toggle_panel();
-                    }
-                    if open && !self.nav.home {
-                        let on = Pane::of(&self.nav.side);
-                        let chips = pane_chips(&self.pane_tabs, on, conversation);
-                        self.pane_tabs = chips.clone();
-                        let more = panel_more(&chips, conversation);
-                        let mut picked = None;
-                        if !more.is_empty() {
-                            let plus = icon_button(ui, Icon::Plus, p, i18n::tr("Adicionar painel"));
-                            self.hits.insert("panel_add".into(), plus.rect);
-                            // DECO_PANEL_ADD=1 holds it open (screenshots)
-                            let held = std::env::var("DECO_PANEL_ADD").is_ok_and(|v| v == "1");
-                            ds::menu::Dropdown::new(&plus).align(ds::float::Align::End).width(200.0).open(held).show(|menu| {
-                                for m in &more {
-                                    let r = menu.item(ds::menu::Item::new(m.label()).icon(m.icon()));
-                                    self.hits.insert(format!("add_{}", m.hit()), r.rect);
-                                    if r.clicked() {
-                                        picked = Some(*m);
-                                    }
-                                }
-                            });
-                        }
-                        let mut closed = None;
-                        for (i, c) in chips.iter().enumerate().rev() {
-                            let (body, x, rect) = open_chip(ui, c.hit(), c.label(), on == Some(*c), p);
-                            self.hits.insert(c.hit().into(), rect);
-                            self.hits.insert(format!("{}_close", c.hit()), egui::Rect::from_min_size(pos2(rect.right() - 28.0, rect.center().y - 12.0), Vec2::splat(24.0)));
-                            if body {
-                                picked = Some(*c);
-                            }
-                            if x {
-                                closed = Some(i);
-                            }
-                        }
-                        if let Some(i) = closed {
-                            match close_chip(&mut self.pane_tabs, i, on) {
-                                AfterClose::Keep => {}
-                                AfterClose::Show(next) => self.open_pane(next),
-                                AfterClose::ClosePanel => self.show_doc = false,
-                            }
-                        } else if let Some(t) = picked {
-                            if !self.pane_tabs.contains(&t) {
-                                self.pane_tabs.push(t);
-                            }
-                            self.open_pane(t);
+                    // The room side panel: while it is closed, ◫ at the bar's end opens it; while it is open, ◫, the
+                    // chips and + are in the column's own header (column_header), and this bar ends at its border.
+                    if !(self.show_doc && !self.dm_without_pane()) {
+                        let toggle = panel_toggle(ui, false, p);
+                        self.hits.insert("doc_toggle".into(), toggle.rect);
+                        if toggle.clicked() {
+                            self.toggle_panel();
                         }
                     }
                     // web data-header-pane-chip: the file open beside the chat (it has no button), its name and
@@ -8643,24 +8723,28 @@ mod tests {
     /// adds only its pane; a DM or a group has neither Doc nor Equipe.
     #[test]
     fn the_open_panes_are_chips() {
-        use super::{Pane::*, opened_from_card, pane_chips, panel_more};
-        assert_eq!(opened_from_card(Doc, false), [Doc, People]);
-        assert_eq!(opened_from_card(Files, false), [Files, People]);
-        assert_eq!(opened_from_card(People, false), [People]);
-        assert_eq!(opened_from_card(Files, true), [Files]);
+        use super::{Pane::*, PaneSet::*, opened_from_card, pane_chips, panel_more};
+        assert_eq!(opened_from_card(Doc, Room), [Doc, People]);
+        assert_eq!(opened_from_card(Files, Room), [Files, People]);
+        assert_eq!(opened_from_card(People, Room), [People]);
+        assert_eq!(opened_from_card(Files, Conversation), [Files]);
         // a launch on an open panel: as if its card row was clicked
-        assert_eq!(pane_chips(&[], Some(Doc), false), [Doc, People]);
-        assert_eq!(pane_chips(&[], None, false), []);
+        assert_eq!(pane_chips(&[], Some(Doc), Room), [Doc, People]);
+        assert_eq!(pane_chips(&[], None, Room), []);
         // kept in order; the pane on screen added at the end when missing (+ adds only that one)
-        assert_eq!(pane_chips(&[Doc, People], Some(Apps), false), [Doc, People, Apps]);
-        assert_eq!(pane_chips(&[Doc], Some(Doc), false), [Doc]);
+        assert_eq!(pane_chips(&[Doc, People], Some(Apps), Room), [Doc, People, Apps]);
+        assert_eq!(pane_chips(&[Doc], Some(Doc), Room), [Doc]);
         // a file, the browser or the search on screen: the chips stay
-        assert_eq!(pane_chips(&[Doc, People], None, false), [Doc, People]);
+        assert_eq!(pane_chips(&[Doc, People], None, Room), [Doc, People]);
         // a DM: no Doc, no Equipe
-        assert_eq!(pane_chips(&[Doc, People, Files], Some(Files), true), [Files]);
-        assert_eq!(panel_more(&[Doc, People], false), [Files, Apps, Reminders]);
-        assert_eq!(panel_more(&[Files], true), [Apps, Reminders]);
-        assert!(panel_more(&super::Pane::ALL, false).is_empty());
+        assert_eq!(pane_chips(&[Doc, People, Files], Some(Files), Conversation), [Files]);
+        assert_eq!(panel_more(&[Doc, People], Room), [Files, Apps, Reminders]);
+        assert_eq!(panel_more(&[Files], Conversation), [Apps, Reminders]);
+        assert!(panel_more(&super::Pane::ALL, Room).is_empty());
+        // the Inbox (one person): the doc, no Equipe
+        assert_eq!(opened_from_card(Doc, Inbox), [Doc]);
+        assert_eq!(pane_chips(&[], Some(Doc), Inbox), [Doc]);
+        assert_eq!(panel_more(&[Doc], Inbox), [Files, Apps, Reminders]);
     }
 
     /// A chip's ×: another chip just goes; the one on screen gives way to its left neighbour (else the first left); the
@@ -8687,9 +8771,9 @@ mod tests {
     #[test]
     fn the_side_card_lists_every_pane() {
         use super::Pane;
-        let names: Vec<&str> = Pane::available(false).iter().map(|p| p.hit()).collect();
+        let names: Vec<&str> = Pane::available(super::PaneSet::Room).iter().map(|p| p.hit()).collect();
         assert_eq!(names, ["doc_button", "people_button", "files_button", "apps_button", "reminders_button"]);
-        assert_eq!(Pane::available(true), [Pane::Files, Pane::Apps, Pane::Reminders]);
+        assert_eq!(Pane::available(super::PaneSet::Conversation), [Pane::Files, Pane::Apps, Pane::Reminders]);
         for p in Pane::ALL {
             assert_eq!(Pane::of(&p.side()), Some(p));
         }
