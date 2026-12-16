@@ -172,6 +172,8 @@ enum Cmd {
     InboxMore(String),
     /// Live only: the threads for you that are done (the Inbox's Concluídas).
     InboxDone,
+    /// The pinned rooms' hover list opened (convos.rs): your threads of every room.
+    Pins,
     /// Live only: peek at the home's open item's room and thread (None: stop).
     Work(Option<(String, String)>),
     /// Live only: the home's item's page of `thread` before message `before` (its conversation scrolled to the top).
@@ -237,6 +239,8 @@ enum Ev {
     HomeInbox(inbox::InboxResult),
     HomeInboxMore(inbox::ThreadsPage),
     HomeInboxDone(Result<Vec<inbox::InboxThread>, String>),
+    /// Your open threads of every room, for the pinned rooms' hover list (convos.rs).
+    Pins(Result<Vec<inbox::InboxThread>, String>),
     HomeInboxFailed(String),
     /// Who you can DM at once (/api/me people + friends): the new-message search.
     Contacts(Vec<(String, String)>),
@@ -264,7 +268,7 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && matches!(
             ev,
             Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_) | Ev::Counts(_) | Ev::Invites(_)
-                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::HomeInboxMore(_) | Ev::HomeInboxDone(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_)
+                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::HomeInboxMore(_) | Ev::HomeInboxDone(_) | Ev::Pins(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_)
         )
 }
 
@@ -361,6 +365,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
                     live::Out::HomeInboxMore(Ok(page)) => Ev::HomeInboxMore(page),
                     live::Out::HomeInboxDone(r) => Ev::HomeInboxDone(r),
+                    live::Out::Pins(r) => Ev::Pins(r),
                     // a page that did not come: the foot asks again when it comes into view
                     live::Out::HomeInboxMore(Err(e)) => {
                         eprintln!("{e}");
@@ -449,6 +454,14 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::Pins, l) => {
+                    match l {
+                        Some(l) => l.pins(),
+                        // no person session: nothing reads it (the list says it could not)
+                        None => send(Ev::Pins(Err("no person session".into()))),
+                    }
+                    continue;
+                }
                 (Cmd::Work(at), l) => {
                     if let Some(l) = l {
                         l.work(at);
@@ -527,7 +540,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     Err(e) => Ev::Failed(room, format!("{e:#}")),
                 }),
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -926,7 +939,7 @@ struct App {
     board: board::Board,
     /// Ctrl+Tab's room switcher (switcher.rs).
     switcher: switcher::Switcher,
-    /// Conversas ativas (convos.rs).
+    /// The rooms you starred, pinned under the cube, and their hover list (convos.rs).
     convos: convos::Convos,
     /// The foot's agent picker (agents.rs).
     picker: agents::Picker,
@@ -1233,10 +1246,7 @@ impl App {
                 pinned: std::env::var_os("DECO_SWITCHER").is_some(),
                 ..Default::default()
             },
-            convos: convos::Convos {
-                recent: kept().and_then(|s| eframe::get_value(s, convos::KEY)).unwrap_or_default(),
-                slots: kept().and_then(|s| eframe::get_value(s, convos::SLOTS_KEY)).unwrap_or_default(),
-            },
+            convos: Default::default(),
             picker: Default::default(),
             notify: notify::Notifier::new(cc.storage, &cc.egui_ctx),
             // Scripted runs start a core only when DECO_CHAT_TRAY_CORE or DECO_CHAT_TRAY_CLI names one (a fake): never the real one.
@@ -1966,6 +1976,7 @@ impl App {
                     }
                     self.inbox.done_answered(r);
                 }
+                Ev::Pins(r) => self.convos.answered(r),
                 Ev::HomeInboxFailed(e) => {
                     eprintln!("error: {e}");
                     self.inbox.error = Some(outbox::readable(e));
@@ -2843,7 +2854,7 @@ fn sending_at(outbox: &outbox::Outbox, room: &str) -> HashMap<String, i64> {
 }
 
 /// Whose face a thread's row shows: its owner, else whoever wrote first in it (the sidebar's thread rows and
-/// Conversas ativas, convos.rs).
+/// the pinned rooms' hover list, convos.rs).
 pub(crate) fn thread_face(room: &Room, e: &Epic) -> String {
     e.owner
         .as_deref()
@@ -3580,8 +3591,6 @@ impl eframe::App for App {
         }
         if cache_on() {
             eframe::set_value(storage, switcher::MRU_KEY, &self.switcher.mru);
-            eframe::set_value(storage, convos::KEY, &self.convos.recent);
-            eframe::set_value(storage, convos::SLOTS_KEY, &self.convos.slots);
             let mut views = self.room_views.clone();
             if let Some(r) = &self.room_id {
                 views.insert(r.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
@@ -3616,7 +3625,6 @@ impl eframe::App for App {
             }
         }
         self.switcher_input(raw);
-        self.convos_touch();
         // DECO_TRAY_CLICK's `row` (tray_test): a click on the foot's update row
         if let Some(r) = self.hits.get("update_row").filter(|_| self.tray_row_click) {
             self.tray_row_click = false;
@@ -3736,8 +3744,7 @@ impl App {
         self.outbox = Default::default();
         (self.draft, self.acts.reply) = (String::new(), None);
         (self.switcher.mru, self.room_views, self.history) = Default::default();
-        self.convos.recent.clear();
-        self.convos.slots.clear();
+        self.convos = Default::default();
     }
 
     /// The menu bar's "Sair da conta" (person.rs `Person::logout` ends the session and revokes it on the server): the
@@ -4614,7 +4621,7 @@ impl App {
                 let mut moving = self.spin.tick(working);
                 // the cube (RailCube.svelte): a 48 pt canvas around the 36 pt tile, the shader's own picture
                 let home_c = pos2(col, full.top() + lift + 42.0);
-                // Conversas ativas (convos.rs): tiles under the cube, in one block with it; 0 when off (DECO_ACTIVE_CONVOS=0)
+                // the rooms you starred (convos.rs): tiles under the cube, in one block with it; 0 when off (DECO_ACTIVE_CONVOS=0)
                 let below = self.rail_convos(ui, home_c, full.left(), p);
                 ui.painter().add(cube::callback(egui::Rect::from_center_size(home_c, Vec2::splat(48.0)), &self.spin, ui.visuals().dark_mode));
                 if self.waiting > 0 {
