@@ -109,6 +109,30 @@ pub fn esc_closes(big: bool, full: bool, doc_expanded: bool, over: bool) -> Opti
     }
 }
 
+/// The file beside the chat follows a new upload of its name, as the web's does (file-viewer/side.ts `follow`): an
+/// agent that edits an HTML page uploads it again under the same name, with a new id. `seen` is (the open file's id,
+/// the newest id of its name in `files` when it was first checked). A newer file of that name after that is the new
+/// version: it is returned and becomes the open one. An older version opened on purpose stays until the next upload.
+pub fn follow_upload(seen: &mut Option<(String, String)>, open: &Value, files: &[Value]) -> Option<Value> {
+    let (id, name) = (open["id"].as_str()?, open["name"].as_str()?);
+    let newest = files.iter().find(|f| f["name"].as_str() == Some(name))?;
+    let newest_id = newest["id"].as_str()?;
+    match seen {
+        Some((o, n)) if o == id => {
+            let newer = newest["ts"].as_f64().unwrap_or(f64::MAX) >= open["ts"].as_f64().unwrap_or(0.0);
+            if n == newest_id || !newer {
+                return None;
+            }
+            *seen = Some((newest_id.into(), newest_id.into()));
+            Some(newest.clone())
+        }
+        _ => {
+            *seen = Some((id.into(), newest_id.into()));
+            None
+        }
+    }
+}
+
 impl App {
     /// Esc with a file expanded closes it, at the top of the frame and once: the key is consumed there, so the
     /// composer below never sees it (its reply bar would go, its suggestions close), nor anything else this frame.
@@ -771,6 +795,32 @@ pub fn screenshot_webs(v: &mut Viewer) -> Vec<(Rect, Option<Vec<u8>>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_side_file_follows_a_new_upload_of_its_name() {
+        let f = |id: &str, name: &str, ts: f64| json!({"id": id, "name": name, "type": "text/html", "ts": ts});
+        let v1 = f("a1", "pagina.html", 1.0);
+        let mut seen = None;
+        let mut files = vec![v1.clone(), f("o", "outra.html", 0.5)];
+        assert_eq!(follow_upload(&mut seen, &v1, &files), None, "first look: nothing new");
+        assert_eq!(follow_upload(&mut seen, &v1, &files), None, "the same list: nothing new");
+        files.insert(0, f("x", "outra-coisa.html", 2.0));
+        assert_eq!(follow_upload(&mut seen, &v1, &files), None, "another name: nothing new");
+        let v2 = f("a2", "pagina.html", 3.0);
+        files.insert(0, v2.clone());
+        assert_eq!(follow_upload(&mut seen, &v1, &files), Some(v2.clone()), "an agent uploaded it again: the new version");
+        assert_eq!(follow_upload(&mut seen, &v2, &files), None, "the new one is open now: nothing more");
+        // an older version opened on purpose stays, until the next upload
+        let mut seen = None;
+        assert_eq!(follow_upload(&mut seen, &v1, &files), None);
+        assert_eq!(follow_upload(&mut seen, &v1, &files), None);
+        let v3 = f("a3", "pagina.html", 4.0);
+        files.insert(0, v3.clone());
+        assert_eq!(follow_upload(&mut seen, &v1, &files), Some(v3));
+        // a file the list doesn't have, or without a name: nothing
+        assert_eq!(follow_upload(&mut None, &f("z", "z.html", 1.0), &files), None);
+        assert_eq!(follow_upload(&mut None, &json!({"id": "q"}), &files), None);
+    }
 
     #[test]
     fn esc_closes_what_is_on_top() {
