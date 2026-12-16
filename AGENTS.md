@@ -381,7 +381,8 @@ In this repo:
   list, newest first, of your open threads (`/api/inbox/threads`, the home's
   read, asked while it shows: `smart_reads`) and your rooms (thread rows: the opener's face with the room's icon in its
   corner, "Sala · Nome: texto", time, the red number of its waits; room rows: its icon); DMs is in Pra você's pattern: one
-  list of DmNav's rows by time, "Você" among them by its time (always there: the tab is its shortcut), no "Conversas"
+  list of DmNav's rows by time, "Você" among them by its time (always there: the tab is its shortcut; at the bottom before you ever wrote there, as
+  the web DmNav `flat`), no "Conversas"
   header and no Caixa de entrada row (`dm_tab`, `dm_nav_in`; the home's DmNav keeps "Você" pinned and the header). No Equipe; the bar says "Inbox · Só você e seus agents veem". The
   doc opens beside the chat with "Uso da semana" (from the room's agents read: `mine[].usage`, one line per computer +
   client, the bar with the warning mark of what the pace would have used by now, the pace as muted text, red only when

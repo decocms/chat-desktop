@@ -5598,8 +5598,9 @@ impl App {
                 // names and photos can be anyone's (Gui #7256): the row tells whose email it is
                 if !is_self && title != email { resp.ds_tip(Tip::new(title).meta(email).side(Side::Right, 6.0).max_width(256.0).delay(400)) } else { resp }
             };
-            // the Inbox's DMs tab: "Você" goes into the one list by its time (below), not pinned over a header
-            let flat = !inbox_row && own_ref.is_some();
+            // the Inbox's DMs tab: "Você" goes into the one list by its time (below), not pinned over a header, also
+            // before you ever wrote there (no room yet: at the bottom, web DmNav `flat`, decocms/chat#1328)
+            let flat = !inbox_row;
             if !own.is_empty() && !flat {
                 let resp = dm_row(ui, &own, i18n::tr("Você"), &me, own_ref.as_ref(), true, None);
                 if resp.clicked() {
@@ -5610,7 +5611,7 @@ impl App {
                 }
             }
             // "Conversas": the DMs you talked in and your group conversations, newest first (groups.rs)
-            let talked = if flat { smart_inbox::dm_tab(&dms, own_ref.as_ref(), &me) } else { dms.clone() };
+            let talked = if flat { smart_inbox::dm_tab(&dms, &own, own_ref.as_ref(), &me) } else { dms.clone() };
             let convos = groups::conversations(&talked, &groups);
             if !convos.is_empty() && !flat {
                 // SectionHeader (mt-3, h-7, pl-2 inside the list's inset): "Conversas"
@@ -5619,8 +5620,10 @@ impl App {
             }
             for c in convos {
                 let own_dm = matches!(c, groups::Convo::Dm(r, _) if r.room_id == own);
+                // "Você" with no room yet (never written in): a row to open it, no room behind it for a menu
+                let unborn = own_dm && own_ref.is_none();
                 let (r, resp, dm) = match c {
-                    groups::Convo::Dm(r, email) => (r, dm_row(ui, &r.room_id, &r.title, email, Some(r), own_dm, None), true),
+                    groups::Convo::Dm(r, email) => (r, dm_row(ui, &r.room_id, &r.title, email, (!unborn).then_some(r), own_dm, None), true),
                     groups::Convo::Group(g) => {
                         let resp = dm_row(ui, &g.room.room_id, &g.title(), "", Some(&g.room), false, Some(g));
                         self.hits.insert(format!("dm_group:{}", g.room.room_id), resp.rect);
@@ -5632,7 +5635,9 @@ impl App {
                 }
                 // a group's menu is a room's (web RoomMenu: it is not a DM), without Mover (it is not on the rail)
                 let held = self.room_menu.held_menu(&r.room_id).then(|| resp.rect.center());
-                ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, dm, own_dm, p));
+                if !unborn {
+                    ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, dm, own_dm, p));
+                }
             }
             // the DMs and groups you archived stay out of the list: one row says how many (web DmNav data-dm-archived:
             // RoomRow faded, archive icon, the count at its end); the Archive is the web's, so it opens there

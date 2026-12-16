@@ -329,11 +329,13 @@ fn meter(painter: &egui::Painter, r: Rect, value: f64, expected: Option<f64>, p:
 
 /// The DMs tab's conversations (Pamela, Dec 2026: Pra você's pattern, one list): the DMs you talked in and your own
 /// ("Você", always: the tab is its shortcut), each placed by its time with the groups (groups.rs `conversations`).
-pub fn dm_tab(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
+/// Before you ever wrote in "Você" it has no room (`own_ref` None) and no time: it goes at the bottom (web DmNav `flat`,
+/// decocms/chat#1328: `updated_at ?? 0`).
+pub fn dm_tab(talked: &[(RoomRef, String)], own: &str, own_ref: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
     let mut entries = talked.to_vec();
-    if let Some(room) = own.filter(|r| !r.room_id.is_empty() && !me.is_empty()) {
-        entries.retain(|(r, _)| r.room_id != room.room_id);
-        let mut row = room.clone();
+    let room = own_ref.cloned().or_else(|| (!own.is_empty()).then(|| RoomRef { room_id: own.to_string(), ..Default::default() }));
+    if let Some(mut row) = room.filter(|r| !r.room_id.is_empty() && !me.is_empty()) {
+        entries.retain(|(r, _)| r.room_id != row.room_id);
         row.title = tr("Você").to_string();
         entries.insert(0, (row, me.to_string()));
     }
@@ -958,12 +960,27 @@ mod tests {
         let room = |id: &str, at: &str| RoomRef { room_id: id.into(), last_activity: at.into(), ..Default::default() };
         let talked = vec![(room("new", "3000"), "bia@x".into()), (room("old", "1000"), "caio@x".into())];
         let own = room("self", "2000");
-        let entries = dm_tab(&talked, Some(&own), "me@x");
+        let entries = dm_tab(&talked, "self", Some(&own), "me@x");
         let rows = crate::groups::conversations(&entries, &[]);
         assert_eq!(rows.iter().map(|c| c.room().room_id.as_str()).collect::<Vec<_>>(), ["new", "self", "old"]);
         assert_eq!(rows[1].room().title, tr("Você"));
-        assert_eq!(dm_tab(&entries, Some(&own), "me@x").len(), 3, "never twice");
-        assert_eq!(dm_tab(&talked, None, "me@x").len(), 2);
+        assert_eq!(dm_tab(&entries, "self", Some(&own), "me@x").len(), 3, "never twice");
+        assert_eq!(dm_tab(&talked, "", None, "me@x").len(), 2, "no own DM known: nothing to add");
+    }
+
+    /// Never written in "Você" (no room for it in /api/me yet, live.rs `dms` gives its id and no RoomRef): the DMs tab
+    /// is still the one flat list, and "Você" is in it, at the bottom (no time), as the web's DmNav `flat`.
+    #[test]
+    fn the_dms_tab_has_you_at_the_bottom_before_you_ever_wrote_there() {
+        let room = |id: &str, at: &str| RoomRef { room_id: id.into(), last_activity: at.into(), ..Default::default() };
+        let talked = vec![(room("new", "3000"), "bia@x".into()), (room("old", "1000"), "caio@x".into())];
+        let group = crate::groups::Group { room: room("g1", "2000"), ..Default::default() };
+        let entries = dm_tab(&talked, "self", None, "me@x");
+        let groups = [group];
+        let rows = crate::groups::conversations(&entries, &groups);
+        assert_eq!(rows.iter().map(|c| c.room().room_id.as_str()).collect::<Vec<_>>(), ["new", "g1", "old", "self"]);
+        assert_eq!(rows[3].room().title, tr("Você"));
+        assert!(matches!(rows[3], crate::groups::Convo::Dm(_, "me@x")), "your own DM, with your email");
     }
 
     /// The Inbox's tabs are a room sidebar's chips (main.rs `filter_chip`): two pills apart, the chosen one inverted,
