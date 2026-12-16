@@ -27,7 +27,7 @@
 //! smart-inbox/groups.ts, shared/usagePace.ts, smart-inbox/usage.ts and agents.ts, and are unit-tested here.
 //! `DECO_SMART=1|dms|agents|usage` opens it on launch (screenshots: scripts/screenshots.sh `smart*`).
 
-use crate::api::Wait;
+use crate::api::{RoomRef, Wait};
 use crate::ds::radius;
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
@@ -282,6 +282,19 @@ impl Conv<'_> {
             Conv::Convo(c) => format!("dm:{}", c.room().room_id),
         }
     }
+}
+
+/// Web inboxDms: the dedicated DM tab has a shortcut even before you write to yourself.
+/// The mixed list only includes that conversation once it has a preview.
+fn inbox_dms(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
+    let mut entries = talked.to_vec();
+    if let Some(room) = own.filter(|r| !r.last_text.is_empty() && !r.room_id.is_empty() && !me.is_empty()) {
+        entries.retain(|(r, _)| r.room_id != room.room_id);
+        let mut row = room.clone();
+        row.title = tr("Você").to_string();
+        entries.insert(0, (row, me.to_string()));
+    }
+    entries
 }
 
 /// Conversas (web SmartSidebar `chats`): the open threads for you (the Inbox's own too) and your rooms (not DMs, not
@@ -658,7 +671,7 @@ impl App {
         let me = self.me.clone();
         let current = (self.room_id.clone(), self.view.clone());
         let mut open: Option<(String, String, String, usize)> = None;
-        let (dms, groups) = (self.dms.clone(), self.groups.clone());
+        let (dms, groups) = (inbox_dms(&self.dms, self.own_dm_ref.as_ref(), &me), self.groups.clone());
         let mut rows = todas(&threads, crate::groups::conversations(&dms, &groups));
         let unread = |c: &Conv| match c {
             Conv::Thread(t) => thread_unread(&self.thread_counts, t) > 0,
@@ -1097,7 +1110,6 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::RoomRef;
 
     fn wait(book: &str, r: &str, thread: &str, ts: i64, text: &str, author: &str) -> Wait {
         Wait { book_id: book.into(), r#ref: r.into(), thread: thread.into(), ts, text: text.into(), author: author.into(), room: "Sala".into(), ..Default::default() }
@@ -1234,6 +1246,22 @@ mod tests {
         });
         let got: Vec<(String, &str, String)> = ligar(&v).into_iter().map(|o| (o.machine, o.kind, o.name)).collect();
         assert_eq!(got, vec![("m1".into(), "codex", "codex".into()), ("m2".into(), "claude", "claude-2".into())]);
+    }
+
+    #[test]
+    fn own_dm_needs_a_preview_and_sorts_with_the_other_conversations() {
+        let room = |id: &str, at: &str| RoomRef { room_id: id.into(), last_activity: at.into(), ..Default::default() };
+        let mut own = room("self", "2000");
+        let talked = vec![(room("new", "3000"), "bia@x".into()), (room("old", "1000"), "caio@x".into())];
+        assert_eq!(inbox_dms(&talked, None, "me@x").len(), 2);
+        assert_eq!(inbox_dms(&talked, Some(&own), "me@x").len(), 2);
+        own.last_text = "Notas".into();
+        let entries = inbox_dms(&talked, Some(&own), "me@x");
+        assert_eq!(entries[0].0.title, tr("Você"));
+        assert_eq!(entries[0].1, "me@x");
+        assert_eq!(inbox_dms(&entries, Some(&own), "me@x").len(), 3);
+        let rows = todas(&[], crate::groups::conversations(&entries, &[]));
+        assert_eq!(rows.iter().map(Conv::key).collect::<Vec<_>>(), ["dm:new", "dm:self", "dm:old"]);
     }
 
     /// Conversas: threads (the Inbox's too) and rooms in one list, newest first; done threads, DMs and groups out.

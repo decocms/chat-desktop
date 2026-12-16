@@ -492,7 +492,8 @@ def smart_me():
         return {"id": did, "title": "", "dm": 1, "members": f"{me},{other}", "updated_at": now - ago * 60000,
                 "last_human_id": 3, "read_id": read, "last_by": by, "last_by_name": NAMES.get(by, ""), "last_text": text,
                 "peer_name": NAMES[other]}
-    books += [{"id": "dm0000000000000000self", "title": "", "dm": 1, "members": me, "updated_at": now - 86400000},
+    books += [{"id": "dm0000000000000000self", "title": "", "dm": 1, "members": me, "updated_at": now - 60000,
+               "last_human_id": 1, "read_id": 1, "last_by": me, "last_text": "Notas para amanhã"},
               dm("dm000000000000000000b1", "bia@example.test", 8, "bia@example.test", "Te mando o link já já", read=2),
               dm("dm000000000000000000c1", "caio@example.test", 240, me, "Fechado, valeu!")]
 
