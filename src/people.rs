@@ -1,7 +1,8 @@
 //! The right pane's Equipe (Team: people and their agents; you first, with your agents' switches), as the web's member list (web/features/people/PeoplePanel.svelte with `members`,
 //! room-sidebar/AgentPresenceRows.svelte): a card with "Convidar pessoas" (→ an email field) and "Aberta pra @<domain>"
 //! (a switch: `POST /api/books/<id>/org {open}` as the person, read with `GET` of the same route, which also says the
-//! domain), then Online — N / Offline — N / Convidados — N, each person with a presence dot and, under them, their
+//! domain), then Online — N / Offline — N / Convidados — N, each person with a presence dot, their email under the name
+//! (decocms/chat#683) and, under them, their
 //! agents (`GET /api/books/<id>/agents`, refetched on `/realtime` `agents`): model · repo, @name, "ouvindo" or when seen,
 //! and a context bar. Presence, invites and both reads are live only; without a person session it is the member list.
 //! Row actions as the web's (people/PeoplePanel.svelte, api.ts), as the person over HTTP: a name opens your DM with
@@ -21,6 +22,12 @@ use crate::ds::tooltip::{DsTooltip, Side, Tip};
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashSet;
+
+/// The line under a member's name in Equipe (web people/PeoplePanel.svelte `label(email) !== email`, decocms/chat#683):
+/// the email, unless the name shown already is the email.
+pub fn email_line<'a>(name: &str, email: &'a str) -> Option<&'a str> {
+    (!email.is_empty() && name != email).then_some(email)
+}
 
 /// Equipe's Online list with you first (web people/model.ts peopleModel): your block holds your agents' switches.
 pub fn you_first(mut list: Vec<String>, me: &str) -> Vec<String> {
@@ -444,12 +451,26 @@ impl App {
                     ui.painter().galley(b.center() - g.size() / 2.0, g, p.muted_fg);
                     x = b.left() - 4.0;
                 }
-                // the name: a link to your DM with them (the web's `onopen`), not for an invite or yourself
-                let mut job = egui::text::LayoutJob::simple_singleline(name_of(email), ds::body(ds::weight::REGULAR), p.foreground);
-                job.wrap = egui::text::TextWrapping::truncate_at_width((x - row.left() - 52.0).max(20.0));
+                // the name: a link to your DM with them (the web's `onopen`), not for an invite or yourself; under it
+                // the email, small and muted, when the name is not the email (decocms/chat#683: the email is the
+                // identity, anyone can set any name and photo)
+                let name = name_of(email);
+                let under = email_line(&name, email);
+                let room_for = (x - row.left() - 52.0).max(20.0);
+                let mut job = egui::text::LayoutJob::simple_singleline(name, ds::body(ds::weight::REGULAR), p.foreground);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(room_for);
                 let g = ui.painter().layout_job(job);
-                let nr = Rect::from_min_size(pos2(row.left() + 52.0, row.center().y - g.size().y / 2.0), g.size());
+                let mail = under.map(|e| {
+                    let mut job = egui::text::LayoutJob::simple_singleline(e.to_string(), ds::meta(), p.muted_fg);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(room_for);
+                    ui.painter().layout_job(job)
+                });
+                let block = g.size().y + mail.as_ref().map_or(0.0, |m| m.size().y);
+                let nr = Rect::from_min_size(pos2(row.left() + 52.0, row.center().y - block / 2.0), g.size());
                 ui.painter().galley(nr.min, g, p.foreground);
+                if let Some(m) = mail {
+                    ui.painter().galley(pos2(nr.left(), nr.bottom()), m, p.muted_fg);
+                }
                 if key != "invited" && *email != me && self.live {
                     let nresp = ui.interact(nr, egui::Id::new(("member_dm", email)), Sense::click());
                     if mine {
@@ -608,6 +629,15 @@ mod tests {
         let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(you_first(l(&["bia@x", "ana@x", "carla@x"]), "ana@x"), l(&["ana@x", "bia@x", "carla@x"]));
         assert_eq!(you_first(l(&["bia@x", "carla@x"]), "ana@x"), l(&["bia@x", "carla@x"]));
+    }
+
+    #[test]
+    fn equipe_shows_the_email_under_the_name() {
+        // as the web's PeoplePanel (decocms/chat#683): the email under any name that is not the email itself
+        assert_eq!(email_line("Bia", "bia@x.test"), Some("bia@x.test"));
+        assert_eq!(email_line("bia", "bia@x.test"), Some("bia@x.test"), "the local part alone still shows the email");
+        assert_eq!(email_line("bia@x.test", "bia@x.test"), None, "never the email twice");
+        assert_eq!(email_line("", ""), None);
     }
 
     #[test]
