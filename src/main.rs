@@ -68,6 +68,7 @@ mod notices;
 mod notify;
 mod outbox;
 mod pane;
+mod poll_card;
 mod palette;
 mod blur;
 mod bridge;
@@ -82,6 +83,7 @@ mod people;
 mod person;
 mod probe;
 mod rail;
+mod reaction_chips;
 mod recent;
 mod room_menu;
 mod rooms;
@@ -2178,6 +2180,16 @@ impl App {
                     }
                 }
                 Ev::Left(client) => self.outbox.left(&client, Instant::now()),
+                // an edit's or a delete's answer, by its message: the box or the dialog that asked hears it
+                Ev::Epic { room, method, id, failed } if actions::WAITED.contains(&method.as_str()) => {
+                    let id = id.parse().unwrap_or_default();
+                    // a room you left meanwhile keeps no box: the failure is said all the same
+                    let mut said = actions::Acts::default().answered(&method, id, failed);
+                    self.in_room(&room, false, |a| said = a.acts.answered(&method, id, failed));
+                    if let Some(text) = said {
+                        self.error = Some(i18n::tr(text).into());
+                    }
+                }
                 Ev::Epic { room, method, id, failed } => {
                     let open = self.room.as_mut();
                     if let Some(text) = self.thread_acts.answered(&room, &method, &id, failed, open, Instant::now()) {
@@ -7417,7 +7429,7 @@ impl App {
                             let r = md::person(ui, &text, p);
                             parity::mark(ui, "message.text", r); // web [data-rich-content], its text's box
                         }
-                        if m.edited && !m.deleted {
+                        if m.edited && !m.deleted && !self.editing(m.id) {
                             ui.label(RichText::new("(editada)").size(12.0).color(p.muted_fg));
                         }
                         copy = Some(text);
@@ -7453,7 +7465,7 @@ impl App {
                         }
                         if let Some(id) = &m.poll {
                             under = Under::Media;
-                            self.poll(ui, room, id, p);
+                            self.poll(ui, room, id, cont && m.text.is_empty(), p);
                         }
                         if !m.files.is_empty() {
                             under = Under::Media;
@@ -7517,7 +7529,10 @@ impl App {
         if bar_at.is_none() {
             self.drop_toolbar_popups(m.id);
         }
-        if (hovered || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) && m.id > 0 && self.forward.selection.is_none() {
+        let has_bar = !origin && !self.editing(m.id) && m.id > 0 && self.forward.selection.is_none();
+        let held = hovered || in_bar || self.toolbar_held(ui.ctx(), m.id);
+        let enter = if has_bar && !held { actions::toolbar_entry(ui, m.id, lit_rect) } else { None };
+        if has_bar && (held || enter.is_some()) {
             // the jump's highlight wins over the hover's grey while it shows
             if flash.is_none_or(|a| a < 0.05) {
                 let grey = theme::mix(p.background, p.accent, 0.55);
@@ -7539,7 +7554,7 @@ impl App {
                 }
             }
             if let Some(anchor) = bar_at {
-                let bar = self.message_toolbar(ui, room, m, anchor, &copy.unwrap_or_default(), p);
+                let bar = self.message_toolbar(ui, room, m, anchor, &copy.unwrap_or_default(), enter, p);
                 self.toolbar = Some((m.id, bar));
                 self.hits.insert("msg_toolbar".into(), bar);
             } else if self.toolbar.is_some_and(|t| t.0 == m.id) {
@@ -7564,9 +7579,13 @@ impl App {
             Foot::Seen(email) => receipt_at(ui, line, email, p),
             Foot::None => line.right(),
         };
+        let reacted = reacted || reaction_chips::leaving(ui.ctx(), m.id);
         if !reacted && matches!(foot, Foot::None) {
             return;
         }
+        // the 🙂 beside the chips: on people's and agents' messages, drawn while the message is hovered (its bar is up)
+        let can_react = !origin && !m.deleted && m.id > 0 && m.from != "@vibe" && m.tag.as_deref() != Some("reminder");
+        let hovered = self.toolbar.is_some_and(|t| t.0 == m.id);
         ui.add_space(under_row_gap(under)); // the body's 4 px item spacing is in it
         let line = egui::Rect::from_min_size(pos2(body.left(), ui.cursor().top()), vec2(body_w, 24.0));
         let stop = paint(ui, line, &mut self.hits);
@@ -7576,13 +7595,13 @@ impl App {
         if reacted && chips_w >= 60.0 {
             ui.allocate_ui(vec2(chips_w, 24.0), |ui| {
                 ui.set_min_height(24.0);
-                self.reactions(ui, m, p);
+                self.reactions(ui, m, can_react, hovered, p);
             });
         } else {
             // the footer alone (or too wide to share its line: the chips wrap under it, as flex-wrap)
             ui.allocate_exact_size(vec2(body_w, 24.0), Sense::hover());
             if reacted {
-                self.reactions(ui, m, p);
+                self.reactions(ui, m, can_react, hovered, p);
             }
         }
     }

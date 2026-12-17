@@ -76,6 +76,11 @@ mode files  : the person's token is good: room.get answers a room with the newes
               never = no list ever comes), pin.add / pin.del keep their pins, POST /api/books/<room>/files takes an
               upload and tells it on the socket (`fileAdd`), GET serves each file. r-vazia has no file. For
               scripts/screenshots.sh `files*` (Arquivos).
+mode acoes  : the person's token is good: room.get of r-reacoes answers a conversation with reactions (in the order they
+              were given), an agent's Markdown to answer and an edited message; r-votacao three polls (one to vote in,
+              one of Ana's, one closed); r-escolhas a question of Bia's Claude. room.command `react` and `vote` answer
+              the room's event, `msg.edit` and `msg.delete` are refused (the box and the dialog stay), the rest is
+              logged. For scripts/screenshots.sh `actions-*`.
 mode midia  : the person's token is good: room.get of r-texto answers rich text (an agent's and a person's, read by Bia and
               Caio's Claude), of r-imagens pictures of three shapes and files (GET .../files/<id> serves them), of
               r-tabela and r-numeros the cards `table` and `area` of bench/cards.stored.json, for scripts/screenshots.sh
@@ -292,6 +297,14 @@ class H(BaseHTTPRequestHandler):
                 result = boards_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get" and mode == "files":
                 result = files_room((call.get("params") or {}).get("room", ""))
+            elif method == "room.get" and mode == "acoes":
+                result = actions_room((call.get("params") or {}).get("room", ""))
+            elif method == "room.command" and mode == "acoes":
+                cmd = (call.get("params") or {}).get("command") or {}
+                log("command " + json.dumps(cmd, ensure_ascii=False, sort_keys=True))
+                if cmd.get("t") in ("msg.edit", "msg.delete"):
+                    return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32000, "message": "refused"}})
+                result = {"events": actions_command(call["params"].get("room", ""), cmd)}
             elif method == "room.get" and mode == "midia":
                 result = midia_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get" and mode == "asks":
@@ -654,6 +667,51 @@ RICH_TEXT = """Rodei `cargo test` e anotei o que falta:
 |---|---:|---|
 | Desenho | 2 | pronto |
 | Código | 12 | em andamento |"""
+
+
+ACTIONS_ROOMS = {}
+
+
+def actions_room(room):
+    """What a message's actions act on: reactions, polls, choices, an edit (see mode acoes)."""
+    if room in ACTIONS_ROOMS:
+        return ACTIONS_ROOMS[room]
+    now = int(time.time() * 1000)
+    ana, bia, caio, davi = (f"{n}@example.test" for n in ("ana", "bia", "caio", "davi"))
+    at = lambda i: {"id": i, "thread": "main", "ts": now - (9 - i) * 60000}
+    agent = {"kind": "agent", "agent_name": "claude", "agent_kind": "claude"}
+    polls = []
+    if room == "r-votacao":
+        polls = [{"id": "p1", "question": "Qual dia é melhor para a demo?", "options": ["Segunda", "Terça", "Quarta"], "multi": False, "closed": False, "author": bia,
+                  "votes": [[davi], [ana, bia, caio], []]},
+                 {"id": "p2", "question": "O que levar?", "options": ["Café", "Pão", "Suco"], "multi": True, "closed": False, "author": ana, "votes": [[bia, caio], [bia], []]},
+                 {"id": "p3", "question": "Onde almoçar?", "options": ["Na sala", "Fora", "Cada um por si"], "multi": False, "closed": True, "author": ana,
+                  "votes": [[caio], [ana, bia], []]}]
+        said = [{**at(1 + i), "author": p["author"], "text": "", "poll": p["id"]} for i, p in enumerate(polls)]
+    elif room == "r-escolhas":
+        choices = json.dumps({"options": ["Sim, pode publicar", "Não, espera a revisão"]}, ensure_ascii=False)
+        said = [{**at(1), **agent, "author": bia, "text": "Qual caminho seguimos?", "choices": choices},
+                {**at(2), "author": ana, "text": "Qualquer um dos dois serve."}]
+    else:
+        said = [{**at(1), **agent, "author": ana, "text": "# Resumo da semana\n\nFechei o **login** e o `envio` do código. Falta a leitura."},
+                {**at(2), "author": bia, "text": "Ficou ótimo, podemos publicar hoje?", "reactions": {"👍": [ana, bia], "❤️": [caio], "🎉": [bia]}},
+                {**at(3), "author": ana, "text": "Podemos, sim. Publico às 15h.", "edited": now, "reactions": {"😂": [bia]}}]
+    ACTIONS_ROOMS[room] = {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": said, "epics": [], "polls": {p["id"]: p for p in polls},
+                           "members": [ana, bia, caio, davi], "names": {**NAMES, bia: "Bia Teste", caio: "Caio Teste", davi: "Davi Teste"}, "online": [ana], "doc": ""}
+    return ACTIONS_ROOMS[room]
+
+
+def actions_command(room, cmd):
+    """The events the room answers a `react` or a `vote` of Ana's with."""
+    ana, state = "ana@example.test", actions_room(room)
+    if cmd.get("t") == "react":
+        m = next(m for m in state["messages"] if m["id"] == cmd["id"])
+        who = m.setdefault("reactions", {}).setdefault(cmd["emoji"], [])
+        who.remove(ana) if ana in who else who.append(ana)
+        if not who:
+            del m["reactions"][cmd["emoji"]]
+        return [{"t": "reactions", "id": m["id"], "reactions": m["reactions"]}]
+    return []
 
 
 def midia_room(room):

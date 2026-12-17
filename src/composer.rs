@@ -2184,7 +2184,7 @@ impl App {
     /// The composer's emoji picker (`emoji_popover` over the 🙂); a pick goes in at the caret.
     fn emoji_picker(&mut self, ctx: &egui::Context, field: egui::Id, anchor: egui::Rect, p: &Palette) {
         let Some(mut query) = self.comp.picker.take() else { return };
-        let (pick, dismissed) = emoji_popover(ctx, "emoji_picker", anchor, &mut query, p, &mut self.hits);
+        let (pick, dismissed) = emoji_popover(ctx, "emoji_picker", anchor, crate::ds::float::Align::End, &mut query, p, &mut self.hits);
         let shown = Dismissed { dismissed };
         match pick {
             Some(e) => {
@@ -2290,13 +2290,14 @@ struct GridState {
 }
 
 /// The web's EmojiPicker on a computer (EmojiPicker + EmojiGrid): a popover over the button that opened it (side top,
-/// align end, 6 away), w-88 p-3 gap-2: the search (the DS Input), the jump bar (a button per category, the one at the
+/// align end, or start for the 🙂 beside a message's reactions; 6 away), w-88 p-3 gap-2: the search (the DS Input), the jump bar (a button per category, the one at the
 /// grid's top lit; not while searching), then Recentes and every emoji of the web's catalog (`emoji::catalog`) by
 /// category under its sticky name, 8 per h-9 row, in an h-72 scroll. A search lists the matches, best first. Enter picks
 /// the first emoji listed; ↓ goes into the grid, where the arrows move and Enter picks. A pick is remembered
 /// (`emoji::remember`), but not in a message's edit box (`edit_emoji`), whose picker has no Recentes, as the web's.
 /// Returns the pick and whether Esc or a click outside closed it; `hits["{key}_popover"]` is the popover's rect.
-pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, query: &mut String, p: &Palette, hits: &mut HashMap<String, egui::Rect>) -> (Option<&'static str>, bool) {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, align: crate::ds::float::Align, query: &mut String, p: &Palette, hits: &mut HashMap<String, egui::Rect>) -> (Option<&'static str>, bool) {
     let mut pick: Option<&'static str> = None;
     // w-88 less its 1 px border and p-3
     let inner_w = 352.0 - 2.0 * 13.0;
@@ -2310,7 +2311,7 @@ pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, 
     }
     let shown = crate::ds::popover::Popover::new(egui::Id::new(key), anchor)
         .side(Side::Top, 6.0)
-        .align(crate::ds::float::Align::End)
+        .align(align)
         .width(Some(352.0))
         .pad(Vec2::splat(13.0))
         .show(ctx, |ui| {
@@ -2651,7 +2652,7 @@ mod tests {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 800.0))), events, focused: true, ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| {
                 let anchor = egui::Rect::from_min_size(pos2(500.0, 600.0), vec2(32.0, 32.0));
-                pick = emoji_popover(ui.ctx(), "test_picker", anchor, &mut query, crate::theme::of(ui.ctx()), &mut HashMap::new()).0;
+                pick = emoji_popover(ui.ctx(), "test_picker", anchor, crate::ds::float::Align::End, &mut query, crate::theme::of(ui.ctx()), &mut HashMap::new()).0;
             });
             out.textures_delta.clear();
             pick
@@ -2709,7 +2710,7 @@ mod tests {
         fn picker(&mut self, key: &str, query: &mut String, events: Vec<egui::Event>, hits: &mut HashMap<String, egui::Rect>) -> Option<&'static str> {
             let anchor = egui::Rect::from_min_size(pos2(600.0, 840.0), Vec2::splat(32.0));
             let mut pick = None;
-            self.frame(events, |ui| pick = pick.or(emoji_popover(ui.ctx(), key, anchor, query, &crate::theme::LIGHT, hits).0));
+            self.frame(events, |ui| pick = pick.or(emoji_popover(ui.ctx(), key, anchor, crate::ds::float::Align::End, query, &crate::theme::LIGHT, hits).0));
             pick
         }
     }
@@ -2746,7 +2747,7 @@ mod tests {
         }
         let mut left = true;
         s.frame(press(Key::Enter), |ui| {
-            emoji_popover(ui.ctx(), "react_picker", egui::Rect::from_min_size(pos2(600.0, 840.0), Vec2::splat(32.0)), &mut q, &crate::theme::LIGHT, &mut hits);
+            emoji_popover(ui.ctx(), "react_picker", egui::Rect::from_min_size(pos2(600.0, 840.0), Vec2::splat(32.0)), crate::ds::float::Align::End, &mut q, &crate::theme::LIGHT, &mut hits);
             left = ui.input(|i| i.key_pressed(Key::Enter));
         });
         assert!(!left, "what is under the picker would act on the same Enter");
