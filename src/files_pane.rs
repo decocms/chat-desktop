@@ -387,6 +387,7 @@ impl App {
                 ui.add_space(12.0);
                 let up = m.dir.rsplit_once('/').map_or("", |(d, _)| d);
                 ui.horizontal(|ui| {
+                    ui.add_space(-8.0); // the arrow, not the button's edge, near the pane's margin, as the web
                     let back = ui.add(Button::new(format!("← {}", tr("voltar"))).variant(Variant::Ghost).size(Size::Sm));
                     self.hits.insert("file_back".into(), back.rect);
                     if back.clicked() {
