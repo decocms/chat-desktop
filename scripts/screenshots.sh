@@ -8,7 +8,7 @@
 # Inbox, on Pendentes), inbox-filter (its filter open), inbox-done (on Concluídas), pins (the star under the cube, its folder open with the starred rooms, the first one's hover list open), pins-closed (the folder closed: only the star), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel),
 # settings (Configurações, your row's page), smart (the new Inbox the cube opens: Conversas, the doc Hoje), smart-dms (its
 # DMs tab), smart-hint and smart-hint-narrow (Hoje with no agent of yours on: the daily review's hint and its "Ligar
-# agent" over "Uso da semana", at DECO_SIZE and in a narrow window where the button goes under the text), smart-agents and smart-usage ("Seus agents" on Agents / Uso e ritmo), search-empty (a room's search that
+# agent" over "Uso da semana", at DECO_SIZE and in a 1100 px window, where the doc pane is too narrow for the hint and its button on one row), smart-agents and smart-usage ("Seus agents" on Agents / Uso e ritmo), search-empty (a room's search that
 # finds nothing: "Nada encontrado para “boleto”"), search-empty-person (the same words and a person), search-empty-only-person
 # (a person alone: "Nada encontrado nesta sala"), search-empty-long (a long term with %s {q} <b>: two lines, then …),
 # for-you-landing (a room with 3 open threads and nothing for you: it opens on Todas), for-you-3, for-you-1 and for-you-0
@@ -96,7 +96,7 @@ for state in ${ONLY//,/ }; do
       smart) shot smart "$theme" smart DECO_SMART=1 ;;
       smart-dms) shot smart-dms "$theme" smart DECO_SMART=dms ;;
       smart-hint) shot smart-hint "$theme" smart-off DECO_SMART=1 ;;
-      smart-hint-narrow) shot smart-hint-narrow "$theme" smart-off DECO_SMART=1 DECO_SIZE=${NARROW_SIZE:-900x860} ;;
+      smart-hint-narrow) shot smart-hint-narrow "$theme" smart-off DECO_SMART=1 DECO_SIZE=${NARROW_SIZE:-1100x860} ;;
       smart-agents) shot smart-agents "$theme" smart DECO_SMART=agents ;;
       smart-usage) shot smart-usage "$theme" smart DECO_SMART=usage ;;
       # the room Produto's search (its sidebar field, the Search pane beside the chat); Fabi never wrote there
