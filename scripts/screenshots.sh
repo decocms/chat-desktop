@@ -15,14 +15,17 @@
 # (its empty Pra você: "Nada esperando você" and the open-threads pill, or the phrase alone) and for-you-hover (the pill
 # under the pointer), team (a room's Equipe: each person's name with the email under it),
 # thread-menu (a thread row's menu with "Deletar thread"), thread-title-hover (the open thread's title under the pointer:
-# accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread deletada · Desfazer" after deleting a row; nothing is sent: a probe's steps).
+# accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread deletada · Desfazer" after deleting a row; nothing is sent: a probe's steps),
+# palette-recents (⌘K with nothing typed: Recentes, then Salas), palette-link and palette-link-other-room (a link pasted
+# there: a thread of a room of Ana's, a message of a room she isn't in) and digits-hover (a room's row under the pointer:
+# ⌘5 on its face and in its tooltip).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
 # Exits 1 when a state gave no PNG or a blank one.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,palette-recents,palette-link,palette-link-other-room,digits-hover}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -129,6 +132,17 @@ for state in ${ONLY//,/ }; do
         DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,tap:thread_title,wait:30 ;;
       thread-deleted) shot thread-deleted "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,rclick:epic_row_e4,wait:20,tap:thread_menu_kill,wait:30 ;;
+      # ⌘K with nothing typed after three places (a room, its thread, another room), and with a link pasted: to a thread
+      # of a room of Ana's, to a message of a room she isn't in
+      palette-recents) shot palette-recents "$theme" busca DECO_ROOM=aurora000001 DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,tap:epic_row_e0000002,wait:30,tap:rail_room_Sala de apoio,wait:60,cmd:K,wait:30" ;;
+      palette-link) shot palette-link "$theme" busca DECO_ROOM=apoio0000001 DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,cmd:K,wait:5,text:https://chat.decocms.com/b/aurora000001?t=e0000002,wait:40" ;;
+      palette-link-other-room) shot palette-link-other-room "$theme" busca DECO_ROOM=apoio0000001 DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,cmd:K,wait:5,text:chat.decocms.com/b/abc123def456#m7,wait:40" ;;
+      # the room's list: the pointer on a row shows the row's keys on its face, and its tooltip names them
+      digits-hover) shot digits-hover "$theme" busca DECO_ROOM=atalhos00001 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,hover:epic_row_d0000007,wait:60 ;;
       *) echo "unknown state: $state" >&2; fail=1 ;;
     esac
   done
