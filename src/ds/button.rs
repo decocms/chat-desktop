@@ -99,6 +99,14 @@ impl Size {
     }
 }
 
+/// `disabled:opacity-40`.
+const DISABLED: f32 = 0.4;
+
+/// `color` (opaque) inside a layer at 40 % over `bg`.
+fn faded(color: Color32, bg: Color32) -> Color32 {
+    bg.lerp_to_gamma(color, DISABLED)
+}
+
 /// The colors of one state of a variant.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
@@ -179,6 +187,8 @@ pub struct Button {
     wrap: bool,
     /// A stable id instead of the next auto id (a choice that grows a ✓ between press and release).
     id: Option<egui::Id>,
+    /// What is behind the button, for a disabled one drawn as CSS draws `opacity: .4` (`backdrop`).
+    backdrop: Option<Color32>,
     /// No longer a button (an answered question): no click, no hover, no pointer; not dimmed as disabled.
     passive: bool,
 }
@@ -205,6 +215,7 @@ impl Button {
             min_height: 0.0,
             wrap: false,
             id: None,
+            backdrop: None,
             passive: false,
         }
     }
@@ -313,6 +324,13 @@ impl Button {
         self
     }
 
+    /// The colour behind it. CSS fades a disabled button as one picture: its icon is 40 % of its own colour over
+    /// `bg`. Fading the fill and the icon each to 40 % leaves the icon faint on the fill.
+    pub fn backdrop(mut self, bg: Color32) -> Self {
+        self.backdrop = Some(bg);
+        self
+    }
+
     /// Shown as it was, but no longer a button: no click, no hover.
     pub fn passive(mut self, on: bool) -> Self {
         self.passive = on;
@@ -396,14 +414,16 @@ impl Button {
         if let Some(col) = self.hover_color {
             hov.fg = col;
         }
-        let fill = rest.fill.lerp_to_gamma(hov.fill, t);
-        let fg = rest.fg.lerp_to_gamma(hov.fg, t);
+        let mut fill = rest.fill.lerp_to_gamma(hov.fill, t);
+        let mut fg = rest.fg.lerp_to_gamma(hov.fg, t);
         let pressed = enabled && !self.passive && resp.is_pointer_button_down_on() || self.pin == Some(Pin::Pressed);
         let r = if pressed && !reduce { rect.translate(vec2(0.0, 1.0)) } else { rect };
         let radius = r.height() / 2.0;
         let mut painter = ui.painter().clone();
-        if !enabled {
-            painter.multiply_opacity(0.4);
+        match self.backdrop.filter(|_| !enabled) {
+            Some(bg) => (fill, fg) = (faded(fill, bg), faded(fg, bg)),
+            None if !enabled => painter.multiply_opacity(DISABLED),
+            None => {}
         }
         let edge = if rest.edge || hov.edge && t > 0.5 { elevation::edge(dark, c) } else { vec![] };
         elevation::paint_outer(&painter, r, radius, &edge);
@@ -460,6 +480,17 @@ impl Widget for Button {
 mod tests {
     use super::*;
     use crate::ds::tokens::{DARK, LIGHT};
+
+    /// The web's disabled send over the composer's box, read off its picture: fill 150/149/148 and arrow 249/248/247 in
+    /// light, 96 and 20 in dark.
+    #[test]
+    fn a_disabled_button_fades_as_one_picture() {
+        let near = |a: Color32, b: [u8; 3]| a.to_array().iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 1);
+        for (c, fill, icon) in [(&LIGHT, [150, 149, 148], [249, 248, 247]), (&DARK, [96, 96, 96], [20, 20, 20])] {
+            assert!(near(faded(c.primary, c.muted), fill), "{:?}", faded(c.primary, c.muted));
+            assert!(near(faded(c.primary_foreground, c.muted), icon), "{:?}", faded(c.primary_foreground, c.muted));
+        }
+    }
 
     /// Per size: the label galley's height, its baseline and the cap ink's room above and below inside the line box.
     fn label_metrics(scale: f32) -> Vec<(Size, f32, f32, f32, f32)> {

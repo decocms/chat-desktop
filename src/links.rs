@@ -104,6 +104,40 @@ pub fn route(href: &str, origin: &str, here: Option<&str>) -> Option<Route> {
     }
 }
 
+/// A link pasted in ⌘K (web app-navigation/search.ts `linkTarget`): the whole text is a link to a room of this app, on
+/// chat.decocms.com or on `origin` (the person's server), with or without the scheme (the server's, then https). None
+/// for other text, an invite or another page: that is a search.
+pub fn pasted(text: &str, origin: &str) -> Option<Target> {
+    let text = text.trim();
+    if text.is_empty() || text.contains(char::is_whitespace) {
+        return None;
+    }
+    let own = Url::parse(origin).ok();
+    let has_scheme = ["http://", "https://"].iter().any(|s| text.get(..s.len()).is_some_and(|t| t.eq_ignore_ascii_case(s)));
+    let tries = if has_scheme { vec![text.to_string()] } else { vec![format!("{}://{text}", own.as_ref().map_or("https", |o| o.scheme())), format!("https://{text}")] };
+    tries.iter().find_map(|href| {
+        let on = Url::parse(href).ok()?.origin();
+        let ours = own.as_ref().is_some_and(|o| o.origin() == on) || crate::applinks::APP_ORIGINS.contains(&on.ascii_serialization().as_str());
+        match route(href, &on.ascii_serialization(), None).filter(|_| ours) {
+            Some(Route::Room(t)) => Some(t),
+            _ => None,
+        }
+    })
+}
+
+/// A target's path in the app (web home/model.ts `targetHref`): what ⌘K shows of a link to a room you don't have.
+pub fn href(t: &Target) -> String {
+    let thread = t.thread.as_deref().filter(|th| *th != "main").map(|th| format!("?t={}", crate::person::url_encode(th))).unwrap_or_default();
+    let hash = match t {
+        Target { file: Some(f), .. } => format!("#f{f}"),
+        Target { message: Some(m), .. } => format!("#m{m}"),
+        Target { doc: true, .. } => "#doc".into(),
+        Target { app: Some((conn, tool)), .. } => format!("#app:{conn}{}", tool.as_ref().map(|t| format!("/{t}")).unwrap_or_default()),
+        _ => String::new(),
+    };
+    format!("/b/{}{thread}{hash}", t.room)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,5 +205,62 @@ mod tests {
         assert_eq!(route("/?inbox", O, None), Some(Route::Home { inbox: true }));
         assert_eq!(route("https://chat.decocms.com/", O, None), Some(Route::Home { inbox: false }));
         assert_eq!(route("/settings#cloud", O, None), Some(Route::Web("https://chat.decocms.com/settings#cloud".into())));
+    }
+
+    #[test]
+    fn a_pasted_link_is_the_webs_link_target() {
+        let at = |text: &str| pasted(text, O).map(|t| href(&t));
+        // each kind of link, as the web's router reads it and its targetHref writes it
+        for (text, want) in [
+            ("https://chat.decocms.com/b/abc123", "/b/abc123"),
+            ("  https://chat.decocms.com/b/abc123/  ", "/b/abc123"),
+            ("chat.decocms.com/b/abc123", "/b/abc123"),
+            ("HTTPS://chat.decocms.com/b/abc123", "/b/abc123"),
+            ("https://chat.decocms.com/b/abc123?t=main", "/b/abc123"),
+            ("https://chat.decocms.com/b/abc123?t=e1", "/b/abc123?t=e1"),
+            ("https://chat.decocms.com/b/abc123#ee1", "/b/abc123?t=e1"),
+            ("https://chat.decocms.com/b/abc123?t=e1#m42", "/b/abc123?t=e1#m42"),
+            ("chat.decocms.com/b/abc123#m7", "/b/abc123#m7"),
+            ("https://chat.decocms.com/b/abc123#doc", "/b/abc123#doc"),
+            ("https://chat.decocms.com/b/abc123#doc:e1", "/b/abc123?t=e1#doc"),
+            ("https://chat.decocms.com/b/abc123#f9x0", "/b/abc123#f9x0"),
+            ("https://chat.decocms.com/b/abc123#app:room/topbar", "/b/abc123#app:room/topbar"),
+        ] {
+            assert_eq!(at(text).as_deref(), Some(want), "{text}");
+        }
+        // a room's link alone is its main chat, not the thread it was left on
+        assert_eq!(pasted("chat.decocms.com/b/abc123", O).unwrap().thread.as_deref(), Some("main"));
+        // a search: words around it, another site, http on production, an invite and the other pages, a name
+        for text in [
+            "",
+            "   ",
+            "veja https://chat.decocms.com/b/abc123",
+            "https://example.com/b/abc123",
+            "http://chat.decocms.com/b/abc123",
+            "https://chat.decocms.com.example.com/b/abc123",
+            "https://chat.decocms.com/auth/invite?t=abc",
+            "https://chat.decocms.com/a/a_1",
+            "https://chat.decocms.com/u/ana",
+            "https://chat.decocms.com/settings",
+            "https://chat.decocms.com/",
+            "https://chat.decocms.com/b/AB",
+            "deco.chat",
+            "/b/abc123",
+            "#m7",
+            "Ação",
+        ] {
+            assert_eq!(at(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_pasted_link_on_your_own_server_counts_and_so_does_production() {
+        let local = "http://127.0.0.1:8797";
+        let at = |text: &str| pasted(text, local).map(|t| t.room);
+        assert_eq!(at("http://127.0.0.1:8797/b/abc123?t=e1").as_deref(), Some("abc123"));
+        assert_eq!(at("127.0.0.1:8797/b/abc123").as_deref(), Some("abc123"), "without the scheme: the server's");
+        assert_eq!(at("chat.decocms.com/b/abc123").as_deref(), Some("abc123"), "then https");
+        assert_eq!(at("http://127.0.0.1:8798/b/abc123"), None, "another port is another server");
+        assert_eq!(pasted("http://127.0.0.1:8797/b/abc123", O), None);
     }
 }

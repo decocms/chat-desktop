@@ -179,6 +179,17 @@ fn version_message(messages: &[(i64, Option<String>)], epic: &str, msg_id: i64) 
     messages.iter().filter(|(id, t)| *id <= msg_id && here(t)).map(|(id, _)| *id).max().unwrap_or(msg_id)
 }
 
+/// The old version asked for, once its text is here.
+fn arrived(want: Option<i64>, v: Option<&Value>) -> Option<&Value> {
+    v.filter(|v| want.is_some() && v["id"].as_i64() == want)
+}
+
+/// The versions' row of what is on screen: 0 = the live doc, which stays, and is what the pill says, until the old
+/// version arrives.
+fn open_row(shown: Option<&Value>, versions: &[Value]) -> usize {
+    shown.and_then(|s| versions.iter().position(|v| v["id"] == s["id"])).map_or(0, |i| i + 1)
+}
+
 /// How wide the versions' rows are: the longest one, 8 before it and 32 after (the ✓).
 fn menu_width(ui: &egui::Ui, labels: &[String]) -> f32 {
     let font = crate::ds::body(crate::ds::weight::REGULAR);
@@ -231,9 +242,8 @@ impl App {
 
     /// The old version on screen, once doc.version answered.
     fn open_version(&self) -> Option<Value> {
-        let want = self.doc.want?;
-        let v = self.room.as_ref()?.live.as_ref()?.doc_version.as_ref()?;
-        (v["id"].as_i64() == Some(want)).then(|| v.clone())
+        let v = self.room.as_ref()?.live.as_ref()?.doc_version.as_ref();
+        arrived(self.doc.want, v).cloned()
     }
 
     /// The doc bar (48 px with its rule) and the editor's bookkeeping; `server` is the doc's text as the room has it.
@@ -390,15 +400,12 @@ impl App {
         let mut title_right = x;
         if !self.doc.editing && !versions.is_empty() && live {
             let n = versions.len();
-            let at = self
-                .doc
-                .want
-                .and_then(|w| versions.iter().position(|v| v["id"].as_i64() == Some(w)));
+            let shown = self.open_version();
             // the list says each version whole; the button only which one is open
             let room = self.room.clone().unwrap_or_default();
             let mut labels = vec![tr("Atual (ao vivo)").to_string()];
             labels.extend(versions.iter().enumerate().map(|(i, v)| format!("v{} · {} · {}", n - i, when(v["ts"].as_f64().unwrap_or(0.0), english()), who(&v["by"], &room))));
-            let open = at.map_or(0, |i| i + 1);
+            let open = open_row(shown.as_ref(), &versions);
             let short = if open == 0 { tr("Ao vivo").to_string() } else { format!("v{}", n + 1 - open) };
             let g = ui.painter().layout_no_wrap(short, crate::ds::body(crate::ds::weight::MEDIUM), p.foreground);
             // the web's SelectTrigger `filled` at `xs`: a 28 pill, 10 at its sides, 6 to the 14 chevron (its label is
@@ -709,6 +716,17 @@ mod tests {
         assert_eq!(version_message(&all, "", 11), 10, "never a thread's");
         assert_eq!(version_message(&all, "e1", 20), 11);
         assert_eq!(version_message(&all, "", 4), 4, "not loaded: the jump looks for it");
+    }
+
+    #[test]
+    fn the_pill_says_live_until_the_old_version_arrives() {
+        let versions = [json!({"id": 7}), json!({"id": 4})];
+        let (old, other) = (json!({"id": 4, "text": "antes"}), json!({"id": 7}));
+        let row = |want, v| open_row(arrived(want, v), &versions);
+        assert_eq!(row(Some(4), None), 0, "asked for, not here yet");
+        assert_eq!(row(Some(4), Some(&other)), 0, "the one opened before");
+        assert_eq!(row(Some(4), Some(&old)), 2);
+        assert_eq!(row(None, Some(&old)), 0, "back to the live doc");
     }
 
     #[test]
