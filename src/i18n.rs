@@ -844,7 +844,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Público: qualquer pessoa com o link", "Public: anyone with the link"),
     ("Link copiado. Qualquer pessoa com o link vê este app.", "Link copied. Anyone with the link can see this app."),
     ("Link criado. Qualquer pessoa com o link vê este app.", "Link created. Anyone with the link can see this app."),
-    ("Desativar link", "Turn off link"),
     ("Link desativado", "Link turned off"),
     ("Não consegui criar o link.", "Could not create the link."),
     ("Não consegui desativar o link.", "Could not turn off the link."),

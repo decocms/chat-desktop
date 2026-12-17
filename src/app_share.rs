@@ -209,9 +209,6 @@ impl App {
                             copy = Some(link.url.clone());
                         }
                     });
-                    if ui.add(Button::new(tr("Desativar link")).size(Size::Sm).variant(Variant::GhostDestructive)).clicked() {
-                        change = Some(Request::Revoke(link.token.clone()));
-                    }
                 }
                 if matches!(state, Some(Status::Unavailable)) {
                     ui.label(tr("Não consegui consultar o link."));
