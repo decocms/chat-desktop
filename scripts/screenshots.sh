@@ -14,6 +14,7 @@
 # for-you-landing (a room with 3 open threads and nothing for you: it opens on Todas), for-you-3, for-you-1 and for-you-0
 # (its empty Pra você: "Nada esperando você" and the open-threads pill, or the phrase alone) and for-you-hover (the pill
 # under the pointer), team (a room's Equipe: each person's name with the email under it),
+# card-person, card-agent and card-agent-owner (a message author's card: a person's, an agent's own, its person's over it),
 # thread-menu (a thread row's menu with "Deletar thread"), thread-title-hover (the open thread's title under the pointer:
 # accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread deletada · Desfazer" after deleting a row; nothing is sent: a probe's steps), invite (its access card's "Convidar pessoas":
 # the invite dialog, empty, with an invite that waits), invite-chips (an email as a chip, "d" typed: the suggestions)
@@ -50,7 +51,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,card-person,card-agent,card-agent-owner,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -158,6 +159,14 @@ for state in ${ONLY//,/ }; do
       # menu on "Revisar contrato de API", which Ana may delete (its can_kill)
       thread-menu) shot thread-menu "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,rclick:epic_row_e4,wait:30 ;;
+      # a message's author card (web CardPopover): Ana's line in the thread e1 (a person's card), claude-2's (the
+      # agent's own card: Max account, 5 h and week, context, machine), and its person's card over it
+      card-person) shot card-person "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,tap:author_avatar:person,wait:60 ;;
+      card-agent) shot card-agent "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,tap:author_avatar:agent,wait:60 ;;
+      card-agent-owner) shot card-agent-owner "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,tap:author_avatar:agent,wait:30,tap:agent_card_owner,wait:60 ;;
       thread-title-hover) shot thread-title-hover "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,hover:thread_title,wait:10 ;;
       thread-rename) shot thread-rename "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \

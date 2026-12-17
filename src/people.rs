@@ -5,7 +5,7 @@
 //! agents (`GET /api/books/<id>/agents`, refetched on `/realtime` `agents`): model · repo, @name, "ouvindo" or when seen,
 //! and a context bar. Presence, invites and both reads are live only; without a person session it is the member list.
 //! Row actions as the web's (people/PeoplePanel.svelte, api.ts), as the person over HTTP: a name opens your DM with
-//! them (`POST /api/friends`, `open_dm`, also behind a message author's photo and name); on hover, an invite's "copiar" (the invite message to the clipboard) and "reenviar"
+//! them (`POST /api/friends`, `open_dm`, also the "Mandar mensagem" of a message author's card, mention.rs); on hover, an invite's "copiar" (the invite message to the clipboard) and "reenviar"
 //! (`POST /members` again), × removes someone or cancels an invite (`DELETE /api/books/<id>/members/<email>`, after the
 //! web's confirm); "Pedindo pra entrar" lists access requests with "liberar" and × (`POST /requests {email, ok}`).
 //! An agent row's hover card says model · person, repo · status, and its context and plan limits as meters.

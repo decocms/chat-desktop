@@ -344,6 +344,8 @@ class H(BaseHTTPRequestHandler):
         if mode == "busca" and self.path.startswith("/api/me"):
             with lock:
                 return self.send(200, BUSCA_ME)
+        if mode == "threads" and self.path.startswith("/api/books/") and self.path.endswith("/agents"):
+            return self.send(200, threads_agents())
         if mode == "groups" and self.path.startswith("/api/books/") and self.path.endswith("/org"):
             return self.send(200, {"domain": "example.test", "org": None})
         if mode in ("groups", "threads", "busca", "forward") and self.path.startswith("/api/inbox"):
@@ -982,6 +984,23 @@ def smart_agents():
             "machines": [{"id": "m1", "name": "MacBook da Ana", "online": True, "kinds": {"claude": "2.1.0", "codex": "0.50.0"}},
                          {"id": "m2", "name": "Mac mini", "online": True, "kinds": {"claude": "2.1.0"}}],
             "roster": [], "claude_on": not AGENTS_OFF}
+
+
+def threads_agents():
+    """GET /api/books/<id>/agents for mode threads: Ana's claude-2 runs on her MacBook (a process listening, its
+    context, her Claude Max account's 5 hours and week), for the agent's card (scripts/screenshots.sh `card-agent*`)."""
+    now = time.time()
+    ana = "ana@example.test"
+    usage = {"five_hour": {"pct": 18, "resets_at": int(now + 3 * 3600)}, "seven_day": {"pct": 41, "resets_at": int(now + 3 * 86400)},
+             "at": int(now * 1000), "account": {"email": ana, "plan": "max"}}
+    return {"callable": [{"id": "a1", "email": ana, "source": "agent", "name": "claude-2", "kind": "claude", "on": True,
+                          "listening": True, "process": "p1", "machine": "m1", "context": {"tokens": 84000, "window": 200000}}],
+            "agents": [{"id": "p1", "email": ana, "name": "claude-2", "who": "claude-opus-4-5", "listening": True,
+                        "seen_at": int(now * 1000) - 120000, "machine": "m1"}],
+            "mine": [{"id": "a1", "name": "claude-2", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana",
+                      "on": True, "listening": True, "working": False, "usage": usage}],
+            "machines": [{"id": "m1", "name": "MacBook da Ana", "online": True}],
+            "roster": [], "claude_on": True}
 
 
 SMART_ME = smart_me() if mode == "smart" else None

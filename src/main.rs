@@ -2749,6 +2749,22 @@ enum Pane {
     Reminders,
 }
 
+/// Whose card a message's avatar and name open (web Message.svelte): a bot's own (its owner and @name), a person's
+/// agent's (its person and its @name here: `via_name`, else its family from `via`), else the person's.
+fn author_card(email: &str, agent: bool, bot: bool, via_name: Option<&str>, via: &str) -> Option<mention::Who> {
+    if email.is_empty() {
+        return None;
+    }
+    let name = via_name.filter(|n| !n.is_empty()).map(String::from);
+    Some(if bot {
+        mention::Who::Agent { owner: email.to_string(), name: name.unwrap_or_default() }
+    } else if agent {
+        mention::Who::Agent { owner: email.to_string(), name: name.unwrap_or_else(|| agent_base(via).to_string()) }
+    } else {
+        mention::Who::Person(email.to_string())
+    })
+}
+
 /// The pencil after a title that renames (web `size-5`, after the title's `gap-1`): its place is always kept.
 const PENCIL_W: f32 = 24.0;
 
@@ -7247,6 +7263,14 @@ impl App {
         md::set_ids(room.live.as_ref().map_or(&no_uids, |l| &l.uids), self.live && !self.nav.busy);
         // whom a link to an agent (`/a/<id>`) names: the room's agents by id, as People reads them
         md::set_agents(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v));
+        // what an agent's card says of it here (web agentLive): the same read, its acks, the thread of each acked line
+        let acks: Vec<mention::AckSeen> = room
+            .live
+            .as_ref()
+            .map(|l| l.acks.iter().map(|a| mention::AckSeen { email: a.email.clone(), name: a.name.clone().or_else(|| a.agent.clone()).unwrap_or_default(), status: a.status.clone(), msg_id: a.msg_id, note: a.note.clone(), ts: a.ts }).collect())
+            .unwrap_or_default();
+        let threads = acks.iter().filter_map(|a| room.messages.iter().find(|m| m.id == a.msg_id).map(|m| (m.id, m.epic_id.clone().unwrap_or_else(|| "main".into())))).collect();
+        mention::set_room_agents(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v), &self.me_email(), acks, threads);
         md::set_epics(&room.room_id, room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
         // links to your rooms and this room's threads draw their chip at once (applinks.rs)
         applinks::set_local(
@@ -7974,11 +7998,13 @@ impl App {
             }
         }
         let body_w = row_w - 24.0 - 56.0 - bar;
-        // An agent's message opens its person's DM. Only a member's: with someone who left, /api/friends would send a
-        // request instead (decocms/chat#878).
+        // A click on the avatar or the name opens the author's card (web Message.svelte CardPopover): a person's, with
+        // "Mandar mensagem" for a member who is not you (with someone who left, /api/friends would send a request
+        // instead, decocms/chat#878); an agent's own card, its person's face at its foot; a bot's.
         let dm_with = !cont && !is_vibe && m.bot.is_none() && self.live && !self.nav.busy && is_member(&room.members, &email) && email != self.me_email();
-        let dm_tip = i18n::trf("Abrir conversa com {name}", &[("name", &name)]);
-        let mut open_dm = false;
+        let who = author_card(&email, agent, m.bot.is_some(), m.via.as_deref(), &via);
+        let card_who = who.clone().filter(|_| !cont && !is_vibe);
+        let mut card_clicks: Vec<(&'static str, egui::Rect, bool)> = vec![];
         let mut author = None;
         let mut copy = None;
         let mut photo = None;
@@ -8006,9 +8032,9 @@ impl App {
                             rect
                         };
                         parity::mark(ui, "message.avatar", rect); // a photo or a tile: masked by the parity checks
-                        if dm_with {
-                            let r = ui.interact(rect, ui.id().with(("author_dm", m.id)), Sense::click());
-                            open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(dm_tip.as_str()).clicked();
+                        if card_who.is_some() {
+                            let r = ui.interact(rect, ui.id().with(("author_card", m.id)), Sense::click());
+                            card_clicks.push(("avatar", rect, r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()));
                             author = Some(rect);
                         }
                     }
@@ -8033,10 +8059,10 @@ impl App {
                                     (name.clone(), p.foreground)
                                 };
                                 let label = egui::Label::new(RichText::new(label).font(semibold(14.0)).color(color));
-                                let name_r = if dm_with {
+                                let name_r = if card_who.is_some() {
                                     let r = ui.add(label.sense(Sense::click()));
                                     let rect = r.rect;
-                                    open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(dm_tip.as_str()).clicked();
+                                    card_clicks.push(("name", rect, r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()));
                                     rect
                                 } else {
                                     ui.add(label).rect
@@ -8140,8 +8166,20 @@ impl App {
         if let Some(rect) = author.filter(|_| self.probe.is_some() && std::env::var("DECO_PROBE_MSG").ok() == Some(email.clone())) {
             self.hits.insert("target_author".into(), rect);
         }
-        if open_dm {
-            self.open_dm(&email);
+        // each trigger its own card, under it (the web's avatar and name are two CardPopovers)
+        if let Some(who) = &card_who {
+            for (part, rect, clicked) in card_clicks {
+                self.hits.insert(format!("author_{part}:{}", if matches!(who, mention::Who::Agent { .. }) { "agent" } else { "person" }), rect);
+                if let Some(href) = mention::card_on_click(ui, egui::Id::new(("author_card", &room.room_id, m.id, part)), rect, clicked, who, dm_with) {
+                    md::click(href);
+                }
+            }
+        }
+        if let Some(foot) = mention::take_owner_foot() {
+            self.hits.insert("agent_card_owner".into(), foot);
+        }
+        if let Some(dm) = mention::take_card_dm() {
+            self.hits.insert("card_dm".into(), dm);
         }
         // the bar is its own layer on top: test the pointer itself (rect_contains_pointer is false under another layer)
         let pointer = ui.input(|i| i.pointer.hover_pos());
@@ -9369,6 +9407,17 @@ fn app_icon() -> egui::IconData {
 mod tests {
     use super::*;
     use super::{Pane::*, PaneSet::*};
+
+    #[test]
+    fn a_messages_avatar_and_name_open_their_authors_card() {
+        // web Message.svelte: a person's card, an agent's own card (its @name here, else its family), a bot's
+        assert_eq!(author_card("bia@x", false, false, None, ""), Some(mention::Who::Person("bia@x".into())));
+        assert_eq!(author_card("bia@x", true, false, Some("claude-2"), "claude-opus-4-5"), Some(mention::Who::Agent { owner: "bia@x".into(), name: "claude-2".into() }));
+        assert_eq!(author_card("bia@x", true, false, None, "codex"), Some(mention::Who::Agent { owner: "bia@x".into(), name: agent_base("codex").into() }));
+        let bot = "bot-b139a2252ca7c314@channel.invalid";
+        assert_eq!(author_card(bot, false, true, Some("dex"), ""), Some(mention::Who::Agent { owner: bot.into(), name: "dex".into() }));
+        assert_eq!(author_card("", false, false, None, ""), None);
+    }
 
     #[test]
     fn back_and_forward_keep_the_inbox_room() {
