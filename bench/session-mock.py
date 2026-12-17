@@ -26,6 +26,8 @@ mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). PO
               /api/me has rooms, DMs and waits (Precisa de você), /api/inbox/threads the threads for Conversas, and
               /api/books/<id>/agents your agents with their plans' week (Claude on pace, Codex running out) and a
               computer with an agent that never joined (Ligar como), for scripts/screenshots.sh `smart*`.
+mode smart-off: mode smart with none of your agents on: Hoje shows the daily review's hint ("Ligar agent") over
+              "Uso da semana", for scripts/screenshots.sh `smart-hint*`.
 mode foryou : the person's token is good: room.get of r-foryou-<n> answers a room with n open threads (n = 0, 1 or 3)
               where colleagues and Caio's Claude wrote and nothing is for Ana, and one done thread of hers, for
               scripts/screenshots.sh `for-you-*` (the room lands on Todas; its empty Pra você and the open-threads pill).
@@ -40,6 +42,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 port_file, log_file, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+AGENTS_OFF = mode == "smart-off"
+if AGENTS_OFF:
+    mode = "smart"
 NEW = "fake-new-access"
 lock = threading.Lock()
 
@@ -561,7 +566,7 @@ def smart_agents():
     day = 86400
     ana = "ana@example.test"
     claude = {"id": "a1", "name": "claude", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana",
-              "managed": True, "online": True, "on": True, "listening": True,
+              "managed": True, "online": True, "on": not AGENTS_OFF, "listening": not AGENTS_OFF,
               "usage": {"seven_day": {"pct": 41, "resets_at": int(now + 3 * day)},
                         "five_hour": {"pct": 18, "resets_at": int(now + 7200)}, "at": int(now * 1000)}}
     codex = {"id": "a2", "name": "codex", "kind": "codex", "machine": "m1", "machine_name": "MacBook da Ana",
@@ -572,7 +577,7 @@ def smart_agents():
                           "on": a["on"], "listening": a["listening"]} for a in (claude, codex)],
             "machines": [{"id": "m1", "name": "MacBook da Ana", "online": True, "kinds": {"claude": "2.1.0", "codex": "0.50.0"}},
                          {"id": "m2", "name": "Mac mini", "online": True, "kinds": {"claude": "2.1.0"}}],
-            "roster": [], "claude_on": True}
+            "roster": [], "claude_on": not AGENTS_OFF}
 
 
 SMART_ME = smart_me() if mode == "smart" else None
