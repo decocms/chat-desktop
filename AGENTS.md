@@ -881,14 +881,20 @@ In this repo:
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt → pt-BR, anything else or
   unset → English). Every `tr("…")`/`trf("…")` literal in src/ needs its English row in `TABLE` (a test checks).
 - `src/ds/`: the design system's foundations. `tokens.rs` is generated (`bun scripts/gen-tokens.ts`) from vendored
-  copies of decocms/chat `scripts/data/studio-tokens.json` and `web/styles/tailwind.css` (`assets/ds/`, README there):
-  67 colour tokens light/dark, the web's own scales (radius `xl` 14, `control` 10, `surface` 16, `button` pill; text
+  copies of decocms/chat `scripts/data/studio-tokens.json` and `web/styles/tailwind.css` (`assets/ds/`, README there;
+  `source.json` = the web commit they are from; `bun scripts/web-tokens.ts pull` refreshes them, `check` names the tokens
+  the web changed since, and `.github/workflows/design-tokens.yml` runs it daily and keeps one issue with the list):
+  77 colour tokens light/dark, the web's own scales (radius `xl` 14, `control` 10, `surface` 16, `button` pill; text
   2xs 11/16 … base 15/23; `font-semibold` = 500, `font-bold` = 600) and the 4 px spacing unit. `cargo test` fails when
   it drifts from its sources. `ds::font(size, weight)` picks Inter 400/500/600 (`md::semibold` = 500, `md::bold` = 600
   only where the web says `font-bold`), `ds::italic` the real italic; radii come from `ds::radius`.
   Text laid out at a `line_height` is placed with `ds::text_pos` (or `ds::half_leading`): egui puts the baseline at the
   font's ascent and all of the leading below it, a browser splits it in half; without it a 14/20 label sat 1.5 px high.
-  `src/theme.rs`: the palette the UI uses, read from those tokens. `src/md.rs`: small Markdown.
+  Code is CommitMono (`FontId::monospace`; `assets/CommitMono-Regular.ttf`, a 58 KB subset: `assets/CommitMono.md`),
+  egui's Hack for what it lacks.
+  `src/theme.rs`: the palette the UI uses, read from those tokens, and the agents' marks (`agent_glyph(via, p)` = mark,
+  tile and mark colours in the theme of `p`; `agent_name(via, p)` = its name's colour), as web/lib/components/agent.ts.
+  `src/md.rs`: small Markdown.
   **Type size (Rafael's rule, the whole app): text is 14 px.** Names, row titles, previews, list and section labels,
   menu items, button labels, empty states, notices, dialog descriptions (`ds::dialog`), message text: `ds::body(weight)` (`ds::BODY` = `text::SM`, 14/20),
   even where the web has 13 or 12. Never a bare number for these. Other sizes only with a reason, from this list:

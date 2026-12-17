@@ -520,9 +520,9 @@ impl App {
         let fade = |c: Color32| if a.on { c } else { theme::mix(p.background, c, 0.6) };
         let y = r.top() + 16.0;
         let mc = pos2(r.left() + 8.0 + 10.0, y);
-        let (glyph, bg, fg) = theme::agent_glyph(&a.via);
+        let (glyph, bg, fg) = theme::agent_glyph(&a.via, p);
         painter.circle_filled(mc, 10.0, fade(bg));
-        painter.text(mc, Align2::CENTER_CENTER, glyph, FontId::proportional(11.0), fg);
+        painter.text(mc, Align2::CENTER_CENTER, glyph, FontId::proportional(11.0), fade(fg));
         let dc = mc + vec2(8.0, 8.0);
         painter.circle_filled(dc, 7.0, if resp.hovered() { p.accent } else { p.background });
         painter.circle_filled(dc, 5.0, if a.listening { p.brand } else { p.muted_fg });

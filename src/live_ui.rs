@@ -207,7 +207,7 @@ pub fn spin_mark(painter: &egui::Painter, c: egui::Pos2, size: f32, glyph: &str,
 /// An agent's 16 or 20 pt face as the web's (AgentMark `tint`): its provider's tile with the mark, and its person's
 /// photo in a corner, ringed in `ring` (the page or the popover).
 fn agent_face(ui: &egui::Ui, painter: &egui::Painter, tile: Rect, kind: &str, email: &str, ring: Color32, corner: egui::Pos2, photo: f32, ring_w: f32) {
-    let (glyph, bg, fg) = theme::agent_glyph(kind);
+    let (glyph, bg, fg) = theme::agent_glyph(kind, theme::of(ui.ctx()));
     painter.rect_filled(tile, 4.0, bg);
     painter.text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(tile.width() / 2.0), fg);
     painter.circle_filled(corner, photo / 2.0 + ring_w, ring);
@@ -318,7 +318,7 @@ pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: 
         if s.kind == AckLine::Doing {
             // the turning mark, then a space
             x -= 16.0;
-            let glyph = theme::agent_glyph(a.kind.as_deref().unwrap_or(&a.who)).0;
+            let glyph = theme::agent_mark(a.kind.as_deref().unwrap_or(&a.who));
             if spin_mark(painter, pos2(x + 6.0, y), 12.0, glyph, color, t) {
                 ui.ctx().request_repaint();
             }

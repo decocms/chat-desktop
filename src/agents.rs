@@ -199,16 +199,11 @@ pub fn foot(v: Option<&Value>, me: &str, busy: bool, p: &Palette) -> (String, Op
     if on.iter().any(|x| x.2) { (tr("computador offline").into(), Some(p.warning)) } else { (tr("pausado").into(), Some(p.muted_fg)) }
 }
 
-/// The agent's tile: its kind's mark on its colour (OpenCode: a muted tile with a computer).
+/// The agent's tile: its kind's mark on its colour.
 pub(crate) fn logo(painter: &egui::Painter, r: Rect, kind: &str, dim: bool, p: &Palette) {
     let fade = |c: Color32| if dim { theme::mix(p.popover, c, 0.5) } else { c };
     let radius = if r.width() > 28.0 { 8.0 } else { 6.0 };
-    if kind == "opencode" {
-        painter.rect_filled(r, radius, fade(p.muted));
-        icons::paint(painter, r, Icon::Laptop, 14.0, fade(p.foreground));
-        return;
-    }
-    let (glyph, bg, fg) = theme::agent_glyph(kind);
+    let (glyph, bg, fg) = theme::agent_glyph(kind, p);
     painter.rect_filled(r, radius, fade(bg));
     painter.text(r.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(if r.width() > 28.0 { 14.0 } else { 12.0 }), fade(fg));
 }
