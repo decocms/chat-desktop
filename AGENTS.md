@@ -938,14 +938,13 @@ In this repo:
   (`ds::badge`, 11); glyphs drawn inside an icon or tile (the agent's mark, ✻); the DS tooltip (`text::XS`, as the
   web's); the sidebar's filter chips "Pra você" / "Todas" / "Done" (13, Rafael's call); the Inbox briefing's title
   (32/40 medium) and summary (17/28), the web's HomeBriefing `text-[2rem]` / `text-[17px]` (Pamela's v2: the
-  briefing is read as a headline), and its key hints' kbd (11); the chat's small lines, 12 as the web's: system lines
-  (`src/system_line.rs`), a person's reminder, an issue, a moved message's trace and "Não enviada · Tentar de novo ·
-  Apagar" (they are notes beside the conversation, and at 14 they read as messages). A new exception goes into this list with its reason.
+  briefing is read as a headline), and its key hints' kbd (11). A new exception goes into this list with its reason.
   The chat's rows follow the web's rules (`web/features/chat/model.ts`, `Message.svelte`): `src/rows.rs` (pure) says which
   row is lit (purple: it mentions you; orange: an `m<id>` wait of /api/me; neither once you reacted to it or wrote later in
   its thread; `@room` or a reply alone lights nothing), what a quote shows and a thread card's small line;
   `src/notices.rs` folds system lines (who joined, whose agent listens, @vibe's reminders, deploys) and
-  `src/system_line.rs` draws the row and its popover; `src/thread_files.rs` is the strip of a thread's files. Prints:
+  `src/system_line.rs` draws the row and its popover, at the body's 14 px in the muted text at 80 % (Rafael's;
+  the web's are 12); `src/thread_files.rs` is the strip of a thread's files. Prints:
   screenshots.sh `rows`, `rows-system`, `thread-files` (session-mock.py `linhas`).
   `ds::tooltip` is the web's Tooltip (chat-ux `areas/ds/tooltip.md`): `resp.ds_tooltip(text)` (top, offset 0, the
   web's IconButton), `.ds_tooltip_side(text, Side::Right, 8.0)` (the rail), `.ds_tip(Tip::stack(..)/Tip::new(..).lead(e))`

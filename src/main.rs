@@ -2433,20 +2433,20 @@ impl App {
 
     /// Under an unsent row (web Message.svelte `data-outgoing-status`): "enviando…" hangs in the gap under it,
     /// right-aligned (text-xs muted, no height), so the room's copy moves nothing when it takes its place; a failed one
-    /// gets the line "⚠ Não enviada  Tentar de novo  Apagar" (min-h-6, text-xs, under the text column).
+    /// gets the line "⚠ Não enviada  Tentar de novo  Apagar" (min-h-6, 14 px, under the text column).
     fn unsent_status(&mut self, ui: &mut egui::Ui, item: &outbox::Item, row_w: f32, p: &Palette) {
         // while it goes the row is only faded (arrive::SENDING_OPACITY), no words
         if item.status == outbox::Status::Sending {
             return;
         }
         let (line, _) = ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
-        // text-xs, the icon with it
-        let font = ds::meta();
+        // the app's text size (14 px; the web's is text-xs), the icon with it
+        let font = FontId::proportional(14.0);
         // the text column: the row's px-3 + the 40 px face + gap-4
         let mut x = line.left() + 12.0 + 40.0 + 16.0;
         let cy = line.center().y;
-        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(x + 6.0, cy), Vec2::splat(12.0)), icons::Icon::CircleAlert, 12.0, p.destructive);
-        x += 12.0 + 4.0;
+        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(x + 7.0, cy), Vec2::splat(14.0)), icons::Icon::CircleAlert, 14.0, p.destructive);
+        x += 14.0 + 4.0;
         let g = ui.painter().layout_no_wrap(i18n::tr("Não enviada").into(), font.clone(), p.destructive);
         x += g.size().x;
         let at = egui::Rect::from_min_size(pos2(x - g.size().x, cy - g.size().y / 2.0), g.size());
@@ -2463,7 +2463,7 @@ impl App {
             ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g.clone(), p.muted_fg);
             x += g.size().x + 4.0;
         }
-        // Button variant link, size sm, h-auto px-1 text-xs: foreground/80, hover foreground; Apagar muted
+        // Button variant link, size sm, h-auto px-1, at 14 px: foreground/80, hover foreground; Apagar muted
         let mut link = |ui: &mut egui::Ui, x: &mut f32, text: &str, color: Color32, key: &str| {
             let g = ui.painter().layout_no_wrap(text.into(), font.clone(), color);
             let r = egui::Rect::from_min_size(pos2(*x, line.top()), vec2(g.size().x + 8.0, 24.0));
@@ -7136,7 +7136,7 @@ impl App {
     }
 
     /// A person's reminder or an issue as the web draws them (Message.svelte `compact`, Gui #6969): no avatar or name, its
-    /// icon where the avatar goes, one muted 12 px line cut with an ellipsis; a click opens what it says (`details`). A
+    /// icon where the avatar goes, one muted 14 px line (its time at 12) cut with an ellipsis; a click opens what it says (`details`). A
     /// folded run says how many.
     fn notice_row(&mut self, ui: &mut egui::Ui, row: &notices::Row, kind: notices::Kind, lit: rows::Lit, row_w: f32, p: &Palette) {
         let m = row.m();
@@ -7181,10 +7181,10 @@ impl App {
                     icons::paint(ui.painter(), Rect::from_min_max(pos2(col.right() - 14.0, col.top()), col.max), icon, 14.0, p.muted_fg);
                     let mut job = egui::text::LayoutJob::default();
                     if !bold.is_empty() {
-                        job.append(&bold, 0.0, egui::TextFormat::simple(semibold(12.0), p.foreground));
+                        job.append(&bold, 0.0, egui::TextFormat::simple(semibold(14.0), p.foreground));
                     }
-                    job.append(&rest, 0.0, egui::TextFormat::simple(ds::meta(), ink));
-                    job.append(&when(m), 0.0, egui::TextFormat::simple(ds::meta(), ink));
+                    job.append(&rest, 0.0, egui::TextFormat::simple(FontId::proportional(14.0), ink));
+                    job.append(&when(m), 0.0, egui::TextFormat { valign: egui::Align::Center, ..egui::TextFormat::simple(FontId::proportional(12.0), ink) });
                     job.wrap = egui::text::TextWrapping::truncate_at_width(body_w);
                     let g = ui.fonts_mut(|f| f.layout_job(job));
                     ui.painter().galley(pos2(line.left(), line.center().y - g.size().y / 2.0), g, ink);
@@ -7611,7 +7611,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     icons::icon(ui, Icon::CircleCheck, 14.0, p.foreground);
-                    ui.label(RichText::new(i18n::tr("Thread criada")).size(12.0).color(p.foreground));
+                    ui.label(RichText::new(i18n::tr("Thread criada")).size(14.0).color(p.foreground));
                     let b = ui.add(ds::button::Button::new(i18n::tr("Desfazer")).variant(ds::button::Variant::Link).size(ds::button::Size::Sm));
                     *undo |= b.clicked();
                     rect = b.rect;

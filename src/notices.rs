@@ -157,11 +157,10 @@ pub fn system_summary(lines: &[&Message]) -> Vec<(String, Ink)> {
         [a, b, c] => trf("{a}, {b} e {c}", &[("a", a), ("b", b), ("c", c)]),
         [a, b, ..] => trf("{a}, {b} e mais {n}", &[("a", a), ("b", b), ("n", &(people.len() - 2).to_string())]),
     };
-    let mut out = vec![];
+    let mut out: Vec<_> = (!who.is_empty()).then_some((who, Ink::Line)).into_iter().collect();
     for (kind, n) in kinds {
-        let sep = if out.is_empty() && who.is_empty() { "" } else { " · " };
-        let lead = if out.is_empty() { who.as_str() } else { "" };
-        out.push((format!("{lead}{sep}{}", kind.label()), Ink::Line));
+        let sep = if out.is_empty() { "" } else { " · " };
+        out.push((format!("{sep}{}", kind.label()), Ink::Line));
         out.push(times(n));
     }
     out
