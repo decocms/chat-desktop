@@ -1930,6 +1930,11 @@ impl App {
                     if on && self.login.waiting && onboarding::Onboarding::allowed(cache_on()) {
                         self.onb.pending = true;
                     }
+                    // one login for both (paper cut 10): the window's session is the person's (scope person) and the
+                    // CLI's is its own grant, so the CLI's login follows at once, not later from the menu bar panel
+                    if on && self.login.waiting {
+                        self.chain_cli_login();
+                    }
                     (self.login.checked, self.login.waiting, self.login.error) = (true, false, None);
                     let was = std::mem::replace(&mut self.live, on);
                     self.home_told = false; // a new live worker: tell it whether the home is open
@@ -3925,6 +3930,18 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             tray::hide(ctx);
         }
+    }
+
+    /// Right after the window's login: the bundled CLI's login too, when this computer's CLI has no session. Its
+    /// browser page follows the one just used (already signed in there, it is one click). The tokens are not shared:
+    /// the window's is a person session, the CLI's an agents' grant the server gives to `deco-chat login` only.
+    fn chain_cli_login(&mut self) {
+        let Some(t) = self.tray.as_mut() else { return };
+        if t.cli_signed_in() || t.cli_logging_in() {
+            return;
+        }
+        eprintln!("login: the window signed in; the CLI's login follows");
+        t.click("login");
     }
 
     /// What the last account showed: its rail, DMs, rooms (open, cached in memory, their cards and apps), waits and home

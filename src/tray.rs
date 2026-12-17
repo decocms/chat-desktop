@@ -1199,6 +1199,11 @@ impl Tray {
         self.own.as_ref().is_some_and(|o| o.who.first)
     }
 
+    /// The CLI's login (its browser page) is running.
+    pub fn cli_logging_in(&self) -> bool {
+        self.own.as_ref().is_some_and(|o| o.logging_in)
+    }
+
     /// The CLI has a session (this computer's agents can connect).
     pub fn cli_signed_in(&self) -> bool {
         self.own.as_ref().is_some_and(|o| o.who.cli.is_some())
