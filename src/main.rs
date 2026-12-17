@@ -7215,7 +7215,8 @@ impl App {
         let hhmm = time.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
         let (above, mut pad) = lead_space(lead);
         ui.add_space(above);
-        // it mentions you or waits on you (rows.rs): the row's tint and its bar, the quote line too, under everything
+        // under everything, the quote line too: the hover's grey, a jump's highlight, or the tint and the bar of a row
+        // that mentions you or waits on you (rows.rs)
         let lit_top = ui.cursor().top();
         let lit_bg = ui.painter().add(egui::Shape::Noop);
         let lit = rows::lit_colors(lit, ds::colors(ui.ctx())).filter(|_| attention(ui, room, m.id, lit));
@@ -7241,7 +7242,6 @@ impl App {
         let mut author = None;
         let mut copy = None;
         let mut photo = None;
-        let hover_bg = ui.painter().add(egui::Shape::Noop);
         let row = Frame::new()
             .inner_margin(Margin { left: 12 + bar as i8, right: 12, top: pad as i8, bottom: 0 })
             .show(ui, |ui| {
@@ -7412,23 +7412,24 @@ impl App {
         let flash = self.flash.filter(|f| f.id == m.id && !origin).and_then(|f| f.level(Instant::now(), still));
         if let Some(a) = flash {
             let list = ui.clip_rect();
-            let row = egui::Rect::from_x_y_ranges(list.x_range(), r.rect.y_range());
-            ui.painter().set(hover_bg, flash_shape(row, a, ui.ctx()));
+            let row = egui::Rect::from_x_y_ranges(list.x_range(), lit_rect.y_range());
+            let tint = lit.map_or(egui::Shape::Noop, |c| rows::lit_shape(lit_rect, c));
+            ui.painter().set(lit_bg, egui::Shape::Vec(vec![tint, flash_shape(row, a, ui.ctx())]));
             if still { ui.ctx().request_repaint_after(jump::FLASH_HOLD) } else { ui.ctx().request_repaint() }
             self.hits.insert("flash".into(), row);
         }
         // while its text is a box, the row looks hovered (the web's bg-accent/55), the mouse anywhere
         if self.editing(m.id) && !origin {
-            ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
+            ui.painter().set(lit_bg, egui::epaint::RectShape::filled(lit_rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
         }
         // a popover, menu or card over the row (web: their own layer) takes the hover: no grey, no bar under it
         let under_float = pointer.and_then(|q| ui.ctx().layer_id_at(q)).is_some_and(|l| l.order >= egui::Order::Foreground);
-        let hovered = ui.rect_contains_pointer(r.rect) && !under_float;
+        let hovered = ui.rect_contains_pointer(lit_rect) && !under_float;
         // no toolbar before the room has the message (an unsent row's id is negative), as the web's
         // the bar only while the message's top is in the list's view: a tall message scrolled past its top shows none
         // (Rafael, Dec 2026: the bar went over the room's top bar, Doc / People). It keeps its place against the
-        // text: 34 px above a follow-up's line, 16 above a name.
-        let bar_at = actions::toolbar_place(r.rect, ui.clip_rect(), pos2(r.rect.left() + row_w - 12.0, r.rect.top() + pad + if cont { -34.0 } else { -16.0 }));
+        // text: 34 px above a follow-up's line, 12 above a group's row (16 above its name, or over its quote).
+        let bar_at = actions::toolbar_place(lit_rect, ui.clip_rect(), pos2(r.rect.left() + row_w - 12.0, lit_rect.top() + if cont { -34.0 } else { -12.0 }));
         if bar_at.is_none() {
             self.drop_toolbar_popups(m.id);
         }
@@ -7436,11 +7437,11 @@ impl App {
             // the jump's highlight wins over the hover's grey while it shows
             if flash.is_none_or(|a| a < 0.05) {
                 let grey = theme::mix(p.background, p.accent, 0.55);
-                match lit {
-                    // the hover's grey takes the tint's place; the bar stays
-                    Some((_, bar)) => ui.painter().set(lit_bg, rows::lit_shape(lit_rect, (grey, bar))),
-                    None => ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, grey)),
-                }
+                // the hover's grey takes the tint's place, under the quote too; the bar stays
+                ui.painter().set(lit_bg, match lit {
+                    Some((_, bar)) => rows::lit_shape(lit_rect, (grey, bar)),
+                    None => egui::Shape::rect_filled(lit_rect, 10.0, grey),
+                });
             }
             if cont {
                 let col = egui::Rect::from_min_size(r.rect.left_top() + vec2(0.0, pad), vec2(64.0, 24.0));
