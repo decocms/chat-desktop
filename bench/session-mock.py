@@ -559,13 +559,16 @@ def threads_room():
     msgs = [{"id": 1, "thread": "main", "author": ana, "ts": now - 40 * 60000, "text": "Bom dia! Vamos priorizar o login."},
             {"id": 2, "thread": "e1", "author": ana, "ts": now - 30 * 60000, "text": "O login cai quando troca de rede."},
             {"id": 3, "thread": "e1", "author": ana, "kind": "agent", "via": "claude-2", "ts": now - 29 * 60000,
-             "text": "Reproduzi. Vou abrir um PR."}]
+             "text": "Reproduzi. Vou abrir um PR."},
+            {"id": 4, "thread": "e2", "author": bia, "kind": "agent", "via": "claude-3", "ts": now - 20 * 60000,
+             "text": "Ajustei os textos do passo 2."}]
     return {"t": "state", "me": ana, "book": {"title": "Produto", "owner": ana}, "messages": msgs,
             "epics": [epic("e1", "Corrigir login no Android", ana, 5, tasks=3, done=1),
                       epic("e2", "Ajustar onboarding do app", bia, 20, status="todo"),
                       epic("e3", "Relatório de uso semanal", ana, 60),
                       epic("e4", "Revisar contrato de API", caio, 90, status="todo", can_kill=[ana, caio])],
-            "members": [ana, bia, caio], "names": NAMES, "online": [ana], "doc": "", "full": ["e1", "main"]}
+            "members": [ana, bia, caio], "names": NAMES, "online": [ana], "doc": "", "full": ["e1", "main"],
+            "unread": ["e2"]}  # only an agent wrote there: a bold title, no mark
 
 
 SMART_ID = "si0123456789abcdef0123"
@@ -600,13 +603,17 @@ def smart_me():
     books = [{"id": rid, "title": t, "position": i + 1, "created_at": i, "updated_at": now - ago * 60000, "owner": me,
               "last_human_id": 5, "read_id": 5 - unread, "last_by": by, "last_by_name": name, "last_text": text}
              for i, (rid, t, ago, by, name, text, unread) in enumerate(rooms)]
+    # unread and only an agent wrote: the title is bold, with no mark at the row's end (as the web)
+    agent = {"last_agent_id": 8, "last_agent": 1, "last_agent_name": "claude"}
+    books[-1].update(agent, last_text="Deploy estável, nada a fazer")
 
-    def dm(did, other, ago, by, text, read=3):
+    def dm(did, other, ago, by, text, read=3, **more):
         return {"id": did, "title": "", "dm": 1, "members": f"{me},{other}", "updated_at": now - ago * 60000,
                 "last_human_id": 3, "read_id": read, "last_by": by, "last_by_name": NAMES.get(by, ""), "last_text": text,
-                "peer_name": NAMES[other]}
+                "peer_name": NAMES[other], **more}
     books += [{"id": "dm0000000000000000self", "title": "", "dm": 1, "members": me, "updated_at": now - 86400000},
               dm("dm000000000000000000b1", "bia@example.test", 8, "bia@example.test", "Te mando o link já já", read=2),
+              dm("dm000000000000000000d1", "duda@example.test", 30, "duda@example.test", "Resumo da call pronto", **agent),
               dm("dm000000000000000000c1", "caio@example.test", 240, me, "Fechado, valeu!")]
 
     def w(book, room, ref, thread, topic, author, text, ago):

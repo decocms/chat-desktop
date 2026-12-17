@@ -666,20 +666,12 @@ impl App {
                                 LastWho::Name(if r.last_by_name.is_empty() { r.last_by.split('@').next().unwrap_or("").to_string() } else { r.last_by_name.clone() })
                             }
                         });
-                        let signal = if r.waits > 0 {
-                            Signal::Unread(r.waits as u64)
-                        } else if r.unread.as_deref() == Some("human") {
-                            Signal::Unread(r.new_messages.max(1))
-                        } else if r.unread.is_some() {
-                            Signal::Dot
-                        } else {
-                            Signal::None
-                        };
+                        let (signal, strong) = if r.waits > 0 { (Signal::Unread(r.waits as u64), true) } else { crate::news_signal(r) };
                         let at = c.at();
                         let it = Item {
                             title: &r.title,
                             time: (at > 0).then(|| crate::short_ago(at, now)),
-                            strong: signal != Signal::None,
+                            strong,
                             muted: false,
                             done: false,
                             preview: who.as_ref().map(|w| (Some(w), r.last_text.as_str())),
