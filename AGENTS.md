@@ -212,7 +212,7 @@ In this repo:
 - `src/composer.rs`: the web's composer. `+` menu (native open panel, `src/mac.rs`), drop on the window, ⌘V of an image
   (`mac.rs` watches ⌘V: egui-winit drops it when the clipboard has no text). Files upload at once as the person
   (`POST /api/books/<id>/files`, raw body + `x-filename`) and show as chips; the message carries their ids (`msg.files`).
-  The field is the web's 15 px on 20 px lines, its buttons stay on the last line (`field_row`), the ring shows only with
+  The field is body text (14) on the web's 20 px lines, its buttons stay on the last line (`field_row`), the ring shows only with
   the focus. `@par`, `#sal` and `:sho` suggestions, emoji picker. `#` lists your rooms and groups, last opened first
   (`mention_rooms`), then threads of all your rooms (the web: only the open room's). `@` lists as the web's mentionPicks: the room's people, then every agent
   by its full form `@<handle>-<agent>` (yours "seu agent nesta sala" / "no sandbox", another person's "Ana · claude";
@@ -244,8 +244,8 @@ In this repo:
   Someone else's delete or rename arrives as `epicsPatch` (no notice). Prints: screenshots.sh `thread-*` (session-mock.py
   `threads`; `THREADS_REFUSE=kill|rename` makes the mock refuse them).
 - `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧E/⌘⇧9/⌘⇧K in the composer, a URL pasted over a
-  selection makes a link; while text is selected the web's line of keys (`hints`: ⌘B Negrito · ⌘I Itálico…) stands over
-  the field (composer.rs `format_hints`; a picture, not buttons). The
+  selection makes a link, a formatting bar (DS popover + icon buttons, each tip shows its keys) over the selection
+  while text is selected (the selection is mapped through the field's chip view; the web has only a hints strip). The
   field styles the marks as you type (`md::field_marks`: markers muted, the text bold/italic/…; not on the web). A person's message renders the marks (`md::person`: inlineMarks.ts + project.ts `human`: bold, italic,
   `__underline__`, strikethrough, `code`, quotes and ``` blocks).
 - `src/outbox.rs`: the web's optimistic send (composer/outbox.ts + drafts.ts deliver). Enter empties the box and the
@@ -907,8 +907,7 @@ In this repo:
   (`ds::badge`, 11); glyphs drawn inside an icon or tile (the agent's mark, ✻); the DS tooltip (`text::XS`, as the
   web's); the sidebar's filter chips "Pra você" / "Todas" / "Done" (13, Rafael's call); the Inbox briefing's title
   (32/40 medium) and summary (17/28), the web's HomeBriefing `text-[2rem]` / `text-[17px]` (Pamela's v2: the
-  briefing is read as a headline), and its key hints' kbd (11); the composer's field (15/20), its suggestions' hints (11.2, a
-  `<small>`), its attachment cards and error line (`text-xs`), as the web's composer, side by side with it. A new exception goes into this list with its reason.
+  briefing is read as a headline), and its key hints' kbd (11). A new exception goes into this list with its reason.
   `ds::tooltip` is the web's Tooltip (chat-ux `areas/ds/tooltip.md`): `resp.ds_tooltip(text)` (top, offset 0, the
   web's IconButton), `.ds_tooltip_side(text, Side::Right, 8.0)` (the rail), `.ds_tip(Tip::stack(..)/Tip::new(..).lead(e))`
   for the rail tile's and the reaction's richer content. Inverted box, arrow, no delay, opens on hover or keyboard focus,

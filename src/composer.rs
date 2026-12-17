@@ -153,6 +153,10 @@ pub struct Composer {
     parked_quotes: HashMap<String, Vec<Quote>>,
     /// Drawn floating over an expanded pane's foot (web RoomLayoutFrame `focus`): a card with a border and a shadow.
     pub floating: bool,
+    /// The formatting bar: the selection it stands over (screen rect), kept while the pointer is on the bar (a press
+    /// there takes the field's focus before the click lands).
+    format_at: Option<egui::Rect>,
+    format_hover: bool,
     /// Drafts of the other rooms/threads (the open one is App::draft + the reply), and their files.
     drafts: HashMap<String, Draft>,
     parked: HashMap<String, Vec<Attachment>>,
@@ -1361,9 +1365,9 @@ impl App {
                                     self.comp.menu = !self.comp.menu;
                                 }
                                 let w = ui.available_width() - 3.0 * 32.0 - 3.0 * 2.0;
-                                // FIELD_TYPE px-1.5 py-1.5, 15 px on 20 px lines. egui puts a line's leading under its glyphs
+                                // FIELD_TYPE px-1.5 py-1.5, body text (14, Rafael's rule; the web's is 15) on 20 px lines. egui puts a line's leading under its glyphs
                                 // and CSS half above: the text goes down by that half
-                                let field_font = crate::ds::font(FIELD_SIZE, crate::ds::weight::REGULAR);
+                                let field_font = crate::ds::body(crate::ds::weight::REGULAR);
                                 let row_h = ui.fonts_mut(|f| f.row_height(&field_font));
                                 let half = ((FIELD_LINE - row_h) / 2.0).round() as i8;
                                 let pad = Margin { left: 6, right: 6, top: 6 + half, bottom: 6 - half };
@@ -1515,10 +1519,29 @@ impl App {
                                 if let Some(at) = caret {
                                     self.comp.caret = to_stored(&tokens, at);
                                 }
-                                // the shortcuts' keys over the field while text is selected in it
-                                if focused && out.cursor_range.is_some_and(|c| c.primary.index != c.secondary.index) {
-                                    let at = format_hints(&ctx, clip.left_top(), p);
-                                    self.hits.insert("format_hints".into(), at);
+                                // the formatting bar over the selection (its buttons are the shortcuts, nobody found them
+                                // with no hint)
+                                match out.cursor_range.filter(|c| focused && c.primary.index != c.secondary.index) {
+                                    Some(c) => {
+                                        let (lo, hi) = (c.primary.index.0.min(c.secondary.index.0), c.primary.index.0.max(c.secondary.index.0));
+                                        let (ra, rb) = (out.galley.pos_from_cursor(egui::text::CCursor::new(lo)), out.galley.pos_from_cursor(egui::text::CCursor::new(hi)));
+                                        // its first line: from the selection's start to its end, or to the line's end
+                                        let right = if (ra.center().y - rb.center().y).abs() < 1.0 { rb.right() } else { out.galley.rect.right() };
+                                        let r = egui::Rect::from_min_max(ra.left_top(), pos2(right.max(ra.right()), ra.bottom())).translate(out.galley_pos.to_vec2());
+                                        self.comp.format_at = Some(r.intersect(clip));
+                                    }
+                                    None if !self.comp.format_hover => self.comp.format_at = None,
+                                    None => {}
+                                }
+                                if let Some(at) = self.comp.format_at {
+                                    let (pick, hover) = format_bar(&ctx, at, &mut self.hits);
+                                    self.comp.format_hover = hover;
+                                    if let Some(s) = pick {
+                                        self.format(&ctx, id, s);
+                                        ctx.memory_mut(|m| m.request_focus(id));
+                                    }
+                                } else {
+                                    self.comp.format_hover = false;
                                 }
                                 self.comp.last_view = view;
                                 self.comp.last_draft = self.draft.clone();
@@ -1550,10 +1573,10 @@ impl App {
                             });
                         });
                     });
-                // under the box: the error lines (text-xs text-destructive), gap-2
+                // under the box: the error lines (text-destructive at the app's 14 px; the web's are text-xs), gap-2
                 for err in [self.error.as_ref(), self.comp.error.as_ref()].into_iter().flatten() {
                     ui.add_space(8.0);
-                    ui.label(RichText::new(err).font(crate::ds::meta()).line_height(Some(crate::ds::text::XS.line_height)).color(p.destructive));
+                    ui.label(RichText::new(err).size(14.0).color(p.destructive));
                 }
                 // over the limit: a discreet line, not an error (the send turns the text into a .md file)
                 if self.comp.error.is_none() && composer_long(&self.comp, &self.draft) {
@@ -1627,8 +1650,8 @@ impl App {
                 if let Some((start, items)) = &picks {
                     if !items.is_empty() {
                         let font = |w: u16, s: f32| crate::ds::font(s, w);
-                        // <small>: 80 % of the row's 14
-                        let hint = font(400, 11.2);
+                        // the second column too (Rafael's rule; the web's is a <small>, 11.2)
+                        let hint = font(400, 14.0);
                         // max-w-[calc(100%-1.5rem)] of the strip: the box's width less 4 each side, less the p-1
                         let max_w = ui.available_width() - 16.0;
                         let lay = |ui: &egui::Ui, pick: &Pick| {
@@ -2012,17 +2035,15 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 for f in &self.comp.files {
                     let text_w = 112.0;
-                    // text-xs, both: 12 px on 16 px lines
-                    let xs = |text: String, color: Color32| ui.painter().layout_job(card_text(text, color, text_w));
-                    let name = xs(f.name.clone(), p.foreground);
-                    // role=status text-muted-foreground, an error's words too (composerError)
+                    let name = ui.painter().layout(f.name.clone(), FontId::proportional(14.0), p.foreground, text_w);
+                    // role=status text-muted-foreground, an error's words too (composerError); the app's 14 px
                     let status = match &f.state {
                         Up::Uploading => tr("Enviando…").to_string(),
                         Up::Ready(_) => tr("Pronto").to_string(),
                         Up::Failed(e) => crate::outbox::upload_error_text(e),
                     };
                     let sc = p.muted_fg;
-                    let status = xs(status, sc);
+                    let status = ui.painter().layout(status, FontId::proportional(14.0), sc, text_w);
                     let lead = if f.thumb.is_some() { 80.0 } else { 16.0 };
                     // after an error, Button sm outline "Tentar novamente" (gap-1, the card's width)
                     let can_retry = matches!(f.state, Up::Failed(_)) && f.source.is_some();
@@ -2045,9 +2066,9 @@ impl App {
                     }
                     y += lead + 4.0;
                     let nh = name.size().y;
-                    ui.painter().galley(pos2(r.left() + 8.0, y + crate::ds::half_leading(&name)), name, p.foreground);
+                    ui.painter().galley(pos2(r.left() + 8.0, y), name, p.foreground);
                     let sh = status.size().y;
-                    ui.painter().galley(pos2(r.left() + 8.0, y + nh + 4.0 + crate::ds::half_leading(&status)), status, sc);
+                    ui.painter().galley(pos2(r.left() + 8.0, y + nh + 4.0), status, sc);
                     if can_retry {
                         // Button sm outline, rounded-full, the card's inner width (112 px): its label is wider and
                         // spills past it centred, as the web's does (an egui Button would grow to the label)
@@ -2123,6 +2144,16 @@ impl App {
         });
         let Some(Some(e)) = edit else { return };
         self.format_edit(ctx, id, e);
+    }
+
+    /// A button of the formatting bar: its shortcut on the field's selection (kept while the press took the focus).
+    fn format(&mut self, ctx: &egui::Context, id: egui::Id, s: mdkeys::Shortcut) {
+        let Some(r) = egui::TextEdit::load_state(ctx, id).and_then(|st| st.cursor.char_range()) else { return };
+        let (_, tokens) = view_of(&self.draft, &field_links(&self.draft));
+        let (a, b) = (to_stored(&tokens, r.secondary.index.0), to_stored(&tokens, r.primary.index.0));
+        if let Some(e) = mdkeys::apply(s, &self.draft, a, b) {
+            self.format_edit(ctx, id, e);
+        }
     }
 
     /// `e` made on the draft; the selection where it says, through the field's view.
@@ -2436,31 +2467,52 @@ fn clipboard_files() -> Vec<std::path::PathBuf> {
     arboard::Clipboard::new().ok().and_then(|mut c| c.get().file_list().ok()).unwrap_or_default()
 }
 
-/// The composer's shortcuts while text is selected (ChatField `data-format-hints`): one line 8 above the field, from its
-/// left edge: rounded-lg border bg-popover px-2 py-1 gap-3 text-xs shadow-sm, each shortcut's keys (medium) then its
-/// label (muted). Only a picture: no pointer. Returns its rect.
-fn format_hints(ctx: &egui::Context, field: egui::Pos2, p: &Palette) -> egui::Rect {
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("format_hints")));
-    let xs = crate::ds::text::XS;
-    let type_of = |w: u16, color: Color32| egui::TextFormat { line_height: Some(xs.line_height), ..egui::TextFormat::simple(crate::ds::font(xs.size, w), color) };
-    let mut job = egui::text::LayoutJob::default();
-    for (i, (keys, label)) in mdkeys::hints().into_iter().enumerate() {
-        job.append(&keys, if i == 0 { 0.0 } else { 12.0 }, type_of(crate::ds::weight::MEDIUM, p.foreground));
-        job.append(&format!(" {}", tr(label)), 0.0, type_of(crate::ds::weight::REGULAR, p.muted_fg));
-    }
-    job.wrap.max_width = f32::INFINITY;
-    let text = painter.layout_job(job);
-    let size = text.size() + vec2(2.0 * (8.0 + 1.0), 2.0 * (4.0 + 1.0));
-    let rect = egui::Rect::from_min_size(field - vec2(0.0, 8.0 + size.y), size);
-    let shadow = [(2.0, 4.0, 10), (1.0, 2.0, 5)]
-        .map(|(y, blur, a)| crate::ds::elevation::Css { x: 0.0, y, blur, spread: 0.0, color: Color32::from_black_alpha(a), inset: false });
-    painter.extend(crate::ds::elevation::surface(rect, radius::LG, p.popover, Some(p.border), &shadow));
-    painter.galley(crate::ds::text_pos(rect.left() + 9.0, rect.center().y, &text), text, p.muted_fg);
-    rect
+/// The formatting bar over the selection (no such bar on the web, whose field only lists the shortcuts: Rafael's
+/// design): the DS popover, compact (`p-1`, the content's width), 8 above the selection's first line, with the DS
+/// IconButtons (ghost, icon-sm) in two groups split by a 1 px `border` rule; each one's tooltip is its label and its
+/// shortcut's keys. Returns the button clicked and whether the pointer is on the bar.
+fn format_bar(ctx: &egui::Context, at: egui::Rect, hits: &mut crate::Hits) -> (Option<mdkeys::Shortcut>, bool) {
+    let c = crate::ds::colors(ctx);
+    let mut pick = None;
+    let shown = crate::ds::popover::Popover::new(egui::Id::new("format_bar"), at)
+        .side(crate::ds::float::Side::Top, 8.0)
+        .width(None)
+        .pad(vec2(4.0, 4.0))
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (g, group) in mdkeys::toolbar().into_iter().enumerate() {
+                    if g > 0 {
+                        // shrink-0 w-px h-4 bg-border, mx-1
+                        let (r, _) = ui.allocate_exact_size(vec2(9.0, 28.0), Sense::hover());
+                        ui.painter().vline(r.center().x, egui::Rangef::new(r.center().y - 8.0, r.center().y + 8.0), Stroke::new(1.0, c.border));
+                    }
+                    for (s, label, keys) in group {
+                        let icon = match s {
+                            mdkeys::Shortcut::Mark("**") => Icon::Bold,
+                            mdkeys::Shortcut::Mark("_") => Icon::Italic,
+                            mdkeys::Shortcut::Mark("__") => Icon::Underline,
+                            mdkeys::Shortcut::Mark("~~") => Icon::Strikethrough,
+                            mdkeys::Shortcut::Mark(_) => Icon::Code,
+                            mdkeys::Shortcut::Quote => Icon::TextQuote,
+                            mdkeys::Shortcut::CodeBlock => Icon::SquareCode,
+                            mdkeys::Shortcut::Link => Icon::Link,
+                        };
+                        let b = crate::ds::button::Button::icon(icon, tr(label)).tip(crate::ds::tooltip::Tip::new(tr(label)).keys(keys)).show(ui);
+                        hits.insert(format!("format_{}", label.to_lowercase()), b.rect);
+                        if b.clicked() {
+                            pick = Some(s);
+                        }
+                    }
+                }
+            });
+        });
+    hits.insert("format_bar".into(), shown.rect);
+    let hover = ctx.input(|i| i.pointer.hover_pos().is_some_and(|p| shown.rect.contains(p)) || (i.pointer.any_down() && i.pointer.press_origin().is_some_and(|p| shown.rect.contains(p))));
+    (pick, hover)
 }
 
-/// The field's text: 15 px on 20 px lines (the web's FIELD_TYPE `text-[15px] leading-5`).
-const FIELD_SIZE: f32 = 15.0;
+/// The field's lines: the web's `leading-5`, under the app's 14 px body text (Rafael's rule; the web's is 15).
 const FIELD_LINE: f32 = 20.0;
 /// `max-h-64`: past it the field scrolls inside.
 const FIELD_MAX: f32 = 256.0;
@@ -2475,14 +2527,6 @@ fn field_row<R>(ui: &mut egui::Ui, field_h: f32, add: impl FnOnce(&mut egui::Ui)
         ui.spacing_mut().item_spacing.x = 2.0;
         add(ui)
     })
-}
-
-/// An attachment card's name or status: text-xs (12 px on 16 px lines), wrapped at `width`.
-fn card_text(text: String, color: Color32, width: f32) -> egui::text::LayoutJob {
-    let format = egui::TextFormat { line_height: Some(crate::ds::text::XS.line_height), ..egui::TextFormat::simple(crate::ds::meta(), color) };
-    let mut job = egui::text::LayoutJob::single_section(text, format);
-    job.wrap.max_width = width;
-    job
 }
 
 fn field_type(font: FontId, color: Color32) -> egui::TextFormat {
@@ -2788,13 +2832,13 @@ mod tests {
     }
 
     #[test]
-    fn the_field_is_the_webs_15_px_on_20_px_lines_and_its_row_ends_at_the_bottom() {
+    fn the_fields_lines_are_the_webs_20_px_and_its_row_ends_at_the_bottom() {
         let mut s = Screen::new();
         s.frame(vec![], |ui| {
             let mut job = egui::text::LayoutJob::default();
-            job.append("linha um\nlinha dois\nlinha três\n", 0.0, field_type(crate::ds::font(FIELD_SIZE, crate::ds::weight::REGULAR), Color32::BLACK));
-            job.append("linha quatro", 0.0, field_type(crate::md::bold(FIELD_SIZE), Color32::BLACK));
-            assert_eq!((FIELD_SIZE, ui.painter().layout_job(job).size().y), (15.0, 80.0));
+            job.append("linha um\nlinha dois\nlinha três\n", 0.0, field_type(crate::ds::body(crate::ds::weight::REGULAR), Color32::BLACK));
+            job.append("linha quatro", 0.0, field_type(crate::md::bold(crate::ds::BODY), Color32::BLACK));
+            assert_eq!(ui.painter().layout_job(job).size().y, 80.0);
             // four lines are 92 tall with the field's padding: the buttons end where it ends
             let mut row = |h: f32| {
                 field_row(ui, h, |ui| {
@@ -2810,26 +2854,6 @@ mod tests {
                 assert_eq!((plus.bottom(), send.bottom()), (field.bottom(), field.bottom()));
                 assert_eq!((field.left() - plus.right(), send.left() - field.right()), (2.0, 2.0));
             }
-        });
-    }
-
-    #[test]
-    fn an_attachments_name_is_12_px_on_16_px_lines() {
-        let mut s = Screen::new();
-        s.frame(vec![], |ui| {
-            let one = ui.painter().layout_job(card_text("oi.txt".into(), Color32::BLACK, 112.0));
-            let three = ui.painter().layout_job(card_text("relatorio-de-teste-com-nome-comprido.txt".into(), Color32::BLACK, 112.0));
-            assert_eq!((one.size().y, three.size().y), (16.0, 48.0));
-            assert_eq!(one.job.sections[0].format.font_id.size, 12.0);
-        });
-    }
-
-    #[test]
-    fn the_shortcuts_line_stands_8_over_the_fields_left_edge() {
-        let mut s = Screen::new();
-        s.frame(vec![], |ui| {
-            let r = format_hints(ui.ctx(), pos2(401.0, 841.0), &crate::theme::LIGHT);
-            assert_eq!((r.left(), r.bottom(), r.height()), (401.0, 833.0, 26.0));
         });
     }
 

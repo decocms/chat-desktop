@@ -331,17 +331,23 @@ pub fn apply(shortcut: Shortcut, text: &str, start: usize, end: usize) -> Option
     }
 }
 
-/// The line over a selection in the composer (the web's shortcutHints): each shortcut's keys as this computer writes
-/// them and its label (the pt key for `tr`).
-pub fn hints() -> [(String, &'static str); 6] {
-    let (m, s) = if cfg!(target_os = "macos") { ("⌘", "⇧") } else { ("Ctrl+", "Shift+") };
+/// The formatting bar over a selection (composer.rs `format_bar`), in its two groups: what each button does, its
+/// label (the pt key for `tr`) and its shortcut's keys as this computer writes them.
+pub fn toolbar() -> [Vec<(Shortcut, &'static str, Vec<&'static str>)>; 2] {
+    let (m, s) = if cfg!(target_os = "macos") { ("⌘", "⇧") } else { ("Ctrl", "Shift") };
     [
-        (format!("{m}B"), "Negrito"),
-        (format!("{m}I"), "Itálico"),
-        (format!("{m}U"), "Sublinhado"),
-        (format!("{m}{s}X"), "Riscado"),
-        (format!("{m}E"), "Código"),
-        (format!("{m}{s}K"), "Link"),
+        vec![
+            (Shortcut::Mark("**"), "Negrito", vec![m, "B"]),
+            (Shortcut::Mark("_"), "Itálico", vec![m, "I"]),
+            (Shortcut::Mark("__"), "Sublinhado", vec![m, "U"]),
+            (Shortcut::Mark("~~"), "Riscado", vec![m, s, "X"]),
+        ],
+        vec![
+            (Shortcut::Quote, "Citação", vec![m, s, "9"]),
+            (Shortcut::Mark("`"), "Código", vec![m, "E"]),
+            (Shortcut::CodeBlock, "Bloco de código", vec![m, s, "E"]),
+            (Shortcut::Link, "Link", vec![m, s, "K"]),
+        ],
     ]
 }
 
@@ -388,18 +394,6 @@ mod tests {
         let out = edited(text, &e);
         let picked: String = out.chars().skip(e.selection.0).take(e.selection.1 - e.selection.0).collect();
         (out, picked)
-    }
-
-    #[test]
-    fn every_hint_is_a_shortcut_the_field_takes() {
-        let m = if cfg!(target_os = "macos") { Modifiers { mac_cmd: true, command: true, ..Default::default() } } else { Modifiers::CTRL | Modifiers::COMMAND };
-        let want = [(Key::B, "Negrito"), (Key::I, "Itálico"), (Key::U, "Sublinhado"), (Key::X, "Riscado"), (Key::E, "Código"), (Key::K, "Link")];
-        for ((keys, label), (key, name)) in hints().into_iter().zip(want) {
-            assert_eq!(label, name);
-            assert!(keys.ends_with(key.name()), "{keys}");
-            let shift = keys.contains('⇧') || keys.contains("Shift");
-            assert!(shortcut_for(key, None, if shift { m | Modifiers::SHIFT } else { m }).is_some(), "{keys}");
-        }
     }
 
     #[test]

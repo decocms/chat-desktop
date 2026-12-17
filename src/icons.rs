@@ -28,8 +28,15 @@ macro_rules! icons {
 }
 
 icons! {
-    /// Drawn (Untitled UI has no quote icon): a passage quoted in the composer.
+    /// The composer's formatting bar: untitled-ui bold-01, italic-01, underline-01, strikethrough-01, code-01,
+    /// code-square-01; TextQuote is drawn (Untitled UI has no quote icon).
+    Bold,
+    Italic,
+    Underline,
+    Strikethrough,
     TextQuote,
+    Code,
+    SquareCode,
     /// untitled-ui feather, shopping-cart-01, trophy-01, plane, lightbulb-02 and heart: the emoji picker's categories
     /// (web emojiCatalog.ts EMOJI_CATEGORIES).
     Feather,
@@ -191,7 +198,13 @@ macro_rules! filled {
 impl Icon {
     fn source(self) -> Source {
         match self {
+            Icon::Bold => svg!("bold-01"),
+            Icon::Italic => svg!("italic-01"),
+            Icon::Underline => svg!("underline-01"),
+            Icon::Strikethrough => svg!("strikethrough-01"),
             Icon::TextQuote => Source::Drawn("text-quote", Drawn::TextQuote),
+            Icon::Code => svg!("code-01"),
+            Icon::SquareCode => svg!("code-square-01"),
             Icon::Feather => svg!("feather"),
             Icon::ShoppingCart => svg!("shopping-cart-01"),
             Icon::Trophy => svg!("trophy-01"),

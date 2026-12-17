@@ -233,6 +233,8 @@ impl Probe {
             "shot_poll_vote" => Some([wait(30), vec![Step::Hover("vote_1")], wait(30)].concat()),
             // the format hints over a selection, ⌘B on it
             "shot_format_hints" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(4)].concat()),
+            // the bar's first button hovered: its tooltip with the shortcut's keys
+            "shot_format_tip" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(6), vec![Step::Hover("format_negrito")], wait(10)].concat()),
             // the top bar's ◧ hovered: its tooltip with ⌘\
             "shot_sidebar_tip" => Some([wait(30), vec![Step::Hover("sidebar_toggle")], wait(10)].concat()),
             "shot_format_bold" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(2), steps(key(Key::B, command_mods())), wait(4)].concat()),
@@ -242,6 +244,7 @@ impl Probe {
             "composer_md_strike" => Some(
                 [tap("composer"), text("riscado"), wait(2), steps(key(Key::A, command_mods())), wait(2), vec![Step::Mods(command_mods() | Modifiers::SHIFT)], steps(vec![vec![Event::Cut]]), vec![Step::Mods(Modifiers::NONE)], wait(4)].concat(),
             ),
+            "composer_format_click" => Some([tap("composer"), text("negrito"), wait(2), steps(key(Key::A, command_mods())), wait(6), tap("format_negrito"), wait(4)].concat()),
             "composer_paste_link" => Some([tap("composer"), text("veja"), wait(2), steps(key(Key::A, command_mods())), wait(2), steps(vec![vec![Event::Paste("https://deco.chat".into())]]), wait(4)].concat()),
             "shot_poll" => Some([wait(30), tap("composer_more"), wait(3), tap("composer_poll"), wait(6)].concat()),
             "composer_mention" => Some([tap("composer"), text("@ro"), wait(3), enter(), wait(2)].concat()),
