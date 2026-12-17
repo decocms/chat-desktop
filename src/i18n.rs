@@ -297,7 +297,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Ao vivo", "Live"),
     ("Arquivo", "File"),
     ("Nenhuma conversa ainda", "No conversations yet"),
-    ("Nada pra você agora.", "Nothing for you right now."),
+    // the empty "Pra você" of a room (main.rs for_you_empty)
+    ("1 thread aberta", "1 open thread"),
+    ("{n} threads abertas", "{n} open threads"),
+    ("Ver {label} em Todas", "See {label} in All"),
     ("Nenhuma thread aqui.", "No threads here."),
     ("Voltar pra sala principal", "Back to the main room"),
     ("Ver mais ({n})", "Show more ({n})"),
@@ -328,8 +331,11 @@ const TABLE: &[(&str, &str)] = &[
     ("Tema escuro", "Dark theme"),
     // notifications (notify.rs; the web's Settings → Dispositivo and the server's push titles, src/book.ts)
     ("Notificações", "Notifications"),
-    ("Conversas ativas", "Active conversations"),
-    ("Abra para carregar", "Open it to load"),
+    // the pinned rooms' hover list (convos.rs)
+    ("Nenhuma thread sua nesta sala.", "None of your threads in this room."),
+    ("Não foi possível carregar suas threads.", "Could not load your threads."),
+    ("Abrir sala", "Open room"),
+    ("Salas fixadas", "Pinned rooms"),
     ("Thread", "Thread"),
     ("Banners", "Banners"),
     ("Som", "Sound"),
@@ -407,6 +413,7 @@ const TABLE: &[(&str, &str)] = &[
     ("1 resultado", "1 result"),
     ("{n}+ resultados", "{n}+ results"),
     ("Nada encontrado nesta sala", "Nothing found in this room"),
+    ("Nada encontrado para “{q}”", "Nothing found for “{q}”"),
     ("Mostrar mais", "Show more"),
     ("Doc", "Doc"),
     ("A fazer", "To do"),

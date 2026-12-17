@@ -5,16 +5,22 @@
 #   scripts/screenshots.sh [out dir] [state,…]     (default bench/out/screenshots; every state; the build in target/debug, or DECO_APP)
 #   Linux without a display: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/screenshots.sh
 # States: room (a room: rail with badges, chat, doc), cards (agent cards, links, buttons and choices), inbox (the home's
-# Inbox, on Pendentes), inbox-filter (its filter open), inbox-done (on Concluídas), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel),
+# Inbox, on Pendentes), inbox-filter (its filter open), inbox-done (on Concluídas), pins (the star under the cube, its folder open with the starred rooms, the first one's hover list open), pins-closed (the folder closed: only the star), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel),
 # settings (Configurações, your row's page), smart (the new Inbox the cube opens: Conversas, the doc Hoje), smart-dms (its
-# DMs tab), smart-agents and smart-usage ("Seus agents" on Agents / Uso e ritmo).
+# DMs tab), smart-hint and smart-hint-narrow (Hoje with no agent of yours on: the daily review's hint and its "Ligar
+# agent" over "Uso da semana", at DECO_SIZE and in a 1100 px window, where the doc pane is too narrow for the hint and its button on one row), smart-agents and smart-usage ("Seus agents" on Agents / Uso e ritmo), search-empty (a room's search that
+# finds nothing: "Nada encontrado para “boleto”"), search-empty-person (the same words and a person), search-empty-only-person
+# (a person alone: "Nada encontrado nesta sala"), search-empty-long (a long term with %s {q} <b>: two lines, then …),
+# for-you-landing (a room with 3 open threads and nothing for you: it opens on Todas), for-you-3, for-you-1 and for-you-0
+# (its empty Pra você: "Nada esperando você" and the open-threads pill, or the phrase alone) and for-you-hover (the pill
+# under the pointer), team (a room's Equipe: each person's name with the email under it).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
 # Exits 1 when a state gave no PNG or a blank one.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,cards,inbox,inbox-filter,inbox-done,group,notifications,panel,settings,smart,smart-dms,smart-agents,smart-usage}
+ONLY=${2:-room,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -81,14 +87,35 @@ for state in ${ONLY//,/ }; do
       inbox) shot inbox "$theme" inbox DECO_HOME=1 ;;
       inbox-filter) shot inbox-filter "$theme" inbox DECO_HOME=1 DECO_INBOX_FILTER=menu ;;
       inbox-done) shot inbox-done "$theme" inbox DECO_HOME=1 DECO_INBOX_FILTER=done ;;
+      pins) shot pins "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=hover ;;
+      pins-closed) shot pins-closed "$theme" inbox DECO_HOME=1 DECO_PINS=closed DECO_ACTIVE_CONVOS=1 ;;
       group) shot group "$theme" groups DECO_ROOM=g-lancamento ;;
       notifications) shot notifications "$theme" rail DECO_ROOM=room-expiry DECO_NAV=menu-notify:r-suporte ;;
       panel) shot panel "$theme" - DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo ;;
       settings) shot settings "$theme" inbox DECO_HOME=1 DECO_SETTINGS=1 ;;
       smart) shot smart "$theme" smart DECO_SMART=1 ;;
       smart-dms) shot smart-dms "$theme" smart DECO_SMART=dms ;;
+      smart-hint) shot smart-hint "$theme" smart-off DECO_SMART=1 ;;
+      smart-hint-narrow) shot smart-hint-narrow "$theme" smart-off DECO_SMART=1 DECO_SIZE=${NARROW_SIZE:-1100x860} ;;
       smart-agents) shot smart-agents "$theme" smart DECO_SMART=agents ;;
       smart-usage) shot smart-usage "$theme" smart DECO_SMART=usage ;;
+      # the room Produto's search (its sidebar field, the Search pane beside the chat); Fabi never wrote there
+      search-empty) shot search-empty "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:room_search,wait:5,text:boleto,wait:120 ;;
+      search-empty-person) shot search-empty-person "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:room_search,wait:5,text:boleto,wait:60,tap:room_search_people,wait:10,tap:room_search_option_caio@example.test,wait:120 ;;
+      search-empty-only-person) shot search-empty-only-person "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:room_search,wait:5,text:zz,wait:60,tap:room_search_people,wait:10,tap:room_search_option_fabi@example.test,wait:10,tap:room_search,wait:5,key:Backspace,key:Backspace,wait:120 ;;
+      search-empty-long) shot search-empty-long "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,tap:room_search,wait:5,text:%s {q} <b>negrito</b> e um termo bem comprido que não cabe em duas linhas do painel de busca da sala de jeito nenhum mesmo,wait:120" ;;
+      # the room inbox's chips (Pra você · Todas · Done, always): a room with nothing for you lands on Todas; a click
+      # on Pra você shows its empty state
+      for-you-landing) shot for-you-landing "$theme" foryou DECO_ROOM=r-foryou-3 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90 ;;
+      for-you-3|for-you-1|for-you-0) shot "$state" "$theme" foryou DECO_ROOM=r-foryou-${state#for-you-} DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_you,wait:30 ;;
+      for-you-hover) shot for-you-hover "$theme" foryou DECO_ROOM=r-foryou-3 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_you,wait:30,hover:for_you_open_threads,wait:30 ;;
+      team) shot team "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60 ;;
       *) echo "unknown state: $state" >&2; fail=1 ;;
     esac
   done

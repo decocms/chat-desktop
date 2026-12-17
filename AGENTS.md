@@ -127,8 +127,8 @@ In this repo:
   `src/tray_menu.rs`, which is the default). For an app the LaunchAgent or Finder opens: `launchctl setenv
   DECO_TRAY_MENU 0`, then quit and reopen it (`launchctl unsetenv DECO_TRAY_MENU` undoes it). Other `DECO_*` variables are for scripted runs only. For a per-person flag, read the
   server's `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
-  No local flags: "Conversas ativas" (`src/convos.rs`) is on for everyone; `DECO_ACTIVE_CONVOS=0` turns it off for a
-  scripted run (the parity benches set it: the web reference has none), `=hover` holds its panel open.
+  No local flags: the pinned rooms (`src/convos.rs`) are on for everyone; `DECO_ACTIVE_CONVOS=0` turns them off for a
+  scripted run (the parity benches set it), `=hover` holds the first tile's panel open.
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
   no branch protection, so nothing stops a red merge. cubic does not review a push that rewrites the branch: after a
   rebase or force push, start a manual review from cubic's link on the PR.
@@ -138,7 +138,7 @@ In this repo:
   with the CLI's session in `~/.vibebook/session.json`. Reads the token, never prints or writes it;
   when it is near expiry, runs `deco-chat call inbox` so the CLI refreshes it under its lock.
 - `src/main.rs`: the UI. Regions and sizes follow the web (`~/Projects/chat/web`): rail 68 px (72 on macOS: the
-  traffic lights sit over it, moved to x 8 / 29 / 50 by mac.rs, 8 pt clear of the card, and put back there whenever AppKit lays them out again: `DECO_PROBE=traffic_lights`; the rail's top, the cube with its Conversas ativas block and all under it, sits `rail_lift` lower, 13 pt at zoom 1, so the block's rounded top starts 8 pt under the lights at any zoom), sidebar 272, top bar 52, one 1 px `border` line per
+  traffic lights sit over it, moved to x 8 / 29 / 50 by mac.rs, 8 pt clear of the card, and put back there whenever AppKit lays them out again: `DECO_PROBE=traffic_lights`; the rail's top, the cube with its pinned rooms' block and all under it, sits `rail_lift` lower, 13 pt at zoom 1, so the block's rounded top starts 8 pt under the lights at any zoom), sidebar 272, top bar 52, one 1 px `border` line per
   edge (the card's outline is drawn once; panels draw no strokes of their own), doc half of the room right of the sidebar (chat 50/50 doc, ≥ 260 doc, ≥ 320 chat) until its edge is dragged, composer card. One network thread; one poller (inbox every 15 s,
   reloads the open room only when its `last_activity` moved).
 - `src/person.rs`: posts go as the person, not as an agent. First post opens the login in the browser
@@ -374,11 +374,16 @@ In this repo:
   only) on every click, as the web's open does: it answers your Inbox room's id (`si` + 20 hex) and asks your agents for
   the day's review there (server side, at most once a day). With the id known (kept in the account's `cache`) the room
   opens at once and the POST still goes; a 403/404 forgets it and the cube is the old home again (also with no person
-  session, or no id and no answer). In that room: the sidebar is "Conversas | DMs" (`smart_nav`, also in a DM or group
-  once the Inbox is known): Conversas one list, newest first, of your open threads (`/api/inbox/threads`, the home's
+  session, or no id and no answer). In that room: the sidebar is "Pra você | DMs" (`smart_nav`, also in a DM or group
+  once the Inbox is known; the label is the web's, en "For you"). The tabs are a room sidebar's chips, not a segmented
+  control (Pamela, Dec 2026: `smart_tabs` draws main.rs `filter_chip`, two pills apart, 30 high, 13 px, 8 either side,
+  the chosen one inverted), with no number on them (what is unread is on its row and on the rail's cube). Pra você one
+  list, newest first, of your open threads (`/api/inbox/threads`, the home's
   read, asked while it shows: `smart_reads`) and your rooms (thread rows: the opener's face with the room's icon in its
-  corner, "Sala · Nome: texto", time, the red number of its waits; room rows: its icon); DMs is DmNav's list without
-  its header and Caixa de entrada row (`dm_nav_in`). No Equipe; the bar says "Inbox · Só você e seus agents veem". The
+  corner, "Sala · Nome: texto", time, the red number of its waits; room rows: its icon); DMs is in Pra você's pattern: one
+  list of DmNav's rows by time, "Você" among them by its time (always there: the tab is its shortcut; at the bottom before you ever wrote there, as
+  the web DmNav `flat`), no "Conversas"
+  header and no Caixa de entrada row (`dm_tab`, `dm_nav_in`; the home's DmNav keeps "Você" pinned and the header). No Equipe; the bar says "Inbox · Só você e seus agents veem". The
   doc opens beside the chat with "Uso da semana" (from the room's agents read: `mine[].usage`, one line per computer +
   client, the bar with the warning mark of what the pace would have used by now, the pace as muted text, red only when
   the week runs out first) and "Precisa de você" (/api/me waits by Responder / Aprovar / Revisar / Decidir, newest
@@ -477,26 +482,25 @@ In this repo:
   popover (AgentFoot since chat #587; they are the wizard's step 1 cards): only your agents and the room's sandboxes, with
   their switches; no agent and no sandbox = the foot's "Conectar", which opens the wizard. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
   Abrindo o Claude Code…, computador offline, desligado nesta sala). `DECO_AGENTS_OPEN=1` holds it open.
-- `src/convos.rs`: Conversas ativas (on for everyone, desktop only): on the rail, under the home cube and in one rounded block with
-  it (an open folder's look: 48 wide, rounded 16, sidebar-accent; a facet of the inbox), 3 tiles in stable slots, one
-  room each at its latest conversation that isn't done (room + thread, main counts as one and is never done; a done or
-  dismissed thread, by the Epic status in the rooms the app holds, unknown = not done, sends the tile to the room's
-  most recent other conversation, else its chat); the room on screen is among them, drawn
-  selected. Each tile carries its room's marks exactly as the room's rail tile (`tile_marks`: the /api/me RoomRef
-  through `live_ui::rail_badges`: news pill, red waits count, call, ✻), so they show and clear together. Clicking or switching among them never moves a tile; a room not in them takes the least recently used
-  slot, in place (eframe storage `active_convos_slots` + the recency list `active_convos`, account data; empty slots
-  take recent rooms, then the rail's by activity). The tiles are extra: their rooms stay in their rail places. The
-  pointer entering the tiles opens a panel on that frame (no delay, no fade; it closes 150 ms after the pointer leaves
-  both, and the gap between the block and the panel): ⌘K's surface (`palette::frame`: card fill, radius 16, 1 px
-  border, with the dialog's shadow plus shadow-lg) over the sidebar, its left edge 10 into the rail (`OVERLAP`, never
-  over the block), from the block's top, as tall as its rows (`rows_height`), at most down to as far from the window's
-  foot as its top is from the window's top (scrolls past that; no "see all"): up to 30 conversations, several threads of a room allowed, the one on screen and done ones
-  left out (a thread done while it is open drops out),
-  filled with the threads of the rooms the app holds (rooms.rs) by activity, its order fixed while it is open (rows
-  update, never move); each with its room's icon, a thread's with who opened it at the icon's bottom right (the
-  sidebar's thread row face, `thread_face`: owner, else first writer; a room's chat keeps only its icon), the rail's
-  turning ✻ at its bottom left (`live_ui::busy_star`) only on a busy room's chat or a `doing` thread, and its latest
-  line on one line cut with … as the thread rows (who: text, when). No fetch of its own.
+- `src/convos.rs`: the rooms you starred, pinned on the rail (Gui, 2026-12-15, in place of "Conversas ativas", its 3
+  recent rooms). A star right under the home cube (Gui, 2026-12-16) opens and closes their folder; it stays as you
+  left it (eframe storage `pins_closed`, open when never set, `DECO_PINS=closed|open` for a run; opening it reads the
+  threads ahead with `via=folder`). Open: the star and the tiles in one rounded block (an open folder's look: 48 wide,
+  rounded 16, sidebar-accent); closed: only the star (the selected bar on it when the room on screen is starred). One
+  tile per starred room, as many as you star (tiles past the window's height are not drawn; the
+  room stays in its rail place), in the order of the stars (/api/me `favorite_at`; a star clicked and not confirmed yet,
+  `room_menu.stars`, wins). The star: the room's name (`toggle_favorite`) or the room's menu. Never a DM. Each tile
+  carries its room's marks as the room's rail tile (`live_ui::rail_badges`). The tiles are extra: their rooms stay in
+  their rail places. The pointer on a tile opens a panel on that frame (no delay, no fade; it closes 150 ms after the
+  pointer leaves the block, the panel and the gap between them; another tile shows its own room): ⌘K's surface
+  (`palette::frame`, the dialog's shadow plus shadow-lg) over the sidebar, its left edge 10 into the rail (`OVERLAP`),
+  level with the tile, as tall as its rows, at most down to as far from the window's foot as its top is from the
+  window's top. Its rows: your open threads of that room only (newest first), each with the room's icon, who opened it
+  at the icon's bottom right, the ✻ on a busy room's `doing` thread, the title, the time, "who: line". A click opens
+  the thread; "Abrir sala" at the foot opens the room. Loading, failed ("Tentar de novo" on the line) and "Nenhuma
+  thread sua nesta sala." are three lines. Data: `GET /api/inbox/threads?via=pins` (the whole list; one D1 read on the
+  server, no room wakes up; `via` counts its use), shared by every tile, at most once per 30 s, failed reads included
+  (the web's `PinnedRooms.svelte` is the same). The web has the same block (decocms/chat `PinnedRooms`).
 - The sidebar foot's own row ends with the app's version, small and muted (`tray::shown_version`: the bundle's
   CFBundleShortVersionString, else the build's), the name truncated before it; the home's foot too.
 - `src/switcher.rs`: Ctrl+Tab, the macOS ⌘Tab for rooms: hold Ctrl, Tab / Shift+Tab / arrows move, releasing Ctrl opens
@@ -544,11 +548,11 @@ In this repo:
   hit `rail_names`) or ⌘⇧D / Ctrl+Shift+D widens it to 232 pt (`folders::WIDE_W`) with each room's, folder's and new
   DM's name beside its tile (`live_ui::rail_name`: news from people semibold, the open one on the inbox rows' highlight,
   the rest muted; a tooltip only when it says more than the name). The tiles stay in the 68/72 icon column
-  (`folders::column`), so the badges, the edge marks, drag and drop and the Conversas ativas block don't move. Per
+  (`folders::column`), so the badges, the edge marks, drag and drop and the pinned rooms' block don't move. Per
   device (eframe storage `rail_wide`, kept across sign-outs, as the theme). The sidebar never closes for it: under
   `WIDE_MIN_WINDOW` (rail + sidebar 272 + chat 320 + doc 260) the rail draws its icons and the choice waits for a wider
   window; turning names on in such a window asks it to grow to that width. `DECO_PROBE=rail_names` clicks the button
-  (+ DECO_SCREENSHOT for the picture). Without names: the cube, the Conversas ativas tiles and the foot buttons.
+  (+ DECO_SCREENSHOT for the picture). Without names: the cube, the pinned rooms' tiles and the foot buttons.
 - `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
   TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the
   dot goes at once), Editar sala…, Mover ▸ (folders.rs), Copiar link da sala (`<origin>/b/<id>`, then the web's
@@ -583,8 +587,14 @@ In this repo:
   storage (`sidebar_closed`, this computer's choice like the theme); the home keeps its own sidebar. `DECO_SIDEBAR=closed`
   starts closed (screenshots); probes `sidebar_shortcut`, `sidebar_toggle_button`, `shot_sidebar_tip`.
 - Sidebar inbox (main.rs `sidebar`, `inbox_lines`, `inbox_row`; web room-sidebar/InboxList + InboxRow + inbox.ts): a
-  bar of 26 pt chips "Pra você" / "Todas" / "Done" (Pra você and Done only with threads; the selected one inverted),
-  then 🔍 (or "/") that opens "Buscar threads e mensagens" over the bar (it filters the rows by title and the chat's
+  bar of 26 pt chips "Pra você" / "Todas" / "Done" (always the three, in this order, no count: `INBOX_CHIPS`; the
+  selected one inverted; Pamela, 2026-12-16, web decocms/chat#1322). A room opens on the chip you last picked, but on
+  Todas when Pra você has nothing (`inbox_landing`, `ChipLanding`): once per room, when its threads are there, so
+  closing your last thread there keeps you on Pra você. Its empty state (`for_you_empty`), centred in the list: "Nada
+  esperando você" (muted) and, with open threads, a pill (row accent at 70%, full on hover, focusable) with up to 3
+  faces of the last people / agents / bots who wrote in them (the creator when none of a thread is loaded;
+  `open_threads`) and "N threads abertas"; a click (or Enter) opens Todas. Probe hit `for_you_open_threads`; shots
+  `for-you-*` (session-mock.py `foryou`). Then 🔍 (or "/") that opens "Buscar threads e mensagens" over the bar (it filters the rows by title and the chat's
   messages; Esc or × closes) and 📌 that slides Fixados open under it (header + "Fixar um link", the pins, a rule). Fixados is all there is of pins
   (no top bar pane): + opens the "Fixar um link" dialog (link and optional name, `panels::Dialog::Pin`), a click opens
   the pin (an app or file beside the chat, a link in the browser), a right click its menu (open, Copiar link,
@@ -628,8 +638,12 @@ In this repo:
   the empty field takes it out) and × "Limpar busca"; Esc clears and leaves the field. Two letters or a person open the
   right pane's `Side::Search` (clearing gives back the pane open before, `pane_step` = web searchPaneStep): "N
   resultados" / "N+ resultados", the loaded matches merged with `GET /api/books/<id>/search?q=&from=&before=` (as the
-  person, saved session only, 300 ms after typing; `mergeHits`), words marked (brand/30), "Mostrar mais", "Nada
-  encontrado nesta sala"; a click jumps (jump.rs). The search is its conversation's: `swap_room` ends it and its pane.
+  person, saved session only, 300 ms after typing; `mergeHits`), words marked (brand/30), "Mostrar mais", and when
+  nothing comes back "Nada encontrado para “<words>”" (the trimmed words of the search that came back, `came_back`, not
+  the field's; typed text stays literal; two lines then …) or, with a person alone (no word of two letters or more,
+  `words`: a person and "a b" too), "Nada encontrado nesta sala" (`empty_label`; screenshots.sh
+  `search-empty*`, session-mock.py's QUIET member); a click jumps (jump.rs). The search is its conversation's:
+  `swap_room` ends it and its pane.
   Not live: loaded matches only. A room's words come from its sidebar inbox's field (it still filters the threads): two
   letters open the same Search pane, whose top row holds the person filter ("Filtrar por pessoa", the person as a chip
   with ×; `room_person_row`); closing the field ends the search and gives the pane back. Divergence: the person list

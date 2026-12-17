@@ -7,7 +7,7 @@ mode relogin: like refuse, plus a working login (register, authorization_code) w
 mode rail   : the person's token (fake-new-access) is already good: /api/me lists rooms with news, waits on you (`u`
               waits and their `counts`), a busy agent, a call and a closed folder, for a picture of the rail's badges;
               more rooms than fit at a short DECO_SIZE, the last one busy with a red 1 (DECO_RAIL_END=1: the list's end).
-mode inbox  : the person's token is good too: /api/me, /api/inbox and /api/inbox/threads (open and done) carry the Pra você of 8/12 (your Claude's posts as
+mode inbox  : the person's token is good too: /api/me (three starred rooms), /api/inbox and /api/inbox/threads (open and done) carry the Pra você of 8/12 (your Claude's posts as
               `u` waits beside threads ready to close and tasks in review, an ask, a question); POST /api/waits/resolve
               and resolve-many answer ok, log their items and drop them, for pictures of the home's Inbox and its ✓.
 mode groups : the person's token is good: /api/me has rooms, DMs and two private group conversations (decocms/chat#1094:
@@ -15,6 +15,7 @@ mode groups : the person's token is good: /api/me has rooms, DMs and two private
               members; POST /api/groups logs its emails and answers {id, invited} (400 under two people), and the new
               group joins /api/me, for bench/groups.sh. GET /api/books/<id>/search answers a conversation's search
               (older lines than room.get loads, three a page) and logs it, for bench/dm-search.sh and bench/room-search.sh;
+              the room Produto has a member who never wrote (QUIET: her search finds nothing, scripts/screenshots.sh);
               room.get of r-fechada is refused (-32001, not a member).
 
 mode pills  : the person's token is good: room.get answers a room where Ana's Claude posts a card with its links (a place in
@@ -25,6 +26,11 @@ mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). PO
               /api/me has rooms, DMs and waits (Precisa de você), /api/inbox/threads the threads for Conversas, and
               /api/books/<id>/agents your agents with their plans' week (Claude on pace, Codex running out) and a
               computer with an agent that never joined (Ligar como), for scripts/screenshots.sh `smart*`.
+mode smart-off: mode smart with none of your agents on: Hoje shows the daily review's hint ("Ligar agent") over
+              "Uso da semana", for scripts/screenshots.sh `smart-hint*`.
+mode foryou : the person's token is good: room.get of r-foryou-<n> answers a room with n open threads (n = 0, 1 or 3)
+              where colleagues and Caio's Claude wrote and nothing is for Ana, and one done thread of hers, for
+              scripts/screenshots.sh `for-you-*` (the room lands on Todas; its empty Pra você and the open-threads pill).
 mode quote  : the person's token is good: room.get answers a long room whose newest line answers the twelfth (its quote
               bar goes up to it), with a Markdown file and a picture in the middle; GET /api/books/<room>/files/<id> serves
               them, for bench/quote-esc.sh (a quote's jump lands in the middle; Esc closes an expanded file).
@@ -36,6 +42,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 port_file, log_file, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+AGENTS_OFF = mode == "smart-off"
+if AGENTS_OFF:
+    mode = "smart"
 NEW = "fake-new-access"
 lock = threading.Lock()
 
@@ -130,17 +139,20 @@ class H(BaseHTTPRequestHandler):
                     book = next((b for b in GROUPS_ME["books"] if b["id"] == room), None)
                 now = int(time.time() * 1000)
                 members = book["members"].split(",") if book else ["ana@example.test"]
-                said = [(m, line) for m, line in zip(members[1:] + members[:1], ["Oi, gente! Bora alinhar a entrega?", "Eu topo, amanhã às 10?", "Fechado."])]
+                speakers = [m for m in members if m != QUIET]
+                said = [(m, line) for m, line in zip(speakers[1:] + speakers[:1], ["Oi, gente! Bora alinhar a entrega?", "Eu topo, amanhã às 10?", "Fechado."])]
                 result = {"t": "state", "me": "ana@example.test", "book": {"title": book["title"] if book else room, "owner": members[0]},
                           "messages": [{"id": 21 + i, "thread": "main", "author": who, "ts": now - (3 - i) * 60000, "text": text}
                                        for i, (who, text) in enumerate(said)],
-                          "epics": [], "members": members, "names": NAMES, "online": ["ana@example.test"], "doc": ""}
+                          "epics": [], "members": members, "names": {**NAMES, QUIET: "Fabi Rocha"}, "online": ["ana@example.test"], "doc": ""}
             elif method == "room.get" and mode == "smart" and (call.get("params") or {}).get("room") == SMART_ID:
                 result = smart_room()
             elif method == "room.get" and mode == "pills":
                 result = pills_room()
             elif method == "room.get" and mode == "quote":
                 result = quote_room()
+            elif method == "room.get" and mode == "foryou":
+                result = foryou_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get":
                 # the room the script cached, as the server would send it
                 now = int(time.time() * 1000)
@@ -265,6 +277,25 @@ def pills_room():
             "epics": [], "members": [ana], "names": {ana: "Ana Teste"}, "online": [ana], "doc": ""}
 
 
+def foryou_room(room):
+    """r-foryou-<n>: n open threads that are not Ana's (Bia, Caio's Claude, Duda), newest last, and Ana's done one."""
+    now = int(time.time() * 1000)
+    ana, bia, caio, duda = "ana@example.test", "bia@example.test", "caio@example.test", "duda@example.test"
+    n = int(room.rsplit("-", 1)[-1]) if room.rsplit("-", 1)[-1].isdigit() else 3
+    threads = [("e1", "Onboarding novo", bia, {}, "Subi o fluxo novo pra revisão.", 40),
+               ("e2", "Build do Windows", caio, {"kind": "agent", "agent_name": "claude"}, "O MSI passou nos testes.", 25),
+               ("e3", "Copy da landing", duda, {}, "Mandei duas opções de título.", 10)][:n]
+    epics = [{"id": t, "title": title, "status": "doing", "owner": who, "created": now - (ago + 60) * 60000,
+              "tasks": []} for t, title, who, _, _, ago in threads]
+    epics.append({"id": "e9", "title": "Release 1.11", "status": "done", "owner": ana, "created": now - 3 * 86400000, "tasks": []})
+    msgs = [{"id": i + 1, "thread": t, "author": who, "ts": now - ago * 60000, "text": text, **extra}
+            for i, (t, _, who, extra, text, ago) in enumerate(threads)]
+    msgs.append({"id": 50, "thread": "e9", "author": ana, "ts": now - 2 * 86400000, "text": "Saiu."})
+    msgs.append({"id": 51, "thread": "main", "author": bia, "ts": now - 5 * 60000, "text": "Bom dia, gente!"})
+    return {"t": "state", "me": ana, "book": {"title": "Produto", "owner": ana}, "messages": msgs, "epics": epics,
+            "members": [ana, bia, caio, duda], "names": NAMES, "online": [ana], "doc": ""}
+
+
 QUOTE_MD = "# Login por WhatsApp\n\nO código chega por WhatsApp e vale 10 minutos.\n\n- envio: pronto\n- leitura: pronta\n- login: falta\n"
 
 
@@ -364,6 +395,9 @@ def inbox_data():
     ]
     books = [{"id": rid, "title": title, "position": i, "created_at": i, "updated_at": now, "last_human_id": 1,
               "last_agent_id": 0, "read_id": 1, "owner": me} for i, (rid, title) in enumerate(rooms.items())]
+    # three starred rooms, pinned under the cube (convos.rs), Studio starred first
+    for b, at in ((desk, 2), (studio, 1), (carrier, 3)):
+        next(x for x in books if x["id"] == b)["favorite_at"] = at
     who = {"email": me, "name": "Ana Teste", "books": books,
            "friends": [{"email": "marcos@example.test", "name": "Marcos Hollmann"}, {"email": "gui@example.test", "name": "Guilherme Rodrigues"}]}
     return who, {"waits": waits, "mentions": [], "tasks": [], "threads": []}
@@ -391,6 +425,8 @@ def inbox_threads():
                   t("r-heroi", "Herói do Bairro", "d3", "Contrato de novembro", marcos, "Assinado", 3 * 24 * 60, True)]
 
 
+# a member of the room Produto who never wrote (room.get and the search give her no line)
+QUIET = "fabi@example.test"
 NAMES = {"ana@example.test": "Ana Teste", "bia@example.test": "Bia Souza", "caio@example.test": "Caio Lima",
          "duda@example.test": "Duda Reis", "edu@example.test": "Edu Prado"}
 
@@ -412,7 +448,7 @@ def conversation_search(path):
     q, who, before = query.get("q", "").lower(), query.get("from", ""), int(query.get("before", "0") or 0)
     with lock:
         book = next((b for b in GROUPS_ME["books"] if b["id"] == room), None)
-    members = book["members"].split(",") if book else ["ana@example.test"]
+    members = [m for m in (book["members"].split(",") if book else ["ana@example.test"]) if m != QUIET]
     now = int(time.time() * 1000)
     older = {4: "Quem fecha a entrega do app?", 9: "Mandei o checklist da entrega no doc", 12: "Bom dia!",
              15: "A entrega passou pra sexta", 18: "Revisei a entrega de ontem, tudo certo"}
@@ -440,7 +476,7 @@ def groups_me():
         {"id": "room-expiry", "title": "Sala de teste", "position": 1, "created_at": 1, "updated_at": now - 3600000, "owner": me,
          "members": f"{me},bia@example.test", "last_human_id": 3, "read_id": 3},
         {"id": "r-produto", "title": "Produto", "position": 2, "created_at": 2, "updated_at": now - 7200000, "owner": me,
-         "members": f"{me},caio@example.test", "last_human_id": 2, "read_id": 2},
+         "members": f"{me},caio@example.test,{QUIET}", "last_human_id": 2, "read_id": 2},
         {"id": "dm0000000000000000self", "title": "", "dm": 1, "members": me, "updated_at": now - 86400000},
         dm("dm000000000000000000b1", "bia@example.test", 2, 9, 9, me, "Te mando o link já já"),
         dm("dm000000000000000000c1", "caio@example.test", 90, 4, 2, "caio@example.test", "Viu o deploy de ontem?"),
@@ -530,7 +566,7 @@ def smart_agents():
     day = 86400
     ana = "ana@example.test"
     claude = {"id": "a1", "name": "claude", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana",
-              "managed": True, "online": True, "on": True, "listening": True,
+              "managed": True, "online": True, "on": not AGENTS_OFF, "listening": not AGENTS_OFF,
               "usage": {"seven_day": {"pct": 41, "resets_at": int(now + 3 * day)},
                         "five_hour": {"pct": 18, "resets_at": int(now + 7200)}, "at": int(now * 1000)}}
     codex = {"id": "a2", "name": "codex", "kind": "codex", "machine": "m1", "machine_name": "MacBook da Ana",
@@ -541,7 +577,7 @@ def smart_agents():
                           "on": a["on"], "listening": a["listening"]} for a in (claude, codex)],
             "machines": [{"id": "m1", "name": "MacBook da Ana", "online": True, "kinds": {"claude": "2.1.0", "codex": "0.50.0"}},
                          {"id": "m2", "name": "Mac mini", "online": True, "kinds": {"claude": "2.1.0"}}],
-            "roster": [], "claude_on": True}
+            "roster": [], "claude_on": not AGENTS_OFF}
 
 
 SMART_ME = smart_me() if mode == "smart" else None
