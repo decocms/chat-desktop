@@ -7,6 +7,8 @@ mod api;
 mod app_update;
 mod applinks;
 mod arrive;
+mod askbar;
+mod asks;
 mod apps;
 mod audio;
 mod avatar;
@@ -812,6 +814,8 @@ struct App {
     expired: bool,
     /// Your messages the room did not echo yet, every room's (outbox.rs): drawn at the end of their thread.
     outbox: outbox::Outbox,
+    /// Your Claude's questions in the composer's place, by thread (askbar.rs).
+    asks: askbar::Asks,
     /// The chat's rows popping in (arrive.rs: a live append, your send).
     arrivals: arrive::Arrivals,
     /// The conversations unread for you in all rooms (live, the sum of /api/me `counts`): the red number on the
@@ -1190,6 +1194,7 @@ impl App {
             expired: false,
             arrivals: Default::default(),
             outbox: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<outbox::Outbox>(s, OUTBOX_KEY)).unwrap_or_default().loaded(),
+            asks: Default::default(),
             waiting: 0,
             window_title: String::new(),
             thread_counts: Default::default(),
@@ -1458,12 +1463,16 @@ impl App {
     /// Whether a key belongs to something else this frame: a focused text field, a dialog or confirm, a menu or popover
     /// (ds::float), an egui popup or modal, ⌘K's search, the room switcher or the home over the room.
     pub(crate) fn keys_elsewhere(&self, ctx: &egui::Context) -> bool {
+        self.keys_taken(ctx) || self.nav.home
+    }
+
+    /// The same, the home apart: for a request drawn on the home (askbar.rs), whose keys the home leaves to it.
+    pub(crate) fn keys_taken(&self, ctx: &egui::Context) -> bool {
         ctx.egui_wants_keyboard_input()
             || self.nav.dialog.is_some()
             || self.acts.confirm.is_some()
             || self.acts.history.is_some()
             || self.nav.search.open
-            || self.nav.home
             || !self.switcher.items.is_empty()
             || ds::float::any_open(ctx)
             || egui::Popup::is_any_open(ctx)
@@ -2260,6 +2269,9 @@ impl App {
             return;
         }
         let Some(room) = self.room_id.clone() else { return };
+        // a typed reply to your Claude's permission is a deny: "ok, …" would approve it (asks.rs)
+        let asked = self.acts.reply.and_then(|id| self.room.as_ref()?.messages.iter().find(|m| m.id == id));
+        let text = asks::reply_text(asked, &self.me_email(), &text);
         // the web's submit checks (drafts.ts): uploads first, then the reply, then the length
         let Some(files) = self.comp.ready_files() else {
             self.comp.error = Some(outbox::error_text("attachments-pending"));
@@ -6583,7 +6595,15 @@ impl App {
                 }
             }
         }
-        let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == view_epic).collect();
+        // your Claude's questions (asks.rs): the composer holds the open ones, a line says how the others ended
+        let asks = asks::thread(&room, &view_epic, live_ui::now_ms());
+        if let Some(line) = reveal.and_then(|id| asks.hidden.get(&id)) {
+            reveal = *line; // your answer: its question's line; one that waits: it is under the list
+            if line.is_none() {
+                (self.jump, self.to_bottom) = (None, true);
+            }
+        }
+        let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == view_epic && !asks.hidden.contains_key(&m.id)).collect();
         // The list's ScrollArea spans the whole panel, its 24 px gutters a content margin, so the wheel scrolls it over
         // the gutters too and its bar sits at the panel's edge; the rows keep their place and width.
         egui::CentralPanel::default()
@@ -6707,9 +6727,13 @@ impl App {
                                 let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
                                 (&rows[i..i + n], id, open)
                             });
+                            // approved permissions of one agent in a row are one line too (web AskRun)
+                            let approved = |r: &notices::Row| asks.done.get(&r.m().id).is_some_and(asks::Done::approval) && day_of(r.m()) == day_of(m) && r.m().from == m.from && r.m().via == m.via;
+                            let approvals = rows[i..].iter().take_while(|r| approved(r)).count();
                             // the rows this one stands for: a folded run's all, else its own
                             let span = match run {
                                 Some((span, _, false)) => span,
+                                _ if approvals > 1 => &rows[i..i + approvals],
                                 _ => &rows[i..=i],
                             };
                             let holds = |id: i64| span.iter().any(|r| r.holds(id));
@@ -6735,7 +6759,7 @@ impl App {
                             if prev.is_none() {
                                 first = Some((m.id, top - start));
                             }
-                            let row_kind = if m.tag.as_deref() == Some("call") { RowKind::Call } else if notices::is_presence(m) { RowKind::Presence } else if notices::kind(m) != notices::Kind::Regular { RowKind::Notice } else { RowKind::Message };
+                            let row_kind = if asks.done.contains_key(&m.id) { RowKind::Ask } else if m.tag.as_deref() == Some("call") { RowKind::Call } else if notices::is_presence(m) { RowKind::Presence } else if notices::kind(m) != notices::Kind::Regular { RowKind::Notice } else { RowKind::Message };
                             // the message the home's item cites (web [data-inbox-target]: bg-muted), under the row
                             let lit = ui.painter().add(egui::Shape::Noop);
                             // under a call's line or a notice: where a jump's highlight goes
@@ -6752,6 +6776,10 @@ impl App {
                                         ui.add_space(12.0);
                                         self.call_row(ui, &room, m, row_w, p);
                                         self.row_foot(ui, m.id, foot, Under::Media, row_w, p);
+                                    } else if row_kind == RowKind::Ask {
+                                        let run: Vec<&asks::Done> = span.iter().filter_map(|r| asks.done.get(&r.m().id)).collect();
+                                        self.ask_line(ui, m.id, &run, if new_day { ds::sp(3.0) } else { ds::sp(2.0) }, row_w, p);
+                                        self.row_foot(ui, m.id, foot, Under::Text, row_w, p);
                                     } else if row_kind == RowKind::Presence {
                                         // who joined, whose agent started or stopped listening (web Chat.svelte
                                         // `data-presence-line`): lines in a row sit together; no footer, as the web's
@@ -6776,7 +6804,7 @@ impl App {
                                     } else {
                                         // a call's line, a presence line or a notice ends a run: the next message starts a
                                         // group (web: only a regular message continues one)
-                                        let run = prev.is_some_and(|pm| continues(pm, m) && pm.tag.as_deref() != Some("call") && !notices::is_presence(pm) && notices::kind(pm) == notices::Kind::Regular);
+                                        let run = prev.is_some_and(|pm| continues(pm, m) && !asks.done.contains_key(&pm.id) && pm.tag.as_deref() != Some("call") && !notices::is_presence(pm) && notices::kind(pm) == notices::Kind::Regular);
                                         let lead = lead_of(new_day, run);
                                         self.message_row(ui, &room, m, lead, foot, row_w, false, p);
                                     }
@@ -8003,12 +8031,14 @@ fn presence_line(ui: &mut egui::Ui, text: &str, end: &str, id: Option<egui::Id>,
         .inner
 }
 
-/// What a row of the chat is: a call's line, a presence line, a notice (folded), or a message.
+/// What a row of the chat is: a call's line, a presence line, a notice (folded), how a question of your Claude ended, or
+/// a message.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RowKind {
     Call,
     Presence,
     Notice,
+    Ask,
     Message,
 }
 
