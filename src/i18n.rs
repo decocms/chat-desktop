@@ -676,7 +676,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Pedido enviado. Se a pessoa aceitar, a conversa aparece aqui.", "Request sent. If they accept, the conversation shows up here."),
     ("Buscar salas, conversas e arquivos…", "Search rooms, conversations and files…"),
     ("Buscando nas conversas…", "Searching conversations…"),
-    ("Recentes", "Recent"),
     ("Abrir este link", "Open this link"),
     ("Atalho: {keys}", "Shortcut: {keys}"),
     ("Nada com esse nome.", "Nothing by that name."),
