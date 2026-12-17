@@ -34,6 +34,8 @@ pub enum Job {
     Resolve(Vec<crate::inbox::Clear>),
     /// An item's room command from the home (Aprovar, Reprovar, a choice, Concluir).
     Command(crate::inbox::Command),
+    /// A forward's work (forward_ui.rs): its files' copies, the threads of other rooms, the counts event.
+    Forward(crate::forward::Step),
 }
 
 pub struct Jobs {

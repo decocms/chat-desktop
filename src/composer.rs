@@ -1167,6 +1167,10 @@ impl App {
         let c = crate::ds::colors(&ctx);
         let focused = ctx.memory(|m| m.has_focus(id));
         self.typing_tick(focused);
+        self.forward_fill(&ctx);
+        if self.forward_bar(ui, p) {
+            return; // picking messages: the bar has the composer's place (forward_ui.rs), its draft kept
+        }
         self.composer_input(&ctx, focused);
         let (members, names) = self.room.as_ref().map(|r| (r.members.clone(), crate::panels::names(r))).unwrap_or_default();
         let rooms: Vec<(String, String)> = self.rooms.iter().map(|r| (r.room_id.clone(), r.title.clone())).collect();

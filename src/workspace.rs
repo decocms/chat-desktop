@@ -32,7 +32,7 @@ pub struct Work {
     key: String,
     since: Option<Instant>,
     /// "Outra coisa…": the composer is shown in the question's place (its text answers the question).
-    typing: bool,
+    pub(crate) typing: bool,
     /// The question was drawn in the composer's place last frame (Esc hands over to the composer, not closing).
     pub asking: bool,
     /// The pass it was last drawn in: not drawn for a while (the home closed, no item open), the peek closes.

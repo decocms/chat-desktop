@@ -241,6 +241,20 @@ In this repo:
   by thread (live.rs `Out::Epic`), never as the error banner; a lost answer (timeout, network) keeps what is drawn.
   Someone else's delete or rename arrives as `epicsPatch` (no notice). Prints: screenshots.sh `thread-*` (session-mock.py
   `threads`; `THREADS_REFUSE=kill|rename` makes the mock refuse them).
+- `src/forward.rs` (rules, no egui) and `src/forward_ui.rs` (drawing, files): picking messages to copy or forward (web
+  features/forward). "Encaminhar" in a message's bar (after Editar on yours, after Responder on others') starts it with
+  that message picked: rows step 32 px aside for a checkbox, a click anywhere on a row toggles it, Shift+click gives the
+  range the last click's state, and what is inside a row does nothing. `pickable`: a message with text or files; not a
+  notice, reminder, deploy, presence or call line, deleted or unsent message, or your Claude's question once answered.
+  The bar has the composer's place (its draft kept): Cancelar, Copiar, Encaminhar; with no room for the count it is the
+  web's phone bar (✕, "Copiar" as its icon). Esc closes the picker first, then ends it; so does another conversation.
+  The server has no forward command: the messages become one quote block (`package`: "Encaminhado de <room> › <thread>",
+  author and time, text, files' names). Copiar puts it on the clipboard. "Encaminhar para…" lists this room, your rooms
+  and DMs, and from 2 characters the threads of other rooms (`/api/search`); a choice reads each file, goes there, and
+  that composer takes the package once (`Forward::take`: same account, room and thread, within 60 s) after its draft and
+  uploads the files as any attachment. Nothing is sent before Enter. A file that fails keeps the picker open and is
+  named. `POST /api/books/<id>/forwarded` gets counts only, and its failure is ignored. A scripted run never touches the
+  clipboard. Checks: `bench/forward.sh`; prints: screenshots.sh `forward-*` (session-mock.py `forward`).
 - `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧E/⌘⇧9/⌘⇧K in the composer, a URL pasted over a
   selection makes a link, a formatting bar (DS popover + icon buttons, each tip shows its keys) over the selection
   while text is selected (the selection is mapped through the field's chip view; the web has only a hints strip). The

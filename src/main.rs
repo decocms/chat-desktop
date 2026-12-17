@@ -26,6 +26,8 @@ mod emoji_apple;
 mod files;
 mod fileview;
 mod folders;
+mod forward;
+mod forward_ui;
 mod groups;
 mod github;
 mod i18n;
@@ -797,6 +799,8 @@ struct App {
     /// "Deletar thread" and "Renomear thread" (thread_actions.rs): what is drawn before the room takes it, the
     /// notice's Desfazer, the title being edited.
     thread_acts: thread_actions::ThreadActs,
+    /// Picking messages to copy or forward, and a forward on its way to a composer (forward.rs).
+    forward: forward::Forward,
     room_id: Option<String>,
     room: Option<Room>,
     /// Whether each room's live connection was up when last seen (outbox.live_again fires on false → true).
@@ -1171,6 +1175,7 @@ impl App {
             folders: cache.folders,
             room_menu: room_menu::RoomMenuUi::new(),
             thread_acts: Default::default(),
+            forward: Default::default(),
             company: Default::default(),
             invites: invites::Invites::demo().unwrap_or_default(),
             relogin_hidden: false,
@@ -4093,6 +4098,7 @@ impl App {
         }
         // Esc with a file (or the doc) expanded closes it before anything else drawn this frame sees the key
         self.esc_expanded(&ctx);
+        self.forward_frame(&ctx);
         self.rail(ui, &p);
         // The room is a rounded card on the chrome colour, 7 px from the top and 6 from the right and bottom (web).
         let full = ui.available_rect_before_wrap();
@@ -6771,14 +6777,16 @@ impl App {
                                     } else if row_kind == RowKind::Notice {
                                         // a reminder, an issue or a deploy: one small line (web Message.svelte `compact`)
                                         ui.add_space(if new_day { ds::sp(3.0) } else { 0.0 });
-                                        self.notice_row(ui, row, notices::kind(m), row_w, p);
-                                        self.row_foot(ui, m.id, foot, Under::Text, row_w, p);
+                                        self.forward_shift(ui, m, row_w, |a, ui, w| {
+                                            a.notice_row(ui, row, notices::kind(m), w, p);
+                                            a.row_foot(ui, m.id, foot, Under::Text, w, p);
+                                        });
                                     } else {
                                         // a call's line, a presence line or a notice ends a run: the next message starts a
                                         // group (web: only a regular message continues one)
                                         let run = prev.is_some_and(|pm| continues(pm, m) && pm.tag.as_deref() != Some("call") && !notices::is_presence(pm) && notices::kind(pm) == notices::Kind::Regular);
                                         let lead = lead_of(new_day, run);
-                                        self.message_row(ui, &room, m, lead, foot, row_w, false, p);
+                                        self.forward_row(ui, &room, m, lead, foot, row_w, p);
                                     }
                                 })
                                 .inner
@@ -7491,7 +7499,7 @@ impl App {
         if bar_at.is_none() {
             self.drop_toolbar_popups(m.id);
         }
-        if (hovered || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) && m.id > 0 {
+        if (hovered || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) && m.id > 0 && self.forward.selection.is_none() {
             // the jump's highlight wins over the hover's grey while it shows
             if flash.is_none_or(|a| a < 0.05) {
                 ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
