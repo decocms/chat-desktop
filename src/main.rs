@@ -778,6 +778,8 @@ struct App {
     relogin_seen: bool,
     /// The guided onboarding after a login (onboarding.rs).
     onb: onboarding::Onboarding,
+    /// Claude Code / Codex on this computer: installed, logged in (local_agents.rs).
+    local: local_agents::Check,
     room_menu: room_menu::RoomMenuUi,
     room_id: Option<String>,
     room: Option<Room>,
@@ -1156,6 +1158,7 @@ impl App {
             invites: invites::Invites::demo().unwrap_or_default(),
             relogin_hidden: false,
             relogin_seen: false,
+            local: local_agents::Check::default(),
             onb: onboarding::Onboarding::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, onboarding::KEY)).unwrap_or_default()),
             signed_out,
             rail_ui: folders::RailUi::new(
@@ -5707,7 +5710,20 @@ impl App {
         let (status, dot) = agents::foot(data.as_ref(), &me, busy, p);
         // the agents' login refused (tray.rs): no Claude opens until a new login, whatever the room's list wants
         let out = self.relogin() != crate::tray_menu::Relogin::Fine && status == i18n::tr("Abrindo o Claude Code…");
-        let status = if out { i18n::tr("desconectado · entre de novo").to_string() } else { status };
+        // opening for good because the agent here was never logged in (paper cut 18): say so, and how
+        let lead_kind = listening.first().copied().or_else(|| rows.iter().find(|r| r.on)).map_or("claude", |a| a.via.as_str()).to_string();
+        if status == i18n::tr("Abrindo o Claude Code…") && self.local.get().is_none() {
+            self.local.refresh(ui.ctx());
+        }
+        let logged_out = !out && status == i18n::tr("Abrindo o Claude Code…") && self.local.of(&lead_kind).is_some_and(|l| l.here() == local_agents::Here::LoggedOut);
+        let out = out || logged_out;
+        let status = if logged_out {
+            agents::login_words(&lead_kind).0
+        } else if out {
+            i18n::tr("desconectado · entre de novo").to_string()
+        } else {
+            status
+        };
         if resp.hovered() {
             ui.painter().rect_filled(agent, radius::MD, p.sidebar_accent);
         }
@@ -5741,6 +5757,12 @@ impl App {
         } else {
             icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(agent.right() - 18.0, agent.center().y), Vec2::splat(16.0)), Icon::ChevronsUpDown, 16.0, p.muted_fg);
         }
+        let resp = if logged_out {
+            let cmd = crate::local_agents::login_command(&lead_kind);
+            resp.ds_tooltip(i18n::trf("Rode {cmd} no terminal para entrar.", &[("cmd", cmd)]))
+        } else {
+            resp
+        };
         let toggled = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
         // the Inbox: the box opens "Seus agents" (smart_inbox.rs), not the popover
         let smart = self.in_smart();

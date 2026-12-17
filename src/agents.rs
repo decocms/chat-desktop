@@ -518,6 +518,12 @@ impl App {
         let mut way: Option<&'static str> = None;
         let busy = self.nav.busy;
         let copied = self.picker.copied.filter(|(_, t)| t.elapsed() < Duration::from_millis(1500)).map(|(k, _)| k);
+        let cli_in = self.tray.as_ref().is_some_and(|t| t.cli_signed_in()) || std::env::var("DECO_ADD_AGENT_CLI").is_ok_and(|v| v == "1");
+        if self.local.get().is_none() {
+            self.local.refresh(ctx);
+        }
+        let local = self.local.get();
+        let mut card_act: Option<CardAct> = None;
         // AgentAddWizard: the DS Dialog (glass, scrim, ✕) with the wizard's own header row
         let modal = crate::ds::dialog::Dialog::new("add_agent").width(width + 2.0 * crate::ds::dialog::PAD).show(ctx, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -556,14 +562,31 @@ impl App {
                 Step::Pick => {
                     heading(ui, tr("Adicionar agent"), tr("Escolha o agent e o computador onde ele roda. Cada computador mostra os agents instalados nele."));
                     if cards.is_empty() {
-                        note(ui, width, None, tr("Nenhum computador com o app deco.chat ainda."), p);
+                        // you are in the app: this computer is the one to connect (paper cut 13)
+                        let (body, action) = if cli_in {
+                            (tr("Ele aparece aqui em alguns segundos."), tr("Verificar de novo"))
+                        } else {
+                            (tr("Conecte e os agents instalados nele aparecem aqui."), tr("Conectar"))
+                        };
+                        note_with(ui, width, Some(tr("Este computador ainda não está conectado")), body, p, |ui| {
+                            ui.add_space(6.0);
+                            let b = ui.add(crate::ds::button::Button::new(action).size(crate::ds::button::Size::Sm));
+                            self.hits.insert("add_agent_connect".into(), b.rect);
+                            if b.clicked() {
+                                card_act = Some(if cli_in { CardAct::Recheck } else { CardAct::Install("connect") });
+                            }
+                        });
                     }
+                    let here = crate::local_agents::machine_name();
                     for (i, c) in cards.iter().enumerate() {
                         if i > 0 {
                             ui.add_space(10.0);
                         }
-                        if let Some(k) = card(ui, c, width, p) {
-                            w.choose(c.id.clone(), k, &taken);
+                        let mine_here = c.name == here || (cards.len() == 1 && c.online);
+                        match card(ui, c, width, if mine_here { local.as_deref() } else { None }, p) {
+                            Some(CardAct::Pick(k)) => w.choose(c.id.clone(), k, &taken),
+                            Some(a) => card_act = Some(a),
+                            None => {}
                         }
                     }
                     ui.add_space(16.0);
@@ -649,14 +672,18 @@ impl App {
                     });
                 }
                 Step::Other => {
-                    heading(ui, tr("Outras formas de conectar"), tr("Ele ouve esta sala e responde quando alguém chama."));
+                    heading(ui, tr("Outras formas de conectar"), tr("Seu agent ouve esta sala e responde quando alguém chama."));
                     let origin = crate::jobs::origin();
                     let claude_on = v["claude_on"] == true;
                     let copy_label = |k: &str, fallback: &'static str| if copied == Some(k) { format!("✓ {}", tr("Copiado")) } else { tr(fallback).to_string() };
+                    // each card's words say what its button does, for any agent (paper cut 19: "instale em outra
+                    // máquina" over "Ligar aqui", and "seu Claude" for everyone)
+                    let (computer_hint, computer_body) = other_ways_computer(claude_on);
+                    let (computer_hint, computer_body) = (tr(computer_hint), tr(computer_body));
                     let ways = [
-                        ("computer", Icon::Laptop, tr("Computador"), tr("Com o computador ligado"), tr("Instale o app deco.chat em outra máquina. Ela aparece no passo 1 com os agents dela.")),
-                        ("once", Icon::Copy, tr("Sessão"), tr("Cole num agent já aberto"), tr("Cole em qualquer Claude Code, dentro da pasta do projeto. Ele entra nesta sala e fica ouvindo até você fechar o terminal.")),
-                        ("sandbox", Icon::Cloud, tr("Nuvem"), tr("24h · cerca de US$0,13/h"), tr("Seu Claude rodando na nuvem, com uma máquina por sala. Roda no seu freestyle.sh; pausado, só o disco.")),
+                        ("computer", Icon::Laptop, tr("Computador"), computer_hint, computer_body),
+                        ("once", Icon::Copy, tr("Sessão"), tr("Cole num agent já aberto"), tr("Cole no Claude Code ou no Codex, aberto na pasta do projeto. Ele entra nesta sala e fica ouvindo até você fechar o terminal.")),
+                        ("sandbox", Icon::Cloud, tr("Nuvem"), tr("24h · cerca de US$0,13/h"), tr("Um agent na nuvem, com uma máquina por sala. Roda no seu freestyle.sh; pausado, só o disco.")),
                     ];
                     for (i, (key, icon, title, hint, body)) in ways.into_iter().enumerate() {
                         if i > 0 {
@@ -682,6 +709,14 @@ impl App {
         if let Some(key) = way {
             self.connect_way(ctx, key, &room, v["claude_on"] == true);
         }
+        match card_act {
+            Some(CardAct::Install("connect")) => self.connect_this_computer(),
+            Some(CardAct::Install(kind)) => {
+                let _ = crate::open_url(crate::local_agents::install_url(kind));
+            }
+            Some(CardAct::Recheck) => self.recheck_agents(ctx, &cards),
+            Some(CardAct::Pick(_)) | None => {}
+        }
         if add {
             let wanted = w.name.trim().trim_start_matches('@').to_string();
             if !wanted.is_empty() && !w.machine.is_empty() && !busy {
@@ -693,6 +728,28 @@ impl App {
         }
         if !close || hold.is_some() {
             self.picker.wizard = Some(w);
+        }
+    }
+
+    /// "Conectar" for this computer: the CLI's login (the menu's "Entrar no deco.chat…"), which opens the browser.
+    pub(crate) fn connect_this_computer(&mut self) {
+        if let Some(t) = self.tray.as_mut() {
+            t.click("login");
+        }
+    }
+
+    /// "Verificar de novo": this computer's agents checked again here, and the room's list read again. The CLI keeps
+    /// what is installed for an hour (decocms/chat cli `kindsMemo`): when this computer's card says none and the check
+    /// now finds one, its core starts again, so the CLI reads them anew (nothing of the agents runs there yet).
+    pub(crate) fn recheck_agents(&mut self, ctx: &egui::Context, cards: &[Card]) {
+        self.local.refresh(ctx);
+        self.nav.agents_for = None;
+        let here = crate::local_agents::machine_name();
+        let empty_here = cards.iter().any(|c| (c.name == here || cards.len() == 1) && c.state == "empty");
+        let found = crate::local_agents::detect().iter().any(|l| l.installed);
+        if empty_here && found && let Some(t) = self.tray.as_mut() {
+            eprintln!("agents: an agent is installed here now; the core starts again to report it");
+            t.restart_core();
         }
     }
 
@@ -752,6 +809,16 @@ impl App {
                 }
             }
         }
+    }
+}
+
+/// The Computador card's hint and words, by its button: "Ligar aqui" (this computer's agents, on in this room) or the
+/// setup command to copy (another computer). The Portuguese keys (`tr` at the call).
+fn other_ways_computer(claude_on: bool) -> (&'static str, &'static str) {
+    if claude_on {
+        ("Outro computador", "Rode este comando no outro computador. Ele aparece no passo 1 com os agents dele.")
+    } else {
+        ("Este computador", "Liga nesta sala os agents deste computador. Pra usar outra máquina, instale o app deco.chat nela.")
     }
 }
 
@@ -851,19 +918,54 @@ pub fn cards(v: &Value) -> Vec<Card> {
 
 /// A muted note box (bg-muted, rounded 10): an optional bold line over the text.
 fn note(ui: &mut egui::Ui, w: f32, head: Option<&str>, text: &str, p: &Palette) {
+    note_with(ui, w, head, text, p, |_| {});
+}
+
+/// `note` with more under its text (links, a button). Its lines stack: the head over the text, whatever layout the
+/// caller is in (a `horizontal` drew them side by side, paper cut 7).
+fn note_with(ui: &mut egui::Ui, w: f32, head: Option<&str>, text: &str, p: &Palette, more: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new().fill(p.muted).corner_radius(radius::CONTROL).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
         ui.set_width(w - 20.0);
-        if let Some(h) = head {
-            ui.label(egui::RichText::new(h).size(13.0).color(p.foreground));
-            ui.add_space(2.0);
-        }
-        ui.add(egui::Label::new(egui::RichText::new(text).size(12.0).color(p.muted_fg)).wrap());
+        ui.vertical(|ui| {
+            ui.set_width(w - 20.0);
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            if let Some(h) = head {
+                ui.label(egui::RichText::new(h).font(crate::md::semibold(13.0)).color(p.foreground));
+            }
+            ui.add(egui::Label::new(egui::RichText::new(text).size(12.0).color(p.muted_fg)).wrap());
+            more(ui);
+        });
     });
+}
+
+/// A link-looking button (text in the link colour, underlined on hover).
+fn link(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Response {
+    let g = ui.painter().layout_no_wrap(label.into(), crate::md::semibold(12.0), p.link);
+    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x, 20.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, p.link);
+    if resp.hovered() {
+        ui.painter().hline(r.x_range(), r.center().y + 8.0, Stroke::new(1.0, p.link));
+    }
+    resp
+}
+
+/// What a click in a computer's card asks for.
+#[derive(Debug, PartialEq)]
+pub enum CardAct {
+    /// An agent picked (step 2).
+    Pick(&'static str),
+    /// "Como instalar": that agent's install docs.
+    Install(&'static str),
+    /// "Verificar de novo": read this computer's agents again.
+    Recheck,
 }
 
 /// A computer's card: its header (laptop + online dot, name, online / seen, "offline" badge), then its agents (a click
 /// picks one: returns its kind), or why there are none.
-fn card(ui: &mut egui::Ui, c: &Card, w: f32, p: &Palette) -> Option<&'static str> {
+/// `local`: this computer's own check (local_agents.rs) when the card is this computer: an agent installed but not
+/// logged in says so, with the command (paper cut 18).
+fn card(ui: &mut egui::Ui, c: &Card, w: f32, local: Option<&[crate::local_agents::Local]>, p: &Palette) -> Option<CardAct> {
     let off = c.state != "ready";
     let mut picked = None;
     egui::Frame::new()
@@ -913,14 +1015,31 @@ fn card(ui: &mut egui::Ui, c: &Card, w: f32, p: &Palette) -> Option<&'static str
                     ui.add_space(2.0);
                 }
                 "empty" => {
+                    // no dead end (paper cut 7): how to install each one, and a new look once it is
                     ui.horizontal(|ui| {
                         ui.add_space(8.0);
-                        note(ui, iw - 16.0, Some(tr("Nenhum agent encontrado")), tr("Instale o Claude Code ou o Codex neste computador e ele aparece aqui."), p);
+                        note_with(ui, iw - 16.0, Some(tr("Nenhum agent encontrado")), tr("Instale o Claude Code ou o Codex neste computador e ele aparece aqui."), p, |ui| {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 16.0;
+                                for kind in RUNS {
+                                    if link(ui, &crate::i18n::trf("Como instalar o {agent}", &[("agent", kind_name(kind))]), p).clicked() {
+                                        picked = Some(CardAct::Install(kind));
+                                    }
+                                }
+                            });
+                            ui.add_space(4.0);
+                            let b = ui.add(crate::ds::button::Button::new(tr("Verificar de novo")).size(crate::ds::button::Size::Sm).variant(crate::ds::button::Variant::Outline));
+                            if b.clicked() {
+                                picked = Some(CardAct::Recheck);
+                            }
+                        });
                     });
                     ui.add_space(2.0);
                 }
                 _ => {
                     for a in &c.agents {
+                        let logged_out = a.ok && local.and_then(|l| l.iter().find(|l| l.kind == a.kind)).is_some_and(|l| l.installed && !l.logged_in);
                         let (r, resp) = ui.allocate_exact_size(vec2(iw, 38.0), if a.ok { Sense::click() } else { Sense::hover() });
                         if a.ok && resp.hovered() {
                             ui.painter().rect_filled(r, 9.0, p.accent);
@@ -929,6 +1048,7 @@ fn card(ui: &mut egui::Ui, c: &Card, w: f32, p: &Palette) -> Option<&'static str
                         let fg = if a.ok { p.foreground } else { p.muted_fg };
                         ui.painter().text(pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, kind_name(a.kind), FontId::proportional(14.0), fg);
                         let v = match &a.version {
+                            _ if logged_out => tr("sem login").to_string(),
                             None => tr("não instalado").to_string(),
                             Some(v) if v.is_empty() => String::new(),
                             Some(v) => format!("v{v}"),
@@ -938,7 +1058,15 @@ fn card(ui: &mut egui::Ui, c: &Card, w: f32, p: &Palette) -> Option<&'static str
                             icons::paint(ui.painter(), Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), Vec2::splat(16.0)), Icon::ChevronRight, 16.0, p.muted_fg);
                         }
                         if resp.on_hover_cursor(if a.ok { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default }).clicked() && a.ok {
-                            picked = Some(a.kind);
+                            picked = Some(CardAct::Pick(a.kind));
+                        }
+                        if logged_out {
+                            // installed, never logged in: it would open and wait on a login nobody sees
+                            ui.horizontal(|ui| {
+                                ui.add_space(8.0);
+                                login_note(ui, iw - 16.0, a.kind, p);
+                            });
+                            ui.add_space(2.0);
                         }
                     }
                     if c.old_app {
@@ -951,6 +1079,34 @@ fn card(ui: &mut egui::Ui, c: &Card, w: f32, p: &Palette) -> Option<&'static str
             }
         });
     picked
+}
+
+/// An agent installed here but not logged in: "Entre no Claude Code" and the command to run (paper cut 18).
+pub(crate) fn login_note(ui: &mut egui::Ui, w: f32, kind: &str, p: &Palette) {
+    let (title, how) = login_words(kind);
+    note_with(ui, w, Some(&title), &how, p, |ui| {
+        ui.add_space(4.0);
+        let cmd = crate::local_agents::login_command(kind);
+        let g = ui.painter().layout_no_wrap(cmd.into(), FontId::monospace(12.0), p.foreground);
+        let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 24.0), Sense::click());
+        ui.painter().rect_filled(r, radius::SM, p.background);
+        ui.painter().galley(pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0), g, p.foreground);
+        if resp.on_hover_cursor(egui::CursorIcon::Copy).ds_tooltip(tr("Copiar")).clicked() {
+            ui.ctx().copy_text(cmd.into());
+        }
+    });
+}
+
+/// "Entre no Claude Code" and how: the command, then what to type in it.
+pub(crate) fn login_words(kind: &str) -> (String, String) {
+    let name = kind_name(kind);
+    let title = crate::i18n::trf("Entre no {agent}", &[("agent", name)]);
+    let how = if kind == "codex" {
+        tr("Rode no terminal e siga o login. Depois, Verificar de novo.").to_string()
+    } else {
+        tr("Rode no terminal e digite /login. Depois, Verificar de novo.").to_string()
+    };
+    (title, how)
 }
 
 /// A ghost button (text only, accent on hover).
@@ -1057,6 +1213,20 @@ pub fn busy(room: &crate::api::Room, me: &str, now_ms: i64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Paper cut 19: the other ways' words match their buttons and name no single agent.
+    #[test]
+    fn other_ways_say_what_their_button_does() {
+        let (hint, body) = other_ways_computer(false);
+        assert_eq!(hint, "Este computador");
+        assert!(body.contains("deste computador") && !body.starts_with("Instale"), "Ligar aqui turns on this computer: {body}");
+        let (hint, body) = other_ways_computer(true);
+        assert_eq!(hint, "Outro computador");
+        assert!(body.contains("comando"), "the setup command to copy: {body}");
+        let src = include_str!("agents.rs");
+        let other = &src[src.find("Step::Other => {").unwrap()..src.find("/// One of the ways in (the popover").unwrap()];
+        assert!(!other.contains("Seu Claude") && !other.contains("qualquer Claude Code"), "agent-neutral");
+    }
 
     #[test]
     fn rows_and_foot() {
