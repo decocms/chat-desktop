@@ -8439,7 +8439,7 @@ impl App {
                         }
                         Some(AccessAct::Home) => self.go_home(false),
                         Some(AccessAct::Browser) => {
-                            let _ = open_url(&format!("{}/b/{id}", jobs::origin()));
+                            let _ = open_url(&thread_menu::in_browser(&thread_menu::thread_link(&jobs::origin(), id, "")));
                         }
                         None => {}
                     },
