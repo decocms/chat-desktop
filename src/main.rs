@@ -8095,6 +8095,12 @@ fn quote_line(ui: &mut egui::Ui, room: &Room, q: Option<&serde_json::Value>, bar
             painter.text(tile.center(), egui::Align2::CENTER_CENTER, "✦", FontId::proportional(8.0), Color32::WHITE);
         }
         rows::Face::Bot(b) => paint_bot(ui, tile, &room.room_id, &b, p),
+        rows::Face::Agent(kind) => {
+            // the agent's own tile (web Avatar kind "agent", 2xs), as its row's: never its person's face
+            let (glyph, bg, fg) = theme::agent_glyph(&kind, p);
+            painter.rect_filled(tile, 4.0, bg);
+            painter.text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(9.0), fg);
+        }
         rows::Face::Person(email) => {
             avatar::paint(ui.ctx(), painter, tile, &email);
         }
