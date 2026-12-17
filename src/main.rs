@@ -32,6 +32,7 @@ mod github;
 mod i18n;
 mod icons;
 mod inbox;
+mod invite_dialog;
 mod invites;
 mod jobs;
 mod jump;
