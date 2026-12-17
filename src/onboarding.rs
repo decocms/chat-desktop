@@ -688,7 +688,7 @@ impl App {
             // no name yet: it is confirmed on this step
             heading(ui, tr("Antes de começar"), p);
             ui.add_space(10.0);
-            para(ui, tr("Aqui você trabalha com seu time e com os agents. Cada projeto ganha uma sala, e seu Claude trabalha nela com você."), p);
+            para(ui, tr("Aqui você trabalha com seu time e com os agents. Cada projeto ganha uma sala, e seu agent trabalha nela com você."), p);
             ui.add_space(16.0);
             for (icon, line) in [
                 (Icon::MessageCircle, tr("Cada sala tem conversa, doc e tarefas")),
@@ -889,16 +889,16 @@ impl App {
             // "Pular por agora": small, grey, on the right
             if !online {
                 ui.add_space(6.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let g = ui.painter().layout_no_wrap(tr("Pular por agora").into(), ds::meta(), p.muted_fg);
-                    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 24.0), Sense::click());
-                    let c = if resp.hovered() { p.foreground } else { p.muted_fg };
-                    ui.painter().galley(pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0), g, c);
-                    self.hits.insert("onb_agent_skip".into(), r);
-                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        todo = Some(AgentTodo::Skip);
-                    }
-                });
+                let (line, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+                let g = ui.painter().layout_no_wrap(tr("Pular por agora").into(), ds::meta(), p.muted_fg);
+                let r = Rect::from_min_max(pos2(line.right() - g.size().x - 16.0, line.top()), line.max);
+                let resp = ui.interact(r, Id::new("onb_agent_skip"), Sense::click());
+                let c = if resp.hovered() { p.foreground } else { p.muted_fg };
+                ui.painter().galley(pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0), g, c);
+                self.hits.insert("onb_agent_skip".into(), r);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    todo = Some(AgentTodo::Skip);
+                }
             }
             if let (Some(kind), Some(state)) = (pick, &state) {
                 ui.add_space(if online { 16.0 } else { 6.0 });
@@ -1153,9 +1153,10 @@ fn agent_status(ui: &mut egui::Ui, kind: &'static str, state: &AgentState, late:
     let name = crate::agents::kind_name(kind);
     let mut todo = None;
     let w = ui.available_width();
-    egui::Frame::new().fill(p.muted).corner_radius(ds::radius::LG).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
-        ui.set_width(w - 28.0);
+    egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(ds::radius::LG).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+        ui.set_width(w - 30.0);
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        let w = w - 2.0;
         let (dot, line, sub): (Color32, String, Option<String>) = match state {
             AgentState::Online(n) => (p.brand, tr("Online").to_string(), Some(format!("@{n}"))),
             AgentState::Connecting => (p.warning, tr("Conectando…").to_string(), Some(tr("Se o navegador abrir, clique em Permitir.").to_string())),

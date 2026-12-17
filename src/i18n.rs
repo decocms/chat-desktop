@@ -1114,6 +1114,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Ex.: Lançamento do site, com a bia@empresa.com", "E.g. Site launch, with bia@company.com"),
     ("Passo {n} de {total}", "Step {n} of {total}"),
     ("Aqui você vê se seu agent está online. Clique pra ligar ou desligar ele nesta sala.", "Here you see whether your agent is online. Click to turn it on or off in this room."),
+    ("Aqui você trabalha com seu time e com os agents. Cada projeto ganha uma sala, e seu agent trabalha nela com você.", "Here you work with your team and the agents. Each project gets a room, and your agent works in it with you."),
     // END onboarding paper cuts
 ];
 

@@ -503,7 +503,11 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(&why).font(FontId::monospace(12.0)).color(p.muted_fg)).wrap());
                     });
                 }
-                dialog::footer(ui, |ui| (button(ui, tr("Tentar de novo"), true, p).clicked(), button(ui, tr("Sair"), false, p).clicked()))
+                dialog::footer(ui, |ui| {
+                    let again = button(ui, tr("Tentar de novo"), true, p);
+                    self.hits.insert("core_retry".into(), again.rect);
+                    (again.clicked(), button(ui, tr("Sair"), false, p).clicked())
+                })
             });
         self.hits.insert("core_failed".into(), shown.rect);
         let (again, quit) = shown.inner;
