@@ -12,6 +12,8 @@ pub mod input;
 pub mod menu;
 pub mod motion;
 pub mod popover;
+pub mod select;
+pub mod switch;
 pub mod tokens;
 pub mod tooltip;
 

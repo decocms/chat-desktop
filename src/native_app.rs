@@ -16,10 +16,11 @@
 //!   Table columns with `align`/`sub`/`format` and `children` tree rows (docs/card-charts.md §3).
 
 use crate::chart::{self, Chart, Kind};
-use crate::ds::button::{Button as DsButton, Variant};
+use crate::ds::button::{Button as DsButton, Size, Variant};
+use crate::ds::input::Input;
 use crate::ds::radius;
 use crate::icons::Icon;
-use crate::md::semibold;
+use crate::md::{CELL_MIN, CELL_WORD_MAX, column_widths, longest_word, semibold};
 use crate::theme::Palette;
 use crate::ds::tooltip::{DsTooltip, Tip};
 use egui::{Align, Color32, Frame, Layout, Margin, RichText, Stroke, Ui, vec2};
@@ -45,6 +46,8 @@ pub struct Call {
 
 pub struct NativeApp {
     pub title: String,
+    /// This app's own number: two cards with the same spec don't share a field's focus or an open menu.
+    uid: u64,
     spec: Value,
     state: Value,
     /// The first callTool or the `$file` came back (the screenshot hook waits for it).
@@ -102,8 +105,13 @@ fn ago(iso: &str) -> Option<String> {
     })
 }
 
+static UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[derive(Clone, Copy)]
 struct Scope<'a> {
+    /// The app's `uid`, and its root card's title (a table in full screen is titled with it).
+    app: u64,
+    title: &'a str,
     state: &'a Value,
     item: Option<(&'a str, &'a Value)>,
     /// Drawn as a message card (web CardView), not as an app.
@@ -133,6 +141,9 @@ pub struct CardOut {
     pub answer_rect: Option<egui::Rect>,
     /// The last setState button drawn (the bench's `card_set_state` target).
     pub set_rect: Option<egui::Rect>,
+    /// The last Select and the last "Abrir em tela cheia" drawn (probe targets).
+    pub select_rect: Option<egui::Rect>,
+    pub full_rect: Option<egui::Rect>,
 }
 
 fn truthy(v: &Value) -> bool {
@@ -177,6 +188,11 @@ fn set(root: &mut Value, ptr: &str, v: Value) {
 }
 
 impl Scope<'_> {
+    /// The egui id of this app's element `el` (a field's focus, an open menu).
+    fn id(&self, el: &str) -> egui::Id {
+        egui::Id::new(("native", self.app, el))
+    }
+
     fn template(&self, s: &str) -> String {
         let mut out = String::new();
         let mut rest = s;
@@ -287,6 +303,7 @@ impl NativeApp {
         });
         let mut app = NativeApp {
             title: spec["title"].as_str().unwrap_or(name).to_string(),
+            uid: UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             state,
             spec,
             loaded: false,
@@ -354,7 +371,7 @@ impl NativeApp {
     }
 
     fn scope(&self) -> Scope<'_> {
-        Scope { state: &self.state, item: None, card: None }
+        Scope { app: self.uid, title: "", state: &self.state, item: None, card: None }
     }
 
     fn run(&mut self, el: &str, action: &Value) -> Option<Call> {
@@ -408,6 +425,8 @@ impl NativeApp {
         let mut out = Out::default();
         let root = self.spec["root"].as_str().unwrap_or("");
         let sc = Scope { card: cx, ..self.scope() };
+        let title = text(&sc.resolve(&self.spec["elements"][root]["props"]["title"]));
+        let sc = Scope { title: &title, ..sc };
         ui.scope(|ui| {
             ui.spacing_mut().button_padding = vec2(12.0, 6.0);
             draw(ui, &self.spec["elements"], root, sc, p, 0, &mut out)
@@ -450,16 +469,11 @@ fn label(ui: &mut Ui, t: &str, p: &Palette) {
     }
 }
 
-/// A label over a muted, rounded input box (the top bar's search look).
-fn field_box(ui: &mut Ui, title: &str, p: &Palette, add: impl FnOnce(&mut Ui)) {
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 4.0;
-        label(ui, title, p);
-        Frame::new().fill(p.muted).corner_radius(radius::CONTROL).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
-            ui.set_min_height(24.0);
-            add(ui)
-        });
-    });
+/// A form field (web CardView): its Label (14 px, 500), 6 px, and the control.
+fn field_label(ui: &mut Ui, title: &str) {
+    if !title.is_empty() {
+        crate::ds::input::label_gap(ui, title, 6.0);
+    }
 }
 
 fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, out: &mut Out) {
@@ -619,7 +633,7 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
                 }
             });
         }
-        "Table" => table(ui, &props, sc, p),
+        "Table" => table(ui, &props, sc, p, out),
         "Divider" => {
             ui.separator();
         }
@@ -663,39 +677,34 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             let cur = sc.state.pointer(&bind).cloned().unwrap_or_default();
             let opts = props["options"].as_array().cloned().unwrap_or_default();
             let shown = opts.iter().find(|o| o["value"] == cur).map_or(text(&cur), |o| text(&o["label"]));
-            field_box(ui, &s("label"), p, |ui| {
-                egui::ComboBox::from_id_salt(("native", id))
-                    .selected_text(shown)
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        for o in &opts {
-                            if ui.selectable_label(o["value"] == cur, text(&o["label"])).clicked() {
-                                out.writes.push((bind.clone(), o["value"].clone()));
-                            }
-                        }
-                    });
+            let labels: Vec<String> = opts.iter().map(|o| text(&o["label"])).collect();
+            let at = opts.iter().position(|o| o["value"] == cur);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                field_label(ui, &s("label"));
+                let at_rect = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), crate::ds::input::Size::Sm.height()));
+                out.card.select_rect = Some(at_rect);
+                if let Some(i) = crate::ds::select::select(ui, sc.id(id), &shown, &labels, at) {
+                    out.writes.push((bind, opts[i]["value"].clone()));
+                }
             });
         }
         "TextInput" => {
             let bind = s("bind");
             let mut v = text(&sc.state.pointer(&bind).cloned().unwrap_or_default());
-            field_box(ui, &s("label"), p, |ui| {
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut v)
-                        .id(egui::Id::new(("native", id)))
-                        .hint_text(s("placeholder"))
-                        .frame(Frame::NONE)
-                        .desired_width(f32::INFINITY),
-                );
-                if r.changed() {
-                    out.writes.push((bind.clone(), json!(v)));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                field_label(ui, &s("label"));
+                let r = Input::new(&mut v).size(crate::ds::input::Size::Sm).id(sc.id(id)).hint(s("placeholder")).show(ui);
+                if r.response.changed() {
+                    out.writes.push((bind, json!(v)));
                 }
             });
         }
         "Toggle" => {
             let bind = s("bind");
             let mut on = truthy(&sc.state.pointer(&bind).cloned().unwrap_or_default());
-            if ui.checkbox(&mut on, s("label")).changed() {
+            if crate::ds::switch::switch(ui, &mut on, &s("label")).changed() {
                 out.writes.push((bind, json!(on)));
             }
         }
@@ -797,6 +806,7 @@ pub fn answered_pill(label: impl Into<String>, picked: bool, p: &Palette) -> DsB
     if picked { b.variant(Variant::Default).leading(Icon::Check) } else { b.color(p.muted_fg) }
 }
 
+#[derive(Clone)]
 struct Cell {
     text: String,
     sub: String,
@@ -824,77 +834,113 @@ fn cell(r: &Value, c: &Value, p: &Palette) -> Cell {
     Cell { text, sub, color, italic }
 }
 
-/// A message card's table as the web's CardTable: every cell bordered, the header row muted and semibold, text wraps
-/// (12 × 8 padding). Column widths follow each column's longest text (web table auto layout), at least 48 pt.
-/// ponytail: no "Abrir em tela cheia" dialog; the table is always inline.
-fn card_table(ui: &mut Ui, heads: &[String], rows: &[(bool, Vec<Cell>)], p: &Palette) {
-    let n = heads.len().max(rows.iter().map(|r| r.1.len()).max().unwrap_or(0)).max(1);
-    let total = ui.available_width();
-    let longest: Vec<f32> = (0..n)
-        .map(|i| {
-            let body = rows.iter().filter_map(|r| r.1.get(i)).map(|c| c.text.chars().count()).max().unwrap_or(0);
-            (heads.get(i).map_or(0, |h| h.chars().count()).max(body) as f32).clamp(4.0, 40.0)
-        })
-        .collect();
-    // a column is never narrower than its longest word (the web breaks lines between words), measured in its font
-    let words: Vec<f32> = (0..n)
-        .map(|i| {
-            let head = heads.get(i).into_iter().flat_map(|t| t.split_whitespace()).map(|w| (w, semibold(14.0)));
-            let body = rows.iter().filter_map(|r| r.1.get(i)).flat_map(|c| c.text.split_whitespace()).map(|w| (w, egui::FontId::proportional(14.0)));
-            head.chain(body).map(|(w, f)| ui.painter().layout_no_wrap(w.into(), f, p.foreground).size().x).fold(0.0, f32::max) + 26.0
-        })
-        .collect();
-    let word = |i: usize| words[i];
-    let sum: f32 = longest.iter().sum();
-    let widths: Vec<f32> = longest.iter().enumerate().map(|(i, l)| (total * l / sum).max(word(i)).max(48.0)).collect();
-    // ponytail: wider than the card when the words don't fit; scroll when real tables need it
-    let over = widths.iter().sum::<f32>() - total;
-    let widths: Vec<f32> = if over > 0.0 {
-        let slack: f32 = widths.iter().enumerate().map(|(i, w)| w - word(i).max(48.0)).sum();
-        widths.iter().enumerate().map(|(i, w)| w - (w - word(i).max(48.0)) * (over / slack.max(1.0)).min(1.0)).collect()
-    } else {
-        widths
+/// A card's table as it is drawn, kept for "Abrir em tela cheia".
+#[derive(Clone)]
+struct CardTable {
+    title: String,
+    heads: Vec<String>,
+    rows: Vec<Vec<Cell>>,
+}
+
+fn full_table_id() -> egui::Id {
+    egui::Id::new("card_table_full")
+}
+
+/// A message card's table (web CardTable): "Abrir em tela cheia" 8 px over the table. Returns the button's rect.
+fn card_table(ui: &mut Ui, t: CardTable, p: &Palette) -> egui::Rect {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 8.0;
+        let b = DsButton::new(crate::i18n::tr("Abrir em tela cheia")).variant(Variant::Outline).size(Size::Sm).leading(Icon::Expand);
+        let r = ui.add(b);
+        if r.clicked() {
+            ui.ctx().data_mut(|d| d.insert_temp(full_table_id(), std::sync::Arc::new(t.clone())));
+        }
+        bordered_table(ui, &t, p);
+        r.rect
+    })
+    .inner
+}
+
+/// The table opened with "Abrir em tela cheia": the window less 8 px, titled with its card's title. Drawn with the
+/// app's overlays, so a message that scrolls away under it doesn't take it along.
+pub fn full_table(ctx: &egui::Context, p: &Palette) {
+    let Some(t) = ctx.data(|d| d.get_temp::<std::sync::Arc<CardTable>>(full_table_id())) else { return };
+    let title = if t.title.is_empty() { crate::i18n::tr("Tabela").to_string() } else { t.title.clone() };
+    let d = crate::ds::dialog::Dialog::new("card_table_dialog").title(title).fill(8.0).show(ctx, |ui| {
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| bordered_table(ui, &t, p));
+    });
+    if d.close {
+        ctx.data_mut(|d| d.remove::<std::sync::Arc<CardTable>>(full_table_id()));
+    }
+}
+
+/// `border-collapse text-sm`: cells `border px-3 py-2 align-top` on 20 px lines, so a one-line row takes 37 px with its
+/// share of the lines; the header row muted and semibold. Columns sized as a browser does (md::column_widths); a table
+/// whose words don't fit scrolls sideways.
+fn bordered_table(ui: &mut Ui, t: &CardTable, p: &Palette) {
+    let n = t.heads.len().max(t.rows.iter().map(Vec::len).max().unwrap_or(0)).max(1);
+    let (pad_x, pad_y, lh): (f32, f32, f32) = (12.5, 8.5, 20.0);
+    let avail = ui.available_width() - 1.0;
+    let job = |text: &str, head: bool, color: Option<Color32>, wrap: f32| {
+        let font_id = if head { semibold(14.0) } else { egui::FontId::proportional(14.0) };
+        let mut j = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat { font_id, color: color.unwrap_or(p.foreground), line_height: Some(lh), ..Default::default() });
+        j.wrap.max_width = wrap;
+        j
     };
-    let line = Stroke::new(1.0, p.border);
-    let row = |ui: &mut Ui, cells: Vec<(String, Option<Color32>)>, head: bool| {
-        let top = ui.cursor().min;
-        // each cell sized by its own wrapped text; the row is as tall as the tallest
-        let galleys: Vec<_> = widths
+    let mut rows: Vec<(bool, Vec<(&str, Option<Color32>)>)> = vec![];
+    if !t.heads.is_empty() {
+        rows.push((true, t.heads.iter().map(|h| (h.as_str(), None)).collect()));
+    }
+    rows.extend(t.rows.iter().map(|r| (false, r.iter().map(|c| (c.text.as_str(), c.color)).collect())));
+    // each column's (longest word, one-line width), its padding included; +1: egui wraps a row a hair over its width
+    let (mut mins, mut maxs) = (vec![2.0 * pad_x + 1.0; n], vec![2.0 * pad_x + 1.0; n]);
+    for (head, cells) in &rows {
+        for (i, (text, _)) in cells.iter().enumerate() {
+            let g = ui.painter().layout_job(job(text, *head, None, f32::INFINITY));
+            let word = longest_word(g.rows.iter().flat_map(|r| r.row.glyphs.iter().map(|g| (g.chr, g.pos.x, g.advance_width))));
+            let line = g.size().x;
+            mins[i] = mins[i].max(word.min(CELL_WORD_MAX).max(line.min(CELL_MIN)) + 2.0 * pad_x + 1.0);
+            maxs[i] = maxs[i].max(line + 2.0 * pad_x + 1.0);
+        }
+    }
+    let widths = column_widths(&mins, &maxs, avail);
+    let total: f32 = widths.iter().sum();
+    let draw = |ui: &mut Ui| {
+        let laid: Vec<(bool, f32, Vec<_>)> = rows
             .iter()
-            .enumerate()
-            .map(|(i, w)| {
-                let (t, c) = cells.get(i).cloned().unwrap_or_default();
-                let font = if head { semibold(14.0) } else { egui::FontId::proportional(14.0) };
-                ui.painter().layout(t, font, c.unwrap_or(p.foreground), w - 24.0)
+            .map(|(head, cells)| {
+                let galleys: Vec<_> = cells.iter().zip(&widths).map(|((text, color), w)| ui.painter().layout_job(job(text, *head, *color, w - 2.0 * pad_x))).collect();
+                (*head, galleys.iter().map(|g| g.size().y).fold(lh, f32::max) + 2.0 * pad_y, galleys)
             })
             .collect();
-        let h = galleys.iter().map(|g| g.size().y).fold(0.0, f32::max) + 16.0;
-        let r = egui::Rect::from_min_size(top, vec2(widths.iter().sum(), h));
-        ui.allocate_rect(r, egui::Sense::hover());
-        if head {
-            ui.painter().rect_filled(r, 0.0, p.muted);
-        }
-        let mut x = top.x;
-        for (g, w) in galleys.into_iter().zip(&widths) {
-            ui.painter().galley(egui::pos2(x + 12.0, top.y + 8.0), g, p.foreground);
-            ui.painter().rect_stroke(egui::Rect::from_min_size(egui::pos2(x, top.y), vec2(*w, h)), 0.0, line, egui::StrokeKind::Middle);
-            x += w;
+        let (rect, _) = ui.allocate_exact_size(vec2(total + 1.0, laid.iter().map(|r| r.1).sum::<f32>() + 1.0), egui::Sense::hover());
+        let line = Stroke::new(1.0, p.border);
+        let mut y = rect.top() + 0.5;
+        for (head, h, galleys) in laid {
+            let mut x = rect.left() + 0.5;
+            let mut galleys = galleys.into_iter();
+            for w in &widths {
+                let cell = egui::Rect::from_min_size(egui::pos2(x, y), vec2(*w, h));
+                ui.painter().rect(cell, 0.0, if head { p.muted } else { Color32::TRANSPARENT }, line, egui::StrokeKind::Middle);
+                if let Some(g) = galleys.next() {
+                    let at = egui::pos2(x + pad_x, y + pad_y + crate::ds::half_leading(&g));
+                    ui.painter().galley(at, g, p.foreground);
+                }
+                x += w;
+            }
+            y += h;
         }
     };
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        if !heads.is_empty() {
-            row(ui, heads.iter().map(|h| (h.clone(), None)).collect(), true);
-        }
-        for (_, r) in rows.iter().take(MAX_ROWS) {
-            row(ui, r.iter().map(|c| (c.text.clone(), c.color)).collect(), false);
-        }
-    });
+    if total <= avail + 0.5 {
+        draw(ui);
+    } else {
+        egui::ScrollArea::horizontal().id_salt("card_table").show(ui, draw);
+    }
 }
 
 /// The card's `headers`+`rows` (lists of text), or `columns`+`rows` of objects filtered by `where`.
 /// A row with a `children` list is a branch: drawn bold on a muted band, its children under it.
-fn table(ui: &mut Ui, props: &Value, sc: Scope, p: &Palette) {
+fn table(ui: &mut Ui, props: &Value, sc: Scope, p: &Palette, out: &mut Out) {
     let cols = props["columns"].as_array().cloned().unwrap_or_default();
     let rows = props["rows"].as_array().cloned().unwrap_or_default();
     let plain = |t: String| Cell { text: t, sub: String::new(), color: None, italic: false };
@@ -914,7 +960,9 @@ fn table(ui: &mut Ui, props: &Value, sc: Scope, p: &Palette) {
         (heads.map(|h| text(h.get("label").unwrap_or(h))).collect(), body.collect())
     };
     if sc.card.is_some() {
-        return card_table(ui, &heads, &cells, p);
+        let rows = cells.into_iter().take(MAX_ROWS).map(|r| r.1).collect();
+        out.card.full_rect = Some(card_table(ui, CardTable { title: sc.title.to_string(), heads, rows }, p));
+        return;
     }
     let gap = 8.0;
     let total = ui.available_width();
@@ -980,7 +1028,7 @@ mod tests {
     #[test]
     fn bindings() {
         let state = json!({"q": "ab", "n": 0, "rooms": [{"t": "Abc", "new": 2}, {"t": "xyz", "new": 0}], "f": "novas"});
-        let sc = Scope { state: &state, item: None, card: None };
+        let sc = Scope { app: 0, title: "", state: &state, item: None, card: None };
         assert_eq!(sc.resolve(&json!({"$state": "/q"})), json!("ab"));
         assert_eq!(sc.resolve(&json!({"$state": "/missing"})), Value::Null);
         assert_eq!(sc.resolve(&json!({"a": ["${/q}-${/n}", "${/nope}!"]})), json!({"a": ["ab-0", "!"]}));
@@ -991,14 +1039,14 @@ mod tests {
         assert_eq!(sc.resolve(&json!({"$count": "/rooms", "where": rule})), json!(1));
 
         let it = json!({"title": "Sala", "n": 3});
-        let si = Scope { state: &state, item: Some(("item", &it)), card: None };
+        let si = Scope { item: Some(("item", &it)), ..sc };
         assert_eq!(si.resolve(&json!("${item.title} (${item.n}) ${/q}")), json!("Sala (3) ab"));
         assert_eq!(si.resolve(&json!({"$item": "n"})), json!(3));
         assert_eq!(sc.resolve(&json!({"$item": "n"})), Value::Null);
 
         // a pointer with a template (the period switch of apps/gastos.json)
         let per = json!({"period": "7d", "periods": {"7d": {"sub": "sete"}}});
-        assert_eq!(Scope { state: &per, item: None, card: None }.resolve(&json!({"$state": "/periods/${/period}/sub"})), json!("sete"));
+        assert_eq!(Scope { state: &per, ..sc }.resolve(&json!({"$state": "/periods/${/period}/sub"})), json!("sete"));
 
         assert!(sc.cond(&json!({"$state": "/q"})));
         assert!(!sc.cond(&json!({"$state": "/n"})));
@@ -1169,6 +1217,76 @@ mod tests {
         for bad in ["{\"type\":", "[1,2]", r#"{"type":"nope"}"#, r#"{"root":"t","elements":{"t":{"type":"Table"}}}"#] {
             assert!(doc_card(bad).is_none(), "{bad}");
         }
+    }
+
+    /// The table card's controls are the web's (Select, Input, Switch): the menu chooses, the switch flips, both filter.
+    #[test]
+    fn a_cards_form_works() {
+        let stored: Value = serde_json::from_str(include_str!("../bench/cards.stored.json")).unwrap();
+        let ctx = ctx();
+        let mut app = NativeApp::from_card(&stored["table"]);
+        let cx = CardCx { actionable: false, picked: None };
+        let click = |pos: egui::Pos2| {
+            let b = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            vec![egui::Event::PointerMoved(pos), b(true), b(false)]
+        };
+        let at = |t: &[(String, egui::Rect)], s: &str| t.iter().find(|(x, _)| x == s).unwrap_or_else(|| panic!("{s} not drawn")).1;
+        frame(&ctx, &mut app, cx, vec![]);
+        let (t, out) = frame(&ctx, &mut app, cx, vec![]);
+        let field = out.select_rect.unwrap();
+        assert_eq!(field.height(), 32.0);
+        // a label is the app's 14 px body in the text's color, 6 px over its field
+        let label = at(&t, "Ramo");
+        assert!((field.top() - label.center().y - 13.0).abs() < 1.0, "{label:?} over {field:?}");
+        frame(&ctx, &mut app, cx, click(field.center()));
+        frame(&ctx, &mut app, cx, vec![]);
+        let (t, _) = frame(&ctx, &mut app, cx, vec![]);
+        let option = t.iter().rfind(|(x, _)| x == "Modelos").unwrap().1;
+        frame(&ctx, &mut app, cx, click(option.center()));
+        assert_eq!(app.state["ramo"], json!("Modelos"));
+        let (t, _) = frame(&ctx, &mut app, cx, vec![]);
+        let toggle = at(&t, "Só acima de US$ 0,10");
+        frame(&ctx, &mut app, cx, click(toggle.left_center() - vec2(20.0, 0.0)));
+        assert_eq!(app.state["caros"], json!(true));
+        let (t, _) = frame(&ctx, &mut app, cx, vec![]);
+        assert!(!t.iter().any(|(x, _)| x == "títulos (Haiku)" || x.starts_with("D1 ·")) && t.iter().any(|(x, _)| x == "router (Haiku)"));
+    }
+
+    /// Columns are the browser's: "US$ 5,63" stays on its line (it broke into two), rows 37 px apart. The button opens
+    /// the same table over the window, with the card's title, and Esc closes it.
+    #[test]
+    fn a_cards_table_opens_full_screen() {
+        let stored: Value = serde_json::from_str(include_str!("../bench/cards.stored.json")).unwrap();
+        let ctx = ctx();
+        let mut app = NativeApp::from_card(&stored["table"]);
+        let mut draw = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 1400.0))), events, ..Default::default() };
+            let mut got = CardOut::default();
+            let mut out = ctx.run_ui(input, |ui| {
+                got = app.card_ui(ui, &crate::theme::LIGHT, CardCx { actionable: false, picked: None });
+                full_table(ui.ctx(), &crate::theme::LIGHT);
+            });
+            out.textures_delta.clear();
+            let cells: Vec<(egui::Rect, usize)> = out.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("US$ 5") => Some((t.galley.rect.translate(t.pos.to_vec2()), t.galley.rows.len())),
+                _ => None,
+            }).collect();
+            let titles = out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Todas as folhas de gasto (30 dias)")).count();
+            (got, cells, titles)
+        };
+        draw(vec![]);
+        let (out, cells, titles) = draw(vec![]);
+        assert_eq!(titles, 1);
+        assert!(cells.len() >= 2 && cells.iter().all(|c| c.1 == 1), "broken in two: {cells:?}");
+        assert!(cells.windows(2).any(|w| (w[1].0.top() - w[0].0.top() - 37.0).abs() < 0.5), "{cells:?}");
+        let pos = out.full_rect.unwrap().center();
+        let b = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        draw(vec![egui::Event::PointerMoved(pos), b(true), b(false)]);
+        draw(vec![]);
+        let (_, open, titles) = draw(vec![]);
+        assert_eq!((open.len(), titles), (2 * cells.len(), 2), "the table again, in the dialog");
+        draw(vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
+        assert_eq!(draw(vec![]).2, 1, "Esc closes it");
     }
 
     #[test]

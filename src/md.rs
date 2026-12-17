@@ -312,6 +312,18 @@ fn chip(job: &mut LayoutJob, text: &str, fmt: &TextFormat, pad: &TextFormat, fil
     CHIPS.with(|c| c.borrow_mut().push((start..job.text.len(), fill)));
 }
 
+/// Inter's and CommitMono's ascents (hhea), in em.
+const INTER_ASCENT: f32 = 0.96875;
+const MONO_ASCENT: f32 = 0.9;
+
+/// Mono text of `size` inside a line of `fmt`, on the line's baseline as in a browser. egui hangs each font's ascent
+/// from the top of its own line height, so the shorter mono sat up to 3 px high; a line height shorter by the
+/// difference moves it down by as much (a section shorter than its row goes to the row's bottom).
+fn mono_in(fmt: &TextFormat, size: f32) -> TextFormat {
+    let drop = (fmt.font_id.size * INTER_ASCENT - size * MONO_ASCENT).max(0.0);
+    TextFormat { font_id: FontId::monospace(size), line_height: fmt.line_height.map(|h| h - drop), ..fmt.clone() }
+}
+
 /// An @mention as the web's chip (rich-text/RichNodes.svelte): `rounded-sm bg-brand-purple/12 px-1 font-medium
 /// text-brand-purple-text`, yours `bg-brand-purple/25 font-semibold`; with `who`, the card a resting pointer opens.
 fn mention_chip(job: &mut LayoutJob, shown: &str, mine: bool, who: Option<Who>, fmt: &TextFormat, p: &Palette) {
@@ -954,7 +966,7 @@ fn person_line(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
         match mark {
             // rounded-sm bg-muted px-1 font-mono, at the app's 14 px (the web's text-xs)
             Mark::Code(code) => {
-                let mono = TextFormat { font_id: FontId::monospace(14.0), ..fmt.clone() };
+                let mono = mono_in(fmt, 14.0);
                 chip(job, code, &mono, fmt, p.muted);
             }
             Mark::Link { label, href } => {
@@ -1062,7 +1074,8 @@ fn field_line(line: &str, base: usize, out: &mut Vec<(std::ops::Range<usize>, Fi
 
 /// A person's message as the web's `human` blocks: its text (person_text), a ``` block up to a ``` line
 /// (`rounded-control bg-muted p-3 font-mono leading-5`, at the app's 14 px), and lines that start with `> ` as a quote
-/// (`my-3 border-l-2 border-border pl-3 text-muted-foreground`). Blank lines around a block are dropped.
+/// (`my-3 border-l-2 border-border pl-3 text-muted-foreground`). Blank lines around a block are dropped. A ``` block
+/// that starts the message keeps its 12 px from the name.
 /// Returns where it drew (the text's own box, as wide as its longest line).
 pub fn person(ui: &mut Ui, text: &str, p: &Palette) -> egui::Rect {
     // its blocks touch (the gaps are added here); the caller's spacing stays as it was
@@ -1100,7 +1113,7 @@ fn person_blocks(ui: &mut Ui, text: &str, p: &Palette) {
             plain_lines.pop();
         }
         flush(ui, &mut plain_lines, &mut gap, &mut started);
-        if started {
+        if started || close.is_some() {
             ui.add_space(gap.max(12.0));
         }
         if let Some(close) = close {
@@ -1263,7 +1276,7 @@ fn spans(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
             }
             // the web's `rounded-sm bg-muted px-1 py-0.5 font-mono text-xs`: 12 px mono in a muted chip
             Span::Code => {
-                let mono = TextFormat { font_id: FontId::monospace(12.0), color: fmt.color, line_height: fmt.line_height, ..Default::default() };
+                let mono = TextFormat { font_id: FontId::monospace(12.0), color: fmt.color, line_height: mono_in(fmt, 12.0).line_height, ..Default::default() };
                 chip(job, body, &mono, fmt, p.muted);
             }
             Span::Link => {
@@ -1362,7 +1375,7 @@ fn ordered(t: &str) -> Option<(&str, &str)> {
 /// The widest run of `glyphs` (char, x, advance width) that egui never breaks inside: the text between whitespace (a
 /// no-break space joins, as a chip's padding does), with the space after it (egui wraps a row its trailing space does
 /// not fit in, at the last punctuation: `"` alone above `Indústrias`). A cell narrower than that cuts its word.
-fn longest_word(glyphs: impl IntoIterator<Item = (char, f32, f32)>) -> f32 {
+pub(crate) fn longest_word(glyphs: impl IntoIterator<Item = (char, f32, f32)>) -> f32 {
     let mut longest: f32 = 0.0;
     let mut word: Option<(f32, f32)> = None;
     for (c, x, w) in glyphs {
@@ -1383,7 +1396,7 @@ fn longest_word(glyphs: impl IntoIterator<Item = (char, f32, f32)>) -> f32 {
 /// goes to each column in proportion to what it still wants. When even the minimums do not fit, the table is wider
 /// than `avail` and scrolls sideways (never a word cut in letters); then each column is as wide as its text up to
 /// `CELL_READ` (a long text reads in lines of a few words, not one per line), or its minimum when that is more.
-fn column_widths(mins: &[f32], maxs: &[f32], avail: f32) -> Vec<f32> {
+pub(crate) fn column_widths(mins: &[f32], maxs: &[f32], avail: f32) -> Vec<f32> {
     let maxs: Vec<f32> = maxs.iter().zip(mins).map(|(m, n)| m.max(*n)).collect();
     let (sum_min, sum_max): (f32, f32) = (mins.iter().sum(), maxs.iter().sum());
     if sum_max <= avail {
@@ -1399,18 +1412,19 @@ fn column_widths(mins: &[f32], maxs: &[f32], avail: f32) -> Vec<f32> {
 /// A column's width (padding included) in a table that scrolls sideways, when its text is longer.
 const CELL_READ: f32 = 200.0;
 /// A cell's text never makes its column wider than this to keep a word whole (a long URL wraps inside it instead).
-const CELL_WORD_MAX: f32 = 280.0;
+pub(crate) const CELL_WORD_MAX: f32 = 280.0;
 /// A column with more than a word or two is at least this wide (its text), so it never shrinks to a sliver of
 /// one-letter-wide words while another column takes the room.
-const CELL_MIN: f32 = 48.0;
+pub(crate) const CELL_MIN: f32 = 48.0;
 
 /// The web's table (RichNodes: `my-3 w-full border-collapse text-sm`, cells `border px-3 py-2 align-top`, `th`
 /// font-semibold): full width, columns sized as the browser's auto layout does (`column_widths`), text wrapped
 /// between words in its cell, top-aligned; a table whose words do not fit scrolls sideways, as the web's doc does.
 fn table(ui: &mut Ui, id: egui::Id, rows: &[Vec<String>], aligns: &[egui::Align], p: &Palette) {
     let cols = aligns.len();
-    let (pad_x, pad_y, lh) = (12.0, 8.0, 20.0);
-    let avail = ui.available_width();
+    // border-collapse: neighbours share a 1 px line, half of it inside each cell, so a one-line row takes 37 px
+    let (pad_x, pad_y, lh) = (12.5, 8.5, 20.0);
+    let avail = ui.available_width() - 1.0;
     // each cell's job, with the links and chips it laid out (handed back to `label` when it is drawn)
     type Cell = (LayoutJob, Vec<(std::ops::Range<usize>, String)>, Vec<(std::ops::Range<usize>, Color32)>, Vec<AppChip>, Vec<(std::ops::Range<usize>, Who)>);
     let cells: Vec<Vec<Cell>> = rows
@@ -1463,11 +1477,11 @@ fn table(ui: &mut Ui, id: egui::Id, rows: &[Vec<String>], aligns: &[egui::Align]
         })
         .collect();
     let draw = |ui: &mut Ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(total, heights.iter().sum()), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(total + 1.0, heights.iter().sum::<f32>() + 1.0), egui::Sense::hover());
         let stroke = egui::Stroke::new(1.0, p.border);
-        let mut y = rect.top();
+        let mut y = rect.top() + 0.5;
         for (row, h) in cells.into_iter().zip(&heights) {
-            let mut x = rect.left();
+            let mut x = rect.left() + 0.5;
             for (((mut job, links, chips, marks, mentions), w), align) in row.into_iter().zip(&widths).zip(aligns) {
                 let cell = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(*w, *h));
                 ui.painter().rect_stroke(cell, 0.0, stroke, egui::StrokeKind::Middle);
@@ -1616,6 +1630,7 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
     let mut tables = 0usize;
     // the indents of the open lists, outermost first
     let mut lists: Vec<usize> = vec![];
+    let mut prev_depth = 0;
     while n < lines.len() {
         let line = lines[n];
         n += 1;
@@ -1718,21 +1733,6 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
         let item = !prefix.is_empty();
         // a heading (web RichNodes: my-3, Inter 500): a doc's and, since the web draws them there too, a chat's
         let head = (doc || chat) && size > 14.0;
-        if chat {
-            if head {
-                gap = gap.max(ds::sp(3.0));
-            } else if started && item != prev_item {
-                gap = gap.max(ds::sp(2.0)); // a list's my-2 against a paragraph's
-            }
-            if started {
-                ui.add_space(if item && prev_item && gap == 0.0 { 4.0 } else { gap });
-            }
-            started = true;
-            gap = if head { 12.0 } else { 0.0 };
-        }
-        // a doc's list items sit on 20 px lines (the web's prose there), headings on 28/24
-        let lh = if head { Some(if size >= 20.0 { 28.0 } else { 24.0 }) } else if doc && item { Some(20.0) } else { lh };
-        prev_item = item;
         let lead = leading_width(line);
         // the list an item sits in: one level deeper for each indent past its parent's (a line at the margin that is
         // no item ends the list)
@@ -1750,6 +1750,21 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
             }
             0
         };
+        if chat {
+            if head {
+                gap = gap.max(ds::sp(3.0));
+            } else if started && (item != prev_item || (item && depth != prev_depth)) {
+                gap = gap.max(ds::sp(2.0)); // a list's my-2 against a paragraph's, or against the item it is nested in
+            }
+            if started {
+                ui.add_space(if item && prev_item && gap == 0.0 { 4.0 } else { gap });
+            }
+            started = true;
+            gap = if head { 12.0 } else { 0.0 };
+        }
+        // a doc's list items sit on 20 px lines (the web's prose there), headings on 28/24
+        let lh = if head { Some(if size >= 20.0 { 28.0 } else { 24.0 }) } else if doc && item { Some(20.0) } else { lh };
+        (prev_item, prev_depth) = (item, depth);
         let f = TextFormat { font_id: FontId::proportional(size), color: p.foreground, line_height: lh, ..Default::default() };
         if chat && item {
             // the web's list-disc / list-decimal with pl-5, nested lists pl-5 more: the marker in a 20 px gutter (a
@@ -2047,8 +2062,12 @@ mod link_style_tests {
         for h in ["#### Título\npara", "##### Título\npara", "###### Título\npara"] {
             assert!(near(chat_height(h), h3), "{h}");
         }
-        // a nested item is one more item (4 apart), not a paragraph (8)
-        assert!(near(chat_height("- a\n  - b\n    - c"), chat_height("- a\n- b\n- c")));
+        // a nested list is a list of its own: 8 px (my-2) into it and out of it, 4 between its items (space-y-1)
+        let flat = |n: f32| n * 24.0 + (n - 1.0) * 4.0;
+        assert!(near(chat_height("- a\n- b\n- c"), flat(3.0)));
+        assert!(near(chat_height("- a\n  - b\n    - c"), flat(3.0) + 2.0 * 4.0));
+        let out = chat_height("- a\n  - b\n  - c\n- d\n- e");
+        assert!(near(out, flat(5.0) + 2.0 * 4.0), "{out}");
         assert!(near(chat_height("+ a\n+ b"), chat_height("- a\n- b")));
     }
 
@@ -2056,11 +2075,15 @@ mod link_style_tests {
     fn task_boxes_have_a_mono_glyph() {
         let ctx = egui::Context::default();
         crate::install_fonts(&ctx);
-        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
-        let id = FontId::monospace(14.0);
-        for c in ['☐', '☑'] {
-            assert!(ctx.fonts_mut(|f| f.has_glyph(&id, c)), "{c} has no monospace glyph");
-        }
+        // not `has_glyph`: it says no for any glyph of the font that also has the replacement character (◻)
+        let mut drawn = vec![];
+        ctx.run_ui(Default::default(), |ui| {
+            let g = ui.fonts_mut(|f| f.layout_no_wrap("☐☑\u{10fffd}".into(), FontId::monospace(14.0), Color32::BLACK));
+            drawn = g.rows[0].row.glyphs.iter().map(|g| g.uv_rect.min).collect();
+        })
+        .textures_delta
+        .clear();
+        assert!(drawn[0] != drawn[2] && drawn[1] != drawn[2] && drawn[0] != drawn[1], "a task box is the missing-glyph box: {drawn:?}");
     }
 }
 
@@ -2304,9 +2327,63 @@ mod rich_tests {
         // a code block: p-3 around 20 px lines
         let c = height("```\nx\ny\n```");
         assert!(near(c, 12.0 + 40.0 + 12.0), "{c}");
-        // a table: two 20 px rows with py-2
+        // a table: two 20 px rows with py-2 and the 1 px lines between and around them (border-collapse)
         let t = height("| a | b |\n|---|---|\n| 1 | 2 |");
-        assert!(near(t, 2.0 * (20.0 + 16.0)), "{t}");
+        assert!(near(t, 2.0 * (20.0 + 16.0) + 3.0), "{t}");
+    }
+
+    /// Inline code sits on the line's baseline, an agent's (12 px) and a person's (14 px), and keeps the 24 px line.
+    #[test]
+    fn inline_code_shares_the_texts_baseline() {
+        let p = crate::theme::LIGHT;
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut agent = LayoutJob::default();
+        inline(&mut agent, "rode `test` agora", 14.0, false, Some(24.0), &p);
+        for (who, job) in [("agent", agent), ("person", person_text("rode `test` agora", &p))] {
+            let _ = take_chips();
+            let mut at = None;
+            let mut frame = ctx.run_ui(Default::default(), |ui| {
+                let g = ui.fonts_mut(|f| f.layout_job(job.clone()));
+                let y = |c: char| g.rows[0].row.glyphs.iter().find(|g| g.chr == c).unwrap().pos.y;
+                at = Some((y('r'), y('s'), g.size().y));
+            });
+            frame.textures_delta.clear();
+            let (text, code, h) = at.unwrap();
+            assert!((text - code).abs() <= 1.0, "{who}: text at {text}, code at {code}");
+            assert_eq!(h, 24.0, "{who}");
+        }
+    }
+
+    /// A person's ``` block keeps 12 px from the name when it starts the message, and from the text around it.
+    #[test]
+    fn a_persons_block_keeps_its_margins() {
+        let tall = |text: &str| {
+            let ctx = egui::Context::default();
+            crate::install_fonts(&ctx);
+            let mut h = 0.0;
+            let mut frame = ctx.run_ui(Default::default(), |ui| h = person(ui, text, &crate::theme::LIGHT).height());
+            frame.textures_delta.clear();
+            h
+        };
+        let block = 12.0 + 20.0 + 12.0;
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        let (first, middle) = (tall("```\nx\n```"), tall("a\n```\nx\n```\nb"));
+        assert!(near(first, 12.0 + block), "{first}");
+        assert!(near(middle, 24.0 + 12.0 + block + 12.0 + 24.0), "{middle}");
+        assert!(near(tall("> x"), 24.0), "a quote at the start has none");
+    }
+
+    /// The ☐ comes from the system's symbols font, as a browser falls back: half as wide as the emoji font's.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_task_box_is_a_mono_glyph_wide() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut w = 0.0;
+        let mut frame = ctx.run_ui(Default::default(), |ui| w = ui.fonts_mut(|f| f.glyph_width(&FontId::monospace(14.0), '☐')));
+        frame.textures_delta.clear();
+        assert!((w - 8.4).abs() < 0.2, "{w}");
     }
 }
 
@@ -2343,8 +2420,8 @@ mod review_tests {
         let (_, still) = bottoms(text, None);
         let (_, hovered) = bottoms(text, Some(egui::pos2(20.0, 20.0)));
         assert!((still - hovered).abs() < 0.5, "hovering the code block moved what follows: {still} vs {hovered}");
-        // code 64 + my-3 12 + table 2×36 + 12 + a 24 px line
-        assert!((still - (64.0 + 12.0 + 72.0 + 12.0 + 24.0)).abs() < 0.5, "{still}");
+        // code 64 + my-3 12 + table 2×37 + 1 + 12 + a 24 px line
+        assert!((still - (64.0 + 12.0 + 75.0 + 12.0 + 24.0)).abs() < 0.5, "{still}");
     }
 
     #[test]

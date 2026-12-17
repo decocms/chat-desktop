@@ -325,6 +325,25 @@ impl MenuUi<'_> {
         resp
     }
 
+    /// `add`'s rows, in a list that scrolls when it has more than `rows` of them (`total`).
+    pub fn scroll<R>(&mut self, rows: usize, total: usize, add: impl FnOnce(&mut MenuUi) -> R) -> R {
+        if total <= rows {
+            return add(self);
+        }
+        let (id, kind, st, n, close, choose, right, c, dark) = (self.id, self.kind, self.st, self.n, self.close, self.choose, self.right, self.c, self.dark);
+        let (inner, st, n, close) = egui::ScrollArea::vertical()
+            .id_salt(id.with("ds_menu_scroll"))
+            .max_height(rows as f32 * ITEM_H)
+            .show(self.ui, |ui| {
+                let mut m = MenuUi { ui, id, kind, st, n, close, choose, right, c, dark };
+                let r = add(&mut m);
+                (r, m.st, m.n, m.close)
+            })
+            .inner;
+        (self.st, self.n, self.close) = (st, n, close);
+        inner
+    }
+
     /// `DropdownMenuSeparator`: 1 px `border`, across the padding, 4 above and below.
     pub fn separator(&mut self) {
         let w = self.st.width.max(MIN_WIDTH - 2.0 * PAD);

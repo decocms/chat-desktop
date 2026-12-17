@@ -2596,12 +2596,14 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
     if let Some(bytes) = symbols.iter().find_map(|f| std::fs::read(f).ok()) {
         fonts.font_data.insert("symbols".into(), Arc::new(FontData::from_owned(bytes)));
         fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("symbols".into());
+        // in code too, after CommitMono (as a browser falls back): egui's own ☐ ☑ are nearly twice as wide
+        fonts.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, "symbols".into());
     }
     // Every emoji (egui's NotoEmoji is an old subset: 🦸 was a box): the full Noto Emoji, monochrome, OFL.
     fonts.font_data.insert("noto-emoji".into(), Arc::new(FontData::from_static(include_bytes!("../assets/NotoEmoji.ttf"))));
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("noto-emoji".into());
     // Code: CommitMono, the web's font-mono (Latin, Greek, Cyrillic, arrows and box drawing: assets/CommitMono.md);
-    // egui's Hack draws what it lacks. Also the last resort for the marks it has (▣) where the system has no symbols font.
+    // the system's symbols, then egui's Hack, draw what it lacks. Also the last resort for the marks it has (▣) where the system has no symbols font.
     fonts.font_data.insert("commit-mono".into(), Arc::new(FontData::from_static(include_bytes!("../assets/CommitMono-Regular.ttf"))));
     fonts.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, "commit-mono".into());
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("commit-mono".into());
@@ -7472,8 +7474,10 @@ impl App {
                             if let Some(r) = out.answer_rect {
                                 self.hits.insert("card_answer".into(), r); // the newest card's first button
                             }
-                            if let Some(r) = out.set_rect {
-                                self.hits.insert("card_set".into(), r);
+                            for (hit, r) in [("card_set", out.set_rect), ("card_select", out.select_rect), ("card_full_table", out.full_rect)] {
+                                if let Some(r) = r {
+                                    self.hits.insert(hit.into(), r);
+                                }
                             }
                             if let Some(v) = out.answer {
                                 self.card_answer(m, &v);

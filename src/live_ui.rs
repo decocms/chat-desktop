@@ -208,7 +208,8 @@ pub fn spin_mark(painter: &egui::Painter, c: egui::Pos2, size: f32, glyph: &str,
 /// photo in a corner, ringed in `ring` (the page or the popover).
 fn agent_face(ui: &egui::Ui, painter: &egui::Painter, tile: Rect, kind: &str, email: &str, ring: Color32, corner: egui::Pos2, photo: f32, ring_w: f32) {
     let (glyph, bg, fg) = theme::agent_glyph(kind, theme::of(ui.ctx()));
-    painter.rect_filled(tile, 4.0, bg);
+    // Avatar.svelte's square is `rounded-lg` whatever its size: at 16 and 20 px that is a disc
+    painter.rect_filled(tile, radius::LG.min(tile.width() / 2.0), bg);
     painter.text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(tile.width() / 2.0), fg);
     painter.circle_filled(corner, photo / 2.0 + ring_w, ring);
     crate::avatar::paint(ui.ctx(), painter, Rect::from_center_size(corner, Vec2::splat(photo)), email);
@@ -275,7 +276,7 @@ pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: 
                     crate::avatar::paint(ui.ctx(), painter, face, email);
                 }
                 Some(k) => {
-                    painter.rect_filled(face.expand(1.5), 5.5, ring);
+                    painter.circle_filled(face.center(), 9.5, ring);
                     agent_face(ui, painter, face, k, email, ring, face.left_bottom() + vec2(2.0, -2.0), 8.0, 1.0);
                 }
             }
@@ -913,6 +914,20 @@ pub fn probe_verdict(name: &str, room: Option<&Room>, thread: &str, before: f32,
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Avatar.svelte: a square avatar is `rounded-lg` (10) at every size, so a reader's 16 and 20 px tile is a disc.
+    #[test]
+    fn an_agent_reader_is_round() {
+        for side in [16.0, 20.0] {
+            let ctx = egui::Context::default();
+            crate::install_fonts(&ctx);
+            let tile = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::Vec2::splat(side));
+            let mut out = ctx.run_ui(Default::default(), |ui| super::agent_face(ui, ui.painter(), tile, "claude", "ana@example.test", egui::Color32::WHITE, tile.left_bottom(), 8.0, 1.0));
+            out.textures_delta.clear();
+            let round = out.shapes.iter().find_map(|s| match &s.shape { egui::Shape::Rect(r) if r.rect == tile => Some(r.corner_radius.nw as f32), _ => None });
+            assert_eq!(round, Some(side / 2.0));
+        }
+    }
+
     #[test]
     fn models_and_ages() {
         assert_eq!(pretty_model("claude-opus-5-5"), "Claude Opus 5.5");

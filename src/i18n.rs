@@ -835,6 +835,7 @@ const TABLE: &[(&str, &str)] = &[
     // doc pane (web/features/documents)
     ("Editar", "Edit"),
     ("Expandir", "Expand"),
+    ("Tabela", "Table"),
     ("Sair da tela cheia", "Exit full screen"),
     ("Doc da sala", "Room doc"),
     ("Doc da thread", "Thread doc"),
