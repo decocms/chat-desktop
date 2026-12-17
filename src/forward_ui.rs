@@ -52,7 +52,6 @@ impl App {
         self.forward.start(&room.room_id, m, ctx.cumulative_pass_nr());
         self.drop_toolbar_popups(m.id);
         self.toolbar = None;
-        self.work.typing |= self.elsewhere; // the home's item: the bar, not its question, has the composer's place
         ctx.memory_mut(|mem| mem.surrender_focus(egui::Id::from("composer")));
     }
 

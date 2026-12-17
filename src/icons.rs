@@ -147,6 +147,8 @@ icons! {
     LayoutLeft,
     /// untitled-ui align-left (the web's rail names button): the rail's names, not to be read as the sidebar's ◧.
     AlignLeft,
+    /// untitled-ui list: "Revisar", your answers to several questions of your Claude (askbar.rs).
+    List,
     Play,
     Pause,
     /// untitled-ui alert-triangle, rocket-01 and phone: a notice row's issue and deploy, a call line.
@@ -275,6 +277,7 @@ impl Icon {
             Icon::LayoutRight => svg!("layout-right"),
             Icon::LayoutLeft => svg!("layout-left"),
             Icon::AlignLeft => svg!("align-left"),
+            Icon::List => svg!("list"),
             Icon::Play => filled!("play"),
             Icon::Pause => Source::Drawn("pause", Drawn::Pause),
             Icon::AlertTriangle => svg!("alert-triangle"),

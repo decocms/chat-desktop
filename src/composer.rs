@@ -1162,15 +1162,23 @@ impl App {
     pub(crate) fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let key = self.thread_key();
         self.comp.switch(&key, &mut self.draft, &mut self.acts.reply);
-        let id = egui::Id::from("composer");
         let ctx = ui.ctx().clone();
+        self.forward_fill(&ctx);
+        if self.forward_bar(ui, p) {
+            // picking messages: the bar has the composer's place (forward_ui.rs), its draft kept, also over a request of
+            // your Claude (web RoomScene `forwarding`), which comes back after with its guard
+            self.asks.shown = self.asks.shown.take().filter(|s| *s != key);
+            self.typing_tick(false);
+            return;
+        }
+        if self.ask_bar(ui, p) {
+            self.typing_tick(false); // your Claude's request is in the composer's place (askbar.rs), the draft kept
+            return;
+        }
+        let id = egui::Id::from("composer");
         let c = crate::ds::colors(&ctx);
         let focused = ctx.memory(|m| m.has_focus(id));
         self.typing_tick(focused);
-        self.forward_fill(&ctx);
-        if self.forward_bar(ui, p) {
-            return; // picking messages: the bar has the composer's place (forward_ui.rs), its draft kept
-        }
         self.composer_input(&ctx, focused);
         let (members, names) = self.room.as_ref().map(|r| (r.members.clone(), crate::panels::names(r))).unwrap_or_default();
         let rooms: Vec<(String, String)> = self.rooms.iter().map(|r| (r.room_id.clone(), r.title.clone())).collect();
@@ -1244,6 +1252,7 @@ impl App {
                     }
                     ui.add_space(6.0);
                 }
+                self.ask_pill(ui, p);
                 if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
                     // the web's drop hint: rounded-control border-2 border-dashed border-primary bg-primary/10 p-4, gap-2
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
