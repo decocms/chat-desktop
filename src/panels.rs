@@ -234,12 +234,12 @@ fn size_label(f: &Value) -> String {
 
 /// A section title in the pane (the web's PaneHeader): 15 px semibold, a count after it.
 pub(crate) fn pane_header(ui: &mut egui::Ui, title: &str, count: Option<usize>, p: &Palette) -> egui::Rect {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     let g = ui.painter().layout_no_wrap(title.into(), semibold(15.0), p.foreground);
     let w = g.size().x;
     ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, p.foreground);
-    if let Some(n) = count {
-        ui.painter().text(pos2(r.left() + w + 8.0, r.center().y), Align2::LEFT_CENTER, n.to_string(), FontId::proportional(13.0), p.muted_fg);
+    if let Some(n) = count.filter(|n| *n > 0) {
+        crate::pane::count_pill(ui, r.left() + w + 8.0, r.center().y, n);
     }
     r
 }
@@ -327,6 +327,7 @@ impl App {
                     });
                 }
                 Job::Write("reminder") => self.reminder_saved(r),
+                Job::Write(kind @ ("decision_del" | "reminder_cmd")) => self.board_answered(kind, r),
                 Job::Write("guide") => self.guide_opened(r),
                 Job::Write("smart_inbox") => self.smart_answered(r),
                 Job::Write("invite_answer") => self.invite_answered(r),

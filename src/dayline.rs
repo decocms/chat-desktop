@@ -57,6 +57,19 @@ pub fn divider_label(d: NaiveDate, today: NaiveDate, en: bool) -> String {
     }
 }
 
+/// A date with its short weekday (`weekday short, day numeric, month short`): "sex., 18 de dez.", "Fri, Dec 18".
+pub fn short_label(d: NaiveDate, en: bool) -> String {
+    let w: String = weekday(d, en).chars().take(3).collect();
+    let m = d.month0() as usize;
+    if en { format!("{w}, {} {}", MONTH_EN[m], d.day()) } else { format!("{w}., {} de {}.", d.day(), MONTH_PT[m]) }
+}
+
+/// A date with its year (`day numeric, month short, year numeric`): "18 de dez. de 2025", "Dec 18, 2025".
+pub fn year_label(d: NaiveDate, en: bool) -> String {
+    let m = d.month0() as usize;
+    if en { format!("{} {}, {}", MONTH_EN[m], d.day(), d.year()) } else { format!("{} de {}. de {}", d.day(), MONTH_PT[m], d.year()) }
+}
+
 /// The floating pill's text (WhatsApp's): "Hoje", "Ontem", the weekday within the last week ("Terça"), else the date
 /// ("29 dez 2021", "29 dez" this year). English: "Today", "Yesterday", "Tuesday", "Dec 29, 2021", "Dec 29".
 pub fn pill_label(d: NaiveDate, today: NaiveDate, en: bool) -> String {
@@ -329,5 +342,12 @@ mod tests {
         let after = pill.opacity(fading, true);
         assert!((after - before).abs() < 0.02, "{before} → {after}");
         assert_eq!(pill.opacity(fading + Duration::from_secs_f32(FADE_IN), true), 1.0);
+    }
+
+    #[test]
+    fn short_dates_as_the_browsers() {
+        let d = NaiveDate::from_ymd_opt(2026, 12, 19).unwrap();
+        assert_eq!((short_label(d, false).as_str(), short_label(d, true).as_str()), ("sáb., 19 de dez.", "Sat, Dec 19"));
+        assert_eq!((year_label(d, false).as_str(), year_label(d, true).as_str()), ("19 de dez. de 2026", "Dec 19, 2026"));
     }
 }

@@ -42,17 +42,26 @@ mode threads: like groups (the same /api/me), and room.get of r-produto answers 
 mode quote  : the person's token is good: room.get answers a long room whose newest line answers the twelfth (its quote
               bar goes up to it), with a Markdown file and a picture in the middle; GET /api/books/<room>/files/<id> serves
               them, for bench/quote-esc.sh (a quote's jump lands in the middle; Esc closes an expanded file).
+mode boards : the person's token is good: room.get answers a room with a decision log, reminders (one running, one off, one
+              whose schedule could not be read), a doc and one old version of it; r-vazia has none. room.command
+              decision.del, reminder.enable, reminder.delete, doc.versions, doc.version and doc act and tell the room on
+              the socket; mode boards-refuse answers them with an error, boards-silent says yes and tells nobody. POST
+              /api/books/<room>/files reads a reminder (a text with no hour in it is refused, as the server does). For
+              scripts/screenshots.sh `reminders*`, `decisions*` and `doc-*`.
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
 import base64, hashlib, json, os, struct, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 port_file, log_file, mode = sys.argv[1], sys.argv[2], sys.argv[3]
 AGENTS_OFF = mode == "smart-off"
 if AGENTS_OFF:
     mode = "smart"
+BOARDS_SAY = mode.removeprefix("boards-") if mode.startswith("boards-") else ""
+if BOARDS_SAY:
+    mode = "boards"
 NEW = "fake-new-access"
 lock = threading.Lock()
 
@@ -84,7 +93,12 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get("content-length") or 0)
-        body = self.rfile.read(n).decode()
+        raw = self.rfile.read(n)
+        if mode == "boards" and self.path.startswith("/api/books/") and self.path.endswith("/files"):
+            name = unquote(self.headers.get("x-filename") or "")
+            log(f"POST {self.path} {self.who()} {name} {self.headers.get('content-type')} {raw.decode()}")
+            return self.send(200, boards_upload(self.path.split("/")[3], name, raw.decode()))
+        body = raw.decode()
         if self.path == "/oauth/register":
             log("POST /oauth/register")
             return self.send(201, {"client_id": "fake-client-2"})
@@ -158,6 +172,14 @@ class H(BaseHTTPRequestHandler):
                 refuse = {"epic.kill": "kill", "epic.restore": "kill", "epic.rename": "rename"}.get(cmd.get("t", ""))
                 if refuse and refuse in os.environ.get("THREADS_REFUSE", "").split(","):
                     return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32000, "message": "unknown epic"}})
+            if method == "room.command" and mode == "boards":
+                p = call.get("params") or {}
+                cmd = p.get("command") or {}
+                log(f"command {json.dumps(cmd, ensure_ascii=False, sort_keys=True)}")
+                if BOARDS_SAY == "refuse" and cmd.get("t") in ("decision.del", "reminder.enable", "reminder.delete"):
+                    return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32000, "message": "só quem criou pode mudar"}})
+                boards_command(p.get("room"), cmd)
+                return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "result": {"events": []}})
             if method == "room.get" and mode in ("groups", "threads"):
                 room = (call.get("params") or {}).get("room", "")
                 with lock:
@@ -179,6 +201,8 @@ class H(BaseHTTPRequestHandler):
                 result = pills_room()
             elif method == "room.get" and mode == "agents":
                 result = agents_room()
+            elif method == "room.get" and mode == "boards":
+                result = boards_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get" and mode == "quote":
                 result = quote_room()
             elif method == "room.get" and mode == "foryou":
@@ -218,6 +242,10 @@ class H(BaseHTTPRequestHandler):
             self.connection.settimeout(1)
             end = time.time() + 120  # held open (never longer than the test)
             while time.time() < end:
+                while mode == "boards" and BOARDS_PUSH:
+                    event = json.dumps({"method": "live", "params": BOARDS_PUSH.pop(0)}).encode()
+                    self.wfile.write(b"\x81" + (bytes([len(event)]) if len(event) < 126 else b"\x7e" + struct.pack(">H", len(event))) + event)
+                    self.wfile.flush()
                 try:
                     if not self.connection.recv(4096):
                         break
@@ -546,6 +574,88 @@ def groups_me():
             "people": people, "friends": [], "archived_dms": 2, "folders": []}
 
 
+BOARDS, BOARDS_PUSH = {}, []
+BOARDS_DOC = """# Sala de teste
+
+**Objetivo:** lançar em _janeiro_, sem ~~pressa~~ atraso.
+
+## Contexto
+- Dados de teste, sala local
+- [Documentação](https://example.com)
+
+> Uma citação no documento.
+
+| Fase | Dono |
+|---|---|
+| Plano | Ana |
+
+```ts
+const a = 1; // # não é título
+```
+"""
+
+
+def boards_seed():
+    """The room's decision log, reminders and doc (test data), oldest decision first as the server keeps it."""
+    now, ana, bia = int(time.time() * 1000), "ana@example.test", "bia@example.test"
+    day = 24 * 3600 * 1000
+    said = [(1, "Aprovado: lançar em janeiro", "approval", now - 9 * day, ana, None), (2, "Sem app de tablet nesta versão, para caber no prazo combinado com a equipe", "decision", now - 9 * day + 600000, bia, None),
+            (3, "Aprovado: textos da tela inicial", "approval", now - day, bia, "claude"), (4, "Decidido: o web é a referência", "decision", now - 60000, ana, "codex")]
+    BOARDS.update(
+        decisions=[{"id": i, "text": text, "who": who.split("@")[0], "kind": kind, "ts": ts, "msg": 1, "email": who, **({"via": "agent", "agent_kind": via} if via else {})} for i, text, kind, ts, who, via in said],
+        reminders=[
+            {"id": "rem-1", "name": "resumo", "text": "Todo dia útil às 8h: posta um resumo do que mudou nesta sala.", "owner": ana, "enabled": True, "every": "todo dia útil às 8h", "cron": "0 8 * * 1-5", "next_at": now + day},
+            {"id": "rem-2", "name": "metricas", "text": "Toda segunda às 9h: os números da semana.", "owner": bia, "enabled": False, "every": "toda segunda às 9h", "cron": "0 9 * * 1", "next_at": now + 3 * day},
+            {"id": "rem-3", "name": "sem-hora", "text": "Lembra de revisar.", "owner": ana, "enabled": True, "error": "não achei o horário no texto; diga quando, ex.: todo dia às 8h"}],
+        doc=BOARDS_DOC, versions=[{"id": 1, "ts": now - 3600000, "by": [ana], "msg_id": 1, "text": "# Sala de teste\n\nA primeira versão.\n"}])
+
+
+def boards_room(room):
+    """room.get for mode boards."""
+    now, ana, bia = int(time.time() * 1000), "ana@example.test", "bia@example.test"
+    msgs = [{"id": 1, "thread": "main", "author": ana, "ts": now - 9 * 60000, "text": "Fechado: lançamos em janeiro."},
+            {"id": 2, "thread": "main", "author": bia, "ts": now - 5 * 60000, "text": "Combinado!"}]
+    own = {} if room == "r-vazia" else {"decisions": BOARDS["decisions"], "reminders": BOARDS["reminders"], "doc": BOARDS["doc"]}
+    return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": msgs, "epics": [], "members": [ana, bia],
+            "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana], "doc": "", "full": ["main"], **own}
+
+
+def boards_tell(room, event):
+    if BOARDS_SAY != "silent" or event["t"] not in ("decisions", "reminders"):
+        BOARDS_PUSH.append({"book": room, "event": event})
+
+
+def boards_command(room, cmd):
+    """What a command changes, told to the room (its sender too)."""
+    t, rid = cmd.get("t"), cmd.get("id")
+    with lock:
+        if t == "decision.del":
+            BOARDS["decisions"] = [d for d in BOARDS["decisions"] if d["id"] != rid]
+            boards_tell(room, {"t": "decisions", "decisions": BOARDS["decisions"]})
+        elif t in ("reminder.enable", "reminder.delete"):
+            BOARDS["reminders"] = [{**r, "enabled": cmd.get("on")} if r["id"] == rid and t == "reminder.enable" else r for r in BOARDS["reminders"] if r["id"] != rid or t != "reminder.delete"]
+            boards_tell(room, {"t": "reminders", "reminders": BOARDS["reminders"]})
+        elif t == "doc.versions" and room != "r-vazia":
+            boards_tell(room, {"t": "docVersions", "epic": cmd.get("epic"), "versions": [{k: v for k, v in x.items() if k != "text"} for x in BOARDS["versions"]]})
+        elif t == "doc.version":
+            boards_tell(room, {"t": "docVersion", "epic": None, **next(v for v in BOARDS["versions"] if v["id"] == rid)})
+        elif t == "doc":
+            BOARDS["doc"] = cmd.get("text")
+            boards_tell(room, {"t": "doc", "doc": BOARDS["doc"]})
+
+
+def boards_upload(room, name, text):
+    """A reminder's file: read it (an hour like `8h` in its text) and tell the room."""
+    base = name.split("/")[-1].removesuffix(".md")
+    error = None if any(w.rstrip(":.,").endswith("h") and w[0].isdigit() for w in text.split()) else "não achei o horário no texto; diga quando, ex.: todo dia às 8h"
+    row = {"id": f"rem-{base}", "name": base, "text": text, "owner": "ana@example.test", "enabled": True,
+           **({"error": error} if error else {"every": text.split(":")[0].lower(), "next_at": int(time.time() * 1000) + 3600000})}
+    with lock:
+        BOARDS["reminders"] = [r for r in BOARDS["reminders"] if r["name"] != base] + [row]
+        boards_tell(room, {"t": "reminders", "reminders": BOARDS["reminders"]})
+    return {"id": f"f-{base}", "name": name, "type": "text/markdown", "size": len(text), "reminder": {"ok": not error, **({"error": error} if error else {})}}
+
+
 def threads_room():
     """room.get of r-produto for mode threads: four threads (test data), the first with its two lines."""
     now = int(time.time() * 1000)
@@ -663,6 +773,8 @@ GROUPS_ME = groups_me() if mode in ("groups", "threads") else None
 RAIL_ME = rail_me() if mode == "rail" else None
 INBOX_ME, INBOX = inbox_data() if mode == "inbox" else (None, None)
 INBOX_THREADS = inbox_threads() if mode == "inbox" else None
+if mode == "boards":
+    boards_seed()
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
 srv.daemon_threads = True
 with open(port_file, "w") as f:

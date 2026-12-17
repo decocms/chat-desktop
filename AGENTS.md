@@ -459,13 +459,19 @@ In this repo:
   place, delete confirm, answers to choices / card buttons / permission asks, polls, task toggle/add/rename/owner and
   thread status. Live: `Cmd::RoomCmd` → `Live::send` (`room.command`); else `room.command` on its own (`person::with`), or
   the old /mcp tool (`Cmd::Write`) for the task writes that have one.
-- `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Atual (ao vivo) ⌄" versions, ✎ edit, ⤢ expand, ⋯ room/thread
+- `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Ao vivo ⌄" / "v3 ⌄" versions, whose menu says each one whole, ✎ edit, ⤢ expand, ⋯ room/thread
   doc and Decisões). Editing is plain Markdown text; it saves as the person by `room.command` (`doc {text, epic}` 400 ms after the
   last key, then `doc.get`), the web's plain-text path. A change from elsewhere over unsent edits is a conflict banner
-  (Usar o atual / Manter o meu). Versions: `doc.versions` / `doc.version`; an old one opens read-only with Restaurar.
+  (Usar o atual / Manter o meu). Versions: `doc.versions` / `doc.version`; an old one opens read-only with Ver na conversa
+  (its moment in the doc's own conversation: `version_message`), Restaurar (after a confirm) and Voltar ao atual.
+  `src/doc_text.rs`: the editor's Markdown as the web's CodeMirror draws it (marks dimmed, headings bold and
+  underlined, links…), laid out from `md::field_marks` line by line; CommitMono has no bold, so bold is drawn twice.
   Mermaid blocks are their source under a "Diagrama" label.
 - `src/board.rs`: Decisões (the room's decision log; × → `decision.del`) and the right pane's Lembretes (on/off →
-  `reminder.enable`, `reminder.delete`; Novo lembrete / Editar upload `reminders/<name>.md`). Lembretes opens from the top
+  `reminder.enable`, `reminder.delete`; Novo lembrete / Editar upload `reminders/<name>.md`). A write waits for the
+  room's own list (`Writes`: "Aguardando confirmação…", 10 s, then "Ainda não recebi a confirmação…"); the form closes
+  only when the upload's answer says the schedule was read (`Board::uploaded`). `src/pane.rs`: what the panes' lists
+  share, the count's pill and the empty tab with "Peça pro seu Claude". Lembretes opens from the top
   bar; Decisões from the doc bar's ⋯ (in the room's main thread too), drawn inside the Doc pane in place of the doc
   (`DocEdit::decisions`, kept across the room's threads), the bar showing ← and the doc's name to go back (hits
   `doc_more`, `doc_decisions`, `decisions_back`; `DECO_SIDE=decisions` opens it for screenshots). Divergence: the web keeps a Decisões pane in its top bar; Gui (Dec 2026) wants it with the doc.
