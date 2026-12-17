@@ -25,7 +25,8 @@ use std::collections::HashSet;
 /// Equipe's Online list with you first (web people/model.ts peopleModel): your block holds your agents' switches.
 /// Equipe at a wide column, a design question for the team (Rafael, Dec 2026), behind `DECO_TEAM_WIDE`: `a` snaps
 /// the column to 360 while Equipe is on screen (main.rs), `b` keeps the width and draws the people as a grid of cards
-/// when the column is wide. Unset: today's behaviour (the column at most 330 while Equipe is on screen).
+/// when the column is wide. Unset: today's behaviour (the column at most 330 while Equipe is on screen). For scripted
+/// runs only (the screenshots that compare them), as AGENTS.md has every `DECO_*` but the tray's escape hatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TeamWide {
     Snap,
@@ -718,7 +719,6 @@ mod tests {
     use super::*;
     #[test]
     fn team_wide_options_and_grid_columns() {
-        use super::{TeamWide, grid_columns, team_wide_of};
         assert_eq!(team_wide_of(None), None);
         assert_eq!(team_wide_of(Some("a")), Some(TeamWide::Snap));
         assert_eq!(team_wide_of(Some("b")), Some(TeamWide::Grid));

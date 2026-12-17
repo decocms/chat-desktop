@@ -477,7 +477,12 @@ impl App {
         let room = self.room_id.clone().unwrap_or_default();
         let f = self.csearch.of(&room);
         let id = egui::Id::new(FIELD_ID);
-        let w = self.convo_search_w(ui.ctx()) - 8.0;
+        // never past the bar's free room (a narrow chat column: the title, the pill and the call keep theirs); too
+        // narrow for its words, it leaves the bar (the sidebar's search stays)
+        let w = (self.convo_search_w(ui.ctx()) - 8.0).min(ui.available_width() - 4.0);
+        if w < 140.0 {
+            return;
+        }
         ui.add_space(4.0); // mr-1
         let (rect, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
         self.hits.insert("convo_search".into(), rect);
