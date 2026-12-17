@@ -27,6 +27,9 @@
 # there: a thread of a room of Ana's, a message of a room she isn't in) and digits-hover (a room's row under the pointer:
 # ⌘5 on its face and in its tooltip).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
+# The side panel (web #1370): panel-card (closed: the card), panel-tabs (open on its tabs), panel-launcher (◫ with no
+# tab: the colored launcher), panel-last-tab (the last tab closed: the launcher), panel-crowded (every pane a tab);
+# dm and dm-files (a DM's card, and its panel).
 # Exits 1 when a state gave no PNG or a blank one.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -103,6 +106,13 @@ for state in ${ONLY//,/ }; do
       pins) shot pins "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=hover ;;
       pins-closed) shot pins-closed "$theme" inbox DECO_HOME=1 DECO_PINS=closed DECO_ACTIVE_CONVOS=1 ;;
       group) shot group "$theme" groups DECO_ROOM=g-lancamento ;;
+      panel-card) shot panel-card "$theme" rail DECO_ROOM=room-expiry DECO_DOC=0 ;;
+      panel-tabs) shot panel-tabs "$theme" rail DECO_ROOM=room-expiry ;;
+      panel-launcher) shot panel-launcher "$theme" rail DECO_ROOM=room-expiry DECO_DOC=0 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:doc_toggle,wait:60 ;;
+      panel-last-tab) shot panel-last-tab "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:people_button_close,wait:20,tap:doc_button_close,wait:60 ;;
+      panel-crowded) shot panel-crowded "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:panel_add,wait:20,tap:add_files_button,wait:20,tap:panel_add,wait:20,tap:add_apps_button,wait:20,tap:panel_add,wait:20,tap:add_reminders_button,wait:60 ;;
+      dm) shot dm "$theme" groups DECO_ROOM=dm000000000000000000b1 ;;
+      dm-files) shot dm-files "$theme" groups DECO_ROOM=dm000000000000000000b1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:doc_toggle,wait:60 ;;
       notifications) shot notifications "$theme" rail DECO_ROOM=room-expiry DECO_NAV=menu-notify:r-suporte ;;
       panel) shot panel "$theme" - DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo ;;
       settings) shot settings "$theme" inbox DECO_HOME=1 DECO_SETTINGS=1 ;;
