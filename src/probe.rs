@@ -124,9 +124,11 @@ fn script_steps(spec: &str) -> Vec<Step> {
             let (k, v) = s.split_once(':').unwrap_or((s, ""));
             match k {
                 "tap" => vec![Step::Click(name(v))],
+                "shift-tap" => vec![Step::Mods(Modifiers::SHIFT), Step::Click(name(v)), Step::Mods(Modifiers::NONE)],
                 "hover" => vec![Step::Hover(name(v)), Step::Frame(vec![]), Step::Frame(vec![])],
                 "rclick" => vec![Step::Hover(name(v)), Step::Secondary],
                 "key" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), Modifiers::NONE)),
+                "cmd" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), command_mods())),
                 "text" => text(v),
                 // what a dead key or an input method hands over (´ then e): the accent shown, then the letter
                 "ime" => vec![
@@ -253,7 +255,7 @@ impl Probe {
             ),
             "search_palette" => Some([cmd(Key::K), wait(3), text("paridade"), wait(150), enter(), wait(4)].concat()),
             "room_search" => Some([tap("room_search"), text("aquecendo"), wait(4)].concat()),
-            // `DECO_PROBE_STEPS=tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|…>,text:<s>,ime:<s>,wait:<frames>`: a state to look
+            // `DECO_PROBE_STEPS=tap:<hit>,shift-tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|…>,cmd:<K|1|…> (⌘, Ctrl elsewhere),text:<s>,ime:<s>,wait:<frames>`: a state to look
             // at (with DECO_SCREENSHOT: its picture), as the web's side of the same screen
             "steps" | "write_steps" => Some(script_steps(&std::env::var("DECO_PROBE_STEPS").unwrap_or_default())),
             "home_view" => Some([tap("rail_home"), wait(4)].concat()),
@@ -320,8 +322,9 @@ impl Probe {
             // the room inbox's states, for screenshots (DECO_PROBE + DECO_SCREENSHOT): Fixados open, the search open,
             // a thread's status menu (with DECO_EPIC)
             "pins_open" => Some([tap("pins_toggle"), wait(2)].concat()),
-            // the chat's notice rows (notices.rs), the deploy's and the issues' opened by a click
-            "notices_open" => Some([tap("notice_deploy"), wait(3), tap("notice_issue"), wait(3)].concat()),
+            // the chat's small lines (notices.rs, system_line.rs): the issues open by a click, the system row's popover
+            "notices_open" => Some([tap("notice_issue"), wait(3)].concat()),
+            "system_open" => Some([tap("system_line"), wait(30)].concat()),
             "inbox_search_open" => Some([tap("room_search"), wait(2)].concat()),
             "status_menu" => Some([tap("status_pill"), wait(2)].concat()),
             // the DS dialog with its description (ds/dialog.rs), left open for the picture

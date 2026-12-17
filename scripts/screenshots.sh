@@ -17,6 +17,26 @@
 # thread-menu (a thread row's menu with "Deletar thread"), thread-title-hover (the open thread's title under the pointer:
 # accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread deletada · Desfazer" after deleting a row; nothing is sent: a probe's steps), invite (its access card's "Convidar pessoas":
 # the invite dialog, empty, with an invite that waits), invite-chips (an email as a chip, "d" typed: the suggestions)
+# and invite-sent (that invite sent: the dialog closed, the pill "Convite enviado para …"),
+# ask-permission (your Claude's permission in the composer's place, the foot's "2 precisam de você"), ask-always (one with
+# a URL: "Aprovar sempre para <host>" and the input as fields), ask-many and ask-review (three at once: the tabs, Revisar),
+# ask-other ("Outra coisa…": the composer, its pill and that the text counts as Negar), ask-refused (the rule refused:
+# nothing approved), ask-card (a ⏸ message's own buttons, and someone else's), ask-done (how answered ones read),
+# ask-rules (your "Aprovar sempre" rules in Equipe), ask-inbox (the same request, opened from the home's Inbox),
+# palette-recents (⌘K with nothing typed: Recentes, then Salas), palette-link and palette-link-other-room (a link pasted
+# there: a thread of a room of Ana's, a message of a room she isn't in) and digits-hover (a room's row under the pointer:
+# ⌘5 on its face and in its tooltip),
+# forward-hover (Encaminhar in a message's bar), forward-one and forward-range (picking messages: checkboxes, and the bar
+# in the composer's place), forward-picker and forward-search (Encaminhar para…, then a query with a thread of another
+# room), forward-error (a file that could not be copied), forward-composer (the package and its files waiting in the
+# destination's composer), forward-copied ("Copiado" after Copiar) and forward-over-ask (picking while your Claude asks),
+# thread-dismissed ("Notificações
+# dispensadas" after the row's menu; the mock takes it), room-menu (a right click on a hovered room of the rail: its menu
+# and no tooltip over it; rooms with a colour on their blocks), folder-menu (a folder's), new-room and folder-settings
+# (the simple dialogs, their buttons at the left), settings-account (Configurações at its end: Conta), archived (the
+# Archive: two rooms and a DM) and archived-restored (one restored: it leaves with the list that no longer has it).
+# rows (each kind of row in the chat: system lines, a thread's card, an agent's quote, a mention of you and a question that
+# waits on you), rows-system (the folded system row open: each line with its time), thread-files (a thread's files under its header).
 # and invite-sent (that invite sent: the dialog closed, the pill "Convite enviado para …").
 # composer-lines (four lines typed: the buttons on the last one), composer-mention and composer-rooms (the @ and #
 # lists; # with the groups), composer-emoji (the picker with its categories), composer-emoji-recent (opened again
@@ -27,7 +47,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -141,6 +161,67 @@ for state in ${ONLY//,/ }; do
       # write_steps: the invite really goes out, to the loopback mock only (actions.rs probe_writes)
       invite-sent) shot invite-sent "$theme" groups DECO_ROOM=r-produto DECO_PROBE=write_steps \
         "DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:invite_toggle,wait:30,text:gabi@example.test;,wait:10,key:Enter,wait:90" ;;
+      # each kind of row in the chat (session-mock.py `linhas`), the system row's popover, and a thread's files
+      rows) shot rows "$theme" linhas DECO_ROOM=r-linhas ;;
+      rows-system) shot rows-system "$theme" linhas DECO_ROOM=r-linhas DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:system_line,wait:40 ;;
+      thread-files) shot thread-files "$theme" linhas DECO_ROOM=r-linhas DECO_EPIC=e1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90 ;;
+      # your Claude's requests (src/askbar.rs). Each takes no click in its first 400 ms: the waits are past it
+      ask-permission) shot ask-permission "$theme" asks DECO_ROOM=r-ask-bash DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
+      ask-always) shot ask-always "$theme" asks DECO_ROOM=r-ask-site DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
+      ask-many) shot ask-many "$theme" asks DECO_ROOM=r-ask-many DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:ask_option_0,wait:60 ;;
+      ask-review) shot ask-review "$theme" asks DECO_ROOM=r-ask-many DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:120,tap:ask_option_0,wait:20,tap:ask_option_0,wait:20,tap:ask_tab_review,wait:60 ;;
+      ask-other) shot ask-other "$theme" asks DECO_ROOM=r-ask-bash DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:120,tap:ask_option_2,wait:30,text:ok mas espera a Bia,wait:60" ;;
+      ask-refused) shot ask-refused "$theme" asks DECO_ROOM=r-ask-norule DECO_PROBE=write_steps \
+        DECO_PROBE_STEPS=wait:120,tap:ask_always,wait:120 ;;
+      ask-inbox) shot ask-inbox "$theme" asks DECO_HOME=1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:home_card_0,wait:120 ;;
+      ask-card) shot ask-card "$theme" asks DECO_ROOM=r-ask-card DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
+      ask-done) shot ask-done "$theme" asks DECO_ROOM=r-ask-done DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
+      ask-rules) shot ask-rules "$theme" asks DECO_ROOM=r-ask-rules DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:people_button,wait:90 ;;
+      # ⌘K with nothing typed after three places (a room, its thread, another room), and with a link pasted: to a thread
+      # of a room of Ana's, to a message of a room she isn't in
+      palette-recents) shot palette-recents "$theme" busca DECO_ROOM=aurora000001 DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,tap:epic_row_e0000002,wait:30,tap:rail_room_Sala de apoio,wait:60,cmd:K,wait:30" ;;
+      palette-link) shot palette-link "$theme" busca DECO_ROOM=apoio0000001 DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,cmd:K,wait:5,text:https://chat.decocms.com/b/aurora000001?t=e0000002,wait:40" ;;
+      palette-link-other-room) shot palette-link-other-room "$theme" busca DECO_ROOM=apoio0000001 DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,cmd:K,wait:5,text:chat.decocms.com/b/abc123def456#m7,wait:40" ;;
+      # the room's list: the pointer on a row shows the row's keys on its face, and its tooltip names them
+      digits-hover) shot digits-hover "$theme" busca DECO_ROOM=atalhos00001 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,hover:epic_row_d0000007,wait:60 ;;
+      # a request of your Claude waits: picking messages takes its place (src/composer.rs), as on the web
+      forward-over-ask) shot forward-over-ask "$theme" asks DECO_ROOM=r-ask-bash DECO_PROBE=steps DECO_PROBE_MSG=1 \
+        DECO_PROBE_STEPS=wait:120,hover:target,wait:10,tap:tb_forward,wait:40 ;;
+      # the room Produto with a conversation to pick from (session-mock.py `forward`): from Ana's line 32
+      forward-*)
+        pick=wait:90,hover:target,wait:10 go=tap:tb_forward,wait:15 mock=forward
+        range=shift-tap:forward_pick_36,wait:10,hover:forward_bar,wait:5
+        case $state in
+          forward-hover) steps=$pick ;;
+          forward-one) steps=$pick,$go,hover:forward_bar,wait:5 ;;
+          forward-range) steps=$pick,$go,$range ;;
+          forward-picker) steps=$pick,$go,$range,tap:forward_open,wait:20 ;;
+          forward-search) steps=$pick,$go,$range,tap:forward_open,wait:20,text:evento,wait:90 ;;
+          forward-error) steps=$pick,$go,$range,tap:forward_open,wait:20,text:bia,wait:60,tap:forward_to_dm000000000000000000b1:main,wait:60 mock=forward-fail ;;
+          forward-composer) steps=$pick,$go,$range,tap:forward_open,wait:20,tap:forward_to_room-expiry:main,wait:150 ;;
+          forward-copied) steps=$pick,$go,tap:forward_copy,wait:20 ;;
+          *) echo "unknown state: $state" >&2; fail=1; continue ;;
+        esac
+        shot "$state" "$theme" "$mock" DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_MSG=32 DECO_PROBE_STEPS="$steps" ;;
+      thread-dismissed) shot thread-dismissed "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=write_steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,rclick:epic_row_e4,wait:20,tap:thread_menu_dismiss,wait:40 ;;
+      room-menu) shot room-menu "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,hover:rail_room_Suporte,wait:10,rclick:rail_room_Suporte,wait:30 ;;
+      folder-menu) shot folder-menu "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,rclick:rail_folder,wait:30 ;;
+      new-room) shot new-room "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:rail_new,wait:30 ;;
+      folder-settings) shot folder-settings "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,rclick:rail_folder,wait:20,tap:folder_menu_settings,wait:30 ;;
+      settings-account) shot settings-account "$theme" inbox DECO_HOME=1 DECO_SETTINGS=account ;;
+      archived) shot archived "$theme" menus DECO_HOME=1 DECO_SETTINGS=archived ;;
+      archived-restored) shot archived-restored "$theme" menus DECO_HOME=1 DECO_SETTINGS=archived DECO_PROBE=write_steps \
+        "DECO_PROBE_STEPS=wait:60,tap:archived_restore_Site antigo,wait:160" ;;
       # the composer of the room Produto
       composer-lines) shot composer-lines "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
         DECO_PROBE_STEPS=$'wait:90,tap:composer,text:Pauta de hoje:\n- revisar o contrato\n- fechar o orçamento\n- marcar a reunião,wait:20' ;;
