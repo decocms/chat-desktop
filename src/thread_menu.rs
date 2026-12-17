@@ -42,14 +42,14 @@ pub fn take_done_key(i: &mut egui::InputState, in_thread: bool, in_composer: boo
     in_thread && !in_composer && i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::E)
 }
 
-/// The web's threadLink: the room with `?t=<thread>`, as every link to a thread in the app (targetHref). The main
-/// conversation has no `?t=`.
 /// `link` (a room page, thread_link) opened in the browser on purpose: `?web` keeps the web from handing it back to this
 /// app (decocms/chat web/features/download/desktopLink.ts STAY, Settings → This device), and the web drops it.
 pub fn in_browser(link: &str) -> String {
     format!("{link}{}web", if link.contains('?') { '&' } else { '?' })
 }
 
+/// The web's threadLink: the room with `?t=<thread>`, as every link to a thread in the app (targetHref). The main
+/// conversation has no `?t=`.
 pub fn thread_link(origin: &str, room: &str, thread: &str) -> String {
     let origin = origin.trim_end_matches('/');
     let room = url_encode(room);
