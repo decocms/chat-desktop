@@ -211,14 +211,18 @@ impl Check {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::collections::HashMap;
 
+    // the detection checks need an executable bit: unix only (CI builds Windows with -D warnings)
+    #[cfg(unix)]
     fn temp() -> PathBuf {
         let d = std::env::temp_dir().join(format!("deco-local-agents-{}-{}", std::process::id(), crate::random_bytes(6).iter().map(|b| format!("{b:02x}")).collect::<String>()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
 
+    #[cfg(unix)]
     fn run(home: &Path, vars: &[(&str, String)], keychain: bool) -> Vec<(&'static str, Here)> {
         let map: HashMap<String, String> = vars.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
         let var = move |k: &str| map.get(k).cloned();
