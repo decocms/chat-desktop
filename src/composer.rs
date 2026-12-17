@@ -2143,7 +2143,8 @@ pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, 
             }
             hits.insert(format!("{key}_search"), search.rect);
             let picks = emoji::picks(query);
-            if search.has_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            // egui takes a one-line field's focus on Enter: the key is this field's on the frame it loses it
+            if search.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 pick = picks.first().map(|i| i.emoji.as_str());
             }
             // always the grid's height (h-72), found or not, so the popover never jumps
@@ -2317,6 +2318,30 @@ fn clipboard_png() -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+
+    /// The picker's search: what you type and Enter, through egui itself (the field loses its focus on that Enter).
+    #[test]
+    fn enter_in_the_emoji_search_picks_the_first_match() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut query = String::new();
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut pick = None;
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 800.0))), events, focused: true, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| {
+                let anchor = egui::Rect::from_min_size(pos2(500.0, 600.0), vec2(32.0, 32.0));
+                pick = emoji_popover(ui.ctx(), "test_picker", anchor, &mut query, crate::theme::of(ui.ctx()), &mut HashMap::new()).0;
+            });
+            out.textures_delta.clear();
+            pick
+        };
+        let enter = || vec![egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }];
+        for _ in 0..3 {
+            assert_eq!(frame(vec![]), None);
+        }
+        assert_eq!(frame(vec![egui::Event::Text("tada".into())]), None);
+        assert_eq!(frame(enter()), Some("🎉"));
+    }
 
     #[test]
     fn quotes_go_before_the_typed_text() {

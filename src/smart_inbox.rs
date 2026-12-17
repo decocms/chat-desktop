@@ -561,6 +561,7 @@ impl App {
         if let Some(dms) = tab {
             self.smart.dms = dms;
         }
+        self.hits.insert("new_dm".into(), plus);
         let pr = ui.interact(plus, egui::Id::new("smart_new_dm"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         if pr.hovered() {
             ui.painter().rect_filled(plus, 12.0, p.accent);

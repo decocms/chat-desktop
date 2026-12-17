@@ -1231,7 +1231,15 @@ tools and the /mcp fallbacks need the CLI (room files: apps, `$file` data, load 
 ## Parity bench (web is the reference)
 ```bash
 DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --label <name> [--only <state|check>,…] [--no-checks]
+DECO_BENCH_WEB=<…> bun bench/bench.ts --web-only   # the web's side alone: which states and checks the web no longer does
 ```
+- Run `--web-only` first when the web moved: no cargo build, no desktop, no score and no report; it lists each state and
+  check whose steps the web does not finish, with the reason (a stale selector names itself), and exits 1 if any.
+- One thing that breaks does not stop the run. A state the web cannot show is `inconclusive` with its reason and out of
+  the visual mean; a state with no desktop picture is `failed` and counts with every block different. A check the web
+  does not do is `inconclusive` (reason in the detail), and so is one whose seed fails. The report says how many of each
+  went into the score, and a run with `--only` says it is PARTIAL: do not quote its score. A surface the web dropped is
+  removed from the bench, not faked.
 - Exports the checkout's HEAD to `bench/out/web-ref` (the live protocol needs a `main` of Nov 29 or later: an older
   export has no person scope, `msgEdit` or `unread`), runs it on 127.0.0.1:8798 (DEV_EMAIL test identity, fresh
   state each run), seeds two test rooms (messages, an agent, a pinned thread with tasks, 12 more threads in each status with task
@@ -1241,8 +1249,8 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
   `DECO_BENCH_PORT` (default 8798) when another run holds the port; `DECO_BENCH_REF` exports another ref than HEAD
   (e.g. `origin/main` while the checkout sits on an older branch: when its dependencies differ, the UI build fails;
   replace the export's `node_modules` link with `bun install` in `bench/out/web-ref-<ref>`). Chromium runs with fake media devices (no OS prompts).
-- Visual: 15 states (main/epic × light/dark, doc closed, narrow, People pane light/dark, agent picker open light/dark,
-  Adicionar agent step 1/2 light/dark and its other ways: `addagent*`, ana's "avatar" with Claude Code and Codex versions and a second
+- Visual: the states in `STATES` (main/epic × light/dark, doc closed, narrow, People pane light/dark, the foot's agents
+  open light/dark, the cards, the room app, the Inbox, Adicionar agent step 1/2 light/dark: `addagent*`, ana's "avatar" with Claude Code and Codex versions and a second
   computer seen 29 min ago, its `machines.seen_at` moved back in the local D1) captured from both at the same
   size (`DECO_SIZE`, `DECO_DOC=0`, `DECO_SIDE=people` ↔ the web's `vb.restingPane`). Per region (boxes from the web's DOM) and per state: of the 4×4 px blocks with ink,
   the share with a desktop block within 8 px of the same ink and colour (YIQ 0.1, parity's threshold).
@@ -1250,17 +1258,18 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
   `DECO_PROBE=<check>` (src/probe.rs feeds egui scripted input, prints a verdict; posts are swallowed).
 - Score: overall = mean(visual, interactions) (critical checks weigh 3), capped at 79 while a critical check fails
   (parity's cap). Output: `bench/out/<label>/{report.md,report.json,<state>.png}` (web | desktop | diff).
-- `DECO_BENCH_PORT=<port>` runs the reference on another port (two benches at once); `--keep` leaves it up.
+- `DECO_BENCH_PORT=<port>` runs the reference on another port (two benches at once; port + 1000 and + 2000 too); `--keep`
+  leaves it up. A port held by a process that is not this checkout's reference is an error, never killed.
   The person session for writes is a placeholder in `bench/out/.home/person.json` (0600): the local Worker takes the
   person from DEV_EMAIL on loopback.
 - Writes: `write_*` checks run in a room of their own; each seeds a target, does the write on the web and on the
   desktop (`DECO_PROBE=write_…`, `DECO_PROBE_MSG=<id>`; only these probes really send, and only to a loopback origin),
   then reads the room's state as ana to check it landed. `write_open_org` toggles "Aberta pra @example.test" and reads
   `GET /api/books/<id>/org` back. Other test people act through the local Worker's `dev_as` cookie: in the bench room
-  bia joins (her agent reads it with model, repo and the CLI's `x-deco-chat-context`/`-limits` headers: the agent row
+  bia joins (her agent, switched on by her, reads it with model, repo and the CLI's `x-deco-chat-context`/`-limits` headers: the agent row
   under a person in the people-* states), davi stays invited, carla asks to come in. People checks: `people_copy_invite`,
   `agent_hover_card`, `write_people_dm` (bench room; target via `DECO_PROBE_MSG=<email>`), `write_author_dm`
-  (desktop only: bia's photo on her message in the other room opens the same DM) and, in the write room on a fresh
+  (from bia's message in the other room: the desktop's photo opens the DM, the web's name opens her card and its button does) and, in the write room on a fresh
   person each, `write_people_remove` / `_resend` / `_approve` / `_deny` (verified on the room state's
   members/pending/requests; a resend leaves no trace, so it checks the 200 and that the invite stays).
 - Cards: a "Sala de cards" room with one thread per card of `bench/cards.json` (states `card-<name>`; `data/demo.json`
@@ -1271,10 +1280,10 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/bench.ts --la
   room, posts, Permitir; landed = a new "Postado pelo app …" by ana) and `app_pin_opens` (the sidebar pin opens it).
   Room apps pass checkEmbed's Jev review on upload, so `bench/ref.ts` runs a loopback stand-in for the decision API
   (`DECISION_API`, port + 2000) that says "no" to the three deception questions and fails anything else.
-- Home: states `home-light`/`home-dark` (web `/?inbox`, desktop `DECO_HOME=1`; region `inbox` = the list column), the
-  check `home_inbox_counts` (the web's three tab counts handed to the desktop's probe as `DECO_PROBE_MSG`) and the
-  write `write_inbox_resolve` (ana's agent posts in "Sala da inbox", a room nobody opens: an m<id> wait for her; ✓,
-  Desfazer, ✓, then the server's /api/me must no longer have it).
+- The Inbox (the cube's room): states `home-light`/`home-dark` (web `/?inbox`, desktop `DECO_SMART=1`; region `inbox` =
+  the list) and the checks `home_view`, `home_back`, `home_forward`. The web dropped the three counted tabs and the ✓
+  with Desfazer, so `home_inbox_counts` and `write_inbox_resolve` left the bench (the old home's own probes,
+  `home_inbox_*` with `DECO_INBOX_DEMO=1`, stay), and so did `write_task_add` (no field to add a task on the web).
 - `bench/GAPS.md`: the prioritized gap list, one subagent task per item.
 - `bench/ref.ts`: the reference Worker (export, start, stop) and the seeding helpers; `bench/mem.ts` uses them too.
 
