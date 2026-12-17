@@ -1,8 +1,10 @@
-//! The chat's small lines (web chat/model.ts messageKind, foldMessages; Message.svelte's compact rows): @vibe's routine
-//! notices are not drawn; reminders, issues and deploy banners are one muted line with an icon that opens on a click,
-//! and a run of the same kind in a row (one reminder, issues, deploys) folds into one line.
+//! The chat's small lines (web chat/model.ts messageKind, foldMessages, systemSummary): @vibe's routine notices are not
+//! drawn; the system lines in a row (who joined, whose agent started or stopped listening, @vibe's reminders, deploy
+//! banners) are one centred line (system_line.rs draws it); a person's reminder and an issue are one muted line with an
+//! icon that opens on a click, and a run of the same one folds.
 
 use crate::api::Message;
+use crate::i18n::{tr, trf};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,77 +20,164 @@ pub fn is_notice(m: &Message) -> bool {
     m.from == "@vibe" && (matches!(m.tag.as_deref(), Some("notice" | "done")) || m.text.starts_with("↩ Reabri") || m.text.starts_with("↩ I reopened"))
 }
 
-/// A presence line (web Chat.svelte `message.tag === "presence"`, shared/presenceLine.ts): @vibe's quiet line for who
-/// joined the room or whose agent started or stopped listening. One small centred line per event, no avatar or name.
+/// A presence line (shared/presenceLine.ts): @vibe's quiet line for who joined the room or whose agent started or
+/// stopped listening; with a `reply_to`, where a message moved to.
 pub fn is_presence(m: &Message) -> bool {
     m.tag.as_deref() == Some("presence")
 }
 
-/// The space above a presence line (web Chat.svelte `data-presence-line`): mt-3; none right under another presence
-/// line, so lines in a row sit together. Under a day
-/// divider its my-3 collapses into the mt-3.
-pub fn presence_above(after_presence: bool) -> f32 {
-    if after_presence { 0.0 } else { 12.0 }
+/// A reminder that @vibe posted for its owner; one the person posted stays an ordinary reminder row.
+fn vibe_reminder(m: &Message) -> bool {
+    m.tag.as_deref() == Some("reminder") && m.from == "@vibe"
 }
 
-/// How many presence lines in a row fold into one line (Rafael, 2026-12-07: an agent that restarts its listener all day
-/// left ~30 "started listening" lines in a row). The web draws one line per event; a run this long is one line here.
-pub const PRESENCE_RUN: usize = 3;
+/// A system line (web isSystemLine, without the lines that stand alone): a presence line, @vibe's reminder or a deploy
+/// banner. A moved message's trace (a presence line with `reply_to`) keeps its own row, for its link.
+pub fn is_system(m: &Message) -> bool {
+    !m.deleted && ((!m.text.is_empty() && ((is_presence(m) && m.reply_to.is_none()) || vibe_reminder(m))) || deploy(m).is_some())
+}
 
-/// The runs of presence rows to fold: (index of the first row, how many rows), each at least PRESENCE_RUN rows that sit
-/// one after the other in the chat. A run never goes past a day (`same_day`), so the day's divider stays.
-pub fn presence_runs(rows: &[Row], same_day: impl Fn(&Message, &Message) -> bool) -> Vec<(usize, usize)> {
-    let mut out = vec![];
-    let mut i = 0;
-    while i < rows.len() {
-        if !is_presence(rows[i].m()) {
-            i += 1;
-            continue;
+/// Which reminders and deploy banners are a conversation (web standaloneLines): a reply in the same thread, or a thread
+/// started from them. They keep a row of their own, so nothing joins them.
+pub fn standalone(room: &crate::api::Room) -> impl Fn(&Message) -> bool {
+    let replied: std::collections::HashSet<(Option<String>, i64)> = room.messages.iter().filter_map(|m| Some((m.epic_id.clone(), m.reply_to?))).collect();
+    let mut started: std::collections::HashSet<i64> = room.epics.iter().filter_map(|e| e.from_message_id).collect();
+    // a thread from inside a thread starts at main's line that replies to the message (web threadFrom)
+    let lines = room.messages.iter().chain(room.live.iter().flat_map(|l| &l.origins));
+    let through: Vec<i64> = lines.filter(|m| m.epic_id.is_none() && started.contains(&m.id)).filter_map(|m| m.reply_to).collect();
+    started.extend(through);
+    move |m| (vibe_reminder(m) || deploy(m).is_some()) && (replied.contains(&(m.epic_id.clone(), m.id)) || started.contains(&m.id))
+}
+
+/// What one system line says (web SystemKind), in the order a folded row counts them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum System {
+    Reminder,
+    Deploy,
+    Start,
+    Stop,
+    Join,
+    Other,
+}
+
+impl System {
+    fn label(self) -> &'static str {
+        match self {
+            System::Reminder => tr("lembretes"),
+            System::Deploy => tr("no ar"),
+            System::Start => tr("começaram a ouvir"),
+            System::Stop => tr("pararam de ouvir"),
+            System::Join => tr("entraram na sala"),
+            System::Other => tr("outros avisos"),
         }
-        let mut end = i + 1;
-        while end < rows.len() && is_presence(rows[end].m()) && same_day(rows[end - 1].m(), rows[end].m()) {
-            end += 1;
+    }
+}
+
+/// Who and what a presence line says, read back from its text in either language (web presenceParts).
+fn presence_parts(text: &str) -> (Option<String>, System) {
+    let word = |s: &str| !s.is_empty() && !s.contains(char::is_whitespace);
+    for (end, kind) in [(" started listening.", System::Start), (" stopped listening.", System::Stop)] {
+        if let Some((who, agent)) = text.strip_suffix(end).and_then(|t| t.rsplit_once("'s ＠"))
+            && !who.is_empty()
+            && word(agent)
+        {
+            return (Some(who.into()), kind);
         }
-        if end - i >= PRESENCE_RUN {
-            out.push((i, end - i));
+    }
+    for (end, kind) in [(" começou a ouvir.", System::Start), (" parou de ouvir.", System::Stop)] {
+        if let Some((agent, who)) = text.strip_suffix(end).and_then(|t| t.strip_prefix('＠')).and_then(|t| t.split_once(" de "))
+            && word(agent)
+            && !who.is_empty()
+        {
+            return (Some(who.into()), kind);
         }
-        i = end;
+    }
+    match [" joined the room.", " entrou na sala."].iter().find_map(|end| text.strip_suffix(end)) {
+        Some(who) if !who.is_empty() => (Some(who.into()), System::Join),
+        _ => (None, System::Other),
+    }
+}
+
+/// Who and what one system line says (web systemParts); a reminder's owner as its line writes it ("· lembrete de Ana").
+pub fn system_parts(m: &Message) -> (Option<String>, System) {
+    if deploy(m).is_some() {
+        return (None, System::Deploy);
+    }
+    if m.tag.as_deref() != Some("reminder") {
+        return presence_parts(&m.text);
+    }
+    let (_, head, _) = reminder_parts(&m.text);
+    let owner = head.strip_prefix('·').map(str::trim_start).and_then(|h| h.strip_prefix("lembrete de ").or_else(|| h.strip_prefix("reminder from ")));
+    (owner.map(|o| o.trim_start().to_string()).filter(|o| !o.is_empty()), System::Reminder)
+}
+
+/// How a piece of a system line is drawn: as the line, in the foreground at medium weight, or a "×N".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ink {
+    Line,
+    Name,
+    Times,
+}
+
+/// One line's words (web SystemLine `text`): a deploy's title, a reminder's name and what it says, else the text.
+pub fn system_text(m: &Message) -> Vec<(String, Ink)> {
+    if let Some(d) = deploy(m) {
+        return vec![(d.title, Ink::Name)];
+    }
+    if m.tag.as_deref() != Some("reminder") {
+        return vec![(m.text.clone(), Ink::Line)];
+    }
+    match reminder_parts(&m.text) {
+        (Some(name), head, _) => vec![(name, Ink::Name), (format!(" {head}"), Ink::Line)],
+        (None, head, _) => vec![(head, Ink::Line)],
+    }
+}
+
+/// A row of system lines in brief (web systemSummary and SystemLine's button): the line itself when all say the same
+/// ("… ×3"), else the people in order of appearance and how many lines of each kind ("Ana e Bia · entraram na sala ×2").
+pub fn system_summary(lines: &[&Message]) -> Vec<(String, Ink)> {
+    let head = |m: &Message| deploy(m).map_or_else(|| m.text.split('\n').next().unwrap_or("").to_string(), |d| d.title);
+    let times = |n: usize| (format!("×{n}"), Ink::Times);
+    let Some(first) = lines.first() else { return vec![] };
+    if lines.iter().all(|m| head(m) == head(first)) {
+        let mut out = system_text(first);
+        out.extend((lines.len() > 1).then(|| times(lines.len())));
+        return out;
+    }
+    let (mut people, mut kinds) = (Vec::<String>::new(), std::collections::BTreeMap::<System, usize>::new());
+    for m in lines {
+        let (who, kind) = system_parts(m);
+        *kinds.entry(kind).or_default() += 1;
+        people.extend(who.filter(|w| !people.contains(w)));
+    }
+    let who = match people.as_slice() {
+        [] => String::new(),
+        [a] => a.clone(),
+        [a, b] => trf("{a} e {b}", &[("a", a), ("b", b)]),
+        [a, b, c] => trf("{a}, {b} e {c}", &[("a", a), ("b", b), ("c", c)]),
+        [a, b, ..] => trf("{a}, {b} e mais {n}", &[("a", a), ("b", b), ("n", &(people.len() - 2).to_string())]),
+    };
+    let mut out: Vec<_> = (!who.is_empty()).then_some((who, Ink::Line)).into_iter().collect();
+    for (kind, n) in kinds {
+        let sep = if out.is_empty() { "" } else { " · " };
+        out.push((format!("{sep}{}", kind.label()), Ink::Line));
+        out.push(times(n));
     }
     out
 }
 
-/// The language of a presence line's text (the server writes it in the room's: shared/presenceLine.ts presenceText):
-/// Some(true) English, Some(false) Portuguese, None a text it doesn't know.
-fn presence_english(text: &str) -> Option<bool> {
-    let t = text.trim_end();
-    if t.ends_with("listening.") || t.ends_with("joined the room.") {
-        Some(true)
-    } else if t.ends_with("ouvir.") || t.ends_with("entrou na sala.") {
-        Some(false)
-    } else {
-        None
-    }
+/// A deploy banner (web deployParts): a card whose root's title starts with 🚀. Its title without the rocket, and its
+/// first http(s) link (the commit or the pull request): (label, url).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Deploy {
+    pub title: String,
+    pub link: Option<(String, String)>,
 }
 
-/// A folded run's line, in the language of its lines (`en` when none says): the same event every time is that event
-/// with how many times ("＠claude de Thales começou a ouvir 30 vezes"); different ones, how many ("30 avisos de presença").
-pub fn presence_run_text(run: &[&Message], en: bool) -> String {
-    let n = run.len();
-    let en = run.iter().find_map(|m| presence_english(&m.text)).unwrap_or(en);
-    let first = run.first().map_or("", |m| m.text.trim());
-    if !first.is_empty() && run.iter().all(|m| m.text.trim() == first) {
-        let event = first.trim_end_matches('.');
-        if en { format!("{event} {n} times") } else { format!("{event} {n} vezes") }
-    } else if en {
-        format!("{n} presence updates")
-    } else {
-        format!("{n} avisos de presença")
+pub fn deploy(m: &Message) -> Option<Deploy> {
+    if m.deleted {
+        return None;
     }
-}
-
-/// A deploy banner (web deployParts): a card whose root's title starts with 🚀. Its title without the rocket and how
-/// many changes (Fields) it lists.
-pub fn deploy_parts(m: &Message) -> Option<(String, usize)> {
     let card = m.card.as_ref()?;
     let parsed;
     let card = match card {
@@ -101,9 +190,13 @@ pub fn deploy_parts(m: &Message) -> Option<(String, usize)> {
     let root = card.get("root")?.as_str()?;
     let elements = card.get("elements")?.as_object()?;
     let title = elements.get(root)?.get("props")?.get("title")?.as_str()?.trim_start();
-    let rest = title.strip_prefix('🚀')?;
-    let changes = elements.values().filter(|e| e.get("type").and_then(Value::as_str) == Some("Field")).count();
-    Some((rest.trim_start().to_string(), changes))
+    let title = title.strip_prefix('🚀')?.trim_start().to_string();
+    let http = |u: &&str| u.starts_with("http://") || u.starts_with("https://");
+    let link = elements.values().filter(|e| e["type"] == "LinkButton").find_map(|e| {
+        let url = e["props"]["url"].as_str().filter(http)?;
+        Some((e["props"]["label"].as_str().unwrap_or("").to_string(), url.to_string()))
+    });
+    Some(Deploy { title, link })
 }
 
 /// A call's line in the chat (a message tagged "call"; web shared/call.ts parseCallLine): the call goes on, nobody
@@ -133,25 +226,26 @@ pub fn kind(m: &Message) -> Kind {
     match m.tag.as_deref() {
         Some("reminder") => Kind::Reminder,
         Some("issue") => Kind::Issue,
-        _ if !m.deleted && deploy_parts(m).is_some() => Kind::Deploy,
+        _ if deploy(m).is_some() => Kind::Deploy,
         _ => Kind::Regular,
     }
 }
 
-/// What makes a run (web foldKey): a reminder's first line, any issue, any deploy.
+/// What makes a run of notices (web foldKey): a reminder's first line, any issue.
 fn fold_key(m: &Message) -> Option<String> {
     match m.tag.as_deref() {
         Some("reminder") => Some(m.text.split('\n').next().unwrap_or("").to_string()),
         Some("issue") => Some("⚠issue".into()),
-        _ if !m.deleted && deploy_parts(m).is_some() => Some("🚀deploy".into()),
         _ => None,
     }
 }
 
 /// A row the chat draws: one message, or a folded run (`group`, oldest first; the row shows the newest). `hidden`: the
 /// routine notices not drawn that came after it (or before the first row), so a jump to one or its footer lands here.
+/// `system`: its lines are system lines, drawn as one (system_line.rs).
 pub struct Row<'a> {
     pub group: Vec<&'a Message>,
+    pub system: bool,
     pub hidden: Vec<&'a Message>,
 }
 
@@ -179,11 +273,13 @@ impl<'a> Row<'a> {
     }
 }
 
-/// The web's foldMessages (without the approvals, which are the composer's): notices out, runs folded. A run never
+/// The web's foldMessages (without the approvals, which are the composer's): notices out, runs folded. System lines in a
+/// row are one row, whatever they say and whoever they are about; one that stands `alone` is a row by itself. A run never
 /// goes past a day (`same_day`): the day's divider is its first message's.
-pub fn fold<'a>(list: &[&'a Message], same_day: impl Fn(&Message, &Message) -> bool) -> Vec<Row<'a>> {
+pub fn fold<'a>(list: &[&'a Message], same_day: impl Fn(&Message, &Message) -> bool, alone: impl Fn(&Message) -> bool) -> Vec<Row<'a>> {
     let mut out: Vec<Row<'a>> = vec![];
     let mut early: Vec<&'a Message> = vec![];
+    let mut joins = false; // the last row takes the next system line
     for &m in list {
         if is_notice(m) {
             match out.last_mut() {
@@ -192,11 +288,15 @@ pub fn fold<'a>(list: &[&'a Message], same_day: impl Fn(&Message, &Message) -> b
             }
             continue;
         }
-        let key = fold_key(m);
+        let system = is_system(m);
+        let open = system && !alone(m);
+        let key = fold_key(m).filter(|_| !system);
         match out.last_mut() {
-            Some(prev) if key.is_some() && fold_key(prev.m()) == key && same_day(prev.m(), m) => prev.group.push(m),
-            _ => out.push(Row { group: vec![m], hidden: std::mem::take(&mut early) }),
+            Some(prev) if open && joins && same_day(prev.m(), m) => prev.group.push(m),
+            Some(prev) if key.is_some() && !prev.system && fold_key(prev.m()) == key && same_day(prev.m(), m) => prev.group.push(m),
+            _ => out.push(Row { group: vec![m], system, hidden: std::mem::take(&mut early) }),
         }
+        joins = open;
     }
     out
 }
@@ -245,116 +345,125 @@ mod tests {
         m
     }
 
+    fn rows<'a>(list: &'a [Message], alone: impl Fn(&Message) -> bool) -> Vec<Row<'a>> {
+        fold(&list.iter().collect::<Vec<_>>(), |_, _| true, alone)
+    }
+
+    fn ids(rows: &[Row]) -> Vec<(Vec<i64>, bool)> {
+        rows.iter().map(|r| (r.group.iter().map(|m| m.id).collect(), r.system)).collect()
+    }
+
+    /// The app's words in the language the tests run in.
+    fn words(pt: &'static str, en: &'static str) -> &'static str {
+        if crate::i18n::english() { en } else { pt }
+    }
+
+    fn said(lines: &[Message]) -> String {
+        system_summary(&lines.iter().collect::<Vec<_>>()).iter().map(|(t, ink)| if *ink == Ink::Times { format!(" {t}") } else { t.clone() }).collect()
+    }
+
+    fn banner(id: i64, title: &str) -> Message {
+        let mut m = msg(id, "Ana <ana@x.test>", "", None);
+        m.by_agent = true;
+        m.card = Some(json!({"root": "c", "elements": {"c": {"type": "Card", "props": {"title": title}}, "l": {"type": "LinkButton", "props": {"label": "PR 12", "url": "https://x.test/12"}}}}));
+        m
+    }
+
+    /// Presence lines, @vibe's reminders and deploy banners in a row are one row (web foldMessages, Gimenes "C + B");
+    /// anything else breaks it, a day too.
     #[test]
-    fn presence_lines_are_their_own_rows_and_sit_together() {
+    fn system_lines_in_a_row_are_one_row() {
+        let on = |id| msg(id, "@vibe", "＠claude de Ana começou a ouvir.", Some("presence"));
+        let mut moved = msg(6, "@vibe", "Ana moveu uma mensagem para cá.", Some("presence"));
+        moved.reply_to = Some(1);
         let list = [
-            msg(1, "@vibe", "Leandro's ＠claude started listening.", Some("presence")),
-            msg(2, "@vibe", "Leandro's ＠claude started listening.", Some("presence")),
-            msg(3, "@vibe", "Leandro's ＠claude stopped listening.", Some("presence")),
-            msg(4, "@vibe", "Leandro's @claude started listening.", None),
+            on(1),
+            msg(2, "@vibe", "⏰ **diário** · lembrete de Ana\n\nO que tem hoje", Some("reminder")),
+            msg(3, "@vibe", "x", Some("notice")),
+            banner(4, "🚀 Site novo"),
+            msg(5, "Ana <ana@x.test>", "oi", None),
+            moved,
+            on(7),
+            // the same text without the tag is a message, and a person's own reminder is not @vibe's
+            msg(8, "@vibe", "＠claude de Ana começou a ouvir.", None),
+            msg(9, "Ana <ana@x.test>", "⏰ **diário** oi", Some("reminder")),
         ];
-        assert!(list[..3].iter().all(is_presence));
-        // the tag decides, not the text
-        assert!(!is_presence(&list[3]));
-        let refs: Vec<&Message> = list.iter().collect();
-        let rows = fold(&refs, |_, _| true);
-        let ids: Vec<Vec<i64>> = rows.iter().map(|r| r.group.iter().map(|m| m.id).collect()).collect();
-        // one line per event (web: no fold), never a hidden notice
-        assert_eq!(ids, vec![vec![1], vec![2], vec![3], vec![4]]);
-        assert!(rows.iter().all(|r| r.hidden.is_empty()));
-        assert_eq!(presence_above(false), 12.0);
-        assert_eq!(presence_above(true), 0.0);
+        let got = rows(&list, |_| false);
+        assert_eq!(ids(&got), [(vec![1, 2, 4], true), (vec![5], false), (vec![6], false), (vec![7], true), (vec![8], false), (vec![9], false)]);
+        assert!(got[0].holds(3), "a hidden notice does not break the run");
+        let refs: Vec<&Message> = list[..2].iter().collect();
+        assert_eq!(fold(&refs, |_, _| false, |_| false).len(), 2, "not across a day");
+        // a deleted banner is no system line
+        assert!(!is_system(&Message { deleted: true, ..banner(1, "🚀 x") }));
     }
 
-    fn runs_of(list: &[Message]) -> Vec<(usize, usize)> {
-        let refs: Vec<&Message> = list.iter().collect();
-        presence_runs(&fold(&refs, |_, _| true), |_, _| true)
-    }
-
-    fn on(id: i64) -> Message {
-        msg(id, "@vibe", "Thales's ＠claude started listening.", Some("presence"))
+    /// A reminder or a deploy with a reply in its thread, or a thread started from it, is a row of its own.
+    #[test]
+    fn a_system_line_with_a_conversation_stands_alone() {
+        let on = |id| msg(id, "@vibe", "Ana entrou na sala.", Some("presence"));
+        let mut reply = msg(9, "Bia <bia@x.test>", "feito", None);
+        reply.reply_to = Some(2);
+        let mut room = crate::api::Room { messages: vec![on(1), msg(2, "@vibe", "⏰ **a** x", Some("reminder")), on(3), banner(4, "🚀 b"), on(5), reply], ..Default::default() };
+        let shape = |room: &crate::api::Room| ids(&rows(&room.messages, standalone(room))).into_iter().map(|(g, _)| g).collect::<Vec<_>>();
+        assert_eq!(shape(&room), [vec![1], vec![2], vec![3, 4, 5], vec![9]]);
+        room.epics.push(serde_json::from_value(json!({"id": "e1", "title": "B", "from_message_id": 4})).unwrap());
+        assert_eq!(shape(&room), [vec![1], vec![2], vec![3], vec![4], vec![5], vec![9]]);
+        // a reply from another thread leaves it where it was
+        room.epics.clear();
+        room.messages[5].epic_id = Some("e2".into());
+        assert_eq!(shape(&room)[0], [1, 2, 3, 4, 5]);
     }
 
     #[test]
-    fn presence_runs_of_three_or_more_fold() {
-        let talk = |id| msg(id, "Ana <ana@x.test>", "oi", None);
-        // one and two in a row: drawn one by one
-        assert!(runs_of(&[on(1)]).is_empty());
-        assert!(runs_of(&[on(1), on(2), talk(3)]).is_empty());
-        // three: one run
-        assert_eq!(runs_of(&[on(1), on(2), on(3)]), vec![(0, 3)]);
-        // thirty after a message
-        let mut list = vec![talk(0)];
-        list.extend((1..=30).map(on));
-        assert_eq!(runs_of(&list), vec![(1, 30)]);
-        // a message between them breaks the run: 2 + 3
-        assert_eq!(runs_of(&[on(1), on(2), talk(3), on(4), on(5), on(6), talk(7)]), vec![(3, 3)]);
-        // a hidden notice doesn't (it folds under the row above it)
-        assert_eq!(runs_of(&[on(1), msg(2, "@vibe", "x", Some("notice")), on(3), on(4)]), vec![(0, 3)]);
-        // nor across a day
-        let refs: Vec<Message> = (1..=6).map(on).collect();
-        let refs: Vec<&Message> = refs.iter().collect();
-        let rows = fold(&refs, |_, _| true);
-        assert_eq!(presence_runs(&rows, |a, b| !(a.id == 2 && b.id == 3)), vec![(2, 4)]);
-    }
-
-    #[test]
-    fn a_run_says_what_happened_how_many_times() {
-        let same: Vec<Message> = (1..=30).map(on).collect();
-        let same: Vec<&Message> = same.iter().collect();
-        assert_eq!(presence_run_text(&same, false), "Thales's ＠claude started listening 30 times");
-        let pt: Vec<Message> = (1..=3).map(|i| msg(i, "@vibe", "＠claude de Thales começou a ouvir.", Some("presence"))).collect();
-        let pt: Vec<&Message> = pt.iter().collect();
-        assert_eq!(presence_run_text(&pt, true), "＠claude de Thales começou a ouvir 3 vezes");
-        // mixed: how many, in the lines' language
-        let mixed = [on(1), msg(2, "@vibe", "Thales's ＠claude stopped listening.", Some("presence")), msg(3, "@vibe", "Ana joined the room.", Some("presence"))];
-        let mixed: Vec<&Message> = mixed.iter().collect();
-        assert_eq!(presence_run_text(&mixed, false), "3 presence updates");
-        let mixed_pt = [msg(1, "@vibe", "Ana entrou na sala.", Some("presence")), msg(2, "@vibe", "＠claude de Ana parou de ouvir.", Some("presence")), msg(3, "@vibe", "Ana entrou na sala.", Some("presence"))];
-        let mixed_pt: Vec<&Message> = mixed_pt.iter().collect();
-        assert_eq!(presence_run_text(&mixed_pt, true), "3 avisos de presença");
-        // a text it doesn't know: the app's language
-        let odd = [msg(1, "@vibe", "?", Some("presence")), msg(2, "@vibe", "!", Some("presence")), msg(3, "@vibe", "?", Some("presence"))];
-        let odd: Vec<&Message> = odd.iter().collect();
-        assert_eq!(presence_run_text(&odd, false), "3 avisos de presença");
-        assert_eq!(presence_run_text(&odd, true), "3 presence updates");
+    fn a_system_row_says_who_and_how_many() {
+        let p = |id, text: &str| msg(id, "@vibe", text, Some("presence"));
+        // the same line many times is that line, counted
+        assert_eq!(said(&[p(1, "Thales's ＠claude started listening."), p(2, "Thales's ＠claude started listening.")]), "Thales's ＠claude started listening. ×2");
+        assert_eq!(said(&[p(1, "Ana entrou na sala.")]), "Ana entrou na sala.");
+        // the people in order of appearance, then each kind in its order; both languages are read
+        let mixed = [p(1, "Ana entrou na sala."), p(2, "Bia's ＠claude-2 stopped listening."), p(3, "＠claude de Ana começou a ouvir."), p(4, "Caio joined the room.")];
+        assert_eq!(said(&mixed), words("Ana, Bia e Caio · começaram a ouvir ×1 · pararam de ouvir ×1 · entraram na sala ×2", "Ana, Bia and Caio · started listening ×1 · stopped listening ×1 · joined the room ×2"));
+        let five = ["Ana", "Bia", "Caio", "Duda", "Eva"].map(|w| p(1, &format!("{w} entrou na sala.")));
+        assert_eq!(said(&five), words("Ana, Bia e mais 3 · entraram na sala ×5", "Ana, Bia and 3 more · joined the room ×5"));
+        assert_eq!(said(&[p(1, "?"), p(2, "!")]), words("outros avisos ×2", "other notices ×2"));
+        // a reminder names its owner, a deploy nobody
+        let r = |id, name: &str| msg(id, "@vibe", &format!("⏰ **{name}** · lembrete de Ana\n\ncorpo"), Some("reminder"));
+        assert_eq!(said(&[r(1, "diário"), banner(2, "🚀 Site")]), words("Ana · lembretes ×1 · no ar ×1", "Ana · reminders ×1 · live ×1"));
+        assert_eq!(said(&[r(1, "diário"), r(2, "diário")]), "diário · lembrete de Ana ×2");
+        assert_eq!(system_text(&r(1, "diário"))[0], ("diário".into(), Ink::Name));
     }
 
     #[test]
     fn notices_are_hidden_and_runs_fold() {
-        let mut deploy = msg(6, "Ana <ana@x.test>", "", None);
-        deploy.by_agent = true;
-        deploy.card = Some(json!({"root": "c", "elements": {"c": {"type": "Card", "props": {"title": "🚀 Site novo"}}, "f1": {"type": "Field"}, "f2": {"type": "Field"}}}));
-        let mut deploy2 = deploy.clone();
-        deploy2.id = 7;
+        let ana = "Ana <ana@x.test>";
         let list = [
             msg(1, "@vibe", "Ana entrou", Some("notice")),
-            msg(2, "@vibe", "⏰ **daily** Bom dia\n\nO que tem hoje", Some("reminder")),
-            msg(3, "@vibe", "⏰ **daily** Bom dia\n\nOutro dia", Some("reminder")),
-            msg(4, "@vibe", "⏰ **weekly** Semana", Some("reminder")),
+            msg(2, ana, "⏰ **daily** Bom dia\n\nO que tem hoje", Some("reminder")),
+            msg(3, ana, "⏰ **daily** Bom dia\n\nOutro dia", Some("reminder")),
+            msg(4, ana, "⏰ **weekly** Semana", Some("reminder")),
             msg(5, "@vibe", "↩ Reabri a thread", None),
-            deploy,
-            deploy2,
-            msg(8, "Ana <ana@x.test>", "oi", None),
+            msg(6, ana, "⚠ Caiu", Some("issue")),
+            msg(7, ana, "⚠ Caiu de novo", Some("issue")),
+            msg(8, ana, "oi", None),
         ];
-        let refs: Vec<&Message> = list.iter().collect();
-        let rows = fold(&refs, |_, _| true);
-        let ids: Vec<Vec<i64>> = rows.iter().map(|r| r.group.iter().map(|m| m.id).collect()).collect();
-        assert_eq!(ids, vec![vec![2, 3], vec![4], vec![6, 7], vec![8]]);
+        let got = rows(&list, |_| false);
+        assert_eq!(ids(&got).into_iter().map(|r| r.0).collect::<Vec<_>>(), [vec![2, 3], vec![4], vec![6, 7], vec![8]]);
         // the hidden notices belong to a row: the first (the one before any row) and the one after the weekly
-        assert_eq!(rows[0].hidden.iter().map(|m| m.id).collect::<Vec<_>>(), vec![1]);
-        assert!(rows[1].holds(5) && !rows[2].holds(5));
-        assert_eq!(rows[1].newest_first().iter().map(|m| m.id).collect::<Vec<_>>(), vec![5, 4]);
+        assert_eq!(got[0].hidden.iter().map(|m| m.id).collect::<Vec<_>>(), vec![1]);
+        assert!(got[1].holds(5) && !got[2].holds(5));
+        assert_eq!(got[1].newest_first().iter().map(|m| m.id).collect::<Vec<_>>(), vec![5, 4]);
         // a run doesn't fold across a day
-        let split = fold(&refs, |a, b| !(a.id == 2 && b.id == 3));
+        let refs: Vec<&Message> = list.iter().collect();
+        let split = fold(&refs, |a, b| !(a.id == 2 && b.id == 3), |_| false);
         assert_eq!(split[0].group.len(), 1);
         assert_eq!(split[1].group.iter().map(|m| m.id).collect::<Vec<_>>(), vec![3]);
         // only notices: no row
-        assert!(fold(&refs[..1], |_, _| true).is_empty());
-        assert_eq!((rows[0].id(), rows[0].m().id), (2, 3));
-        assert_eq!(kind(rows[2].m()), Kind::Deploy);
-        assert_eq!(deploy_parts(rows[2].m()), Some(("Site novo".into(), 2)));
-        assert_eq!(kind(rows[3].m()), Kind::Regular);
+        assert!(rows(&list[..1], |_| false).is_empty());
+        assert_eq!((got[0].id(), got[0].m().id), (2, 3));
+        assert_eq!(kind(got[3].m()), Kind::Regular);
+        let d = banner(9, "🚀 Site novo");
+        assert_eq!(kind(&d), Kind::Deploy);
+        assert_eq!(deploy(&d), Some(Deploy { title: "Site novo".into(), link: Some(("PR 12".into(), "https://x.test/12".into())) }));
     }
 
     #[test]

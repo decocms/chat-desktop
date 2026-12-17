@@ -603,8 +603,7 @@ pub fn alerts(m: &Message, room: &Room, me: &str, agents: &HashSet<String>) -> O
     }
     let text = display_text(&m.text);
     let (tags, links) = (tags(&text), links(&text));
-    let uid = room.live.as_ref().and_then(|l| l.uids.get(me));
-    let named = names(&tags, room, me) || links.iter().any(|e| matches!(e, Entity::Person(id) if Some(id) == uid));
+    let named = names_you(&text, room, me);
     let for_me = m.for_who.as_deref() == Some(me);
     let to_me = m.reply_to.and_then(|r| room.messages.iter().find(|x| x.id == r)).is_some_and(|x| crate::person(&x.from).1 == me);
     // in a DM the other person's agent is for you only when it names you
@@ -636,6 +635,12 @@ fn links(text: &str) -> Vec<Entity> {
     crate::composer::mention_links(text).into_iter().filter_map(url).collect()
 }
 
+/// Whether `text` names `me` (web mentionedIn): a mention link to your uid, your @handle or your email's name.
+pub(crate) fn names_you(text: &str, room: &Room, me: &str) -> bool {
+    let uid = room.live.as_ref().and_then(|l| l.uids.get(me));
+    names(&tags(text), room, me) || links(text).iter().any(|e| matches!(e, Entity::Person(id) if Some(id) == uid))
+}
+
 /// Whether one of `tags` is `me` (the web's `@handle` match): the handle the room gives them, or their email's name.
 fn names(tags: &[String], room: &Room, me: &str) -> bool {
     let fold = crate::composer::fold;
@@ -644,8 +649,49 @@ fn names(tags: &[String], room: &Room, me: &str) -> bool {
     tags.iter().any(|t| mine.contains(t))
 }
 
-/// The plain @tags of `text`, folded (a mention link's label is not one).
+/// `text` without its code (web shared/refs/parse.ts codeRanges): ``` and ~~~ blocks, and `spans` on one line.
+fn without_code(text: &str) -> String {
+    let mut out = String::new();
+    let mut fence: Option<(char, usize)> = None;
+    for line in text.split('\n') {
+        let body = line.trim_start_matches(' ');
+        let mark = body.chars().next().filter(|c| line.len() - body.len() <= 3 && matches!(c, '`' | '~'));
+        let mark = mark.map(|c| (c, body.chars().take_while(|x| *x == c).count())).filter(|m| m.1 >= 3);
+        match (fence, mark) {
+            (Some((c, n)), Some((c2, n2))) if c == c2 && n2 >= n && body[n2..].trim().is_empty() => fence = None,
+            (None, Some(m)) => fence = Some(m),
+            (None, None) => {
+                let mut rest = line;
+                while let Some(i) = rest.find('`') {
+                    let n = rest[i..].bytes().take_while(|b| *b == b'`').count();
+                    let (open, after) = rest.split_at(i + n);
+                    // the next run of as many backticks closes it
+                    let mut at = 0;
+                    let close = loop {
+                        let Some(j) = after[at..].find('`').map(|j| at + j) else { break None };
+                        let m = after[j..].bytes().take_while(|b| *b == b'`').count();
+                        if m == n {
+                            break Some(j + m);
+                        }
+                        at = j + m;
+                    };
+                    match close {
+                        Some(end) => (out.push_str(&open[..i]), rest = &after[end..]),
+                        None => (out.push_str(open), rest = after),
+                    };
+                }
+                out.push_str(rest);
+            }
+            _ => {}
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// The plain @tags of `text` outside its code, folded (a mention link's label is not one).
 fn tags(text: &str) -> Vec<String> {
+    let text = without_code(text);
     let mut prev = ' ';
     let mut out = vec![];
     for (i, c) in text.char_indices() {
@@ -754,6 +800,7 @@ mod tests {
             sent_via: None,
             agent_model: None,
             bot: None,
+            mentions: None,
         }
     }
 
