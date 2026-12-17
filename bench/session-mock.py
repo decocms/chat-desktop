@@ -38,8 +38,8 @@ mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). PO
               Its chat ends with chat's summary of the day (author ai, its card's state `inbox_brief`: 4 need you, 2 look
               done, 1 stuck), for scripts/screenshots.sh `brief*`; POST /api/smart-inbox/snooze, /api/smart-inbox/keep
               and /api/books/<id>/threads/<epic>/done log and answer ok. The Inbox is the conversation "chat"
-              (decocms/chat#1379, src/inbox_chat.rs): yesterday's official notice copied from the chat channel
-              (client_id chat-notice-…) comes before the summary, and /api/me has the chat channel (CHANNEL_ID) with
+              (decocms/chat#1379, src/inbox_chat.rs): an official notice copied from the chat channel (client_id
+              chat-notice-…) comes after the summary, and /api/me has the chat channel (CHANNEL_ID) with
               that notice unread, for scripts/screenshots.sh `chat*`; POST /api/books/<id>/read logs and answers ok.
 mode team   : mode groups, and the room Produto has six people (four online), GET /api/books/r-produto/agents answers
               everyone's agents (Ana's five, her Claude listening with its plan's usage and her Codex off, Bia's Claude,
@@ -1344,12 +1344,13 @@ def smart_room():
               "2. **Design** · a task \"Ícones do menu\" está em revisão. Próximo passo: aprovar ou pedir ajuste.\n"
               "3. **Vendas** · a thread \"Proposta Acme\" está pronta pra fechar.\n\n"
               "No ritmo atual o Codex acaba quinta: deixei as tarefas longas no Claude.")
-    msgs = [{"id": 0, "thread": "main", "author": "ai", "ts": now - 22 * 3600000, "text": NOTICE, "client_id": "chat-notice-41"},
-            {"id": 1, "thread": "main", "author": ana, "ts": now - 20 * 60000, "text": "Revisão do dia @ana-claude", "tag": "reminder"},
+    msgs = [{"id": 1, "thread": "main", "author": ana, "ts": now - 20 * 60000, "text": "Revisão do dia @ana-claude", "tag": "reminder"},
             {"id": 2, "thread": "main", "author": ana, "kind": "agent", "agent_name": "claude", "ts": now - 19 * 60000, "text": review},
-            {"id": 3, "thread": "main", "author": "ai", "ts": now - 60000, "text": brief_text(), "card": json.dumps(brief_card(now))}]
+            {"id": 3, "thread": "main", "author": "ai", "ts": now - 60000, "text": brief_text(), "card": json.dumps(brief_card(now))},
+            # an official notice of the chat channel, copied in just after the summary (its own header and pill)
+            {"id": 4, "thread": "main", "author": "ai", "ts": now - 30000, "text": NOTICE, "client_id": "chat-notice-41"}]
     if TRACK:
-        msgs.append({"id": 4, "thread": "main", "author": "ai", "ts": now - 30000,
+        msgs.append({"id": 5, "thread": "main", "author": "ai", "ts": now - 20000,
                      "text": "**Comunicado: Atualizar o cadastro no portal**\n\nEnviado para 6 pessoas.", "card": json.dumps(track_card(now))})
     doc = ("# Hoje\n\n## Andando sem você\n\n- **deco.chat desktop**: o Claude da Bia está no PR do Inbox novo.\n"
            "- **Infra**: deploy de ontem estável, nada a fazer.\n\n## O que eu li\n\n- 14 mensagens em 5 salas desde ontem.\n")
@@ -1449,7 +1450,7 @@ def smart_me():
                 "last_human_id": 3, "read_id": read, "last_by": by, "last_by_name": NAMES.get(by, ""), "last_text": text,
                 "peer_name": NAMES[other], **more}
     # the chat channel (a room of one, not a DM row in the Inbox's lists): its newest notice, not read yet
-    books.append({"id": CHANNEL_ID, "title": "chat", "owner": me, "members": me, "updated_at": now - 22 * 3600000,
+    books.append({"id": CHANNEL_ID, "title": "chat", "owner": me, "members": me, "updated_at": now - 30000,
                   "last_human_id": 0, "last_agent_id": 41, "read_id": 40, "last_by": "ai", "last_text": NOTICE})
     books += [{"id": "dm0000000000000000self", "title": "", "dm": 1, "members": me, "updated_at": now - 60000,
                "last_human_id": 1, "read_id": 1, "last_by": me, "last_text": "Notas para amanhã"},
