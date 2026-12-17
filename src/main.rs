@@ -1914,9 +1914,6 @@ impl App {
                 eprintln!("error: {e}");
             }
             if let Ev::Room(r) = &ev {
-                // your agents here, for a line that names one (read only for the open room)
-                let agents = self.nav.agents.as_ref().filter(|(id, _)| *id == r.room_id);
-                self.notify.agents = agents.map(|(_, v)| notify::my_agents(v, &self.me)).unwrap_or_default();
                 self.notify.room(r, here); // the open room's lines, a warm room's words for an alert
             }
             match ev {

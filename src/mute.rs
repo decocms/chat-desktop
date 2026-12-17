@@ -1,6 +1,7 @@
 //! Notification levels per room and per rail folder, like Discord's: Tudo (the default), Só @menções and Nada.
 //!
-//! - Tudo: the room as always: the edge dot (news), bold, the red number (what waits on you), banners and the chime.
+//! - Tudo: the room as always: the edge dot (news), bold, the red number (what waits on you), and a banner or the
+//!   chime for each line addressed to you (notify.rs `alerts`: a mention, @room, a reply to you, a reminder, a DM).
 //! - Só @menções: no dot, never bold, no "N novas"; the red number stays (a mention, an ask, a DM: /api/me's `counts`
 //!   and waits) and only what is for you banners. In a DM every line is for you, so a DM keeps its number.
 //! - Nada: no dot and no number, not even for @; no banner, no chime, and its waits leave the Dock's and the Inbox
@@ -53,7 +54,7 @@ impl Level {
         self != Level::Nothing
     }
 
-    /// Any other line of the room banners and chimes.
+    /// Any line notify.rs `alerts` lets through banners and chimes (Só @menções: only a direct one, or a DM's).
     pub fn alerts_all(self) -> bool {
         self == Level::All
     }

@@ -6,11 +6,12 @@
 //!   none, "•" while a rail room has news from people (the rail's foreground pill; not the open room, not one a level
 //!   quiets); else nothing. Set only when it changes. Nada rooms are out of the number (mute.rs `apply`).
 //! - What alerts you is the web's (notifications/policy.ts `notificationPolicy`) and the server's pushes (src/book.ts
-//!   `notify`): never your own lines, quiet lines, or an agent's line that is not for you; in a thread, no line at all
-//!   that is not for you. A line is for you when it names you or your agent (by @name or by link; a person's @todos in a
-//!   thread names everyone), answers you or your agent, or is your agent's (shared/threadForYou.ts `newsFor`).
+//!   `notify`, shared/threadForYou.ts `unreadWaitTargets`): only a line addressed to you (`alerts`). It names you (by
+//!   @handle or by link, also your own agent's line), calls the room (@room, @sala, @todos, from anyone), replies to a
+//!   message you wrote, is a reminder for you, or is a person's line in a DM. Taking part in a thread, a line that
+//!   names your agent and your agent's other lines only make the room bold.
 //!   - The open room's lines: a banner while the window is not focused; focused, the chime when the line is in
-//!     another thread or names you (the web's chime).
+//!     another thread or is direct (names you, the room, or replies to you: the web's chime).
 //!   - A conversation that becomes unread for you (the server's push, src/book.ts `pingUnread`: a new `u<thread>`
 //!     wait in /api/me, or `/realtime` `alert {book, thread, unread: 1}`, whichever comes first): one banner, unless
 //!     you look at that very thread (then the chime), and not again while it stays unread (`unread`, the web push's
@@ -33,7 +34,6 @@ use crate::mute::{Level, Levels};
 use crate::probe::Hits;
 use crate::theme::Palette;
 use egui::{RichText, Sense, pos2, vec2};
-use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -179,8 +179,6 @@ pub struct Notifier {
     folders: HashMap<String, String>,
     /// The DMs: every line there is for you.
     dms: HashSet<String>,
-    /// Your agents' ids in the open room (`my_agents`): a mention link to one (`/a/<id>`) is for you.
-    pub agents: HashSet<String>,
 }
 
 impl Notifier {
@@ -222,7 +220,6 @@ impl Notifier {
             sent: vec![],
             folders: HashMap::new(),
             dms: HashSet::new(),
-            agents: HashSet::new(),
         }
     }
 
@@ -286,8 +283,9 @@ impl Notifier {
         }
         let Some(prev) = prev else { return };
         let now = crate::live_ui::now_ms();
+        let dm = self.dms.contains(&room.room_id) || crate::live::is_dm_id(&room.room_id);
         for m in room.messages.iter().filter(|m| m.id > prev && now - ts(m) < FRESH_MS) {
-            let Some(names_you) = alerts(m, room, &me, &self.agents) else { continue };
+            let Some(names_you) = alerts(m, room, &me, dm) else { continue };
             let line = Line { key: format!("{} m{}", room.room_id, m.id), thread: m.epic_id.clone().unwrap_or_else(|| "main".into()), title: title(m, room), body: body(&m.text) };
             if open {
                 self.open_line(&room.room_id, line, names_you, here);
@@ -312,7 +310,8 @@ impl Notifier {
 
     /// /api/me's waits: a conversation that became unread for you (a new `u<thread>` wait) is told once, as the
     /// server's push (src/book.ts pingUnread); the other waits (asks, tasks, your agent's questions) are not news on
-    /// their own: they make their conversation unread, and that is the banner.
+    /// their own: they make their conversation unread, and that is the banner. A task of yours in review is the
+    /// exception: it makes its conversation unread (bold, the count) with no push, so no banner and no chime either.
     pub fn waits(&mut self, list: &[Wait], here: &Here) {
         if !self.on {
             return;
@@ -336,7 +335,7 @@ impl Notifier {
                 }
             }
         }
-        for w in new {
+        for w in new.into_iter().filter(|w| !review_only(w, list)) {
             if let Some(line) = wait_line(w, self.dms.contains(&w.book_id)) {
                 self.for_you(&w.book_id, line, here);
             }
@@ -597,9 +596,14 @@ pub fn badge_label(waiting: u32, rooms: &[RoomRef], open: Option<&str>) -> Optio
     }
 }
 
-/// The web's notificationPolicy: None when this line alerts nobody (yours, quiet, gone, or not for you: an agent's
-/// anywhere, anyone's in a thread); else whether it names you. `agents`: your agents' ids here.
-pub fn alerts(m: &Message, room: &Room, me: &str, agents: &HashSet<String>) -> Option<bool> {
+/// The web's notificationPolicy (decocms/chat web/features/notifications/policy.ts, the server's
+/// shared/threadForYou.ts `unreadWaitTargets`): None when this line alerts nobody: yours, quiet, gone, or not addressed
+/// to you; else whether it is direct, which chimes even in the thread you look at. Direct: it names you (your @handle or
+/// a link to you; also your own agent's line), calls the room (@room, @sala, @todos, whoever wrote it) or replies to a
+/// message you wrote (yours, not your agent's). Addressed to you: direct, a reminder for you, or a person's line in a
+/// DM (`dm`: the rail says so, or its id is a DM's). Taking part in a thread, a line that names your agent and your
+/// agent's other lines are only bold.
+pub fn alerts(m: &Message, room: &Room, me: &str, dm: bool) -> Option<bool> {
     let author = crate::person(&m.from).1;
     let bot = m.by_agent || m.from == "@vibe";
     if (author == me && !bot) || m.quiet || m.deleted {
@@ -609,24 +613,11 @@ pub fn alerts(m: &Message, room: &Room, me: &str, agents: &HashSet<String>) -> O
     let (tags, links) = (tags(&text), links(&text));
     let uid = room.live.as_ref().and_then(|l| l.uids.get(me));
     let named = names(&tags, room, me) || links.iter().any(|e| matches!(e, Entity::Person(id) if Some(id) == uid));
+    let to_all = tags.iter().any(|t| matches!(t.as_str(), "room" | "sala" | "todos"));
+    let to_me = m.reply_to.and_then(|r| room.messages.iter().find(|x| x.id == r)).is_some_and(|x| !x.by_agent && x.from != "@vibe" && crate::person(&x.from).1 == me);
+    let direct = named || to_all || to_me;
     let for_me = m.for_who.as_deref() == Some(me);
-    let to_me = m.reply_to.and_then(|r| room.messages.iter().find(|x| x.id == r)).is_some_and(|x| crate::person(&x.from).1 == me);
-    // in a DM the other person's agent is for you only when it names you
-    let to_my_agent = !crate::live::is_dm_id(&room.room_id) && links.iter().any(|e| matches!(e, Entity::Agent(id) if agents.contains(id)));
-    let thread = m.epic_id.as_deref().is_some_and(|t| t != "main");
-    let to_all = thread && !bot && tags.iter().any(|t| matches!(t.as_str(), "room" | "sala" | "todos"));
-    let for_you = (bot && author == me) || named || for_me || to_me || to_my_agent || to_all;
-    // in main, a person's line alerts whoever it is for
-    (for_you || (!bot && !thread)).then_some(named)
-}
-
-/// Your agents' ids in a room, from `GET /api/books/<id>/agents`: the roster's, the removed ones too (an old link names
-/// one by its id), and the callable rows that are agents.
-pub fn my_agents(data: &Value, me: &str) -> HashSet<String> {
-    let rows = move |k: &str| data[k].as_array().into_iter().flatten().filter(move |r| r["email"] == me);
-    let roster = ["roster", "roster_removed"].into_iter().flat_map(rows).filter_map(|r| r["agent_id"].as_str());
-    let callable = rows("callable").filter(|r| r["source"] == "agent").filter_map(|r| r["id"].as_str());
-    roster.chain(callable).filter(|id| !id.is_empty()).map(str::to_string).collect()
+    (direct || for_me || (dm && !bot)).then_some(direct)
 }
 
 /// The people and agents that `text` names by a mention link (`[@label](…/u/<uid>)`, `(…/a/<id>)`): the id counts, the
@@ -685,6 +676,14 @@ pub(crate) fn body(text: &str) -> String {
         None if flat.is_empty() => "…".into(),
         None => flat,
     }
+}
+
+/// A `u` wait that only a task of yours moving to review made (src/book.ts `actionUnread` from the waits sync, with no
+/// push). An action's `u` wait has no author (a message's has who wrote it); your agent's ask or block (the other
+/// actions) has its `a`/`b` wait in the same conversation, a task in review does not.
+fn review_only(w: &Wait, list: &[Wait]) -> bool {
+    w.author.is_empty()
+        && !list.iter().any(|a| a.book_id == w.book_id && tag("", &a.thread) == tag("", &w.thread) && a.r#ref.starts_with(['a', 'b']))
 }
 
 /// A new wait's banner (the server's push titles, src/book.ts). Open threads of yours (e…) are state, not news. A
@@ -788,70 +787,58 @@ mod tests {
     fn policy_as_the_web() {
         let bia = "Bia <bia@x.test>";
         let r = room("r1", vec![msg(1, "main", "Ana <ana@x.test>", "minha"), msg(2, "main", bia, "oi")]);
-        let no_agents = HashSet::new();
-        assert_eq!(alerts(&r.messages[0], &r, ME, &no_agents), None, "your own line");
-        assert_eq!(alerts(&r.messages[1], &r, ME, &no_agents), Some(false), "someone else's");
-        assert_eq!(alerts(&msg(3, "main", bia, "fala @aninha!"), &r, ME, &no_agents), Some(true), "the room's handle for you");
-        assert_eq!(alerts(&msg(3, "main", bia, "(@ana) olha"), &r, ME, &no_agents), Some(true), "your email's name");
-        assert_eq!(alerts(&msg(3, "main", bia, "mail ana@x.test"), &r, ME, &no_agents), Some(false), "an email is no mention");
+        assert_eq!(alerts(&r.messages[0], &r, ME, false), None, "your own line");
+        assert_eq!(alerts(&r.messages[1], &r, ME, false), None, "someone else's line, not for you: bold only");
+        assert_eq!(alerts(&msg(3, "main", bia, "fala @aninha!"), &r, ME, false), Some(true), "the room's handle for you");
+        assert_eq!(alerts(&msg(3, "main", bia, "(@ana) olha"), &r, ME, false), Some(true), "your email's name");
+        assert_eq!(alerts(&msg(3, "main", bia, "mail ana@x.test"), &r, ME, false), None, "an email is no mention");
         let mut agent = msg(4, "main", bia, "feito");
         agent.by_agent = true;
-        assert_eq!(alerts(&agent, &r, ME, &no_agents), None, "someone's agent, not for you");
+        assert_eq!(alerts(&agent, &r, ME, false), None, "someone's agent, not for you");
         agent.reply_to = Some(1);
-        assert_eq!(alerts(&agent, &r, ME, &no_agents), Some(false), "an agent answering you");
-        let mut quiet = msg(5, "main", bia, "shh");
+        assert_eq!(alerts(&agent, &r, ME, false), Some(true), "an agent answering your message");
+        let mut quiet = msg(5, "main", bia, "@aninha shh");
         quiet.quiet = true;
-        assert_eq!(alerts(&quiet, &r, ME, &no_agents), None);
-        let mut mine = msg(6, "main", "Ana <ana@x.test>", "pronto");
-        mine.by_agent = true;
-        assert_eq!(alerts(&mine, &r, ME, &no_agents), Some(false), "your own agent's line is for you");
+        assert_eq!(alerts(&quiet, &r, ME, false), None);
     }
 
     #[test]
-    fn a_thread_alerts_only_for_what_is_for_you() {
+    fn only_a_line_addressed_to_you_alerts() {
         const UID: &str = "0123456789abcdef0123456789";
         let bia = "Bia <bia@x.test>";
-        let mut r = room("r1", vec![msg(1, "e1", "Ana <ana@x.test>", "minha"), msg(2, "e1", bia, "dela")]);
+        let mut own_agent = msg(2, "e1", "Ana <ana@x.test>", "rodei os testes");
+        own_agent.by_agent = true;
+        let mut r = room("r1", vec![msg(1, "e1", "Ana <ana@x.test>", "minha"), own_agent, msg(3, "e1", bia, "dela")]);
         r.live.as_mut().unwrap().uids.insert(ME.into(), UID.into());
-        let agents = HashSet::from(["a_mine".to_string()]);
         let link = |path: &str| format!("[@qualquer-nome](https://chat.decocms.com/{path}) olha");
-        let alert = |thread: &str, text: &str, reply_to: Option<i64>, by_agent: bool| alerts(&Message { reply_to, by_agent, ..msg(3, thread, bia, text) }, &r, ME, &agents);
+        let alert = |thread: &str, text: &str, reply_to: Option<i64>, by_agent: bool| alerts(&Message { reply_to, by_agent, ..msg(4, thread, bia, text) }, &r, ME, false);
         assert_eq!(alert("e1", "segue o papo", None, false), None, "someone goes on in a thread where you wrote");
-        assert_eq!(alert("e1", "pra ela", Some(2), false), None, "a reply to someone else");
+        assert_eq!(alert("main", "bom dia", None, false), None, "main: a person's line not for you");
+        assert_eq!(alert("e1", "pra ela", Some(3), false), None, "a reply to someone else");
         assert_eq!(alert("e1", "fala @aninha!", None, false), Some(true), "your @handle");
         assert_eq!(alert("e1", &link(&format!("u/{UID}")), None, false), Some(true), "a link to you, whatever its label");
         assert_eq!(alert("e1", &link("u/9999999999abcdef0123456789"), None, false), None, "a link to someone else");
-        assert_eq!(alert("e1", &link("a/a_mine"), None, false), Some(false), "a link to your agent");
-        assert_eq!(alert("e1", &link("a/a_other"), None, false), None, "a link to another agent");
-        assert_eq!(alert("e1", "respondi", Some(1), false), Some(false), "a reply to you");
-        assert_eq!(alert("e1", "@todos olhem", None, false), Some(false), "a person's @todos");
-        assert_eq!(alert("e1", "@todos olhem", None, true), None, "an agent's @todos");
-        assert_eq!(alert("main", "bom dia", None, false), Some(false), "main: each person's line, as before");
-        assert_eq!(alert("main", "feito", None, true), None, "main: an agent's line not for you");
-        assert_eq!(alert("main", &link("a/a_mine"), None, true), Some(false), "main: an agent that names yours");
-        let mut own = msg(4, "e1", "Ana <ana@x.test>", "pronto");
+        assert_eq!(alert("e1", &link("a/a_mine"), None, false), None, "a link to an agent, yours too, is no mention of you");
+        assert_eq!(alert("e1", "respondi", Some(1), false), Some(true), "a reply to your message");
+        assert_eq!(alert("e1", "respondi", Some(2), false), None, "a reply to your agent's message");
+        assert_eq!(alert("e1", "@todos olhem", None, false), Some(true), "a person's @todos");
+        assert_eq!(alert("main", "@room deploy às 15h", None, true), Some(true), "an agent's @room, in main too");
+        assert_eq!(alert("e1", "@sala", None, false), Some(true), "@sala");
+        let mut own = msg(5, "e1", "Ana <ana@x.test>", "pronto");
         own.by_agent = true;
-        assert_eq!(alerts(&own, &r, ME, &agents), Some(false), "your own agent's line");
+        assert_eq!(alerts(&own, &r, ME, false), None, "your own agent's routine line");
+        own.text = "@aninha pronto, pode revisar?".into();
+        assert_eq!(alerts(&own, &r, ME, false), Some(true), "your own agent names you");
         own.by_agent = false;
-        own.text = link("a/a_mine");
-        assert_eq!(alerts(&own, &r, ME, &agents), None, "you call your agent");
-        let mut reminder = msg(5, "e1", "@vibe", "lembrete");
+        assert_eq!(alerts(&own, &r, ME, false), None, "your own line, even naming yourself");
+        let mut reminder = msg(6, "e1", "@vibe", "lembrete");
         reminder.for_who = Some(ME.into());
-        assert_eq!(alerts(&reminder, &r, ME, &agents), Some(false), "a reminder for you");
-        let mut dm = msg(6, "main", bia, &link("a/a_mine"));
-        dm.by_agent = true;
-        assert_eq!(alerts(&dm, &room("dm0123456789abcdef0123", vec![]), ME, &agents), None, "a DM: the other one's agent, unless it names you");
-    }
-
-    #[test]
-    fn my_agents_are_the_rosters_and_the_removed_ones() {
-        let data = serde_json::json!({
-            "callable": [{"id": "a_1", "email": ME, "source": "agent"}, {"id": "sb", "email": ME, "source": "sandbox"}],
-            "roster": [{"agent_id": "a_2", "email": ME}, {"agent_id": "a_3", "email": "bia@x.test"}],
-            "roster_removed": [{"agent_id": "a_4", "email": ME}],
-        });
-        assert_eq!(my_agents(&data, ME), HashSet::from(["a_1", "a_2", "a_4"].map(String::from)));
-        assert!(my_agents(&Value::Null, ME).is_empty());
+        assert_eq!(alerts(&reminder, &r, ME, false), Some(false), "a reminder for you");
+        let dm = room("dm0123456789abcdef0123", vec![]);
+        assert_eq!(alerts(&msg(7, "main", bia, "oi"), &dm, ME, true), Some(false), "a DM: a person's line is for you");
+        let mut dm_agent = msg(8, "main", bia, "feito");
+        dm_agent.by_agent = true;
+        assert_eq!(alerts(&dm_agent, &dm, ME, true), None, "a DM: the other one's agent, unless it names you");
     }
 
     #[test]
@@ -861,15 +848,18 @@ mod tests {
         let mut r = room("r1", vec![msg(1, "main", bia, "velha")]);
         n.room(&r, &here(false, "r1", "main"));
         assert!(n.sent.is_empty(), "the first state is the baseline");
-        r.messages.push(msg(2, "main", bia, "nova"));
+        r.messages.push(msg(2, "main", bia, "nova, sem falar com você"));
+        n.room(&r, &here(false, "r1", "main"));
+        assert!(n.sent.is_empty(), "a line not addressed to you: bold only");
+        r.messages.push(msg(3, "main", bia, "@aninha nova"));
         n.room(&r, &here(false, "r1", "main"));
         assert_eq!(banners(&n), ["Bia · Produto"]);
         n.room(&r, &here(false, "r1", "main"));
         assert_eq!(n.sent.len(), 1, "each message once");
-        r.messages.push(msg(3, "main", bia, "na mesma thread"));
+        r.messages.push(msg(4, "main", bia, "na mesma thread"));
         n.room(&r, &here(true, "r1", "main"));
         assert_eq!(n.sent.len(), 1, "focused on that thread: nothing");
-        r.messages.push(msg(4, "e1", bia, "em outra thread, sem falar com você"));
+        r.messages.push(msg(5, "e1", bia, "em outra thread, sem falar com você"));
         n.room(&r, &here(false, "r1", "main"));
         n.room(&r, &here(true, "r1", "main"));
         assert_eq!(n.sent.len(), 1, "a thread's line that is not for you: no banner, no chime");
@@ -910,6 +900,26 @@ mod tests {
         n.rooms(HashMap::new(), HashSet::from(["dm1".to_string()]));
         n.waits(&[dm], &away);
         assert_eq!(banners(&n).last().map(String::as_str), Some("Bia"), "a DM: only who wrote");
+    }
+
+    #[test]
+    fn a_task_in_review_makes_its_conversation_unread_without_a_banner() {
+        let mut n = notifier();
+        let away = here(true, "r1", "main");
+        // an action's `u` wait has no author (src/book.ts actionUnread)
+        let w = |r: &str, thread: &str, text: &str| Wait { book_id: "r2".into(), room: "Vendas".into(), r#ref: r.into(), thread: thread.into(), text: text.into(), ..Default::default() };
+        n.waits(&[], &away);
+        n.waits(&[w("t3", "e9", "Ajustar o login"), w("ue9", "e9", "Ajustar o login")], &away);
+        assert!(n.sent.is_empty(), "a task of yours in review: bold and the count, no banner: {:?}", n.sent);
+        n.waits(&[w("t3", "e9", "Ajustar o login"), w("ue9", "e9", "Ajustar o login")], &here(true, "r2", "e9"));
+        assert!(n.sent.is_empty(), "still the same unread conversation: no chime later either");
+        n.waits(&[w("a41", "e4", "❓ Seu agent pergunta: qual banco?"), w("ue4", "e4", "❓ Seu agent pergunta: qual banco?")], &away);
+        assert_eq!(banners(&n), ["Vendas"], "your agent's question still banners");
+        n.waits(&[w("b42", "main", "⏸ bloqueado"), w("umain", "", "⏸ bloqueado")], &away);
+        assert_eq!(banners(&n).len(), 2, "your agent blocked in main (a thread written as \"\" or \"main\"): banners");
+        let bia = Wait { author: "bia@x.test".into(), author_name: Some("Bia".into()), ..w("ue5", "e5", "@aninha olha") };
+        n.waits(&[w("t5", "e5", "Outra tarefa"), bia], &away);
+        assert_eq!(banners(&n).len(), 3, "a mention in a thread with a task in review: its `u` wait has an author, so it banners");
     }
 
     #[test]
