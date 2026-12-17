@@ -564,10 +564,9 @@ fn review_ui(ui: &mut egui::Ui, bar: &Bar, open: &[Ask], hits: &mut Hits, p: &Pa
 }
 
 /// The request on screen (web ComposerAsk: COMPOSER_BOX p-3 gap-3); what the person did on it. `keys`: nothing else has
-/// the keyboard.
-fn bar_ui(ui: &mut egui::Ui, bar: &mut Bar, open: &[Ask], keys: bool, hits: &mut Hits, p: &Palette) -> Option<Did> {
+/// the keyboard. `now`: the guard's clock.
+fn bar_ui(ui: &mut egui::Ui, bar: &mut Bar, open: &[Ask], keys: bool, now: Instant, hits: &mut Hits, p: &Palette) -> Option<Did> {
     let ctx = ui.ctx().clone();
-    let now = Instant::now();
     bar.keep(open);
     let alone = (open.len() == 1).then(|| open[0].id);
     let pass = ctx.cumulative_pass_nr();
@@ -733,7 +732,7 @@ impl App {
         let did = egui::Panel::bottom("composer_ask")
             .frame(Frame::new().fill(p.background).inner_margin(margin))
             .show_separator_line(false)
-            .show(ui, |ui| bar_ui(ui, &mut bar, &open, keys, &mut self.hits, p))
+            .show(ui, |ui| bar_ui(ui, &mut bar, &open, keys, Instant::now(), &mut self.hits, p))
             .inner;
         let effect = did.and_then(|d| bar.apply(&open, d));
         self.asks.bars.insert(scope.clone(), bar);
@@ -1037,13 +1036,15 @@ mod tests {
         asks::thread(&room(messages), "main", NOW).open
     }
 
-    /// A request on screen, drawn frame by frame with no App.
+    /// A request on screen, drawn frame by frame with no App. `now` moves only when a test says so: a slow machine
+    /// must not let the guard pass between two frames.
     struct Screen {
         ctx: egui::Context,
         bar: Bar,
         hits: Hits,
         open: Vec<Ask>,
         keys: bool,
+        now: Instant,
     }
 
     impl Screen {
@@ -1056,23 +1057,22 @@ mod tests {
         fn fresh(open: Vec<Ask>) -> Self {
             let ctx = egui::Context::default();
             crate::install_fonts(&ctx);
-            let mut s = Self { ctx, bar: Bar::default(), hits: Hits::new(), open, keys: true };
+            let mut s = Self { ctx, bar: Bar::default(), hits: Hits::new(), open, keys: true, now: Instant::now() };
             s.frame(vec![]);
             s
         }
         /// The guard passed and nothing was pressed meanwhile.
         fn rest(&mut self) {
-            let before = Instant::now().checked_sub(GUARD);
-            (self.bar.appeared, self.bar.last_key) = (before, before);
+            self.now += GUARD;
             assert_eq!(self.frame(vec![]).0, None);
         }
         fn frame(&mut self, events: Vec<egui::Event>) -> (Option<Effect>, String) {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 700.0))), events, ..Default::default() };
             let mut did = None;
-            let Self { ctx, bar, hits, open, keys } = self;
+            let Self { ctx, bar, hits, open, keys, now } = self;
             let mut out = ctx.run_ui(input, |ui| {
                 hits.clear();
-                did = bar_ui(ui, bar, open, *keys, hits, &LIGHT).or(did.take());
+                did = bar_ui(ui, bar, open, *keys, *now, hits, &LIGHT).or(did.take());
             });
             out.textures_delta.clear();
             let mut texts = String::new();
@@ -1175,7 +1175,7 @@ mod tests {
         let mut s = Screen::fresh(open(vec![bash(1)]));
         assert_eq!((s.press(Key::Num1), s.press(Key::Enter), s.click("ask_option_0")), (None, None, None));
         // still typing after the guard: the keyboard must rest first; a click counts
-        s.bar.appeared = Instant::now().checked_sub(GUARD);
+        s.now += GUARD;
         assert_eq!(s.press(Key::Enter), None);
         assert_eq!(sent(s.click("ask_option_0")), [says(1, "Aprovar")]);
         // another question in its place starts over
