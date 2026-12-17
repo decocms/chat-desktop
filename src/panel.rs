@@ -263,6 +263,11 @@ fn numbers(m: &Model) -> String {
     parts.join(" · ")
 }
 
+/// Nothing to count yet: no room and no message sent here (or not counted yet).
+fn first_run(m: &Model) -> bool {
+    m.rooms.is_empty() && m.busy == 0 && m.sent.as_ref().is_none_or(|d| d.iter().all(|&n| n == 0))
+}
+
 /// One stretch of the panel, top to bottom; `blocks` lays them out, `height` adds them up, `draw` paints them.
 #[derive(Debug, PartialEq)]
 enum Block {
@@ -313,7 +318,10 @@ fn blocks(m: &Model) -> Vec<Block> {
         b.push(Block::Empty("Nenhuma sala ainda"));
     }
     b.extend(rooms.into_iter().map(Block::Room));
-    b.extend([Block::Sep, Block::Activity, Block::Numbers]);
+    // a first run (no room, nothing sent): no "0 mensagens · 0 salas · 0 online" beside a green Online (paper cut 23)
+    if !first_run(m) {
+        b.extend([Block::Sep, Block::Activity, Block::Numbers]);
+    }
     if !m.limits.is_empty() {
         b.push(Block::Title(tr("Limites").into(), m.limits_of.clone()));
         b.extend((0..m.limits.len()).map(Block::Limit));
@@ -925,8 +933,13 @@ mod tests {
         assert!(b.contains(&Block::Empty("Nada esperando você")) && b.contains(&Block::Empty("Nenhuma sala ainda")));
         assert!(!b.iter().any(|b| matches!(b, Block::Limit(_))));
         assert_eq!(b.iter().filter(|b| matches!(b, Block::Row(_))).count(), 4, "check, open, browser, quit");
+        // a first run: no zero numbers (paper cut 23)
+        assert!(!b.contains(&Block::Activity) && !b.contains(&Block::Numbers), "no 0 mensagens · 0 salas · 0 online");
         let empty = height(&m);
+        m.sent = Some(vec![0; 14]);
+        assert!(!blocks(&m).contains(&Block::Numbers), "counted, still nothing");
         m.demo();
+        assert!(blocks(&m).contains(&Block::Activity) && blocks(&m).contains(&Block::Numbers), "with rooms: the numbers");
         let b = blocks(&m);
         assert_eq!(b.iter().filter(|b| matches!(b, Block::Wait(_))).count(), 2);
         assert_eq!(b.iter().filter(|b| matches!(b, Block::Room(_))).count(), 3);

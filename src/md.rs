@@ -658,7 +658,8 @@ fn tag_of(raw: &str) -> Option<Tag> {
     if ["room", "sala", "todos"].contains(&h.as_str()) {
         return Some(Tag::Room);
     }
-    if h == "vibe" || h == "ai" {
+    // @chat: the room's own agent (welcome.rs), as @vibe was
+    if h == "vibe" || h == "ai" || h == "chat" {
         return Some(Tag::Ai);
     }
     // an agent's name is never a person's: it wins over a member called Claude (agentMentionTarget's `generic`)

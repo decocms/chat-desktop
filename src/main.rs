@@ -45,8 +45,10 @@ use mac as os;
 #[cfg(windows)]
 use win as os;
 mod live;
+mod local_agents;
 mod login;
 mod onboarding;
+mod welcome;
 mod history;
 mod links;
 mod live_ui;
@@ -777,6 +779,8 @@ struct App {
     relogin_seen: bool,
     /// The guided onboarding after a login (onboarding.rs).
     onb: onboarding::Onboarding,
+    /// Claude Code / Codex on this computer: installed, logged in (local_agents.rs).
+    local: local_agents::Check,
     room_menu: room_menu::RoomMenuUi,
     room_id: Option<String>,
     room: Option<Room>,
@@ -1155,7 +1159,11 @@ impl App {
             invites: invites::Invites::demo().unwrap_or_default(),
             relogin_hidden: false,
             relogin_seen: false,
-            onb: onboarding::Onboarding::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, onboarding::KEY)).unwrap_or_default()),
+            local: local_agents::Check::default(),
+            onb: onboarding::Onboarding::new(
+                cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, onboarding::KEY)).unwrap_or_default(),
+                cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, welcome::DM_KEY)).unwrap_or_default(),
+            ),
             signed_out,
             rail_ui: folders::RailUi::new(
                 kept().and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default(),
@@ -1417,6 +1425,11 @@ impl App {
             (self.doc_apps, self.cards) = self.stash.remove(id).unwrap_or_default();
         }
         self.focus_composer = true;
+        // your DM with @chat (welcome.rs) lives here: no request goes out with its id
+        if id == welcome::DM_ID {
+            self.room = self.welcome_dm_room();
+            return;
+        }
         self.tx.send(Cmd::Room(id.to_string())).ok();
     }
 
@@ -1602,7 +1615,7 @@ impl App {
     /// `id` is a DM (yours, one you talked in, or any DM id: web AppNavigation `dmIds(me).has(id) || isDmId(id)`), so
     /// it opens as one even before its first message puts it in /api/me's books.
     pub(crate) fn is_dm(&self, id: &str) -> bool {
-        !id.is_empty() && (id == self.own_dm || live::is_dm_id(id) || self.dms.iter().any(|(r, _)| r.room_id == id))
+        !id.is_empty() && (id == self.own_dm || id == welcome::DM_ID || live::is_dm_id(id) || self.dms.iter().any(|(r, _)| r.room_id == id))
     }
 
     /// Where the window is now (None: the home, or no room yet).
@@ -1926,6 +1939,11 @@ impl App {
                     if on && self.login.waiting && onboarding::Onboarding::allowed(cache_on()) {
                         self.onb.pending = true;
                     }
+                    // one login for both (paper cut 10): the window's session is the person's (scope person) and the
+                    // CLI's is its own grant, so the CLI's login follows at once, not later from the menu bar panel
+                    if on && self.login.waiting {
+                        self.chain_cli_login();
+                    }
                     (self.login.checked, self.login.waiting, self.login.error) = (true, false, None);
                     let was = std::mem::replace(&mut self.live, on);
                     self.home_told = false; // a new live worker: tell it whether the home is open
@@ -2229,7 +2247,13 @@ impl App {
             self.comp.quotes.clear();
             return;
         }
-        let Some(room) = self.room_id.clone() else { return };
+        let Some(mut room) = self.room_id.clone() else { return };
+        // @chat does not read: what you write in its DM goes to your Inbox, where your agent answers (welcome.rs)
+        if room == welcome::DM_ID {
+            let Some(inbox) = self.smart.id.clone() else { return };
+            self.open_room(&inbox);
+            room = inbox;
+        }
         // the web's submit checks (drafts.ts): uploads first, then the reply, then the length
         let Some(files) = self.comp.ready_files() else {
             self.comp.error = Some(outbox::error_text("attachments-pending"));
@@ -3726,6 +3750,7 @@ impl eframe::App for App {
         // the onboarding is per account and outlives a sign-out (it is not an account key)
         if cache_on() {
             eframe::set_value(storage, onboarding::KEY, &self.onb.seen);
+            eframe::set_value(storage, welcome::DM_KEY, &self.onb.dm);
             // the device's, not the account's (a sign-out keeps it, as the theme)
             storage.set_string(folders::WIDE_KEY, if self.rail_ui.wide { "1" } else { "0" }.into());
             storage.set_string(LANG_KEY, i18n::chosen().into());
@@ -3907,6 +3932,8 @@ impl App {
             Some(tray::Act::Show) => tray::show(ctx, focus),
             Some(tray::Act::Quit) => tray::quit(ctx),
             Some(tray::Act::SignedOut) => return self.signed_out_here(),
+            // the window comes back with why (panels.rs `core_failed_dialog`), never a silent quit
+            Some(tray::Act::CoreFailed) => tray::show(ctx, true),
             None => {}
         }
         // ⌘W closes the window like any Mac app (winit's default menu has no Close item, so nothing did): with the menu
@@ -3919,6 +3946,18 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             tray::hide(ctx);
         }
+    }
+
+    /// Right after the window's login: the bundled CLI's login too, when this computer's CLI has no session. Its
+    /// browser page follows the one just used (already signed in there, it is one click). The tokens are not shared:
+    /// the window's is a person session, the CLI's an agents' grant the server gives to `deco-chat login` only.
+    fn chain_cli_login(&mut self) {
+        let Some(t) = self.tray.as_mut() else { return };
+        if t.cli_signed_in() || t.cli_logging_in() {
+            return;
+        }
+        eprintln!("login: the window signed in; the CLI's login follows");
+        t.click("login");
     }
 
     /// What the last account showed: its rail, DMs, rooms (open, cached in memory, their cards and apps), waits and home
@@ -4042,6 +4081,8 @@ impl App {
                 }
                 login::Act::None => {}
             }
+            self.core_failed_dialog(&ctx, &p);
+            self.maybe_screenshot(&ctx);
             return;
         }
         self.browser_frame();
@@ -4054,6 +4095,20 @@ impl App {
         }
         // Esc with a file (or the doc) expanded closes it before anything else drawn this frame sees the key
         self.esc_expanded(&ctx);
+        // the first run's chat (welcome.rs): only the conversation, the app comes in around it
+        if self.welcome_frame(ui, &p) {
+            self.onboarding_frame(&ctx, &p);
+            self.maybe_screenshot(&ctx);
+            return;
+        }
+        // the DM with @chat just took the window: its sidebar and chat come in (welcome.rs DM_IN)
+        let dm_in = self.onb.dm_at.map_or(1.0, |t| if ds::motion::reduce_motion() { 1.0 } else { (t.elapsed().as_secs_f32() / welcome::DM_IN.as_secs_f32()).clamp(0.0, 1.0) });
+        if dm_in < 1.0 {
+            ctx.request_repaint();
+        } else {
+            self.onb.dm_at = None;
+        }
+        let welcome_dm = self.room_id.as_deref() == Some(welcome::DM_ID);
         self.rail(ui, &p);
         // The room is a rounded card on the chrome colour, 7 px from the top and 6 from the right and bottom (web).
         let full = ui.available_rect_before_wrap();
@@ -4075,14 +4130,21 @@ impl App {
             self.sidebar_open = !self.sidebar_open;
         }
         if !file_full && !app_full {
+            let o = ui.opacity();
+            ui.set_opacity(o * dm_in);
             self.sidebar(ui, &p);
-            self.top_bar(ui, &p);
+            ui.set_opacity(o);
+            if welcome_dm {
+                self.welcome_dm_bar(ui, &p);
+            } else {
+                self.top_bar(ui, &p);
+            }
         }
         let mut rest = ui.available_rect_before_wrap();
         let mut handle = None;
         // a DM has no doc (web RoomHeader: no Doc or Pessoas there): its pane shows only what ⋮ opens (People left
         // open in a room doesn't follow you into a DM, whose bar has no button to close it)
-        let dm_doc = (self.dm_peer().is_some() || self.open_group().is_some()) && matches!(self.nav.side, None | Some(panels::Side::People)) && self.app.is_none() && self.native.is_none();
+        let dm_doc = (welcome_dm || self.dm_peer().is_some() || self.open_group().is_some()) && matches!(self.nav.side, None | Some(panels::Side::People)) && self.app.is_none() && self.native.is_none();
         if self.show_doc && !dm_doc {
             // 260 ≤ doc ≤ room − sidebar − 320 of chat (web/features/room-layout/model.ts); until its edge is dragged
             // the doc is half of what is right of the sidebar (chat and doc 50/50, dashboards and apps too).
@@ -4137,8 +4199,12 @@ impl App {
             chat.set_clip_rect(rest);
             // a room that refuses you takes no messages: no_access_ui instead of a composer that can't post; an expired
             // session still gets its "Entrar de novo" bar, which the composer draws
+            chat.set_opacity(dm_in);
             if self.expired || !(self.no_access.is_some() && self.no_access == self.room_id) {
                 self.composer(&mut chat, &p);
+            }
+            if welcome_dm {
+                self.welcome_dm_foot(&mut chat, &p);
             }
             self.messages(&mut chat, &p);
             self.switch_bench(&ctx);
@@ -5463,6 +5529,7 @@ impl App {
     pub(crate) fn dm_nav(&mut self, ui: &mut egui::Ui, area: egui::Rect, current: Option<&str>, p: &Palette) {
         let head = egui::Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
         let list = egui::Rect::from_min_max(pos2(area.left(), head.bottom() + 12.0), area.max);
+        let list = self.welcome_dm_row(ui, list, p); // your DM with @chat, first (welcome.rs)
         self.dm_nav_head(ui, area, p);
         self.dm_nav_in(ui, list, current, true, p);
     }
@@ -5671,11 +5738,13 @@ impl App {
     /// photo, full name, Online; the web's row opens Settings, here the Tema control).
     fn sidebar_foot(&mut self, ui: &mut egui::Ui, foot: egui::Rect, room: &Room, p: &Palette) {
         ui.painter().rect_filled(foot, radius::XL, theme::mix(p.sidebar, p.sidebar_accent, 0.5));
-        if let Some(id) = self.room_id.clone() {
+        // the DM with @chat has no room on the server: your agents are the Inbox's
+        let agents_room = self.room_id.clone().map(|id| if id == welcome::DM_ID { self.smart.id.clone().unwrap_or_default() } else { id }).filter(|id| !id.is_empty());
+        if let Some(id) = agents_room.clone() {
             self.people_reads(&id); // /api/books/<id>/agents, as People
         }
         let me = self.me.clone();
-        let data = self.nav.agents.as_ref().filter(|(r, _)| Some(r) == self.room_id.as_ref()).map(|(_, v)| v.clone());
+        let data = self.nav.agents.as_ref().filter(|(r, _)| Some(r) == agents_room.as_ref()).map(|(_, v)| v.clone());
         let rows = data.as_ref().map(|v| people::agent_rows(v, &me, &me)).unwrap_or_default();
         // 0: the update (web UpdateRow, first in the user center): "Nova versão", the download's bar,
         // "Pronto · Reiniciar agora" (update_ui.rs; a click goes to the menu's update line)
@@ -5702,7 +5771,20 @@ impl App {
         let (status, dot) = agents::foot(data.as_ref(), &me, busy, p);
         // the agents' login refused (tray.rs): no Claude opens until a new login, whatever the room's list wants
         let out = self.relogin() != crate::tray_menu::Relogin::Fine && status == i18n::tr("Abrindo o Claude Code…");
-        let status = if out { i18n::tr("desconectado · entre de novo").to_string() } else { status };
+        // opening for good because the agent here was never logged in (paper cut 18): say so, and how
+        let lead_kind = listening.first().copied().or_else(|| rows.iter().find(|r| r.on)).map_or("claude", |a| a.via.as_str()).to_string();
+        if status == i18n::tr("Abrindo o Claude Code…") && self.local.get().is_none() {
+            self.local.refresh(ui.ctx());
+        }
+        let logged_out = !out && status == i18n::tr("Abrindo o Claude Code…") && self.local.of(&lead_kind).is_some_and(|l| l.here() == local_agents::Here::LoggedOut);
+        let out = out || logged_out;
+        let status = if logged_out {
+            agents::login_words(&lead_kind).0
+        } else if out {
+            i18n::tr("desconectado · entre de novo").to_string()
+        } else {
+            status
+        };
         if resp.hovered() {
             ui.painter().rect_filled(agent, radius::MD, p.sidebar_accent);
         }
@@ -5736,6 +5818,12 @@ impl App {
         } else {
             icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(agent.right() - 18.0, agent.center().y), Vec2::splat(16.0)), Icon::ChevronsUpDown, 16.0, p.muted_fg);
         }
+        let resp = if logged_out {
+            let cmd = crate::local_agents::login_command(&lead_kind);
+            resp.ds_tooltip(i18n::trf("Rode {cmd} no terminal para entrar.", &[("cmd", cmd)]))
+        } else {
+            resp
+        };
         let toggled = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
         // the Inbox: the box opens "Seus agents" (smart_inbox.rs), not the popover
         let smart = self.in_smart();
@@ -7194,6 +7282,7 @@ impl App {
         let (name, email) = person(&m.from);
         let via = m.from_agent.clone().unwrap_or_default();
         let is_vibe = m.from == "@vibe";
+        let is_chat = m.from == "@chat"; // the room's own agent (welcome.rs): its face and name
         let agent = m.by_agent;
         let time = local_time(&m.at);
         let hhmm = time.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
@@ -7213,7 +7302,7 @@ impl App {
         let body_w = row_w - 24.0 - 56.0;
         // An agent's message opens its person's DM. Only a member's: with someone who left, /api/friends would send a
         // request instead (decocms/chat#878).
-        let dm_with = !cont && !is_vibe && m.bot.is_none() && self.live && !self.nav.busy && is_member(&room.members, &email) && email != self.me_email();
+        let dm_with = !cont && !is_vibe && !is_chat && m.bot.is_none() && self.live && !self.nav.busy && is_member(&room.members, &email) && email != self.me_email();
         let dm_tip = i18n::trf("Abrir conversa com {name}", &[("name", &name)]);
         let mut open_dm = false;
         let mut author = None;
@@ -7229,6 +7318,9 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     if cont {
                         ui.allocate_exact_size(vec2(40.0, 1.0), Sense::hover());
+                    } else if is_chat {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                        welcome::chat_face(ui, rect);
                     } else if is_vibe {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
                         ui.painter().rect_filled(rect, radius::XL, theme::agent_glyph("gemini").1);
@@ -7257,7 +7349,9 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.set_min_height(20.0);
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                let (label, color) = if is_vibe {
+                                let (label, color) = if is_chat {
+                                    ("chat".to_string(), p.foreground)
+                                } else if is_vibe {
                                     ("@vibe".to_string(), p.foreground)
                                 } else if m.bot.is_some() {
                                     // its own name, not its creator's: a webhook is not a person's agent (messageAuthor)
