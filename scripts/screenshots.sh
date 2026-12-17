@@ -18,14 +18,15 @@
 # accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread deletada · Desfazer" after deleting a row; nothing is sent: a probe's steps), thread-dismissed ("Notificações
 # dispensadas" after the row's menu; the mock takes it), room-menu (a right click on a hovered room of the rail: its menu
 # and no tooltip over it; rooms with a colour on their blocks), folder-menu (a folder's), new-room and folder-settings
-# (the simple dialogs, their buttons at the left).
+# (the simple dialogs, their buttons at the left), settings-account (Configurações at its end: Conta), archived (the
+# Archive: two rooms and a DM) and archived-restored (one restored: it leaves with the list that no longer has it).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
 # Exits 1 when a state gave no PNG or a blank one.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,thread-dismissed,room-menu,folder-menu,new-room,folder-settings}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -141,6 +142,10 @@ for state in ${ONLY//,/ }; do
       new-room) shot new-room "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:rail_new,wait:30 ;;
       folder-settings) shot folder-settings "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,rclick:rail_folder,wait:20,tap:folder_menu_settings,wait:30 ;;
+      settings-account) shot settings-account "$theme" inbox DECO_HOME=1 DECO_SETTINGS=account ;;
+      archived) shot archived "$theme" menus DECO_HOME=1 DECO_SETTINGS=archived ;;
+      archived-restored) shot archived-restored "$theme" menus DECO_HOME=1 DECO_SETTINGS=archived DECO_PROBE=write_steps \
+        "DECO_PROBE_STEPS=wait:60,tap:archived_restore_Site antigo,wait:160" ;;
       *) echo "unknown state: $state" >&2; fail=1 ;;
     esac
   done

@@ -257,6 +257,31 @@ pub fn paint_picture(ctx: &Context, painter: &Painter, rect: Rect, path: &str, r
     true
 }
 
+/// An archived room's image (web ArchivedPanel: `h-24 w-full grayscale-60`): its marble as wide as `rect`, cut to the
+/// middle band (`preserveAspectRatio="xMidYMid slice"`), 60 % towards grey. Blurred shapes: 160 px wide is enough.
+pub fn paint_band(ctx: &Context, painter: &Painter, rect: Rect, title: &str, radius: f32) {
+    const PX: usize = 160;
+    let id = egui::Id::new(("marble_band", title));
+    let tex = ctx.data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
+        let pixels = marble(title, PX).into_iter().map(|c| {
+            let [r, g, b] = grayscale(c, 0.6).map(|v| (v * 255.0).round() as u8);
+            Color32::from_rgb(r, g, b)
+        });
+        let img = ColorImage { size: [PX, PX], pixels: pixels.collect(), source_size: vec2(PX as f32, PX as f32) };
+        let t = ctx.load_texture(format!("marble-band-{title}"), img, TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+        t
+    });
+    let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), vec2(1.0, (rect.height() / rect.width()).min(1.0)));
+    painter.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(tex.id(), uv));
+}
+
+/// CSS `filter: grayscale(amount)` (Filter Effects' matrix).
+fn grayscale(c: [f32; 3], amount: f32) -> [f32; 3] {
+    let grey = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    c.map(|v| (v + (grey - v) * amount).clamp(0.0, 1.0))
+}
+
 fn paint_marble(ctx: &Context, painter: &Painter, rect: Rect, title: &str, radius: f32) {
     let ppp = ctx.pixels_per_point();
     let px = (rect.width() * ppp).round().max(4.0) as usize;
