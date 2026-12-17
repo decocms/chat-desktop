@@ -333,7 +333,7 @@ impl App {
                 Job::Write("smart_inbox") => self.smart_answered(r),
                 Job::Write("invite_answer") => self.invite_answered(r),
                 Job::Write(kind @ ("org_rooms" | "org_join" | "org_seen")) => self.company_answered(kind, r),
-                Job::Write(kind @ ("onb_profile" | "onb_rooms" | "onb_save" | "onb_join" | "onb_create" | "onb_inbox" | "onb_agents" | "onb_add")) => self.onboarding_answered(kind, r),
+                Job::Write(kind @ ("onb_rooms" | "onb_join" | "onb_create" | "onb_inbox" | "onb_agents" | "onb_add")) => self.onboarding_answered(kind, r),
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
                 Job::Write(kind) if crate::room_menu::answers(kind) => self.room_wrote(kind, r),
                 Job::Write(kind) if crate::settings::answers(kind) => self.settings_answered(kind, r),
@@ -540,7 +540,7 @@ impl App {
         use crate::tray_menu::Relogin;
         let state = self.relogin();
         // never over the onboarding (paper cut 3): its own Agent step connects this computer
-        if state == Relogin::Fine || self.relogin_hidden || self.onb.step.is_some() {
+        if state == Relogin::Fine || self.relogin_hidden || self.onb.active() {
             return;
         }
         let opening = state == Relogin::Opening;

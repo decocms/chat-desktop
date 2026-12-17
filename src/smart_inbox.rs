@@ -571,6 +571,7 @@ impl App {
         }
         ui.painter().hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         let list = Rect::from_min_max(pos2(area.left(), head.bottom() + 8.0), area.max);
+        let list = self.welcome_dm_row(ui, list, p); // your DM with @chat, first (welcome.rs)
         if self.smart.dms {
             let current = self.room_id.clone();
             return self.dm_nav_in(ui, list, current.as_deref(), false, p);
