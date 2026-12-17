@@ -148,6 +148,9 @@ pub struct Extra {
     /// The room's newest files, newest first ({id, name, …}: the state's newest 12 and pinned ones, then each
     /// `fileAdd`): a re-uploaded app shows here under a new id (main.rs `reload_changed_apps`).
     pub files: Vec<Value>,
+    /// Your "Aprovar sempre" rules in this room ({tool, host?, hits?, last_at?}; state and event `approveRules`, sent to
+    /// you alone). None: a server without them.
+    pub approve_rules: Option<Vec<Value>>,
 }
 
 impl Extra {
@@ -290,6 +293,8 @@ struct Wire {
     for_you: HashMap<String, Vec<String>>,
     #[serde(default)]
     polls: HashMap<String, Value>,
+    #[serde(default, rename = "approveRules")]
+    approve_rules: Option<Vec<Value>>,
 }
 
 #[derive(Deserialize, Clone, Default)]
@@ -348,6 +353,9 @@ struct WMsg {
     client_id: Option<String>,
     #[serde(default)]
     sent_via: Option<String>,
+    /// Your answer to a question of your Claude (shared/room.ts), also when that question is not loaded.
+    #[serde(default)]
+    answers_ask: Option<bool>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -461,7 +469,10 @@ impl Wire {
         let by_id: HashMap<i64, &WMsg> = self.messages.iter().chain(self.origins.iter()).map(|m| (m.id, m)).collect();
         // the photos' versions (`/api/avatar/<email>?v=`): every face drawn from here on uses them
         crate::avatar::learn(self.avatars.iter().map(|(k, v)| (k.as_str(), *v as u64)));
-        let shown = |m: &&WMsg| !m.text.is_empty() || m.files.as_ref().is_some_and(|f| !f.is_empty()) || m.card.is_some() || m.deleted.is_some() || m.poll.is_some();
+        // your answer to a question of your Claude that is not loaded: its line would say it, so it is no message (web
+        // composer/asks.ts askAnswer)
+        let orphan = |m: &WMsg| m.answers_ask == Some(true) && m.kind.is_none() && m.author == self.me && m.reply_to.is_some_and(|r| !by_id.contains_key(&r));
+        let shown = |m: &&WMsg| !orphan(m) && (!m.text.is_empty() || m.files.as_ref().is_some_and(|f| !f.is_empty()) || m.card.is_some() || m.deleted.is_some() || m.poll.is_some());
         let owner = |o: &Option<String>| o.as_deref().filter(|o| !o.is_empty()).map(|o| self.who(o));
         Room {
             room_id: id.to_string(),
@@ -540,6 +551,7 @@ impl Wire {
                 declined: self.declined.iter().filter(|e| !self.pending.contains(e)).cloned().collect(),
                 requests: self.requests.clone(),
                 files: self.files.clone(),
+                approve_rules: self.approve_rules.clone(),
             }),
         }
     }
@@ -641,6 +653,7 @@ impl Wire {
                 }
             }
             "requests" => self.requests = get(&p["requests"]).unwrap_or_default(),
+            "approveRules" => self.approve_rules = get(&p["rules"]),
             "pins" => self.pins = get(&p["pins"]).unwrap_or_default(),
             "fileAdd" => self.files.insert(0, p["file"].clone()),
             // files.get's answer: the whole list, newest first (the Apps pane)
@@ -2514,6 +2527,43 @@ mod tests {
         w.apply("threadFollow", &json!({"dismissed": ["e2"], "unread": "e1"}), &mut done);
         assert_eq!((w.dismissed.clone(), w.unread.clone()), (vec!["e2".to_string()], vec!["e1".to_string()]));
         assert_eq!(epic_answer(&json!({"t": "thread.dismiss", "id": "e1", "client_id": "a1b2c3d4"})).as_deref(), Some("e1"), "answered by its notice, not the banner");
+    }
+
+    /// "Aprovar sempre": your rules come with the state and, whole, in each `approveRules`; none from a server without them.
+    #[test]
+    fn your_approve_rules_follow_the_room() {
+        let mut done = HashSet::new();
+        let mut w = wire();
+        assert_eq!(w.room("r1", &done, true, "main").live.unwrap().approve_rules, None);
+        w.apply("approveRules", &json!({"rules": [{"tool": "navigate", "host": "a.test", "hits": 2}]}), &mut done);
+        let rules = w.room("r1", &done, true, "main").live.unwrap().approve_rules.unwrap();
+        assert_eq!(crate::asks::Rule::saved(&rules[0]).map(|r| (r.0.text(), r.1)), Some((crate::i18n::trf("{tool} em {host}", &[("tool", "navigate"), ("host", "a.test")]), 2)));
+        w.apply("approveRules", &json!({"rules": []}), &mut done);
+        assert_eq!(w.room("r1", &done, true, "main").live.unwrap().approve_rules, Some(vec![]));
+    }
+
+    /// A question answered or closed elsewhere leaves the composer's place as the room says so; your answer to one that
+    /// is not loaded is no message.
+    #[test]
+    fn a_question_answered_elsewhere_leaves() {
+        let mut done = HashSet::new();
+        let mut w = wire();
+        let now = crate::live_ui::now_ms();
+        w.members = vec!["ana@x.test".into()];
+        let ask = |id: i64| json!({"m": {"id": id, "thread": "main", "author": "ana@x.test", "ts": now, "kind": "agent",
+            "text": "⏸ Seu Claude pede permissão: **Bash**\n`ls`", "choices": "{\"options\":[\"Aprovar\",\"Negar\"]}"}});
+        w.apply("msg", &ask(10), &mut done);
+        w.apply("msg", &ask(11), &mut done);
+        let open = |w: &Wire| crate::asks::thread(&w.room("r1", &HashSet::new(), true, "main"), "main", now).open.iter().map(|a| a.id).collect::<Vec<_>>();
+        assert_eq!(open(&w), [10, 11]);
+        w.apply("closed", &json!({"id": 10, "choices": "{\"options\":[\"Aprovar\",\"Negar\"],\"closed\":\"dismissed\"}"}), &mut done);
+        assert_eq!(open(&w), [11]);
+        w.apply("msg", &json!({"m": {"id": 12, "thread": "main", "author": "ana@x.test", "ts": now, "text": "Aprovar", "reply_to": 11}}), &mut done);
+        assert!(open(&w).is_empty());
+        w.apply("msg", &json!({"m": {"id": 13, "thread": "main", "author": "ana@x.test", "ts": now, "text": "Aprovar", "reply_to": 2, "answers_ask": true}}), &mut done);
+        w.apply("msg", &json!({"m": {"id": 14, "thread": "main", "author": "ana@x.test", "ts": now, "text": "ok", "reply_to": 2}}), &mut done);
+        let ids: Vec<i64> = w.room("r1", &done, true, "main").messages.iter().map(|m| m.id).collect();
+        assert!(!ids.contains(&13) && ids.contains(&14), "{ids:?}");
     }
 
     /// `msg.history`'s answer (the owner's dialog): the versions by message id, each answer numbered after the last

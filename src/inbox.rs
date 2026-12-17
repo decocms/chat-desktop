@@ -434,6 +434,11 @@ pub struct Choices {
     pub options: Vec<String>,
     pub multi: bool,
     pub closed: bool,
+    /// Closed by "Aprovar tudo" or a rule (the server approved it), or by you without an answer (`ask.dismiss`).
+    pub auto: bool,
+    pub dismissed: bool,
+    /// A permission ask's tool and the hosts of its URLs: "Aprovar sempre" makes its rule from it (asks.rs).
+    pub target: Option<crate::asks::Target>,
 }
 
 pub fn choices_of(raw: Option<&str>) -> Option<Choices> {
@@ -441,7 +446,11 @@ pub fn choices_of(raw: Option<&str>) -> Option<Choices> {
     if raw.encode_utf16().count() > 16384 {
         return None;
     }
-    let v: Value = serde_json::from_str(raw).ok()?;
+    choices_in(&serde_json::from_str(raw).ok()?)
+}
+
+/// The same, from a message's own `choices` (web chat-interactive/eligibility.ts choicesOf).
+pub fn choices_in(v: &Value) -> Option<Choices> {
     let options: Vec<String> = v["options"].as_array()?.iter().map(|o| o.as_str().map(String::from)).collect::<Option<_>>()?;
     let bad = |o: &String| o.trim().is_empty() || o.encode_utf16().count() > 120;
     if !(2..=8).contains(&options.len()) || options.iter().any(bad) {
@@ -453,7 +462,7 @@ pub fn choices_of(raw: Option<&str>) -> Option<Choices> {
         Value::String(s) => !s.is_empty(),
         _ => true,
     };
-    Some(Choices { options, multi: v["multi"] == true, closed })
+    Some(Choices { options, multi: v["multi"] == true, closed, auto: v["closed"] == "auto", dismissed: v["closed"] == "dismissed", target: crate::asks::target(&v["target"]) })
 }
 
 // ---- threads you own (shared/threadWait.ts) ----
@@ -2820,7 +2829,7 @@ pub(crate) mod tests {
         assert!(e1.clears().iter().all(|c| c.r#ref == "ue1") && rows[3].request.is_none(), "unread, nothing asked: no verb");
         let e2 = &rows[1].card;
         assert_eq!(e2.kind, Kind::Claude, "your agent's question leads: the open thread asks it");
-        assert_eq!(crate::workspace::question(e2).map(|q| q.0), Some(9));
+        assert_eq!(e2.wait.as_ref().map(|w| w.r#ref.as_str()), Some("a9"));
         assert_eq!(rows[1].request.as_ref().map(|r| r.verb), Some("Responder"));
         assert_eq!(e2.needs_you(), 0, "a request with nothing unread: the dot, no number");
         let e9 = &rows[2].card;
