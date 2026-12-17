@@ -388,6 +388,44 @@ fn card_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::SURFACE).inner_margin(egui::Margin::same(12))
 }
 
+/// A card row's text and what goes at its end (a button, a "Renova …"): one row, or the end under the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowFit {
+    /// Side by side: the text on the left, the end on the right.
+    Inline,
+    /// The text wraps over the whole width; the end goes under it, aligned left.
+    Stacked,
+}
+
+/// Side by side only when the text on one line, the gap and the end fit in the row's width (Cecilia, Dec 2026: a
+/// narrow window drew "Ligar agent" over "Ligue um agent para receber a revisão do dia").
+fn row_fit(row: f32, text: f32, end: f32, gap: f32) -> RowFit {
+    if text + gap + end <= row { RowFit::Inline } else { RowFit::Stacked }
+}
+
+/// A card's text and its action button: one row with the button on the right when both fit, else the text wraps and
+/// the button goes under it, on the left (`row_fit`). Answers the button's response.
+fn text_and_button(ui: &mut egui::Ui, text: egui::RichText, button: crate::ds::button::Button) -> egui::Response {
+    let row = ui.available_width();
+    let gap = ui.spacing().item_spacing.x;
+    let one_line = egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
+    let end = button.measure(ui);
+    match row_fit(row, one_line, end.x, gap) {
+        RowFit::Inline => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(text).extend());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.add(button)).inner
+            })
+            .inner
+        }
+        RowFit::Stacked => {
+            ui.add(egui::Label::new(text).wrap());
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| ui.add(button)).inner
+        }
+    }
+}
+
 impl App {
     /// The Inbox is the open room.
     pub(crate) fn in_smart(&self) -> bool {
@@ -682,15 +720,12 @@ impl App {
         {
             card_frame(p).show(ui, |ui| {
                 ui.set_width(w - 26.0);
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(tr("Ligue um agent para receber a revisão do dia")).color(p.foreground));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let b = ui.add(crate::ds::button::Button::new(tr("Ligar agent")).size(crate::ds::button::Size::Sm));
-                        if b.clicked() {
-                            self.smart.modal = Some(Tab::Agents);
-                        }
-                    });
-                });
+                let text = egui::RichText::new(tr("Ligue um agent para receber a revisão do dia")).color(p.foreground);
+                let b = text_and_button(ui, text, crate::ds::button::Button::new(tr("Ligar agent")).size(crate::ds::button::Size::Sm));
+                self.hits.insert("smart_review_hint_button".into(), b.rect);
+                if b.clicked() {
+                    self.smart.modal = Some(Tab::Agents);
+                }
             });
             ui.add_space(12.0);
         }
@@ -699,19 +734,26 @@ impl App {
         let renews = lines.iter().find_map(|l| l.pace.as_ref().map(|p| p.resets_at).filter(|r| *r > 0));
         let lh = 22.0;
         let body_h = if lines.is_empty() { 20.0 } else { lines.iter().map(|l| if l.pace.is_some() { lh + 18.0 } else { lh }).sum::<f32>() + (lines.len() - 1) as f32 * 8.0 };
-        let (card, resp) = ui.allocate_exact_size(vec2(w, 24.0 + 32.0 + body_h), Sense::click());
+        // the title and "Renova …" (left of the chevron, 20 from the edge) share the top row when they fit, else
+        // "Renova …" goes under the title (row_fit, as the hint's button)
+        let title = ui.painter().layout_no_wrap(tr("Uso da semana").into(), crate::ds::body(crate::ds::weight::SEMIBOLD), p.foreground);
+        let renew = renews.map(|at| ui.painter().layout_no_wrap(trf("Renova {day}", &[("day", weekday(at, en))]), crate::ds::meta(), p.muted_fg));
+        let renew_under = renew.as_ref().is_some_and(|g| row_fit(w - 24.0, title.size().x, g.size().x + 20.0, 8.0) == RowFit::Stacked);
+        let under_h = if renew_under { 18.0 } else { 0.0 };
+        let (card, resp) = ui.allocate_exact_size(vec2(w, 24.0 + 32.0 + body_h + under_h), Sense::click());
         self.hits.insert("smart_usage_card".into(), card);
         let painter = ui.painter();
         painter.rect_filled(card, radius::SURFACE, if resp.hovered() { theme::mix(p.card, p.accent, 0.4) } else { p.card });
         painter.rect_stroke(card, radius::SURFACE, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
         let (x0, x1) = (card.left() + 12.0, card.right() - 12.0);
         let mut y = card.top() + 12.0 + 10.0;
-        painter.text(pos2(x0, y), Align2::LEFT_CENTER, tr("Uso da semana"), crate::ds::body(crate::ds::weight::SEMIBOLD), p.foreground);
+        painter.galley(pos2(x0, y - title.size().y / 2.0), title, p.foreground);
         icons::paint(painter, Rect::from_center_size(pos2(x1 - 7.0, y), Vec2::splat(14.0)), Icon::ChevronRight, 14.0, p.muted_fg);
-        if let Some(at) = renews {
-            painter.text(pos2(x1 - 20.0, y), Align2::RIGHT_CENTER, trf("Renova {day}", &[("day", weekday(at, en))]), crate::ds::meta(), p.muted_fg);
+        if let Some(g) = renew {
+            let at = if renew_under { pos2(x0, y + under_h - g.size().y / 2.0) } else { pos2(x1 - 20.0 - g.size().x, y - g.size().y / 2.0) };
+            painter.galley(at, g, p.muted_fg);
         }
-        y += 10.0 + 12.0;
+        y += 10.0 + 12.0 + under_h;
         if lines.is_empty() {
             painter.text(pos2(x0, y + 10.0), Align2::LEFT_CENTER, tr("Nenhum agent seu com leitura de plano ainda."), crate::ds::meta(), p.muted_fg);
         }
@@ -943,6 +985,48 @@ mod tests {
 
     fn wait(book: &str, r: &str, thread: &str, ts: i64, text: &str, author: &str) -> Wait {
         Wait { book_id: book.into(), r#ref: r.into(), thread: thread.into(), ts, text: text.into(), author: author.into(), room: "Sala".into(), ..Default::default() }
+    }
+
+    /// Cecilia (Dec 2026): in a narrow window "Ligar agent" was drawn over "Ligue um agent para receber a revisão do
+    /// dia". The button stays on the text's row only when both fit; else it goes under the text.
+    #[test]
+    fn a_card_button_goes_under_its_text_when_they_do_not_fit() {
+        // the hint card in her print: ~330 px of text, an Sm button of ~100 px, an inner width of ~370
+        assert_eq!(row_fit(370.0, 330.0, 100.0, 8.0), RowFit::Stacked);
+        assert_eq!(row_fit(900.0, 330.0, 100.0, 8.0), RowFit::Inline);
+        // exactly enough room is one row; a point less is not
+        assert_eq!(row_fit(438.0, 330.0, 100.0, 8.0), RowFit::Inline);
+        assert_eq!(row_fit(437.0, 330.0, 100.0, 8.0), RowFit::Stacked);
+        // the gap counts
+        assert_eq!(row_fit(430.0, 330.0, 100.0, 0.0), RowFit::Inline);
+        assert_eq!(row_fit(430.0, 330.0, 100.0, 8.0), RowFit::Stacked);
+    }
+
+    /// The helper lays it out that way: with a narrow card the button's left edge is the text's and it sits below it;
+    /// in a wide one it is on the same row, at the right edge.
+    #[test]
+    fn text_and_button_stacks_in_a_narrow_card_and_not_in_a_wide_one() {
+        let lay = |width: f32| {
+            let ctx = egui::Context::default();
+            crate::install_fonts(&ctx);
+            let mut out = (Rect::NOTHING, Rect::NOTHING);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 600.0))), ..Default::default() };
+            let mut frame = ctx.run_ui(input, |ui| {
+                let (left, top) = (ui.cursor().left(), ui.cursor().top());
+                let b = text_and_button(ui, egui::RichText::new("Ligue um agent para receber a revisão do dia"), crate::ds::button::Button::new("Ligar agent").size(crate::ds::button::Size::Sm));
+                out = (Rect::from_min_max(pos2(left, top), pos2(width, b.rect.top())), b.rect.translate(vec2(-left, -top)));
+            });
+            frame.textures_delta.clear();
+            out
+        };
+        let (above, b) = lay(260.0);
+        assert!(b.left().abs() <= 0.5, "narrow: the button on the left, {b:?}");
+        assert!(above.height() > 30.0, "narrow: the button under the wrapped text, {above:?} {b:?}");
+        assert!(b.right() <= 260.0);
+        let (above, b) = lay(900.0);
+        assert!((b.right() - (900.0 - above.left())).abs() <= 0.5 + above.left(), "wide: the button at the right edge, {b:?}");
+        assert!(b.left() > 400.0, "wide: right of the text, {b:?}");
+        assert!(b.top() < 8.0, "wide: on the text's row, {b:?}");
     }
 
     #[test]
