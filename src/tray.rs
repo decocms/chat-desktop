@@ -477,9 +477,70 @@ pub fn show_window(ctx: &egui::Context, focus: bool) {
     }
 }
 
-pub struct Tray {
+/// The core's process as the app talks to it: its stdin (clicks), its menu lines, the last line it wrote on stderr.
+struct Core {
     stdin: ChildStdin,
     frames: Receiver<Option<(Vec<Item>, bool)>>,
+    /// Its last stderr line (it is also copied to the app's log): what a failed start says.
+    last_err: std::sync::Arc<std::sync::Mutex<String>>,
+    started: Instant,
+    /// The app asked it to end (Sair, a restart): its end is not a failure.
+    ending: bool,
+}
+
+/// A core that ends this soon after its start failed to start (paper cut 16): the window stays with the error.
+pub const CORE_START_WINDOW: Duration = Duration::from_secs(20);
+
+/// Starts the core (`cmd`) with its stdout read on a thread (menu lines, then None when it ends) and its stderr copied
+/// to the app's log, its last line kept.
+fn spawn_core(mut cmd: Command, ctx: &egui::Context) -> Option<Core> {
+    let mut child = match cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("tray: no menu bar core ({:?}): {e}", cmd.get_program());
+            return None;
+        }
+    };
+    let stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
+    let last_err = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    if let Some(err) = child.stderr.take() {
+        let keep = last_err.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                eprintln!("{line}");
+                if !line.trim().is_empty() {
+                    *keep.lock().unwrap() = line.trim().chars().take(300).collect();
+                }
+            }
+        });
+    }
+    let (tx, frames) = channel();
+    let wake = ctx.clone();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Some(f) = parse(&line) {
+                tx.send(Some(f)).ok();
+                wake.request_repaint();
+            }
+        }
+        let status = child.wait();
+        eprintln!("tray: the core ended ({status:?})");
+        tx.send(None).ok();
+        wake.request_repaint();
+    });
+    Some(Core { stdin, frames, last_err, started: Instant::now(), ending: false })
+}
+
+/// What the end of the core means: within `CORE_START_WINDOW` of its start, and not asked for, it failed to start
+/// (the window shows why, with "Tentar de novo"); later it is the old rule (the app quits with it, and the LaunchAgent
+/// / systemd unit starts both again).
+pub fn core_end(asked: bool, ran: Duration) -> Act {
+    if !asked && ran < CORE_START_WINDOW { Act::CoreFailed } else { Act::Quit }
+}
+
+pub struct Tray {
+    core: Core,
     clicks: Receiver<String>,
     click_tx: std::sync::mpsc::Sender<String>,
     icon: Option<TrayIcon>,
@@ -493,6 +554,10 @@ pub struct Tray {
     own: Option<Own>,
     /// What the next tick does (a click that quits: Reabrir, Sair).
     pending: Option<Act>,
+    own_menu: bool,
+    wake: egui::Context,
+    /// The core failed to start: its last words (the window shows them with "Tentar de novo").
+    pub down: Option<String>,
 }
 
 /// What the frame should do after `tick`.
@@ -502,6 +567,9 @@ pub enum Act {
     Quit,
     /// "Sair da conta": the account's rooms leave the screen, memory and disk, as for another account (main.rs).
     SignedOut,
+    /// The core ended right after its start (herdr-core or the CLI could not run): the window shows it, never a silent
+    /// quit (paper cut 16).
+    CoreFailed,
 }
 
 /// What the menu built here hears from its threads.
@@ -907,7 +975,7 @@ impl Tray {
     /// Main thread, after the event loop started (App::new).
     pub fn start(ctx: &egui::Context) -> Option<Tray> {
         let own_menu = tray_menu::enabled();
-        let mut cmd = core_command(own_menu)?;
+        let cmd = core_command(own_menu)?;
         // the menu built here: an update's note (app-updated.json) is read before the core starts (an older
         // `watch --menu` deletes it first), and the app's CLI is linked on PATH (the CLI's linkCli)
         let own = own_menu.then(|| {
@@ -918,29 +986,7 @@ impl Tray {
             eprintln!("tray: the menu is built here (DECO_TRAY_MENU=0: the CLI's)");
             Own::new(ctx, &app_version(&exe_dir), updated)
         });
-        let mut child = match cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("tray: no menu bar core ({:?}): {e}", cmd.get_program());
-                return None;
-            }
-        };
-        let stdin = child.stdin.take()?;
-        let stdout = child.stdout.take()?;
-        let (tx, frames) = channel();
-        let wake = ctx.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Some(f) = parse(&line) {
-                    tx.send(Some(f)).ok();
-                    wake.request_repaint();
-                }
-            }
-            let status = child.wait();
-            eprintln!("tray: the core ended ({status:?})");
-            tx.send(None).ok();
-            wake.request_repaint();
-        });
+        let core = spawn_core(cmd, ctx)?;
         // muda calls this on the main thread when an item is clicked; the frame acts on it
         let (click_tx, clicks) = channel();
         let (tx, wake) = (click_tx.clone(), ctx.clone());
@@ -969,7 +1015,7 @@ impl Tray {
             .build()
             .map_err(|e| eprintln!("tray: no menu bar icon: {e}"))
             .ok();
-        let mut t = Tray { stdin, frames, clicks, click_tx, icon, panel, panel_tx, menu: vec![], lit: None, own, pending: None };
+        let mut t = Tray { core, clicks, click_tx, icon, panel, panel_tx, menu: vec![], lit: None, own, pending: None, own_menu, wake: ctx.clone(), down: None };
         if let Some(o) = t.own.as_mut() {
             let (menu, on) = o.tick();
             t.draw(menu, on);
@@ -1015,14 +1061,23 @@ impl Tray {
     /// changes), act on clicks.
     pub fn tick(&mut self) -> Option<Act> {
         let mut act = self.pending.take();
-        while let Ok(f) = self.frames.try_recv() {
+        while let Ok(f) = self.core.frames.try_recv() {
             match f {
                 // the menu built here ignores the core's lines
                 Some(_) if self.own.is_some() => {}
                 Some((menu, on)) => self.draw(menu, on),
                 // the core ended (Sair, a crash): the app quits with it, as always, so the agents' supervisor never
-                // stops while the menu looks fine (the LaunchAgent / systemd unit starts both again)
-                None => return Some(Act::Quit),
+                // stops while the menu looks fine (the LaunchAgent / systemd unit starts both again). Right after its
+                // start, it failed to start: the window says so, with "Tentar de novo".
+                None => match core_end(self.core.ending, self.core.started.elapsed()) {
+                    Act::CoreFailed => {
+                        let why = self.core.last_err.lock().unwrap().clone();
+                        eprintln!("tray: the core failed to start: {why}");
+                        self.down = Some(why);
+                        return Some(Act::CoreFailed);
+                    }
+                    a => return Some(a),
+                },
             }
         }
         while let Ok(id) = self.clicks.try_recv() {
@@ -1115,6 +1170,25 @@ impl Tray {
         }
     }
 
+    /// Starts the core again: "Tentar de novo" after it failed to start, or (agents.rs) to have the CLI read what is
+    /// installed here anew. A running core is asked to end first (`watch --app` ends with its stdin).
+    pub fn restart_core(&mut self) {
+        let Some(cmd) = core_command(self.own_menu) else { return };
+        self.core.ending = true;
+        let _ = self.core.stdin.write_all(format!("{}\n", serde_json::json!({ "click": "quit" })).as_bytes());
+        let _ = self.core.stdin.flush();
+        let wake = self.wake.clone();
+        match spawn_core(cmd, &wake) {
+            Some(core) => {
+                eprintln!("tray: the core starts again");
+                // the old one's stdin closes as it drops: it ends
+                self.core = core;
+                self.down = None;
+            }
+            None => self.down = Some(crate::i18n::tr("O app não conseguiu abrir o deco-chat que vem com ele.").into()),
+        }
+    }
+
     /// The agents' login, for the foot's card (main.rs); Fine without the menu built here.
     pub fn relogin(&self) -> tray_menu::Relogin {
         self.own.as_ref().map_or(tray_menu::Relogin::Fine, |o| o.who.relogin)
@@ -1140,7 +1214,10 @@ impl Tray {
     /// Sends `{"click":id}` to the core.
     fn send(&mut self, id: &str) {
         let line = format!("{}\n", serde_json::json!({ "click": id }));
-        if let Err(e) = self.stdin.write_all(line.as_bytes()).and_then(|_| self.stdin.flush()) {
+        if id == "quit" {
+            self.core.ending = true;
+        }
+        if let Err(e) = self.core.stdin.write_all(line.as_bytes()).and_then(|_| self.core.stdin.flush()) {
             eprintln!("tray: click {id} not sent: {e}");
         }
     }
@@ -1489,6 +1566,11 @@ mod tests {
         assert_eq!(act_after(&route(true, "logout")), Some(Act::SignedOut));
         assert_eq!(act_after(&route(true, OPEN)), Some(Act::Show));
         assert_eq!(act_after(&route(true, "quit")), Some(Act::Quit));
+        // paper cut 16: a core that ends right after its start failed to start (the window stays); later, or asked
+        // to end, the app quits with it as before
+        assert_eq!(core_end(false, Duration::from_secs(2)), Act::CoreFailed);
+        assert_eq!(core_end(true, Duration::from_secs(2)), Act::Quit);
+        assert_eq!(core_end(false, CORE_START_WINDOW + Duration::from_secs(1)), Act::Quit);
         assert_eq!(route(true, "restart"), Route::Restart, "Pronto · Reiniciar agora");
         assert_eq!(route(true, "later"), Route::Later);
         assert_eq!(act_after(&Route::Restart), None, "quits only once the helper started (Tray::click)");

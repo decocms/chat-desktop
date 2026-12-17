@@ -3908,6 +3908,8 @@ impl App {
             Some(tray::Act::Show) => tray::show(ctx, focus),
             Some(tray::Act::Quit) => tray::quit(ctx),
             Some(tray::Act::SignedOut) => return self.signed_out_here(),
+            // the window comes back with why (panels.rs `core_failed_dialog`), never a silent quit
+            Some(tray::Act::CoreFailed) => tray::show(ctx, true),
             None => {}
         }
         // ⌘W closes the window like any Mac app (winit's default menu has no Close item, so nothing did): with the menu
@@ -4043,6 +4045,8 @@ impl App {
                 }
                 login::Act::None => {}
             }
+            self.core_failed_dialog(&ctx, &p);
+            self.maybe_screenshot(&ctx);
             return;
         }
         self.browser_frame();

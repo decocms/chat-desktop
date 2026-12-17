@@ -480,8 +480,39 @@ impl App {
         self.palette(ctx, p);
         self.dialogs(ctx, p);
         self.relogin_dialog(ctx, p);
+        self.core_failed_dialog(ctx, p);
         self.smart_agents_modal(ctx, p);
         self.room_overlays(ctx, p);
+    }
+
+    /// The core (the bundled CLI's `watch` and its herdr-core `hc`) ended right after it started (tray.rs `core_end`):
+    /// the app used to quit without a word. Now the window stays with why, "Tentar de novo" (the core starts again) and
+    /// "Sair" (paper cut 16). `DECO_CORE_FAIL_DEMO=<why>` draws it.
+    pub(crate) fn core_failed_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        let why = std::env::var("DECO_CORE_FAIL_DEMO").ok().or_else(|| self.tray.as_ref().and_then(|t| t.down.clone()));
+        let Some(why) = why else { return };
+        let shown = DsDialog::new("core_failed")
+            .alert()
+            .title(tr("Os agents deste computador não iniciaram"))
+            .description(tr("O deco.chat continua aberto, mas sem os agents daqui. Tente de novo; se repetir, reinstale o app."))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if !why.is_empty() {
+                    egui::Frame::new().fill(p.muted).corner_radius(radius::CONTROL).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(egui::Label::new(RichText::new(&why).font(FontId::monospace(12.0)).color(p.muted_fg)).wrap());
+                    });
+                }
+                dialog::footer(ui, |ui| (button(ui, tr("Tentar de novo"), true, p).clicked(), button(ui, tr("Sair"), false, p).clicked()))
+            });
+        self.hits.insert("core_failed".into(), shown.rect);
+        let (again, quit) = shown.inner;
+        if again && let Some(t) = self.tray.as_mut() {
+            t.restart_core();
+        }
+        if quit {
+            crate::tray::quit(ctx);
+        }
     }
 
     /// The agents' login refused (tray.rs `read_relogin`), from `logic`: it runs while the window is hidden or
