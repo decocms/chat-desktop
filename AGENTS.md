@@ -353,8 +353,8 @@ In this repo:
   `Ev::Done(room, m)` / `Ev::Failed(room, e)` land on that room's ctx (`in_room`). Under `elsewhere`, navigation
   (`go`, `open_room`, `open_room_at`: a thread card, ↩, a DM) is queued in `later` and runs after the swap back, and a
   link goes to `link_in` for the item's room. While the home is open the room's own chat is not drawn (one composer).
-  Over the composer the item's actions (`item_actions`); your Claude's open question takes the composer's place
-  (`question`: 1–9 pick, "Outra coisa…" / Esc hand over to the composer, as a reply to the question; web ComposerAsk).
+  Over the composer the item's actions (`item_actions`); your Claude's open question takes the composer's place there
+  too (askbar.rs, below; the list's ↑↓ / Enter / Esc are the request's meanwhile, j/k still walk the list).
   `Inbox::keep`: the item shown last stays open when it leaves the list (web `kept`), `gone` with no actions. The keys (panels.rs `inbox_home`): j/k ↓/↑ move a cursor apart
   from the open item (the hover fill), Enter/o open it, r opens it with its composer focused, e resolves the x-picked asks (else the cursor's), x picks an
   ask (the bar at its left; "{n} selecionados · Resolver selecionados"), ? the hints bar, Esc hides it, then closes
@@ -446,7 +446,7 @@ In this repo:
   switches, remove and "Conectar agent" (agents.rs `picker_body` with `team`: the foot's list without its title, plus
   each agent's usage as the others' rows show it: · N%, the context bar and the hover card, matched by @name from
   `people::agent_rows`); the other people's agents are read-only. Then: a
-  card with "Convidar pessoas" (→ email field, `POST /api/books/<id>/members`) and "Aberta pra @<domain>" (a switch;
+  card with "Convidar pessoas" (→ the web's InviteDialog, `src/invite_dialog.rs`: emails as chips, typed, pasted as a list or picked from the people you share rooms with (`contacts`), "Ou mande o link da sala" + Copiar link, "Aberta pra @domain" with its explanation, Convites pendentes with copiar / reenviar / Cancelar convite (confirmed in the row), "N pessoas selecionadas", Cancelar / Enviar convites; one `POST /api/books/<id>/members` per email; all sent: it closes and the web's pill says "Convite enviado para {name}" / "{n} convites enviados"; the failed stay as chips with why in a red box. A line under the card is red only for a refusal: `people::notice_tone`) and "Aberta pra @<domain>" (a switch;
   `GET`/`POST /api/books/<id>/org {open}` as the person over HTTP, as the web does: not a socket command; the row shows
   when the GET gives a `domain`, never in a DM), then Online — N / Offline — N (dimmed) / Convidados — N (state
   `pending`/`invited`/`declined`), faces with presence dots (`online`), and under each person their agents
@@ -465,6 +465,21 @@ In this repo:
   place, delete confirm, answers to choices / card buttons / permission asks, polls, task toggle/add/rename/owner and
   thread status. Live: `Cmd::RoomCmd` → `Live::send` (`room.command`); else `room.command` on its own (`person::with`), or
   the old /mcp tool (`Cmd::Write`) for the task writes that have one.
+- Your Claude's questions and permission asks (web ComposerAsk, PermissionAsk, AskLine; chat#718, #1130, #1293):
+  `src/asks.rs` is the rules with no drawing (which messages are an ask of YOUR agents that still waits: choices, member,
+  not answered, not `closed`, younger than 15 min; what it says before you approve: `view`, `parts`, a command as code or
+  an object's fields; the rule "Aprovar sempre" proposes; `reply_text`), `src/askbar.rs` the state, drawing and sending.
+  The ask takes the composer's place in its thread (`ask_bar`, called by `composer()`; the draft stays) and its message
+  leaves the thread until it is answered; then it is a compact line ("Aprovado · Bash", a run of approvals "Aprovado 5").
+  One click (or 1–9, Enter) ANSWERS, with no dialog: this approves a command on someone's computer, so a request that
+  just appeared takes no click for 400 ms and no key until the keyboard rested 400 ms (`GUARD`), and a held key or a
+  shortcut answers nothing. x / Esc is `ask.dismiss` (closed, not denied). Several: tabs, answers kept, Revisar,
+  "Enviar tudo". "Outra coisa…" gives the composer back (`ask_pill` over it); what is typed to a permission goes as
+  "Negar: …", because the server reads a reply starting with "ok" or "sim" as a yes. "Aprovar sempre para <host>" is
+  `approveRule.add` and only then the Aprovar (`Plan::Always`: no rule, no approval); your rules are in Equipe
+  (`approve_rules`, `approveRule.del`). A plan is one job (`Job::Ask(scope)`), a retry repeats its client_id. The foot's
+  "2 precisam de você · Abrir Inbox" counts `a` waits in every room and answers nothing. `bench/asks.sh` runs the app
+  against the mock (`session-mock.py asks`) and compares every command it sends; never try this on a real account.
 - `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Atual (ao vivo) ⌄" versions, ✎ edit, ⤢ expand, ⋯ room/thread
   doc and Decisões). Editing is plain Markdown text; it saves as the person by `room.command` (`doc {text, epic}` 400 ms after the
   last key, then `doc.get`), the web's plain-text path. A change from elsewhere over unsent edits is a conflict banner
@@ -1059,8 +1074,10 @@ In this repo:
   a person session has no presence, org switch, agents or row actions (read_room has none). People's writes have no
   "Aguardando confirmação…" / unconfirmed state (the web's 20 s/10 s session timers): an error shows, success is the
   room's next members event.
-- Home Inbox workspace: the question picker is one question (no multi-select, slider, Revisar, plan or permission
-  bodies) and only 1–9 / Esc (no ↑/↓ / Enter on its options); no doc, task or file pane (the web's artifacts); a thread
+- Your Claude's asks: an answered one's line is not folded with presence and reminder lines (the app has no SystemLine);
+  with an expired session the sign-in bar shows instead of the ask; a failed send offers the same answer again rather
+  than the web's "unconfirmed" state (same client_id: the room keeps one).
+- Home Inbox workspace: no doc, task or file pane (the web's artifacts); a thread
   card, ↩ or a place link inside it opens that room (the home closes) instead of moving the pane; the ask box still
   opens Nova sala. The demo (no server) shows the item card (`inbox_detail`).
 - Agent picker: no rename/remove of an agent on hover (the web's ✎ and 🗑), no "deco-chat herdr" fix line for an offline

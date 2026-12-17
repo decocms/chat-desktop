@@ -1162,6 +1162,10 @@ impl App {
     pub(crate) fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let key = self.thread_key();
         self.comp.switch(&key, &mut self.draft, &mut self.acts.reply);
+        if self.ask_bar(ui, p) {
+            self.typing_tick(false); // your Claude's request is in the composer's place (askbar.rs), the draft kept
+            return;
+        }
         let id = egui::Id::from("composer");
         let ctx = ui.ctx().clone();
         let c = crate::ds::colors(&ctx);
@@ -1240,6 +1244,7 @@ impl App {
                     }
                     ui.add_space(6.0);
                 }
+                self.ask_pill(ui, p);
                 if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
                     // the web's drop hint: rounded-control border-2 border-dashed border-primary bg-primary/10 p-4, gap-2
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
