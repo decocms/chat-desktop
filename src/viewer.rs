@@ -178,13 +178,7 @@ impl App {
         bui.add_space(8.0);
         bui.spacing_mut().item_spacing.x = 2.0;
         let tool = |ui: &mut egui::Ui, icon: Icon, tip: &str| ui.add(Button::icon(icon, tip).size(Size::Icon).color(p.muted_fg).hover(p.accent, p.foreground).tooltip_side(TipSide::Bottom, 4.0));
-        let close = tool(&mut bui, Icon::X, tr("Fechar"));
-        self.hits.insert("viewer_close".into(), close.rect);
-        let (rule, _) = bui.allocate_exact_size(vec2(9.0, 20.0), Sense::hover());
-        bui.painter().vline(rule.center().x, rule.y_range(), Stroke::new(1.0, p.border));
-        let (icon, tip) = if self.nav.full { (Icon::Shrink, tr("Sair da tela cheia")) } else { (Icon::Expand, tr("Expandir")) };
-        let expand = tool(&mut bui, icon, tip);
-        self.hits.insert("viewer_full".into(), expand.rect);
+        // × and ⤢ are the side panel column's (its file chip and its expand, main.rs column_header): not twice
         let save = tool(&mut bui, Icon::Download, tr("Baixar"));
         self.hits.insert("viewer_download".into(), save.rect);
         let out = tool(&mut bui, Icon::LinkExternal, tr("Abrir em outra aba"));
@@ -200,14 +194,6 @@ impl App {
         job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(24.0));
         let g = ui.fonts_mut(|fo| fo.layout_job(job));
         ui.painter().galley(pos2(left, bar.center().y - g.size().y / 2.0), g, p.foreground);
-        if close.clicked() {
-            self.nav.side = None;
-            self.nav.full = false;
-            return;
-        }
-        if expand.clicked() {
-            self.nav.full = !self.nav.full;
-        }
         if save.clicked() {
             self.save_file(f);
         }
