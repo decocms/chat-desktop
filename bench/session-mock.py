@@ -40,6 +40,10 @@ mode threads: like groups (the same /api/me), and room.get of r-produto answers 
 mode quote  : the person's token is good: room.get answers a long room whose newest line answers the twelfth (its quote
               bar goes up to it), with a Markdown file and a picture in the middle; GET /api/books/<room>/files/<id> serves
               them, for bench/quote-esc.sh (a quote's jump lands in the middle; Esc closes an expanded file).
+mode linhas : the person's token is good: room.get answers a room with each kind of row the chat draws: a deploy and who
+              joined (system lines, folded), a thread's card, a reply to an agent, a mention of Ana and a question that
+              waits on her (/api/me `waits`), and a thread with two versions of a file and three pictures, for
+              scripts/screenshots.sh `rows*` and `thread-files`.
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
@@ -167,6 +171,8 @@ class H(BaseHTTPRequestHandler):
                 result = agents_room()
             elif method == "room.get" and mode == "quote":
                 result = quote_room()
+            elif method == "room.get" and mode == "linhas":
+                result = rows_room()
             elif method == "room.get" and mode == "foryou":
                 result = foryou_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get":
@@ -213,9 +219,9 @@ class H(BaseHTTPRequestHandler):
                     break
             self.close_connection = True
             return
-        if mode == "quote" and self.path.startswith("/api/books/") and "/files/" in self.path:
+        if mode in ("quote", "linhas") and self.path.startswith("/api/books/") and "/files/" in self.path:
             fid = self.path.rsplit("/", 1)[-1]
-            raw, ctype = (QUOTE_PNG, "image/png") if fid == "f-print" else (QUOTE_MD.encode(), "text/markdown")
+            raw, ctype = (QUOTE_PNG, "image/png") if fid.startswith("f-print") else (QUOTE_MD.encode(), "text/markdown")
             self.send_response(200)
             self.send_header("content-type", ctype)
             self.send_header("content-length", str(len(raw)))
@@ -262,6 +268,10 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith("/api/me"):
             if mode == "inbox":
                 return self.send(200, {**INBOX_ME, "waits": INBOX["waits"]})
+            if mode == "linhas":
+                return self.send(200, {"email": "ana@example.test", "name": "Ana Teste", "books": [], "waits": [
+                    {"book_id": "r-linhas", "room": "Sala de teste", "ref": "m14", "thread": "main", "author": "bia@example.test",
+                     "author_name": "Bia Teste", "text": "Posso fechar com o fornecedor hoje?", "ts": now}]})
             return self.send(200, RAIL_ME if mode == "rail" else {"email": "ana@example.test", "name": "Ana Teste", "books": [], "waits": []})
         self.send(404, {"error": "not found"})
 
@@ -314,6 +324,37 @@ def agents_room():
             "messages": [{"id": i + 1, "thread": "main", "author": who, "kind": "agent", "agent_name": kind, "agent_kind": kind,
                           "ts": now - (8 - i) * 60000, "text": text} for i, (kind, who, text) in enumerate(said)],
             "epics": [], "members": [ana, bia], "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana], "doc": ""}
+
+
+def rows_room():
+    """Each kind of row, oldest first (src/rows.rs, src/system_line.rs, src/thread_files.rs)."""
+    now = int(time.time() * 1000)
+    ana, bia, caio = "ana@example.test", "bia@example.test", "caio@example.test"
+    deploy = {"root": "c", "elements": {
+        "c": {"type": "Card", "props": {"title": "🚀 No ar · 1a2b3c4"}, "children": ["b"]},
+        "b": {"type": "LinkButton", "props": {"label": "Commit", "url": "https://example.com/commit/1a2b3c4"}, "children": []}}}
+    joined = {"author": "ai", "tag": "presence"}
+    main = [(bia, "Subi a primeira versão.", {}), ("ai", "", {"card": json.dumps(deploy)}), (caio, "Vou cuidar do domínio.", {}),
+            ("ai", "Bia Teste entrou na sala.", joined), ("ai", "Caio Teste entrou na sala.", joined),
+            ("ai", "＠claude de Bia Teste começou a ouvir.", joined),
+            ("ai", "⏰ **diário** · lembrete de Ana Teste\n\nConferir os prazos de hoje.", {"tag": "reminder"}),
+            (ana, "Preparei o orçamento.", {}),
+            (bia, "Conferi a planilha: os totais batem.", {"kind": "agent", "agent_name": "claude", "agent_kind": "claude"}),
+            (caio, "Boa, obrigado.", {"reply_to": 9}), (caio, "@room reunião às 15h.", {}), (bia, "Vi aqui, está bom.", {"reply_to": 8}),
+            (caio, "@ana confere a planilha também?", {}), (bia, "Posso fechar com o fornecedor hoje?", {})]
+    msgs = [{"id": i + 1, "thread": "main", "author": who, "ts": now - (30 - i) * 60000, "text": text, **extra}
+            for i, (who, text, extra) in enumerate(main)]
+    f = lambda fid, name, kind, ago: {"id": fid, "name": name, "type": kind, "size": 2048, "author": bia, "ts": now - ago * 60000}
+    md, png_ = "text/markdown", "image/png"
+    msgs += [{"id": 20, "thread": "e1", "author": bia, "ts": now - 9 * 60000, "text": "A lista.", "files": [f("f-l1", "domínios.md", md, 9)]},
+             {"id": 21, "thread": "e1", "author": bia, "ts": now - 8 * 60000, "text": "Três prints.",
+              "files": [f(f"f-print{i}", f"print-{i}.png", png_, 8) for i in (1, 2, 3)]},
+             {"id": 22, "thread": "e1", "author": bia, "ts": now - 7 * 60000, "text": "A lista, com os preços.", "files": [f("f-l2", "domínios.md", md, 7)]}]
+    return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": msgs,
+            "epics": [{"id": "e1", "title": "Escolher o domínio", "status": "doing", "owner": caio, "created": now - 10 * 60000, "from_msg": 3,
+                       "tasks": []}],
+            "counts": {"main": 14, "e1": 3}, "countsAt": 22,
+            "members": [ana, bia, caio], "names": {ana: "Ana Teste", bia: "Bia Teste", caio: "Caio Teste"}, "online": [ana], "doc": ""}
 
 
 def foryou_room(room):
