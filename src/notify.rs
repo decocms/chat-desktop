@@ -310,7 +310,8 @@ impl Notifier {
 
     /// /api/me's waits: a conversation that became unread for you (a new `u<thread>` wait) is told once, as the
     /// server's push (src/book.ts pingUnread); the other waits (asks, tasks, your agent's questions) are not news on
-    /// their own: they make their conversation unread, and that is the banner.
+    /// their own: they make their conversation unread, and that is the banner. A task of yours in review is the
+    /// exception: it makes its conversation unread (bold, the count) with no push, so no banner and no chime either.
     pub fn waits(&mut self, list: &[Wait], here: &Here) {
         if !self.on {
             return;
@@ -334,7 +335,7 @@ impl Notifier {
                 }
             }
         }
-        for w in new {
+        for w in new.into_iter().filter(|w| !review_only(w, list)) {
             if let Some(line) = wait_line(w, self.dms.contains(&w.book_id)) {
                 self.for_you(&w.book_id, line, here);
             }
@@ -677,6 +678,14 @@ pub(crate) fn body(text: &str) -> String {
     }
 }
 
+/// A `u` wait that only a task of yours moving to review made (src/book.ts `actionUnread` from the waits sync, with no
+/// push). An action's `u` wait has no author (a message's has who wrote it); your agent's ask or block (the other
+/// actions) has its `a`/`b` wait in the same conversation, a task in review does not.
+fn review_only(w: &Wait, list: &[Wait]) -> bool {
+    w.author.is_empty()
+        && !list.iter().any(|a| a.book_id == w.book_id && tag("", &a.thread) == tag("", &w.thread) && a.r#ref.starts_with(['a', 'b']))
+}
+
 /// A new wait's banner (the server's push titles, src/book.ts). Open threads of yours (e…) are state, not news. A
 /// conversation unread for you (u…): who wrote and where ("Bia · Produto"; a DM: only who), else the place.
 pub(crate) fn wait_line(w: &Wait, dm: bool) -> Option<Line> {
@@ -891,6 +900,26 @@ mod tests {
         n.rooms(HashMap::new(), HashSet::from(["dm1".to_string()]));
         n.waits(&[dm], &away);
         assert_eq!(banners(&n).last().map(String::as_str), Some("Bia"), "a DM: only who wrote");
+    }
+
+    #[test]
+    fn a_task_in_review_makes_its_conversation_unread_without_a_banner() {
+        let mut n = notifier();
+        let away = here(true, "r1", "main");
+        // an action's `u` wait has no author (src/book.ts actionUnread)
+        let w = |r: &str, thread: &str, text: &str| Wait { book_id: "r2".into(), room: "Vendas".into(), r#ref: r.into(), thread: thread.into(), text: text.into(), ..Default::default() };
+        n.waits(&[], &away);
+        n.waits(&[w("t3", "e9", "Ajustar o login"), w("ue9", "e9", "Ajustar o login")], &away);
+        assert!(n.sent.is_empty(), "a task of yours in review: bold and the count, no banner: {:?}", n.sent);
+        n.waits(&[w("t3", "e9", "Ajustar o login"), w("ue9", "e9", "Ajustar o login")], &here(true, "r2", "e9"));
+        assert!(n.sent.is_empty(), "still the same unread conversation: no chime later either");
+        n.waits(&[w("a41", "e4", "❓ Seu agent pergunta: qual banco?"), w("ue4", "e4", "❓ Seu agent pergunta: qual banco?")], &away);
+        assert_eq!(banners(&n), ["Vendas"], "your agent's question still banners");
+        n.waits(&[w("b42", "main", "⏸ bloqueado"), w("umain", "", "⏸ bloqueado")], &away);
+        assert_eq!(banners(&n).len(), 2, "your agent blocked in main (a thread written as \"\" or \"main\"): banners");
+        let bia = Wait { author: "bia@x.test".into(), author_name: Some("Bia".into()), ..w("ue5", "e5", "@aninha olha") };
+        n.waits(&[w("t5", "e5", "Outra tarefa"), bia], &away);
+        assert_eq!(banners(&n).len(), 3, "a mention in a thread with a task in review: its `u` wait has an author, so it banners");
     }
 
     #[test]

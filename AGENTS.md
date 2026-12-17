@@ -682,8 +682,9 @@ In this repo:
   (@room / @sala / @todos, from anyone), replies to a message you wrote, is a reminder for you, or is a person's line in
   a DM. Taking part in a thread, a line naming your agent and your agent's other lines only make the room bold
   (decocms/chat#1325). The open room's lines → a banner while the window is not focused; focused, the chime ("Glass" via AudioServicesPlaySystemSound, played out of process: NSSound made macOS ask for the microphone;
-  Windows MessageBeep's Asterisk, Linux `canberra-gtk-play -i message-new-instant` when installed) when the line is in another thread or is direct (names you or the room, or replies to you). A new /api/me wait (m ask, a/b your agent, r answer to your Home ask,
-  t task to review; e… open threads are not news) and `/realtime` `alert {book}` (a mention or DM in a room you don't have
+  Windows MessageBeep's Asterisk, Linux `canberra-gtk-play -i message-new-instant` when installed) when the line is in another thread or is direct (names you or the room, or replies to you). A conversation that becomes unread for you (a new /api/me `u` wait; the
+  m/a/b/r/t/e waits are not news on their own, and a `u` wait that only a task of yours in review made, no author and
+  no `a`/`b` wait beside it, is bold and the count, never a banner or chime: `review_only`) and `/realtime` `alert {book}` (a mention or DM in a room you don't have
   open) → a banner unless you look at that very thread (then the chime); an alert takes its words from a new wait or the
   room's warm state, else "Nova mensagem pra você" after 2.5 s. Each message once (room + id); what was there at launch,
   the state a room opens with and lines older than 2 min are baselines, not news. Banners: UNUserNotificationCenter
