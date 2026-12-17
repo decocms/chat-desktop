@@ -956,6 +956,13 @@ fn hot(ui: &mut egui::Ui, r: Rect, id: egui::Id, p: &Palette) -> egui::Response 
     resp
 }
 
+/// A widget at `r` inside a box drawn by hand. `Ui::put` would move the layout's cursor to under `r` (back up into the
+/// box, so what follows the box was drawn over its foot); a child Ui leaves the cursor where the box's allocation put it.
+fn place(ui: &mut egui::Ui, r: Rect, salt: impl std::hash::Hash, widget: impl egui::Widget) -> egui::Response {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("brief_place", salt)));
+    child.put(r, widget)
+}
+
 fn boxed(ui: &egui::Ui, r: Rect, p: &Palette) {
     ui.painter().rect_stroke(r, radius::SURFACE, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
 }
@@ -1222,7 +1229,7 @@ impl App {
             let n = g.total.done + list.iter().filter(|(_, did)| did.is_some()).count();
             let (head_h, row_h, receipt_h) = (56.0, 52.0, 40.0);
             let full: f32 = list.iter().map(|(_, did)| if did.is_some() { receipt_h } else { row_h }).sum();
-            let list_h = full.min(320.0);
+            let list_h = full;
             let (bx, _) = ui.allocate_exact_size(vec2(w, head_h + list_h), Sense::hover());
             ui.painter().rect_filled(bx, radius::SURFACE, p.card);
             let top = Rect::from_min_size(bx.min, vec2(w, head_h));
@@ -1244,23 +1251,22 @@ impl App {
             if let Some(bt) = all {
                 let br = Rect::from_center_size(pos2(top.right() - 12.0 - bw / 2.0, top.center().y), vec2(bw, Size::Sm.height()));
                 self.hits.insert("brief_conclude".into(), br);
-                if ui.put(br, bt).clicked() {
+                if place(ui, br, ("all", &b.day), bt).clicked() {
                     out.send.extend(v.conclude_all_now(b, en, now, now_ms as u64));
                     v.focus = None;
                 }
             }
             ui.painter().hline(top.x_range(), top.bottom(), Stroke::new(1.0, p.border));
-            let area = Rect::from_min_max(pos2(bx.left() + 1.0, top.bottom() + 0.5), pos2(bx.right() - 1.0, bx.bottom() - 1.0));
-            let mut lui = ui.new_child(egui::UiBuilder::new().id_salt(("brief_done_list", &b.day)).max_rect(area));
-            lui.set_clip_rect(area.intersect(ui.clip_rect()));
+            // the rows, laid out by hand under the head (as "Precisa de você"'s), each one its own rect
             let (mut undo, mut act): (bool, Option<(String, bool)>) = (false, None);
-            egui::ScrollArea::vertical().id_salt(("brief_done_scroll", &b.day)).max_height(list_h).auto_shrink([false, true]).show(&mut lui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                let lw = ui.available_width();
+            {
+                let lw = w - 2.0;
+                let mut y = top.bottom();
                 for (i, (d, did)) in list.iter().enumerate() {
                     if let Some(did) = did {
                         // its receipt in its place: "✓ Review #1308  Concluída        ↶ Desfazer"
-                        let (r, _) = ui.allocate_exact_size(vec2(lw, receipt_h), Sense::hover());
+                        let r = Rect::from_min_size(pos2(bx.left() + 1.0, y), vec2(lw, receipt_h));
+                        y += receipt_h;
                         if i > 0 {
                             ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
                         }
@@ -1277,12 +1283,13 @@ impl App {
                         ui.painter().galley(pos2(r.left() + 32.0 + tw + 8.0, r.center().y - word.size().y / 2.0), word, p.muted_fg);
                         self.hits.insert("brief_done_receipt".into(), r);
                         self.hits.insert("brief_done_undo".into(), ur);
-                        if ui.put(ur, ub).clicked() {
+                        if place(ui, ur, ("undo", &d.key), ub).clicked() {
                             undo = true;
                         }
                         continue;
                     }
-                    let (r, _) = ui.allocate_exact_size(vec2(lw, row_h), Sense::hover());
+                    let r = Rect::from_min_size(pos2(bx.left() + 1.0, y), vec2(lw, row_h));
+                    y += row_h;
                     if i > 0 {
                         ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
                     }
@@ -1329,7 +1336,7 @@ impl App {
                         }
                     }
                 }
-            });
+            }
             if undo {
                 v.undo();
             }
@@ -1406,7 +1413,7 @@ impl App {
             if let Some(bt) = remind {
                 let br = Rect::from_center_size(pos2(top.right() - 12.0 - rw / 2.0, top.center().y), vec2(rw, Size::Sm.height()));
                 self.hits.insert(format!("brief_remind_{i}"), br);
-                if ui.put(br, bt).clicked() {
+                if place(ui, br, ("remind", &s.key), bt).clicked() {
                     (v.asking, v.error) = (Some(s.key.clone()), false);
                 }
             }
@@ -1419,10 +1426,10 @@ impl App {
                 let cr = Rect::from_center_size(pos2(sr.left() - 4.0 - cw / 2.0, c.center().y), vec2(cw, Size::Sm.height()));
                 self.hits.insert("brief_remind_send".into(), sr);
                 self.hits.insert("brief_remind_cancel".into(), cr);
-                if ui.put(cr, cancel).clicked() {
+                if place(ui, cr, ("cancel", &s.key), cancel).clicked() {
                     v.asking = None;
                 }
-                if ui.put(sr, send).clicked() && !v.sending {
+                if place(ui, sr, ("send", &s.key), send).clicked() && !v.sending {
                     let op = Op::Remind { book: s.book.clone(), thread: s.thread.clone(), text: text.clone() };
                     out.remind = Some((s.key.clone(), s.title.clone(), who.name.clone(), op));
                 }
