@@ -484,7 +484,8 @@ impl App {
             return;
         }
         ui.add_space(4.0); // mr-1
-        let (rect, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
+        // h-7, as the bar's buttons (web HEADER_ROOM_SEARCH / HEADER_CONVERSATION_SEARCH)
+        let (rect, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
         self.hits.insert("convo_search".into(), rect);
         let focused = ui.memory(|m| m.has_focus(id));
         let c = ds::colors(ui.ctx());
