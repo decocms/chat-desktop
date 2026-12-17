@@ -740,7 +740,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Tente de novo pelo app.", "Try again from the app."),
     ("Login cancelado.", "Sign-in cancelled."),
     ("Resposta inválida.", "Invalid response."),
-    ("Suas salas e seus amigos te esperando.", "Your rooms and friends are waiting for you."),
     ("Continue no navegador para entrar…", "Continue in the browser to sign in…"),
     ("Entre com sua conta para ver isto.", "Sign in with your account to see this."),
     ("Voltar", "Back"),
@@ -1072,6 +1071,15 @@ const TABLE: &[(&str, &str)] = &[
     ("Janela de 5h: {n}% usado", "5-hour window: {n}% used"),
     ("Renova às {time}.", "Renews at {time}."),
     ("Só você e seus agents veem", "Only you and your agents see it"),
+    // onboarding paper cuts (Dec 2026): first run, the Agent step, the agents on this computer
+    ("Converse com seu time e com os agents.", "Talk with your team and the agents."),
+    ("Primeira vez? Sua conta é criada nesse mesmo login.", "First time? This same sign-in creates your account."),
+    ("Conecte seus agents a este computador", "Connect your agents to this computer"),
+    ("Não deu para conectar", "Could not connect"),
+    ("Não deu para conectar. Tente de novo.", "Could not connect. Try again."),
+    ("Clique em Conectar no deco.chat.", "Click Connect in deco.chat."),
+    ("Entre uma vez e os agents deste computador passam a responder nas salas.", "Sign in once and this computer's agents answer in the rooms."),
+    // END onboarding paper cuts
 ];
 
 /// The language picked in Configurações → Este aparelho → Idioma: 0 = the system's (`locale`), 1 = pt-BR, 2 = English.
