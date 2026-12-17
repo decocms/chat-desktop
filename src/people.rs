@@ -6,7 +6,9 @@
 //! (`GET /api/books/<id>/agents`, refetched on `/realtime` `agents`), overlapping, each with a status dot: green
 //! listening, amber working (an ack `doing`), gray off. The email shows on the row's hover; a mark's hover shows its
 //! card (@name da Pessoa · Claude Code, Status, Modelo, Máquina, Contexto). Under your row only "+ Conectar agent" (the
-//! dialog, agents.rs `open_wizard`): no switch here, the per-room on/off stays in the sidebar foot ("Seus agents").
+//! dialog, agents.rs `open_wizard`): no switch in the list. A click on your row (its hover says "Seus agents ›") opens
+//! "Seus agents" beside it (mock v4): the sidebar foot's own list with each agent's switch for this room
+//! (agents.rs `picker_body`, one code path) and "+ Conectar agent".
 //! Presence, invites and both reads are live only; without a person session it is the member list.
 //! Row actions as the web's (people/PeoplePanel.svelte, api.ts), as the person over HTTP: a name opens your DM with
 //! them (`POST /api/friends`, `open_dm`, also behind a message author's photo and name); on hover, an invite's "copiar" (the invite message to the clipboard) and "reenviar"
@@ -284,6 +286,11 @@ fn paint_mark(painter: &egui::Painter, r: Rect, via: &str, p: &Palette) {
     painter.text(r.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(if r.width() > 24.0 { 15.0 } else { 12.0 }), fg);
 }
 
+/// "Seus agents"' head (mock v4): the compact title and "#sala · só muda aqui" (the switches act on this room only).
+pub fn team_agents_head(room_title: &str) -> (&'static str, String) {
+    (tr("Seus agents"), trf("#{room} · só muda aqui", &[("room", room_title)]))
+}
+
 /// A mark's card (hover): its title, then (label, value) lines; an unknown model, computer or context is left out.
 pub fn mark_card(a: &AgentRow, st: MarkState, owner: &str, you: bool) -> (String, Vec<(&'static str, String)>) {
     let agent = a.name.clone().unwrap_or_else(|| kind_label(&a.via).split(' ').next().unwrap_or("agent").to_lowercase());
@@ -535,6 +542,7 @@ impl App {
         let working = crate::agents::working(room, crate::live_ui::now_ms());
         let mut first = true;
         let mut tip: Option<(Rect, AgentRow, MarkState, String, bool)> = None;
+        let mut you_row: Option<Rect> = None;
         for (key, title, list) in groups {
             if list.is_empty() {
                 continue;
@@ -549,8 +557,9 @@ impl App {
             }
             for email in &list {
                 let row_model = if key == "invited" { TeamRow { email: email.clone(), you: false, marks: vec![], connect: false } } else { team_row(email, &me, agents.as_ref(), &working, self.live) };
-                let (row, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
-                let hot = ui.rect_contains_pointer(row);
+                // your row is a button: it opens "Seus agents" (mock v4), the switches of the sidebar foot beside it
+                let (row, resp) = ui.allocate_exact_size(vec2(w, 40.0), if row_model.you && self.live { Sense::click() } else { Sense::hover() });
+                let hot = ui.rect_contains_pointer(row) || (row_model.you && self.picker.team);
                 let bg = if hot { p.accent } else { p.background };
                 if hot {
                     ui.painter().rect_filled(row, radius::MD, p.accent);
@@ -644,6 +653,15 @@ impl App {
                     ui.painter().galley(b.center() - g.size() / 2.0, g, p.muted_fg);
                     x = b.left() - 4.0;
                 }
+                // your row's hover: the short hint "Seus agents ›", muted, left of the marks
+                if row_model.you && self.live && hot && !on_mark {
+                    let g = ui.painter().layout_no_wrap(format!("{} ›", tr("Seus agents")), FontId::proportional(12.0), p.muted_fg);
+                    let gs = g.size();
+                    if x - gs.x - 8.0 > row.left() + 140.0 {
+                        ui.painter().galley(pos2(x - gs.x, row.center().y - gs.y / 2.0), g, p.muted_fg);
+                        x -= gs.x + 8.0;
+                    }
+                }
                 // the name (and "você" after yours): a link to your DM with them (the web's `onopen`), not for an invite or yourself
                 let name = name_of(email);
                 let left = face.right() + 10.0;
@@ -669,7 +687,13 @@ impl App {
                 if key != "online" && !hot {
                     ui.painter().rect_filled(row, 0.0, p.background.gamma_multiply(0.5)); // the web's opacity-50 (offline and invited)
                 }
-                if !on_mark {
+                if row_model.you && self.live {
+                    self.hits.insert("team_you".into(), row);
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.picker.team = !self.picker.team;
+                    }
+                    you_row = Some(row);
+                } else if !on_mark {
                     resp.ds_tip(Tip::new(email.as_str()).side(Side::Top, 4.0).max_width(320.0)); // the email, only on hover
                 }
                 self.hits.entry("member".into()).or_insert(row);
@@ -680,6 +704,46 @@ impl App {
         }
         if let Some((r, a, st, owner, you)) = tip {
             self.mark_tip(ui.ctx(), r, &a, st, &owner, you, p);
+        }
+        match you_row {
+            Some(r) if self.picker.team => self.team_agents(ui.ctx(), r, room, id, &agents.unwrap_or(Value::Null), &me, p),
+            _ => self.picker.team = false,
+        }
+    }
+
+    /// "Seus agents" (mock v4): a popover beside your row (on its left, the pane being at the window's right edge) with
+    /// a compact title, "#sala · só muda aqui", then the sidebar foot's own list (agents.rs `picker_body`: each agent
+    /// with its mark, @name, status, client · machine and its switch for this room) and "+ Conectar agent". Esc or a
+    /// click outside closes it.
+    #[allow(clippy::too_many_arguments)]
+    fn team_agents(&mut self, ctx: &egui::Context, row: Rect, room: &crate::api::Room, id: &str, v: &Value, me: &str, p: &Palette) {
+        let w = 300.0;
+        let area = egui::Area::new(egui::Id::new("team_agents"))
+            .order(egui::Order::Foreground)
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(pos2(row.left() - 8.0, row.top() - 6.0))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(p.popover)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(radius::SURFACE)
+                    .inner_margin(6.0)
+                    .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(20) })
+                    .show(ui, |ui| {
+                        ui.set_width(w - 14.0);
+                        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                        let (head, _) = ui.allocate_exact_size(vec2(w - 14.0, 44.0), Sense::hover());
+                        let (title, sub) = team_agents_head(&room.title);
+                        ui.painter().text(pos2(head.left() + 10.0, head.top() + 14.0), Align2::LEFT_CENTER, title, ds::font(14.0, ds::weight::SEMIBOLD), p.foreground);
+                        ui.painter().text(pos2(head.left() + 10.0, head.top() + 32.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), p.muted_fg);
+                        self.picker_body(ui, v, id, me, true, p);
+                    });
+            });
+        let rect = area.response.rect;
+        self.hits.insert("team_agents".into(), rect);
+        let (click, at, esc) = ctx.input(|i| (i.pointer.any_click(), i.pointer.interact_pos(), i.key_pressed(egui::Key::Escape)));
+        if esc || (click && at.is_some_and(|q| !rect.contains(q) && !row.contains(q))) {
+            self.picker.team = false;
         }
     }
 
@@ -946,6 +1010,20 @@ mod tests {
             assert!(!body.contains(gone), "Equipe draws {gone}");
         }
         assert!(body.contains(concat!("add_agent", "_row(")) && body.contains(concat!("open", "_wizard()")), "+ Conectar agent opens the dialog");
+        // a click on your row opens "Seus agents", whose list is the sidebar foot's own (one code path for the switches)
+        assert!(body.contains(concat!("self.picker.team", " = !self.picker.team")) && body.contains(concat!("self.team", "_agents(")));
+        let from = src.find("    fn team_agents(").expect("team_agents");
+        let to = from + src[from..].find("\n    }\n").expect("its end");
+        assert!(src[from..to].contains(concat!("self.picker", "_body(ui, v, id, me, true, p)")), "the popover reuses picker_body");
+    }
+
+    /// "Seus agents" (mock v4): a compact title, not "Seus agents nesta sala", and the room it acts on.
+    #[test]
+    fn your_agents_popover_head() {
+        let (title, sub) = team_agents_head("produto");
+        assert_eq!(title, tr("Seus agents"));
+        assert_ne!(title, tr("Seus agents nesta sala"));
+        assert_eq!(sub, trf("#{room} · só muda aqui", &[("room", "produto")]));
     }
 
     #[test]

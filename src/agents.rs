@@ -27,6 +27,8 @@ const MIN_W: f32 = 240.0;
 #[derive(Default)]
 pub struct Picker {
     pub open: bool,
+    /// Equipe's "Seus agents" popover, from a click on your row (people.rs `team_agents`).
+    pub team: bool,
     /// "Adicionar agent", while its dialog is open.
     pub wizard: Option<Wizard>,
     /// What was just copied (its button says ✓ Copiado for 1.5 s).
@@ -47,6 +49,24 @@ pub struct Row {
     pub key: &'static str,
     /// One of your agents in the room (`mine`): it can be removed. A session opened by hand cannot.
     pub mine: bool,
+    /// Its context use here, 0–100 (the `callable` row's `context`).
+    pub ctx: Option<u8>,
+}
+
+/// The muted word after a row's @name: ouvindo (· N%), desligado (switched off here), or not listening yet.
+pub fn row_status(r: &Row) -> String {
+    if !r.on {
+        return tr("desligado").into();
+    }
+    if !r.listening {
+        return tr(if r.online { "não ouvindo" } else { "offline" }).into();
+    }
+    r.ctx.map_or_else(|| tr("ouvindo").to_string(), |n| format!("{} · {n}%", tr("ouvindo")))
+}
+
+fn ctx_of(c: &Value) -> Option<u8> {
+    let (t, w) = (c["tokens"].as_f64()?, c["window"].as_f64()?);
+    (w > 0.0).then(|| (t / w * 100.0).round().clamp(0.0, 100.0) as u8)
 }
 
 fn s(v: &Value) -> String {
@@ -104,6 +124,7 @@ pub fn rows(v: &Value, me: &str) -> Vec<Row> {
                 line: line(r["kind"].as_str().unwrap_or(""), p["machine_name"].as_str().unwrap_or(""), online, false),
                 key: "agent",
                 mine: true,
+                ctx: ctx_of(&r["context"]),
             })
         })
         .collect();
@@ -120,6 +141,7 @@ pub fn rows(v: &Value, me: &str) -> Vec<Row> {
                 line: line("", p["machine_name"].as_str().unwrap_or(""), online, true),
                 key: "agent",
                 mine: true,
+                ctx: None,
             });
         }
     }
@@ -135,6 +157,7 @@ pub fn rows(v: &Value, me: &str) -> Vec<Row> {
             line: format!("{} · {}", kind_name(r["kind"].as_str().unwrap_or("")), machine_name(m)),
             key: "agent",
             mine: false,
+            ctx: ctx_of(&r["context"]),
         });
     }
     out
@@ -273,8 +296,8 @@ impl App {
         }
     }
 
-    /// The popover's list, or (`team`) the same in the Inbox's "Seus agents" (smart_inbox.rs): no title, and "Conectar
-    /// agent". Equipe does not use it: the switches stay in the sidebar foot.
+    /// The popover's list, or (`team`) the same in the Inbox's "Seus agents" (smart_inbox.rs) and in Equipe's popover on
+    /// your row (people.rs `team_agents`): no title, and "Conectar agent". One code path for every switch of yours.
     pub(crate) fn picker_body(&mut self, ui: &mut egui::Ui, v: &Value, room: &str, me: &str, team: bool, p: &Palette) {
         let w = ui.available_width();
         let writes = self.live && !self.nav.busy;
@@ -320,11 +343,16 @@ impl App {
                         removed = Some(row.id.clone());
                     }
                 }
-                let line = match ctx {
-                    Some(n) => format!("{} · {n}%", row.line),
-                    None => row.line.clone(),
-                };
-                two_lines(ui, tile.right() + 10.0, cy, right, &format!("@{}", row.name), &line, fg, p.muted_fg);
+                two_lines(ui, tile.right() + 10.0, cy, right, &format!("@{}", row.name), &row.line, fg, p.muted_fg);
+                // its status after the @name (ouvindo · N%, desligado…), muted, where it fits: the % is here, not on the
+                // line under it
+                let at = tile.right() + 10.0 + ui.painter().layout_no_wrap(format!("@{}", row.name), FontId::proportional(14.0), fg).size().x + 8.0;
+                if at < right - 30.0 {
+                    let mut job = egui::text::LayoutJob::simple_singleline(row_status(row), FontId::proportional(12.0), p.muted_fg);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(right - at);
+                    let g = ui.fonts_mut(|f| f.layout_job(job));
+                    ui.painter().galley(pos2(at, cy - 8.0 - g.size().y / 2.0 + 1.0), g, p.muted_fg);
+                }
                 if let Some(n) = ctx {
                     crate::people::meter(ui.painter(), Rect::from_min_max(pos2(tile.right() + 10.0, r.bottom() - 7.0), pos2(sw.right(), r.bottom() - 3.0)), n, p);
                 }
@@ -443,6 +471,7 @@ impl App {
     /// "Conectar agent" (the web's AgentAddWizard): opens the dialog on its three ways, over a closed popover.
     pub(crate) fn open_wizard(&mut self) {
         self.picker.open = false;
+        self.picker.team = false;
         self.picker.wizard = Some(Wizard::default());
     }
 
@@ -1006,6 +1035,9 @@ mod tests {
         assert_eq!(rows(&now, "a@x")[0].line, "Claude Code · avatar");
         assert_eq!(foot(Some(&now), "a@x", false, &p).0, format!("{} · 28%", tr("ouvindo")));
         assert_eq!(free_name("claude", &["claude".into()]), "claude-2");
+        // the status after the @name (Equipe's popover and the foot's): ouvindo · 28%, desligado
+        assert_eq!(row_status(&r[0]), format!("{} · 28%", tr("ouvindo")));
+        assert_eq!(row_status(&rows(&off, "a@x")[0]), tr("desligado"));
         assert_eq!(machine_name("192.168.0.4"), tr("Computador"));
     }
 

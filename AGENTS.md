@@ -469,7 +469,11 @@ In this repo:
 - `src/people.rs`: the right pane's Equipe ("Team"; the web's People pane renamed, decocms/chat#1089) as the web's
   member list (PeoplePanel `members`, 330 pt max), in Pamela's v3 (Dec 2026, one row per person). You are first in
   Online ("você" after your name); under your row only "+ Conectar agent" (a dashed box; opens the dialog,
-  agents.rs `open_wizard`). No switch in the tab: the per-room on/off is the sidebar foot's ("Seus agents"). Then: a
+  agents.rs `open_wizard`). No switch in the list. Your row is a button (mock v4): its hover shows a small muted "Seus
+  agents ›" left of the marks, and a click opens "Seus agents" in a popover beside the row (`team_agents`, 300 wide,
+  hits `team_you` / `team_agents`): the compact title, "#sala · só muda aqui", then the sidebar foot's own list
+  (agents.rs `picker_body`, one code path: mark, @name, status, client · machine and the switch for this room) and
+  "+ Conectar agent"; Esc or a click outside closes it. The foot keeps its switches too. Then: a
   card with "Convidar pessoas" (→ the web's InviteDialog, `src/invite_dialog.rs`: emails as chips, typed, pasted as a list or picked from the people you share rooms with (`contacts`), "Ou mande o link da sala" + Copiar link, "Aberta pra @domain" with its explanation, Convites pendentes with copiar / reenviar / Cancelar convite (confirmed in the row), "N pessoas selecionadas", Cancelar / Enviar convites; one `POST /api/books/<id>/members` per email; all sent: it closes and the web's pill says "Convite enviado para {name}" / "{n} convites enviados"; the failed stay as chips with why in a red box. A line under the card is red only for a refusal: `people::notice_tone`) and "Aberta pra @<domain>" (a switch;
   `GET`/`POST /api/books/<id>/org {open}` as the person over HTTP, as the web does: not a socket command; the row shows
   when the GET gives a `domain`, never in a DM), then Online — N / Offline — N (dimmed) / Convidados — N (state
@@ -545,7 +549,8 @@ In this repo:
   `DECO_PROBE=apps_panel` (bench check) opens bridge-test from it.
 - `src/agents.rs`: the sidebar foot's agent picker, as the web's AgentFoot/AgentPersonas: ⌃⌄ on "Seu agent" opens a
   popover above the row (288 wide, rounded 16, shadow). "Seus agents nesta sala": each agent (persona) and hand-opened
-  session with its logo + status dot, @name, "Claude Code · <computer>", and a switch → `POST /api/books/<id>/delivery
+  session with its logo + status dot, @name and its status (ouvindo · N%, desligado, `row_status`), "Claude Code ·
+  <computer>", and a switch → `POST /api/books/<id>/delivery
   {on, persona|agent|machine}` as the person (optimistic, then `/agents` read again). "Adicionar agent" (and "Conectar
   outro", the foot's "Conectar" with no agent and no computer, and Equipe's "+ Conectar agent") opens "Conectar agent"
   as an egui Modal (`add_wizard`; 464 wide, ×; Pamela's v3): three ways, each one short line and its action

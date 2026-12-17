@@ -363,6 +363,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Numa sessão aberta", "In an open session"),
     ("Cole num Claude Code já aberto.", "Paste into a Claude Code already open."),
     ("nenhum agent instalado", "no agent installed"),
+    ("#{room} · só muda aqui", "#{room} · only changes here"),
+    ("desligado", "off"),
     ("Fechar {pane}", "Close {pane}"),
     ("Fechar painel", "Close panel"),
     ("Abrir painel", "Open panel"),
