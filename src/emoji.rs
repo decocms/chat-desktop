@@ -270,7 +270,8 @@ fn whole(s: &str) -> Option<u32> {
     (!chars.is_empty()).then(|| at(&chars, 0, false)).flatten().filter(|&(_, n)| n == chars.len()).map(|(id, _)| id)
 }
 
-/// The picker's categories, in order, with their names (the web's EmojiGrid: Slack's and Discord's order).
+/// The picker's categories, in order, with their names (the web's EmojiGrid: Slack's and Discord's order). Their icons
+/// in the jump bar are composer.rs `CATEGORY_ICONS`.
 pub const CATEGORIES: [(&str, &str); 9] = [
     ("smileys", "Rostos e emoções"),
     ("people", "Pessoas"),
@@ -413,6 +414,53 @@ pub fn picks(query: &str) -> Vec<&'static Item> {
         catalog().iter().enumerate().filter_map(|(i, item)| rank(item, &needle, &code).map(|t| (t, item.common, i, item))).collect();
     found.sort_by_key(|&(t, common, i, _)| (t, common, i));
     found.into_iter().map(|(.., item)| item).collect()
+}
+
+/// How many recent emojis the picker keeps: two rows of the grid (web emojiRecent.ts).
+pub const RECENT_EMOJIS: usize = 16;
+
+/// The emojis each account picked last, newest first.
+pub type Recents = HashMap<String, Vec<String>>;
+
+thread_local! {
+    /// The UI thread's: whose Recentes the pickers show and keep, and every account's (`Composer::load` and `save`
+    /// keep them in the app's storage, as the web keeps them in localStorage).
+    static RECENT: std::cell::RefCell<(String, Recents)> = std::cell::RefCell::default();
+}
+
+/// Whose Recentes the pickers show and keep from now on.
+pub fn recent_account(email: &str) {
+    RECENT.with_borrow_mut(|r| {
+        if r.0 != email {
+            r.0 = email.to_string();
+        }
+    });
+}
+
+/// The account's recent emojis that the catalog has, newest first.
+pub fn recent() -> Vec<&'static Item> {
+    RECENT.with_borrow(|(me, all)| all.get(me).into_iter().flatten().take(RECENT_EMOJIS).filter_map(|e| catalog().iter().find(|i| i.emoji == *e)).collect())
+}
+
+/// `emoji` was picked: first of the account's recent ones, once.
+pub fn remember(emoji: &str) {
+    RECENT.with_borrow_mut(|(me, all)| {
+        if me.is_empty() {
+            return;
+        }
+        let list = all.entry(me.clone()).or_default();
+        list.retain(|e| e != emoji);
+        list.insert(0, emoji.to_string());
+        list.truncate(RECENT_EMOJIS);
+    });
+}
+
+pub fn recents() -> Recents {
+    RECENT.with_borrow(|r| r.1.clone())
+}
+
+pub fn set_recents(all: Recents) {
+    RECENT.with_borrow_mut(|r| r.1 = all);
 }
 
 /// Slack's `:sho` before the caret (the web's emojiTyped): 2+ of [a-z0-9_+-] after a space, `(` or the start, not

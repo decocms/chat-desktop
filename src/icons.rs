@@ -37,6 +37,14 @@ icons! {
     TextQuote,
     Code,
     SquareCode,
+    /// untitled-ui feather, shopping-cart-01, trophy-01, plane, lightbulb-02 and heart: the emoji picker's categories
+    /// (web emojiCatalog.ts EMOJI_CATEGORIES).
+    Feather,
+    ShoppingCart,
+    Trophy,
+    Plane,
+    Lightbulb,
+    Heart,
     Search,
     /// untitled-ui zap: the sidebar's Webhooks (web RoomMenu / ThreadMenu).
     Zap,
@@ -147,12 +155,23 @@ icons! {
     LayoutLeft,
     /// untitled-ui align-left (the web's rail names button): the rail's names, not to be read as the sidebar's ◧.
     AlignLeft,
+    /// untitled-ui list: "Revisar", your answers to several questions of your Claude (askbar.rs).
+    List,
     Play,
     Pause,
     /// untitled-ui alert-triangle, rocket-01 and phone: a notice row's issue and deploy, a call line.
     AlertTriangle,
     Rocket,
     Phone,
+    /// untitled-ui share-06 (the web's "Encaminhar").
+    Forward,
+    /// untitled-ui folder-plus and settings-01 (Nova pasta, Configurações da pasta…).
+    FolderPlus,
+    Settings,
+    /// untitled-ui home-02, stars-01 and phone-01 (the settings' menu: Início, Agents, Este aparelho).
+    Home,
+    Stars,
+    Device,
 }
 
 /// Where an icon's pixels come from.
@@ -197,6 +216,12 @@ impl Icon {
             Icon::TextQuote => Source::Drawn("text-quote", Drawn::TextQuote),
             Icon::Code => svg!("code-01"),
             Icon::SquareCode => svg!("code-square-01"),
+            Icon::Feather => svg!("feather"),
+            Icon::ShoppingCart => svg!("shopping-cart-01"),
+            Icon::Trophy => svg!("trophy-01"),
+            Icon::Plane => svg!("plane"),
+            Icon::Lightbulb => svg!("lightbulb-02"),
+            Icon::Heart => svg!("heart"),
             Icon::Search => svg!("search-md"),
             Icon::Zap => svg!("zap"),
             Icon::UserPlus => svg!("user-plus-01"),
@@ -273,11 +298,18 @@ impl Icon {
             Icon::LayoutRight => svg!("layout-right"),
             Icon::LayoutLeft => svg!("layout-left"),
             Icon::AlignLeft => svg!("align-left"),
+            Icon::List => svg!("list"),
             Icon::Play => filled!("play"),
             Icon::Pause => Source::Drawn("pause", Drawn::Pause),
             Icon::AlertTriangle => svg!("alert-triangle"),
             Icon::Rocket => svg!("rocket-01"),
             Icon::Phone => svg!("phone"),
+            Icon::Forward => svg!("share-06"),
+            Icon::FolderPlus => svg!("folder-plus"),
+            Icon::Settings => svg!("settings-01"),
+            Icon::Home => svg!("home-02"),
+            Icon::Stars => svg!("stars-01"),
+            Icon::Device => svg!("phone-01"),
         }
     }
 

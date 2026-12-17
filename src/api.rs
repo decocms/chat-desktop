@@ -155,6 +155,9 @@ pub struct RoomRef {
     pub title: String,
     #[serde(default)]
     pub last_activity: String,
+    /// Live (/api/me `opened_at`): when you last opened it (ms since the epoch): the order of the composer's # list.
+    #[serde(default)]
+    pub opened_at: Option<i64>,
     /// Messages since this session last read the room (the home's "N novas").
     #[serde(default)]
     pub new_messages: u64,
@@ -350,6 +353,10 @@ pub struct Message {
     /// a system, its own name (`via`), its picture and the BOT tag, never "de <pessoa>".
     #[serde(default)]
     pub bot: Option<Bot>,
+    /// Live only: the emails of the people it mentions, as the server read them (`refs.people`). None: a message
+    /// without `refs` (its mention links say it).
+    #[serde(default)]
+    pub mentions: Option<Vec<String>>,
 }
 
 /// A bot's line (web shared/avatar.ts botAvatarUrl): where its picture is under `/api/books/<room>/`
@@ -474,6 +481,13 @@ pub struct Room {
     /// What only live gives (receipts, acks, presence, paging); None when read over /mcp.
     #[serde(skip)]
     pub live: Option<crate::live::Extra>,
+}
+
+impl Room {
+    /// You dismissed this thread's notifications (live.rs `Extra::dismissed`).
+    pub fn dismissed(&self, thread: &str) -> bool {
+        self.live.as_ref().is_some_and(|l| l.dismissed.contains(thread))
+    }
 }
 
 /// read_room fences other people's text as untrusted data and prefixes reply quotes.

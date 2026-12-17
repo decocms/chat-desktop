@@ -487,7 +487,8 @@ fn show(resp: &Response, tip: &Tip) {
     }
     let hovered = if tip.disabled { !resp.enabled() && resp.contains_pointer() } else { resp.hovered() };
     let focused = st.keyboard && resp.has_focus();
-    let pressed = !tip.keep_on_click && (resp.is_pointer_button_down_on() || resp.clicked());
+    // a right click closes it too, also one that keeps a click's tooltip: its menu opens there
+    let pressed = !tip.keep_on_click && (resp.is_pointer_button_down_on() || resp.clicked()) || resp.secondary_clicked();
     if (hovered || focused) && (pressed || esc) {
         st.dismissed = Some(id);
     }
@@ -496,7 +497,7 @@ fn show(resp: &Response, tip: &Tip) {
     }
     let dragging_other = ctx.dragged_id().is_some_and(|d| d != id);
     let taken = st.pass == pass && st.open != Some(id);
-    let mut want = (hovered || focused) && st.dismissed != Some(id) && !dragging_other && !taken;
+    let mut want = (hovered || focused) && st.dismissed != Some(id) && !dragging_other && !taken && !super::menu::covers(ctx, resp.layer_id);
     if want && tip.delay > 0.0 && !focused && st.open != Some(id) {
         let since = match st.resting {
             Some((r, t, p)) if r == id && p + 2 >= pass => t,
@@ -571,6 +572,13 @@ pub struct Shown {
     pub text: String,
     pub rect: Rect,
     pub side: Side,
+}
+
+#[cfg(test)]
+impl Shown {
+    pub(crate) fn pass(&self) -> u64 {
+        self.pass
+    }
 }
 
 fn shown_id() -> Id {
