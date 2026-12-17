@@ -351,28 +351,7 @@ impl App {
             ui.painter().galley(pos2(b.right() + 2.0, y - g.size().y / 2.0), g, p.foreground);
             return;
         }
-        let r = slot(&mut x, y, 32.0);
-        self.hits.insert("doc_expand".into(), r);
-        if bar_button(
-            ui,
-            r,
-            if self.doc.expanded {
-                Icon::Shrink
-            } else {
-                Icon::Expand
-            },
-            self.doc.expanded,
-            tr(if self.doc.expanded {
-                "Sair da tela cheia"
-            } else {
-                "Expandir"
-            }),
-            p,
-        )
-        .clicked()
-        {
-            self.doc.expanded = !self.doc.expanded;
-        }
+        // ⤢ is the side panel column's header (main.rs column_header): one expand, not two
         let r = slot(&mut x, y, 32.0);
         self.hits.insert("doc_edit".into(), r);
         if bar_button(
