@@ -153,6 +153,7 @@ icons! {
     AlertTriangle,
     Rocket,
     Phone,
+    Upload,
 }
 
 /// Where an icon's pixels come from.
@@ -276,6 +277,7 @@ impl Icon {
             Icon::Play => filled!("play"),
             Icon::Pause => Source::Drawn("pause", Drawn::Pause),
             Icon::AlertTriangle => svg!("alert-triangle"),
+            Icon::Upload => svg!("upload-01"),
             Icon::Rocket => svg!("rocket-01"),
             Icon::Phone => svg!("phone"),
         }

@@ -24,6 +24,7 @@ mod emoji;
 #[cfg(target_os = "macos")]
 mod emoji_apple;
 mod files;
+mod files_pane;
 mod fileview;
 mod folders;
 mod groups;
@@ -59,6 +60,7 @@ mod native_app;
 mod notices;
 mod notify;
 mod outbox;
+mod pane;
 mod palette;
 mod blur;
 mod bridge;
@@ -1343,6 +1345,9 @@ impl App {
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("apps") {
             app.nav.side = Some(panels::Side::Apps); // the Apps pane, for screenshots
+        }
+        if std::env::var("DECO_SIDE").as_deref() == Ok("files") {
+            app.nav.side = Some(panels::Side::Files);
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("decisions") {
             app.doc.decisions = true; // the doc's ⋯ → Decisões, for screenshots

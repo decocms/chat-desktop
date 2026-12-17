@@ -111,6 +111,7 @@ pub struct Nav {
     pub(crate) landed: std::sync::Arc<std::sync::Mutex<HashMap<String, Landed>>>,
     /// The large viewer, the image stage, the webviews (viewer.rs).
     pub(crate) viewer: crate::viewer::Viewer,
+    pub(crate) files_pane: crate::files_pane::FilesPane,
     /// Message files' local copies (a player's source, what the system's app opens), by file id.
     local: HashMap<String, Local>,
     /// Files to open in the system's app once their local copy lands.
@@ -163,6 +164,7 @@ impl Nav {
             files: HashMap::new(),
             landed: Default::default(),
             viewer: Default::default(),
+            files_pane: Default::default(),
             local: HashMap::new(),
             open_when_local: HashSet::new(),
             sounds: HashMap::new(),
@@ -228,18 +230,14 @@ fn is_image(f: &Value) -> bool {
 }
 
 
-fn size_label(f: &Value) -> String {
-    f["size"].as_f64().map(|b| if b >= 1e6 { format!("{:.1} MB", b / 1e6) } else { format!("{:.0} KB", (b / 1e3).max(1.0)) }).unwrap_or_default()
-}
-
 /// A section title in the pane (the web's PaneHeader): 15 px semibold, a count after it.
 pub(crate) fn pane_header(ui: &mut egui::Ui, title: &str, count: Option<usize>, p: &Palette) -> egui::Rect {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
     let g = ui.painter().layout_no_wrap(title.into(), semibold(15.0), p.foreground);
     let w = g.size().x;
     ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, p.foreground);
-    if let Some(n) = count {
-        ui.painter().text(pos2(r.left() + w + 8.0, r.center().y), Align2::LEFT_CENTER, n.to_string(), FontId::proportional(13.0), p.muted_fg);
+    if let Some(n) = count.filter(|n| *n > 0) {
+        crate::pane::count_pill(ui, r.left() + w + 8.0, r.center().y, n);
     }
     r
 }
@@ -327,6 +325,7 @@ impl App {
                     });
                 }
                 Job::Write("reminder") => self.reminder_saved(r),
+                Job::Write("file_pin") => self.file_pin_answered(r),
                 Job::Write("guide") => self.guide_opened(r),
                 Job::Write("smart_inbox") => self.smart_answered(r),
                 Job::Write("invite_answer") => self.invite_answered(r),
@@ -1736,7 +1735,11 @@ impl App {
         }
         // People: the web's p-2 member list; the others keep the pane's 16 × 12 margins
         // the scroll spans the pane's width, its side margins a content margin: the wheel scrolls it over them too
-        let (mx, my) = if matches!(side, Side::People | Side::Search) { (8.0, 8.0) } else { (16.0, 12.0) };
+        let (mx, my) = match side {
+            Side::People | Side::Search => (8.0, 8.0),
+            Side::Files => (12.0, 12.0), // the web's p-3
+            _ => (16.0, 12.0),
+        };
         let inner = full.shrink2(vec2(0.0, my));
         let mut sui = ui.new_child(egui::UiBuilder::new().id_salt("side").max_rect(inner));
         let area = egui::ScrollArea::vertical().id_salt(("side_scroll", format!("{side:?}").len())).auto_shrink(false);
@@ -1754,44 +1757,6 @@ impl App {
         });
         // a row that opened an app (Apps, Fixados) gave the pane to it: the app stays
         self.nav.side.is_some()
-    }
-
-    /// Arquivos (web Files): the room's files as tiles, newest first; a click opens the viewer.
-    fn files_pane(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let Some(room) = self.room.clone() else { return };
-        let files = room_files(&room);
-        pane_header(ui, tr("Arquivos"), Some(files.len()), p);
-        if files.is_empty() {
-            ui.label(RichText::new(tr("Nenhum arquivo ainda.")).size(14.0).color(p.muted_fg));
-            return;
-        }
-        let w = ((ui.available_width() - 8.0) / 2.0).floor();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-            for f in &files {
-                let (r, resp) = ui.allocate_exact_size(vec2(w, 132.0), Sense::click());
-                ui.painter().rect(r, radius::CONTROL, if resp.hovered() { p.accent } else { p.card }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                let preview = egui::Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(w - 12.0, 84.0));
-                ui.painter().rect_filled(preview, radius::SM, p.muted);
-                let id = f["id"].as_str().unwrap_or("").to_string();
-                if is_image(f) {
-                    self.want_file(f);
-                }
-                match self.nav.files.get(&id) {
-                    Some(FileData::Image(t)) => paint_cover(ui, t, preview),
-                    _ => icons::paint(ui.painter(), preview, Icon::Doc, 24.0, p.muted_fg),
-                }
-                let mut job = egui::text::LayoutJob::simple_singleline(f["name"].as_str().unwrap_or("").into(), FontId::proportional(13.0), p.foreground);
-                job.wrap = egui::text::TextWrapping::truncate_at_width(w - 12.0);
-                let g = ui.fonts_mut(|fo| fo.layout_job(job));
-                ui.painter().galley(pos2(r.left() + 6.0, r.top() + 96.0), g, p.foreground);
-                ui.painter().text(pos2(r.left() + 6.0, r.top() + 122.0), Align2::LEFT_CENTER, size_label(f), FontId::proportional(11.5), p.muted_fg);
-                self.hits.entry("file_tile".into()).or_insert(r);
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    self.nav.side = Some(Side::File(f.clone()));
-                }
-            }
-        });
     }
 
     /// Apps (web AppsPanel): "Esta sala" (the room's `apps/*.html`, from the full file list `files.get` asks for), then
@@ -2667,11 +2632,8 @@ impl App {
             "pins_panel" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("pin ")), format!("write: {:?}", self.nav.swallowed)),
             "pins_unpin" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("unpin ")), format!("write: {:?}", self.nav.swallowed)),
             "files_panel" => {
-                let viewer = matches!(self.nav.side, Some(Side::File(_)));
-                let loaded = match &self.nav.side {
-                    Some(Side::File(f)) => matches!(self.nav.files.get(f["id"].as_str().unwrap_or("")), Some(FileData::Text(_) | FileData::Image(_))),
-                    _ => false,
-                };
+                let viewer = self.nav.viewer.big.is_some(); // the large viewer, as the web's
+                let loaded = self.nav.viewer.big.as_ref().is_some_and(|f| matches!(self.nav.files.get(f["id"].as_str().unwrap_or("")), Some(FileData::Text(_) | FileData::Image(_))));
                 out(viewer && loaded, format!("viewer: {viewer}, content loaded: {loaded}"))
             }
             other => self.doc_verdict(other, waited),
@@ -3014,14 +2976,6 @@ fn content_bytes(content: &Value, text_ok: bool) -> Option<Vec<u8>> {
     let text = parts.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
     let t = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["text"].as_str().map(String::from)).unwrap_or(text);
     (!t.is_empty()).then(|| t.into_bytes())
-}
-
-/// Paints the texture over `r`, cropped to fill it (object-cover).
-fn paint_cover(ui: &egui::Ui, t: &TextureHandle, r: egui::Rect) {
-    let s = t.size_vec2();
-    let (a, b) = (s.x / s.y, r.width() / r.height());
-    let (u, v) = if a > b { (b / a, 1.0) } else { (1.0, a / b) };
-    ui.painter().image(t.id(), r, egui::Rect::from_center_size(pos2(0.5, 0.5), vec2(u, v)), Color32::WHITE);
 }
 
 #[cfg(test)]

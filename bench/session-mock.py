@@ -42,12 +42,17 @@ mode threads: like groups (the same /api/me), and room.get of r-produto answers 
 mode quote  : the person's token is good: room.get answers a long room whose newest line answers the twelfth (its quote
               bar goes up to it), with a Markdown file and a picture in the middle; GET /api/books/<room>/files/<id> serves
               them, for bench/quote-esc.sh (a quote's jump lands in the middle; Esc closes an expanded file).
+mode files  : the person's token is good: room.get answers a room with the newest files only (`filesN` says there are
+              more), room.command `files.get` the whole list (folders, a reminder's file with two versions; FILES_LIST=
+              never = no list ever comes), pin.add / pin.del keep their pins, POST /api/books/<room>/files takes an
+              upload and tells it on the socket (`fileAdd`), GET serves each file. r-vazia has no file. For
+              scripts/screenshots.sh `files*` (Arquivos).
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
 import base64, hashlib, json, os, struct, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 port_file, log_file, mode = sys.argv[1], sys.argv[2], sys.argv[3]
 AGENTS_OFF = mode == "smart-off"
@@ -84,7 +89,18 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get("content-length") or 0)
-        body = self.rfile.read(n).decode()
+        raw = self.rfile.read(n)
+        if mode == "files" and self.path.startswith("/api/books/") and self.path.endswith("/files"):
+            name, ctype = unquote(self.headers.get("x-filename") or ""), self.headers.get("content-type") or ""
+            log(f"POST {self.path} {self.who()} {name} {ctype} {n}")
+            if self.who() != "new":
+                return self.send(401, {"error": "unauthenticated"})
+            meta = room_file(f"f-novo{len(ROOM_FILES)}", name, ctype, raw, "ana@example.test", 0)
+            with lock:
+                ROOM_FILES.insert(0, meta)
+                PUSH.append({"book": self.path.split("/")[3], "event": {"t": "fileAdd", "file": meta}})
+            return self.send(200, meta)
+        body = raw.decode()
         if self.path == "/oauth/register":
             log("POST /oauth/register")
             return self.send(201, {"client_id": "fake-client-2"})
@@ -158,6 +174,11 @@ class H(BaseHTTPRequestHandler):
                 refuse = {"epic.kill": "kill", "epic.restore": "kill", "epic.rename": "rename"}.get(cmd.get("t", ""))
                 if refuse and refuse in os.environ.get("THREADS_REFUSE", "").split(","):
                     return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32000, "message": "unknown epic"}})
+            if method == "room.command" and mode == "files":
+                p = call.get("params") or {}
+                cmd = p.get("command") or {}
+                log(f"command {json.dumps(cmd, ensure_ascii=False, sort_keys=True)}")
+                return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "result": {"events": files_command(p.get("room"), cmd)}})
             if method == "room.get" and mode in ("groups", "threads"):
                 room = (call.get("params") or {}).get("room", "")
                 with lock:
@@ -179,6 +200,8 @@ class H(BaseHTTPRequestHandler):
                 result = pills_room()
             elif method == "room.get" and mode == "agents":
                 result = agents_room()
+            elif method == "room.get" and mode == "files":
+                result = files_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get" and mode == "quote":
                 result = quote_room()
             elif method == "room.get" and mode == "foryou":
@@ -218,6 +241,10 @@ class H(BaseHTTPRequestHandler):
             self.connection.settimeout(1)
             end = time.time() + 120  # held open (never longer than the test)
             while time.time() < end:
+                while mode == "files" and PUSH:
+                    event = json.dumps({"method": "live", "params": PUSH.pop(0)}).encode()
+                    self.wfile.write(b"\x81" + (bytes([len(event)]) if len(event) < 126 else b"\x7e" + struct.pack(">H", len(event))) + event)
+                    self.wfile.flush()
                 try:
                     if not self.connection.recv(4096):
                         break
@@ -227,9 +254,13 @@ class H(BaseHTTPRequestHandler):
                     break
             self.close_connection = True
             return
-        if mode == "quote" and self.path.startswith("/api/books/") and "/files/" in self.path:
-            fid = self.path.rsplit("/", 1)[-1]
-            raw, ctype = (QUOTE_PNG, "image/png") if fid == "f-print" else (QUOTE_MD.encode(), "text/markdown")
+        if mode in ("quote", "files") and self.path.startswith("/api/books/") and "/files/" in self.path:
+            fid = self.path.rsplit("/", 1)[-1].split("?")[0]
+            if mode == "files":
+                ctype = next((f["type"] for f in ROOM_FILES if f["id"] == fid), "text/plain")
+                raw = FILE_BYTES.get(fid, b"")
+            else:
+                raw, ctype = (QUOTE_PNG, "image/png") if fid == "f-print" else (QUOTE_MD.encode(), "text/markdown")
             self.send_response(200)
             self.send_header("content-type", ctype)
             self.send_header("content-length", str(len(raw)))
@@ -546,6 +577,55 @@ def groups_me():
             "people": people, "friends": [], "archived_dms": 2, "folders": []}
 
 
+ROOM_FILES, FILE_BYTES, FILE_PINS, PUSH = [], {}, [], []
+
+
+def room_file(fid, name, ctype, raw, author, ago_min):
+    FILE_BYTES[fid] = raw
+    return {"id": fid, "name": name, "type": ctype, "size": len(raw), "author": author, "ts": int(time.time() * 1000) - ago_min * 60000}
+
+
+def files_seed():
+    """The room's files, newest first: in messages, in folders (apps/, reminders/) and one name uploaded twice."""
+    ana, bia = "ana@example.test", "bia@example.test"
+    when = lambda h: f"---\nname: resumo\ncron: 0 {h} * * 1-5\n---\nPosta um resumo do que mudou nesta sala.\n".encode()
+    return [room_file("f-capa", "capa-larga.png", "image/png", png(640, 200), bia, 12),
+            room_file("f-notas", "notas-da-reuniao.md", "text/markdown", QUOTE_MD.encode(), ana, 45),
+            room_file("f-resumo2", "reminders/resumo.md", "text/markdown", when(8), ana, 90),
+            room_file("f-tela", "tela-celular.png", "image/png", png(240, 480), ana, 60 * 5),
+            room_file("f-vendas", "vendas.csv", "text/csv", b"dia,total\n1,10\n2,14\n", bia, 60 * 26),
+            room_file("f-painel", "apps/painel.html", "text/html", b"<h1>Painel</h1>", bia, 60 * 30),
+            room_file("f-resumo1", "reminders/resumo.md", "text/markdown", when(9), ana, 60 * 50),
+            room_file("f-contrato", "contrato.pdf", "application/pdf", b"%PDF-1.4\n%%EOF\n", bia, 60 * 74)]
+
+
+def files_room(room):
+    """room.get for mode files: as the server, only the newest files, and how many there are."""
+    now, ana, bia = int(time.time() * 1000), "ana@example.test", "bia@example.test"
+    files = [] if room == "r-vazia" else ROOM_FILES
+    msgs = [{"id": 1, "thread": "main", "author": bia, "ts": now - 12 * 60000, "text": "Subi a capa nova.", "files": files[:1]},
+            {"id": 2, "thread": "main", "author": ana, "ts": now - 10 * 60000, "text": "Ficou boa!"}]
+    return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": msgs, "epics": [],
+            "members": [ana, bia], "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana], "doc": "", "full": ["main"],
+            "files": files[:2], "filesN": len(files), "pins": FILE_PINS}
+
+
+def files_command(room, cmd):
+    """The events a room command answers with (files.get, pin.add, pin.del)."""
+    t = cmd.get("t")
+    if t == "files.get":
+        return [] if os.environ.get("FILES_LIST") == "never" else [{"t": "files", "files": [] if room == "r-vazia" else ROOM_FILES}]
+    with lock:
+        if t == "pin.add":
+            FILE_PINS.append({"id": f"p{len(FILE_PINS) + 1}", "kind": cmd.get("kind"), "ref": cmd.get("ref"), "by": "ana@example.test"})
+        elif t == "pin.del":
+            FILE_PINS[:] = [p for p in FILE_PINS if p["id"] != cmd.get("id")]
+        else:
+            return []
+        PUSH.append({"book": room, "event": {"t": "pins", "pins": FILE_PINS[:]}})  # everyone in the room hears it, the sender too
+    return []
+
+
 def threads_room():
     """room.get of r-produto for mode threads: four threads (test data), the first with its two lines."""
     now = int(time.time() * 1000)
@@ -663,6 +743,8 @@ GROUPS_ME = groups_me() if mode in ("groups", "threads") else None
 RAIL_ME = rail_me() if mode == "rail" else None
 INBOX_ME, INBOX = inbox_data() if mode == "inbox" else (None, None)
 INBOX_THREADS = inbox_threads() if mode == "inbox" else None
+if mode == "files":
+    ROOM_FILES[:] = files_seed()
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
 srv.daemon_threads = True
 with open(port_file, "w") as f:
