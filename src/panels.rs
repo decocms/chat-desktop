@@ -1952,7 +1952,11 @@ impl App {
             files::Kind::App(tool) => {
                 // the shared card: its body and "Abrir ao lado" open the app beside the chat, "Expandir" in the room
                 let author = f["author"].as_str().unwrap_or("");
-                let who = names(room).get(author).cloned().unwrap_or_else(|| author.split('@').next().unwrap_or(author).to_string());
+                let who = if matches!(author, "ai" | "@vibe") {
+                    crate::api::CHAT_NAME.into()
+                } else {
+                    names(room).get(author).cloned().unwrap_or_else(|| author.split('@').next().unwrap_or(author).to_string())
+                };
                 let meta = trf("App · {who}", &[("who", &who)]);
                 let acts = [(Icon::LayoutRight, tr("Abrir ao lado"), "app_beside"), (Icon::Expand, tr("Expandir"), "app_expand")];
                 let share = crate::app_share::Target::for_file(&room.room_id, &self.me_email(), f);
