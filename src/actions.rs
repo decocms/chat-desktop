@@ -765,7 +765,7 @@ impl App {
         match &m {
             Some(m) => {
                 let (name, email) = person(&m.from);
-                let who = if m.from == "@vibe" { "@vibe".to_string() } else if m.by_agent { trf("{via} de {who}", &[("via", "Agent"), ("who", &self.name_of(&email))]) } else if email.is_empty() { name } else { self.name_of(&email) };
+                let who = if m.from == "@vibe" { crate::api::CHAT_NAME.into() } else if m.by_agent { trf("{via} de {who}", &[("via", "Agent"), ("who", &self.name_of(&email))]) } else if email.is_empty() { name } else { self.name_of(&email) };
                 job.append(tr("Respondendo a "), 0.0, plain.clone());
                 job.append(&who, 0.0, egui::TextFormat::simple(semibold(12.0), p.foreground));
                 let snippet: String = display_text(&m.text).split_whitespace().collect::<Vec<_>>().join(" ");

@@ -30,6 +30,7 @@ pub enum Job {
     /// An app's call through the MCP Apps bridge (bridge.rs), for the app opened as this generation: the answer to
     /// send to its page.
     App(u64),
+    AppShare(crate::app_share::Target, crate::app_share::Request),
     /// The home's ✓ once its Undo window closed: these waits / held mentions, `POST /api/waits/resolve(-many)`.
     Resolve(Vec<crate::inbox::Clear>),
     /// An item's room command from the home (Aprovar, Reprovar, a choice, Concluir).

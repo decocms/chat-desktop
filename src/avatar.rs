@@ -464,6 +464,20 @@ pub fn paint_group(ctx: &Context, painter: &Painter, rect: Rect, faces: &[&str],
 /// it is here, else the face their email draws (trimmed, lowercased, as the web seeds it), round, in `rect`.
 /// True when the photo was drawn.
 pub fn paint(ctx: &Context, painter: &Painter, rect: Rect, email: &str) -> bool {
+    if matches!(email, "ai" | "@vibe") {
+        let id = egui::Id::new("chat-avatar");
+        let texture = ctx.data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
+            let png = image::load_from_memory(include_bytes!("../assets/chat-avatar.png"))
+                .expect("the embedded chat avatar")
+                .into_rgba8();
+            let pixels = ColorImage::from_rgba_unmultiplied([png.width() as usize, png.height() as usize], png.as_raw());
+            let texture = ctx.load_texture("chat-avatar", pixels, TextureOptions::LINEAR);
+            ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+            texture
+        });
+        painter.image(texture.id(), rect, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+        return false;
+    }
     let key = avatar_key(email);
     let v = VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key).copied());
     let uv = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));

@@ -224,19 +224,19 @@ pub fn sent_on_disk(dir: Option<std::path::PathBuf>, memory: Vec<crate::api::Roo
     sent_per_day(&rooms, me, chrono::Local::now().date_naive())
 }
 
-/// "Bia: oi" for a room's last line ("@vibe", "Agent" for agents' lines).
+/// "Bia: oi" for a room's last line ("chat", "Agent" for agents' lines).
 pub fn last_line(r: &RoomRef) -> String {
     if r.last_text.trim().is_empty() {
         return String::new();
     }
     let who = if r.last_by == "ai" {
-        "@vibe".to_string()
+        crate::api::CHAT_NAME.into()
     } else if !r.last_by_name.is_empty() {
         r.last_by_name.split_whitespace().next().unwrap_or("").to_string()
     } else {
         r.last_by.split('@').next().unwrap_or("").to_string()
     };
-    let who = if r.last_agent { trf("agent de {name}", &[("name", &who)]) } else { who };
+    let who = if r.last_agent && r.last_by != "ai" { trf("agent de {name}", &[("name", &who)]) } else { who };
     let text = crate::notify::body(&r.last_text);
     if who.is_empty() { text } else { format!("{who}: {text}") }
 }
@@ -978,7 +978,7 @@ mod tests {
         assert_eq!(last_line(&r), format!("{}: oi tudo bem?", trf("agent de {name}", &[("name", "Bia")])));
         r.last_by = "ai".into();
         r.last_agent = false;
-        assert!(last_line(&r).starts_with("@vibe: "));
+        assert!(last_line(&r).starts_with("chat: "));
         r.last_text = " ".into();
         assert_eq!(last_line(&r), "");
     }

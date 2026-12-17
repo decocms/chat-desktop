@@ -4,6 +4,7 @@ mod actions;
 mod agent_browser;
 mod agents;
 mod api;
+mod app_share;
 mod app_update;
 mod applinks;
 mod archived;
@@ -3900,6 +3901,9 @@ fn short_ago(ts: i64, now: i64) -> String {
 /// (name, email) of a `from` ("Name <email>" or a bare email): the room's name for them, else the email's local part,
 /// as the web's roomName.
 fn person(from: &str) -> (String, String) {
+    if from == "@vibe" {
+        return (crate::api::CHAT_NAME.into(), from.into());
+    }
     let (n, e) = split_from(from);
     if e.is_empty() { (n.split('@').next().unwrap_or(n).to_string(), n.to_string()) } else { (n.to_string(), e.to_string()) }
 }
@@ -6033,7 +6037,7 @@ impl App {
                     if r.last_agent {
                         Some(LastWho::Name(if r.last_agent_name.is_empty() { "agent".into() } else { r.last_agent_name.clone() }))
                     } else if r.last_by == "ai" {
-                        Some(LastWho::Name("vibe".into()))
+                        Some(LastWho::Name(crate::api::CHAT_NAME.into()))
                     } else if r.last_by == me {
                         Some(LastWho::You)
                     } else if group.is_some() {
@@ -7176,7 +7180,17 @@ impl App {
                             // the app's link, for someone in the room (beside the chat and in full screen)
                             let app = self.app.as_ref().map(|a| (a.generation, a.bridge.conn.clone(), a.name.clone()));
                             if let (Some((g, conn, tool)), Some(room)) = (app, self.room_id.clone()) {
-                                // the button answers too: in full screen the app's webview draws over the foot's pill
+                                let share = if conn.is_none() {
+                                    self.live_files().and_then(|files| app_share::Target::for_open_app(&room, &self.me_email(), &tool, files))
+                                } else {
+                                    None
+                                };
+                                if let Some(target) = share {
+                                    self.app_share_button(ui, &target, None);
+                                    return;
+                                }
+                                // The existing internal link for MCP connection apps or an app without live file metadata.
+                                // In full screen the app's webview draws over the foot's pill.
                                 let (key, now) = (egui::Id::new("app_link_copied"), ui.input(|i| i.time));
                                 let copied = ui.data(|d| d.get_temp::<(u64, f64)>(key)).is_some_and(|(of, at)| of == g && now - at < 1.5);
                                 let (icon, tip) = if copied { (Icon::Check, "Link copiado") } else { (Icon::Link, "Copiar link do app") };
@@ -8005,8 +8019,8 @@ impl App {
                         ui.allocate_exact_size(vec2(40.0, 1.0), Sense::hover());
                     } else if is_vibe {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-                        ui.painter().rect_filled(rect, radius::XL, theme::agent_glyph("gemini", p).1);
-                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "✦", FontId::proportional(18.0), Color32::WHITE);
+                        avatar::paint(ui.ctx(), ui.painter(), rect, "ai");
+                        parity::mark(ui, "message.avatar", rect);
                     } else {
                         let rect = if let Some(b) = &m.bot {
                             bot_tile(ui, &room.room_id, b, 40.0, p)
@@ -8032,7 +8046,7 @@ impl App {
                                 ui.set_min_height(20.0);
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 let (label, color) = if is_vibe {
-                                    ("@vibe".to_string(), p.foreground)
+                                    (crate::api::CHAT_NAME.into(), p.foreground)
                                 } else if m.bot.is_some() {
                                     // its own name, not its creator's: a webhook is not a person's agent (messageAuthor)
                                     (m.via.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| i18n::tr("Webhook").to_string()), p.foreground)
