@@ -776,7 +776,13 @@ impl Composer {
     pub fn seed_failed(&mut self, room: &str, name: &str, error: &str) {
         self.next += 1;
         let source = Some((room.to_string(), mime_for(name), bytes::Bytes::from_static(b"oi")));
-        self.files.push(Attachment { id: self.next, name: name.into(), state: Up::Failed(error.into()), thumb: None, source });
+        let file = Attachment { id: self.next, name: name.into(), state: Up::Failed(error.into()), thumb: None, source };
+        if self.key.is_empty() {
+            // seeded before the composer was first drawn: its first `switch` takes the room's parked files
+            self.parked.entry(format!("{room}:main")).or_default().push(file);
+        } else {
+            self.files.push(file);
+        }
     }
 
     /// "Tentar novamente" on a card whose upload failed (drafts.ts retryUpload): the same file, again.
@@ -1245,7 +1251,7 @@ impl App {
         // COMPOSER_FRAME md: px-2 pt-1 pb-2, inside COMPOSER_SLOT (mr-2 px-2)
         let floating = self.comp.floating;
         let margin = if floating { Margin { left: 16, right: 16, top: 12, bottom: 16 } } else { Margin { left: 16, right: 24, top: 4, bottom: 8 } };
-        egui::Panel::bottom("composer")
+        egui::Panel::bottom("composer_panel")
             .frame(Frame::new().fill(p.background).inner_margin(margin))
             .show_separator_line(false)
             .show(ui, |ui| {
@@ -1417,7 +1423,9 @@ impl App {
                                 // FIELD: max-h-64 (256 px) on a computer, then it scrolls inside
                                 // (the scroll area takes the field's height of the last frame, up to 256: egui's own
                                 // minimum would hold an empty field at 64)
+                                let grew = ctx.data_mut(|d| d.remove_temp::<bool>(field_h_id)).unwrap_or_default();
                                 let scroll = egui::ScrollArea::vertical().id_salt("composer_field").max_height(FIELD_MAX).min_scrolled_height(last_h.min(FIELD_MAX)).auto_shrink([true, true]).show(ui, |ui| {
+                                ui.spacing_mut().scroll.fade.strength = 0.0;
                                 // caret-foreground, and the browser's selection under the text's own colour (the app's
                                 // selection is the greyish `input`, its caret egui's blue)
                                 let v = ui.visuals_mut();
@@ -1438,13 +1446,21 @@ impl App {
                                     .desired_width(w)
                                     .layouter(&mut layouter)
                                     .show(ui);
+                                // the pass before this one took the text in the old height: the caret back in view
+                                if let Some(at) = out.cursor_range.filter(|_| grew) {
+                                    let line = out.galley.pos_from_cursor(at.primary).translate(out.galley_pos.to_vec2());
+                                    ui.scroll_to_rect_animation(line.expand2(vec2(0.0, 6.0)), None, egui::style::ScrollAnimation::none());
+                                }
                                 (out, pills)
                                 });
                                 let clip = scroll.inner_rect;
                                 let (out, pills) = scroll.inner;
                                 let field_h = out.response.rect.height();
                                 if (field_h - last_h).abs() > 0.5 {
-                                    ctx.data_mut(|d| d.insert_temp(field_h_id, field_h));
+                                    ctx.data_mut(|d| {
+                                        d.insert_temp(field_h_id, field_h);
+                                        d.insert_temp(field_h_id, true);
+                                    });
                                     ctx.request_discard("composer: the field's height changed");
                                     ctx.request_repaint();
                                 }
