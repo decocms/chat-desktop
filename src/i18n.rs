@@ -1090,7 +1090,6 @@ const TABLE: &[(&str, &str)] = &[
     ("arquivada {ago}", "archived {ago}"),
     ("Atualizando…", "Updating…"),
     ("Nada arquivado.", "Nothing archived."),
-    ("Ainda não recebi a confirmação. Confira antes de tentar de novo.", "We haven't received confirmation yet. Check before trying again."),
     ("Abrir", "Open"),
     ("Sair deste aparelho", "Sign out of this device"),
     ("Sair de todos os aparelhos", "Sign out on every device"),
