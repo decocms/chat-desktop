@@ -695,7 +695,7 @@ In this repo:
   web's /settings: AccountPanel + SettingsNav) over the window as the home is: Perfil (photo, name, @, public profile),
   Como você entra, Agents (connected grants, check to remove), Agents na nuvem (in the browser, as the picker's
   "Nuvem"), Este aparelho (Notificações, Tema automatic / light / dark kept in eframe storage `theme`, Idioma PT / EN
-  kept in `lang`; `DECO_THEME` overrides the theme for the run) and Conta (read receipts, Aprovar tudo, via, Salas
+  kept in `lang`; `DECO_THEME` overrides the theme for the run) and Conta (Aprovar tudo, Salas
   arquivadas, Sair, Sair de tudo). The web's Face ID lock has no desktop counterpart. `DECO_SETTINGS=1` opens it. The "Salas com novidades" demo is only `DECO_NATIVE_APP=rooms-news`.
   The update card (web UpdateRow, "Nova versão · Clique pra atualizar") sits first in the foot everywhere: a room's, a
   DM's, the home's (panels.rs `home_foot`: the card over you, 50 pt more) and the sidebar with no room open (the home's
@@ -1031,10 +1031,9 @@ In this repo:
   the composer's outbox, replies, card / choice / permission answers, the home Inbox's answers, an app's
   `deco_chat_post`, `post-me`) and a message with a stored one shows "· via Decochat for Mac" after its time
   (`api::sent_via_text`, decocms/chat shared/sentVia.ts `sentViaText`: an agent shown by its own @name adds its model,
-  "via Decochat CLI · Claude Opus 5.5", minus parts naming deco.chat; unknown values show nothing). The per-person switch
-  ("Mostrar de onde envio minhas mensagens", /api/me `show_message_via`) is only in the web's settings: this app has no
-  account settings. A follow-up line (its time only on hover) doesn't show it; a long label is cut at the line's end,
-  whole on hover (the web's truncate + title).
+  "via Decochat CLI · Claude Opus 5.5", minus parts naming deco.chat; unknown values show nothing). The server keeps
+  known sources on new messages and serves receipts to room and DM members. Account settings have no switches for them.
+  A follow-up line (its time only on hover) does not show the source. Hover a cut label to read it in full.
 - `read_room` (not live) returns the newest 40 messages of the room; epics show the ones among them.
 - Apps in the pane: no app bar (the web's back / pin / put in doc / reload / expand), no
   opening question for a connection app from a doc marker (pins and links open without one, as on the web), and

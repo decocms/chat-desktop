@@ -9,7 +9,7 @@
 //! - cloud agents, in the browser (`/settings?room=<id>#cloud`), as the agent picker's "Nuvem" already does: their
 //!   panel has a terminal of its own;
 //! - this device: notifications (notify.rs), theme and language;
-//! - the account's switches (`POST /api/me/read-receipts|auto-approve|message-via {on}`), archived rooms, "Sair da
+//! - the account's automatic approvals (`POST /api/me/auto-approve {on}`), archived rooms, "Sair da
 //!   conta" and "Sair de todos os aparelhos" (`POST /auth/logout-all`, then this app's own sign-out).
 //!
 //! The web's "Exigir Face ID ao abrir" (a browser WebAuthn lock) has no counterpart here and is left out.
@@ -27,7 +27,7 @@ use crate::jobs::{self, Job};
 use crate::theme::Palette;
 use egui::{Align, Align2, Frame, Id, Key, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub enum Section {
@@ -43,13 +43,7 @@ pub enum Section {
 const SECTIONS: [(Section, &str, Icon); 4] =
     [(Section::Profile, "Perfil", Icon::User), (Section::Agents, "Agents", Icon::Laptop), (Section::Cloud, "Agents na nuvem", Icon::Cloud), (Section::Device, "Este aparelho", Icon::Phone)];
 
-/// The Conta card's switches (web ReadReceiptsSetting, AutoApproveSetting, MessageViaSetting): the job, the /api/me
-/// field (on unless it is `false`), the route that saves it (`{on}` → `{on}`), the label and the line under it.
-const SWITCHES: [(&str, &str, &str, &str, &str); 3] = [
-    ("settings_receipts", "read_receipts", "/api/me/read-receipts", "Confirmação de leitura", "Nas DMs, desligada, você não vê quem leu e ninguém vê que você leu. Nas salas aparece sempre."),
-    ("settings_approve", "auto_approve", "/api/me/auto-approve", "Aprovar tudo", "Os pedidos de permissão dos seus agents são aprovados sozinhos, sem perguntar."),
-    ("settings_via", "show_message_via", "/api/me/message-via", "Mostrar de onde envio minhas mensagens", "Suas mensagens novas mostram o app, como “via Decochat for iOS”."),
-];
+const AUTO_APPROVE_JOB: &str = "settings_approve";
 
 /// One way you signed in (shared/schemas.ts LoginsResult): when last, how many times.
 #[derive(Clone, Debug, PartialEq)]
@@ -111,8 +105,8 @@ pub struct Settings {
     /// Writes on their way, and the ones whose last try failed, by job.
     busy: BTreeSet<&'static str>,
     failed: BTreeSet<&'static str>,
-    /// The Conta switches by job (SWITCHES), once /api/me said.
-    switches: HashMap<&'static str, bool>,
+    /// The account's automatic approval setting, once /api/me responds.
+    auto_approve: Option<bool>,
     logins: Option<Result<Vec<Login>, String>>,
     grants: Option<Result<Vec<Grant>, String>>,
     /// The grants checked to remove.
@@ -183,7 +177,7 @@ enum Act {
     Name,
     Handle,
     Public(bool),
-    Switch(usize, bool),
+    AutoApprove(bool),
     Logins,
     Grants,
     MarkOld,
@@ -218,7 +212,7 @@ impl App {
         self.notify.recheck(); // the banners' permission, for its help under Notificações
     }
 
-    /// The page's reads: /api/me (name, switches), your sign-ins, your profile (@, public) and your agents.
+    /// The page reads your name, automatic approval, sign-ins, profile and agents.
     fn settings_read(&mut self) {
         let origin = jobs::origin();
         let email = crate::person::url_encode(&self.me);
@@ -258,9 +252,7 @@ impl App {
                 if let Some(n) = v["name"].as_str() {
                     (s.name, s.name_saved) = (n.to_string(), n.to_string());
                 }
-                for (k, field, ..) in SWITCHES {
-                    s.switches.insert(k, v[field] != false);
-                }
+                s.auto_approve = Some(v["auto_approve"] != false);
             }
             ("settings_logins", r) => s.logins = Some(r.map(|v| parse_logins(&v))),
             ("settings_grants", r) => {
@@ -321,14 +313,11 @@ impl App {
                 self.settings.confirm = None;
                 self.settings_sign_out();
             }
-            (k, r) => {
-                // a switch: the saved value, or back to what it was
-                if let Some(&(key, ..)) = SWITCHES.iter().find(|(key, ..)| *key == k) {
-                    let was = s.switches.get(key).copied().unwrap_or(true);
-                    let now = r.ok().and_then(|v| v["on"].as_bool()).unwrap_or(!was);
-                    s.switches.insert(key, now);
-                }
+            (AUTO_APPROVE_JOB, r) => {
+                let optimistic = s.auto_approve.unwrap_or(true);
+                s.auto_approve = Some(r.ok().and_then(|v| v["on"].as_bool()).unwrap_or(!optimistic));
             }
+            _ => {}
         }
     }
 
@@ -397,10 +386,9 @@ impl App {
                 self.settings_write("settings_handle", move |pe| pe.api_post("/api/me/handle", json!({ "handle": handle })));
             }
             Act::Public(on) => self.settings_write("settings_public", move |pe| pe.api_post("/api/me/profile", json!({ "public": on }))),
-            Act::Switch(i, on) => {
-                let (kind, _, path, ..) = SWITCHES[i];
-                self.settings.switches.insert(kind, on); // at once; the answer settles it
-                self.settings_write(kind, move |pe| pe.api_post(path, json!({ "on": on })));
+            Act::AutoApprove(on) => {
+                self.settings.auto_approve = Some(on);
+                self.settings_write(AUTO_APPROVE_JOB, move |pe| pe.api_post("/api/me/auto-approve", json!({ "on": on })));
             }
             Act::Logins => self.settings_logins(),
             Act::Grants => self.settings_grants(),
@@ -850,25 +838,22 @@ impl App {
         });
     }
 
-    /// Conta: the three switches, Salas arquivadas, Sair, Sair de tudo.
+    /// Conta: Aprovar tudo, Salas arquivadas, Sair, Sair de tudo.
     fn settings_account(&mut self, ui: &mut Ui, p: &Palette, acts: &mut Vec<Act>) {
         let s = &self.settings;
         card(ui, p, |ui| {
-            for (i, (kind, _, _, label, hint)) in SWITCHES.iter().enumerate() {
-                let on = s.switches.get(kind).copied().unwrap_or(true);
-                let known = s.switches.contains_key(kind);
-                row(ui, p, i > 0, 40.0, |ui| {
-                    ui.label(RichText::new(tr(*label)).size(14.0).color(p.foreground));
-                    ui.add(egui::Label::new(RichText::new(tr(*hint)).size(12.0).color(p.muted_fg)).wrap());
-                    if s.failed.contains(kind) {
-                        ui.label(RichText::new(tr("Não deu para salvar. Tente de novo.")).size(12.0).color(p.destructive));
-                    }
-                }, |ui| {
-                    if switch(ui, p, on, known && !s.busy.contains(kind)) {
-                        acts.push(Act::Switch(i, !on));
-                    }
-                });
-            }
+            let on = s.auto_approve.unwrap_or(true);
+            row(ui, p, false, 40.0, |ui| {
+                ui.label(RichText::new(tr("Aprovar tudo")).size(14.0).color(p.foreground));
+                ui.add(egui::Label::new(RichText::new(tr("Os pedidos de permissão dos seus agents são aprovados sozinhos, sem perguntar.")).size(12.0).color(p.muted_fg)).wrap());
+                if s.failed.contains(AUTO_APPROVE_JOB) {
+                    ui.label(RichText::new(tr("Não deu para salvar. Tente de novo.")).size(12.0).color(p.destructive));
+                }
+            }, |ui| {
+                if switch(ui, p, on, s.auto_approve.is_some() && !s.busy.contains(AUTO_APPROVE_JOB)) {
+                    acts.push(Act::AutoApprove(!on));
+                }
+            });
             let buttons: [(&str, Button, fn() -> Act, &str); 3] = [
                 (tr("Salas arquivadas"), Button::new(tr("Abrir")).variant(Variant::Outline).size(BtnSize::Sm), || Act::Archived, "settings_archived"),
                 (tr("Sair deste aparelho"), Button::new(tr("Sair da conta")).variant(Variant::Outline).size(BtnSize::Sm), || Act::SignOut, "settings_sign_out"),
@@ -1055,8 +1040,7 @@ mod tests {
 
     #[test]
     fn only_its_jobs() {
-        assert!(answers("settings_me") && answers("settings_receipts"));
+        assert!(answers("settings_me") && answers(AUTO_APPROVE_JOB));
         assert!(!answers("rail") && !answers("onb_profile"));
-        assert!(SWITCHES.iter().all(|(k, ..)| answers(k)));
     }
 }

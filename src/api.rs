@@ -338,8 +338,7 @@ pub struct Message {
     /// Live only: the send's id (yours: the composer's unsent row it replaces, outbox.rs).
     #[serde(default)]
     pub client_id: Option<String>,
-    /// The app it was sent from (`sent_via`: "mac", "ios", "cli"…), kept only when its author shows it; the time's
-    /// "· via Decochat for Mac" (`sent_via_text`). Not `via`, the agent's model.
+    /// The message's recorded app (`sent_via`: "mac", "ios", "cli"…). `sent_via_text` formats it beside the time.
     #[serde(default)]
     pub sent_via: Option<String>,
     /// Live only: an agent's model ("Claude Opus 5.5") when its name line shows its own @name (`agent_name`) instead,
