@@ -2556,7 +2556,7 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
         Arc::new(FontData::from_static(include_bytes!("../assets/Inter-SemiBold.ttf"))),
     );
     fonts.font_data.insert("inter-italic".into(), Arc::new(FontData::from_static(include_bytes!("../assets/Inter-Italic.ttf"))));
-    // Agent marks (✻ ✦ ◎ ▲ ◉) and arrows: Inter lacks them; the system has them (macOS Menlo, Windows Segoe UI
+    // Agent marks (✻ ✦ ◎ ▲ ◉ ▣) and arrows: Inter lacks them; the system has them (macOS Menlo, Windows Segoe UI
     // Symbol, Linux DejaVu Sans). ponytail: a Linux without DejaVu draws boxes; bundle a symbols font if that shows up.
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     let symbols = ["/System/Library/Fonts/Menlo.ttc".to_string(), format!(r"{windir}\Fonts\seguisym.ttf"),
@@ -2568,6 +2568,11 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
     // Every emoji (egui's NotoEmoji is an old subset: 🦸 was a box): the full Noto Emoji, monochrome, OFL.
     fonts.font_data.insert("noto-emoji".into(), Arc::new(FontData::from_static(include_bytes!("../assets/NotoEmoji.ttf"))));
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("noto-emoji".into());
+    // Code: CommitMono, the web's font-mono (Latin, Greek, Cyrillic, arrows and box drawing: assets/CommitMono.md);
+    // egui's Hack draws what it lacks. Also the last resort for the marks it has (▣) where the system has no symbols font.
+    fonts.font_data.insert("commit-mono".into(), Arc::new(FontData::from_static(include_bytes!("../assets/CommitMono-Regular.ttf"))));
+    fonts.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, "commit-mono".into());
+    fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("commit-mono".into());
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "inter".into());
     for (family, face) in [(ds::MEDIUM_FAMILY, "inter-medium"), (ds::SEMIBOLD_FAMILY, "inter-semibold"), (ds::ITALIC_FAMILY, "inter-italic")] {
@@ -3029,7 +3034,7 @@ fn for_you_empty(ui: &mut egui::Ui, area: egui::Rect, room: &str, count: usize, 
             }
             OpenFace::Agent { name, .. } => {
                 // AgentMark `tint`: its provider's mark on its colour, round at this size
-                let (glyph, bg, fg) = theme::agent_glyph(name);
+                let (glyph, bg, fg) = theme::agent_glyph(name, p);
                 painter.circle_filled(r.center(), face / 2.0, bg);
                 painter.text(r.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(face / 2.0), fg);
             }
@@ -3523,11 +3528,12 @@ fn is_member(members: &[String], email: &str) -> bool {
 
 /// An agent's @name family from its model or client (read_room has no agent_name): "claude", "codex", …
 fn agent_base(via: &str) -> &'static str {
-    match theme::agent_glyph(via).0 {
+    match theme::agent_mark(via) {
         "◎" => "codex",
         "✦" => "gemini",
         "▲" => "cursor",
         "◉" => "copilot",
+        "▣" => "opencode",
         _ => "claude",
     }
 }
@@ -3547,7 +3553,7 @@ fn zone(t: &DateTime<Local>) -> String {
 /// The agent's 40 px tile with the person it speaks for at its corner (20 px, ringed in the background colour).
 fn agent_tile(ui: &mut egui::Ui, via: &str, email: &str, p: &Palette) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-    let (glyph, bg, fg) = theme::agent_glyph(via);
+    let (glyph, bg, fg) = theme::agent_glyph(via, p);
     ui.painter().rect_filled(rect, radius::XL, bg);
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(18.0), fg);
     let c = rect.right_bottom() + vec2(-4.0, -4.0);
@@ -5743,7 +5749,7 @@ impl App {
         let lead = listening.first().copied().or_else(|| rows.iter().find(|r| r.on));
         match dot {
             Some(dot) => {
-                let (glyph, bg, fg) = theme::agent_glyph(lead.map_or("claude", |a| a.via.as_str()));
+                let (glyph, bg, fg) = theme::agent_glyph(lead.map_or("claude", |a| a.via.as_str()), p);
                 ui.painter().rect_filled(tile, radius::MD, bg);
                 ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, glyph, ds::body(ds::weight::REGULAR), fg);
                 let c = tile.right_bottom() - vec2(3.0, 3.0);
@@ -7294,7 +7300,7 @@ impl App {
                         ui.allocate_exact_size(vec2(40.0, 1.0), Sense::hover());
                     } else if is_vibe {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-                        ui.painter().rect_filled(rect, radius::XL, theme::agent_glyph("gemini").1);
+                        ui.painter().rect_filled(rect, radius::XL, theme::agent_glyph("gemini", p).1);
                         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "✦", FontId::proportional(18.0), Color32::WHITE);
                     } else {
                         let rect = if let Some(b) = &m.bot {
@@ -7326,7 +7332,7 @@ impl App {
                                     // its own name, not its creator's: a webhook is not a person's agent (messageAuthor)
                                     (m.via.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| i18n::tr("Webhook").to_string()), p.foreground)
                                 } else if agent {
-                                    let c = if theme::agent_glyph(&via).0 == "✻" { p.claude_name } else { p.foreground };
+                                    let c = theme::agent_name(&via, p);
                                     // live gives the agent's own name (claude-2, Claude Opus 5.5); read_room only its family
                                     let base = m.via.clone().unwrap_or_else(|| agent_base(&via).to_string());
                                     (format!("{base} de {name}"), c)
@@ -8075,7 +8081,7 @@ fn receipt_at(ui: &egui::Ui, rect: egui::Rect, email: &str, p: &Palette) -> f32 
     avatar::paint(ui.ctx(), painter, egui::Rect::from_center_size(fc, Vec2::splat(20.0)), email);
     let mc = fc + vec2(-8.0, 8.0);
     painter.circle_filled(mc, 6.5, p.background);
-    painter.circle_filled(mc, 5.0, theme::agent_glyph("claude").1);
+    painter.circle_filled(mc, 5.0, theme::agent_glyph("claude", p).1);
     painter.text(mc, egui::Align2::CENTER_CENTER, "✻", FontId::proportional(6.0), Color32::WHITE);
     painter.circle_filled(check.center(), 9.0, p.background);
     painter.circle_filled(check.center(), 7.0, p.muted);
@@ -8089,11 +8095,10 @@ fn receipt_at(ui: &egui::Ui, rect: egui::Rect, email: &str, p: &Palette) -> f32 
 /// The thread to open when its link was clicked.
 fn working_banner(ui: &mut egui::Ui, w: &[live_ui::Worker], row_w: f32, p: &Palette, hits: &mut probe::Hits) -> Option<String> {
     let first = w.first()?;
-    let (glyph, bg, fg) = theme::agent_glyph(&first.kind);
-    let bg = if glyph == "✻" && ui.visuals().dark_mode { p.claude_name } else { bg }; // --vb-agent-claude, dark
+    let (glyph, bg, fg) = theme::agent_glyph(&first.kind, p);
     let mut marks: Vec<&'static str> = vec![];
     for x in w {
-        let g = theme::agent_glyph(&x.kind).0;
+        let g = theme::agent_mark(&x.kind);
         if !marks.contains(&g) {
             marks.push(g);
         }

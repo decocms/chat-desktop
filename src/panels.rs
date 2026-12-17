@@ -1325,7 +1325,7 @@ impl App {
                 let item = c.item.as_ref().expect("an item");
                 match (&item.creator_agent, item.creator.as_deref().filter(|e| !e.is_empty())) {
                     (Some(agent), Some(creator)) => {
-                        let (glyph, bg, fg) = crate::theme::agent_glyph(agent.via.as_deref().unwrap_or("claude"));
+                        let (glyph, bg, fg) = crate::theme::agent_glyph(agent.via.as_deref().unwrap_or("claude"), p);
                         let mark = egui::Rect::from_center_size(face.center(), Vec2::splat(28.0));
                         painter.rect_filled(mark, 8.0, bg);
                         painter.text(mark.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(13.0), fg);
@@ -1347,7 +1347,7 @@ impl App {
             }
             _ if c.your_claude(who) => {
                 // web AgentMark: the agent's square in its color, its glyph in white
-                let (glyph, bg, fg) = crate::theme::agent_glyph("claude");
+                let (glyph, bg, fg) = crate::theme::agent_glyph("claude", p);
                 let mark = egui::Rect::from_center_size(face.center(), Vec2::splat(28.0));
                 painter.rect_filled(mark, 8.0, bg);
                 painter.text(mark.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(13.0), fg);
@@ -1474,7 +1474,7 @@ impl App {
                     icons::paint(&painter, face, if c.kind == Kind::Task { Icon::Circle } else { Icon::CircleCheck }, 18.0, p.muted_fg);
                 }
                 _ if c.your_claude(who) => {
-                    let (glyph, bg, fg) = crate::theme::agent_glyph("claude");
+                    let (glyph, bg, fg) = crate::theme::agent_glyph("claude", p);
                     painter.rect_filled(face, radius::CONTROL, bg);
                     painter.text(face.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(20.0), fg);
                 }

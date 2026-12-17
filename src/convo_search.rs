@@ -747,7 +747,7 @@ impl App {
             ui.painter().rect_filled(face, radius::MD, p.muted);
             ui.painter().text(face.center(), Align2::CENTER_CENTER, "✦", egui::FontId::proportional(16.0), p.foreground);
         } else if h.by_agent {
-            let (glyph, bg, fg) = theme::agent_glyph(h.agent.as_deref().unwrap_or(""));
+            let (glyph, bg, fg) = theme::agent_glyph(h.agent.as_deref().unwrap_or(""), p);
             ui.painter().rect_filled(face, radius::MD, bg);
             ui.painter().text(face.center(), Align2::CENTER_CENTER, glyph, egui::FontId::proportional(16.0), fg);
             let corner = face.right_bottom() + vec2(2.0, 2.0) - vec2(8.0, 8.0);
@@ -770,7 +770,8 @@ impl App {
         let time = crate::live_ui::ago(h.ts);
         let thread = (h.thread != "main").then(|| titles.iter().find(|t| t.0 == h.thread).map(|t| format!("› {}", t.1))).flatten();
         let tg = ui.painter().layout_no_wrap(time, ds::meta(), p.muted_fg);
-        let mut nj = egui::text::LayoutJob::simple_singleline(name, ds::body(ds::weight::SEMIBOLD), p.foreground);
+        let ink = if h.by_agent && h.author != "ai" { theme::agent_name(h.agent.as_deref().unwrap_or(""), p) } else { p.foreground };
+        let mut nj = egui::text::LayoutJob::simple_singleline(name, ds::body(ds::weight::SEMIBOLD), ink);
         nj.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - 10.0 - x0 - tg.size().x - 8.0).max(40.0));
         let ng = ui.fonts_mut(|fo| fo.layout_job(nj));
         let cy = rect.top() + 10.0 + head_h / 2.0;

@@ -21,6 +21,8 @@ mode groups : the person's token is good: /api/me has rooms, DMs and two private
 mode pills  : the person's token is good: room.get answers a room where Ana's Claude posts a card with its links (a place in
               the room →, a site ↗), a card with buttons that Ana answered, and a question with choices, for
               bench/pills.sh (every button in a message is the same DS pill).
+mode agents : the person's token is good: room.get answers a room where one agent of each kind posts (Claude, Codex, Gemini,
+              Cursor, Copilot, OpenCode), one of them with a code block, for scripts/screenshots.sh `agents`.
 mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). POST /api/smart-inbox logs and answers the
               Inbox room's id (SMART_ID); room.get of it answers the daily review in its chat and the doc "Hoje";
               /api/me has rooms, DMs and waits (Precisa de você), /api/inbox/threads the threads for Conversas, and
@@ -161,6 +163,8 @@ class H(BaseHTTPRequestHandler):
                 result = smart_room()
             elif method == "room.get" and mode == "pills":
                 result = pills_room()
+            elif method == "room.get" and mode == "agents":
+                result = agents_room()
             elif method == "room.get" and mode == "quote":
                 result = quote_room()
             elif method == "room.get" and mode == "foryou":
@@ -287,6 +291,29 @@ def pills_room():
                          agent(5, "Faço o login por WhatsApp agora ou seguro?",
                                choices=json.dumps({"options": ["Faz o login por WhatsApp", "Segura"]}))],
             "epics": [], "members": [ana], "names": {ana: "Ana Teste"}, "online": [ana], "doc": ""}
+
+
+AGENT_CODE = """Rodei os testes. O trecho novo:
+
+```ts
+const total = itens.reduce((n, i) => n + i.valor, 0); // 0O 1lI
+if (total !== esperado) throw new Error(`faltou ${esperado - total}`);
+```
+
+Falta só o `bun run check`."""
+
+
+def agents_room():
+    """One message from an agent of each kind the web gives a mark (web/lib/components/agent.ts)."""
+    now = int(time.time() * 1000)
+    ana, bia = "ana@example.test", "bia@example.test"
+    said = [("codex", bia, "Revisei o PR: dois comentários pequenos."), ("gemini", ana, "Resumo da reunião no doc."),
+            ("cursor", bia, "Renomeei os campos do formulário."), ("copilot", ana, "Sugeri um teste pro caso vazio."),
+            ("opencode", bia, "Build local passou."), ("claude", ana, AGENT_CODE)]
+    return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana},
+            "messages": [{"id": i + 1, "thread": "main", "author": who, "kind": "agent", "agent_name": kind, "agent_kind": kind,
+                          "ts": now - (8 - i) * 60000, "text": text} for i, (kind, who, text) in enumerate(said)],
+            "epics": [], "members": [ana, bia], "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana], "doc": ""}
 
 
 def foryou_room(room):

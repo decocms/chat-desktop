@@ -1673,7 +1673,7 @@ impl App {
                                         // AgentMark xs: its kind's tile (Claude orange, Codex black…), a rounded square
                                         None if pick.agent.is_some() => {
                                             let kind = pick.agent.as_deref().unwrap_or("");
-                                            let (glyph, bg, fg) = crate::theme::agent_glyph(kind);
+                                            let (glyph, bg, fg) = crate::theme::agent_glyph(kind, p);
                                             ui.painter().rect_filled(lead_rect, 6.0, bg);
                                             ui.painter().text(lead_rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(12.0), fg);
                                         }
