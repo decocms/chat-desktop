@@ -903,11 +903,11 @@ In this repo:
   tile and mark colours in the theme of `p`; `agent_name(via, p)` = its name's colour), as web/lib/components/agent.ts.
   `src/md.rs`: small Markdown.
   **Type size (Rafael's rule, the whole app): text is 14 px.** Names, row titles, previews, list and section labels,
-  menu items, button labels, empty states, notices, message text: `ds::body(weight)` (`ds::BODY` = `text::SM`, 14/20),
+  menu items, button labels, empty states, notices, dialog descriptions (`ds::dialog`), message text: `ds::body(weight)` (`ds::BODY` = `text::SM`, 14/20),
   even where the web has 13 or 12. Never a bare number for these. Other sizes only with a reason, from this list:
   timestamps and metadata (a time, "Online"/status lines, an email or count beside a name, a shortcut hint):
   `ds::meta()` (`ds::META` = `text::XS`, 12); quotes; Markdown headings; jumbo emoji; count badges and status chips
-  (`ds::badge`, 11); glyphs drawn inside an icon or tile (the agent's mark, ✻); a dialog's description (`ds::dialog`, `text::XS`, as the web's `text-xs`); the DS tooltip (`text::XS`, as the
+  (`ds::badge`, 11); glyphs drawn inside an icon or tile (the agent's mark, ✻); the DS tooltip (`text::XS`, as the
   web's); the sidebar's filter chips "Pra você" / "Todas" / "Done" (13, Rafael's call); the Inbox briefing's title
   (32/40 medium) and summary (17/28), the web's HomeBriefing `text-[2rem]` / `text-[17px]` (Pamela's v2: the
   briefing is read as a headline), and its key hints' kbd (11). A new exception goes into this list with its reason.
