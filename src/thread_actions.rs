@@ -24,7 +24,20 @@ const CONFIRM: Duration = Duration::from_secs(10);
 const CALL_THREAD: &str = "call";
 
 /// The commands these send: their answers come back as `Ev::Epic` (live.rs `Out::Epic`), not as a banner.
-pub const METHODS: [&str; 3] = ["epic.kill", "epic.restore", "epic.rename"];
+pub const METHODS: [&str; 4] = ["epic.kill", "epic.restore", "epic.rename", DISMISS];
+/// "Dispensar notificações" (web threadActions.ts dismissThreadNotification).
+const DISMISS: &str = "thread.dismiss";
+
+/// Why one of METHODS didn't go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// Surely not done: the room refused it, or it never left.
+    Refused,
+    /// The room refused a `thread.dismiss`: the thread has messages newer than the ones seen here ("thread changed").
+    Changed,
+    /// No answer (a timeout, a dropped connection, a server error): it may have landed.
+    Lost,
+}
 
 /// Where "Deletar thread" was chosen: the `via` of `epic.kill` (shared/commands.ts; the card's "card" has no menu
 /// here).
@@ -98,6 +111,24 @@ pub fn can_rename_thread(room: &Room, thread: &str, me: &str) -> bool {
         && room.epics.iter().any(|e| e.id == thread)
 }
 
+/// web Sidebar.svelte `ondismiss`: an open thread of a room you are a member of, its notifications not dismissed yet.
+pub fn can_dismiss(room: &Room, thread: &str, me: &str) -> bool {
+    !me.is_empty()
+        && room.members.iter().any(|m| m.split_whitespace().next() == Some(me))
+        && room.epics.iter().any(|e| e.id == thread && !e.archived && e.status != "done" && e.status != "dismissed")
+        && !room.dismissed(thread)
+}
+
+/// The newest message of `thread` this app has (0: none): what "Dispensar notificações" says you saw.
+pub fn last_seen(room: &Room, thread: &str) -> i64 {
+    room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(thread)).map(|m| m.id).max().unwrap_or(0)
+}
+
+/// "Dispensar notificações": nothing is drawn at once (the room's `threadFollow` takes the thread out of "Pra você").
+pub fn dismiss(id: &str, seen: i64) -> Command {
+    Command { method: DISMISS, params: json!({"id": id, "client_id": crate::actions::client_id(), "seen_id": seen}) }
+}
+
 /// web threadActions.ts `renamedTitle`: the title to send, or None when there is nothing to save (empty, only spaces,
 /// or the title shown now, both trimmed).
 pub fn renamed_title(draft: &str, shown: &str) -> Option<String> {
@@ -148,9 +179,22 @@ pub struct ThreadActs {
     /// The notice's Desfazer: the killed thread (room, id) and when.
     undo: Option<(String, String, Instant)>,
     pub editing: Option<Editing>,
+    /// The thread menu open now: its room and thread, the last pass it was drawn and the newest message when it opened.
+    menu: Option<(String, String, u64, i64)>,
 }
 
 impl ThreadActs {
+    /// The newest message of the thread when its menu opened (web Sidebar `menu.seenId`), `last` being the newest now:
+    /// a message that comes with the menu open is not one you saw.
+    pub fn seen_at_open(&mut self, room: &str, id: &str, pass: u64, last: i64) -> i64 {
+        let seen = match &self.menu {
+            Some((r, i, p, seen)) if r == room && i == id && p + 1 >= pass => *seen,
+            _ => last,
+        };
+        self.menu = Some((room.into(), id.into(), pass, seen));
+        seen
+    }
+
     /// "Deletar thread": the thread leaves `room` at once, Desfazer opens for UNDO, and the command to send. None when
     /// the room has no such thread.
     pub fn kill(&mut self, room: &mut Room, id: &str, via: Via, now: Instant) -> Option<Command> {
@@ -215,11 +259,18 @@ impl ThreadActs {
         }
     }
 
-    /// The room's answer to one of METHODS for thread `id` (`refused`: surely not done). What the notice says, if
-    /// anything; a refusal puts `open` (the open room, when it is that one) back as it was.
-    pub fn answered(&mut self, room: &str, method: &str, id: &str, refused: bool, open: Option<&mut Room>, now: Instant) -> Option<&'static str> {
+    /// The room's answer to one of METHODS for thread `id` (`failed`: why not, None when it went). What the notice
+    /// says, if anything; a refusal puts `open` (the open room, when it is that one) back as it was.
+    pub fn answered(&mut self, room: &str, method: &str, id: &str, failed: Option<Failure>, open: Option<&mut Room>, now: Instant) -> Option<&'static str> {
         let open = open.filter(|r| r.room_id == room);
+        let refused = failed.is_some_and(|f| f != Failure::Lost);
         match method {
+            // nothing was drawn at once: a lost answer says it too, as the web's
+            DISMISS => Some(match failed {
+                None => "Notificações dispensadas",
+                Some(Failure::Changed) => "A thread tem mensagens novas. Abra a thread e tente de novo.",
+                Some(_) => "Não deu pra dispensar as notificações. Tente de novo.",
+            }),
             "epic.kill" => {
                 let k = self.kills.iter().position(|k| k.room == room && k.epic.id == id);
                 if !refused {
@@ -279,12 +330,16 @@ impl ThreadActs {
 /// An answer's error as the web's optimistic/index.ts `classify`: the room's refusal (or a command that never left: the
 /// session over) is `refused`; a timeout, a dropped connection or a server error is `lost`, which may have landed and
 /// keeps what is drawn.
-pub fn refused(e: &anyhow::Error) -> bool {
+pub fn failure(e: &anyhow::Error) -> Failure {
     const LOST: [&str; 6] = ["timeout", "disconnected", "server error", "unconfirmed", "network", "failed"];
     if crate::person::is_expired(e) {
-        return true;
+        return Failure::Refused;
     }
-    crate::person::rpc_error(e).is_some_and(|r| !LOST.contains(&r.message.as_str()))
+    match crate::person::rpc_error(e).map(|r| r.message.as_str()) {
+        Some("thread changed") => Failure::Changed,
+        Some(m) if !LOST.contains(&m) => Failure::Refused,
+        _ => Failure::Lost,
+    }
 }
 
 #[cfg(test)]
@@ -379,7 +434,7 @@ mod tests {
         assert_eq!((room_id.as_str(), undo.value()), ("r1", json!({"t": "epic.restore", "id": "e1"})));
         assert!(!acts.can_undo(t0 + Duration::from_millis(4950)));
         assert_eq!(acts.undo(t0 + Duration::from_millis(4950)), None, "one restore");
-        assert_eq!(acts.answered("r1", "epic.restore", "e1", false, Some(&mut r), t0), Some("Thread de volta"));
+        assert_eq!(acts.answered("r1", "epic.restore", "e1", None, Some(&mut r), t0), Some("Thread de volta"));
         // the row comes back with the room's copy, not before
         assert_eq!(ids(&r), ["e2", "e3"]);
         let mut copy = room();
@@ -398,7 +453,7 @@ mod tests {
         assert!(acts.can_undo(t0 + Duration::from_secs(1)));
         assert!(!acts.can_undo(t0 + UNDO), "no button after 5 s");
         assert_eq!(acts.undo(t0 + UNDO), None, "nothing sent after 5 s");
-        assert_eq!(acts.answered("r1", "epic.kill", "e2", false, Some(&mut r), t0), None, "taken: nothing more to say");
+        assert_eq!(acts.answered("r1", "epic.kill", "e2", None, Some(&mut r), t0), None, "taken: nothing more to say");
         // the room's copy drops it: forgotten; a copy without it stays without it
         let mut copy = room();
         copy.epics.retain(|e| e.id != "e2");
@@ -411,7 +466,7 @@ mod tests {
         let (mut acts, mut r, t0) = (ThreadActs::default(), room(), Instant::now());
         acts.kill(&mut r, "e2", Via::Menu, t0).unwrap();
         assert_eq!(ids(&r), ["e1", "e3"]);
-        let said = acts.answered("r1", "epic.kill", "e2", true, Some(&mut r), t0 + Duration::from_millis(200));
+        let said = acts.answered("r1", "epic.kill", "e2", Some(Failure::Refused), Some(&mut r), t0 + Duration::from_millis(200));
         assert_eq!(said, Some("Não deu pra deletar a thread. Tente de novo."));
         assert_eq!(ids(&r), ["e1", "e2", "e3"], "back where it was");
         assert!(!acts.can_undo(t0 + Duration::from_millis(300)), "no Desfazer for a thread that was never deleted");
@@ -442,7 +497,7 @@ mod tests {
         let mut copy = room();
         acts.apply(&mut copy, t0);
         assert_eq!(copy.epics[0].title, "Login cai ao trocar de rede");
-        acts.answered("r1", "epic.rename", "e1", false, Some(&mut r), t0);
+        acts.answered("r1", "epic.rename", "e1", None, Some(&mut r), t0);
         let mut copy = room();
         copy.epics[0].title = "Login cai ao trocar de rede".into();
         acts.apply(&mut copy, t0);
@@ -454,7 +509,7 @@ mod tests {
         let (mut acts, mut r, t0) = (ThreadActs::default(), room(), Instant::now());
         acts.rename(&mut r, "e2", "Novo nome").unwrap();
         assert_eq!(r.epics[1].title, "Novo nome");
-        let said = acts.answered("r1", "epic.rename", "e2", true, Some(&mut r), t0);
+        let said = acts.answered("r1", "epic.rename", "e2", Some(Failure::Refused), Some(&mut r), t0);
         assert_eq!(said, Some("Não deu pra renomear a thread. Tente de novo."));
         assert_eq!(r.epics[1].title, "Ajustar onboarding do app");
         let mut copy = room();
@@ -480,9 +535,52 @@ mod tests {
     #[test]
     fn a_refusal_is_the_rooms_answer_and_a_lost_answer_is_not() {
         let rpc = |m: &str| anyhow::Error::from(RpcError { code: -32000, message: m.into() }).context("epic.kill");
-        assert!(refused(&rpc("unknown epic")));
-        assert!(refused(&rpc("only who made this thread can kill it")));
-        assert!(!refused(&rpc("timeout")), "may have landed");
-        assert!(!refused(&anyhow::anyhow!("error sending request")), "the network: may have landed");
+        assert_eq!(failure(&rpc("unknown epic")), Failure::Refused);
+        assert_eq!(failure(&rpc("only who made this thread can kill it")), Failure::Refused);
+        assert_eq!(failure(&rpc("timeout")), Failure::Lost, "may have landed");
+        assert_eq!(failure(&rpc("thread changed")), Failure::Changed);
+        assert_eq!(failure(&anyhow::anyhow!("error sending request")), Failure::Lost, "the network: may have landed");
+    }
+
+    #[test]
+    fn dismissing_is_the_webs() {
+        let me = "ana@example.test";
+        let mut r = room();
+        r.epics[2].status = "done".into();
+        assert!(can_dismiss(&r, "e1", me));
+        assert!(!can_dismiss(&r, "e3", me), "a done thread: no item");
+        assert!(!can_dismiss(&r, "nope", me));
+        assert!(!can_dismiss(&r, "e1", "caio@example.test"), "not a member");
+        assert!(!can_dismiss(&r, "e1", ""));
+        r.live = Some(crate::live::Extra { dismissed: ["e1".to_string()].into(), ..Default::default() });
+        assert!(!can_dismiss(&r, "e1", me) && can_dismiss(&r, "e2", me), "dismissed already: no item");
+        // the newest message of that thread when the menu opened
+        r.messages = serde_json::from_value(json!([
+            {"id": 3, "at": "2026-12-01T10:00:00Z", "epic_id": "e2", "from": "bia@example.test", "text": "a"},
+            {"id": 7, "at": "2026-12-01T10:01:00Z", "epic_id": "e2", "from": "bia@example.test", "text": "b"},
+            {"id": 9, "at": "2026-12-01T10:02:00Z", "from": "bia@example.test", "text": "main"}
+        ]))
+        .unwrap();
+        assert_eq!((last_seen(&r, "e2"), last_seen(&r, "e1")), (7, 0));
+        let mut a = ThreadActs::default();
+        assert_eq!(a.seen_at_open("r1", "e2", 10, 7), 7);
+        assert_eq!(a.seen_at_open("r1", "e2", 11, 8), 7, "a message that came with the menu open is not one you saw");
+        assert_eq!(a.seen_at_open("r1", "e2", 40, 8), 8, "opened again");
+        assert_eq!(a.seen_at_open("r1", "e1", 41, 2), 2, "another thread's menu");
+        let c = dismiss("e2", 7).value();
+        assert_eq!((c["t"].as_str(), c["id"].as_str(), c["seen_id"].as_i64()), (Some("thread.dismiss"), Some("e2"), Some(7)));
+        let client = c["client_id"].as_str().unwrap();
+        assert!((8..=64).contains(&client.len()) && client.chars().all(|c| c.is_ascii_alphanumeric()), "ClientIdSchema: {client}");
+    }
+
+    #[test]
+    fn dismissing_says_how_it_went() {
+        let mut a = ThreadActs::default();
+        let mut say = |f| a.answered("r1", "thread.dismiss", "e1", f, None, Instant::now());
+        assert_eq!(say(None), Some("Notificações dispensadas"));
+        assert_eq!(say(Some(Failure::Changed)), Some("A thread tem mensagens novas. Abra a thread e tente de novo."));
+        for f in [Failure::Refused, Failure::Lost] {
+            assert_eq!(say(Some(f)), Some("Não deu pra dispensar as notificações. Tente de novo."));
+        }
     }
 }

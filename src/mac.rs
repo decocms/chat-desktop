@@ -60,7 +60,7 @@ pub fn release_free_memory() {
 
 // ---- notifications: notify.rs decides, these only draw and post ----
 
-/// The Dock icon's badge: a number, "•", or None to take it off. Main thread only (no-op elsewhere).
+/// The Dock icon's badge: a number, or None to take it off. Main thread only (no-op elsewhere).
 pub fn dock_badge(label: Option<&str>) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;

@@ -11,7 +11,7 @@ use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The production host; the app's own origin (a local server, a preview) counts too.
-const APP_ORIGINS: [&str; 1] = ["https://chat.decocms.com"];
+pub const APP_ORIGINS: [&str; 1] = ["https://chat.decocms.com"];
 /// The web's CALL_THREAD (shared/call.ts).
 const CALL_THREAD: &str = "call";
 

@@ -665,7 +665,7 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
                 let (title, body) = wait_words(w);
                 let icon = m.rooms.iter().find(|r| r.room_id == w.book_id).and_then(|r| r.icon);
                 let age = if w.ts > 0 { crate::live_ui::ago(w.ts) } else { String::new() };
-                if two_line(ui, &painter, r, x0, x1, ("panel_wait", &w.book_id, &w.r#ref), (&w.book_id, &w.room, icon), &title, &body, &age, None, &k) {
+                if two_line(ui, &painter, r, x0, x1, ("panel_wait", &w.book_id, &w.r#ref), (&w.book_id, &w.room, icon), &title, &body, &age, (false, 0), &k) {
                     let thread = if w.thread.is_empty() { "main".to_string() } else { w.thread.clone() };
                     act(&ctx, m, Action::Open { room: w.book_id.clone(), thread });
                 }
@@ -679,17 +679,9 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
                 if body.is_empty() {
                     body = room.call.as_ref().map(|c| format!("🔊 {c}")).unwrap_or_default();
                 }
-                // what waits on you there (red number), else news (the accent's dot, as Mail's unread), else nothing
-                let mark = if room.waits > 0 {
-                    Some(Mark::Count(room.waits))
-                } else if room.unread.as_deref() == Some("human") {
-                    Some(Mark::Dot(k.accent))
-                } else if room.unread.is_some() {
-                    Some(Mark::Dot(k.tertiary))
-                } else {
-                    None
-                };
-                if two_line(ui, &painter, r, x0, x1, ("panel_room", &room.room_id, ""), (&room.room_id, &room.title, room.icon), &room.title, &body, &age, mark, &k) {
+                // what waits on you there (red number); news without a number: a bold title, no mark (web waits/badge.ts)
+                let strong = room.waits > 0 || room.unread.is_some();
+                if two_line(ui, &painter, r, x0, x1, ("panel_room", &room.room_id, ""), (&room.room_id, &room.title, room.icon), &room.title, &body, &age, (strong, room.waits), &k) {
                     act(&ctx, m, Action::Open { room: room.room_id.clone(), thread: "main".into() });
                 }
             }
@@ -766,14 +758,9 @@ fn text(painter: &egui::Painter, at: Pos2, s: &str, font: FontId, color: Color32
     painter.galley(pos2(at.x, at.y - g.size().y / 2.0), g, color);
 }
 
-/// A room row's mark on its second line: what waits on you there, or a dot for news.
-enum Mark {
-    Count(u32),
-    Dot(Color32),
-}
-
-/// A two-line row: the room's 24 pt icon, the title with its age on the right, a grey second line (and a mark);
-/// highlighted in the accent on hover, as a menu item. True when clicked.
+/// A two-line row: the room's 24 pt icon, the title with its age on the right, a grey second line. `strong` (unread): the
+/// title in bold; `count`: the red number at the second line's end (0: none). Highlighted in the accent on hover, as a
+/// menu item. True when clicked.
 #[allow(clippy::too_many_arguments)]
 fn two_line(
     ui: &mut egui::Ui,
@@ -786,7 +773,7 @@ fn two_line(
     title: &str,
     body: &str,
     age: &str,
-    mark: Option<Mark>,
+    (strong, count): (bool, u32),
     k: &Look,
 ) -> bool {
     let resp = ui.interact(row, egui::Id::new(id), Sense::click());
@@ -806,22 +793,15 @@ fn two_line(
         painter.galley(pos2(right, y1 - g.size().y / 2.0), g, sub);
         right -= 8.0;
     }
-    text(painter, pos2(tx, y1), title, FontId::proportional(BODY), fg, right - tx);
+    text(painter, pos2(tx, y1), title, if strong { bold(BODY) } else { FontId::proportional(BODY) }, fg, right - tx);
     let mut body_right = x1;
-    match mark {
-        Some(Mark::Count(n)) => {
-            let g = painter.layout_no_wrap(n.min(99).to_string(), bold(10.0), Color32::WHITE);
-            let w = (g.size().x + 9.0).max(16.0);
-            let r = Rect::from_min_size(pos2(x1 - w, y2 - 8.0), vec2(w, 16.0));
-            painter.rect_filled(r, 8.0, k.red);
-            painter.galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
-            body_right = r.left() - 8.0;
-        }
-        Some(Mark::Dot(c)) => {
-            painter.circle_filled(pos2(x1 - 4.0, y2), 4.0, if on { Color32::WHITE } else { c });
-            body_right = x1 - 16.0;
-        }
-        None => {}
+    if count > 0 {
+        let g = painter.layout_no_wrap(count.min(99).to_string(), bold(10.0), Color32::WHITE);
+        let w = (g.size().x + 9.0).max(16.0);
+        let r = Rect::from_min_size(pos2(x1 - w, y2 - 8.0), vec2(w, 16.0));
+        painter.rect_filled(r, 8.0, k.red);
+        painter.galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
+        body_right = r.left() - 8.0;
     }
     text(painter, pos2(tx, y2), body, FontId::proportional(SMALL), sub, body_right - tx);
     resp.clicked()
@@ -933,6 +913,29 @@ mod tests {
         assert_eq!(b.iter().filter(|b| matches!(b, Block::Limit(_))).count(), 2);
         assert!(height(&m) > empty);
         assert_eq!(numbers(&m), format!("{} · 4 online · {} · +3 @example.test", trf("{n} salas", &[("n", "3")]), trf("{n} agent trabalhando", &[("n", "1")])));
+    }
+
+    /// Salas recentes: news without a number is a bold title, with no dot at the row's end.
+    #[test]
+    fn a_room_with_news_is_bold_with_no_dot() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let drawn = |unread: Option<&str>| {
+            let room = RoomRef { room_id: "r".into(), title: "Produto".into(), unread: unread.map(Into::into), ..Default::default() };
+            let mut m = Model { rooms: vec![room], ..Default::default() };
+            let mut out = ctx.run_ui(Default::default(), |ui| draw(ui, &mut m));
+            out.textures_delta.clear();
+            // 4 pt: the row's dot was; the header's presence dot is 3.5
+            let dots = out.shapes.iter().filter(|c| matches!(&c.shape, egui::Shape::Circle(c) if c.radius == 4.0)).count();
+            let title = out.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Produto" => Some(t.galley.job.sections[0].format.font_id.clone()),
+                _ => None,
+            });
+            (dots, title.expect("the room's title"))
+        };
+        assert_eq!(drawn(None), (0, FontId::proportional(BODY)), "nothing new");
+        assert_eq!(drawn(Some("human")), (0, bold(BODY)), "people's news");
+        assert_eq!(drawn(Some("agent")), (0, bold(BODY)), "only agents wrote");
     }
 
     #[test]
