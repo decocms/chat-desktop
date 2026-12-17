@@ -167,7 +167,7 @@ impl App {
             Some(n) => trf("Ligar para {name}", &[("name", n)]),
             None => tr("Iniciar chamada").to_string(),
         };
-        let b = ui.add(ds::button::Button::icon(Icon::CallPhone, label).size(ds::button::Size::IconSm).color(p.muted_fg).hover(p.accent, p.foreground));
+        let b = ui.add(ds::button::Button::icon(Icon::CallPhone, label).size(ds::button::Size::Icon).color(p.muted_fg).hover(p.accent, p.foreground));
         self.hits.insert("call_start".into(), b.rect);
         if b.clicked() {
             self.call_join();
@@ -190,7 +190,7 @@ impl App {
             let who: Vec<String> = ppl.iter().map(|x| self.call_name(&x.email)).collect();
             let tip = if here { tr("Voltar para a call").to_string() } else { trf("Entrar na call: {people}", &[("people", &who.join(", "))]) };
             let n = ui.painter().layout_no_wrap(ppl.len().to_string(), ds::body(ds::weight::MEDIUM), Color32::WHITE);
-            let (rect, resp) = ui.allocate_exact_size(vec2(10.0 + 14.0 + 4.0 + n.size().x + 10.0, 28.0), Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(vec2(10.0 + 14.0 + 4.0 + n.size().x + 10.0, 32.0), Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tip);
             let c = ds::colors(ui.ctx());
             let fill = if resp.hovered() { c.success.gamma_multiply(0.9) } else { c.success };

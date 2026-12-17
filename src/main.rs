@@ -2668,7 +2668,7 @@ fn face(ui: &mut egui::Ui, email: &str, size: f32) -> (egui::Rect, bool) {
 fn tab_button(ui: &mut egui::Ui, icon: Icon, label: &str, count: Option<String>, on: bool, p: &Palette) -> egui::Response {
     let n = count.clone().map(|n| ui.painter().layout_no_wrap(n, ds::meta(), p.muted_fg));
     let w = tab_width(ui, label, count);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
     let c = ds::colors(ui.ctx());
     let look = ds::button::look(ds::button::Variant::Tab, resp.hovered(), on, c, ds::is_dark(ui.ctx()));
     // the label in the look's ink (web variant tab: muted at rest, foreground on hover or pressed)
@@ -2900,7 +2900,8 @@ fn open_chip(ui: &mut egui::Ui, id: &str, label: &str, max: f32, width: Option<f
     // web HEADER_PANEL_TAB: h-7; squeezed (narrower than its name needs, many tabs) its name fades out under the ×
     let w = width.unwrap_or(natural).min(natural);
     let (rect, body) = ui.allocate_exact_size(vec2(w, CHIP_H), Sense::click());
-    let x = egui::Rect::from_min_size(pos2(rect.right() - 26.0, rect.center().y - 11.0), Vec2::splat(22.0));
+    // balanced: the ×'s glyph sits as far from the right edge as the name from the left (10)
+    let x = chip_x(rect);
     let close = ui.interact(x, ui.id().with(("open_chip_x", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     let lit = on || body.hovered() || close.hovered();
     if lit {
@@ -2928,13 +2929,18 @@ fn open_chip(ui: &mut egui::Ui, id: &str, label: &str, max: f32, width: Option<f
     (body.clicked() && !close.clicked(), close.clicked(), rect)
 }
 
-/// The chips' height (web HEADER_PANEL_TAB `h-7`), as every button of the bars (#1365: 28 px).
-const CHIP_H: f32 = 28.0;
+/// The chips' height: the default button's, as every control of the bars (Rafael, msg 1530: 32 px).
+const CHIP_H: f32 = 32.0;
 /// A tab's narrowest width (web sidePanel TAB_MIN_WIDTH); the open one never shrinks.
 const CHIP_MIN: f32 = 80.0;
 /// A tab's widest (web `max-w-40`) and so its name's widest: its padding, the gap and the × take the rest.
 const CHIP_MAX: f32 = 160.0;
-const CHIP_LABEL_MAX: f32 = CHIP_MAX - 10.0 - 4.0 - 26.0;
+const CHIP_LABEL_MAX: f32 = CHIP_MAX - 10.0 - 4.0 - 27.0;
+
+/// A chip's × target: 24 square, its 14 pt glyph 10 from the chip's right edge.
+fn chip_x(rect: egui::Rect) -> egui::Rect {
+    egui::Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y), Vec2::splat(24.0))
+}
 
 /// A fade from clear to `ink` across `rect`, left to right: a name that goes on under it fades out (web mask-image).
 fn fade_right(painter: &egui::Painter, rect: egui::Rect, ink: Color32) {
@@ -2979,7 +2985,7 @@ fn chip_label(ui: &egui::Ui, label: &str, max: f32, ink: Color32) -> std::sync::
 
 /// A chip's width: its name, the gap and its ×.
 fn chip_w(ui: &egui::Ui, label: &str, max: f32) -> f32 {
-    10.0 + chip_label(ui, label, max, Color32::WHITE).size().x + 4.0 + 26.0
+    10.0 + chip_label(ui, label, max, Color32::WHITE).size().x + 4.0 + 27.0
 }
 
 /// The chips that fit in `room` (pt), in order, the one on screen always among them; the rest go to ⌄ (web
@@ -3019,7 +3025,7 @@ fn back_crumb(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Response {
         painter.layout_job(job)
     };
     let w = 8.0 + 16.0 + 6.0 + cut(p.muted_fg).size().x + 8.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
     let on = resp.hovered() || resp.has_focus();
     if on {
         painter.rect_filled(rect, radius::LG, c.accent);
@@ -3045,9 +3051,9 @@ fn panel_toggle(ui: &mut egui::Ui, open: bool, p: &Palette) -> egui::Response {
     let keys: [&str; 3] = if cfg!(target_os = "macos") { ["⌥", "⌘", "B"] } else { ["Ctrl", "Alt", "B"] };
     ui.add(
         ds::button::Button::icon(Icon::LayoutRight, label)
-            .size(ds::button::Size::IconSm)
+            .size(ds::button::Size::Icon)
             .tip(Tip::new(label).keys(keys))
-            .color(if open { p.foreground } else { p.muted_fg })
+            .color(p.muted_fg)
             .hover(p.accent, p.foreground),
     )
 }
@@ -3910,16 +3916,17 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::R
     ui.add(ds::button::Button::icon(icon, tip).size(ds::button::Size::Icon).color(p.muted_fg).hover(p.accent, p.foreground))
 }
 
-/// The bars' IconButton (web #1365: every top bar and panel header button is the standard 28 px `icon-sm`).
+/// The bars' IconButton (Rafael, msg 1530; web #1375): every control of the room's top bar and the panel's header is the
+/// default 32 px button, one variant and one ink (muted, `accent` with `foreground` on hover).
 fn bar_icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::Response {
-    ui.add(ds::button::Button::icon(icon, tip).size(ds::button::Size::IconSm).color(p.muted_fg).hover(p.accent, p.foreground))
+    ui.add(ds::button::Button::icon(icon, tip).size(ds::button::Size::Icon).color(p.muted_fg).hover(p.accent, p.foreground))
 }
 
 /// The top bar's ◧: the bar's IconButton (32, ghost), its glyph at 60 % of the muted ink until hovered (quiet chrome); the
 /// tooltip names what it does and its keys (⌘\).
 fn sidebar_toggle(ui: &mut egui::Ui, open: bool, p: &Palette) -> egui::Response {
     let label = i18n::tr(if open { "Fechar barra lateral" } else { "Abrir barra lateral" });
-    ui.add(ds::button::Button::icon(Icon::LayoutLeft, label).size(ds::button::Size::IconSm).tip(Tip::new(label).keys(sidebar_keys())).color(p.muted_fg.gamma_multiply(0.6)).hover(p.accent, p.foreground))
+    ui.add(ds::button::Button::icon(Icon::LayoutLeft, label).size(ds::button::Size::Icon).tip(Tip::new(label).keys(sidebar_keys())).color(p.muted_fg).hover(p.accent, p.foreground))
 }
 
 /// A 24 px rounded-full chip (the web's ghost xs button): icon, semibold 12 px label, optional trailing chevron.
@@ -5440,9 +5447,10 @@ impl App {
                 // of yours), 🔗 "Copiar link da sala", ⚡ "Webhooks" (the browser's HooksDialog: none here)
                 let listed = self.rooms.iter().find(|x| x.room_id == room.room_id);
                 let starred = listed.map(|x| room_menu::is_favorite(x, self.room_menu.stars.get(&x.room_id).copied()));
-                let hooks = egui::Rect::from_center_size(pos2(r - 16.0, head.center().y), Vec2::splat(28.0));
-                let share = hooks.translate(vec2(-28.0, 0.0));
-                let star = share.translate(vec2(-28.0, 0.0));
+                // the default 32 px icon buttons, as the top bar's (Rafael, msg 1530)
+                let hooks = egui::Rect::from_center_size(pos2(r - 16.0, head.center().y), Vec2::splat(32.0));
+                let share = hooks.translate(vec2(-32.0, 0.0));
+                let star = share.translate(vec2(-32.0, 0.0));
                 let first = if starred.is_some() { star } else { share };
                 if room.title.is_empty() {
                     let c = skeleton::ink(ui.ctx(), p);
@@ -5470,7 +5478,7 @@ impl App {
                     self.hits.insert(id.into(), rect);
                     let b = b.ds_tip(Tip::new(i18n::tr(tip)));
                     if b.hovered() {
-                        ui.painter().rect_filled(rect, radius::SM, p.sidebar_accent);
+                        ui.painter().rect_filled(rect, radius::FULL, p.sidebar_accent);
                     }
                     icons::paint(ui.painter(), rect, glyph, 16.0, if b.hovered() { p.foreground } else { p.muted_fg });
                     if b.clicked() {
@@ -5489,7 +5497,7 @@ impl App {
                     self.hits.insert("room_favorite".into(), star);
                     let st = st.ds_tip(Tip::new(i18n::tr(tip)));
                     if st.hovered() {
-                        ui.painter().rect_filled(star, radius::SM, p.sidebar_accent);
+                        ui.painter().rect_filled(star, radius::FULL, p.sidebar_accent);
                     }
                     // text-warning when on (filled), muted otherwise
                     let ink = if on { p.warning } else if st.hovered() { p.foreground } else { p.muted_fg };
@@ -6504,7 +6512,7 @@ impl App {
             let c = &chips[i];
             let (body, x, rect) = open_chip(ui, c.hit(), c.label(), CHIP_LABEL_MAX, Some(squeezed[k]), on == Some(*c), p);
             self.hits.insert(c.hit().into(), rect);
-            self.hits.insert(format!("{}_close", c.hit()), egui::Rect::from_min_size(pos2(rect.right() - 26.0, rect.center().y - 11.0), Vec2::splat(22.0)));
+            self.hits.insert(format!("{}_close", c.hit()), chip_x(rect));
             if body {
                 picked = Some(*c);
             }
@@ -6531,7 +6539,7 @@ impl App {
         if let Some(name) = &file_name {
             let (_, x, rect) = open_chip(ui, "file", name, file_max, None, true, p);
             self.hits.insert("file_chip".into(), rect);
-            self.hits.insert("viewer_close".into(), egui::Rect::from_min_size(pos2(rect.right() - 26.0, rect.center().y - 11.0), Vec2::splat(22.0)));
+            self.hits.insert("viewer_close".into(), chip_x(rect));
             file_closed = x;
         }
         if !more.is_empty() {
@@ -6599,12 +6607,12 @@ impl App {
         let mut act = None;
         egui::Panel::top("top")
             .exact_size(52.0)
-            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 20, right: 13, top: 0, bottom: 0 }))
+            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 13, right: 13, top: 0, bottom: 0 }))
             .show_separator_line(false)
             .show(ui, |ui| {
-                // the whole bar (the content sits where the web's does: 20 in, 13 from the card's right)
+                // the whole bar: 13 in on both sides, so ◧ and ◫ sit as far from their edges (Rafael, msg 1530)
                 let m = ui.max_rect();
-                let bar = egui::Rect::from_min_max(pos2(m.left() - 20.0, m.top()), pos2(m.right() + 13.0, m.bottom()));
+                let bar = egui::Rect::from_min_max(pos2(m.left() - 13.0, m.top()), pos2(m.right() + 13.0, m.bottom()));
                 // one hairline under it (web border-b); the card's outline is the other edges
                 ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, p.border));
                 window_drag(ui, bar, "top_drag");
