@@ -29,7 +29,18 @@
 # forward-hover (Encaminhar in a message's bar), forward-one and forward-range (picking messages: checkboxes, and the bar
 # in the composer's place), forward-picker and forward-search (Encaminhar para…, then a query with a thread of another
 # room), forward-error (a file that could not be copied), forward-composer (the package and its files waiting in the
-# destination's composer), forward-copied ("Copiado" after Copiar) and forward-over-ask (picking while your Claude asks).
+# destination's composer), forward-copied ("Copiado" after Copiar) and forward-over-ask (picking while your Claude asks),
+# thread-dismissed ("Notificações
+# dispensadas" after the row's menu; the mock takes it), room-menu (a right click on a hovered room of the rail: its menu
+# and no tooltip over it; rooms with a colour on their blocks), folder-menu (a folder's), new-room and folder-settings
+# (the simple dialogs, their buttons at the left), settings-account (Configurações at its end: Conta), archived (the
+# Archive: two rooms and a DM) and archived-restored (one restored: it leaves with the list that no longer has it).
+# rows (each kind of row in the chat: system lines, a thread's card, an agent's quote, a mention of you and a question that
+# waits on you), rows-system (the folded system row open: each line with its time), thread-files (a thread's files under its header).
+# and invite-sent (that invite sent: the dialog closed, the pill "Convite enviado para …").
+# composer-lines (four lines typed: the buttons on the last one), composer-mention and composer-rooms (the @ and #
+# lists; # with the groups), composer-emoji (the picker with its categories), composer-emoji-recent (opened again
+# after a search and Enter: Recentes first) and composer-attach (a file's card after a failed upload).
 # files (a room's Arquivos: kinds, folders, tiles), files-folder (inside reminders/: one name with two versions),
 # files-versions (that file open, its versions' menu) and files-empty (a room with no file yet).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
@@ -38,7 +49,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,files,files-folder,files-versions,files-empty}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -152,6 +163,10 @@ for state in ${ONLY//,/ }; do
       # write_steps: the invite really goes out, to the loopback mock only (actions.rs probe_writes)
       invite-sent) shot invite-sent "$theme" groups DECO_ROOM=r-produto DECO_PROBE=write_steps \
         "DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:invite_toggle,wait:30,text:gabi@example.test;,wait:10,key:Enter,wait:90" ;;
+      # each kind of row in the chat (session-mock.py `linhas`), the system row's popover, and a thread's files
+      rows) shot rows "$theme" linhas DECO_ROOM=r-linhas ;;
+      rows-system) shot rows-system "$theme" linhas DECO_ROOM=r-linhas DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:system_line,wait:40 ;;
+      thread-files) shot thread-files "$theme" linhas DECO_ROOM=r-linhas DECO_EPIC=e1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90 ;;
       # the room's files (session-mock.py `files`), the pane at its own side (DECO_SIDE)
       files) shot files "$theme" files DECO_ROOM=r-arquivos DECO_SIDE=files DECO_PROBE=steps DECO_PROBE_STEPS=wait:150 ;;
       files-folder) shot files-folder "$theme" files DECO_ROOM=r-arquivos DECO_SIDE=files DECO_PROBE=steps \
@@ -203,6 +218,31 @@ for state in ${ONLY//,/ }; do
           *) echo "unknown state: $state" >&2; fail=1; continue ;;
         esac
         shot "$state" "$theme" "$mock" DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_MSG=32 DECO_PROBE_STEPS="$steps" ;;
+      thread-dismissed) shot thread-dismissed "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=write_steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,rclick:epic_row_e4,wait:20,tap:thread_menu_dismiss,wait:40 ;;
+      room-menu) shot room-menu "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,hover:rail_room_Suporte,wait:10,rclick:rail_room_Suporte,wait:30 ;;
+      folder-menu) shot folder-menu "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,rclick:rail_folder,wait:30 ;;
+      new-room) shot new-room "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:rail_new,wait:30 ;;
+      folder-settings) shot folder-settings "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,rclick:rail_folder,wait:20,tap:folder_menu_settings,wait:30 ;;
+      settings-account) shot settings-account "$theme" inbox DECO_HOME=1 DECO_SETTINGS=account ;;
+      archived) shot archived "$theme" menus DECO_HOME=1 DECO_SETTINGS=archived ;;
+      archived-restored) shot archived-restored "$theme" menus DECO_HOME=1 DECO_SETTINGS=archived DECO_PROBE=write_steps \
+        "DECO_PROBE_STEPS=wait:60,tap:archived_restore_Site antigo,wait:160" ;;
+      # the composer of the room Produto
+      composer-lines) shot composer-lines "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=$'wait:90,tap:composer,text:Pauta de hoje:\n- revisar o contrato\n- fechar o orçamento\n- marcar a reunião,wait:20' ;;
+      composer-mention) shot composer-mention "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:composer,text:@,wait:30 ;;
+      composer-rooms) shot composer-rooms "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:composer,text:#,wait:30 ;;
+      composer-emoji) shot composer-emoji "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:emoji_button,wait:40 ;;
+      composer-emoji-recent) shot composer-emoji-recent "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:emoji_button,wait:20,text:tada,wait:5,key:Enter,wait:20,tap:emoji_button,wait:40 ;;
+      composer-attach) shot composer-attach "$theme" groups DECO_ROOM=r-produto DECO_COMPOSER_DEMO=attach-failed ;;
       *) echo "unknown state: $state" >&2; fail=1 ;;
     esac
   done

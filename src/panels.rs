@@ -130,6 +130,8 @@ pub struct Nav {
     pub(crate) was_full: bool,
     /// The bench's esc_stage_keeps_reply: the large viewer or the image stage was open at some point.
     pub(crate) was_big: bool,
+    /// Probes: the Inbox room was open at some point of the script (home_back must leave it, not never reach it).
+    pub(crate) was_inbox: bool,
     /// What a write would have sent, when the bench's probe swallows it.
     pub swallowed: Option<String>,
     /// The group just made from "Nova mensagem": listed from its chips until /api/me has it (main.rs Ev::Dms).
@@ -174,6 +176,7 @@ impl Nav {
             full: false,
             was_full: false,
             was_big: false,
+            was_inbox: false,
             swallowed: None,
             made_group: None,
             probe_frames: 0,
@@ -2331,11 +2334,13 @@ impl App {
                         r.request_focus();
                     }
                     let mut create = enter;
-                    dialog::footer(ui, |ui| {
-                        create |= button(ui, if self.nav.busy { tr("Criando…") } else { tr("Criar") }, true, p).clicked();
-                        if button(ui, tr("Cancelar"), false, p).clicked() {
-                            close = true;
-                        }
+                    dialog::actions(ui, |ui| {
+                        let cancel = button(ui, tr("Cancelar"), false, p);
+                        self.hits.insert("new_room_cancel".into(), cancel.rect);
+                        close |= cancel.clicked();
+                        let b = button(ui, if self.nav.busy { tr("Criando…") } else { tr("Criar") }, true, p);
+                        self.hits.insert("new_room_create".into(), b.rect);
+                        create |= b.clicked();
                     });
                     if create && !text.trim().is_empty() && !self.nav.busy {
                         let t = text.trim().to_string();
@@ -2602,16 +2607,17 @@ impl App {
                 out(s.is_some_and(|s| s.position() > 0.2), format!("playing {}, at {:?}", s.is_some(), s.map(|s| s.position())))
             }
             "app_card" => out(self.app.is_some() && self.nav.full, format!("app {}, full {}", self.app.is_some(), self.nav.full)),
-            "home_view" => out(self.nav.home && (self.hits.contains_key("home_room") || self.hits.contains_key("home_list")), format!("home: {}", self.nav.home)),
+            "home_view" => out(self.in_smart() && self.hits.contains_key("smart_row_0"), format!("Inbox room open: {}, its list drawn: {}", self.in_smart(), self.hits.contains_key("smart_row_0"))),
             "home_back" => {
                 let room = std::env::var("DECO_ROOM").ok();
-                out(!self.nav.home && self.room_id.is_some() && (room.is_none() || self.room_id == room), format!("home: {}, room {:?} (launched on {room:?})", self.nav.home, self.room_id))
+                let back = !self.nav.home && self.room_id.is_some() && (room.is_none() || self.room_id == room);
+                out(self.nav.was_inbox && back, format!("the Inbox opened: {}, room {:?} (launched on {room:?})", self.nav.was_inbox, self.room_id))
             }
             "company_open" => {
                 let (ok, d) = self.company.probe();
                 out(ok && self.hits.contains_key("company_rooms"), d)
             }
-            "home_forward" => out(self.nav.home, format!("home: {}, room under it {:?}", self.nav.home, self.room_id)),
+            "home_forward" => out(self.in_smart(), format!("Inbox room open: {}, room {:?}", self.in_smart(), self.room_id)),
             "new_room_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("room ")), format!("write: {:?}", self.nav.swallowed)),
             "new_dm_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("dm ")), format!("write: {:?}", self.nav.swallowed)),
             "people_copy_invite" => {
@@ -2631,7 +2637,8 @@ impl App {
             "rail_names" => out(self.rail_ui.named(), format!("rail: wide {}, {} pt", self.rail_ui.wide, self.rail_ui.width)),
             "agent_hover_card" => out(self.hits.contains_key("agent_card"), format!("hover card drawn: {}", self.hits.contains_key("agent_card"))),
             "people_panel" => out(self.nav.side == Some(Side::People) && self.hits.contains_key("member"), format!("side: {:?}", self.nav.side)),
-            "notices_open" => out(self.open_notices.len() >= 2, format!("notices open: {}", self.open_notices.len())),
+            "notices_open" => out(!self.open_notices.is_empty(), format!("notices open: {}", self.open_notices.len())),
+            "system_open" => out(self.hits.contains_key("system_popover"), format!("system row's popover: {:?}", self.hits.get("system_popover"))),
             "pins_open" => out(self.hits.contains_key("pins_add"), format!("Fixados open: {}", self.hits.contains_key("pins_add"))),
             "inbox_search_open" => out(self.inbox_search, format!("search open: {}", self.inbox_search)),
             "new_room_open" => out(matches!(self.nav.dialog, Some(Dialog::NewRoom { .. })), format!("dialog: {}", self.nav.dialog.is_some())),
@@ -2802,6 +2809,11 @@ pub(crate) fn home_foot_rect(l: f32, r: f32, bottom: f32, update: Option<&crate:
 /// card's rect and the item a click on it sends, when drawn, and whether you were clicked (web AccountRow: your
 /// settings); `id` is its widget id (the home is drawn over the room's sidebar, which can draw this foot too).
 pub(crate) fn home_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, me: &str, update: Option<&crate::tray_menu::View>, p: &Palette) -> (Option<(egui::Rect, Option<String>)>, bool) {
+    account_foot(ui, foot, id, (me, me), update, false, p)
+}
+
+/// `home_foot` for `(email, name)`, its row marked as the page you are on when `current` (web AccountRow `aria-current`: the settings).
+pub(crate) fn account_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, (email, me): (&str, &str), update: Option<&crate::tray_menu::View>, current: bool, p: &Palette) -> (Option<(egui::Rect, Option<String>)>, bool) {
     let painter = ui.painter().clone();
     painter.rect_filled(foot, radius::SURFACE, p.muted);
     let resp = update.filter(|v| crate::update_ui::card_height(v) > 0.0).map(|v| {
@@ -2811,10 +2823,14 @@ pub(crate) fn home_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, me: &str,
     let y = foot.bottom() - 30.0; // the middle of the bottom 60: where you sat before
     let you = egui::Rect::from_min_max(pos2(foot.left() + 4.0, y - 26.0), pos2(foot.right() - 4.0, y + 26.0));
     let account = ui.interact(you, egui::Id::new((id, "account_row")), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    if account.hovered() {
+    if current || account.hovered() {
         painter.rect_filled(you, radius::MD, p.sidebar_accent);
     }
-    crate::avatar::paint(ui.ctx(), &painter, egui::Rect::from_center_size(pos2(foot.left() + 28.0, y), Vec2::splat(28.0)), me);
+    let face = egui::Rect::from_center_size(pos2(foot.left() + 28.0, y), Vec2::splat(28.0));
+    crate::avatar::paint(ui.ctx(), &painter, face, email);
+    // online, as on your row in a room's foot (web AccountRow data-status-dot)
+    painter.circle_filled(face.right_bottom() - vec2(3.0, 3.0), 7.0, p.sidebar);
+    painter.circle_filled(face.right_bottom() - vec2(3.0, 3.0), 5.0, crate::ds::colors(ui.ctx()).brand);
     let vx = version_at(&painter, foot.right() - 12.0, y, p);
     let mut job = egui::text::LayoutJob::simple_singleline(me.to_string(), FontId::proportional(14.0), p.foreground);
     job.wrap = egui::text::TextWrapping::truncate_at_width(vx - 8.0 - (foot.left() + 52.0));

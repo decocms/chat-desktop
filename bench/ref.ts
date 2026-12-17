@@ -1,7 +1,7 @@
 // The decocms/chat reference the benches run on (bench.ts, mem.ts): an export of a chat checkout served by a local
 // Worker on loopback (DEV_EMAIL test identity, fresh state each start), and the helpers that seed it.
 // Test data only: no real token, no Keychain, nothing leaves 127.0.0.1.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { $ } from "bun";
 
@@ -14,14 +14,22 @@ export async function startRef(o: { port: number; dir: string; src?: string; git
   const base = o.base ?? `http://127.0.0.1:${port}`;
   const up = () => fetch(`${base}/api/me`).then((r) => r.ok, () => false);
   let worker: ReturnType<typeof Bun.spawn> | null = null;
-  /** wrangler leaves workerd behind when its parent dies: free our two ports before (re)starting. */
+  const lines = async (cmd: ReturnType<typeof $>) => (await cmd.nothrow().quiet().text()).trim().split("\n").filter(Boolean);
+  const cwdOf = async (pid: string) => (await lines($`lsof -a -p ${pid} -d cwd -Fn`)).find((l) => l.startsWith("n"))?.slice(1);
+  /** wrangler leaves workerd behind when its parent dies: free our two ports before (re)starting. Only what runs from
+   *  this export (its cwd) is stopped, wrangler first (it restarts its workerd): another program on the port is an error,
+   *  never killed (the machine may be shared). */
   async function freePorts() {
-    // an orphaned wrangler from an earlier run restarts its workerd as soon as it is killed: stop wrangler first
-    await $`pkill -f ${`wrangler dev --local --ip 127.0.0.1 --port ${port}`}`.nothrow().quiet();
+    const mine = existsSync(dir) ? realpathSync(dir) : dir;
     for (let i = 0; i < 40; i++) {
-      const pids = (await $`lsof -tiTCP:${port} -sTCP:LISTEN; lsof -tiTCP:${port + 1000} -sTCP:LISTEN`.nothrow().quiet().text()).trim();
-      if (!pids) return;
-      await $`kill ${i < 6 ? "-TERM" : "-KILL"} ${pids.split(/\s+/)}`.nothrow().quiet(); // workerd may ignore TERM
+      const held = [...new Set((await Promise.all([port, port + 1000].map((p) => lines($`lsof -nP -tiTCP:${p} -sTCP:LISTEN`)))).flat())];
+      if (!held.length) return;
+      for (const pid of held) {
+        if ((await cwdOf(pid)) !== mine) throw new Error(`port ${port} or ${port + 1000} is held by pid ${pid}, not this reference: set DECO_BENCH_PORT to a free one`);
+        const tree = [pid];
+        for (let up = pid; (up = (await lines($`ps -o ppid= -p ${up}`))[0]?.trim() ?? "1") !== "1" && up !== String(process.pid) && (await cwdOf(up)) === mine; ) tree.unshift(up);
+        await $`kill ${i < 6 ? "-TERM" : "-KILL"} ${tree}`.nothrow().quiet(); // workerd may ignore TERM
+      }
       await Bun.sleep(500);
     }
   }
@@ -144,7 +152,8 @@ export function seeder(base: string, page: any) {
       method: "POST", headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: a } }),
     });
-    const j = (await r.json()) as any;
+    const j = (await r.json().catch(() => null)) as any;
+    if (!j?.result) throw new Error(`${name}: HTTP ${r.status} ${JSON.stringify(j?.error ?? j)}`.slice(0, 200));
     return j.result?.structuredContent ?? JSON.parse(j.result?.content?.[0]?.text ?? "null");
   }
   /** A file uploaded as the web does (raw body, type and name in headers); its id goes in a message's `files`. */

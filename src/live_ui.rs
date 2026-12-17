@@ -71,6 +71,7 @@ pub enum Passed {
     Done,
 }
 
+#[derive(Clone)]
 pub struct Status {
     ack: Ack,
     kind: AckLine,
@@ -86,39 +87,59 @@ pub struct Footer {
     passed: Vec<(Ack, Passed)>,
 }
 
+/// How an agent left a message (web ackStatuses): blocked on you, at work, done, waiting on others' tasks, or stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    Blocked,
+    Doing,
+    Done,
+    Waiting,
+    Idle,
+}
+
+/// Each message's latest ack per agent, with what it means now and, for one that waits, on whom. Dismissed ones out.
+pub fn works(room: &Room, now: i64) -> Vec<(Ack, Work, Vec<String>)> {
+    let mut acks = room.live.as_ref().map(|l| l.acks.clone()).unwrap_or_default();
+    acks.sort_by_key(|a| -a.ts);
+    let mut latest = HashSet::new();
+    acks.retain(|a| latest.insert((a.msg_id, agent_of(&a.name, &a.who), a.email.clone())) && a.status != "dismissed");
+    let owners = |id: i64| {
+        // dedup in task order: a HashSet's order is random per instance, and this runs every frame, so the names shuffled
+        let mut uniq = HashSet::new();
+        let tasks = room.epics.iter().filter(|e| e.from_message_id == Some(id) && !e.archived).flat_map(|e| &e.tasks);
+        tasks.filter(|t| !t.done).filter_map(|t| t.owner.as_deref().map(|o| crate::person(o).0)).filter(|o| uniq.insert(o.clone())).collect::<Vec<_>>()
+    };
+    let state = |a: Ack| {
+        let owners = owners(a.msg_id);
+        let work = match a.status.as_str() {
+            "blocked" => Work::Blocked,
+            "doing" if now - a.ts < DOING_FRESH_MS => Work::Doing,
+            "done" => Work::Done,
+            _ if !owners.is_empty() => Work::Waiting,
+            _ => Work::Idle,
+        };
+        (a, work, owners)
+    };
+    acks.into_iter().map(state).collect()
+}
+
 /// The web's messageFooters for one thread: each agent's latest ack under its message, each reader's face (people and
 /// agents) under the last message of someone else they saw, one "seen" per run of messages from the same person.
 pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
     let Some(live) = &room.live else { return HashMap::new() };
-    let now = now_ms();
     let mut out: HashMap<i64, Footer> = HashMap::new();
-    let (mut latest, mut seen) = (HashSet::new(), HashSet::new());
-    let mut acks = live.acks.clone();
-    acks.sort_by_key(|a| -a.ts);
-    for ack in acks {
-        let key = (ack.msg_id, agent_of(&ack.name, &ack.who), ack.email.clone());
-        if !latest.insert(key.clone()) || ack.status == "dismissed" {
-            continue;
-        }
-        // dedup in task order: a HashSet's order is random per instance, and this runs every frame, so the names shuffled
-        let mut uniq = HashSet::new();
-        let owners: Vec<String> = room
-            .epics
-            .iter()
-            .filter(|e| e.from_message_id == Some(ack.msg_id) && !e.archived)
-            .flat_map(|e| e.tasks.iter().filter(|t| !t.done).filter_map(|t| t.owner.as_deref().map(|o| crate::person(o).0)))
-            .filter(|o| uniq.insert(o.clone()))
-            .collect();
-        seen.insert(key);
+    let mut seen = HashSet::new();
+    for (ack, work, owners) in works(room, now_ms()) {
+        seen.insert((ack.msg_id, agent_of(&ack.name, &ack.who), ack.email.clone()));
         let f = out.entry(ack.msg_id).or_default();
         // An agent that passed, or finished (its reply says so), is a face beside the receipts, not a line (web: no
         // "✓ claude-2 fez isso" line).
-        match ack.status.as_str() {
-            "blocked" => f.statuses.push(Status { ack, kind: AckLine::Blocked, owners }),
-            "doing" if now - ack.ts < DOING_FRESH_MS => f.statuses.push(Status { ack, kind: AckLine::Doing, owners }),
-            "done" => f.passed.push((ack, Passed::Done)),
-            _ if !owners.is_empty() => f.statuses.push(Status { ack, kind: AckLine::Waiting, owners }),
-            _ => f.passed.push((ack, Passed::Idle)),
+        match work {
+            Work::Blocked => f.statuses.push(Status { ack, kind: AckLine::Blocked, owners }),
+            Work::Doing => f.statuses.push(Status { ack, kind: AckLine::Doing, owners }),
+            Work::Waiting => f.statuses.push(Status { ack, kind: AckLine::Waiting, owners }),
+            Work::Done => f.passed.push((ack, Passed::Done)),
+            Work::Idle => f.passed.push((ack, Passed::Idle)),
         }
     }
     let list: Vec<&Message> = room.messages.iter().filter(|m| thread_of(m) == thread && m.tag.as_deref() != Some("fire")).collect();
@@ -135,7 +156,8 @@ pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
             continue;
         }
         let upto = r.read.max(r.delivered);
-        let own = |m: &Message| email_of(m) == r.email && m.by_agent != r.person;
+        // a person's face stays on the conversation, off the system lines; an agent's there is who the line woke
+        let own = |m: &Message| (email_of(m) == r.email && m.by_agent != r.person) || (r.person && crate::notices::is_system(m));
         let Some(m) = list.iter().rev().find(|m| m.id <= upto && !own(m)) else { continue };
         if seen.contains(&(m.id, agent_of(&r.name, &r.who), r.email.clone())) {
             continue;
@@ -176,7 +198,60 @@ pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
     out
 }
 
+/// The footer of a row of system lines (web systemFooter): every line's faces, one per agent or person. A reader keeps
+/// its latest read point and an ack its newest; an agent at work on one line did not stop on another.
+pub fn system_footer(ids: &[i64], footers: &HashMap<i64, Footer>) -> Footer {
+    let mut out = Footer::default();
+    let same = |a: &Ack, b: &Ack| agent_of(&a.name, &a.who) == agent_of(&b.name, &b.who) && a.email == b.email;
+    for f in ids.iter().filter_map(|id| footers.get(id)) {
+        for (r, read) in &f.readers {
+            match out.readers.iter_mut().find(|(o, _)| agent_of(&o.name, &o.who) == agent_of(&r.name, &r.who) && o.email == r.email) {
+                Some(o) if r.read.max(r.delivered) >= o.0.read.max(o.0.delivered) => *o = (r.clone(), *read || o.1),
+                Some(_) => {}
+                None => out.readers.push((r.clone(), *read)),
+            }
+        }
+        for s in &f.statuses {
+            match out.statuses.iter_mut().find(|o| same(&o.ack, &s.ack)) {
+                Some(o) if s.ack.ts >= o.ack.ts => *o = s.clone(),
+                Some(_) => {}
+                None => out.statuses.push(s.clone()),
+            }
+        }
+        for p in &f.passed {
+            match out.passed.iter_mut().find(|o| same(&o.0, &p.0)) {
+                Some(o) if p.0.ts >= o.0.ts => *o = p.clone(),
+                Some(_) => {}
+                None => out.passed.push(p.clone()),
+            }
+        }
+    }
+    let Footer { statuses, readers, passed } = &mut out;
+    passed.retain(|(p, _)| !statuses.iter().any(|s| same(&s.ack, p)));
+    readers.sort_by_key(|(r, read)| (!read, !r.person));
+    out
+}
+
+/// An agent as its rows sign ("claude-2 de Ana"), from its @name or its model.
+pub fn agent_signature(name: &Option<String>, who: &str, email: &str, live: &Extra) -> String {
+    let via = name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(who));
+    crate::mention::agent_of_person(&via, email, &live.name(email))
+}
+
 impl Footer {
+    /// The names for "Visto por Ana, Bia e claude de Ana".
+    pub fn seen_by(&self, live: &Extra) -> Vec<String> {
+        self.readers.iter().map(|(r, _)| if r.person { live.name(&r.email) } else { agent_signature(&r.name, &r.who, &r.email, live) }).collect()
+    }
+
+    /// `faces` of a row of system lines: the agents at work there too, before the ones that passed (web footerFaces
+    /// `working`).
+    pub fn system_faces(&self) -> Vec<(String, Option<String>)> {
+        let mut all = Footer { statuses: vec![], readers: self.readers.clone(), passed: self.statuses.iter().map(|s| (s.ack.clone(), Passed::Idle)).collect() };
+        all.passed.extend(self.passed.iter().cloned());
+        all.faces()
+    }
+
     /// One face per reader, then per agent that passed and isn't a reader: (email, the agent's kind or None for a person).
     fn faces(&self) -> Vec<(String, Option<String>)> {
         let mut faces: Vec<(String, Option<String>)> = self.readers.iter().map(|(r, _)| (r.email.clone(), (!r.person).then(|| r.kind.clone().unwrap_or_else(|| r.who.clone())))).collect();
@@ -196,12 +271,13 @@ pub fn spin_mark(painter: &egui::Painter, c: egui::Pos2, size: f32, glyph: &str,
         painter.text(c, egui::Align2::CENTER_CENTER, glyph, FontId::proportional(size), color);
         return false;
     }
-    let a0 = (t.fract() as f32) * std::f32::consts::TAU;
+    let still = crate::ds::motion::reduce_motion();
+    let a0 = (if still { 0.0 } else { t.fract() } as f32) * std::f32::consts::TAU;
     for k in 0..4 {
         let d = Vec2::angled(a0 + k as f32 * std::f32::consts::FRAC_PI_4) * (size * 0.36);
         painter.line_segment([c - d, c + d], egui::Stroke::new(size / 8.0, color));
     }
-    true
+    !still
 }
 
 /// An agent's 16 or 20 pt face as the web's (AgentMark `tint`): its provider's tile with the mark, and its person's
@@ -212,6 +288,35 @@ fn agent_face(ui: &egui::Ui, painter: &egui::Painter, tile: Rect, kind: &str, em
     painter.text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(tile.width() / 2.0), fg);
     painter.circle_filled(corner, photo / 2.0 + ring_w, ring);
     crate::avatar::paint(ui.ctx(), painter, Rect::from_center_size(corner, Vec2::splat(photo)), email);
+}
+
+/// How wide `stack` draws `n` faces: 3 at most, then "+N", 16 px each and 4 over the one before.
+pub fn stack_width(n: usize) -> f32 {
+    if n == 0 { 0.0 } else { 16.0 + 12.0 * (n.min(4) - 1) as f32 }
+}
+
+/// The faces in a row from `at` (the left edge, the middle line), ringed in `ring` (web AvatarStack `xs`, ReaderFace).
+pub fn stack(ui: &egui::Ui, at: egui::Pos2, faces: &[(String, Option<String>)], ring: Color32, p: &Palette) {
+    let painter = ui.painter();
+    for (i, (email, kind)) in faces.iter().take(3).enumerate() {
+        let face = Rect::from_min_size(pos2(at.x + 12.0 * i as f32, at.y - 8.0), Vec2::splat(16.0));
+        match kind {
+            None => {
+                painter.circle_filled(face.center(), 9.5, ring);
+                crate::avatar::paint(ui.ctx(), painter, face, email);
+            }
+            Some(k) => {
+                painter.rect_filled(face.expand(1.5), 5.5, ring);
+                agent_face(ui, painter, face, k, email, ring, face.left_bottom() + vec2(2.0, -2.0), 8.0, 1.0);
+            }
+        }
+    }
+    if faces.len() > 3 {
+        let c = pos2(at.x + 36.0 + 8.0, at.y);
+        painter.circle_filled(c, 10.0, ring);
+        painter.circle_filled(c, 8.0, p.muted);
+        painter.text(c, egui::Align2::CENTER_CENTER, format!("+{}", faces.len() - 3), semibold(8.0), p.muted_fg);
+    }
 }
 
 /// The open "Visto por" popover (one in the room at a time, web MessageFooter's `open.id`): which footer, opened by a
@@ -267,25 +372,7 @@ pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: 
             painter.rect_filled(button, radius::CONTROL, p.accent);
         }
         let ring = if resp.hovered() { p.accent } else { p.background };
-        for (i, (email, kind)) in faces.iter().take(3).enumerate() {
-            let face = Rect::from_min_size(pos2(first_left + 12.0 * i as f32, y - 8.0), Vec2::splat(16.0));
-            match kind {
-                None => {
-                    painter.circle_filled(face.center(), 9.5, ring);
-                    crate::avatar::paint(ui.ctx(), painter, face, email);
-                }
-                Some(k) => {
-                    painter.rect_filled(face.expand(1.5), 5.5, ring);
-                    agent_face(ui, painter, face, k, email, ring, face.left_bottom() + vec2(2.0, -2.0), 8.0, 1.0);
-                }
-            }
-        }
-        if more > 0 {
-            let c = pos2(last_right - 8.0, y);
-            painter.circle_filled(c, 10.0, ring);
-            painter.circle_filled(c, 8.0, p.muted);
-            painter.text(c, egui::Align2::CENTER_CENTER, format!("+{more}"), semibold(8.0), p.muted_fg);
-        }
+        stack(ui, pos2(first_left, y), &faces, ring, p);
         if let Some((r, g, read)) = check {
             painter.rect_filled(r.expand(2.0), 8.0, ring);
             painter.rect_filled(r, 6.0, p.muted);

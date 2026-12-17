@@ -12,7 +12,7 @@ use crate::icons::{self, Icon};
 use crate::jobs::{self, Job};
 use crate::person::{self, url_encode};
 use crate::theme::{self, Palette};
-use crate::{App, Foot, Lead, View, actions, avatar, live, palette};
+use crate::{App, Foot, Lead, View, actions, avatar, live, palette, rows};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align, Align2, Color32, Frame, Key, Layout, Margin, Modifiers, Rect, Sense, Stroke, UiBuilder, Vec2, pos2, vec2};
 use serde_json::{Value, json};
@@ -78,19 +78,20 @@ impl App {
 
     /// A message's row (`message_row`); while selecting, its checkbox, its tint and the click that picks it.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn forward_row(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, lead: Lead, foot: Foot, row_w: f32, p: &Palette) {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn forward_row(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, lead: Lead, foot: Foot, lit: rows::Lit, row_w: f32, p: &Palette) {
         let bg = ui.painter().add(egui::Shape::Noop);
-        let dx = self.forward_shift(ui, m, row_w, |a, ui, w| a.message_row(ui, room, m, lead, foot, w, false, p));
+        let dx = self.forward_shift(ui, m, row_w, |a, ui, w| a.message_row(ui, room, m, lead, foot, lit, w, false, p));
         let thread = forward::thread_of(m);
         if !self.forward.on(&room.room_id, thread) {
             return;
         }
-        let Some(drawn) = self.hits.get("message").copied() else { return };
-        let row = Rect::from_min_max(pos2(drawn.left() - dx, drawn.top()), drawn.max);
-        let quote = if m.reply_quote.is_some() { self.hits.get("quote_line").map_or(row.top(), |q| q.top()) } else { row.top() };
+        // the whole row, its quote line too, and the part under the quote
+        let (Some(whole), Some(body)) = (self.hits.get("message_row").copied(), self.hits.get("message").copied()) else { return };
+        let row = Rect::from_min_max(pos2(whole.left() - dx, whole.top()), whole.max);
         let me = self.me_email();
         let pickable = forward::pickable(room, m, &me);
-        let resp = ui.interact(Rect::from_min_max(pos2(row.left(), quote.min(row.top())), row.max), egui::Id::new(("forward_pick", m.id)), Sense::click_and_drag());
+        let resp = ui.interact(row, egui::Id::new(("forward_pick", m.id)), Sense::click_and_drag());
         self.hits.insert(format!("forward_pick_{}", m.id), row);
         if pickable && resp.clicked() {
             let shift = ui.input(|i| i.modifiers.shift);
@@ -102,8 +103,10 @@ impl App {
             ui.painter().set(bg, egui::epaint::RectShape::filled(row, 10.0, fill));
         }
         if pickable {
-            let top = crate::lead_space(lead).1 + if lead == Lead::Run { 4.0 } else { 12.0 };
-            let check = Rect::from_min_size(pos2(row.left() + 12.0, row.top() + top), Vec2::splat(16.0));
+            // by the name's line; a reply's top padding is over its quote
+            let pad = if body.top() > whole.top() { 0.0 } else { crate::lead_space(lead).1 };
+            let top = pad + if lead == Lead::Run { 4.0 } else { 12.0 };
+            let check = Rect::from_min_size(pos2(row.left() + 12.0, body.top() + top), Vec2::splat(16.0));
             ui.scope(|ui| {
                 ui.multiply_opacity(dx / SHIFT);
                 crate::settings::checkbox(ui.painter(), check, picked, p);

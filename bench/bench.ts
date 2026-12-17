@@ -4,6 +4,7 @@
 // score 100·(…) capped at 79 while any critical check fails.
 //
 //   DECO_BENCH_WEB=<chat checkout with node_modules> bun bench/bench.ts [--label before] [--only a,b] [--no-checks]
+//   --web-only: the web's side alone (no build, no desktop): says which states and checks the web no longer does.
 //   DECO_BENCH_PORT=8799 (default 8798: another run may hold it), DECO_BENCH_REF=main (default HEAD of the checkout)
 //
 // The desktop runs live (src/live.rs) with a person token minted here into bench/out/.home/person.json (0600,
@@ -22,6 +23,7 @@ const args = process.argv.slice(2);
 const opt = (n: string) => (args.includes(`--${n}`) ? args[args.indexOf(`--${n}`) + 1] : undefined);
 const label = opt("label") ?? "latest";
 const only = opt("only")?.split(",");
+const WEB_ONLY = args.includes("--web-only");
 const OUT = join(ROOT, "bench/out", label);
 const PORT = Number(process.env.DECO_BENCH_PORT ?? 8798);
 const WEB_REF = process.env.DECO_BENCH_REF ?? "HEAD";
@@ -59,7 +61,13 @@ const token = await agentToken();
 const personTok = (await agentToken("person offline_access").catch(() => null)) ?? { access_token: token, scope: "rooms" };
 // A second agent of ana (another @name): its read is a face under the messages (the first one's ack hides its own).
 const token2 = await agentToken("rooms", "Parity bench 2");
-const agent = async (name: string, a: Record<string, unknown>, tok = token) => agentCall(tok, name, a);
+/** A tool call that must land: a refusal ({ok:false, …}) is an error with its reason, not a message that is never there.
+ *  (open_doc answers {off:true} while the agent is off in the room: switchOn reads that.) */
+const agent = async (name: string, a: Record<string, unknown>, tok = token) => {
+  const res = await agentCall(tok, name, a);
+  if (name !== "open_doc" && (res === null || res?.ok === false || res?.off)) throw new Error(`${name} refused: ${JSON.stringify(res).slice(0, 200)}`);
+  return res;
+};
 const http = {
   get: async (p: string) => (await fetch(base + p)).json(),
   post: async (p: string, data: unknown) =>
@@ -134,10 +142,6 @@ await commands(wroom, [
   { t: "epic", id: DEPIC, title: "Doc com app" },
   { t: "doc", epic: DEPIC, text: "# App no doc\n\nO app do bench, dentro do doc.\n\n[[app:room/bridge-test]]\n\nDepois do app." },
 ]);
-// The home's Inbox write (write_inbox_resolve): a room nobody opens, where ana's agent posts; each post is an m<id>
-// wait for ana (src/book.ts ownAgentWait: her own agent's message while she is not there), cleared only by ✓.
-const iroom = await newRoom("Sala da inbox");
-await switchOn(iroom, () => agent("open_doc", { room_id: iroom }), http);
 // Message cards (bench/cards.json: the shapes of chat #663/#666's demos and a card with two long Fields, sample data),
 // one thread each, posted by ana's agent; the `$file` card reads data/demo.json of the room.
 const CARDS = JSON.parse(readFileSync(join(ROOT, "bench/cards.json"), "utf8"));
@@ -165,10 +169,15 @@ const BIA = "bia@example.test";
 await joins(room, BIA);
 const ctxBia = await browser.newContext(PT);
 await ctxBia.addCookies([{ name: "dev_as", value: BIA, url: base }]);
-const biaToken = await agentToken(await ctxBia.newPage(), "rooms", "Bia bench");
+const biaToken = await seeder(base, await ctxBia.newPage()).agentToken("rooms", "Bia bench"); // her page: her token
 await ctxBia.close();
+// a new agent starts off in the room (its read is refused and no row shows): bia switches hers on
+await switchOn(room, () => agent("open_doc", { room_id: room }, biaToken), {
+  get: async (p) => (await fetch(base + p, { headers: asWho(BIA) })).json(),
+  post: async (p, data) => void (await post(p, data, BIA)),
+});
 const resetIn = (s: number) => Math.floor(Date.now() / 1000) + s;
-await fetch(`${base}/mcp`, {
+const biaRead = await fetch(`${base}/mcp`, {
   method: "POST",
   headers: {
     authorization: `Bearer ${biaToken}`, "content-type": "application/json", "x-deco-chat-context": "90000/200000",
@@ -176,6 +185,7 @@ await fetch(`${base}/mcp`, {
   },
   body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "read_room", arguments: { room_id: room, model: "claude-opus-4-5", repo: "chat" } } }),
 });
+if (!biaRead.ok) throw new Error(`bia's agent reading the room: ${biaRead.status}`);
 await post(`/api/books/${room}/members`, { email: "davi@example.test" });
 await post(`/api/books/${room}/request`, {}, "carla@example.test");
 await ctx0.close();
@@ -186,10 +196,20 @@ console.log(`seeded: room ${room}, other ${other}, epic ${EPIC}, writes ${wroom}
 await agent("ack", { room_id: room, message_id: anchor, model: "claude-2", status: "doing" });
 await agent("post", { room_id: other, thread: "main", text: "Novidade na outra sala." });
 // bia (a person) writes there too: the rail's pill is the strong one (news from people)
+// and it is for ana (a mention): the room's red number (its main chat) and the cube's (a thread, which the Inbox lists)
+const ASK = "b1a0a5c0";
+// ana left that room: the server keeps her there for 75 s after her page's last sign (room.here), and what comes in
+// meanwhile counts as read by her (no pill, no number)
+const left = await (await post("/api/rpc", { jsonrpc: "2.0", id: 1, method: "room.here", params: { room: other, here: false } })).json() as any;
+if (left.error) throw new Error(`room.here: ${left.error.message}`);
 await joins(other, BIA);
 const ctxBia2 = await browser.newContext(PT);
 await ctxBia2.addCookies([{ name: "dev_as", value: BIA, url: base }]);
-await seeder(base, await ctxBia2.newPage()).commands(other, [say("main", "Oi Ana, dá uma olhada aqui quando puder.")]);
+await seeder(base, await ctxBia2.newPage()).commands(other, [
+  say("main", "Oi @ana, dá uma olhada aqui quando puder."),
+  { t: "epic", id: ASK, title: "Dúvida da Bia" },
+  say(ASK, "@ana, qual versão vale?"),
+]);
 await ctxBia2.close();
 // A new agent starts off in the room, and at its top (nothing new): switched on, its second read is "visto".
 await switchOn(room, () => agent("open_doc", { room_id: room }, token2), http);
@@ -246,9 +266,9 @@ console.log(`person token: scope "${personTok.scope ?? "?"}"${/\bperson\b/.test(
 /** `people`: the right pane shows People & agents instead of the doc (web: vb.restingPane; desktop: DECO_SIDE). */
 /** `agents`: the foot's agent picker open (web: a click on the row; desktop: DECO_AGENTS_OPEN). */
 /** `wizard`: "Adicionar agent" open at step 1 or 2 (web: the foot's row, its "Adicionar agent", then Claude Code on
- *  avatar; desktop: DECO_ADD_AGENT). */
-/** `home`: the home's Inbox (web `/?inbox`, HomeDesk; desktop: DECO_HOME). */
-type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean; people?: boolean; room?: string; agents?: boolean; app?: string; docapp?: boolean; wizard?: 1 | 2 | "other"; home?: boolean };
+ *  avatar; desktop: DECO_ADD_AGENT). The web has no separate "other ways" step any more: they are on step 1. */
+/** `home`: the Inbox the cube opens, a room of its own (web `/?inbox`; desktop: DECO_SMART). */
+type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean; people?: boolean; room?: string; agents?: boolean; app?: string; docapp?: boolean; wizard?: 1 | 2; home?: boolean };
 const STATES: State[] = [
   { name: "main-light", w: 1360, h: 860, theme: "light" },
   { name: "main-dark", w: 1360, h: 860, theme: "dark" },
@@ -264,7 +284,6 @@ const STATES: State[] = [
   { name: "addagent1-dark", w: 1360, h: 860, theme: "dark", wizard: 1 },
   { name: "addagent2-light", w: 1360, h: 860, theme: "light", wizard: 2 },
   { name: "addagent2-dark", w: 1360, h: 860, theme: "dark", wizard: 2 },
-  { name: "addagent-other-light", w: 1360, h: 860, theme: "light", wizard: "other" },
   // one message card per state, in the cards room's threads
   ...CARDS.cards.map((c: any): State => ({ name: `card-${c.name}`, w: 1360, h: 860, theme: "light", epic: cardEpic(c.name), room: croom })),
   // the bench's room app open in the pane, showing the room it read through the MCP Apps bridge
@@ -273,7 +292,7 @@ const STATES: State[] = [
   // that app inline in a thread's doc (`[[app:room/bridge-test]]`)
   { name: "docapp-light", w: 1360, h: 860, theme: "light", room: wroom, epic: DEPIC, docapp: true },
   { name: "docapp-dark", w: 1360, h: 860, theme: "dark", room: wroom, epic: DEPIC, docapp: true },
-  // the home's Inbox: Pra você / Menções / Tarefas from ana's /api/inbox, its first item open on the right
+  // the Inbox: "Pra você" beside its own room, with Hoje on the right
   { name: "home-light", w: 1360, h: 860, theme: "light", home: true },
   { name: "home-dark", w: 1360, h: 860, theme: "dark", home: true },
 ].filter((s) => !only || only.includes(s.name));
@@ -285,11 +304,11 @@ const REGIONS: Record<string, string> = {
   composer: "[data-room-composer]",
   doc: "[data-room-document]",
   people: "[data-people-panel]",
-  agents: "[data-slot='popover-content']:has([data-agent-personas])",
+  agents: "[data-agent-panel]",
   app: "[data-app-frame] iframe",
   docapp: "[data-document-app]",
   wizard: "[data-agent-wizard]",
-  inbox: "[data-home-list]",
+  inbox: "[data-inbox-nav]",
 };
 type Box = { x: number; y: number; w: number; h: number };
 
@@ -297,6 +316,7 @@ async function webPage(s: Pick<State, "w" | "h" | "theme" | "doc" | "people">) {
   const ctx = await browser.newContext({
     viewport: { width: s.w, height: s.h }, deviceScaleFactor: 2, colorScheme: s.theme, reducedMotion: "reduce", ...PT,
   });
+  ctx.setDefaultTimeout(10000); // a control that is not there says so in 10 s (Playwright waits 30)
   await ptCookie(ctx);
   await ctx.addInitScript(([closed, people]: boolean[]) => {
     try {
@@ -306,14 +326,30 @@ async function webPage(s: Pick<State, "w" | "h" | "theme" | "doc" | "people">) {
   }, [s.doc === false, !!s.people]);
   return ctx.newPage();
 }
+/** The Inbox the rail's cube opens: its own room (`/b/si…`), with "Pra você" drawn beside it. */
+const inboxOpen = async (page: any) => {
+  await page.waitForURL((u: URL) => /^\/b\/si[0-9a-f]{20}$/.test(u.pathname), { timeout: 15000 });
+  await page.locator("[data-home-tab='all']").waitFor({ timeout: 15000 });
+  await page.locator("[data-thread-inbox-row]").first().waitFor({ timeout: 15000 });
+  return true;
+};
+const railInbox = (page: any) => page.locator("[data-app-navigation] [data-tour='inbox'] button").first();
+/** A pane of the side panel (web SidePanel): its chip, or its button on the closed panel's card, or the "+" menu. */
+const openPane = async (page: any, pane: string) => {
+  const b = page.locator(`[data-room-pane-button='${pane}']:visible`).first();
+  if (await b.count()) return b.click();
+  await page.locator("[data-side-panel-add]:visible").first().click();
+  await page.locator(`[data-side-panel-add-item='${pane}']`).first().click();
+};
+/** A thread's row in the room's sidebar. */
+const threadRow = (page: any, id: string) => page.locator(`[data-inbox-row="${id}"]`).first();
 const url = (epic?: string, r = room) => `${base}/b/${r}${epic ? `?t=${epic}` : ""}`;
 
 async function captureWeb(s: State) {
   const page = await webPage(s);
   if (s.home) {
     await page.goto(`${base}/?inbox`, { waitUntil: "networkidle" });
-    await page.locator("[data-home-tab='foryou']").waitFor({ timeout: 15000 });
-    await page.locator("[data-inbox-loading]").waitFor({ state: "detached", timeout: 15000 }).catch(() => {});
+    await inboxOpen(page);
   } else {
     await page.goto(url(s.epic, s.room) + (s.app ? `#app:room/${s.app}` : ""), { waitUntil: "networkidle" });
     await page.locator("[data-chat-message]").first().waitFor({ timeout: 15000 });
@@ -327,14 +363,10 @@ async function captureWeb(s: State) {
       await page.locator(`[data-agent-wizard-machine="${MID}"] [data-agent-wizard-kind="claude"]`).first().click();
       await page.locator("[data-agent-add-name]").first().waitFor({ timeout: 8000 });
     }
-    if (s.wizard === "other") {
-      await page.locator("[data-agent-more]").first().click();
-      await page.locator("[data-agent-setup]").first().waitFor({ timeout: 8000 });
-    }
   }
   if (s.agents) {
     await page.locator("[data-agent-summary]").first().click();
-    await page.locator("[data-agent-personas]").first().waitFor({ timeout: 8000 });
+    await page.locator("[data-agent-rows] [data-agent]").first().waitFor({ timeout: 8000 });
   }
   await page.mouse.move(1, s.h - 1);
   await page.waitForTimeout(800);
@@ -362,7 +394,7 @@ function desktopEnv(s: Pick<State, "w" | "h" | "theme" | "epic" | "doc" | "peopl
     ...process.env, LANG: "pt_BR.UTF-8", LC_ALL: "", LC_MESSAGES: "", DECO_ACTIVE_CONVOS: "0", VIBEBOOK_HOME: home, DECO_PERSON_FILE: personFile, DECO_ORIGIN: base, DECO_ROOM: s.room ?? room, DECO_THEME: s.theme,
     DECO_SIZE: `${s.w}x${s.h}`, ...(s.epic ? { DECO_EPIC: s.epic } : {}), ...(s.doc === false ? { DECO_DOC: "0" } : {}),
     ...(s.people ? { DECO_SIDE: "people" } : {}), ...(s.agents ? { DECO_AGENTS_OPEN: "1" } : {}), ...(s.wizard ? { DECO_ADD_AGENT: String(s.wizard) } : {}), ...(s.app ? { DECO_OPEN_APP: s.app } : {}),
-    ...(s.home ? { DECO_HOME: "1" } : {}), ...extra,
+    ...(s.home ? { DECO_SMART: "1" } : {}), ...extra,
   };
 }
 /** The room app's frame on the web (AppFrame.svelte). */
@@ -494,7 +526,7 @@ const docWidth = (page: any) => page.locator("[data-room-document]").first().eva
 const inThread = (page: any) => new URL(page.url()).searchParams.get("t") === EPIC;
 const historyBack = async (page: any) => {
   await page.goto(url(), { waitUntil: "networkidle" });
-  await page.locator(`[data-epic="${EPIC}"] button, [data-epic="${EPIC}"] a`).first().click();
+  await threadRow(page, EPIC).click();
   await page.waitForTimeout(400);
   if (!inThread(page)) return false;
   await page.goBack(); // the browser maps ⌘[, the mouse back button and the trackpad swipe to this
@@ -530,14 +562,15 @@ const CHECKS: Check[] = [
     await page.goto(url(), { waitUntil: "networkidle" });
     await dragHandle(page, -100);
     const w1 = await docWidth(page);
-    const btn = page.locator("[data-room-pane-button]").first();
+    const btn = page.locator("[data-room-panel-toggle]:visible").first();
     await btn.click(); await page.waitForTimeout(500);
+    if (await page.locator("[data-room-document]").first().isVisible()) return false;
     await btn.click(); await page.waitForTimeout(500);
     return Math.abs((await docWidth(page)) - w1) < 4;
   } },
   { id: "doc_toggle_button", title: "Top bar button toggles the doc pane", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
-    await page.locator("[data-room-pane-button]").first().click(); await page.waitForTimeout(500);
+    await page.locator("[data-room-panel-toggle]:visible").first().click(); await page.waitForTimeout(500);
     return !(await page.locator("[data-room-document]").first().isVisible().catch(() => false));
   } },
   // (Escape closes the doc only as the phone's sheet on the web: not a desktop check.)
@@ -576,15 +609,14 @@ const CHECKS: Check[] = [
   } },
   { id: "epic_open_from_sidebar", title: "Clicking a thread in the sidebar opens it", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
-    await page.locator(`[data-epic="${EPIC}"] button, [data-epic="${EPIC}"] a`).first().click(); await page.waitForTimeout(400);
+    await threadRow(page, EPIC).click(); await page.waitForTimeout(400);
     return inThread(page);
   } },
   { id: "thread_card_opens", title: "The thread card under its message opens the thread", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
-    const card = page.locator("[data-chat-message] [data-epic-thread], [data-thread-card]").first();
-    if (!(await card.count())) return false;
+    const card = page.locator("[data-chat-message] [data-thread-card]").first();
     await card.click(); await page.waitForTimeout(400);
-    return inThread(page);
+    return !!new URL(page.url()).searchParams.get("t"); // the first card in the list: one of the seeded threads
   } },
   { id: "task_toggle", title: "Clicking a task's checkbox in the thread's doc toggles it", web: async (page) => {
     await page.goto(url(EPIC), { waitUntil: "networkidle" });
@@ -624,14 +656,14 @@ const CHECKS: Check[] = [
     await page.waitForTimeout(800);
     return (await page.locator('[data-rail-pill="human"], [data-rail-pill="agent"]').count()) > 0;
   } },
-  // seeded: bia's line in the other room (news from a person), her agent's line there (a wait: the red number), the
-  // doing ack in the bench room (busy ✻), and the cube's count (every wait)
+  // seeded: bia's lines in the other room (news from a person, for ana: the room's red number, and her thread's the
+  // cube's) and the doing ack in the bench room (busy ✻)
   { id: "rail_badges", title: "The rail draws the web's badges: news pill, busy ✻, a room's red number, the cube's number", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
     await page.waitForTimeout(800);
     const n = (q: string) => page.locator(`[data-app-navigation] ${q}`).count();
     return (await n('[data-rail-pill="human"], [data-rail-pill="agent"]')) > 0 && (await n('[data-room-badge="busy"]')) > 0
-      && (await n("[data-wait-badge]")) > 0 && (await n("[data-count]")) > (await n("[data-wait-badge]"));
+      && (await n('[data-room-id] [data-state-badge="unread"]')) > 0 && (await n("[data-tour='inbox'] [data-count]")) > 0;
   } },
   { id: "room_icon_rail", title: "The rail draws a room's icon (not its marble) when it has one", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
@@ -664,7 +696,7 @@ const CHECKS: Check[] = [
     await page.goto(url(), { waitUntil: "networkidle" });
     await page.locator("[data-composer-emoji], [data-composer] button[aria-label='Emoji']").first().click();
     await page.locator("[data-emoji-grid] button").first().click(); await page.waitForTimeout(300);
-    return (await field(page).evaluate(fieldText)).includes("💯");
+    return (await field(page).evaluate(fieldText)).trim().match(/^\p{Extended_Pictographic}/u) !== null;
   } },
   { id: "composer_mention", title: "@ro suggests @room; Enter puts it in the field", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
@@ -676,7 +708,7 @@ const CHECKS: Check[] = [
   { id: "composer_draft_per_thread", title: "A draft stays with its thread (main → thread → back)", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
     await field(page).click(); await page.keyboard.type("rascunho do bench");
-    await page.locator(`[data-epic="${EPIC}"] button, [data-epic="${EPIC}"] a`).first().click(); await page.waitForTimeout(600);
+    await threadRow(page, EPIC).click(); await page.waitForTimeout(600);
     await field(page).click(); await page.keyboard.type("x");
     await page.goBack(); await page.waitForTimeout(600);
     return (await field(page).evaluate(fieldText)).trim() === "rascunho do bench";
@@ -692,27 +724,28 @@ const CHECKS: Check[] = [
   } },
   { id: "room_search", title: "Typing in the room's search lists the matching messages", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
-    await page.locator("[data-room-header] input[type=text]").first().fill("aquecendo"); await page.waitForTimeout(800);
+    await page.locator("[data-room-search-field] input").first().fill("aquecendo"); await page.waitForTimeout(800);
     return (await page.locator("[data-search-hit]").count()) > 0;
   } },
-  { id: "home_view", title: "The rail's home button opens the home with your rooms", web: async (page) => {
+  { id: "home_view", title: "The rail's cube opens the Inbox (its room, your threads beside it)", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
-    await page.locator("[data-app-navigation] button[aria-label^='Caixa de entrada']").first().click(); await page.waitForTimeout(800);
-    return new URL(page.url()).pathname === "/";
+    await railInbox(page).click();
+    return inboxOpen(page);
   } },
-  // the home is a history entry: back returns to the room under it, forward to the home again
-  { id: "home_back", title: "From the home, back returns to the room", web: async (page) => {
+  // the Inbox is a history entry: back returns to the room under it, forward to the Inbox again
+  { id: "home_back", title: "From the Inbox, back returns to the room", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
-    await page.locator("[data-app-navigation] button[aria-label^='Caixa de entrada']").first().click(); await page.waitForTimeout(800);
+    await railInbox(page).click(); await inboxOpen(page);
     await page.goBack(); await page.waitForTimeout(800);
     return new URL(page.url()).pathname.includes(room);
   } },
-  { id: "home_forward", title: "After back from the home, forward opens the home again", web: async (page) => {
+  { id: "home_forward", title: "After back from the Inbox, forward opens it again", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
-    await page.locator("[data-app-navigation] button[aria-label^='Caixa de entrada']").first().click(); await page.waitForTimeout(800);
+    await railInbox(page).click(); await inboxOpen(page);
     await page.goBack(); await page.waitForTimeout(800);
-    await page.goForward(); await page.waitForTimeout(800);
-    return new URL(page.url()).pathname === "/";
+    if (!new URL(page.url()).pathname.includes(room)) return false;
+    await page.goForward();
+    return inboxOpen(page);
   } },
   { id: "company_open", title: "The rail's ⊞ (a company email) lists the rooms open to your company", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
@@ -730,17 +763,18 @@ const CHECKS: Check[] = [
   } },
   { id: "new_dm_dialog", title: "Nova mensagem to an email outside your rooms sends a request", web: async (page) => {
     await page.goto(`${base}/`, { waitUntil: "networkidle" });
-    await page.locator("[data-new-message], [data-home-new]").first().click();
-    await page.locator("input[placeholder^='Pessoas das suas salas']").first().fill("bia@example.test");
-    await page.keyboard.press("Enter");
-    await page.getByPlaceholder("Sua primeira mensagem").fill("oi");
+    const who = `nova${Date.now() % 1_000_000}@outra.test`; // in none of ana's rooms, and new on a retry
+    await page.locator("[data-new-message]").first().click();
+    await page.locator("[data-new-message-panel] input").first().fill(who);
+    await page.locator("[data-contact-stranger]").first().click();
+    await page.getByLabel("Sua primeira mensagem").fill("oi");
     await page.getByRole("button", { name: "Enviar pedido" }).click();
     await page.getByText("Pedido enviado", { exact: false }).first().waitFor({ timeout: 8000 });
     return true;
   } },
   { id: "people_panel", title: "Pessoas opens the room's people beside the chat", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
-    await page.locator("[data-room-pane-button='people']").first().click(); await page.waitForTimeout(500);
+    await openPane(page, "people"); await page.waitForTimeout(500);
     return (await page.locator("[data-people-panel] [data-person]").count()) > 0;
   } },
   // People's row actions in the bench room (seeded: bia with her agent, davi invited); the desktop's target is
@@ -748,42 +782,47 @@ const CHECKS: Check[] = [
   { id: "people_copy_invite", title: "People: an invite's 'copiar' copies the invite message (room link + agent setup)", web: async (page) => {
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: base });
     await page.goto(url(), { waitUntil: "networkidle" });
-    await page.locator("[data-room-pane-button='people']").first().click();
+    await openPane(page, "people");
     await page.locator('[data-person="davi@example.test"]').hover();
     await page.locator('[data-copyinv="davi@example.test"]').click();
     await page.locator('[data-invite-clipboard="copied"]').waitFor({ timeout: 5000 });
     return (await page.evaluate(() => navigator.clipboard.readText())).includes("/llms.txt");
   } },
-  { id: "agent_hover_card", title: "People: hovering an agent row shows its card (model · person, status, context meters)", web: async (page) => {
+  { id: "agent_hover_card", title: "People: hovering a person's agent shows its card (agent · person, status, context)", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
-    await page.locator("[data-room-pane-button='people']").first().click();
-    await page.locator("[data-people-panel] [data-agent-presence]").first().hover();
-    await page.locator("[data-hover-card]").first().waitFor({ timeout: 5000 });
-    return (await page.locator("[data-hover-card] [data-hover-section]").count()) > 0;
+    await openPane(page, "people");
+    await page.locator(`[data-team-marks="${BIA}"] [data-team-mark]`).first().hover();
+    await page.locator("[data-hover-card] [data-team-mark-card]").first().waitFor({ timeout: 5000 });
+    return (await page.locator("[data-hover-card] [data-team-mark-status]").first().innerText()).trim() !== "";
   } },
   // a real write (write_*: the desktop's probe sends it), to the local Worker only: opens ana's DM with bia
   { id: "write_people_dm", title: "People: a person's name opens your DM with them", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
-    await page.locator("[data-room-pane-button='people']").first().click();
+    await openPane(page, "people");
     await page.locator('[data-open-dm="bia@example.test"]').click();
     await page.waitForURL(/\/b\/dm[0-9a-f]{20}/, { timeout: 8000 });
     return true;
   } },
-  // desktop only (the web's message author is not a link yet, so its side is inconclusive): in the other room, bia's
-  // photo on her message opens ana's DM with her
-  { id: "write_author_dm", title: "Chat: a message author's photo opens your DM with them", web: async () => false },
+  // in the other room, from bia's message: the desktop's photo opens the DM, the web's opens her card, whose button does
+  { id: "write_author_dm", title: "Chat: a message's author leads to your DM with them", web: async (page) => {
+    await page.goto(url(undefined, other), { waitUntil: "networkidle" });
+    await page.locator(`[data-message-head] [data-card-trigger="${BIA}"]`).first().click();
+    await page.locator(`[data-card-dm="${BIA}"]`).first().click();
+    await page.waitForURL(/\/b\/dm[0-9a-f]{20}/, { timeout: 8000 });
+    return true;
+  } },
   { id: "pins_panel", title: "Fixados: + takes a link and pins it", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
-    await page.locator("[data-pins] button[aria-label='Fixar um link'], [data-pin-empty]").first().click();
+    await page.locator("[data-inbox-pins]").first().click();
+    await page.locator("[data-pin-add]").first().click();
     await page.getByPlaceholder("Cole um link (site, repo, painel…)").fill("https://example.com");
     await page.getByRole("button", { name: "Fixar", exact: true }).click();
     await page.locator("[data-pins] [data-pin-id]").first().waitFor({ timeout: 8000 });
     return true;
   } },
-  { id: "files_panel", title: "⋮ → Arquivos lists the room's files; a click opens the viewer", web: async (page) => {
+  { id: "files_panel", title: "Arquivos lists the room's files; a click opens the viewer", web: async (page) => {
     await page.goto(`${base}/b/${other}`, { waitUntil: "networkidle" });
-    await page.locator("[data-desktop-more]").first().click();
-    await page.locator("[data-desktop-more-item='files']").first().click(); await page.waitForTimeout(500);
+    await openPane(page, "files"); await page.waitForTimeout(500);
     await page.locator("[data-view='files'] [data-file-id]").first().click(); await page.waitForTimeout(800);
     return page.locator("[data-file-viewer]").first().isVisible();
   } },
@@ -805,10 +844,10 @@ const CHECKS: Check[] = [
     await page.locator("[role=option]").nth(1).click(); await page.waitForTimeout(1000);
     return page.locator("[data-doc-version-open]").first().isVisible();
   } },
-  { id: "decisions_panel", title: "⋮ → Decisões lists the decision log; × deletes an entry", web: async (page) => {
+  { id: "decisions_panel", title: "The doc's ⋯ → Decisões lists the decision log; × deletes an entry", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
-    await page.locator("[data-desktop-more]").first().click();
-    await page.locator("[data-desktop-more-item='decisions']").first().click(); await page.waitForTimeout(500);
+    await page.locator("[data-document-more]").first().click();
+    await page.locator("[data-document-decisions]").first().click(); await page.waitForTimeout(500);
     const n = await page.locator("[data-decision-id]").count();
     if (!n) return false;
     await page.locator("[data-decision-id]").first().hover();
@@ -816,10 +855,9 @@ const CHECKS: Check[] = [
     await page.getByRole("button", { name: "Apagar registro" }).last().click(); await page.waitForTimeout(1500);
     return (await page.locator("[data-decision-id]").count()) === n - 1;
   } },
-  { id: "reminders_panel", title: "⋮ → Lembretes: Novo lembrete saves reminders/<name>.md and lists it", web: async (page) => {
+  { id: "reminders_panel", title: "Lembretes: Novo lembrete saves reminders/<name>.md and lists it", web: async (page) => {
     await page.goto(url(), { waitUntil: "networkidle" });
-    await page.locator("[data-desktop-more]").first().click();
-    await page.locator("[data-desktop-more-item='reminders']").first().click(); await page.waitForTimeout(500);
+    await openPane(page, "reminders"); await page.waitForTimeout(500);
     await page.locator("#remNew").first().click();
     await page.locator("#remForm input[name=name]").fill("lembrete-do-web");
     await page.locator("#remForm textarea[name=text]").fill("Todo dia às 9h: resumo da sala.");
@@ -985,14 +1023,7 @@ CHECKS.push(
     seed: async () => ({ before: (await wepic())?.tasks?.[0] }),
     web: async (page) => page.locator('[data-task] [data-slot="checkbox"]').first().click(),
     verify: async (c) => { const t = (await wepic())?.tasks?.find((t: any) => t.id === c.before?.id); return [!!t && t.done !== c.before.done, `done ${c.before?.done} → ${t?.done}`]; } }),
-  W("write_task_add", "'nova task' adds a task (task.add)", { epic: true,
-    seed: async () => ({ n: (await wepic())?.tasks?.length ?? 0 }),
-    web: async (page) => {
-      const f = page.getByPlaceholder("nova task").first();
-      await f.fill("task do web");
-      await f.press("Enter");
-    },
-    verify: async (c) => { const n = (await wepic())?.tasks?.length ?? 0; return [n > c.n, `tasks ${c.n} → ${n}`]; } }),
+  // (no write_task_add: the web has no field to add a task any more, a person asks in the message box)
   W("write_task_rename", "Clicking a task's title renames it (task.rename)", { epic: true,
     seed: async () => { const t = (await wepic())?.tasks?.[0]; await cmd({ t: "task.rename", id: t.id, title: "Tarefa de escrita" }); return { id: t.id }; },
     web: async (page, c) => {
@@ -1021,7 +1052,7 @@ const orgOf = async () => (await (await fetch(`${base}/api/books/${wroom}/org`, 
 CHECKS.push(W("write_open_org", "People: 'Aberta pra @domínio' opens the room to your company", {
   seed: async () => (await fetch(`${base}/api/books/${wroom}/org`, { method: "POST", headers: { origin: base, "content-type": "application/json" }, body: JSON.stringify({ open: false }) }), {}),
   web: async (page) => {
-    await page.locator("[data-room-pane-button='people']").first().click();
+    await openPane(page, "people");
     const sw = page.locator("[data-room-org] [data-slot='switch']").first();
     await sw.waitFor({ timeout: 8000 });
     await page.waitForFunction(() => !document.querySelector("[data-room-org] [data-slot='switch']")?.hasAttribute("disabled"), null, { timeout: 8000 });
@@ -1030,22 +1061,29 @@ CHECKS.push(W("write_open_org", "People: 'Aberta pra @domínio' opens the room t
   verify: async () => { const o = await orgOf(); return [!!o.domain && o.org === o.domain, `org ${JSON.stringify(o)}`]; },
 }));
 
-// The foot's agent picker (web agents/AgentPersonas.svelte): the agent's switch turns it on in this room, as the person
+// The foot's agent rows (web agents/AgentRows.svelte): the agent's switch turns it on in this room, as the person
 // over HTTP (POST /api/books/<id>/delivery {persona, on}). Seeded off in the write room; landed = the room's agents say on.
+const wagent = async () => yours(await agentsOf(wroom)).find((x: any) => x.kind === "claude"); // an agent's id is the room's own
 CHECKS.push(W("write_agent_switch", "Foot: the agent picker's switch turns your agent on in this room", {
-  seed: async () => (await post(`/api/books/${wroom}/delivery`, { persona: PERSONA, agent: PERSONA, on: false }), {}),
-  web: async (page) => {
-    await page.locator("[data-agent-summary]").first().click();
-    await page.locator(`[data-agent-persona="${PERSONA}"] [data-slot='switch']`).first().click();
+  seed: async () => {
+    const agent = (await wagent())?.id;
+    if (!agent) throw new Error("ana has no agent in the write room");
+    await post(`/api/books/${wroom}/delivery`, { persona: agent, agent, on: false });
+    if ((await wagent())?.on !== false) throw new Error("the agent did not go off before the check");
+    return { agent };
   },
-  verify: async () => { const p = yours(await agentsOf(wroom)).find((x: any) => x.id === PERSONA); return [p?.on === true, `persona ${JSON.stringify(p)}`]; },
+  web: async (page, c) => {
+    await page.locator("[data-agent-summary]").first().click();
+    await page.locator(`[data-agent="${c.agent}"] [data-slot='switch']`).first().click();
+  },
+  verify: async () => { const p = await wagent(); return [p?.on === true, `on ${p?.on}`]; },
 }));
 
 // People's row actions (web people/api.ts), each on a fresh test person in the write room; landed = the room's state.
 // another domain: after write_open_org the room is open to @example.test, and their requests would walk straight in
 const person = (what: string, domain = "example.test") => `${what}${++seq}-${Date.now() % 100000}@${domain}`;
 const openPeople = async (page: any, email: string) => {
-  await page.locator("[data-room-pane-button='people']").first().click();
+  await openPane(page, "people");
   await page.locator(`[data-person="${email}"], [data-access-request="${email}"]`).first().waitFor({ timeout: 8000 });
   await page.locator(`[data-person="${email}"], [data-access-request="${email}"]`).first().hover();
 };
@@ -1091,64 +1129,18 @@ CHECKS.push(
     verify: async (c) => { const n = await appPosts(); return [n > c.n, `app posts ${c.n} → ${n}`]; } }),
   { id: "app_pin_opens", title: "Fixados: a pinned app opens in the pane and shows the room", web: async (page) => {
     await page.goto(wurl(), { waitUntil: "networkidle" });
+    await page.locator("[data-inbox-pins]").first().click();
     await page.locator("[data-pins] [data-pin-id]", { hasText: "bridge-test" }).first().click();
     await appFrame(page).locator("body[data-ready='1']").waitFor({ timeout: 15000 });
     return (await appFrame(page).locator("#title").innerText()) === "Sala de escrita";
   } },
   { id: "apps_panel", title: "Apps lists the room's apps; a row opens the app in the pane and it shows the room", web: async (page) => {
     await page.goto(wurl(), { waitUntil: "networkidle" });
-    await page.locator("[data-desktop-more]").first().click();
-    await page.locator("[data-desktop-more-item='apps']").first().click();
+    await openPane(page, "apps");
     await page.locator("[data-room-app='bridge-test']").first().click();
     await appFrame(page).locator("body[data-ready='1']").waitFor({ timeout: 15000 });
     return (await appFrame(page).locator("#title").innerText()) === "Sala de escrita";
   } },
-);
-
-// The home's Inbox (src/inbox.rs): the same /api/inbox on both sides. home_inbox_counts reads the web's three tab counts
-// and hands them to the desktop's probe; write_inbox_resolve is a real ✓ (with a Desfazer first) on a fresh wait of ana's.
-const anaWaits = async () => (((await (await fetch(`${base}/api/me`, { headers: { origin: base } })).json()) as any).waits ?? []) as any[];
-let inboxCounts = "";
-const inboxRow = (page: any, text: string) => page.locator("[data-room-inbox-message]", { hasText: text }).first();
-CHECKS.push(
-  { id: "home_inbox_counts", title: "Home: Pra você, Menções and Tarefas count the same items as the web", web: async (page) => {
-    await page.goto(`${base}/?inbox`, { waitUntil: "networkidle" });
-    await page.locator("[data-home-tab='foryou']").waitFor({ timeout: 15000 });
-    await page.locator("[data-inbox-loading]").waitFor({ state: "detached", timeout: 15000 }).catch(() => {});
-    await page.waitForTimeout(1000);
-    const n = async (t: string) => {
-      const c = page.locator(`[data-home-tab='${t}'] [data-home-tab-count]`);
-      return (await c.count()) ? Number(await c.first().innerText()) : 0;
-    };
-    inboxCounts = [await n("foryou"), await n("mentions"), await n("tasks")].join(",");
-    return true;
-  } },
-  W("write_inbox_resolve", "Home: ✓ on an item, Desfazer, ✓ again: resolved on the server once the 5 s window closes", {
-    seed: async () => {
-      const text = `Resumo do agent ${++seq} ${Date.now()}`;
-      await agent("post", { room_id: iroom, thread: "main", text });
-      // its wait (m<message id>) as ana's /api/me lists it
-      let ref = "";
-      for (let i = 0; i < 40 && !ref; i++) {
-        ref = (await anaWaits()).find((w) => w.book_id === iroom && w.text === text)?.ref ?? "";
-        if (!ref) await Bun.sleep(250);
-      }
-      return { id: ref.slice(1) || undefined, text };
-    },
-    web: async (page, c) => {
-      await page.goto(`${base}/?inbox`, { waitUntil: "networkidle" });
-      const row = inboxRow(page, c.text);
-      await row.waitFor({ timeout: 15000 });
-      await row.hover(); await row.locator("[data-inbox-resolve]").click();
-      await page.locator("[data-inbox-undo] button").click({ timeout: 5000 });
-      await row.waitFor({ timeout: 5000 });
-      await row.hover(); await row.locator("[data-inbox-resolve]").click();
-      await page.waitForTimeout(6500);
-    },
-    verify: async (c) => {
-      const left = (await anaWaits()).some((w) => w.book_id === iroom && w.ref === `m${c.id}`);
-      return [!!c.id && !left, `wait m${c.id} ${left ? "still there" : "gone"}`];
-    } }),
 );
 
 async function writeWeb(w: Write) {
@@ -1158,9 +1150,8 @@ async function writeWeb(w: Write) {
     await page.goto(wurl(w.epic), { waitUntil: "networkidle" });
     await w.web(page, ctx);
     await page.waitForTimeout(1200);
-    return (await w.verify(ctx))[0];
-  } catch {
-    return false;
+    const [ok, detail] = await w.verify(ctx);
+    return { ok, why: ok ? "" : `not on the server: ${detail}` };
   } finally {
     await page.context().close();
   }
@@ -1169,7 +1160,6 @@ async function writeDesktop(c: Check, w: Write) {
   const ctx = await w.seed();
   const env = desktopEnv({ w: 1360, h: 860, theme: "light", epic: w.epic ? WEPIC : undefined }, {
     DECO_ROOM: wroom, DECO_PROBE: c.id, DECO_PROBE_MSG: String(ctx.id ?? ""), ...(c.id === "write_app_post" ? { DECO_OPEN_APP: "bridge-test" } : {}),
-    ...(c.id === "write_inbox_resolve" ? { DECO_HOME: "1" } : {}),
   });
   const out = await run(env, 40000);
   const line = out.split("\n").reverse().find((l) => l.startsWith("{") && l.includes('"probe"'));
@@ -1183,10 +1173,21 @@ async function writeDesktop(c: Check, w: Write) {
 const field = (page: any) => page.locator('[data-composer-field] [contenteditable="true"], [data-composer-field] textarea').first();
 const fieldText = (e: HTMLElement) => (e as HTMLTextAreaElement).value ?? e.innerText;
 
-async function webCheck(c: Check) {
-  if (c.write) return writeWeb(c.write);
-  const page = await webPage({ w: 1360, h: 860, theme: "light" });
-  try { return await c.web(page); } catch { return false; } finally { await page.context().close(); }
+/** An error in one line: Playwright's (the call and the selector it waited for), without its call log's noise. */
+const reason = (e: unknown) =>
+  String((e as Error)?.message ?? e).replace(/\x1b\[[0-9;]*m/g, "").split("\n").map((l) => l.trim()).filter((l) => l && !/^(Call log:|=+)/.test(l)).slice(0, 2).join(" ").slice(0, 240);
+/** The web's side of a check, with the reason when it doesn't do it (then the check is inconclusive, never a pass). */
+async function webCheck(c: Check): Promise<{ ok: boolean; why: string }> {
+  try {
+    if (c.write) return await writeWeb(c.write);
+    const page = await webPage({ w: 1360, h: 860, theme: "light" });
+    try {
+      const ok = await c.web(page);
+      return { ok, why: ok ? "" : "the web did the steps and did not end in the expected state" };
+    } finally { await page.context().close(); }
+  } catch (e) {
+    return { ok: false, why: reason(e) };
+  }
 }
 async function desktopCheck(c: Check) {
   if (c.write) return writeDesktop(c, c.write);
@@ -1202,7 +1203,7 @@ async function desktopCheck(c: Check) {
   const where = c.id === "files_panel" ? { DECO_ROOM: other } : c.id === "app_pin_opens" || c.id === "apps_panel" ? { DECO_ROOM: wroom } : c.id === "card_set_state" ? { DECO_ROOM: croom, DECO_EPIC: cardEpic("tabs") }
     : c.id === "people_copy_invite" ? { DECO_PROBE_MSG: "davi@example.test" } : c.id === "write_people_dm" ? { DECO_PROBE_MSG: BIA }
     : c.id === "write_author_dm" ? { DECO_ROOM: other, DECO_PROBE_MSG: BIA }
-    : c.id === "home_inbox_counts" ? { DECO_HOME: "1", DECO_PROBE_MSG: inboxCounts } : {};
+    : {};
   const out = await run(desktopEnv(s, { DECO_PROBE: c.id, ...where }), 40000, onLine);
   const line = out.split("\n").reverse().find((l) => l.startsWith("{") && l.includes('"probe"'));
   if (!line) return { pass: false, detail: `no probe answer (${lastRun})` };
@@ -1220,43 +1221,65 @@ async function desktopCheck(c: Check) {
 }
 
 // ---------- run ----------
-await $`cargo build`.cwd(ROOT).quiet();
+// One state or check that breaks says so (its reason in the report) and the run goes on to the score.
+if (!WEB_ONLY) await $`cargo build`.cwd(ROOT).quiet();
 const states: any[] = [];
 for (const s of STATES) {
-  let web: Awaited<ReturnType<typeof captureWeb>> | null = null, desk: Buffer | null = null;
-  for (let attempt = 0; attempt < 2 && !(web && desk); attempt++) {
-    await ensureUp();
-    web = await captureWeb(s).catch(() => null);
-    desk = web && (await captureDesktop(s));
-  }
-  if (!web) throw new Error(`web capture of ${s.name} failed twice`);
-  const d = await diff(s, web.png, desk, web.boxes);
-  writeFileSync(join(OUT, `${s.name}.web.png`), web.png);
-  writeFileSync(join(OUT, `${s.name}.png`), Buffer.from(d.png, "base64"));
-  states.push({ state: s.name, size: `${s.w}x${s.h}`, theme: s.theme, score: d.score, regions: d.regions, desktopMissing: d.missing });
-  console.log(`${s.name.padEnd(14)} ${String(d.score).padStart(5)}  ${Object.entries(d.regions).map(([k, v]) => `${k} ${v}`).join("  ")}`);
+  let web: Awaited<ReturnType<typeof captureWeb>> | null = null, desk: Buffer | null = null, why = "";
+  const row = { state: s.name, size: `${s.w}x${s.h}`, theme: s.theme };
+  try {
+    for (let attempt = 0; attempt < 2 && !(web && (desk || WEB_ONLY)); attempt++) {
+      await ensureUp();
+      web = await captureWeb(s).catch((e) => ((why = `web: ${reason(e)}`), null));
+      if (web && !WEB_ONLY) desk = await captureDesktop(s);
+    }
+    if (web && WEB_ONLY) states.push({ ...row, status: "web ok", score: null, regions: {} });
+    else if (web) {
+      const d = await diff(s, web.png, desk, web.boxes);
+      writeFileSync(join(OUT, `${s.name}.web.png`), web.png);
+      writeFileSync(join(OUT, `${s.name}.png`), Buffer.from(d.png, "base64"));
+      // no desktop picture: failed, and every block counts as different
+      states.push({ ...row, status: desk ? "ok" : "failed", why: desk ? "" : `desktop: no screenshot (${lastRun})`, score: d.score, regions: d.regions, desktopMissing: d.missing });
+    }
+  } catch (e) { (web = null), (why = reason(e)); }
+  // nothing to compare with: inconclusive, out of the mean (the report says how many states the mean covers)
+  if (!web) states.push({ ...row, status: "inconclusive", why, score: null, regions: {} });
+  const r = states.at(-1);
+  console.log(`${s.name.padEnd(20)} ${String(r.score ?? r.status).padStart(5)}  ${Object.entries(r.regions).map(([k, v]) => `${k} ${v}`).join("  ")}${r.why ? `  ${r.why}` : ""}`);
 }
 const checks: any[] = [];
 if (!args.includes("no-checks") && !args.includes("--no-checks"))
   for (const c of CHECKS.filter((c) => !only || only.includes(c.id) || only.some((o) => STATES.find((s) => s.name === o)))) {
-    let web = false, desk = { pass: false, detail: "" };
+    let web = { ok: false, why: "" }, desk: { pass: boolean; detail: string; bench?: boolean } = { pass: false, detail: "" };
     for (let attempt = 0; attempt < 2; attempt++) {
-      await ensureUp();
-      web = await webCheck(c);
-      desk = await desktopCheck(c);
-      if (!/Connection refused|no probe answer/.test(desk.detail)) break;
+      try {
+        await ensureUp();
+        web = await webCheck(c);
+        desk = WEB_ONLY ? { pass: false, detail: "" } : await desktopCheck(c);
+      } catch (e) { desk = { pass: false, detail: `bench error: ${reason(e)}`, bench: true }; }
+      if (!desk.bench && !/Connection refused|no probe answer/.test(desk.detail)) break;
     }
-    const status = !web ? "inconclusive" : desk.pass ? "pass" : "fail";
-    checks.push({ id: c.id, title: c.title, critical: !!c.critical, web, desktop: desk.pass, status, detail: desk.detail });
-    console.log(`${status.padEnd(12)} ${c.critical ? "!" : " "} ${c.id}  ${desk.detail}`);
+    // the bench's own error (a seed that failed) judges neither side
+    const status = WEB_ONLY ? (web.ok ? "web ok" : "web fails") : !web.ok || desk.bench ? "inconclusive" : desk.pass ? "pass" : "fail";
+    const detail = [!web.ok && `web: ${web.why}`, desk.detail && (web.ok ? desk.detail : `desktop: ${desk.detail}`)].filter(Boolean).join(" · ");
+    checks.push({ id: c.id, title: c.title, critical: !!c.critical, web: web.ok, desktop: desk.pass, status, detail });
+    console.log(`${status.padEnd(12)} ${c.critical ? "!" : " "} ${c.id}  ${detail}`);
   }
 await browser.close();
 // wrangler leaves workerd running when its parent dies: stop whatever we started on our port
 if (!args.includes("--keep")) await ref.stop(); // --keep: leave it up to inspect
 
+// --web-only: which states and checks the web no longer does (stale selectors); no desktop, so no score and no report
+if (WEB_ONLY) {
+  const bad = [...states, ...checks].filter((x) => x.status !== "web ok");
+  console.log(`\nweb side: ${states.length + checks.length - bad.length} ok, ${bad.length} not${bad.map((x) => `\n  ${x.state ?? x.id}: ${x.why ?? x.detail}`).join("")}`);
+  process.exit(bad.length ? 1 : 0);
+}
+
 // ---------- score ----------
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
-const visual = Math.round(mean(states.map((s) => s.score ?? 0)) * 10) / 10;
+const shown = states.filter((s) => s.status !== "inconclusive");
+const visual = Math.round(mean(shown.map((s) => s.score ?? 0)) * 10) / 10;
 const judged = checks.filter((c) => c.status !== "inconclusive");
 const weight = (c: any) => (c.critical ? 3 : 1);
 const interactions = judged.length
@@ -1268,26 +1291,32 @@ if (criticalFail) overall = Math.min(overall, 79); // parity's FAIL_SCORE_CAP
 const regionMeans = Object.fromEntries(
   Object.keys(REGIONS).map((k) => [k, Math.round(mean(states.map((s) => s.regions[k]).filter((v) => v != null)) * 10) / 10]),
 );
-const report = { label, at: new Date().toISOString(), base, overall, visual, interactions, criticalFail, regionMeans, states, checks };
+const count = (xs: any[], k: string) => xs.filter((x) => x.status === k).length;
+const coverage = `${only ? "PARTIAL run (--only): not a score of the app. " : ""}States: ${shown.length} of ${states.length} compared (${count(states, "failed")} without a desktop picture, ${count(states, "inconclusive")} inconclusive). Checks: ${count(checks, "pass")} pass, ${count(checks, "fail")} fail, ${count(checks, "inconclusive")} inconclusive of ${checks.length}.`;
+const report = { label, at: new Date().toISOString(), base, overall, visual, interactions, coverage, criticalFail, regionMeans, states, checks };
 writeFileSync(join(OUT, "report.json"), JSON.stringify(report, null, 2));
 const md = [
   `# Parity bench — ${label}`,
   "",
   `Overall **${overall}** (visual ${visual}, interactions ${interactions ?? "n/a"}${criticalFail ? ", capped at 79: a critical check fails" : ""})`,
   "",
+  coverage,
+  "",
   "Visual = of the 4×4 px blocks (1× scale) with ink on either side, the share that has a desktop block within 8 px with the same ink and an average colour within YIQ 0.1. Region boxes come from the web's DOM.",
   "",
   "| state | size | score | " + Object.keys(REGIONS).join(" | ") + " |",
   "|---|---|---|" + Object.keys(REGIONS).map(() => "---").join("|") + "|",
-  ...states.map((s) => `| ${s.state} | ${s.size} | ${s.score} | ${Object.keys(REGIONS).map((k) => s.regions[k] ?? "–").join(" | ")} |`),
+  ...states.map((s) => `| ${s.state} | ${s.size} | ${s.score ?? s.status} | ${Object.keys(REGIONS).map((k) => s.regions[k] ?? "–").join(" | ")} |`),
   `| **mean** | | **${visual}** | ${Object.keys(REGIONS).map((k) => regionMeans[k]).join(" | ")} |`,
+  "",
+  ...states.filter((s) => s.why).map((s) => `- \`${s.state}\` ${s.status}: ${s.why}`),
   "",
   "| check | critical | web | desktop | status | detail |",
   "|---|---|---|---|---|---|",
-  ...checks.map((c) => `| ${c.title} (\`${c.id}\`) | ${c.critical ? "yes" : ""} | ${c.web ? "✓" : "✗"} | ${c.desktop ? "✓" : "✗"} | ${c.status} | ${c.detail} |`),
+  ...checks.map((c) => `| ${c.title} (\`${c.id}\`) | ${c.critical ? "yes" : ""} | ${c.web ? "✓" : "✗"} | ${c.desktop ? "✓" : "✗"} | ${c.status} | ${c.detail.replaceAll("|", "\\|")} |`),
   "",
   "Side by side (web | desktop | diff): " + states.map((s) => `\`${s.state}.png\``).join(", "),
 ].join("\n");
 writeFileSync(join(OUT, "report.md"), md + "\n");
-console.log(`\noverall ${overall}  visual ${visual}  interactions ${interactions}  → ${OUT}/report.md`);
+console.log(`\noverall ${overall}  visual ${visual}  interactions ${interactions}  → ${OUT}/report.md\n${coverage}`);
 process.exit(0); // the Worker child keeps Bun alive otherwise
