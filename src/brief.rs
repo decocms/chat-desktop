@@ -958,7 +958,7 @@ fn hot(ui: &mut egui::Ui, r: Rect, id: egui::Id, p: &Palette) -> egui::Response 
 
 /// A widget at `r` inside a box drawn by hand. `Ui::put` would move the layout's cursor to under `r` (back up into the
 /// box, so what follows the box was drawn over its foot); a child Ui leaves the cursor where the box's allocation put it.
-fn place(ui: &mut egui::Ui, r: Rect, salt: impl std::hash::Hash, widget: impl egui::Widget) -> egui::Response {
+fn place(ui: &mut egui::Ui, r: Rect, salt: impl std::hash::Hash + std::fmt::Debug, widget: impl egui::Widget) -> egui::Response {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("brief_place", salt)));
     child.put(r, widget)
 }
