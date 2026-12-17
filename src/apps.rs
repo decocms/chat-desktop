@@ -288,6 +288,14 @@ impl Drop for Clip {
     }
 }
 
+/// Where WebView2 keeps its profile: `%LOCALAPPDATA%\deco-chat-desktop\webview2`. Without one it goes beside the
+/// exe, and an install under Program Files can't write there: every webview failed with `0x80070005` (Acesso negado).
+/// wry reads the context only while building, and macOS (WKWebView) ignores it.
+#[cfg(not(target_os = "linux"))]
+fn web_context() -> wry::WebContext {
+    wry::WebContext::new(dirs::cache_dir().map(|d| d.join("deco-chat-desktop").join("webview2")))
+}
+
 /// A WKWebView as a subview of eframe's own window (no second window, no browser engine of ours).
 /// HTML loads with a null origin: it can't read deco.chat cookies or call our APIs with a session. The only way out
 /// is the MCP Apps bridge (src/bridge.rs): the page's `parent.postMessage` of JSON-RPC goes to `ipc` as text, and
@@ -295,7 +303,8 @@ impl Drop for Clip {
 /// Windows: WebView2 (the Edge runtime Windows 10/11 ship). Linux: none (`nowebview`).
 #[cfg(not(target_os = "linux"))]
 pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<String>, ctx: egui::Context) -> wry::Result<WebView> {
-    WebViewBuilder::new()
+    let mut web = web_context();
+    WebViewBuilder::new_with_web_context(&mut web)
         .with_html(html)
         .with_bounds(r)
         .with_incognito(true)
@@ -331,7 +340,8 @@ fn file_url() -> String {
 #[cfg(not(target_os = "linux"))]
 pub fn open_file(parent: &impl HasWindowHandle, bytes: Arc<Vec<u8>>, mime: &str, r: Rect, esc: SyncSender<String>, ctx: egui::Context) -> wry::Result<WebView> {
     let mime = mime.to_string();
-    WebViewBuilder::new()
+    let mut web = web_context();
+    WebViewBuilder::new_with_web_context(&mut web)
         .with_custom_protocol(FILE_SCHEME.into(), move |_, _| {
             let res = wry::http::Response::builder().header("Content-Type", mime.as_str());
             // the page reaches no network (no beacon of who opened it, no request into the LAN): only itself and
