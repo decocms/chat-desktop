@@ -503,7 +503,7 @@ In this repo:
   (`approve_rules`, `approveRule.del`). A plan is one job (`Job::Ask(scope)`), a retry repeats its client_id. The foot's
   "2 precisam de você · Abrir Inbox" counts `a` waits in every room and answers nothing. `bench/asks.sh` runs the app
   against the mock (`session-mock.py asks`) and compares every command it sends; never try this on a real account.
-- `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Atual (ao vivo) ⌄" versions, ✎ edit, ⤢ expand, ⋯ room/thread
+- `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Atual (ao vivo) ⌄" versions, ✎ edit (⤢ is the side panel column header's), ⋯ room/thread
   doc and Decisões). Editing is plain Markdown text; it saves as the person by `room.command` (`doc {text, epic}` 400 ms after the
   last key, then `doc.get`), the web's plain-text path. A change from elsewhere over unsent edits is a conflict banner
   (Usar o atual / Manter o meu). Versions: `doc.versions` / `doc.version`; an old one opens read-only with Restaurar.
@@ -735,15 +735,35 @@ In this repo:
   plus the desktop's "Pedir acesso no navegador"; both have "suas salas" (the home).
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): a room's main thread shows no name (web `mainNoName`: the room's name is in the sidebar's top row); a thread
   ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill, 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
-  Doc (d/n) and Equipe ("Team") as the web's tab buttons (`tab_button`: 32 pt, rounded-full, accent on hover, card + edge
-  shadow while open), then Arquivos, Apps, Lembretes the same way (`bar_buttons`; no Fixados: Rafael, Dec 2026, the
-  sidebar has it; no Decisões: the doc bar's ⋯). They show what fits (Gui, Dec 2026), measured each frame (each label's
-  galley + icon + padding, the status pill's text, the call controls, the Browser tab) against the bar less the
-  title's minimum (`TITLE_MIN` 160) and its pieces: all labelled, else all icons at once (calmer than half labelled;
-  icon-only ones get their label as tooltip), else icons from the left and the rest in one trailing ⋯ (hit `bar_more`,
-  rows icon + label, the open pane marked). `fit_bar` is the pure part, unit-tested. The right side is laid out first;
-  the title takes what is left. Tooltips follow the web: a button that shows its text has none; an icon
-  button's is its label; no delay except the inbox rows (400 ms).
+  then the room's search ("Buscar em <sala>", the DM's field `convo_search_field` 104 pt wider, the same Search pane;
+  a DM's stays at the bar's end), the browser tab (while the agent browser is open), the call and a file's chip. No row
+  of pane buttons (Rafael, Dec 2026; web counterpart decocms/chat feat/room-side-panel). While the side panel is open
+  the bar ends at its column's left border; while it is closed ◫ (layout-right, hit `doc_toggle`, "Abrir painel", ⌥⌘B
+  in its tooltip) is at the bar's end.
+- Room side panel (main.rs `side_card`, `column_header`, `Pane`, `PaneSet`, `pane_chips`, `close_chip`, `open_chip`):
+  the panel is a full-height column (Rafael, Dec 2026), from the card's top to its bottom, with a left border the whole
+  height. Its header (52, aligned with the room's top bar, a hairline under it) has the open panes as chips on the
+  left, `[Doc ×] [Equipe ×] [+]` (the one on screen on `accent`, the others plain, accent on hover), and on the right
+  ⤢ (the doc's expand: the only one, the doc's own bar has none; a file and an app keep theirs) and ◫ ("Fechar
+  painel"). The pane's own header (the doc's title, ✎, ⋯) is under it. A chip's click shows its pane; its × closes only
+  that chip (the one on screen gives way to its left neighbour, else the first; the last one closes the panel). + lists
+  the panes not yet chips; a pick adds that one and shows it. With no pane open, a card on the chat's right
+  (`SIDE_CARD_W` 184) has a muted heading "Abrir nesta sala" ("Open in this room") and every pane, icon + label: Doc
+  (d/n), Equipe, Arquivos, Apps, Lembretes (`PaneSet`: a DM or a group has no Doc and no Equipe, the Inbox no Equipe).
+  A row opens its pane and makes the chips that pane, then Equipe (`opened_from_card`). The chips stay in memory while
+  you switch rooms. When the chat would get narrower than `CHAT_MIN` the card is not drawn (◫ still opens the panel).
+  Obvious before clean (decocms/chat rule 14): Doc and Equipe are always visible on the card or as chips, never only
+  inside a menu. A row and its chip share a hit (`doc_button`, `people_button`, `files_button`, `apps_button`,
+  `reminders_button`; the × `<hit>_close`, + `panel_add`, its rows `add_<hit>`, ⤢ `doc_expand`). Screenshots:
+  `DECO_DOC=0` (the card), `DECO_PANEL_ADD=1` (+ held open), `DECO_SIDE=people` (Equipe on screen, chips Doc and
+  Equipe), `DECO_EXPAND=1` (the doc expanded), `DECO_OPEN_FILE=<file id>` (a room file beside the chat). A file open
+  beside the chat is a chip too (its name, on screen; its × goes back to the last pane chip, else closes the panel), and
+  the column's ⤢ is its full screen and an app's (`nav.full`), the doc's expand otherwise: the file viewer's and the
+  app's own bars have no ⤢ and the file viewer no ×. The header stays over a file or an app in full screen (its ⤢ and
+  Esc come back). Equipe at a wide column, a question for the team: `DECO_TEAM_WIDE=a` snaps the column to 360 while
+  Equipe is on screen (the doc's width comes back with Doc), `b` keeps the width and draws people as cards in a grid
+  (`people.rs` `people_cards`, `grid_columns`: two or more columns of 200+) with your agents under them; unset, the
+  column is at most 330 while Equipe is on screen. Tests: `the_open_panes_are_chips`, `closing_a_chip`, `the_side_card_lists_every_pane`.
 - Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
   não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from
   `/api/books/<id>/agents` `callable`), then you (photo, full name from /api/me, Online / Reconectando… / Offline).
