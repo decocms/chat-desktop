@@ -423,8 +423,9 @@ In this repo:
   `src/jobs.rs`: their background work (one thread per user action). Writes go as the person (`person::with`).
 - `src/people.rs`: the right pane's Equipe ("Team"; the web's People pane renamed, decocms/chat#1089) as the web's
   member list (PeoplePanel `members`, 330 pt max). You are first in Online; under your name, your agents with their
-  switches, remove and "Conectar agent" (agents.rs `picker_body` with `team`: the foot's list without its title); the
-  other people's agents are read-only. Then: a
+  switches, remove and "Conectar agent" (agents.rs `picker_body` with `team`: the foot's list without its title, plus
+  each agent's usage as the others' rows show it: · N%, the context bar and the hover card, matched by @name from
+  `people::agent_rows`); the other people's agents are read-only. Then: a
   card with "Convidar pessoas" (→ email field, `POST /api/books/<id>/members`) and "Aberta pra @<domain>" (a switch;
   `GET`/`POST /api/books/<id>/org {open}` as the person over HTTP, as the web does: not a socket command; the row shows
   when the GET gives a `domain`, never in a DM), then Online — N / Offline — N (dimmed) / Convidados — N (state

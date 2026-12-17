@@ -300,20 +300,25 @@ impl App {
             if !team {
                 title(ui, tr("Seus agents nesta sala"));
             }
+            // In Equipe your rows carry the usage the others' rows show (context · N %, its bar, the hover card).
+            let usage = if team { crate::people::agent_rows(v, me, me) } else { vec![] };
             for (i, row) in rows(v, me).iter().enumerate() {
-                let (r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
+                let u = usage.iter().find(|a| a.name.as_deref() == Some(row.name.as_str()));
+                let ctx = u.and_then(|a| a.ctx);
+                let (r, _) = ui.allocate_exact_size(vec2(w, if ctx.is_some() { 50.0 } else { 44.0 }), Sense::hover());
+                let cy = r.top() + 22.0;
                 let hot = ui.rect_contains_pointer(r);
                 if hot {
                     ui.painter().rect_filled(r, radius::MD, p.accent);
                 }
-                let tile = Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), Vec2::splat(32.0));
+                let tile = Rect::from_center_size(pos2(r.left() + 24.0, cy), Vec2::splat(32.0));
                 logo(ui.painter(), tile, &row.kind, !row.on, p);
                 let c = if row.on && row.listening { p.brand } else if row.online && row.mine { p.warning } else { p.muted_fg };
                 dot(ui.painter(), tile, c, p);
-                let sw = Rect::from_min_size(pos2(r.right() - 4.0 - 32.0, r.center().y - 9.0), vec2(32.0, 18.0));
+                let sw = Rect::from_min_size(pos2(r.right() - 4.0 - 32.0, cy - 9.0), vec2(32.0, 18.0));
                 let fg = if row.on { p.foreground } else { p.muted_fg };
                 // The trash (AgentRows.svelte): on the row's hover, left of its switch; every agent of yours here.
-                let trash = Rect::from_center_size(pos2(sw.left() - 18.0, r.center().y), Vec2::splat(24.0));
+                let trash = Rect::from_center_size(pos2(sw.left() - 18.0, cy), Vec2::splat(24.0));
                 let removable = hot && writes && row.mine;
                 let right = if removable { trash.left() - 4.0 } else { sw.left() - 8.0 };
                 if removable {
@@ -324,7 +329,17 @@ impl App {
                         removed = Some(row.id.clone());
                     }
                 }
-                two_lines(ui, tile.right() + 10.0, r.center().y, right, &format!("@{}", row.name), &row.line, fg, p.muted_fg);
+                let line = match ctx {
+                    Some(n) => format!("{} · {n}%", row.line),
+                    None => row.line.clone(),
+                };
+                two_lines(ui, tile.right() + 10.0, cy, right, &format!("@{}", row.name), &line, fg, p.muted_fg);
+                if let Some(n) = ctx {
+                    crate::people::meter(ui.painter(), Rect::from_min_max(pos2(tile.right() + 10.0, r.bottom() - 7.0), pos2(sw.right(), r.bottom() - 3.0)), n, p);
+                }
+                if let (Some(a), true) = (u, hot) {
+                    self.agent_card(ui.ctx(), r, a, tr("você"), p);
+                }
                 crate::people::switch(ui.painter(), sw, row.on, writes, p);
                 let b = ui.interact(sw, egui::Id::new(("agent_switch", &row.id)), if writes { Sense::click() } else { Sense::hover() });
                 if i == 0 {

@@ -87,6 +87,14 @@ fn weekday(n: usize) -> &'static str {
     (if crate::i18n::english() { en } else { pt })[(n.clamp(1, 7)) - 1]
 }
 
+/// A usage meter `n` % full: green, yellow from 60 %, red from 80 % (the runner compacts a free Claude at 75 %).
+pub(crate) fn meter(painter: &egui::Painter, bar: Rect, n: u8, p: &Palette) {
+    let tone = if n >= 80 { p.bad } else if n >= 60 { p.series[3] } else { p.brand };
+    let r = bar.height() / 2.0;
+    painter.rect_filled(bar, r, p.muted);
+    painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * n as f32 / 100.0, bar.height())), r, tone);
+}
+
 /// The web's inviteMessage: the room link and the agent setup, to paste in WhatsApp.
 pub fn invite_message(title: &str, room: &str, email: &str, origin: &str) -> String {
     let url = format!("{origin}/b/{room}");
@@ -555,11 +563,7 @@ impl App {
             painter.galley(b.center() - g.size() / 2.0, g, p.foreground);
         }
         if let Some(n) = a.ctx {
-            // green, yellow from 60 %, red from 80 % (the runner compacts a free Claude at 75 %)
-            let tone = if n >= 80 { p.bad } else if n >= 60 { p.series[3] } else { p.brand };
-            let bar = Rect::from_min_max(pos2(left, r.bottom() - 8.0), pos2(r.right() - 8.0, r.bottom() - 4.0));
-            painter.rect_filled(bar, 2.0, p.muted);
-            painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * n as f32 / 100.0, bar.height())), 2.0, tone);
+            meter(painter, Rect::from_min_max(pos2(left, r.bottom() - 8.0), pos2(r.right() - 8.0, r.bottom() - 4.0)), n, p);
         }
         self.hits.entry("agent_presence".into()).or_insert(r);
         if ui.rect_contains_pointer(r) {
@@ -570,7 +574,7 @@ impl App {
     /// The web's hover card on an agent row (HoverCard, w-64, beside the row: on the left here, the pane being at the
     /// window's right edge where the web's popover flips too): model · person, repo · status, then context and the
     /// plan's limits as meters.
-    fn agent_card(&mut self, ctx: &egui::Context, row: Rect, a: &AgentRow, person: &str, p: &Palette) {
+    pub(crate) fn agent_card(&mut self, ctx: &egui::Context, row: Rect, a: &AgentRow, person: &str, p: &Palette) {
         let model = match &a.who {
             Some(who) => pretty_model(who),
             None => format!("@{}", a.name.as_deref().unwrap_or("agent")),
@@ -606,9 +610,7 @@ impl App {
                     });
                     ui.add_space(2.0);
                     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
-                    let tone = if *pct >= 80 { p.bad } else if *pct >= 60 { p.series[3] } else { p.brand };
-                    ui.painter().rect_filled(bar, 3.0, p.muted);
-                    ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * *pct as f32 / 100.0, bar.height())), 3.0, tone);
+                    meter(ui.painter(), bar, *pct, p);
                 }
             });
         });
@@ -653,6 +655,10 @@ mod tests {
         let ana = agent_rows(&data, "ana@x.test", "ana@x.test");
         assert_eq!(ana.len(), 1);
         assert_eq!((ana[0].name.as_deref(), ana[0].who.as_deref()), (Some("claude"), Some("codex")));
+        // your own usage (Equipe's rows of yours, agents.rs picker_body): the callable row's context
+        let mut data = data;
+        data["callable"][0]["context"] = json!({"tokens": 194000, "window": 1000000});
+        assert_eq!(agent_rows(&data, "ana@x.test", "ana@x.test")[0].ctx, Some(19));
     }
 
     #[test]
