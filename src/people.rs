@@ -185,6 +185,30 @@ pub(crate) fn switch(painter: &egui::Painter, r: Rect, on: bool, enabled: bool, 
     painter.circle_filled(pos2(x, r.center().y), 7.0, fade(p.background));
 }
 
+/// A line under the access card: a refusal is red, a write that went through (the DM request's "Pedido enviado…")
+/// is a plain muted line, never the error color. A sent invite says so in the web's pill at the window's foot
+/// (invite_dialog.rs `sent_notice`), not here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Ok,
+    Bad,
+}
+
+/// The tone of `nav.notice`, from the write it answers (`nav.wrote`): ok only when that write had no error.
+pub fn notice_tone(wrote: Option<&(&'static str, Option<String>)>) -> Tone {
+    match wrote {
+        Some((_, None)) => Tone::Ok,
+        _ => Tone::Bad,
+    }
+}
+
+pub fn tone_color(t: Tone, p: &Palette) -> Color32 {
+    match t {
+        Tone::Ok => p.muted_fg,
+        Tone::Bad => p.bad,
+    }
+}
+
 /// The bench's `write_open_org`: the switch was clicked and the server answered that the room is open to the domain.
 pub fn org_verdict(nav: &crate::panels::Nav, waited: bool) -> Option<(bool, String)> {
     let sent = nav.swallowed.as_deref().is_some_and(|s| s.starts_with("org "));
@@ -317,34 +341,15 @@ impl App {
         let card = Rect::from_min_size(ui.cursor().min, vec2(w, 40.0 * rows as f32));
         ui.painter().rect(card, 12.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
         let (r0, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
-        if self.nav.inviting {
-            let mut email = std::mem::take(&mut self.nav.invite);
-            let mut fui = ui.new_child(egui::UiBuilder::new().max_rect(r0.shrink2(vec2(6.0, 4.0))));
-            let r = fui.add(egui::TextEdit::singleline(&mut email).id(egui::Id::new("invite_email")).hint_text(tr("convidar por email")).frame(egui::Frame::NONE).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(6, 6)).font(ds::body(ds::weight::REGULAR)));
-            self.hits.insert("invite_field".into(), r0);
-            if !r.has_focus() && email.is_empty() && !r.lost_focus() {
-                r.request_focus();
-            }
-            let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-            if esc {
-                self.nav.inviting = false;
-                email.clear();
-            } else if r.lost_focus() && enter && email.contains('@') && !self.nav.busy {
-                let who = email.trim().to_lowercase();
-                let room = id.clone();
-                self.person_write("invite", who.clone(), move |pe| pe.api_post(&format!("/api/books/{room}/members"), json!({"email": who})));
-            }
-            self.nav.invite = email;
-        } else {
-            if resp.hovered() {
-                ui.painter().rect_filled(r0.shrink(1.0), egui::CornerRadius { nw: 11, ne: 11, sw: if rows == 1 { 11 } else { 0 }, se: if rows == 1 { 11 } else { 0 } }, p.accent);
-            }
-            icons::paint(ui.painter(), Rect::from_center_size(pos2(r0.left() + 20.0, r0.center().y), Vec2::splat(16.0)), Icon::UserPlus, 16.0, p.muted_fg);
-            ui.painter().text(pos2(r0.left() + 36.0, r0.center().y), Align2::LEFT_CENTER, tr("Convidar pessoas"), ds::body(ds::weight::REGULAR), p.foreground);
-            self.hits.insert("invite_toggle".into(), r0);
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.nav.inviting = true;
-            }
+        if resp.hovered() {
+            ui.painter().rect_filled(r0.shrink(1.0), egui::CornerRadius { nw: 11, ne: 11, sw: if rows == 1 { 11 } else { 0 }, se: if rows == 1 { 11 } else { 0 } }, p.accent);
+        }
+        icons::paint(ui.painter(), Rect::from_center_size(pos2(r0.left() + 20.0, r0.center().y), Vec2::splat(16.0)), Icon::UserPlus, 16.0, p.muted_fg);
+        ui.painter().text(pos2(r0.left() + 36.0, r0.center().y), Align2::LEFT_CENTER, tr("Convidar pessoas"), ds::body(ds::weight::REGULAR), p.foreground);
+        self.hits.insert("invite_toggle".into(), r0);
+        // the web's InviteDialog (src/invite_dialog.rs)
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.open_invite();
         }
         if let Some(d) = &domain {
             let open = org.as_ref().is_some_and(|o| o["org"].is_string());
@@ -363,9 +368,10 @@ impl App {
                 self.person_write("org", format!("{room} {}", !open), move |pe| pe.api_post(&format!("/api/books/{room}/org"), json!({"open": !open})));
             }
         }
-        for line in [&self.nav.org_err, &self.nav.notice].into_iter().flatten() {
+        let notice = self.nav.notice.as_ref().map(|n| (n, notice_tone(self.nav.wrote.as_ref())));
+        for (line, tone) in self.nav.org_err.as_ref().map(|e| (e, Tone::Bad)).into_iter().chain(notice) {
             ui.add_space(4.0);
-            ui.label(egui::RichText::new(line).font(ds::body(ds::weight::REGULAR)).color(p.bad));
+            ui.label(egui::RichText::new(line).font(ds::body(ds::weight::REGULAR)).color(tone_color(tone, p)));
         }
         if let Some(line) = &self.nav.status {
             ui.add_space(4.0);
@@ -636,6 +642,19 @@ mod tests {
         assert_eq!(email_line("Bia", "bia@x.test"), Some("bia@x.test"));
         assert_eq!(email_line("você", "ana@x.test"), Some("ana@x.test"));
         assert_eq!(email_line("bia@x.test", "bia@x.test"), None, "no second line repeating the name");
+    }
+
+    #[test]
+    fn access_card_notice_is_red_only_for_an_error() {
+        let p = &theme::LIGHT;
+        let ok = ("dm", None);
+        let failed = ("invite", Some("403 not allowed".to_string()));
+        assert_eq!(notice_tone(Some(&ok)), Tone::Ok);
+        assert_eq!(tone_color(notice_tone(Some(&ok)), p), p.muted_fg, "a confirmation is neutral");
+        assert_eq!(notice_tone(Some(&failed)), Tone::Bad);
+        assert_eq!(tone_color(notice_tone(Some(&failed)), p), p.bad, "a refusal stays red");
+        assert_eq!(notice_tone(None), Tone::Bad, "a line with no write behind it is not taken for a success");
+        assert_ne!(p.muted_fg, p.bad);
     }
 
     #[test]

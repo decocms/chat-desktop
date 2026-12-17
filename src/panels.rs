@@ -85,9 +85,8 @@ pub struct Nav {
     pub dialog: Option<Dialog>,
     pub busy: bool,
     pub notice: Option<String>,
-    pub invite: String,
-    /// People: the invite row is a field (the web's "Convidar pessoas" → InlineAdd).
-    pub inviting: bool,
+    /// "Convidar pessoas" open (src/invite_dialog.rs).
+    pub invite: Option<crate::invite_dialog::Invite>,
     /// People, live only: the room's `/api/books/<id>/org` ({domain, org}) and `/api/books/<id>/agents`, each with the
     /// room it is for; `*_for` = the room a read was asked for (None = ask again).
     pub org: Option<(String, Value)>,
@@ -149,8 +148,7 @@ impl Nav {
             dialog: None,
             busy: false,
             notice: None,
-            invite: String::new(),
-            inviting: false,
+            invite: None,
             org: None,
             org_for: None,
             org_err: None,
@@ -400,6 +398,12 @@ impl App {
                     }
                     self.picker_wrote(kind, r.as_ref().err().map(String::as_str));
                 }
+                // the invite dialog's send: one answer for all its emails (src/invite_dialog.rs)
+                Job::Write("invite") => {
+                    self.nav.busy = false;
+                    self.nav.wrote = Some(("invite", r.as_ref().err().cloned()));
+                    self.invite_sent(r);
+                }
                 Job::Write(kind) => {
                     self.nav.busy = false;
                     self.nav.wrote = Some((kind, r.as_ref().err().cloned()));
@@ -447,11 +451,6 @@ impl App {
                                         self.tx.send(Cmd::Room(room)).ok();
                                     }
                                 }
-                                "invite" => {
-                                    self.nav.invite.clear();
-                                    self.nav.inviting = false;
-                                    self.nav.notice = Some(tr("Convite enviado.").into());
-                                }
                                 _ => {
                                     if let Some(room) = self.room_id.clone() {
                                         self.tx.send(Cmd::Room(room)).ok();
@@ -484,6 +483,7 @@ impl App {
     pub(crate) fn overlays(&mut self, ctx: &egui::Context, p: &Palette) {
         self.palette(ctx, p);
         self.dialogs(ctx, p);
+        self.invite_dialog(ctx, p);
         self.relogin_dialog(ctx, p);
         self.smart_agents_modal(ctx, p);
         self.room_overlays(ctx, p);
