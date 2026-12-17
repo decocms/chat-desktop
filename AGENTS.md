@@ -467,23 +467,26 @@ In this repo:
   dialogs, the right pane's Equipe / Arquivos and the file viewer (`get_file`), images under messages.
   `src/jobs.rs`: their background work (one thread per user action). Writes go as the person (`person::with`).
 - `src/people.rs`: the right pane's Equipe ("Team"; the web's People pane renamed, decocms/chat#1089) as the web's
-  member list (PeoplePanel `members`, 330 pt max). You are first in Online; under your name, your agents with their
-  switches, remove and "Conectar agent" (agents.rs `picker_body` with `team`: the foot's list without its title, plus
-  each agent's usage as the others' rows show it: · N%, the context bar and the hover card, matched by @name from
-  `people::agent_rows`); the other people's agents are read-only. Then: a
+  member list (PeoplePanel `members`, 330 pt max), in Pamela's v3 (Dec 2026, one row per person). You are first in
+  Online ("você" after your name); under your row only "+ Conectar agent" (a dashed box; opens the dialog,
+  agents.rs `open_wizard`). No switch in the tab: the per-room on/off is the sidebar foot's ("Seus agents"). Then: a
   card with "Convidar pessoas" (→ the web's InviteDialog, `src/invite_dialog.rs`: emails as chips, typed, pasted as a list or picked from the people you share rooms with (`contacts`), "Ou mande o link da sala" + Copiar link, "Aberta pra @domain" with its explanation, Convites pendentes with copiar / reenviar / Cancelar convite (confirmed in the row), "N pessoas selecionadas", Cancelar / Enviar convites; one `POST /api/books/<id>/members` per email; all sent: it closes and the web's pill says "Convite enviado para {name}" / "{n} convites enviados"; the failed stay as chips with why in a red box. A line under the card is red only for a refusal: `people::notice_tone`) and "Aberta pra @<domain>" (a switch;
   `GET`/`POST /api/books/<id>/org {open}` as the person over HTTP, as the web does: not a socket command; the row shows
   when the GET gives a `domain`, never in a DM), then Online — N / Offline — N (dimmed) / Convidados — N (state
-  `pending`/`invited`/`declined`), faces with presence dots (`online`), and under each person their agents
-  (`GET /api/books/<id>/agents`, refetched on `/realtime` `agents {book}`; yours from its `callable` list): mark + listening
-  dot, model · repo, @name, "ouvindo" or when seen · N%, context bar (green, yellow ≥ 60, red ≥ 80). Live only.
+  `pending`/`invited`/`declined`), 40 pt rows: face (28) with its presence dot, the name (the email only in the row's
+  hover tooltip), and on the right the person's agents as 20 pt marks, each 4 over the one before
+  (`GET /api/books/<id>/agents`, refetched on `/realtime` `agents {book}`; yours from its `callable` list, on or off;
+  another person's the processes the room sees, `agent_rows`), each with a status dot (`team_row`, `mark_state`): green
+  listening, amber working (an ack `doing` from that person's agent on a line of the last 48 h, agents.rs `working`),
+  gray off. No progress bar, no @chip, no model text in the row. Live only.
   Row actions as the web's (people/PeoplePanel.svelte + api.ts), as the person over HTTP: a name opens your DM with them
   (`POST /api/friends`, not for yourself or an invite); on hover an invite shows "copiar" (the web's inviteMessage to
   the clipboard) and "reenviar" (`POST /members` again); × removes a member or cancels an invite after the web's confirm
   (`DELETE /api/books/<id>/members/<email>`; not the owner, you, or a declined invite); "Pedindo pra entrar" (state and
   `requests`/`members` events) lists access requests with "liberar" and × (confirm; `POST /requests {email, ok}`).
-  Hovering an agent row draws the web's hover card on the left: model · person, repo · status, Contexto / Sessão de 5h /
-  Semana meters (`context.limits`, reset ones left out).
+  Hovering a mark outlines it and draws its card under it (`mark_tip`, 268 wide): the mark, "@claude da Bia" (yours:
+  "@claude") over "Claude Code" / "Codex", then Status, Modelo, Máquina (only yours: another person's processes don't
+  say their computer) and Contexto %; an unknown line is left out (`mark_card`).
 - `src/actions.rs`: every write the web makes from a room, as the person, with the web's UI: the hover toolbar (quick
   reactions, emoji picker, reply, edit, thread, ⋯ copy/delete; only while the message's top is inside the list's view,
   never over the top bar: `toolbar_place`, Rafael, Dec 2026), reaction chips, reply bar over the composer, edit in
@@ -544,18 +547,19 @@ In this repo:
   popover above the row (288 wide, rounded 16, shadow). "Seus agents nesta sala": each agent (persona) and hand-opened
   session with its logo + status dot, @name, "Claude Code · <computer>", and a switch → `POST /api/books/<id>/delivery
   {on, persona|agent|machine}` as the person (optimistic, then `/agents` read again). "Adicionar agent" (and "Conectar
-  outro", and the foot's "Conectar" with no agent and no computer) opens the web's AgentAddWizard as an egui Modal
-  (`add_wizard`; 464 wide, "Passo n de 2" segments, ×): step 1 one card per computer (`cards`, the web's wizardCards:
-  no sandboxes, usable first; laptop + online dot, name, online / visto há N, `machines[].kinds` versions per agent with
-  a chevron; offline = disabled with an "offline" badge and "Abra o app deco.chat nele…", no agent = "Nenhum agent
-  encontrado", an older app without kinds = Claude only + update note), then the dashed "Outras formas de conectar"
-  (the three ways as the web's stacked cards, same actions as the tiles: `connect_way`) and Cancelar; a click on an
-  agent → step 2: the chip (agent vN · computer), the name field with @ prefilled with the next free name (selected),
-  Voltar / Adicionar → `POST /api/books/<id>/room-agents {machine, kind, name}` as the person; success closes it and
-  reopens the popover, 409/400 show the web's words. `DECO_ADD_AGENT=1|2|other` holds it open at that step (2 picks
-  the first usable agent). "Outras formas de conectar" (in the popover): Computador
-  (copies `curl -fsSL <origin>/setup.sh | sh`, or `POST /api/books/<id>/claude {on:true}` when off), Nuvem (opens
-  `/settings?room=<id>#cloud` in the browser), Sessão (copies the connect prompt). Computers are never listed in the
+  outro", the foot's "Conectar" with no agent and no computer, and Equipe's "+ Conectar agent") opens "Conectar agent"
+  as an egui Modal (`add_wizard`; 464 wide, ×; Pamela's v3): three ways, each one short line and its action
+  (`connect_way`). No seu computador: a 40 pt row per computer (`cards`, the web's wizardCards: no sandboxes, usable
+  first; laptop + online dot, name, its agents "Claude Code · Codex" or offline / nenhum agent instalado, faded and not
+  clickable; one agent: a click picks it, more: a click unfolds a row per agent), the setup command
+  (`curl -fsSL <origin>/setup.sh | sh`) with Copiar, and "Outro computador? Rode o comando nele." with the link
+  "Windows: baixar .msi" (the latest release's `deco.chat-windows-x86_64.msi`). Na nuvem: Configurar (opens
+  `/settings?room=<id>#cloud` in the browser). Numa sessão aberta: Copiar prompt (the connect prompt). An agent picked
+  → the name step: ‹, the chip (agent vN · computer), the name field with @ prefilled with the next free name
+  (selected), Voltar / Adicionar → `POST /api/books/<id>/room-agents {machine, kind, name}` as the person; success
+  closes it and reopens the popover, 409/400 show the web's words. `DECO_ADD_AGENT=1|2` holds it open at that step (2
+  picks the first usable agent; `other` is 1). The popover has no "Outras formas de conectar" and no tiles: the dialog
+  is the one way in. Computers are never listed in the
   popover (AgentFoot since chat #587; they are the wizard's step 1 cards): only your agents and the room's sandboxes, with
   their switches; no agent and no sandbox = the foot's "Conectar", which opens the wizard. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
   Abrindo o Claude Code…, computador offline, desligado nesta sala). `DECO_AGENTS_OPEN=1` holds it open.
@@ -1157,7 +1161,7 @@ In this repo:
   card, ↩ or a place link inside it opens that room (the home closes) instead of moving the pane; the ask box still
   opens Nova sala. The demo (no server) shows the item card (`inbox_detail`).
 - Agent picker: no rename/remove of an agent on hover (the web's ✎ and 🗑), no "deco-chat herdr" fix line for an offline
-  computer, and a machine with two agents is one row (the web adds a line per agent). Adicionar agent: no step
+  computer, and a machine with two agents is one row (the web adds a line per agent). Conectar agent: no step
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
   is not there, and the web's foot is an accordion now (the desktop keeps its popover).
 - Dates ("Hoje", weekdays) stay Portuguese.
@@ -1230,7 +1234,7 @@ DECO_DOC_APP=<name> DECO_ROOM=<id> DECO_EPIC=<epic> DECO_SCREENSHOT=/tmp/x.png c
 DECO_SIDE=people DECO_ROOM=<id> cargo run              # opens on the People pane
 DECO_CHAT_HOME=<test hub home> DECO_SIDE=browser DECO_SKELETON=1 DECO_ROOM=<room> <isolated env> DECO_SCREENSHOT=/tmp/x.png cargo run  # the agent browser's pane from a test hub
 DECO_AGENTS_OPEN=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the foot's agent picker held open
-DECO_ADD_AGENT=2 <bench env> DECO_SCREENSHOT=/tmp/x.png cargo run  # "Adicionar agent" held open at step 1, 2 or other
+DECO_ADD_AGENT=2 <bench env> DECO_SCREENSHOT=/tmp/x.png cargo run  # "Conectar agent" held open on its ways (1) or the name (2)
 DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab panel held open (DECO_PROBE=room_switcher checks keys)
 DECO_HOME=1 <live env> cargo run                                # opens on the home (its Inbox read live)
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 cargo run  # the home with sample Inbox data, no account

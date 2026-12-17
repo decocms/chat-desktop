@@ -1,14 +1,17 @@
-//! The right pane's Equipe (Team: people and their agents; you first, with your agents' switches), as the web's member list (web/features/people/PeoplePanel.svelte with `members`,
-//! room-sidebar/AgentPresenceRows.svelte): a card with "Convidar pessoas" (→ an email field) and "Aberta pra @<domain>"
-//! (a switch: `POST /api/books/<id>/org {open}` as the person, read with `GET` of the same route, which also says the
-//! domain), then Online — N / Offline — N / Convidados — N, each person with a presence dot, their email under the name and, under them, their
-//! agents (`GET /api/books/<id>/agents`, refetched on `/realtime` `agents`): model · repo, @name, "ouvindo" or when seen,
-//! and a context bar. Presence, invites and both reads are live only; without a person session it is the member list.
+//! The right pane's Equipe (Team: people and their agents, you first), as the web's member list
+//! (web/features/people/PeoplePanel.svelte with `members`) in Pamela's v3 (Dec 2026): a card with "Convidar pessoas"
+//! (→ an email field) and "Aberta pra @<domain>" (a switch: `POST /api/books/<id>/org {open}` as the person, read with
+//! `GET` of the same route, which also says the domain), then Online — N / Offline — N (dimmed) / Convidados — N, one
+//! row per person: face with a presence dot, the name ("você" after yours) and, on the right, their agents as small marks
+//! (`GET /api/books/<id>/agents`, refetched on `/realtime` `agents`), overlapping, each with a status dot: green
+//! listening, amber working (an ack `doing`), gray off. The email shows on the row's hover; a mark's hover shows its
+//! card (@name da Pessoa · Claude Code, Status, Modelo, Máquina, Contexto). Under your row only "+ Conectar agent" (the
+//! dialog, agents.rs `open_wizard`): no switch here, the per-room on/off stays in the sidebar foot ("Seus agents").
+//! Presence, invites and both reads are live only; without a person session it is the member list.
 //! Row actions as the web's (people/PeoplePanel.svelte, api.ts), as the person over HTTP: a name opens your DM with
 //! them (`POST /api/friends`, `open_dm`, also behind a message author's photo and name); on hover, an invite's "copiar" (the invite message to the clipboard) and "reenviar"
 //! (`POST /members` again), × removes someone or cancels an invite (`DELETE /api/books/<id>/members/<email>`, after the
 //! web's confirm); "Pedindo pra entrar" lists access requests with "liberar" and × (`POST /requests {email, ok}`).
-//! An agent row's hover card says model · person, repo · status, and its context and plan limits as meters.
 
 use crate::App;
 use crate::ds::{self, radius};
@@ -22,7 +25,6 @@ use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
-/// Equipe's Online list with you first (web people/model.ts peopleModel): your block holds your agents' switches.
 /// Equipe at a wide column, a design question for the team (Rafael, Dec 2026), behind `DECO_TEAM_WIDE`: `a` snaps
 /// the column to 360 while Equipe is on screen (main.rs), `b` keeps the width and draws the people as a grid of cards
 /// when the column is wide. Unset: today's behaviour (the column at most 330 while Equipe is on screen). For scripted
@@ -50,17 +52,13 @@ pub fn grid_columns(w: f32) -> usize {
     (((w + 8.0) / 208.0).floor() as usize).max(1)
 }
 
+/// Equipe's Online list with you first (web people/model.ts peopleModel): "+ Conectar agent" goes under your row.
 pub fn you_first(mut list: Vec<String>, me: &str) -> Vec<String> {
     list.sort_by_key(|e| e != me);
     list
 }
 
-/// The muted line under a member's name: their email, unless the name already is it (web PeoplePanel).
-pub fn email_line<'a>(name: &str, email: &'a str) -> Option<&'a str> {
-    (name != email).then_some(email)
-}
-
-/// One agent row under a person (web room-sidebar/model.ts PresenceRow).
+/// One agent of a person (web room-sidebar/model.ts PresenceRow): a mark on their Equipe row.
 #[derive(Debug, PartialEq)]
 pub struct AgentRow {
     pub name: Option<String>,
@@ -69,6 +67,8 @@ pub struct AgentRow {
     /// The model a process of it reports; None = no process here.
     pub who: Option<String>,
     pub repo: Option<String>,
+    /// The computer it runs on, when the room says (only yours: another person's processes don't).
+    pub machine: Option<String>,
     pub on: bool,
     pub listening: bool,
     pub seen_at: Option<i64>,
@@ -153,6 +153,12 @@ fn s(v: &Value) -> Option<String> {
 pub fn agent_rows(data: &Value, email: &str, me: &str) -> Vec<AgentRow> {
     let agents = data["agents"].as_array().cloned().unwrap_or_default();
     if email == me {
+        let personas = crate::agents::yours(data);
+        let machines = data["machines"].as_array().cloned().unwrap_or_default();
+        let machine = |r: &Value| {
+            let named = personas.iter().find(|p| p["id"] == r["id"]).and_then(|p| s(&p["machine_name"]));
+            named.or_else(|| machines.iter().find(|m| m["id"].is_string() && m["id"] == r["machine"]).and_then(|m| s(&m["name"])))
+        };
         if let Some(callable) = data["callable"].as_array() {
             return callable
                 .iter()
@@ -164,6 +170,7 @@ pub fn agent_rows(data: &Value, email: &str, me: &str) -> Vec<AgentRow> {
                         via: r["kind"].as_str().unwrap_or("").into(),
                         who: process.and_then(|a| s(&a["who"])),
                         repo: process.and_then(|a| s(&a["repo"])),
+                        machine: machine(r),
                         on: r["on"].as_bool().unwrap_or(true),
                         listening: r["listening"].as_bool().unwrap_or(false),
                         seen_at: process.and_then(|a| a["seen_at"].as_i64()),
@@ -193,6 +200,7 @@ pub fn agent_rows(data: &Value, email: &str, me: &str) -> Vec<AgentRow> {
             via: a["who"].as_str().unwrap_or("").into(),
             who: s(&a["who"]),
             repo: s(&a["repo"]),
+            machine: None,
             on: true,
             listening: a["listening"].as_bool().unwrap_or(false),
             seen_at: a["seen_at"].as_i64(),
@@ -201,6 +209,102 @@ pub fn agent_rows(data: &Value, email: &str, me: &str) -> Vec<AgentRow> {
             context: a["context"].clone(),
         })
         .collect()
+}
+
+/// A mark's status dot: green listening, amber working, gray off (Equipe v3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkState {
+    Listening,
+    Working,
+    Off,
+}
+
+impl MarkState {
+    pub fn color(self, p: &Palette) -> Color32 {
+        match self {
+            MarkState::Listening => p.brand,
+            MarkState::Working => p.warning,
+            MarkState::Off => p.muted_fg,
+        }
+    }
+}
+
+/// A mark's dot: off when it is switched off here or not listening; working when an ack of its owner's agent (that
+/// @name, or any when the ack names none) says `doing` (agents.rs `working`); else listening.
+pub fn mark_state(a: &AgentRow, owner: &str, working: &[(String, Option<String>)]) -> MarkState {
+    if !a.on || !a.listening {
+        return MarkState::Off;
+    }
+    let owner = owner.to_lowercase();
+    let busy = working.iter().any(|(e, n)| *e == owner && n.as_deref().is_none_or(|n| a.name.as_deref() == Some(n)));
+    if busy { MarkState::Working } else { MarkState::Listening }
+}
+
+/// One person's row in Equipe: their marks, and what goes under it.
+#[derive(Debug, PartialEq)]
+pub struct TeamRow {
+    pub email: String,
+    pub you: bool,
+    pub marks: Vec<(AgentRow, MarkState)>,
+    /// "+ Conectar agent" under it: your row, with a session. Nothing else goes under a row (no switch: those stay in
+    /// the sidebar foot), and nothing under another person's.
+    pub connect: bool,
+}
+
+/// The row of `email` (agents: the room's `GET …/agents`, None before it came): yours lists your @names (the room's
+/// `callable`, on or off), another person's the processes the room sees (`agent_rows`).
+pub fn team_row(email: &str, me: &str, agents: Option<&Value>, working: &[(String, Option<String>)], live: bool) -> TeamRow {
+    let marks = agents.map(|v| agent_rows(v, email, me)).unwrap_or_default().into_iter().map(|a| {
+        let st = mark_state(&a, email, working);
+        (a, st)
+    });
+    TeamRow { email: email.into(), you: email == me, marks: marks.collect(), connect: email == me && live }
+}
+
+/// The product a mark is (the tooltip's second line), from its kind or model.
+pub fn kind_label(via: &str) -> &'static str {
+    let v = via.to_lowercase();
+    if v.contains("codex") || v.contains("gpt") || v.contains("openai") {
+        "Codex"
+    } else if v.contains("gemini") || v.contains("antigravity") || v == "agy" {
+        "Antigravity"
+    } else if v.contains("opencode") {
+        "OpenCode"
+    } else if v.contains("cursor") {
+        "Cursor"
+    } else {
+        "Claude Code"
+    }
+}
+
+/// An agent's mark: its kind's glyph on its colour, in the theme of `p` (#231: Codex shows in dark too).
+fn paint_mark(painter: &egui::Painter, r: Rect, via: &str, p: &Palette) {
+    let (glyph, bg, fg) = theme::agent_glyph(via, p);
+    painter.rect_filled(r, if r.width() > 24.0 { 8.0 } else { 6.0 }, bg);
+    painter.text(r.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(if r.width() > 24.0 { 15.0 } else { 12.0 }), fg);
+}
+
+/// A mark's card (hover): its title, then (label, value) lines; an unknown model, computer or context is left out.
+pub fn mark_card(a: &AgentRow, st: MarkState, owner: &str, you: bool) -> (String, Vec<(&'static str, String)>) {
+    let agent = a.name.clone().unwrap_or_else(|| kind_label(&a.via).split(' ').next().unwrap_or("agent").to_lowercase());
+    let title = if you { format!("@{agent}") } else { trf("@{agent} da {person}", &[("agent", &agent), ("person", owner.split_whitespace().next().unwrap_or(owner))]) };
+    let status = match st {
+        MarkState::Listening => tr("ouvindo").to_string(),
+        MarkState::Working => tr("trabalhando").to_string(),
+        MarkState::Off if !a.on => tr("desligado nesta sala").to_string(),
+        MarkState::Off => a.seen_at.map_or_else(|| tr("não ouvindo").to_string(), |t| trf("visto há {ago}", &[("ago", &ago(t))])),
+    };
+    let mut lines = vec![(tr("Status"), status)];
+    if let Some(who) = &a.who {
+        lines.push((tr("Modelo"), pretty_model(who).trim_start_matches("Claude ").to_string()));
+    }
+    if let Some(m) = &a.machine {
+        lines.push((tr("Máquina"), m.clone()));
+    }
+    if let Some(n) = a.ctx {
+        lines.push((tr("Contexto"), format!("{n}%")));
+    }
+    (title, lines)
 }
 
 /// The web's Switch (studio/Switch.svelte): 32 × 18, the thumb 14.
@@ -305,12 +409,6 @@ impl App {
         let (Some(room), Some(id)) = (self.room.clone(), self.room_id.clone()) else { return };
         self.people_reads(&id);
         let live = room.live.as_ref();
-        let me = self.me_email();
-        let names = crate::panels::names(&room);
-        let name_of = |e: &str| match live {
-            Some(l) => l.name(e),
-            None => names.get(e).cloned().unwrap_or_else(|| e.split('@').next().unwrap_or(e).to_string()),
-        };
         let w = ui.available_width();
         // the bench's write checks name the person they act on (DECO_PROBE_MSG): their row's actions are `target_*`
         let target = self.probe.as_ref().and_then(|_| std::env::var("DECO_PROBE_MSG").ok());
@@ -406,13 +504,27 @@ impl App {
         }
         ui.add_space(16.0);
 
-        // ---- the people: Online / Offline / Convidados ----
+        self.team_list(ui, &room, &id, p);
+    }
+
+    /// Equipe's people: Online / Offline / Convidados, one row each (`team_row`), "+ Conectar agent" under yours. No
+    /// switch and no agent list here: the per-room on/off is the sidebar foot's ("Seus agents", agents.rs picker_body).
+    fn team_list(&mut self, ui: &mut egui::Ui, room: &crate::api::Room, id: &str, p: &Palette) {
+        let live = room.live.as_ref();
+        let me = self.me_email();
+        let names = crate::panels::names(room);
+        let name_of = |e: &str| match live {
+            Some(l) => l.name(e),
+            None => names.get(e).cloned().unwrap_or_else(|| e.split('@').next().unwrap_or(e).to_string()),
+        };
+        let w = ui.available_width();
+        let target = self.probe.as_ref().and_then(|_| std::env::var("DECO_PROBE_MSG").ok());
+        let writes = self.live && !self.nav.busy;
         let invited: Vec<String> = live.map(|l| l.invited.clone()).unwrap_or_default();
         let joined: Vec<String> = room.members.iter().map(|m| m.split(' ').next().unwrap_or(m).to_string()).filter(|e| !invited.contains(e)).collect();
         let online = self.online_now(); // the DM rows' rule too (App::online_now)
         let here = |e: &String| *e == me || online.contains(&e.to_lowercase());
         let groups = [
-            // you first: your block holds your agents' switches (Equipe)
             ("online", tr("Online"), you_first(joined.iter().filter(|e| here(e)).cloned().collect(), &me)),
             ("offline", tr("Offline"), joined.iter().filter(|e| !here(e)).cloned().collect()),
             ("invited", tr("Convidados"), invited.clone()),
@@ -420,7 +532,9 @@ impl App {
         let agents = self.nav.agents.as_ref().filter(|(r, _)| *r == id).map(|(_, v)| v.clone());
         // option B (DECO_TEAM_WIDE=b) on a wide column: cards in a grid, your agents under them at full width
         let grid = team_wide() == Some(TeamWide::Grid) && grid_columns(w) >= 2;
+        let working = crate::agents::working(room, crate::live_ui::now_ms());
         let mut first = true;
+        let mut tip: Option<(Rect, AgentRow, MarkState, String, bool)> = None;
         for (key, title, list) in groups {
             if list.is_empty() {
                 continue;
@@ -434,24 +548,58 @@ impl App {
                 continue;
             }
             for email in &list {
-                let (row, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
+                let row_model = if key == "invited" { TeamRow { email: email.clone(), you: false, marks: vec![], connect: false } } else { team_row(email, &me, agents.as_ref(), &working, self.live) };
+                let (row, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
                 let hot = ui.rect_contains_pointer(row);
+                let bg = if hot { p.accent } else { p.background };
                 if hot {
                     ui.painter().rect_filled(row, radius::MD, p.accent);
                 }
-                let face = Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), Vec2::splat(32.0));
+                let face = Rect::from_center_size(pos2(row.left() + 22.0, row.center().y), Vec2::splat(28.0));
                 crate::avatar::paint(ui.ctx(), ui.painter(), face, email);
                 if key != "invited" {
                     let c = face.right_bottom() - vec2(3.0, 3.0);
-                    ui.painter().circle_filled(c, 7.0, if hot { p.accent } else { p.background });
-                    ui.painter().circle_filled(c, 5.0, if key == "online" { p.brand } else { p.subtle_fg });
+                    ui.painter().circle_filled(c, 6.0, bg);
+                    ui.painter().circle_filled(c, 4.5, if key == "online" { p.brand } else { p.subtle_fg });
                 }
                 let mine = target.as_deref() == Some(email.as_str());
-                // right to left: × (remove / cancel the invite), reenviar, copiar, then the invite's badge; the
-                // actions wait behind hover, as the web's (the bench's target shows them)
+                // the agents' marks at the row's right (20, rounded 6, ringed in the row's colour), each 4 over the one
+                // before it; their dots drawn after them all, so an overlapped mark still shows its state
+                let mut x = row.right() - 4.0;
+                let n = row_model.marks.len();
+                let mut on_mark = false;
+                if n > 0 {
+                    let x0 = x - 4.0 - (20.0 + (n - 1) as f32 * 16.0);
+                    let rects: Vec<Rect> = (0..n).map(|i| Rect::from_min_size(pos2(x0 + i as f32 * 16.0, row.center().y - 10.0), Vec2::splat(20.0))).collect();
+                    let pointer = ui.ctx().pointer_hover_pos();
+                    let over = rects.iter().rposition(|r| pointer.is_some_and(|q| r.expand(2.0).contains(q)) && ui.rect_contains_pointer(row));
+                    for (i, ((a, _), r)) in row_model.marks.iter().zip(&rects).enumerate() {
+                        let painter = ui.painter();
+                        painter.rect_filled(r.expand(2.0), 8.0, bg);
+                        paint_mark(painter, *r, &a.via, p);
+                        if over == Some(i) {
+                            painter.rect_stroke(r.expand(3.5), 9.0, Stroke::new(1.5, p.foreground), egui::StrokeKind::Inside);
+                        }
+                        self.hits.insert(format!("team_mark_{email}_{i}"), *r);
+                        self.hits.entry("agent_presence".into()).or_insert(*r);
+                    }
+                    for ((_, st), r) in row_model.marks.iter().zip(&rects) {
+                        let c = r.right_bottom() + vec2(1.0, 1.0);
+                        ui.painter().circle_filled(c, 6.0, bg);
+                        ui.painter().circle_filled(c, 4.0, st.color(p));
+                    }
+                    if let Some(i) = over {
+                        let (a, st) = &row_model.marks[i];
+                        let a = AgentRow { name: a.name.clone(), via: a.via.clone(), who: a.who.clone(), repo: a.repo.clone(), machine: a.machine.clone(), on: a.on, listening: a.listening, seen_at: a.seen_at, ctx: a.ctx, all_rooms: a.all_rooms, context: a.context.clone() };
+                        tip = Some((rects[i], a, *st, name_of(email), row_model.you));
+                        on_mark = true;
+                    }
+                    x = x0 - 8.0;
+                }
+                // then, right to left from the marks: × (remove / cancel the invite), reenviar, copiar, then the invite's
+                // badge; the actions wait behind hover, as the web's (the bench's target shows them), and never move the marks
                 let declined = live.is_some_and(|l| l.declined.contains(email));
                 let can_remove = self.live && *email != me && live.is_some_and(|l| l.owner != *email) && !declined;
-                let mut x = row.right() - 4.0;
                 if can_remove && (hot || mine) {
                     let xr = Rect::from_center_size(pos2(x - 12.0, row.center().y), Vec2::splat(24.0));
                     let xresp = ui.interact(xr, egui::Id::new(("member_rm", email)), Sense::click());
@@ -462,8 +610,8 @@ impl App {
                     if mine {
                         self.hits.insert("target_remove".into(), xr);
                     }
-                    let tip = if key == "invited" { tr("Cancelar convite").to_string() } else { trf("Remover {email}", &[("email", email)]) };
-                    if writes && xresp.ds_tooltip(tip).clicked() {
+                    let label = if key == "invited" { tr("Cancelar convite").to_string() } else { trf("Remover {email}", &[("email", email)]) };
+                    if writes && xresp.ds_tooltip(label).clicked() {
                         self.acts.confirm = Some(crate::actions::Confirm::People { email: email.clone(), deny: false, invited: key == "invited" });
                     }
                     x = xr.left() - 2.0;
@@ -481,7 +629,7 @@ impl App {
                         self.people_write("resend", email);
                     }
                     if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        let text = invite_message(&room.title, &id, email, &jobs::origin());
+                        let text = invite_message(&room.title, id, email, &jobs::origin());
                         ui.ctx().copy_text(text.clone());
                         self.nav.copied = Some(text);
                         self.nav.status = Some(trf("Copiei a mensagem com o link da sala e o setup do agent para {name}: cola no WhatsApp.", &[("name", &name_of(email))]));
@@ -496,23 +644,19 @@ impl App {
                     ui.painter().galley(b.center() - g.size() / 2.0, g, p.muted_fg);
                     x = b.left() - 4.0;
                 }
-                // the name: a link to your DM with them (the web's `onopen`), not for an invite or yourself
+                // the name (and "você" after yours): a link to your DM with them (the web's `onopen`), not for an invite or yourself
                 let name = name_of(email);
-                let text_w = (x - row.left() - 52.0).max(20.0);
-                let line = |text: String, font: FontId, color: Color32| {
-                    let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
-                    job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
-                    ui.painter().layout_job(job)
-                };
-                let g = line(name.clone(), ds::body(ds::weight::REGULAR), p.foreground);
-                // under the name, its email, smaller (web PeoplePanel `data-person-email`: the email is the identity)
-                let sub = email_line(&name, email).map(|e| line(e.to_string(), FontId::proportional(12.0), p.muted_fg));
-                let top = row.center().y - (g.size().y + sub.as_ref().map_or(0.0, |s| s.size().y)) / 2.0;
-                let nr = Rect::from_min_size(pos2(row.left() + 52.0, top), g.size());
-                if let Some(s) = sub {
-                    ui.painter().galley(pos2(nr.left(), nr.bottom()), s, p.muted_fg);
-                }
+                let left = face.right() + 10.0;
+                let you = row_model.you.then(|| ui.painter().layout_no_wrap(tr("você").into(), FontId::proportional(12.0), p.muted_fg));
+                let text_w = (x - left - you.as_ref().map_or(0.0, |g| g.size().x + 6.0)).max(20.0);
+                let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), ds::font(13.0, ds::weight::MEDIUM), p.foreground);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+                let g = ui.painter().layout_job(job);
+                let nr = Rect::from_min_size(pos2(left, row.center().y - g.size().y / 2.0), g.size());
                 ui.painter().galley(nr.min, g, p.foreground);
+                if let Some(yg) = you {
+                    ui.painter().galley(pos2(nr.right() + 6.0, row.center().y - yg.size().y / 2.0), yg, p.muted_fg);
+                }
                 if key != "invited" && *email != me && self.live {
                     let nresp = ui.interact(nr, egui::Id::new(("member_dm", email)), Sense::click());
                     if mine {
@@ -525,39 +669,17 @@ impl App {
                 if key != "online" && !hot {
                     ui.painter().rect_filled(row, 0.0, p.background.gamma_multiply(0.5)); // the web's opacity-50 (offline and invited)
                 }
-                resp.ds_tip(Tip::new(email.as_str()).side(Side::Top, 4.0).max_width(320.0)); // TapTooltip
+                if !on_mark {
+                    resp.ds_tip(Tip::new(email.as_str()).side(Side::Top, 4.0).max_width(320.0)); // the email, only on hover
+                }
                 self.hits.entry("member".into()).or_insert(row);
-                if *email == me && self.live {
-                    // Equipe (decocms/chat#1089): your block has your agents with their switches, remove and
-                    // "Conectar agent" (the sidebar foot's list, agents.rs picker_body), under your name.
-                    let v = agents.clone().unwrap_or(Value::Null);
-                    ui.scope(|ui| {
-                        ui.spacing_mut().indent = 36.0;
-                        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-                        ui.indent("team_mine", |ui| {
-                            self.picker_body(ui, &v, &id, &me, true, p);
-                            self.approve_rules(ui, p);
-                        });
-                    });
-                } else if let Some(a) = &agents {
-                    for agent in agent_rows(a, email, &me) {
-                        self.agent_row(ui, &agent, &name_of(email), p);
-                    }
+                if row_model.connect && self.add_agent_row(ui, w, left, p) {
+                    self.open_wizard();
                 }
             }
         }
-        if grid && self.live {
-            // your agents, with their switches and "Conectar agent", as under your row in the list
-            ui.add_space(12.0);
-            let (h, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
-            ui.painter().text(pos2(h.left() + 8.0, h.center().y - 1.0), Align2::LEFT_CENTER, tr("Seus agents"), ds::body(ds::weight::SEMIBOLD), p.muted_fg);
-            let v = agents.clone().unwrap_or(Value::Null);
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-                self.picker_body(ui, &v, &id, &me, true, p);
-                // your "Aprovar sempre" rules, as under your agents in the list (askbar.rs)
-                self.approve_rules(ui, p);
-            });
+        if let Some((r, a, st, owner, you)) = tip {
+            self.mark_tip(ui.ctx(), r, &a, st, &owner, you, p);
         }
     }
 
@@ -615,73 +737,66 @@ impl App {
         }
     }
 
-    /// One agent under its person (AgentPresenceRows, `large`): mark + status dot, model · repo, @name, "ouvindo" or
-    /// when seen (· N%), then the context bar.
-    fn agent_row(&mut self, ui: &mut egui::Ui, a: &AgentRow, person: &str, p: &Palette) {
-        let w = ui.available_width() - 36.0;
-        let h = if a.ctx.is_some() { 38.0 } else { 32.0 };
-        let (outer, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-        let r = Rect::from_min_size(pos2(outer.left() + 36.0, outer.top()), vec2(w, h));
-        if resp.hovered() {
-            ui.painter().rect_filled(r, radius::MD, p.accent);
+    /// "+ Conectar agent" under your row (a dashed 20 box at the name's left, the label muted, foreground on hover);
+    /// true on its click.
+    fn add_agent_row(&mut self, ui: &mut egui::Ui, w: f32, left: f32, p: &Palette) -> bool {
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
+        let hot = resp.hovered();
+        if hot {
+            ui.painter().rect_filled(Rect::from_min_max(pos2(left - 8.0, r.top()), r.max), radius::MD, p.accent);
         }
-        let painter = ui.painter();
-        let fade = |c: Color32| if a.on { c } else { theme::mix(p.background, c, 0.6) };
-        let y = r.top() + 16.0;
-        let mc = pos2(r.left() + 8.0 + 10.0, y);
-        let (glyph, bg, fg) = theme::agent_glyph(&a.via, p);
-        painter.circle_filled(mc, 10.0, fade(bg));
-        painter.text(mc, Align2::CENTER_CENTER, glyph, FontId::proportional(11.0), fade(fg));
-        let dc = mc + vec2(8.0, 8.0);
-        painter.circle_filled(dc, 7.0, if resp.hovered() { p.accent } else { p.background });
-        painter.circle_filled(dc, 5.0, if a.listening { p.brand } else { p.muted_fg });
-        let title = match &a.who {
-            Some(who) => pretty_model(who).trim_start_matches("Claude ").to_string(),
-            None => format!("@{}", a.name.as_deref().unwrap_or("agent")),
-        };
-        let title = match &a.repo {
-            Some(repo) => format!("{title} · {repo}"),
-            None => title,
-        };
-        let status = if a.listening {
-            tr("ouvindo").to_string()
-        } else if !a.on {
-            tr("desligado").to_string()
-        } else {
-            a.seen_at.map(ago).unwrap_or_else(|| "—".into())
-        };
-        let status = match a.ctx {
-            Some(n) => format!("{status} · {n}%"),
-            None => status,
-        };
-        let sg = painter.layout_no_wrap(status, ds::body(ds::weight::REGULAR), fade(p.muted_fg));
-        let sx = r.right() - 8.0 - sg.size().x;
-        painter.galley(pos2(sx, y - sg.size().y / 2.0), sg, p.muted_fg);
-        let left = r.left() + 36.0;
-        let badge = a.who.is_some().then_some(a.name.as_ref()).flatten();
-        let room_for = sx - left - 8.0 - badge.map_or(0.0, |n| n.len() as f32 * 7.0 + 14.0);
-        let mut job = egui::text::LayoutJob::simple_singleline(title, ds::body(ds::weight::REGULAR), fade(p.muted_fg));
-        job.wrap = egui::text::TextWrapping::truncate_at_width(room_for.max(20.0));
-        let tg = painter.layout_job(job);
-        let tw = tg.size().x;
-        painter.galley(pos2(left, y - tg.size().y / 2.0), tg, p.muted_fg);
-        if let Some(n) = badge {
-            let g = painter.layout_no_wrap(format!("@{n}"), FontId::proportional(11.0), p.foreground);
-            let b = Rect::from_min_size(pos2(left + tw + 6.0, y - 9.0), vec2(g.size().x + 10.0, 18.0));
-            painter.rect(b, 9.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-            painter.galley(b.center() - g.size() / 2.0, g, p.foreground);
-        }
-        if let Some(n) = a.ctx {
-            meter(painter, Rect::from_min_max(pos2(left, r.bottom() - 8.0), pos2(r.right() - 8.0, r.bottom() - 4.0)), n, p);
-        }
-        self.hits.entry("agent_presence".into()).or_insert(r);
-        if ui.rect_contains_pointer(r) {
-            self.agent_card(ui.ctx(), r, a, person, p);
-        }
+        let c = if hot { p.foreground } else { p.muted_fg };
+        let bx = Rect::from_min_size(pos2(left, r.center().y - 10.0), Vec2::splat(20.0));
+        crate::agents::dashed_round(ui.painter(), bx.shrink(0.75), 6.0, Stroke::new(1.5, theme::mix(p.background, p.muted_fg, 0.6)));
+        icons::paint(ui.painter(), bx.shrink(4.5), Icon::Plus, 11.0, c);
+        ui.painter().text(pos2(bx.right() + 10.0, r.center().y), Align2::LEFT_CENTER, tr("Conectar agent"), ds::font(13.0, ds::weight::REGULAR), c);
+        self.hits.insert("team_connect".into(), r);
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
     }
 
-    /// The web's hover card on an agent row (HoverCard, w-64, beside the row: on the left here, the pane being at the
-    /// window's right edge where the web's popover flips too): model · person, repo · status, then context and the
+    /// A mark's card (the mock's `.tip`, w 268, under the mark, its right edge near the mark's): the mark and
+    /// "@name da Pessoa" over "Claude Code", a rule, then Status, Modelo, Máquina and Contexto.
+    #[allow(clippy::too_many_arguments)]
+    fn mark_tip(&mut self, ctx: &egui::Context, mark: Rect, a: &AgentRow, st: MarkState, owner: &str, you: bool, p: &Palette) {
+        let (title, lines) = mark_card(a, st, owner, you);
+        let w = 268.0;
+        let pos = pos2((mark.right() + 14.0 - w).max(8.0), mark.bottom() + 10.0);
+        let area = egui::Area::new(egui::Id::new("agent_card")).order(egui::Order::Tooltip).fixed_pos(pos).interactable(false).show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(p.popover)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(radius::SURFACE)
+                .inner_margin(12.0)
+                .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(31) })
+                .show(ui, |ui| {
+                    ui.set_width(w - 24.0);
+                    let (h, _) = ui.allocate_exact_size(vec2(w - 24.0, 32.0), Sense::hover());
+                    let tile = Rect::from_min_size(pos2(h.left(), h.center().y - 14.0), Vec2::splat(28.0));
+                    paint_mark(ui.painter(), tile, &a.via, p);
+                    let c = tile.right_bottom() + vec2(1.0, 1.0);
+                    ui.painter().circle_filled(c, 6.0, p.popover);
+                    ui.painter().circle_filled(c, 4.0, st.color(p));
+                    ui.painter().text(pos2(tile.right() + 10.0, h.center().y - 8.0), Align2::LEFT_CENTER, &title, ds::font(13.0, ds::weight::SEMIBOLD), p.foreground);
+                    ui.painter().text(pos2(tile.right() + 10.0, h.center().y + 9.0), Align2::LEFT_CENTER, kind_label(&a.via), FontId::proportional(12.0), p.muted_fg);
+                    ui.add_space(10.0);
+                    let (rule, _) = ui.allocate_exact_size(vec2(w - 24.0, 1.0), Sense::hover());
+                    ui.painter().hline(rule.x_range(), rule.center().y, Stroke::new(1.0, p.border));
+                    ui.add_space(6.0);
+                    for (label, value) in &lines {
+                        let (r, _) = ui.allocate_exact_size(vec2(w - 24.0, 20.0), Sense::hover());
+                        ui.painter().text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, *label, FontId::proportional(12.0), p.muted_fg);
+                        let mut job = egui::text::LayoutJob::simple_singleline(value.clone(), FontId::proportional(12.0), p.foreground);
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(w - 24.0 - 80.0);
+                        let g = ui.painter().layout_job(job);
+                        ui.painter().galley(pos2(r.right() - g.size().x, r.center().y - g.size().y / 2.0), g, p.foreground);
+                    }
+                });
+        });
+        self.hits.insert("agent_card".into(), area.response.rect);
+    }
+
+    /// The web's hover card on one of your agents' rows in "Seus agents" (agents.rs `picker_body` with `team`, #227;
+    /// HoverCard, w-64, beside the row: on its left): model · person, repo · status, then context and the
     /// plan's limits as meters.
     pub(crate) fn agent_card(&mut self, ctx: &egui::Context, row: Rect, a: &AgentRow, person: &str, p: &Palette) {
         let model = match &a.who {
@@ -749,11 +864,88 @@ mod tests {
         assert_eq!(you_first(l(&["bia@x", "carla@x"]), "ana@x"), l(&["bia@x", "carla@x"]));
     }
 
+    /// The room's agents for the Equipe tests: Ana (you) has @claude listening on her MacBook and @codex off here; Bia
+    /// a listening Claude; Caio a Claude and a Codex, both listening.
+    fn team_data() -> Value {
+        json!({
+            "mine": [{"id": "p1", "name": "claude", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana"},
+                     {"id": "p2", "name": "codex", "kind": "codex", "machine": "m1", "machine_name": "MacBook da Ana"}],
+            "machines": [{"id": "m1", "name": "MacBook da Ana", "kind": "herdr", "online": true}],
+            "agents": [
+                {"id": "a1", "email": "ana@x.test", "who": "claude-opus-5-5", "repo": "chat", "listening": true, "seen_at": 9, "context": null},
+                {"email": "bia@x.test", "who": "claude-opus-5-5", "repo": "site", "listening": true, "seen_at": 9, "name": "claude", "context": {"tokens": 36000, "window": 200000}},
+                {"email": "caio@x.test", "who": "claude-sonnet-5-0", "repo": "checkout", "listening": true, "seen_at": 9, "name": "claude", "context": null},
+                {"email": "caio@x.test", "who": "codex", "repo": "checkout", "listening": true, "seen_at": 9, "name": "codex", "context": null}
+            ],
+            "callable": [
+                {"id": "p1", "name": "claude", "email": "ana@x.test", "kind": "claude", "machine": "m1", "process": "a1", "on": true, "listening": true, "context": null},
+                {"id": "p2", "name": "codex", "email": "ana@x.test", "kind": "codex", "machine": "m1", "process": null, "on": false, "listening": false, "context": null}
+            ]
+        })
+    }
+
+    fn states(r: &TeamRow) -> Vec<(Option<&str>, MarkState)> {
+        r.marks.iter().map(|(a, st)| (a.name.as_deref(), *st)).collect()
+    }
+
+    /// Equipe v3: each row's marks and their dots (green listening, amber working, gray off); "+ Conectar agent" only
+    /// under your row, and only with a session.
     #[test]
-    fn member_rows_show_the_email_under_the_name() {
-        assert_eq!(email_line("Bia", "bia@x.test"), Some("bia@x.test"));
-        assert_eq!(email_line("você", "ana@x.test"), Some("ana@x.test"));
-        assert_eq!(email_line("bia@x.test", "bia@x.test"), None, "no second line repeating the name");
+    fn team_rows_have_marks_with_status_dots() {
+        let v = team_data();
+        let working = vec![("caio@x.test".to_string(), Some("claude".to_string()))];
+        let ana = team_row("ana@x.test", "ana@x.test", Some(&v), &working, true);
+        assert!(ana.you && ana.connect);
+        // yours: every @name of yours here, the one switched off as a gray mark (its switch is the sidebar foot's)
+        assert_eq!(states(&ana), [(Some("claude"), MarkState::Listening), (Some("codex"), MarkState::Off)]);
+        assert_eq!(ana.marks[0].0.machine.as_deref(), Some("MacBook da Ana"));
+        assert!(!team_row("ana@x.test", "ana@x.test", Some(&v), &working, false).connect, "no session: nothing to connect with");
+        let bia = team_row("bia@x.test", "ana@x.test", Some(&v), &working, true);
+        assert!(!bia.you && !bia.connect, "nothing under another person's row");
+        assert_eq!(states(&bia), [(Some("claude"), MarkState::Listening)]);
+        // Caio's Claude has a `doing` ack: amber; his Codex still listens: green
+        let caio = team_row("caio@x.test", "ana@x.test", Some(&v), &working, true);
+        assert_eq!(states(&caio), [(Some("claude"), MarkState::Working), (Some("codex"), MarkState::Listening)]);
+        // an ack that names no agent makes every listening mark of that person amber, never an off one
+        let anyone = vec![("ana@x.test".to_string(), None)];
+        assert_eq!(states(&team_row("ana@x.test", "ana@x.test", Some(&v), &anyone, true)), [(Some("claude"), MarkState::Working), (Some("codex"), MarkState::Off)]);
+        // no agents read yet, or a person with none: no marks
+        assert!(team_row("bia@x.test", "ana@x.test", None, &working, true).marks.is_empty());
+        assert!(team_row("duda@x.test", "ana@x.test", Some(&v), &working, true).marks.is_empty());
+        let p = theme::LIGHT;
+        assert_eq!([MarkState::Listening, MarkState::Working, MarkState::Off].map(|s| s.color(&p)), [p.brand, p.warning, p.muted_fg]);
+    }
+
+    /// The mark's hover card: "@claude da Bia" (yours: "@claude"), then Status, Modelo, Máquina (when known), Contexto.
+    #[test]
+    fn mark_card_says_status_model_machine_and_context() {
+        let v = team_data();
+        let bia = team_row("bia@x.test", "ana@x.test", Some(&v), &[], true);
+        let (a, st) = &bia.marks[0];
+        let (title, lines) = mark_card(a, *st, "Bia Souza", false);
+        assert_eq!(title, trf("@{agent} da {person}", &[("agent", "claude"), ("person", "Bia")]));
+        assert_eq!(lines, [(tr("Status"), tr("ouvindo").to_string()), (tr("Modelo"), "Opus 5.5".into()), (tr("Contexto"), "18%".into())]);
+        assert_eq!(kind_label(&a.via), "Claude Code");
+        let ana = team_row("ana@x.test", "ana@x.test", Some(&v), &[], true);
+        let (title, lines) = mark_card(&ana.marks[1].0, ana.marks[1].1, "Ana Teste", true);
+        assert_eq!(title, "@codex");
+        assert_eq!(lines, [(tr("Status"), tr("desligado nesta sala").to_string()), (tr("Máquina"), "MacBook da Ana".into())]);
+        assert_eq!(kind_label(&ana.marks[1].0.via), "Codex");
+    }
+
+    /// The tab has no switch and no list of your agents (decocms/chat-desktop: Pamela's v3): the per-room on/off stays
+    /// in the sidebar foot. Before, Equipe drew agents.rs `picker_body` (switches, "Outras formas de conectar" and its
+    /// tiles) under your name.
+    #[test]
+    fn equipe_has_no_switch() {
+        let src = include_str!("people.rs").replace("\r\n", "\n"); // a Windows checkout has CRLF
+        let from = src.find("    fn team_list(").expect("team_list");
+        let to = from + src[from..].find("\n    }\n").expect("its end");
+        let body = &src[from..to];
+        for gone in [concat!("picker", "_body"), concat!("switch", "("), concat!("Outras formas", " de conectar"), concat!("self.agent", "_row(")] {
+            assert!(!body.contains(gone), "Equipe draws {gone}");
+        }
+        assert!(body.contains(concat!("add_agent", "_row(")) && body.contains(concat!("open", "_wizard()")), "+ Conectar agent opens the dialog");
     }
 
     #[test]
