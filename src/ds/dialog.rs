@@ -9,18 +9,18 @@
 //! 14/20 `muted-foreground` (the app's body size; the web's is 12/16), 4 under the title. ✕ (Dialog only): a 28 px round ghost button 20 from the top and right,
 //! icon 16 `muted-foreground` → `foreground`, hover `accent`. Footer: a row at the right, 8 apart, the main action
 //! last. Esc, ✕ and a click on the overlay close a Dialog; an AlertDialog closes only by its buttons and Esc (not
-//! while busy). Focus stays inside (the layers under the overlay take no input).
+//! while busy). A question's buttons are `confirm_footer` (Cancelar has the focus, Enter cancels). Focus stays inside (the layers under the overlay take no input).
 //!
 //! Use: `let d = Dialog::new("id").title(..).description(..).show(ctx, |ui| { …; dialog::footer(ui, |ui| { … }) });`
 //! then close it on `d.close`.
 
-use super::button::{Button, Size as BtnSize};
+use super::button::{Button, Size as BtnSize, Variant};
 use super::elevation;
 use super::motion::{self, DIALOG_SECS, EASE, EASE_DIALOG, FLOAT_SECS, Leave, reduce_motion};
 use super::{body, colors, font, half_leading, is_dark, text, weight};
 use crate::icons::Icon;
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align, Align2, Area, Context, Id, Key, Layout, LayerId, Order, Rect, Sense, Shape, Ui, Vec2, pos2, vec2};
+use egui::{Align, Align2, Area, Context, Event, Id, Key, Layout, LayerId, Order, Rect, Sense, Shape, Ui, Vec2, pos2, vec2};
 
 /// `md:max-w-lg`.
 pub const WIDTH: f32 = 512.0;
@@ -157,8 +157,9 @@ impl Dialog {
         let shown_card = f.transform(center) * last;
 
         // overlay: scrim + the backdrop blur under the card
+        // (it and the card take clicks, not the focus: Tab goes from button to button)
         let preview = self.preview.is_some();
-        let scrim = Area::new(scrim_id).order(Order::Foreground).fixed_pos(screen.min).constrain(false).interactable(true).sense(Sense::click()).show(ctx, |ui| {
+        let scrim = Area::new(scrim_id).order(Order::Foreground).fixed_pos(screen.min).constrain(false).interactable(true).sense(Sense::CLICK).show(ctx, |ui| {
             if preview {
                 ui.set_min_size(Vec2::ZERO);
             } else {
@@ -181,7 +182,7 @@ impl Dialog {
             .fixed_pos(center)
             .constrain(false)
             .interactable(true)
-            .sense(Sense::click())
+            .sense(Sense::CLICK)
             .show(ctx, |ui| {
                 ui.multiply_opacity(f.opacity);
                 let bg = ui.painter().add(Shape::Noop);
@@ -257,9 +258,107 @@ pub fn footer<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
+/// What was clicked under a question, and where its action is.
+#[derive(Clone, Copy)]
+pub struct Answer {
+    pub yes: bool,
+    pub no: bool,
+    pub action: Rect,
+}
+
+/// A question's footer (web ConfirmDialog.svelte): the action and Cancelar, which takes the focus when the question
+/// opens, so Enter cancels; Tab reaches the action, and Enter or Space answer the focused one (egui's own rule for
+/// what senses clicks). Nothing here listens to Enter by itself: it would do the action from any focus.
+pub fn confirm_footer(ui: &mut Ui, action: &str, variant: Variant, busy: bool) -> Answer {
+    let (id, pass) = (ui.id().with("ds_confirm"), ui.ctx().cumulative_pass_nr());
+    let last = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id, 0u64), pass));
+    let opening = last == 0 || last + 1 < pass;
+    // a key still held since before the question opened answers nothing (egui counts its repeats as presses)
+    ui.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Key { key: Key::Enter | Key::Space, pressed: true, repeat: true, .. })));
+    footer(ui, |ui| {
+        // ids of their own: an error shown above must not move the focus
+        let ok = ui.add(Button::new(action).variant(variant).enabled(!busy).id(id.with("action")));
+        let cancel = ui.add(Button::new(crate::i18n::tr("Cancelar")).variant(Variant::Outline).enabled(!busy).id(id.with("cancel")));
+        if opening {
+            cancel.request_focus(); // once drawn: the Enter that opened the question is still in this frame
+        }
+        Answer { yes: ok.clicked(), no: cancel.clicked(), action: ok.rect }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn press(key: Key) -> Vec<Event> {
+        [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }).to_vec()
+    }
+
+    /// One frame of a question: what it answered (the action, Cancelar or Esc).
+    fn ask(ctx: &Context, events: Vec<Event>, busy: bool, error: bool) -> (bool, bool) {
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))), events, ..Default::default() };
+        let mut seen = (false, false);
+        let mut out = ctx.run_ui(input, |ui| {
+            let d = Dialog::new("q").alert().busy(busy).title("Apagar?").show(ui.ctx(), |ui| {
+                if error {
+                    ui.label("recusado");
+                }
+                confirm_footer(ui, "Apagar", Variant::Destructive, busy)
+            });
+            seen = (seen.0 | d.inner.yes, seen.1 | d.inner.no | d.close);
+        });
+        out.textures_delta.clear();
+        seen
+    }
+
+    fn opened() -> Context {
+        let ctx = Context::default();
+        crate::install_fonts(&ctx);
+        assert_eq!(ask(&ctx, vec![], false, false), (false, false));
+        ctx
+    }
+
+    #[test]
+    fn enter_right_after_a_question_opens_cancels_it() {
+        for key in [Key::Enter, Key::Space] {
+            assert_eq!(ask(&opened(), press(key), false, false), (false, true), "{key:?}");
+        }
+        let ctx = opened();
+        assert_eq!(ask(&ctx, press(Key::Enter), false, true), (false, true), "an error above keeps the focus on Cancelar");
+        assert_eq!(ask(&opened(), press(Key::Escape), false, false), (false, true));
+    }
+
+    #[test]
+    fn tab_reaches_the_action_and_enter_does_it() {
+        for key in [Key::Enter, Key::Space] {
+            let ctx = opened();
+            for events in [press(Key::Tab), vec![], vec![]] {
+                assert_eq!(ask(&ctx, events, false, false), (false, false));
+            }
+            assert_eq!(ask(&ctx, press(key), false, false), (true, false), "{key:?}");
+        }
+    }
+
+    /// Enter on the row's button opens the question: that press, and its repeats while it is held, answer nothing.
+    #[test]
+    fn the_enter_that_opened_a_question_never_answers_it() {
+        let ctx = Context::default();
+        crate::install_fonts(&ctx);
+        let down = || vec![press(Key::Enter).remove(0)];
+        for frame in 0..5 {
+            assert_eq!(ask(&ctx, down(), false, false), (false, false), "frame {frame}");
+        }
+        assert_eq!(ask(&ctx, vec![press(Key::Enter).remove(1)], false, false), (false, false), "released");
+        assert_eq!(ask(&ctx, press(Key::Enter), false, false), (false, true), "a new press is Cancelar's");
+    }
+
+    #[test]
+    fn a_busy_question_takes_no_key() {
+        let ctx = opened();
+        for key in [Key::Enter, Key::Space, Key::Escape] {
+            assert_eq!(ask(&ctx, press(key), true, false), (false, false), "{key:?}");
+        }
+    }
 
     #[test]
     fn measures_are_the_webs() {

@@ -923,7 +923,8 @@ In this repo:
   .icon().shortcut().destructive().checked().current())`, `separator`, `label`, `submenu`; ↑/↓/Enter/Esc/→/←),
   `ds::popover::Popover` (default and glass), `ds::input::Input` (`Input::new`, `Input::area` = Textarea, `input::label`)
   and `ds::dialog::Dialog` (overlay `scrim`, glass card over `blur.rs`, title/description, ✕, `.alert()`,
-  `dialog::footer`). Menus, popovers and dialogs share `ds::float` (placement, flip, shift) and `ds::motion` (curves,
+  `dialog::footer`; a question's buttons are `dialog::confirm_footer`: Cancelar takes the focus, so Enter cancels and Tab
+  reaches the action; never listen to Enter for a destructive one). Menus, popovers and dialogs share `ds::float` (placement, flip, shift) and `ds::motion` (curves,
   reduced motion, and the exit: an open surface records its layer's shapes each frame and `motion::paint_exits`, run
   once at the end of `App::ui`, replays the last picture fading out after its owner stops drawing it). Shadows and the
   focus ring: `ds::elevation`. `DECO_DS_GALLERY=components` shows them all in their states (live, plus pinned hover,

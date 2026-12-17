@@ -373,12 +373,9 @@ pub(crate) fn confirm(app: &mut App, ctx: &egui::Context, hit: &str, title: &str
             let w = ui.available_width();
             para(ui, e, ds::body(weight::REGULAR), 20.0, ds::colors(ui.ctx()).destructive, w);
         }
-        dialog::footer(ui, |ui| {
-            let ok = ui.add(Button::new(action).variant(variant).enabled(!busy));
-            app.hits.insert(hit.into(), ok.rect);
-            out.yes = !busy && (ok.clicked() || ui.input(|i| i.key_pressed(Key::Enter)));
-            out.no = ui.add(Button::new(tr("Cancelar")).variant(Variant::Outline).enabled(!busy)).clicked();
-        });
+        let a = dialog::confirm_footer(ui, action, variant, busy);
+        app.hits.insert(hit.into(), a.action);
+        (out.yes, out.no) = (a.yes, a.no);
     });
     out.no |= shown.close && !out.yes;
     out
