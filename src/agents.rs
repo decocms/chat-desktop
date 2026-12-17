@@ -64,6 +64,18 @@ pub fn row_status(r: &Row) -> String {
     r.ctx.map_or_else(|| tr("ouvindo").to_string(), |n| format!("{} · {n}%", tr("ouvindo")))
 }
 
+/// A row's status dot: green listening, amber on but not listening yet (its computer is opening it), gray off here or
+/// offline (mock v4: a switched-off agent is gray, not amber).
+pub fn row_dot(r: &Row, p: &Palette) -> Color32 {
+    if r.on && r.listening {
+        p.brand
+    } else if r.on && r.online && r.mine {
+        p.warning
+    } else {
+        p.muted_fg
+    }
+}
+
 fn ctx_of(c: &Value) -> Option<u8> {
     let (t, w) = (c["tokens"].as_f64()?, c["window"].as_f64()?);
     (w > 0.0).then(|| (t / w * 100.0).round().clamp(0.0, 100.0) as u8)
@@ -327,7 +339,7 @@ impl App {
                 }
                 let tile = Rect::from_center_size(pos2(r.left() + 24.0, cy), Vec2::splat(32.0));
                 logo(ui.painter(), tile, &row.kind, !row.on, p);
-                let c = if row.on && row.listening { p.brand } else if row.online && row.mine { p.warning } else { p.muted_fg };
+                let c = row_dot(row, p);
                 dot(ui.painter(), tile, c, p);
                 let sw = Rect::from_min_size(pos2(r.right() - 4.0 - 32.0, cy - 9.0), vec2(32.0, 18.0));
                 let fg = if row.on { p.foreground } else { p.muted_fg };
@@ -1038,6 +1050,9 @@ mod tests {
         // the status after the @name (Equipe's popover and the foot's): ouvindo · 28%, desligado
         assert_eq!(row_status(&r[0]), format!("{} · 28%", tr("ouvindo")));
         assert_eq!(row_status(&rows(&off, "a@x")[0]), tr("desligado"));
+        // its dot: green listening, gray when off here even on an online computer (it was amber)
+        assert_eq!(row_dot(&r[0], &p), p.brand);
+        assert_eq!(row_dot(&rows(&off, "a@x")[0], &p), p.muted_fg);
         assert_eq!(machine_name("192.168.0.4"), tr("Computador"));
     }
 

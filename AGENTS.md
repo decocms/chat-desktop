@@ -472,7 +472,9 @@ In this repo:
   agents.rs `open_wizard`). No switch in the list. Your row is a button (mock v4): its hover shows a small muted "Seus
   agents ›" left of the marks, and a click opens "Seus agents" in a popover beside the row (`team_agents`, 300 wide,
   hits `team_you` / `team_agents`): the compact title, "#sala · só muda aqui", then the sidebar foot's own list
-  (agents.rs `picker_body`, one code path: mark, @name, status, client · machine and the switch for this room) and
+  (agents.rs `picker_body`, one code path: mark, @name, status, client · machine and the switch for this room; with
+  `team` each row also carries its usage as #227 made it: the context bar and, on hover, `agent_card` with Contexto /
+  Sessão de 5h / Semana) and
   "+ Conectar agent"; Esc or a click outside closes it. The foot keeps its switches too. Then: a
   card with "Convidar pessoas" (→ the web's InviteDialog, `src/invite_dialog.rs`: emails as chips, typed, pasted as a list or picked from the people you share rooms with (`contacts`), "Ou mande o link da sala" + Copiar link, "Aberta pra @domain" with its explanation, Convites pendentes with copiar / reenviar / Cancelar convite (confirmed in the row), "N pessoas selecionadas", Cancelar / Enviar convites; one `POST /api/books/<id>/members` per email; all sent: it closes and the web's pill says "Convite enviado para {name}" / "{n} convites enviados"; the failed stay as chips with why in a red box. A line under the card is red only for a refusal: `people::notice_tone`) and "Aberta pra @<domain>" (a switch;
   `GET`/`POST /api/books/<id>/org {open}` as the person over HTTP, as the web does: not a socket command; the row shows
