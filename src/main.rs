@@ -219,7 +219,7 @@ enum Ev {
     /// A command or post that didn't go (its room, why): that room's composer stops "sending".
     Failed(String, String),
     /// The answer to a thread's delete, restore or rename (live.rs `Out::Epic`).
-    Epic { room: String, method: String, id: String, refused: bool },
+    Epic { room: String, method: String, id: String, failed: Option<thread_actions::Failure> },
     /// A room's agents changed ("*" = any): People reads them again.
     Agents(String),
     /// Reading live as the person (true) or polling /mcp as the agent (false).
@@ -355,7 +355,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::NoAccess(r) => Ev::NoAccess(r),
                     live::Out::Done(room, m) => Ev::Done(room, m),
                     live::Out::Failed(room, e) => Ev::Failed(room, e),
-                    live::Out::Epic { room, method, id, refused } => Ev::Epic { room, method, id, refused },
+                    live::Out::Epic { room, method, id, failed } => Ev::Epic { room, method, id, failed },
                     live::Out::Left(c) => Ev::Left(c),
                     live::Out::Sent(c, r) => Ev::Sent(c, r),
                     live::Out::Agents(b) => Ev::Agents(b),
@@ -545,8 +545,8 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     let out = person::with(&origin, |p| p.command(&room, cmd));
                     // a thread's delete, restore or rename: its own answer, never the "Failed" banner
                     if let Some((method, id)) = epic {
-                        let refused = out.as_ref().err().is_some_and(thread_actions::refused);
-                        send(Ev::Epic { room: room.clone(), method, id, refused });
+                        let failed = out.as_ref().err().map(thread_actions::failure);
+                        send(Ev::Epic { room: room.clone(), method, id, failed });
                         if out.is_err() {
                             continue;
                         }
@@ -2084,7 +2084,7 @@ impl App {
                         }
                     }
                     self.rooms = rooms;
-                    room_menu::settle_stars(&mut self.room_menu.stars, &self.rooms);
+                    room_menu::settle_stars(&mut self.room_menu.stars, &self.rooms, &self.groups);
                     self.apply_levels();
                     if reload {
                         if let Some(id) = self.room_id.clone() {
@@ -2134,9 +2134,9 @@ impl App {
                     }
                 }
                 Ev::Left(client) => self.outbox.left(&client, Instant::now()),
-                Ev::Epic { room, method, id, refused } => {
+                Ev::Epic { room, method, id, failed } => {
                     let open = self.room.as_mut();
-                    if let Some(text) = self.thread_acts.answered(&room, &method, &id, refused, open, Instant::now()) {
+                    if let Some(text) = self.thread_acts.answered(&room, &method, &id, failed, open, Instant::now()) {
                         self.say(i18n::tr(text));
                     }
                 }
@@ -3118,7 +3118,7 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 // forYou too, while the thread is unread)
                 mention: mentioned && is_unread,
                 unread: is_unread,
-                for_you: !done && (wrote || mentioned || agent_wrote || need),
+                for_you: !done && !room.dismissed(&e.id) && (wrote || mentioned || agent_wrote || need),
                 at: row_at(msgs.last().map(|m| msg_ms(m)), e.last, e.created, sending.get(&e.id).copied()),
                 unloaded: if last.is_some() { 0 } else { room.live.as_ref().and_then(|l| l.counts.get(&e.id).copied()).unwrap_or(0) },
                 needs_you: 0,
@@ -4845,7 +4845,7 @@ impl App {
                 window_drag(ui, egui::Rect::from_min_size(full.min, vec2(full.width(), 62.0 + lift)), "rail_drag");
                 // The web's motion runs on a clock; scripted runs (screenshots, probes) stay still, as the bench's web
                 // does (reduced motion).
-                let still = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some();
+                let still = ds::motion::reduce_motion();
                 let now = live_ui::now_ms();
                 let working = !still && self.rooms.iter().any(|r| r.busy_until > now);
                 let mut moving = self.spin.tick(working);
@@ -5145,7 +5145,7 @@ impl App {
                 let mut lines = inbox_lines(&room, &me, &handles, &waiting, &sending_at(&self.outbox, &room.room_id));
                 if let Some(counts) = self.thread_counts.get(&room.room_id) {
                     for l in lines.iter_mut() {
-                        l.needs_you = counts.get(&l.id).copied().unwrap_or(0);
+                        l.needs_you = counts.get(&l.id).copied().filter(|_| !room.dismissed(&l.id)).unwrap_or(0);
                     }
                 }
                 let n_you = lines.iter().filter(|r| r.for_you).count();
@@ -8993,6 +8993,21 @@ mod tests {
         let chip = |f: &str| rows.iter().filter(|r| super::inbox_passes(r, f)).map(|r| r.id.as_str()).collect::<Vec<_>>();
         assert_eq!(chip("all"), ["a", "b", "c", "d", "e"]);
         assert_eq!(chip("done"), ["d"]);
+    }
+
+    #[test]
+    fn a_dismissed_thread_leaves_for_you_and_stays_in_todas() {
+        let mut room: crate::api::Room = serde_json::from_value(serde_json::json!({
+            "room_id": "r", "title": "R",
+            "epics": [{"id": "a", "title": "I wrote", "status": "doing"}, {"id": "b", "title": "Waits", "status": "todo"}],
+            "messages": [{"id": 1, "at": "2026-12-01T10:00:00Z", "epic_id": "a", "from": "Ana <ana@x.test>", "text": "oi"}]
+        }))
+        .unwrap();
+        let waiting: std::collections::HashSet<&str> = ["b"].into_iter().collect();
+        let you = |room: &crate::api::Room| super::inbox_lines(room, "ana@x.test", &[], &waiting, &Default::default()).iter().map(|r| (r.for_you, super::inbox_passes(r, "all"))).collect::<Vec<_>>();
+        assert_eq!(you(&room), [(true, true), (true, true)]);
+        room.live = Some(crate::live::Extra { dismissed: ["a".to_string(), "b".to_string()].into(), ..Default::default() });
+        assert_eq!(you(&room), [(false, true), (false, true)]);
     }
 
     #[test]

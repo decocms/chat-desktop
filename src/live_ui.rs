@@ -196,12 +196,13 @@ pub fn spin_mark(painter: &egui::Painter, c: egui::Pos2, size: f32, glyph: &str,
         painter.text(c, egui::Align2::CENTER_CENTER, glyph, FontId::proportional(size), color);
         return false;
     }
-    let a0 = (t.fract() as f32) * std::f32::consts::TAU;
+    let still = crate::ds::motion::reduce_motion();
+    let a0 = (if still { 0.0 } else { t.fract() } as f32) * std::f32::consts::TAU;
     for k in 0..4 {
         let d = Vec2::angled(a0 + k as f32 * std::f32::consts::FRAC_PI_4) * (size * 0.36);
         painter.line_segment([c - d, c + d], egui::Stroke::new(size / 8.0, color));
     }
-    true
+    !still
 }
 
 /// An agent's 16 or 20 pt face as the web's (AgentMark `tint`): its provider's tile with the mark, and its person's
