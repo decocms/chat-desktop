@@ -16,11 +16,15 @@ mode groups : the person's token is good: /api/me has rooms, DMs and two private
               group joins /api/me, for bench/groups.sh. GET /api/books/<id>/search answers a conversation's search
               (older lines than room.get loads, three a page) and logs it, for bench/dm-search.sh and bench/room-search.sh;
               the room Produto has a member who never wrote (QUIET: her search finds nothing, scripts/screenshots.sh);
-              room.get of r-fechada is refused (-32001, not a member).
+              room.get of r-fechada is refused (-32001, not a member). GET /api/books/<id>/org answers the domain
+              example.test (closed) and POST /api/books/<id>/members logs the invite and answers ok; Produto has an invite
+              that waits (davi), for scripts/screenshots.sh `invite*` (the invite dialog).
 
 mode pills  : the person's token is good: room.get answers a room where Ana's Claude posts a card with its links (a place in
               the room →, a site ↗), a card with buttons that Ana answered, and a question with choices, for
               bench/pills.sh (every button in a message is the same DS pill).
+mode agents : the person's token is good: room.get answers a room where one agent of each kind posts (Claude, Codex, Gemini,
+              Cursor, Copilot, OpenCode), one of them with a code block, for scripts/screenshots.sh `agents`.
 mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). POST /api/smart-inbox logs and answers the
               Inbox room's id (SMART_ID); room.get of it answers the daily review in its chat and the doc "Hoje";
               /api/me has rooms, DMs and waits (Precisa de você), /api/inbox/threads the threads for Conversas, and
@@ -31,13 +35,17 @@ mode smart-off: mode smart with none of your agents on: Hoje shows the daily rev
 mode foryou : the person's token is good: room.get of r-foryou-<n> answers a room with n open threads (n = 0, 1 or 3)
               where colleagues and Caio's Claude wrote and nothing is for Ana, and one done thread of hers, for
               scripts/screenshots.sh `for-you-*` (the room lands on Todas; its empty Pra você and the open-threads pill).
+mode threads: like groups (the same /api/me), and room.get of r-produto answers a room with threads: two of Ana's, one
+              of Bia's and one whose `can_kill` lets Ana and Caio delete it, the first open with two lines; room.command
+              answers ok (THREADS_REFUSE=kill|rename refuses those, as a room without the right would), for
+              scripts/screenshots.sh `thread-*` (Deletar thread, Renomear thread).
 mode quote  : the person's token is good: room.get answers a long room whose newest line answers the twelfth (its quote
               bar goes up to it), with a Markdown file and a picture in the middle; GET /api/books/<room>/files/<id> serves
               them, for bench/quote-esc.sh (a quote's jump lands in the middle; Esc closes an expanded file).
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
-import base64, hashlib, json, struct, sys, threading, time, zlib
+import base64, hashlib, json, os, struct, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
@@ -115,6 +123,15 @@ class H(BaseHTTPRequestHandler):
             with lock:
                 GROUPS_ME["books"].append(group_book("g-new000000", "", ["ana@example.test", *emails], 0))
             return self.send(200, {"id": "g-new000000", "invited": []})
+        if mode == "groups" and self.path.startswith("/api/books/") and self.path.endswith("/members"):
+            try:
+                email = json.loads(body).get("email", "")
+            except (ValueError, AttributeError):
+                email = ""
+            log(f"POST {self.path} {self.who()} {email}")
+            if self.who() != "new":
+                return self.send(401, {"error": "unauthenticated"})
+            return self.send(200, {"ok": True})
         if mode == "smart" and self.path == "/api/smart-inbox":
             log(f"POST /api/smart-inbox {self.who()}")
             if self.who() != "new":
@@ -133,7 +150,15 @@ class H(BaseHTTPRequestHandler):
             if method == "room.get" and mode == "groups" and (call.get("params") or {}).get("room") == "r-fechada":
                 # a room you are not in (bench/room-search.sh: the access page)
                 return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32001, "message": "not a member"}})
-            if method == "room.get" and mode == "groups":
+            if method == "room.get" and mode == "threads" and (call.get("params") or {}).get("room") == "r-produto":
+                return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "result": threads_room()})
+            if method == "room.command" and mode == "threads":
+                cmd = ((call.get("params") or {}).get("command") or {})
+                log(f"command {json.dumps(cmd, ensure_ascii=False, sort_keys=True)}")
+                refuse = {"epic.kill": "kill", "epic.restore": "kill", "epic.rename": "rename"}.get(cmd.get("t", ""))
+                if refuse and refuse in os.environ.get("THREADS_REFUSE", "").split(","):
+                    return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32000, "message": "unknown epic"}})
+            if method == "room.get" and mode in ("groups", "threads"):
                 room = (call.get("params") or {}).get("room", "")
                 with lock:
                     book = next((b for b in GROUPS_ME["books"] if b["id"] == room), None)
@@ -144,11 +169,16 @@ class H(BaseHTTPRequestHandler):
                 result = {"t": "state", "me": "ana@example.test", "book": {"title": book["title"] if book else room, "owner": members[0]},
                           "messages": [{"id": 21 + i, "thread": "main", "author": who, "ts": now - (3 - i) * 60000, "text": text}
                                        for i, (who, text) in enumerate(said)],
-                          "epics": [], "members": members, "names": {**NAMES, QUIET: "Fabi Rocha"}, "online": ["ana@example.test"], "doc": ""}
+                          "epics": [], "members": members, "names": {**NAMES, QUIET: "Fabi Rocha", "davi@example.test": "Davi Souza"}, "online": ["ana@example.test"], "doc": ""}
+                if room == "r-produto":
+                    # an invite that waits (the invite dialog's Convites pendentes)
+                    result["pending"] = result["invited"] = ["davi@example.test"]
             elif method == "room.get" and mode == "smart" and (call.get("params") or {}).get("room") == SMART_ID:
                 result = smart_room()
             elif method == "room.get" and mode == "pills":
                 result = pills_room()
+            elif method == "room.get" and mode == "agents":
+                result = agents_room()
             elif method == "room.get" and mode == "quote":
                 result = quote_room()
             elif method == "room.get" and mode == "foryou":
@@ -216,11 +246,13 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, smart_agents())
         if mode == "smart" and self.path.startswith("/api/books/") and self.path.endswith("/org"):
             return self.send(200, {})
-        if mode == "groups" and self.path.startswith("/api/inbox"):
+        if mode == "groups" and self.path.startswith("/api/books/") and self.path.endswith("/org"):
+            return self.send(200, {"domain": "example.test", "org": None})
+        if mode in ("groups", "threads") and self.path.startswith("/api/inbox"):
             return self.send(200, {"waits": [], "mentions": [], "tasks": [], "threads": []})
         if mode == "groups" and self.path.startswith("/api/books/") and "/search" in self.path:
             return self.send(200, conversation_search(self.path))
-        if mode == "groups" and self.path.startswith("/api/me"):
+        if mode in ("groups", "threads") and self.path.startswith("/api/me"):
             with lock:
                 return self.send(200, GROUPS_ME)
         if mode == "inbox" and self.path.startswith("/api/inbox/threads"):
@@ -275,6 +307,29 @@ def pills_room():
                          agent(5, "Faço o login por WhatsApp agora ou seguro?",
                                choices=json.dumps({"options": ["Faz o login por WhatsApp", "Segura"]}))],
             "epics": [], "members": [ana], "names": {ana: "Ana Teste"}, "online": [ana], "doc": ""}
+
+
+AGENT_CODE = """Rodei os testes. O trecho novo:
+
+```ts
+const total = itens.reduce((n, i) => n + i.valor, 0); // 0O 1lI
+if (total !== esperado) throw new Error(`faltou ${esperado - total}`);
+```
+
+Falta só o `bun run check`."""
+
+
+def agents_room():
+    """One message from an agent of each kind the web gives a mark (web/lib/components/agent.ts)."""
+    now = int(time.time() * 1000)
+    ana, bia = "ana@example.test", "bia@example.test"
+    said = [("codex", bia, "Revisei o PR: dois comentários pequenos."), ("gemini", ana, "Resumo da reunião no doc."),
+            ("cursor", bia, "Renomeei os campos do formulário."), ("copilot", ana, "Sugeri um teste pro caso vazio."),
+            ("opencode", bia, "Build local passou."), ("claude", ana, AGENT_CODE)]
+    return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana},
+            "messages": [{"id": i + 1, "thread": "main", "author": who, "kind": "agent", "agent_name": kind, "agent_kind": kind,
+                          "ts": now - (8 - i) * 60000, "text": text} for i, (kind, who, text) in enumerate(said)],
+            "epics": [], "members": [ana, bia], "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana], "doc": ""}
 
 
 def foryou_room(room):
@@ -491,6 +546,28 @@ def groups_me():
             "people": people, "friends": [], "archived_dms": 2, "folders": []}
 
 
+def threads_room():
+    """room.get of r-produto for mode threads: four threads (test data), the first with its two lines."""
+    now = int(time.time() * 1000)
+    ana, bia, caio = "ana@example.test", "bia@example.test", "caio@example.test"
+
+    def epic(eid, title, owner, ago_min, status="doing", tasks=0, done=0, **more):
+        return {"id": eid, "title": title, "owner": owner, "status": status, "created": now - ago_min * 60000,
+                "last": now - ago_min * 60000, "from_msg": 1,
+                "tasks": [{"id": f"{eid}t{i}", "title": f"Passo {i + 1}", "done": i < done, "status": "done" if i < done else "todo",
+                           "owner": owner} for i in range(tasks)], **more}
+    msgs = [{"id": 1, "thread": "main", "author": ana, "ts": now - 40 * 60000, "text": "Bom dia! Vamos priorizar o login."},
+            {"id": 2, "thread": "e1", "author": ana, "ts": now - 30 * 60000, "text": "O login cai quando troca de rede."},
+            {"id": 3, "thread": "e1", "author": ana, "kind": "agent", "via": "claude-2", "ts": now - 29 * 60000,
+             "text": "Reproduzi. Vou abrir um PR."}]
+    return {"t": "state", "me": ana, "book": {"title": "Produto", "owner": ana}, "messages": msgs,
+            "epics": [epic("e1", "Corrigir login no Android", ana, 5, tasks=3, done=1),
+                      epic("e2", "Ajustar onboarding do app", bia, 20, status="todo"),
+                      epic("e3", "Relatório de uso semanal", ana, 60),
+                      epic("e4", "Revisar contrato de API", caio, 90, status="todo", can_kill=[ana, caio])],
+            "members": [ana, bia, caio], "names": NAMES, "online": [ana], "doc": "", "full": ["e1", "main"]}
+
+
 SMART_ID = "si0123456789abcdef0123"
 
 
@@ -582,7 +659,7 @@ def smart_agents():
 
 SMART_ME = smart_me() if mode == "smart" else None
 SMART_THREADS = smart_threads() if mode == "smart" else None
-GROUPS_ME = groups_me() if mode == "groups" else None
+GROUPS_ME = groups_me() if mode in ("groups", "threads") else None
 RAIL_ME = rail_me() if mode == "rail" else None
 INBOX_ME, INBOX = inbox_data() if mode == "inbox" else (None, None)
 INBOX_THREADS = inbox_threads() if mode == "inbox" else None

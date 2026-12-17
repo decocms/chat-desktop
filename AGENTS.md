@@ -227,6 +227,20 @@ In this repo:
 - `src/thread_menu.rs`: also ⌘⇧E (Ctrl+Shift+E off a Mac), the web's RoomHeader key: the open thread is done, or open again
   (the same `row_status` as the menu, its notice). Nothing in the main thread; the composer keeps it for its code block.
   The status pill's tooltip and the menu's status item show the keys.
+- `src/thread_actions.rs`: "Deletar thread" and "Renomear thread" (web threadActions.ts, session.ts, shared/threadKill.ts;
+  contract decocms/chat-ux `room-sidebar.kill-thread`, `room-shell.rename-thread`). Deletar: the thread menu's last
+  item, after a separator, red, only for who may (`can_kill_thread`: your email in the epic's `can_kill`, or without it
+  its owner); no confirmation, the row leaves at once (a room copy that still has it is drawn without it), `epic.kill
+  {id, via}` (`menu` from the row, `header` from the title's right click), the open thread goes back to main, and the
+  room's notice says "Thread deletada" with "Desfazer" for 5 s (`epic.restore`; "Thread de volta" or "Não deu pra
+  desfazer…"; the thread comes back with the room's copy). A refusal puts the row back in its place and says "Não deu
+  pra deletar a thread…". Renomear: a click on the open thread's title (any member, not main/call; `can_rename_thread`)
+  makes it a frameless field, all selected, ≤ 200 characters; on hover the title is on `accent` with a pencil after
+  it (its place always kept). Enter or a click away saves the trimmed title when it is new (`renamed_title`), drawn at
+  once; Esc cancels; a refusal puts the old title back with "Não deu pra renomear a thread…". These answers come back
+  by thread (live.rs `Out::Epic`), never as the error banner; a lost answer (timeout, network) keeps what is drawn.
+  Someone else's delete or rename arrives as `epicsPatch` (no notice). Prints: screenshots.sh `thread-*` (session-mock.py
+  `threads`; `THREADS_REFUSE=kill|rename` makes the mock refuse them).
 - `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧E/⌘⇧9/⌘⇧K in the composer, a URL pasted over a
   selection makes a link, a formatting bar (DS popover + icon buttons, each tip shows its keys) over the selection
   while text is selected (the selection is mapped through the field's chip view; the web has only a hints strip). The
@@ -423,9 +437,10 @@ In this repo:
   `src/jobs.rs`: their background work (one thread per user action). Writes go as the person (`person::with`).
 - `src/people.rs`: the right pane's Equipe ("Team"; the web's People pane renamed, decocms/chat#1089) as the web's
   member list (PeoplePanel `members`, 330 pt max). You are first in Online; under your name, your agents with their
-  switches, remove and "Conectar agent" (agents.rs `picker_body` with `team`: the foot's list without its title); the
-  other people's agents are read-only. Then: a
-  card with "Convidar pessoas" (→ email field, `POST /api/books/<id>/members`) and "Aberta pra @<domain>" (a switch;
+  switches, remove and "Conectar agent" (agents.rs `picker_body` with `team`: the foot's list without its title, plus
+  each agent's usage as the others' rows show it: · N%, the context bar and the hover card, matched by @name from
+  `people::agent_rows`); the other people's agents are read-only. Then: a
+  card with "Convidar pessoas" (→ the web's InviteDialog, `src/invite_dialog.rs`: emails as chips, typed, pasted as a list or picked from the people you share rooms with (`contacts`), "Ou mande o link da sala" + Copiar link, "Aberta pra @domain" with its explanation, Convites pendentes with copiar / reenviar / Cancelar convite (confirmed in the row), "N pessoas selecionadas", Cancelar / Enviar convites; one `POST /api/books/<id>/members` per email; all sent: it closes and the web's pill says "Convite enviado para {name}" / "{n} convites enviados"; the failed stay as chips with why in a red box. A line under the card is red only for a refusal: `people::notice_tone`) and "Aberta pra @<domain>" (a switch;
   `GET`/`POST /api/books/<id>/org {open}` as the person over HTTP, as the web does: not a socket command; the row shows
   when the GET gives a `domain`, never in a DM), then Online — N / Offline — N (dimmed) / Convidados — N (state
   `pending`/`invited`/`declined`), faces with presence dots (`online`), and under each person their agents
@@ -886,14 +901,20 @@ In this repo:
 - `src/i18n.rs`: UI text, pt-BR key → English, picked by `LC_ALL`/`LC_MESSAGES`/`LANG` (pt → pt-BR, anything else or
   unset → English). Every `tr("…")`/`trf("…")` literal in src/ needs its English row in `TABLE` (a test checks).
 - `src/ds/`: the design system's foundations. `tokens.rs` is generated (`bun scripts/gen-tokens.ts`) from vendored
-  copies of decocms/chat `scripts/data/studio-tokens.json` and `web/styles/tailwind.css` (`assets/ds/`, README there):
-  67 colour tokens light/dark, the web's own scales (radius `xl` 14, `control` 10, `surface` 16, `button` pill; text
+  copies of decocms/chat `scripts/data/studio-tokens.json` and `web/styles/tailwind.css` (`assets/ds/`, README there;
+  `source.json` = the web commit they are from; `bun scripts/web-tokens.ts pull` refreshes them, `check` names the tokens
+  the web changed since, and `.github/workflows/design-tokens.yml` runs it daily and keeps one issue with the list):
+  77 colour tokens light/dark, the web's own scales (radius `xl` 14, `control` 10, `surface` 16, `button` pill; text
   2xs 11/16 … base 15/23; `font-semibold` = 500, `font-bold` = 600) and the 4 px spacing unit. `cargo test` fails when
   it drifts from its sources. `ds::font(size, weight)` picks Inter 400/500/600 (`md::semibold` = 500, `md::bold` = 600
   only where the web says `font-bold`), `ds::italic` the real italic; radii come from `ds::radius`.
   Text laid out at a `line_height` is placed with `ds::text_pos` (or `ds::half_leading`): egui puts the baseline at the
   font's ascent and all of the leading below it, a browser splits it in half; without it a 14/20 label sat 1.5 px high.
-  `src/theme.rs`: the palette the UI uses, read from those tokens. `src/md.rs`: small Markdown.
+  Code is CommitMono (`FontId::monospace`; `assets/CommitMono-Regular.ttf`, a 58 KB subset: `assets/CommitMono.md`),
+  egui's Hack for what it lacks.
+  `src/theme.rs`: the palette the UI uses, read from those tokens, and the agents' marks (`agent_glyph(via, p)` = mark,
+  tile and mark colours in the theme of `p`; `agent_name(via, p)` = its name's colour), as web/lib/components/agent.ts.
+  `src/md.rs`: small Markdown.
   **Type size (Rafael's rule, the whole app): text is 14 px.** Names, row titles, previews, list and section labels,
   menu items, button labels, empty states, notices, dialog descriptions (`ds::dialog`), message text: `ds::body(weight)` (`ds::BODY` = `text::SM`, 14/20),
   even where the web has 13 or 12. Never a bare number for these. Other sizes only with a reason, from this list:

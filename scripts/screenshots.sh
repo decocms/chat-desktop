@@ -4,7 +4,7 @@
 # server. Each state is drawn light and dark at DECO_SIZE; the app saves its own frame (DECO_SCREENSHOT) and exits.
 #   scripts/screenshots.sh [out dir] [state,…]     (default bench/out/screenshots; every state; the build in target/debug, or DECO_APP)
 #   Linux without a display: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/screenshots.sh
-# States: room (a room: rail with badges, chat, doc), cards (agent cards, links, buttons and choices), inbox (the home's
+# States: room (a room: rail with badges, chat, doc), agents (a room where an agent of each kind posts, with a code block), cards (agent cards, links, buttons and choices), inbox (the home's
 # Inbox, on Pendentes), inbox-filter (its filter open), inbox-done (on Concluídas), pins (the star under the cube, its folder open with the starred rooms, the first one's hover list open), pins-closed (the folder closed: only the star), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel),
 # settings (Configurações, your row's page), smart (the new Inbox the cube opens: Conversas, the doc Hoje), smart-dms (its
 # DMs tab), smart-hint and smart-hint-narrow (Hoje with no agent of yours on: the daily review's hint and its "Ligar
@@ -13,14 +13,18 @@
 # (a person alone: "Nada encontrado nesta sala"), search-empty-long (a long term with %s {q} <b>: two lines, then …),
 # for-you-landing (a room with 3 open threads and nothing for you: it opens on Todas), for-you-3, for-you-1 and for-you-0
 # (its empty Pra você: "Nada esperando você" and the open-threads pill, or the phrase alone) and for-you-hover (the pill
-# under the pointer), team (a room's Equipe: each person's name with the email under it).
+# under the pointer), team (a room's Equipe: each person's name with the email under it),
+# thread-menu (a thread row's menu with "Deletar thread"), thread-title-hover (the open thread's title under the pointer:
+# accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread deletada · Desfazer" after deleting a row; nothing is sent: a probe's steps), invite (its access card's "Convidar pessoas":
+# the invite dialog, empty, with an invite that waits), invite-chips (an email as a chip, "d" typed: the suggestions)
+# and invite-sent (that invite sent: the dialog closed, the pill "Convite enviado para …").
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
 # Exits 1 when a state gave no PNG or a blank one.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -83,6 +87,7 @@ for state in ${ONLY//,/ }; do
   for theme in $THEMES; do
     case $state in
       room) shot room "$theme" rail DECO_ROOM=room-expiry ;;
+      agents) shot agents "$theme" agents DECO_ROOM=r-agents ;;
       cards) shot cards "$theme" pills DECO_ROOM=r-pills ;;
       inbox) shot inbox "$theme" inbox DECO_HOME=1 ;;
       inbox-filter) shot inbox-filter "$theme" inbox DECO_HOME=1 DECO_INBOX_FILTER=menu ;;
@@ -116,6 +121,23 @@ for state in ${ONLY//,/ }; do
       for-you-hover) shot for-you-hover "$theme" foryou DECO_ROOM=r-foryou-3 DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:filter_you,wait:30,hover:for_you_open_threads,wait:30 ;;
       team) shot team "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60 ;;
+      # the room Produto with threads (session-mock.py `threads`), the thread "Corrigir login no Android" open; the
+      # menu on "Revisar contrato de API", which Ana may delete (its can_kill)
+      thread-menu) shot thread-menu "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,rclick:epic_row_e4,wait:30 ;;
+      thread-title-hover) shot thread-title-hover "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,hover:thread_title,wait:10 ;;
+      thread-rename) shot thread-rename "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,tap:thread_title,wait:30 ;;
+      thread-deleted) shot thread-deleted "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,rclick:epic_row_e4,wait:20,tap:thread_menu_kill,wait:30 ;;
+      invite) shot invite "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:invite_toggle,wait:40 ;;
+      invite-chips) shot invite-chips "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:invite_toggle,wait:30,text:gabi@example.test;,wait:10,text:d,wait:40" ;;
+      # write_steps: the invite really goes out, to the loopback mock only (actions.rs probe_writes)
+      invite-sent) shot invite-sent "$theme" groups DECO_ROOM=r-produto DECO_PROBE=write_steps \
+        "DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:invite_toggle,wait:30,text:gabi@example.test;,wait:10,key:Enter,wait:90" ;;
       *) echo "unknown state: $state" >&2; fail=1 ;;
     esac
   done

@@ -372,6 +372,9 @@ struct WEpic {
     last: Option<f64>,
     #[serde(default)]
     prod: Option<Prod>,
+    /// Who may delete it (shared/threadKill.ts `wireKillers`): absent when only its owner may.
+    #[serde(default)]
+    can_kill: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -476,6 +479,7 @@ impl Wire {
                     last: e.last,
                     done: e.done.unwrap_or(false),
                     prod: e.prod.clone(),
+                    can_kill: e.can_kill.clone(),
                 })
                 .collect(),
             messages: self.messages.iter().filter(shown).map(|m| self.message(m, &by_id)).collect(),
@@ -887,6 +891,10 @@ pub enum Out {
     Done(String, String),
     /// A command (`Live::send`) that didn't go: its room and why (the session over, a refusal, the network).
     Failed(String, String),
+    /// The answer to a thread's delete, restore or rename (thread_actions.rs METHODS), by its thread: `refused` when
+    /// surely not done (the room's refusal, or it never left); a lost answer is not a refusal (it may have landed).
+    /// These never come as `Failed`: the app says it in the words of the web, not as a banner.
+    Epic { room: String, method: String, id: String, refused: bool },
     /// `/realtime` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
     Agents(String),
     /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`) is how many; notify.rs banners
@@ -1073,6 +1081,12 @@ enum Job {
     Command { room: String, cmd: Value, report: bool },
 }
 
+/// The thread a command's answer goes back to, for a thread's delete, restore or rename (thread_actions.rs METHODS).
+pub fn epic_answer(cmd: &Value) -> Option<String> {
+    let method = cmd["t"].as_str()?;
+    crate::thread_actions::METHODS.contains(&method).then(|| cmd["id"].as_str().map(String::from)).flatten()
+}
+
 /// A command's answer: the events the room sent this app alone (files, doc, versions, an `older` page), or why not.
 struct Answer {
     room: String,
@@ -1080,6 +1094,8 @@ struct Answer {
     report: bool,
     /// A composer send (`msg` with a client_id, outbox.rs): the UI hears its answer as `Out::Sent`.
     client_id: Option<String>,
+    /// A thread's delete, restore or rename (thread_actions.rs METHODS): its thread; the UI hears it as `Out::Epic`.
+    epic: Option<String>,
     out: anyhow::Result<Vec<Value>>,
 }
 
@@ -1117,6 +1133,7 @@ fn lane(rx: Receiver<Job>, mut p: Person, tx: Sender<Answer>, left: Sender<Strin
             let Job::Command { room, cmd, report } = job else { continue };
             let method = cmd["t"].as_str().unwrap_or("").to_string();
             let client_id = (method == "msg").then(|| cmd["client_id"].as_str().map(String::from)).flatten();
+            let epic = epic_answer(&cmd);
             if let Some(c) = &client_id {
                 let _ = left.send(c.clone());
             }
@@ -1130,7 +1147,7 @@ fn lane(rx: Receiver<Job>, mut p: Person, tx: Sender<Answer>, left: Sender<Strin
                     Ok(_) => {}
                 }
             }
-            if tx.send(Answer { room, method, report, client_id, out }).is_err() {
+            if tx.send(Answer { room, method, report, client_id, epic, out }).is_err() {
                 return;
             }
         }
@@ -1488,6 +1505,14 @@ impl<F: Fn(Out)> Worker<F> {
             // the open room, or the home's item (its own view: the same room may be both)
             In::Send(room, cmd) => match self.room.iter().chain(self.work.iter()).find(|v| v.id == room && v.wire.is_some()) {
                 Some(v) => self.job(Job::Command { room: v.id.clone(), cmd, report: true }),
+                // a thread's delete, restore or rename that never left: refused (the row, the title come back)
+                None if epic_answer(&cmd).is_some() => {
+                    if self.person.expired() {
+                        (self.on)(Out::Expired(true));
+                    }
+                    let (method, id) = (cmd["t"].as_str().unwrap_or("").to_string(), epic_answer(&cmd).unwrap_or_default());
+                    (self.on)(Out::Epic { room, method, id, refused: true });
+                }
                 None if self.person.expired() => (self.on)(Out::Expired(true)), // the composer's bar asks to log in
                 // a composer send that never left: the unsent row says "Não enviada" (the web's "offline")
                 None if composer_send(&cmd) => {
@@ -1630,6 +1655,14 @@ impl<F: Fn(Out)> Worker<F> {
                 (self.on)(Out::Sent(c, r));
             }
             let a = Answer { report: a.report && a.client_id.is_none(), ..a };
+            // a thread's delete, restore or rename: its own answer, never the "Failed" banner
+            if let Some(id) = a.epic.clone().filter(|_| a.report) {
+                let refused = a.out.as_ref().err().is_some_and(crate::thread_actions::refused);
+                (self.on)(Out::Epic { room: a.room.clone(), method: a.method.clone(), id, refused });
+                if a.out.is_err() {
+                    continue;
+                }
+            }
             match a.out {
                 Ok(events) => {
                     for e in events {
@@ -2417,6 +2450,35 @@ mod tests {
         assert!(done.contains("main"));
         w.apply("epicsPatch", &json!({"changed": [{"id": "e2", "title": "Novo", "tasks": []}], "order": ["e2", "e1"]}), &mut done);
         assert_eq!(w.epics.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e2", "e1"]);
+    }
+
+    /// A thread deleted or renamed by someone else comes as `epicsPatch` (no event of its own, shared/room.ts): out of
+    /// `order` it leaves the list, a new title in `changed` replaces the old; `can_kill` is read from the wire.
+    #[test]
+    fn another_persons_delete_and_rename_come_as_epics_patch() {
+        let mut w = wire();
+        let mut done = HashSet::new();
+        w.apply("epicsPatch", &json!({"changed": [{"id": "e2", "title": "Outra", "tasks": [], "can_kill": ["bia@x.test"]}], "order": ["e2", "e1"]}), &mut done);
+        let r = w.room("r1", &done, true, "main");
+        assert_eq!(r.epics.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e2", "e1"]);
+        assert_eq!(r.epics[0].can_kill.as_deref(), Some(&["bia@x.test".to_string()][..]));
+        assert_eq!(r.epics[1].can_kill, None, "absent: only its owner");
+        // renamed elsewhere
+        w.apply("epicsPatch", &json!({"changed": [{"id": "e1", "title": "Épico renomeado", "tasks": []}], "order": ["e2", "e1"]}), &mut done);
+        assert_eq!(w.room("r1", &done, true, "main").epics[1].title, "Épico renomeado");
+        // deleted elsewhere: out of the order, out of the list
+        w.apply("epicsPatch", &json!({"changed": [], "order": ["e1"]}), &mut done);
+        assert_eq!(w.room("r1", &done, true, "main").epics.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e1"]);
+    }
+
+    /// The commands whose answers go back to their thread (thread_actions.rs): delete, restore and rename only.
+    #[test]
+    fn a_threads_delete_restore_and_rename_answer_by_their_thread() {
+        assert_eq!(epic_answer(&json!({"t": "epic.kill", "id": "e1", "via": "menu"})).as_deref(), Some("e1"));
+        assert_eq!(epic_answer(&json!({"t": "epic.restore", "id": "e1"})).as_deref(), Some("e1"));
+        assert_eq!(epic_answer(&json!({"t": "epic.rename", "id": "e1", "title": "x"})).as_deref(), Some("e1"));
+        assert_eq!(epic_answer(&json!({"t": "epic.status", "id": "e1", "status": "done"})), None, "its own path, as before");
+        assert_eq!(epic_answer(&json!({"t": "msg", "thread": "e1"})), None);
     }
 
     /// `msg.history`'s answer (the owner's dialog): the versions by message id, each answer numbered after the last

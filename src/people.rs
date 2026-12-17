@@ -114,6 +114,14 @@ fn weekday(n: usize) -> &'static str {
     (if crate::i18n::english() { en } else { pt })[(n.clamp(1, 7)) - 1]
 }
 
+/// A usage meter `n` % full: green, yellow from 60 %, red from 80 % (the runner compacts a free Claude at 75 %).
+pub(crate) fn meter(painter: &egui::Painter, bar: Rect, n: u8, p: &Palette) {
+    let tone = if n >= 80 { p.bad } else if n >= 60 { p.series[3] } else { p.brand };
+    let r = bar.height() / 2.0;
+    painter.rect_filled(bar, r, p.muted);
+    painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * n as f32 / 100.0, bar.height())), r, tone);
+}
+
 /// The web's inviteMessage: the room link and the agent setup, to paste in WhatsApp.
 pub fn invite_message(title: &str, room: &str, email: &str, origin: &str) -> String {
     let url = format!("{origin}/b/{room}");
@@ -202,6 +210,30 @@ pub(crate) fn switch(painter: &egui::Painter, r: Rect, on: bool, enabled: bool, 
     painter.rect_filled(r, 9.0, fade(track));
     let x = if on { r.right() - 9.0 } else { r.left() + 9.0 };
     painter.circle_filled(pos2(x, r.center().y), 7.0, fade(p.background));
+}
+
+/// A line under the access card: a refusal is red, a write that went through (the DM request's "Pedido enviado…")
+/// is a plain muted line, never the error color. A sent invite says so in the web's pill at the window's foot
+/// (invite_dialog.rs `sent_notice`), not here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Ok,
+    Bad,
+}
+
+/// The tone of `nav.notice`, from the write it answers (`nav.wrote`): ok only when that write had no error.
+pub fn notice_tone(wrote: Option<&(&'static str, Option<String>)>) -> Tone {
+    match wrote {
+        Some((_, None)) => Tone::Ok,
+        _ => Tone::Bad,
+    }
+}
+
+pub fn tone_color(t: Tone, p: &Palette) -> Color32 {
+    match t {
+        Tone::Ok => p.muted_fg,
+        Tone::Bad => p.bad,
+    }
 }
 
 /// The bench's `write_open_org`: the switch was clicked and the server answered that the room is open to the domain.
@@ -336,34 +368,15 @@ impl App {
         let card = Rect::from_min_size(ui.cursor().min, vec2(w, 40.0 * rows as f32));
         ui.painter().rect(card, 12.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
         let (r0, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
-        if self.nav.inviting {
-            let mut email = std::mem::take(&mut self.nav.invite);
-            let mut fui = ui.new_child(egui::UiBuilder::new().max_rect(r0.shrink2(vec2(6.0, 4.0))));
-            let r = fui.add(egui::TextEdit::singleline(&mut email).id(egui::Id::new("invite_email")).hint_text(tr("convidar por email")).frame(egui::Frame::NONE).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(6, 6)).font(ds::body(ds::weight::REGULAR)));
-            self.hits.insert("invite_field".into(), r0);
-            if !r.has_focus() && email.is_empty() && !r.lost_focus() {
-                r.request_focus();
-            }
-            let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-            if esc {
-                self.nav.inviting = false;
-                email.clear();
-            } else if r.lost_focus() && enter && email.contains('@') && !self.nav.busy {
-                let who = email.trim().to_lowercase();
-                let room = id.clone();
-                self.person_write("invite", who.clone(), move |pe| pe.api_post(&format!("/api/books/{room}/members"), json!({"email": who})));
-            }
-            self.nav.invite = email;
-        } else {
-            if resp.hovered() {
-                ui.painter().rect_filled(r0.shrink(1.0), egui::CornerRadius { nw: 11, ne: 11, sw: if rows == 1 { 11 } else { 0 }, se: if rows == 1 { 11 } else { 0 } }, p.accent);
-            }
-            icons::paint(ui.painter(), Rect::from_center_size(pos2(r0.left() + 20.0, r0.center().y), Vec2::splat(16.0)), Icon::UserPlus, 16.0, p.muted_fg);
-            ui.painter().text(pos2(r0.left() + 36.0, r0.center().y), Align2::LEFT_CENTER, tr("Convidar pessoas"), ds::body(ds::weight::REGULAR), p.foreground);
-            self.hits.insert("invite_toggle".into(), r0);
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.nav.inviting = true;
-            }
+        if resp.hovered() {
+            ui.painter().rect_filled(r0.shrink(1.0), egui::CornerRadius { nw: 11, ne: 11, sw: if rows == 1 { 11 } else { 0 }, se: if rows == 1 { 11 } else { 0 } }, p.accent);
+        }
+        icons::paint(ui.painter(), Rect::from_center_size(pos2(r0.left() + 20.0, r0.center().y), Vec2::splat(16.0)), Icon::UserPlus, 16.0, p.muted_fg);
+        ui.painter().text(pos2(r0.left() + 36.0, r0.center().y), Align2::LEFT_CENTER, tr("Convidar pessoas"), ds::body(ds::weight::REGULAR), p.foreground);
+        self.hits.insert("invite_toggle".into(), r0);
+        // the web's InviteDialog (src/invite_dialog.rs)
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.open_invite();
         }
         if let Some(d) = &domain {
             let open = org.as_ref().is_some_and(|o| o["org"].is_string());
@@ -382,9 +395,10 @@ impl App {
                 self.person_write("org", format!("{room} {}", !open), move |pe| pe.api_post(&format!("/api/books/{room}/org"), json!({"open": !open})));
             }
         }
-        for line in [&self.nav.org_err, &self.nav.notice].into_iter().flatten() {
+        let notice = self.nav.notice.as_ref().map(|n| (n, notice_tone(self.nav.wrote.as_ref())));
+        for (line, tone) in self.nav.org_err.as_ref().map(|e| (e, Tone::Bad)).into_iter().chain(notice) {
             ui.add_space(4.0);
-            ui.label(egui::RichText::new(line).font(ds::body(ds::weight::REGULAR)).color(p.bad));
+            ui.label(egui::RichText::new(line).font(ds::body(ds::weight::REGULAR)).color(tone_color(tone, p)));
         }
         if let Some(line) = &self.nav.status {
             ui.add_space(4.0);
@@ -610,9 +624,9 @@ impl App {
         let fade = |c: Color32| if a.on { c } else { theme::mix(p.background, c, 0.6) };
         let y = r.top() + 16.0;
         let mc = pos2(r.left() + 8.0 + 10.0, y);
-        let (glyph, bg, fg) = theme::agent_glyph(&a.via);
+        let (glyph, bg, fg) = theme::agent_glyph(&a.via, p);
         painter.circle_filled(mc, 10.0, fade(bg));
-        painter.text(mc, Align2::CENTER_CENTER, glyph, FontId::proportional(11.0), fg);
+        painter.text(mc, Align2::CENTER_CENTER, glyph, FontId::proportional(11.0), fade(fg));
         let dc = mc + vec2(8.0, 8.0);
         painter.circle_filled(dc, 7.0, if resp.hovered() { p.accent } else { p.background });
         painter.circle_filled(dc, 5.0, if a.listening { p.brand } else { p.muted_fg });
@@ -653,11 +667,7 @@ impl App {
             painter.galley(b.center() - g.size() / 2.0, g, p.foreground);
         }
         if let Some(n) = a.ctx {
-            // green, yellow from 60 %, red from 80 % (the runner compacts a free Claude at 75 %)
-            let tone = if n >= 80 { p.bad } else if n >= 60 { p.series[3] } else { p.brand };
-            let bar = Rect::from_min_max(pos2(left, r.bottom() - 8.0), pos2(r.right() - 8.0, r.bottom() - 4.0));
-            painter.rect_filled(bar, 2.0, p.muted);
-            painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * n as f32 / 100.0, bar.height())), 2.0, tone);
+            meter(painter, Rect::from_min_max(pos2(left, r.bottom() - 8.0), pos2(r.right() - 8.0, r.bottom() - 4.0)), n, p);
         }
         self.hits.entry("agent_presence".into()).or_insert(r);
         if ui.rect_contains_pointer(r) {
@@ -668,7 +678,7 @@ impl App {
     /// The web's hover card on an agent row (HoverCard, w-64, beside the row: on the left here, the pane being at the
     /// window's right edge where the web's popover flips too): model · person, repo · status, then context and the
     /// plan's limits as meters.
-    fn agent_card(&mut self, ctx: &egui::Context, row: Rect, a: &AgentRow, person: &str, p: &Palette) {
+    pub(crate) fn agent_card(&mut self, ctx: &egui::Context, row: Rect, a: &AgentRow, person: &str, p: &Palette) {
         let model = match &a.who {
             Some(who) => pretty_model(who),
             None => format!("@{}", a.name.as_deref().unwrap_or("agent")),
@@ -704,9 +714,7 @@ impl App {
                     });
                     ui.add_space(2.0);
                     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
-                    let tone = if *pct >= 80 { p.bad } else if *pct >= 60 { p.series[3] } else { p.brand };
-                    ui.painter().rect_filled(bar, 3.0, p.muted);
-                    ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * *pct as f32 / 100.0, bar.height())), 3.0, tone);
+                    meter(ui.painter(), bar, *pct, p);
                 }
             });
         });
@@ -744,6 +752,19 @@ mod tests {
     }
 
     #[test]
+    fn access_card_notice_is_red_only_for_an_error() {
+        let p = &theme::LIGHT;
+        let ok = ("dm", None);
+        let failed = ("invite", Some("403 not allowed".to_string()));
+        assert_eq!(notice_tone(Some(&ok)), Tone::Ok);
+        assert_eq!(tone_color(notice_tone(Some(&ok)), p), p.muted_fg, "a confirmation is neutral");
+        assert_eq!(notice_tone(Some(&failed)), Tone::Bad);
+        assert_eq!(tone_color(notice_tone(Some(&failed)), p), p.bad, "a refusal stays red");
+        assert_eq!(notice_tone(None), Tone::Bad, "a line with no write behind it is not taken for a success");
+        assert_ne!(p.muted_fg, p.bad);
+    }
+
+    #[test]
     fn rows_as_the_web() {
         let data = json!({
             "agents": [
@@ -763,6 +784,10 @@ mod tests {
         let ana = agent_rows(&data, "ana@x.test", "ana@x.test");
         assert_eq!(ana.len(), 1);
         assert_eq!((ana[0].name.as_deref(), ana[0].who.as_deref()), (Some("claude"), Some("codex")));
+        // your own usage (Equipe's rows of yours, agents.rs picker_body): the callable row's context
+        let mut data = data;
+        data["callable"][0]["context"] = json!({"tokens": 194000, "window": 1000000});
+        assert_eq!(agent_rows(&data, "ana@x.test", "ana@x.test")[0].ctx, Some(19));
     }
 
     #[test]

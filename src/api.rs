@@ -273,6 +273,9 @@ pub struct Epic {
     /// Live only: its deploy stage (web `epic.prod`): the chat ends with "🚀 No ar" or "✓✓ Verificado em prod".
     #[serde(default)]
     pub prod: Option<Prod>,
+    /// Who may delete it (web `can_kill`, emails): absent, only its owner (thread_actions.rs `can_kill_thread`).
+    #[serde(default)]
+    pub can_kill: Option<Vec<String>>,
 }
 
 /// An epic's deploy stage (web shared/room.ts `prod`): "deployed" or "verified", what the agent checked, and when (ms).

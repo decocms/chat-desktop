@@ -31,6 +31,7 @@ mod github;
 mod i18n;
 mod icons;
 mod inbox;
+mod invite_dialog;
 mod invites;
 mod jobs;
 mod jump;
@@ -77,6 +78,7 @@ mod rooms;
 mod settings;
 mod skeleton;
 mod theme;
+mod thread_actions;
 mod thread_menu;
 mod tray;
 mod tray_menu;
@@ -217,6 +219,8 @@ enum Ev {
     Done(String, String),
     /// A command or post that didn't go (its room, why): that room's composer stops "sending".
     Failed(String, String),
+    /// The answer to a thread's delete, restore or rename (live.rs `Out::Epic`).
+    Epic { room: String, method: String, id: String, refused: bool },
     /// A room's agents changed ("*" = any): People reads them again.
     Agents(String),
     /// Reading live as the person (true) or polling /mcp as the agent (false).
@@ -352,6 +356,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::NoAccess(r) => Ev::NoAccess(r),
                     live::Out::Done(room, m) => Ev::Done(room, m),
                     live::Out::Failed(room, e) => Ev::Failed(room, e),
+                    live::Out::Epic { room, method, id, refused } => Ev::Epic { room, method, id, refused },
                     live::Out::Left(c) => Ev::Left(c),
                     live::Out::Sent(c, r) => Ev::Sent(c, r),
                     live::Out::Agents(b) => Ev::Agents(b),
@@ -536,10 +541,22 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     Ev::Live(true)
                 }),
                 // not live: `room.command` over /api/rpc on this thread
-                Cmd::RoomCmd { room, cmd } => Ok(match person::with(&origin, |p| p.command(&room, cmd)) {
-                    Ok(_) => Ev::Posted(room),
-                    Err(e) => Ev::Failed(room, format!("{e:#}")),
-                }),
+                Cmd::RoomCmd { room, cmd } => {
+                    let epic = live::epic_answer(&cmd).map(|id| (cmd["t"].as_str().unwrap_or("").to_string(), id));
+                    let out = person::with(&origin, |p| p.command(&room, cmd));
+                    // a thread's delete, restore or rename: its own answer, never the "Failed" banner
+                    if let Some((method, id)) = epic {
+                        let refused = out.as_ref().err().is_some_and(thread_actions::refused);
+                        send(Ev::Epic { room: room.clone(), method, id, refused });
+                        if out.is_err() {
+                            continue;
+                        }
+                    }
+                    Ok(match out {
+                        Ok(_) => Ev::Posted(room),
+                        Err(e) => Ev::Failed(room, format!("{e:#}")),
+                    })
+                }
                 // handled above (the fetches on their own thread)
                 Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
@@ -778,6 +795,9 @@ struct App {
     /// The guided onboarding after a login (onboarding.rs).
     onb: onboarding::Onboarding,
     room_menu: room_menu::RoomMenuUi,
+    /// "Deletar thread" and "Renomear thread" (thread_actions.rs): what is drawn before the room takes it, the
+    /// notice's Desfazer, the title being edited.
+    thread_acts: thread_actions::ThreadActs,
     room_id: Option<String>,
     room: Option<Room>,
     /// Whether each room's live connection was up when last seen (outbox.live_again fires on false → true).
@@ -1155,6 +1175,7 @@ impl App {
             online: Default::default(),
             folders: cache.folders,
             room_menu: room_menu::RoomMenuUi::new(),
+            thread_acts: Default::default(),
             company: Default::default(),
             invites: invites::Invites::demo().unwrap_or_default(),
             relogin_hidden: false,
@@ -1919,10 +1940,14 @@ impl App {
     fn drain(&mut self, here: &notify::Here) {
         // any call as the person may be the one that found the session over (live, a write, an avatar)
         self.expired = person::expired();
-        while let Ok(ev) = self.rx.try_recv() {
+        while let Ok(mut ev) = self.rx.try_recv() {
             // after "Sair da conta", until a login: what was on its way for the old account doesn't bring it back
             if stale_after_sign_out(&ev, self.signed_out, person::expired()) {
                 continue;
+            }
+            // a room's copy: the threads deleted here stay gone, the titles renamed here stay new, until it shows them
+            if let Ev::Room(r) = &mut ev {
+                self.thread_acts.apply(r, Instant::now());
             }
             if let Ev::Error(e) = &ev {
                 eprintln!("error: {e}");
@@ -2124,6 +2149,12 @@ impl App {
                     }
                 }
                 Ev::Left(client) => self.outbox.left(&client, Instant::now()),
+                Ev::Epic { room, method, id, refused } => {
+                    let open = self.room.as_mut();
+                    if let Some(text) = self.thread_acts.answered(&room, &method, &id, refused, open, Instant::now()) {
+                        self.say(i18n::tr(text));
+                    }
+                }
                 Ev::Sent(client, r) => self.sent(&client, r),
                 Ev::App { name, html, tool } => {
                     if let Some(a) = self.app.as_mut().filter(|a| a.name == name && a.view.is_none()) {
@@ -2540,7 +2571,7 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
         Arc::new(FontData::from_static(include_bytes!("../assets/Inter-SemiBold.ttf"))),
     );
     fonts.font_data.insert("inter-italic".into(), Arc::new(FontData::from_static(include_bytes!("../assets/Inter-Italic.ttf"))));
-    // Agent marks (✻ ✦ ◎ ▲ ◉) and arrows: Inter lacks them; the system has them (macOS Menlo, Windows Segoe UI
+    // Agent marks (✻ ✦ ◎ ▲ ◉ ▣) and arrows: Inter lacks them; the system has them (macOS Menlo, Windows Segoe UI
     // Symbol, Linux DejaVu Sans). ponytail: a Linux without DejaVu draws boxes; bundle a symbols font if that shows up.
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     let symbols = ["/System/Library/Fonts/Menlo.ttc".to_string(), format!(r"{windir}\Fonts\seguisym.ttf"),
@@ -2552,6 +2583,11 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
     // Every emoji (egui's NotoEmoji is an old subset: 🦸 was a box): the full Noto Emoji, monochrome, OFL.
     fonts.font_data.insert("noto-emoji".into(), Arc::new(FontData::from_static(include_bytes!("../assets/NotoEmoji.ttf"))));
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("noto-emoji".into());
+    // Code: CommitMono, the web's font-mono (Latin, Greek, Cyrillic, arrows and box drawing: assets/CommitMono.md);
+    // egui's Hack draws what it lacks. Also the last resort for the marks it has (▣) where the system has no symbols font.
+    fonts.font_data.insert("commit-mono".into(), Arc::new(FontData::from_static(include_bytes!("../assets/CommitMono-Regular.ttf"))));
+    fonts.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, "commit-mono".into());
+    fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("commit-mono".into());
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "inter".into());
     for (family, face) in [(ds::MEDIUM_FAMILY, "inter-medium"), (ds::SEMIBOLD_FAMILY, "inter-semibold"), (ds::ITALIC_FAMILY, "inter-italic")] {
@@ -2666,6 +2702,9 @@ enum Pane {
     Apps,
     Reminders,
 }
+
+/// The pencil after a title that renames (web `size-5`, after the title's `gap-1`): its place is always kept.
+const PENCIL_W: f32 = 24.0;
 
 impl Pane {
     /// The card's tile ink: the web's `--vb-project-*` for each pane (SidePanelLauncher `launcherTint`), the same in light
@@ -3215,7 +3254,7 @@ fn for_you_empty(ui: &mut egui::Ui, area: egui::Rect, room: &str, count: usize, 
             }
             OpenFace::Agent { name, .. } => {
                 // AgentMark `tint`: its provider's mark on its colour, round at this size
-                let (glyph, bg, fg) = theme::agent_glyph(name);
+                let (glyph, bg, fg) = theme::agent_glyph(name, p);
                 painter.circle_filled(r.center(), face / 2.0, bg);
                 painter.text(r.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(face / 2.0), fg);
             }
@@ -3653,6 +3692,7 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
         avatar::paint(painter.ctx(), painter, r, &e.face);
     }, p);
     hits.entry("epic_row".into()).or_insert(resp.rect);
+    hits.insert(format!("epic_row_{}", e.id), resp.rect); // each row by its thread (probe steps: rclick:epic_row_<id>)
     let row = resp.rect;
     // the ✓ always in the count's place, under the time (the time stays): on the row's hover, in place of "3/7" (muted)
     // or of the green "7/7" (green); also on a thread without tasks. The green "7/7" takes the click at rest too. A
@@ -3708,11 +3748,12 @@ fn is_member(members: &[String], email: &str) -> bool {
 
 /// An agent's @name family from its model or client (read_room has no agent_name): "claude", "codex", …
 fn agent_base(via: &str) -> &'static str {
-    match theme::agent_glyph(via).0 {
+    match theme::agent_mark(via) {
         "◎" => "codex",
         "✦" => "gemini",
         "▲" => "cursor",
         "◉" => "copilot",
+        "▣" => "opencode",
         _ => "claude",
     }
 }
@@ -3732,7 +3773,7 @@ fn zone(t: &DateTime<Local>) -> String {
 /// The agent's 40 px tile with the person it speaks for at its corner (20 px, ringed in the background colour).
 fn agent_tile(ui: &mut egui::Ui, via: &str, email: &str, p: &Palette) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-    let (glyph, bg, fg) = theme::agent_glyph(via);
+    let (glyph, bg, fg) = theme::agent_glyph(via, p);
     ui.painter().rect_filled(rect, radius::XL, bg);
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(18.0), fg);
     let c = rect.right_bottom() + vec2(-4.0, -4.0);
@@ -5676,7 +5717,7 @@ impl App {
                         }
                         // a right click: the thread's menu at the pointer (web ThreadMenu)
                         let action = row_action(e);
-                        ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room.room_id, &e.id, action));
+                        ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room.room_id, &e.id, action, thread_actions::Via::Menu));
                     }
                 });
                 // the pill opens Todas, as a click on its chip
@@ -5955,7 +5996,7 @@ impl App {
         let lead = listening.first().copied().or_else(|| rows.iter().find(|r| r.on));
         match dot {
             Some(dot) => {
-                let (glyph, bg, fg) = theme::agent_glyph(lead.map_or("claude", |a| a.via.as_str()));
+                let (glyph, bg, fg) = theme::agent_glyph(lead.map_or("claude", |a| a.via.as_str()), p);
                 ui.painter().rect_filled(tile, radius::MD, bg);
                 ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, glyph, ds::body(ds::weight::REGULAR), fg);
                 let c = tile.right_bottom() - vec2(3.0, 3.0);
@@ -6331,6 +6372,11 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let epic = self.current_epic().cloned();
+        // a click on the open thread's title renames it (web RoomBarTitle); the field closes without saving when the
+        // thread changes or can't be renamed any more
+        let me = self.me_email();
+        let renamable = epic.as_ref().is_some_and(|e| self.room.as_ref().is_some_and(|r| thread_actions::can_rename_thread(r, &e.id, &me)));
+        self.thread_acts.keep_edit(self.room.as_ref().map(|r| r.room_id.as_str()), epic.as_ref().map(|e| e.id.as_str()), renamable);
         let peer = self.dm_peer();
         // a group conversation (decocms/chat#1098): a DM's bar with its two faces and its title, no Doc, no Pessoas
         // (#1104), no "Ligar para" (a DM's)
@@ -6352,7 +6398,7 @@ impl App {
                 let browser = self.browser.state().filter(|s| s.open);
                 // the title's pieces after it: the status pill and the link
                 let room_search = !conversation && self.room_id.is_some();
-                let after_title = epic.as_ref().map_or(0.0, |e| 4.0 + status_pill_w(ui, e) + 4.0 + 32.0) + if room_search { 8.0 + self.convo_search_w(ui.ctx()) } else { 0.0 };
+                let after_title = epic.as_ref().map_or(0.0, |e| 4.0 + status_pill_w(ui, e) + 4.0 + 32.0) + if renamable { PENCIL_W } else { 0.0 } + if room_search { 8.0 + self.convo_search_w(ui.ctx()) } else { 0.0 };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     // The room side panel: while it is closed, ◫ at the bar's end opens it; while it is open, ◫, the
@@ -6417,16 +6463,40 @@ impl App {
                                 ui.add_space(4.0); // the h2's pl-1
                                 face(ui, &owner, 24.0);
                                 ui.add_space(4.0);
-                                let mut job = egui::text::LayoutJob::simple_singleline(e.title.clone(), ds::body(ds::weight::MEDIUM), p.foreground);
-                                job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - after_title - 8.0).max(40.0));
-                                let g = ui.fonts_mut(|f| f.layout_job(job));
-                                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                                ui.painter().galley(r.min, g, p.foreground);
-                                // a right click on the title: the thread's menu; a drag still moves the window
-                                let title = window_drag(ui, r, "thread_title");
-                                self.hits.insert("thread_title".into(), r);
-                                if let Some(room) = self.room_id.clone() {
-                                    ds::menu::ContextMenu::new(&title).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room, &e.id, epic_action(e)));
+                                let room_id = self.room_id.clone();
+                                let editing = self.thread_acts.editing.as_ref().is_some_and(|x| x.id == e.id);
+                                if editing {
+                                    self.thread_title_field(ui, (ui.available_width() - after_title - 8.0).max(40.0), p);
+                                } else {
+                                    let mut job = egui::text::LayoutJob::simple_singleline(e.title.clone(), ds::body(ds::weight::MEDIUM), p.foreground);
+                                    job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - after_title - 8.0).max(40.0));
+                                    let g = ui.fonts_mut(|f| f.layout_job(job));
+                                    let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                                    // a right click on the title: the thread's menu; a drag still moves the window; a click
+                                    // (no drag) renames
+                                    let title = window_drag(ui, r, "thread_title");
+                                    self.hits.insert("thread_title".into(), r);
+                                    let pencil = renamable.then(|| ui.allocate_exact_size(vec2(PENCIL_W - 4.0, PENCIL_W - 4.0), Sense::click()));
+                                    let pencil_hot = pencil.as_ref().is_some_and(|(_, pr)| pr.hovered());
+                                    if renamable && (title.hovered() || pencil_hot) {
+                                        // hover: the title on `accent`, the pencil after it
+                                        ui.painter().rect_filled(r.expand2(vec2(4.0, 2.0)), radius::SM, p.accent);
+                                    }
+                                    ui.painter().galley(r.min, g, p.foreground);
+                                    let mut rename = renamable && title.clicked();
+                                    if let Some((pr, presp)) = pencil {
+                                        self.hits.insert("thread_title_edit".into(), pr);
+                                        if title.hovered() || pencil_hot {
+                                            icons::paint(ui.painter(), pr, Icon::Pencil, 14.0, if pencil_hot { p.foreground } else { p.muted_fg });
+                                        }
+                                        rename |= presp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(i18n::tr("Renomear thread")).clicked();
+                                    }
+                                    if rename && let Some(room) = room_id.as_deref() {
+                                        self.thread_acts.start_edit(room, &e.id, &e.title);
+                                    }
+                                    if let Some(room) = room_id.clone() {
+                                        ds::menu::ContextMenu::new(&title).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room, &e.id, epic_action(e), thread_actions::Via::Header));
+                                    }
                                 }
                                 act = status_pill(ui, e, &mut self.hits, p);
                                 let link = icon_button(ui, Icon::Link, p, i18n::tr("Copiar link da thread"));
@@ -7674,7 +7744,7 @@ impl App {
                         ui.allocate_exact_size(vec2(40.0, 1.0), Sense::hover());
                     } else if is_vibe {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-                        ui.painter().rect_filled(rect, radius::XL, theme::agent_glyph("gemini").1);
+                        ui.painter().rect_filled(rect, radius::XL, theme::agent_glyph("gemini", p).1);
                         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "✦", FontId::proportional(18.0), Color32::WHITE);
                     } else {
                         let rect = if let Some(b) = &m.bot {
@@ -7706,7 +7776,7 @@ impl App {
                                     // its own name, not its creator's: a webhook is not a person's agent (messageAuthor)
                                     (m.via.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| i18n::tr("Webhook").to_string()), p.foreground)
                                 } else if agent {
-                                    let c = if theme::agent_glyph(&via).0 == "✻" { p.claude_name } else { p.foreground };
+                                    let c = theme::agent_name(&via, p);
                                     // live gives the agent's own name (claude-2, Claude Opus 5.5); read_room only its family
                                     let base = m.via.clone().unwrap_or_else(|| agent_base(&via).to_string());
                                     (format!("{base} de {name}"), c)
@@ -8455,7 +8525,7 @@ fn receipt_at(ui: &egui::Ui, rect: egui::Rect, email: &str, p: &Palette) -> f32 
     avatar::paint(ui.ctx(), painter, egui::Rect::from_center_size(fc, Vec2::splat(20.0)), email);
     let mc = fc + vec2(-8.0, 8.0);
     painter.circle_filled(mc, 6.5, p.background);
-    painter.circle_filled(mc, 5.0, theme::agent_glyph("claude").1);
+    painter.circle_filled(mc, 5.0, theme::agent_glyph("claude", p).1);
     painter.text(mc, egui::Align2::CENTER_CENTER, "✻", FontId::proportional(6.0), Color32::WHITE);
     painter.circle_filled(check.center(), 9.0, p.background);
     painter.circle_filled(check.center(), 7.0, p.muted);
@@ -8469,11 +8539,10 @@ fn receipt_at(ui: &egui::Ui, rect: egui::Rect, email: &str, p: &Palette) -> f32 
 /// The thread to open when its link was clicked.
 fn working_banner(ui: &mut egui::Ui, w: &[live_ui::Worker], row_w: f32, p: &Palette, hits: &mut probe::Hits) -> Option<String> {
     let first = w.first()?;
-    let (glyph, bg, fg) = theme::agent_glyph(&first.kind);
-    let bg = if glyph == "✻" && ui.visuals().dark_mode { p.claude_name } else { bg }; // --vb-agent-claude, dark
+    let (glyph, bg, fg) = theme::agent_glyph(&first.kind, p);
     let mut marks: Vec<&'static str> = vec![];
     for x in w {
-        let g = theme::agent_glyph(&x.kind).0;
+        let g = theme::agent_mark(&x.kind);
         if !marks.contains(&g) {
             marks.push(g);
         }
