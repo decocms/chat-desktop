@@ -13,7 +13,9 @@
 # (a person alone: "Nada encontrado nesta sala"), search-empty-long (a long term with %s {q} <b>: two lines, then …),
 # for-you-landing (a room with 3 open threads and nothing for you: it opens on Todas), for-you-3, for-you-1 and for-you-0
 # (its empty Pra você: "Nada esperando você" and the open-threads pill, or the phrase alone) and for-you-hover (the pill
-# under the pointer), team (a room's Equipe: each person's name with the email under it),
+# under the pointer), team (a room's Equipe: one row per person, Online then Offline, each with their agents' marks and
+# status dots, "Conectar agent" under your row), team-hover (the tooltip of Bia's agent mark) and team-wizard (the
+# "Conectar agent" dialog: on your computer, in the cloud, in an open session),
 # thread-menu (a thread row's menu with "Deletar thread"), thread-title-hover (the open thread's title under the pointer:
 # accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread deletada · Desfazer" after deleting a row; nothing is sent: a probe's steps), invite (its access card's "Convidar pessoas":
 # the invite dialog, empty, with an invite that waits), invite-chips (an email as a chip, "d" typed: the suggestions)
@@ -55,7 +57,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-wizard,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -158,7 +160,11 @@ for state in ${ONLY//,/ }; do
         DECO_PROBE_STEPS=wait:90,tap:filter_you,wait:30 ;;
       for-you-hover) shot for-you-hover "$theme" foryou DECO_ROOM=r-foryou-3 DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:filter_you,wait:30,hover:for_you_open_threads,wait:30 ;;
-      team) shot team "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60 ;;
+      team) shot team "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60 ;;
+      team-hover) shot team-hover "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,hover:team_mark_bia@example.test_0,wait:30 ;;
+      team-wizard) shot team-wizard "$theme" team DECO_ROOM=r-produto DECO_ADD_AGENT=1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60 ;;
       # the room Produto with threads (session-mock.py `threads`), the thread "Corrigir login no Android" open; the
       # menu on "Revisar contrato de API", which Ana may delete (its can_kill)
       thread-menu) shot thread-menu "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
