@@ -8710,7 +8710,7 @@ mod tests {
         }
     }
 
-    /// A failed send stays on screen, so the day's line and the group's space are the room's copy's.
+    /// mt-3 above a system line, none between two, and the day divider's own space over the first of a day.
     #[test]
     fn small_lines_sit_together() {
         assert_eq!((super::small_above(false, false), super::small_above(false, true), super::small_above(true, true)), (12.0, 0.0, 12.0));
