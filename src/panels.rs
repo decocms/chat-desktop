@@ -335,6 +335,12 @@ impl App {
                 Job::Write(kind) if crate::room_menu::answers(kind) => self.room_wrote(kind, r),
                 Job::Write(kind) if crate::settings::answers(kind) => self.settings_answered(kind, r),
                 Job::App(generation) => self.app_answered(generation, r),
+                Job::Forward(step) => self.forward_answered(step, r),
+                Job::Ask(scope) => self.ask_sent(&scope, r),
+                Job::Write("approve_rule") => {
+                    self.nav.busy = false;
+                    self.nav.notice = r.is_err().then(|| tr("Não foi possível concluir. Tente novamente.").into());
+                }
                 Job::Resolve(items) => {
                     if let Err(e) = &r {
                         eprintln!("error: resolve: {e}");
@@ -476,6 +482,7 @@ impl App {
     /// Everything drawn over the window: ⌘K, the dialogs, the ⋮ menu.
     pub(crate) fn overlays(&mut self, ctx: &egui::Context, p: &Palette) {
         self.palette(ctx, p);
+        self.forward_picker(ctx, p);
         self.dialogs(ctx, p);
         self.invite_dialog(ctx, p);
         self.relogin_dialog(ctx, p);
@@ -567,15 +574,16 @@ impl App {
         self.tray.as_ref().map_or(crate::tray_menu::Relogin::Fine, |t| t.relogin())
     }
 
-    /// What the foot holds under the update card: the invites, then the agents' card.
+    /// What the foot holds under the update card: the invites, your agents' questions, then the agents' card.
     pub(crate) fn foot_cards_height(&self) -> f32 {
         let h = crate::update_ui::relogin_height(self.relogin());
-        self.invites.height() + if h > 0.0 { h + 2.0 } else { 0.0 }
+        self.invites.height() + self.asks_foot_height() + if h > 0.0 { h + 2.0 } else { 0.0 }
     }
 
     /// Draws `foot_cards_height`'s cards from `top`; the height used. A click on "Reconectar" runs the CLI's login.
     pub(crate) fn foot_cards(&mut self, ui: &mut egui::Ui, l: f32, r: f32, top: f32, p: &Palette) -> f32 {
         let mut h = self.invite_rows(ui, l, r, top, p);
+        h += self.asks_foot(ui, l, r, top + h, p);
         let state = self.relogin();
         let rh = crate::update_ui::relogin_height(state);
         if rh > 0.0 {
@@ -817,7 +825,9 @@ impl App {
         // ? shows the hints, Esc hides them, then closes the open item
         let keys = !menu && !self.nav.search.open && self.nav.dialog.is_none() && ui.ctx().memory(|m| m.focused().is_none());
         if keys {
-            let k = |i: &mut egui::InputState, key| i.consume_key(egui::Modifiers::NONE, key);
+            // your Claude's request in the item's composer has the arrows, Enter and Esc (askbar.rs); j/k walk the list
+            let ask = self.asks.shown.is_some() && self.work.asking;
+            let k = |i: &mut egui::InputState, key| !(ask && matches!(key, egui::Key::ArrowDown | egui::Key::ArrowUp | egui::Key::Enter | egui::Key::Escape)) && i.consume_key(egui::Modifiers::NONE, key);
             let (down, up, enter, reply, e, x, esc, hint) = ui.input_mut(|i| {
                 let hint = i.events.iter().any(|ev| matches!(ev, egui::Event::Text(t) if t == "?"));
                 (
@@ -835,9 +845,6 @@ impl App {
                 self.inbox.hints = !self.inbox.hints;
             } else if esc && self.inbox.hints {
                 self.inbox.hints = false;
-            } else if esc && self.work.asking {
-                let q = self.inbox.current(&order).and_then(crate::workspace::question).map(|q| q.0);
-                self.work.type_answer(q); // web ComposerAsk: Esc writes
             } else if esc {
                 // back to the briefing (Pamela's v2: Esc and ⌘[ go back there)
                 self.inbox.closed = true;

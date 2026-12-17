@@ -966,7 +966,7 @@ fn switch(ui: &mut Ui, p: &Palette, on: bool, enabled: bool) -> bool {
 }
 
 /// The web's Checkbox: a 16 px box, filled with ✓ when on.
-fn checkbox(painter: &egui::Painter, r: egui::Rect, on: bool, p: &Palette) {
+pub(crate) fn checkbox(painter: &egui::Painter, r: egui::Rect, on: bool, p: &Palette) {
     if on {
         painter.rect_filled(r, 4.0, p.primary);
         icons::paint(painter, r.shrink(2.0), Icon::Check, 12.0, p.primary_fg);
