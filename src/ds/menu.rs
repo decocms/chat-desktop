@@ -392,6 +392,7 @@ impl MenuUi<'_> {
         let ctx = self.ui.ctx().clone();
         let sub_id = self.id.with(("sub", i));
         let anchor = Anchor { rect: rect.expand2(vec2(PAD, 0.0)), side: Side::Right, align: Align::Start, offset: 0.0 };
+        drawn(&ctx, sub_id);
         let shown = float::show(&ctx, sub_id, Anchor { rect: anchor.rect.translate(vec2(0.0, -PAD - 1.0)), ..anchor }, &surface(Kind::Sub, self.c), |ui| {
             run(ui, sub_id, Kind::Sub, add)
         });
@@ -529,6 +530,7 @@ impl Menu {
         s.width = self.width;
         let kind = self.kind;
         let id = self.id;
+        drawn(ctx, id);
         let shown = float::show(ctx, id, self.anchor, &s, |ui| run(ui, id, kind, add));
         let Ran { inner, close, .. } = shown.inner;
         if close || shown.dismissed {
@@ -540,6 +542,31 @@ impl Menu {
 
 fn open_id(trigger: Id) -> Id {
     trigger.with("ds_menu_open")
+}
+
+/// The menus and submenus drawn in a pass, by their layer's id.
+#[derive(Clone, Default)]
+struct Drawn {
+    pass: u64,
+    ids: Vec<Id>,
+}
+
+fn drawn(ctx: &Context, id: Id) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let m = d.get_temp_mut_or_default::<Drawn>(Id::new("ds_menus_drawn"));
+        if m.pass != pass {
+            *m = Drawn { pass, ids: vec![] };
+        }
+        m.ids.push(id);
+    });
+}
+
+/// Whether a menu is open over what `layer` holds (drawn in this pass or the one before): the web's menus are modal,
+/// nothing under them answers the pointer, so nothing there shows a tooltip either. A menu's own items do.
+pub fn covers(ctx: &Context, layer: egui::LayerId) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Drawn>(Id::new("ds_menus_drawn"))).is_some_and(|m| m.pass + 1 >= pass && !m.ids.is_empty() && !m.ids.contains(&layer.id))
 }
 
 /// Whether the menu of `trigger` is open (a trigger paints its `data-state=open` look from it).
@@ -724,6 +751,45 @@ mod tests {
         frame(&ctx, vec![]);
         assert_eq!(frame(&ctx, vec![key(Key::Escape)]), (false, None), "Esc closes the submenu first");
         assert_eq!(frame(&ctx, vec![key(Key::Escape)]).0, true, "then the menu");
+    }
+
+    /// A tile with a tooltip and a context menu, as the rail's rooms: whether each shows after this frame.
+    fn tile(ctx: &Context, time: f64, events: Vec<egui::Event>) -> (bool, bool) {
+        use crate::ds::tooltip::{self, DsTooltip};
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), time: Some(time), events, ..Default::default() };
+        let (mut tip, mut open) = (false, false);
+        let mut out = ctx.run_ui(input, |ui| {
+            let before = tooltip::shown(ui.ctx()).map(|s| s.pass());
+            let resp = ui.interact(Rect::from_min_size(pos2(100.0, 100.0), vec2(36.0, 36.0)), Id::new("tile"), egui::Sense::click());
+            let resp = resp.ds_tooltip_side("Sala", Side::Right, 8.0);
+            tip = tooltip::shown(ui.ctx()).is_some_and(|s| Some(s.pass()) != before);
+            open = ContextMenu::new(&resp).show(|m| m.item(Item::new("Marcar como lido"))).is_some();
+        });
+        out.textures_delta.clear();
+        (tip, open)
+    }
+
+    #[test]
+    fn a_tooltip_never_shows_over_an_open_menu() {
+        let ctx = Context::default();
+        crate::install_fonts(&ctx);
+        let at = |x: f32, y: f32| egui::Event::PointerMoved(pos2(x, y));
+        let right = |pressed: bool| egui::Event::PointerButton { pos: pos2(118.0, 118.0), button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
+        tile(&ctx, 0.0, vec![at(118.0, 118.0)]);
+        assert_eq!(tile(&ctx, 0.1, vec![]), (true, false), "hover: the tooltip");
+        tile(&ctx, 0.2, vec![right(true)]);
+        assert_eq!(tile(&ctx, 0.3, vec![right(false)]), (false, true), "a right click: the menu, and the tooltip goes in the same frame");
+        assert_eq!(tile(&ctx, 0.4, vec![]), (false, true));
+        // off the tile and back over it with the menu still open
+        tile(&ctx, 0.5, vec![at(400.0, 400.0)]);
+        tile(&ctx, 0.6, vec![at(105.0, 105.0)]);
+        assert_eq!(tile(&ctx, 0.7, vec![]), (false, true), "back over the tile: still only the menu");
+        // closed: the tooltip is back on a new hover
+        tile(&ctx, 0.8, vec![key(Key::Escape)]);
+        tile(&ctx, 0.9, vec![at(400.0, 400.0)]);
+        tile(&ctx, 1.0, vec![at(118.0, 118.0)]);
+        tile(&ctx, 1.1, vec![]);
+        assert_eq!(tile(&ctx, 1.2, vec![]), (true, false), "the menu gone: the tooltip again");
     }
 
     #[test]

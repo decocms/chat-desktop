@@ -389,6 +389,27 @@ pub fn tint_color(tint: Option<&str>) -> Option<egui::Color32> {
     }))
 }
 
+/// How a room of the rail's root sits on its colour (web AppNavigation `joinsBefore` / `joinsAfter`): neighbours of one
+/// known tint share one block; a folder, a room without a colour or another colour ends it. None: no colour, no block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub joins_before: bool,
+    pub joins_after: bool,
+}
+
+/// The blocks of a list of root items, each by its tint (None: a folder).
+pub fn runs(tints: &[Option<&str>]) -> Vec<Option<Run>> {
+    let tint = |i: usize| tints.get(i).copied().flatten().filter(|t| TINTS.contains(t));
+    let at = |i: usize| {
+        let t = tint(i)?;
+        Some(Run { joins_before: i > 0 && tint(i - 1) == Some(t), joins_after: tint(i + 1) == Some(t) })
+    };
+    (0..tints.len()).map(at).collect()
+}
+
+/// The space a block adds over its first tile and under its last (`pt-1.5`, `pb-1.5`).
+pub const RUN_PAD: f32 = 6.0;
+
 /// A colour's name, in Portuguese (the caller translates it): the swatches' labels (tints.ts tintName).
 pub fn tint_name(tint: Option<&str>) -> &'static str {
     match tint {
@@ -565,5 +586,15 @@ mod tests {
         assert_eq!(clean_name("   "), None);
         assert_eq!(clean_name(&"x".repeat(60)).unwrap().len(), 40);
         assert!(tint_color(Some("blue")).is_some() && tint_color(Some("teal")).is_none() && tint_color(None).is_none());
+    }
+
+    #[test]
+    fn neighbours_of_one_colour_share_a_block() {
+        let run = |joins_before, joins_after| Some(Run { joins_before, joins_after });
+        // blue, blue, green, no colour, an unknown colour, blue, a folder, blue
+        let tints = [Some("blue"), Some("blue"), Some("green"), None, Some("teal"), Some("blue"), None, Some("blue")];
+        assert_eq!(runs(&tints), [run(false, true), run(true, false), run(false, false), None, None, run(false, false), None, run(false, false)]);
+        assert_eq!(runs(&[Some("pink"); 3]), [run(false, true), run(true, true), run(true, false)]);
+        assert!(runs(&[]).is_empty());
     }
 }
