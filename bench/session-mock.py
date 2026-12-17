@@ -16,7 +16,9 @@ mode groups : the person's token is good: /api/me has rooms, DMs and two private
               group joins /api/me, for bench/groups.sh. GET /api/books/<id>/search answers a conversation's search
               (older lines than room.get loads, three a page) and logs it, for bench/dm-search.sh and bench/room-search.sh;
               the room Produto has a member who never wrote (QUIET: her search finds nothing, scripts/screenshots.sh);
-              room.get of r-fechada is refused (-32001, not a member).
+              room.get of r-fechada is refused (-32001, not a member). GET /api/books/<id>/org answers the domain
+              example.test (closed) and POST /api/books/<id>/members logs the invite and answers ok; Produto has an invite
+              that waits (davi), for scripts/screenshots.sh `invite*` (the invite dialog).
 
 mode pills  : the person's token is good: room.get answers a room where Ana's Claude posts a card with its links (a place in
               the room →, a site ↗), a card with buttons that Ana answered, and a question with choices, for
@@ -121,6 +123,15 @@ class H(BaseHTTPRequestHandler):
             with lock:
                 GROUPS_ME["books"].append(group_book("g-new000000", "", ["ana@example.test", *emails], 0))
             return self.send(200, {"id": "g-new000000", "invited": []})
+        if mode == "groups" and self.path.startswith("/api/books/") and self.path.endswith("/members"):
+            try:
+                email = json.loads(body).get("email", "")
+            except (ValueError, AttributeError):
+                email = ""
+            log(f"POST {self.path} {self.who()} {email}")
+            if self.who() != "new":
+                return self.send(401, {"error": "unauthenticated"})
+            return self.send(200, {"ok": True})
         if mode == "smart" and self.path == "/api/smart-inbox":
             log(f"POST /api/smart-inbox {self.who()}")
             if self.who() != "new":
@@ -158,7 +169,10 @@ class H(BaseHTTPRequestHandler):
                 result = {"t": "state", "me": "ana@example.test", "book": {"title": book["title"] if book else room, "owner": members[0]},
                           "messages": [{"id": 21 + i, "thread": "main", "author": who, "ts": now - (3 - i) * 60000, "text": text}
                                        for i, (who, text) in enumerate(said)],
-                          "epics": [], "members": members, "names": {**NAMES, QUIET: "Fabi Rocha"}, "online": ["ana@example.test"], "doc": ""}
+                          "epics": [], "members": members, "names": {**NAMES, QUIET: "Fabi Rocha", "davi@example.test": "Davi Souza"}, "online": ["ana@example.test"], "doc": ""}
+                if room == "r-produto":
+                    # an invite that waits (the invite dialog's Convites pendentes)
+                    result["pending"] = result["invited"] = ["davi@example.test"]
             elif method == "room.get" and mode == "smart" and (call.get("params") or {}).get("room") == SMART_ID:
                 result = smart_room()
             elif method == "room.get" and mode == "pills":
@@ -232,6 +246,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, smart_agents())
         if mode == "smart" and self.path.startswith("/api/books/") and self.path.endswith("/org"):
             return self.send(200, {})
+        if mode == "groups" and self.path.startswith("/api/books/") and self.path.endswith("/org"):
+            return self.send(200, {"domain": "example.test", "org": None})
         if mode in ("groups", "threads") and self.path.startswith("/api/inbox"):
             return self.send(200, {"waits": [], "mentions": [], "tasks": [], "threads": []})
         if mode == "groups" and self.path.startswith("/api/books/") and "/search" in self.path:
