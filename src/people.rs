@@ -1,7 +1,7 @@
 //! The right pane's Equipe (Team: people and their agents; you first, with your agents' switches), as the web's member list (web/features/people/PeoplePanel.svelte with `members`,
 //! room-sidebar/AgentPresenceRows.svelte): a card with "Convidar pessoas" (→ an email field) and "Aberta pra @<domain>"
 //! (a switch: `POST /api/books/<id>/org {open}` as the person, read with `GET` of the same route, which also says the
-//! domain), then Online — N / Offline — N / Convidados — N, each person with a presence dot and, under them, their
+//! domain), then Online — N / Offline — N / Convidados — N, each person with a presence dot, their email under the name and, under them, their
 //! agents (`GET /api/books/<id>/agents`, refetched on `/realtime` `agents`): model · repo, @name, "ouvindo" or when seen,
 //! and a context bar. Presence, invites and both reads are live only; without a person session it is the member list.
 //! Row actions as the web's (people/PeoplePanel.svelte, api.ts), as the person over HTTP: a name opens your DM with
@@ -26,6 +26,11 @@ use std::collections::HashSet;
 pub fn you_first(mut list: Vec<String>, me: &str) -> Vec<String> {
     list.sort_by_key(|e| e != me);
     list
+}
+
+/// The muted line under a member's name: their email, unless the name already is it (web PeoplePanel).
+pub fn email_line<'a>(name: &str, email: &'a str) -> Option<&'a str> {
+    (name != email).then_some(email)
 }
 
 /// One agent row under a person (web room-sidebar/model.ts PresenceRow).
@@ -445,10 +450,21 @@ impl App {
                     x = b.left() - 4.0;
                 }
                 // the name: a link to your DM with them (the web's `onopen`), not for an invite or yourself
-                let mut job = egui::text::LayoutJob::simple_singleline(name_of(email), ds::body(ds::weight::REGULAR), p.foreground);
-                job.wrap = egui::text::TextWrapping::truncate_at_width((x - row.left() - 52.0).max(20.0));
-                let g = ui.painter().layout_job(job);
-                let nr = Rect::from_min_size(pos2(row.left() + 52.0, row.center().y - g.size().y / 2.0), g.size());
+                let name = name_of(email);
+                let text_w = (x - row.left() - 52.0).max(20.0);
+                let line = |text: String, font: FontId, color: Color32| {
+                    let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+                    ui.painter().layout_job(job)
+                };
+                let g = line(name.clone(), ds::body(ds::weight::REGULAR), p.foreground);
+                // under the name, its email, smaller (web PeoplePanel `data-person-email`: the email is the identity)
+                let sub = email_line(&name, email).map(|e| line(e.to_string(), FontId::proportional(12.0), p.muted_fg));
+                let top = row.center().y - (g.size().y + sub.as_ref().map_or(0.0, |s| s.size().y)) / 2.0;
+                let nr = Rect::from_min_size(pos2(row.left() + 52.0, top), g.size());
+                if let Some(s) = sub {
+                    ui.painter().galley(pos2(nr.left(), nr.bottom()), s, p.muted_fg);
+                }
                 ui.painter().galley(nr.min, g, p.foreground);
                 if key != "invited" && *email != me && self.live {
                     let nresp = ui.interact(nr, egui::Id::new(("member_dm", email)), Sense::click());
@@ -608,6 +624,13 @@ mod tests {
         let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(you_first(l(&["bia@x", "ana@x", "carla@x"]), "ana@x"), l(&["ana@x", "bia@x", "carla@x"]));
         assert_eq!(you_first(l(&["bia@x", "carla@x"]), "ana@x"), l(&["bia@x", "carla@x"]));
+    }
+
+    #[test]
+    fn member_rows_show_the_email_under_the_name() {
+        assert_eq!(email_line("Bia", "bia@x.test"), Some("bia@x.test"));
+        assert_eq!(email_line("você", "ana@x.test"), Some("ana@x.test"));
+        assert_eq!(email_line("bia@x.test", "bia@x.test"), None, "no second line repeating the name");
     }
 
     #[test]
