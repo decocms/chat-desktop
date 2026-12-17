@@ -35,7 +35,7 @@ mode quote  : the person's token is good: room.get answers a long room whose new
               bar goes up to it), with a Markdown file and a picture in the middle; GET /api/books/<room>/files/<id> serves
               them, for bench/quote-esc.sh (a quote's jump lands in the middle; Esc closes an expanded file).
 mode firstrun: the person's token is good: a brand-new account (onboarding paper cuts, scripts/onboarding-shots.sh).
-              /api/me has no room (FR_ROOMS=1: one), /api/org/rooms FR_ORG company rooms (0 to 8), POST /api/me and
+              /api/me has no room (FR_ROOMS=n: n of them, 4 at most), /api/org/rooms FR_ORG company rooms (0 to 8), POST /api/me and
               /api/me/handle echo, POST /api/smart-inbox answers SMART_ID, and GET /api/books/<id>/agents one computer
               ("MacBook da Ana", or FR_MACHINE) with FR_KINDS: none (no agent), claude, both, nomachine (no computer
               yet), or late (Claude shows FR_LATE s after start). POST /api/books/<id>/room-agents logs and adds the
@@ -120,7 +120,8 @@ class H(BaseHTTPRequestHandler):
         env = __import__("os").environ
         now = time.time()
         if self.path.startswith("/api/me") and not self.path.startswith("/api/me/"):
-            books = [{"id": "r-teste", "title": "Sala de teste", "updated_at": int(now * 1000)}] if env.get("FR_ROOMS") == "1" else []
+            titles = ["Sala de teste", "Lançamento do site", "Suporte", "Financeiro"]
+            books = [{"id": "r-teste" if i == 0 else f"r-{i}", "title": t, "updated_at": int(now * 1000) - i} for i, t in enumerate(titles[:int(env.get("FR_ROOMS", "0") or 0)])]
             self.send(200, {"email": "ana@example.test", "name": "Ana Teste", "books": books, "waits": []})
         elif self.path.startswith("/api/org/rooms"):
             n = int(env.get("FR_ORG", "0"))

@@ -463,15 +463,21 @@ In this repo:
   A click opens the app in the pane as a pin does (`open_app_in`). "Copiar link do app" (`links::app_link`, the web's
   `/b/<room>#app:<connection>/<tool>`): the open app's header, a right click on a row here or on an app's pin. Empty: "Nenhum app ainda". `DECO_SIDE=apps` opens it;
   `DECO_PROBE=apps_panel` (bench check) opens bridge-test from it.
-- Onboarding paper cuts (Rafael, Dec 2026): `src/onboarding.rs` has an Agent step after Salas (Claude Code / Codex, then
-  "Esperando…" → "Conectando…" → "Online ✓" from the Inbox room's agents read, the agent added as yours once this
-  computer reports it; "Não apareceu?" after 60 s), one "Passo n de N" and a tour stop on "Seu agent". `src/local_agents.rs`
-  checks this computer itself (installed on PATH or the CLI's agentDirs; logged in by Claude Code's / Codex's own files, the
-  Keychain item's name on macOS in a normal launch only): "Entre no Claude Code" instead of "Abrindo…" for good, and
-  "Verificar de novo" starts the core again when the CLI's hour-long list missed a new install. A computer whose CLI never
-  had a session (no `session.json`) says "Conecte seus agents a este computador", never "desconectados… expirou"; the CLI's
-  login follows the window's at once. A core that ends within 20 s of its start keeps the window with why and
-  "Tentar de novo" (tray.rs `core_end`); later it still quits the app, as before.
+- The first run is a chat (Rafael, Dec 2026; the web's welcome, decocms/chat#1312): `src/welcome.rs`. After a login the
+  window shows only the conversation; @chat (its face and name) says line by line who it is, asks for your agent (Claude
+  Code / Codex, "Pular por agora"), then a waiting card moves on its own ("Esperando…" → "Conectando…" → "Online ✓":
+  the app adds this computer's agent itself, onboarding.rs `agent_tick`; not installed / not logged in / not connected
+  are said in the card; "Não apareceu?" after 60 s), your rooms and the company's (only when there are some), "Como
+  funciona", a room made inline. "Ver o deco.chat todo" widens and settles the column and the conversation becomes your
+  DM with @chat (`welcome::DM_ID`, kept per account, never sent to the server) in the regular timeline and composer;
+  what you write there goes to your Inbox. The rail comes in with the rooms, the header with "Como funciona", the
+  sidebar at the end. No dialogs, no step counter; the tour no longer runs after it (the rail's 📖 still has it).
+  `src/local_agents.rs` checks this computer itself (installed on PATH or the CLI's agentDirs; logged in by Claude
+  Code's / Codex's own files, the Keychain item's name on macOS in a normal launch only): "Entre no Claude Code" instead
+  of "Abrindo…" for good, and "Verificar de novo" starts the core again when the CLI's hour-long list missed a new
+  install. A computer whose CLI never had a session (no `session.json`) says "Conecte seus agents a este computador",
+  never "desconectados… expirou"; the CLI's login follows the window's at once. A core that ends within 20 s of its start
+  keeps the window with why and "Tentar de novo" (tray.rs `core_end`); later it still quits the app, as before.
 - `src/agents.rs`: the sidebar foot's agent picker, as the web's AgentFoot/AgentPersonas: ⌃⌄ on "Seu agent" opens a
   popover above the row (288 wide, rounded 16, shadow). "Seus agents nesta sala": each agent (persona) and hand-opened
   session with its logo + status dot, @name, "Claude Code · <computer>", and a switch → `POST /api/books/<id>/delivery
@@ -1121,10 +1127,10 @@ DECO_CHAT_HOME=<test hub home> DECO_SIDE=browser DECO_SKELETON=1 DECO_ROOM=<room
 DECO_AGENTS_OPEN=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the foot's agent picker held open
 DECO_ADD_AGENT=2 <bench env> DECO_SCREENSHOT=/tmp/x.png cargo run  # "Adicionar agent" held open at step 1, 2 or other
 DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab panel held open (DECO_PROBE=room_switcher checks keys)
-bench/onboarding.sh [light|dark] [case regex]           # the onboarding and first-run states (bench/session-mock.py firstrun, temp HOME,
-#   fake claude/codex on a temp PATH): login, welcome, rooms, the Agent step's states, the first-run agents card, Adicionar agent's
-#   dead ends, the foot's "Entre no Claude Code", the tour's "Seu agent", the core that failed to start → bench/out/onboarding
-DECO_ONBOARDING=agent[:claude|codex][@<s since the pick>] <live env> DECO_SKELETON=1 DECO_SCREENSHOT=… cargo run  # the Agent step
+bench/onboarding.sh [light|dark] [case regex]           # the first run's chat and first-run states (bench/session-mock.py firstrun, temp HOME,
+#   fake claude/codex on a temp PATH): login, the first run's chat in each state and its DM, the first-run agents card,
+#   Adicionar agent's dead ends, the foot's "Entre no Claude Code", the core that failed to start → bench/out/onboarding
+DECO_ONBOARDING=chat[:claude|codex[@<s>],skip,room=<t>,end,settle=<0..1>,live] <live env> DECO_SKELETON=1 DECO_SCREENSHOT=… cargo run  # the chat
 DECO_RELOGIN_DEMO=first|needed|opening|failed <live env> cargo run   # the agents' card and dialog (first: never connected here)
 DECO_CORE_FAIL_DEMO=<why> <scripted env> cargo run       # the dialog of a core that failed to start (or FAKE_CORE_FAIL=1 with the fake core)
 DECO_HOME=1 <live env> cargo run                                # opens on the home (its Inbox read live)

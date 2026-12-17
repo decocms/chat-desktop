@@ -1,10 +1,10 @@
 #!/bin/bash
-# The onboarding and first-run states (onboarding paper cuts, Dec 2026), each as a DECO_SCREENSHOT against
+# The first run's chat and the other first-run states (onboarding paper cuts, Dec 2026), each as a DECO_SCREENSHOT against
 # bench/session-mock.py `firstrun`: a temp HOME, fake `claude` / `codex` on a temp PATH (never the real ones), no account.
 #   cargo build && bench/onboarding.sh [light|dark] [case regex]     → bench/out/onboarding/<case>-<theme>.png
-# Cases: login, welcome, rooms-empty, rooms-org, agent-pick, agent-waiting, agent-connecting, agent-online, agent-late,
-# agent-missing, agent-codex-missing, agent-loggedout, agent-nocomputer, relogin-first, relogin-expired, add-empty,
-# add-nomachine, add-loggedout, add-other, foot-loggedout, tour-agent, core-failed, panel-first.
+# Cases: login, chat-hi, chat-waiting, chat-connecting, chat-late, chat-missing, chat-codex-missing, chat-loggedout,
+# chat-nocomputer, chat-online, chat-skip, chat-made, chat-settle, chat-dm, relogin-first, relogin-expired, add-empty,
+# add-nomachine, add-loggedout, add-other, foot-loggedout, core-failed, panel-first.
 set -u
 cd "$(dirname "$0")/.."
 R=$PWD; APP=$R/target/debug/deco-chat-desktop
@@ -44,18 +44,20 @@ shoot() { # <case> <pre: AGBIN=<ok|nologin|none> LOGGED=1 CORE=1 NOPERSON=1 CLI=
 run() { [[ "$1" =~ ^($filt)$ ]] && shoot "$@"; return 0; }
 SK="DECO_SKELETON=1"; ROOM="DECO_ROOM=r-teste FR_ROOMS=1"
 run login "NOPERSON=1" DECO_LOGIN_SCREEN=1 $SK
-run welcome "LOGGED=1" $SK DECO_ONBOARDING=welcome
-run rooms-empty "LOGGED=1" $SK DECO_ONBOARDING=rooms FR_ORG=0
-run rooms-org "LOGGED=1" $SK DECO_ONBOARDING=rooms FR_ORG=8
-run agent-pick "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=agent FR_KINDS=none
-run agent-waiting "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=agent:claude FR_KINDS=none
-run agent-connecting "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=agent:claude FR_KINDS=claude FR_ONLINE_AFTER=never
-run agent-online "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=agent:claude FR_KINDS=claude FR_ONLINE_AFTER=0
-run agent-late "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=agent:claude@75 FR_KINDS=none
-run agent-missing "" $SK DECO_ONBOARDING=agent:claude FR_KINDS=none
-run agent-codex-missing "" $SK DECO_ONBOARDING=agent:codex FR_KINDS=none
-run agent-loggedout "AGBIN=nologin" $SK DECO_ONBOARDING=agent:claude FR_KINDS=claude
-run agent-nocomputer "AGBIN=ok LOGGED=1 CORE=1" $SK DECO_ONBOARDING=agent:claude FR_KINDS=nomachine
+# the first run's chat (welcome.rs), each state with every line at once
+run chat-hi "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=chat:start FR_KINDS=none
+run chat-waiting "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=chat:claude FR_KINDS=none
+run chat-connecting "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=chat:claude FR_KINDS=claude FR_ONLINE_AFTER=never
+run chat-late "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=chat:claude@75 FR_KINDS=none
+run chat-missing "" $SK DECO_ONBOARDING=chat:claude FR_KINDS=none
+run chat-codex-missing "" $SK DECO_ONBOARDING=chat:codex FR_KINDS=none
+run chat-loggedout "AGBIN=nologin" $SK DECO_ONBOARDING=chat:claude FR_KINDS=claude
+run chat-nocomputer "AGBIN=ok LOGGED=1 CORE=1" $SK DECO_ONBOARDING=chat:claude FR_KINDS=nomachine
+run chat-online "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=chat:claude FR_KINDS=claude FR_ONLINE_AFTER=0 FR_ROOMS=2 FR_ORG=3
+run chat-skip "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=chat:skip FR_KINDS=none FR_ROOMS=0 FR_ORG=0
+run chat-made "AGBIN=ok LOGGED=1" $SK "DECO_ONBOARDING=chat:skip,room=Lançamento do site" FR_KINDS=none FR_ROOMS=1 FR_ORG=0
+run chat-settle "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=chat:claude,settle=0.5 FR_KINDS=claude FR_ONLINE_AFTER=0 FR_ROOMS=2 FR_ORG=3
+run chat-dm "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=chat:claude,end FR_KINDS=claude FR_ONLINE_AFTER=0 FR_ROOMS=2 FR_ORG=3
 run relogin-first "LOGGED=1" $SK DECO_RELOGIN_DEMO=first
 run relogin-expired "LOGGED=1" $SK DECO_RELOGIN_DEMO=needed
 run add-empty "LOGGED=1" $ROOM DECO_ADD_AGENT=1 FR_KINDS=none
@@ -63,6 +65,5 @@ run add-nomachine "LOGGED=1" $ROOM DECO_ADD_AGENT=1 FR_KINDS=nomachine
 run add-loggedout "AGBIN=nologin" $ROOM DECO_ADD_AGENT=1 FR_KINDS=claude
 run add-other "LOGGED=1" $ROOM DECO_ADD_AGENT=other FR_KINDS=claude
 run foot-loggedout "AGBIN=nologin" $ROOM FR_KINDS=claude FR_MINE=claude
-run tour-agent "LOGGED=1" $ROOM FR_KINDS=claude DECO_ONBOARDING=tour:5
 run core-failed "CORE=1" $SK FAKE_CORE_FAIL=1
 run panel-first "CORE=1 CLI=1" $SK DECO_TRAY_PANEL=1
