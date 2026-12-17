@@ -23,6 +23,8 @@ pub(crate) fn count_pill(ui: &egui::Ui, x: f32, y: f32, n: usize) -> Rect {
 #[derive(Default)]
 pub(crate) struct EmptyClicks {
     pub action: bool,
+    /// Where the action's button is, when there is one.
+    pub at: Option<Rect>,
     pub ask: bool,
 }
 
@@ -48,7 +50,8 @@ pub(crate) fn empty(ui: &mut egui::Ui, icon: Icon, title: &str, about: &str, act
         });
         if let Some((icon, label)) = action {
             ui.add_space(16.0);
-            out.action = ui.add(Button::new(label).leading(icon)).clicked();
+            let b = ui.add(Button::new(label).leading(icon));
+            (out.action, out.at) = (b.clicked(), Some(b.rect));
         }
         if let Some(prompt) = ask {
             ui.add_space(16.0);

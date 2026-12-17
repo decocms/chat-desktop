@@ -233,6 +233,25 @@ fn over(ui: &mut egui::Ui, r: Rect, w: impl egui::Widget) -> egui::Response {
     ui.new_child(egui::UiBuilder::new().max_rect(r)).put(r, w)
 }
 
+/// Inside a folder: "← voltar" and where you are. The button starts 8 to the left, so that its arrow, not its edge, is
+/// near the pane's margin, as the web; it is painted there and nothing else moves (a negative space in the layout moved
+/// the parent's left edge, and the tiles under it were cut).
+fn folder_bar(ui: &mut egui::Ui, prefix: &str, p: &Palette) -> egui::Response {
+    let b = Button::new(format!("← {}", tr("voltar"))).variant(Variant::Ghost).size(Size::Sm);
+    let size = b.measure(ui);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y), Sense::hover());
+    let at = Rect::from_min_size(row.min - vec2(8.0, 0.0), size);
+    let mut over = ui.new_child(egui::UiBuilder::new().max_rect(at));
+    over.set_clip_rect(ui.clip_rect().expand2(vec2(8.0, 0.0))); // its hover fill reaches over the margin
+    let back = over.put(at, b);
+    let i = Rect::from_center_size(pos2(at.right() + 6.0 + 8.0, row.center().y), Vec2::splat(16.0));
+    icons::paint(ui.painter(), i, Icon::Folder, 16.0, p.muted_fg);
+    let x = i.right() + 6.0;
+    let g = cut(ui, prefix, ds::body(weight::MEDIUM), p.foreground, row.right() - x);
+    ui.painter().galley(pos2(x, row.center().y - g.size().y / 2.0), g, p.foreground);
+    back
+}
+
 /// `object-contain`: the whole picture in `r`, never cut.
 fn contain(size: Vec2, r: Rect) -> Rect {
     let k = (r.width() / size.x).min(r.height() / size.y);
@@ -386,19 +405,11 @@ impl App {
             if !m.dir.is_empty() {
                 ui.add_space(12.0);
                 let up = m.dir.rsplit_once('/').map_or("", |(d, _)| d);
-                ui.horizontal(|ui| {
-                    ui.add_space(-8.0); // the arrow, not the button's edge, near the pane's margin, as the web
-                    let back = ui.add(Button::new(format!("← {}", tr("voltar"))).variant(Variant::Ghost).size(Size::Sm));
-                    self.hits.insert("file_back".into(), back.rect);
-                    if back.clicked() {
-                        go = Some((m.kind, up.to_string()));
-                    }
-                    ui.add_space(6.0);
-                    let (i, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    icons::paint(ui.painter(), i, Icon::Folder, 16.0, p.muted_fg);
-                    ui.add_space(6.0);
-                    ui.add(egui::Label::new(RichText::new(&m.prefix).font(ds::body(weight::MEDIUM)).color(p.foreground)).truncate());
-                });
+                let back = folder_bar(ui, &m.prefix, p);
+                self.hits.insert("file_back".into(), back.rect);
+                if back.clicked() {
+                    go = Some((m.kind, up.to_string()));
+                }
             }
             if !m.folders.is_empty() {
                 ui.add_space(12.0);
@@ -424,6 +435,9 @@ impl App {
                 CAN_PICK.then(|| (Icon::Upload, tr("Enviar arquivo"))),
                 Some(ask),
             );
+            if let Some(r) = got.at {
+                self.hits.insert("files_send".into(), r);
+            }
             pick |= got.action;
             if got.ask {
                 self.ask_claude(ui.ctx(), ask);
@@ -795,6 +809,31 @@ mod tests {
         });
         out.textures_delta.clear();
         assert_eq!(at.0, at.1);
+    }
+
+    /// The folders' row, the tiles and "Nada aqui." start where they do with no folder open, and are as wide.
+    #[test]
+    fn an_open_folder_moves_nothing_to_the_left() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut seen = vec![];
+        for open in [false, true] {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO; // as files_pane
+                let mut back = None;
+                if open {
+                    back = Some(folder_bar(ui, "reminders/", &crate::theme::LIGHT).rect.left());
+                }
+                let folders = ui.horizontal_wrapped(|ui| ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover()).0).inner;
+                let (tiles, _) = ui.allocate_exact_size(vec2(ui.available_width(), 160.0), Sense::hover());
+                let empty = ui.label("Nada aqui.").rect;
+                seen.push((folders.left(), tiles.left(), tiles.width(), empty.left(), back.map(|b| b - tiles.left())));
+            });
+            out.textures_delta.clear();
+        }
+        let (root, inside) = (seen[0], seen[seen.len() - 1]);
+        assert_eq!((root.0, root.1, root.2, root.3), (inside.0, inside.1, inside.2, inside.3));
+        assert_eq!(inside.4, Some(-8.0), "the arrow stays where the web has it");
     }
 
     #[test]
