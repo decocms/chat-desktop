@@ -2707,6 +2707,38 @@ mod tests {
     }
 
     #[test]
+    fn recent_emojis_and_the_draft_are_kept_for_the_next_launch() {
+        #[derive(Default)]
+        struct Disk(HashMap<String, String>);
+        impl eframe::Storage for Disk {
+            fn get_string(&self, key: &str) -> Option<String> {
+                self.0.get(key).cloned()
+            }
+            fn set_string(&mut self, key: &str, value: String) {
+                self.0.insert(key.into(), value);
+            }
+            fn remove_string(&mut self, key: &str) {
+                self.0.remove(key);
+            }
+            fn flush(&mut self) {}
+        }
+        if !crate::cache_on() {
+            return; // a scripted environment keeps nothing
+        }
+        let mut disk = Disk::default();
+        emoji::recent_account("ana@x.test");
+        emoji::remember("🎉");
+        let (mut c, mut draft, mut reply) = (Composer::default(), String::new(), None);
+        c.switch("r1:main", &mut draft, &mut reply);
+        c.save(&mut disk, "ação", None);
+        emoji::set_recents(Default::default());
+        assert!(emoji::recent().is_empty());
+        let mut c = Composer::load(Some(&disk));
+        c.switch("r1:main", &mut draft, &mut reply);
+        assert_eq!((draft.as_str(), emoji::recent()[0].emoji.as_str()), ("ação", "🎉"));
+    }
+
+    #[test]
     fn the_emoji_picker_has_the_webs_size_bar_and_arrows() {
         let (mut s, mut q, mut hits) = (Screen::new(), String::new(), HashMap::new());
         for _ in 0..3 {
