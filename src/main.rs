@@ -45,6 +45,7 @@ use mac as os;
 #[cfg(windows)]
 use win as os;
 mod live;
+mod local_agents;
 mod login;
 mod onboarding;
 mod history;
