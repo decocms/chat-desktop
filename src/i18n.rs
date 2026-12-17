@@ -370,6 +370,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Abrir painel", "Open panel"),
     ("Adicionar painel", "Add a pane"),
     ("Abrir nesta sala", "Open in this room"),
+    ("Abrir nesta conversa", "Open in this conversation"),
     ("Desafixar esta versão", "Unpin this version"),
     ("Fixar esta versão", "Pin this version"),
     ("Ajustar à tela (0)", "Fit to screen (0)"),

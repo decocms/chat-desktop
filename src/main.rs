@@ -2800,6 +2800,16 @@ enum PaneSet {
     Conversation,
 }
 
+impl PaneSet {
+    /// The card's heading: a DM or a group is a conversation, not a room (Valls, DMs on the side panel; web RoomScene).
+    fn heading(self) -> &'static str {
+        match self {
+            PaneSet::Room | PaneSet::Inbox => "Abrir nesta sala",
+            PaneSet::Conversation => "Abrir nesta conversa",
+        }
+    }
+}
+
 /// The top bar's chips of open panes (Rafael's mockups, Dec 2026): the ones kept, in order, with the pane on screen
 /// added when it is missing. None kept yet (a launch on an open panel): the pane on screen, then Equipe in a room, as a
 /// card row opens them. Nothing twice, nothing the conversation lacks.
@@ -6155,7 +6165,8 @@ impl App {
         self.current_epic().filter(|e| !e.tasks.is_empty()).map(|e| format!("{}/{}", e.tasks.iter().filter(|t| t.done).count(), e.tasks.len()))
     }
 
-    /// No pane open: a compact card on the right of the chat lists every pane under "Abrir nesta sala", icon and label,
+    /// No pane open: a compact card on the right of the chat lists every pane under "Abrir nesta sala" ("Abrir nesta
+    /// conversa" in a DM or a group), icon and label,
     /// all visible (Rafael's mockups, Dec 2026; "Obvious before clean": nothing behind a ⋯). A row opens its pane and
     /// makes the chips that pane, then Equipe. Returns the chat's rect;
     /// when the chat would get narrower than `CHAT_MIN` the card folds into the top bar's panel button.
@@ -6172,8 +6183,8 @@ impl App {
         const HEAD: f32 = 26.0;
         let card = egui::Rect::from_min_size(pos2(rest.max.x - SIDE_CARD_W, rest.min.y + 12.0), vec2(SIDE_CARD_W - 12.0, 12.0 + HEAD + ROW * items.len() as f32));
         ui.painter().rect(card, radius::LG, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-        // a small muted heading (the mockup's "Abrir nesta sala")
-        ui.painter().text(pos2(card.left() + 14.0, card.top() + 6.0 + HEAD / 2.0), egui::Align2::LEFT_CENTER, i18n::tr("Abrir nesta sala"), ds::meta(), p.muted_fg);
+        // a small muted heading (the mockup's "Abrir nesta sala"; "Abrir nesta conversa" in a DM or a group)
+        ui.painter().text(pos2(card.left() + 14.0, card.top() + 6.0 + HEAD / 2.0), egui::Align2::LEFT_CENTER, i18n::tr(self.pane_set().heading()), ds::meta(), p.muted_fg);
         self.hits.insert("side_card".into(), card);
         let mut picked = None;
         for (i, pane) in items.iter().enumerate() {
@@ -9171,6 +9182,8 @@ mod tests {
         assert_eq!(opened_from_card(Files, Room), [Files, People]);
         assert_eq!(opened_from_card(People, Room), [People]);
         assert_eq!(opened_from_card(Files, Conversation), [Files]);
+        assert_eq!(Room.heading(), "Abrir nesta sala");
+        assert_eq!(Conversation.heading(), "Abrir nesta conversa");
         // a launch on an open panel: as if its card row was clicked
         assert_eq!(pane_chips(&[], Some(Doc), Room), [Doc, People]);
         assert_eq!(pane_chips(&[], None, Room), []);
