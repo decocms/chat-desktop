@@ -43,6 +43,7 @@ mod github;
 mod i18n;
 mod icons;
 mod inbox;
+mod inbox_chat;
 mod invite_dialog;
 mod invites;
 mod jobs;
@@ -7065,18 +7066,9 @@ impl App {
                                 ui.painter().galley(r.min, gl, p.foreground);
                                 self.hits.insert("group_title".into(), r);
                             }
-                            // the Inbox's main thread (web RoomHeader data-smart-title): "Inbox", and that only you see it
-                            None if self.in_smart() => {
-                                ui.add_space(4.0);
-                                let mut job = egui::text::LayoutJob::default();
-                                job.append("Inbox", 0.0, egui::TextFormat::simple(ds::body(ds::weight::MEDIUM), p.foreground));
-                                job.append(&format!(" · {}", i18n::tr("Só você e seus agents veem")), 0.0, egui::TextFormat::simple(ds::body(ds::weight::REGULAR), p.muted_fg));
-                                job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - after_title - 8.0).max(40.0));
-                                let g = ui.fonts_mut(|f| f.layout_job(job));
-                                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                                ui.painter().galley(r.min, g, p.foreground);
-                                self.hits.insert("smart_title".into(), r);
-                            }
+                            // the Inbox's main thread is the conversation "chat" (web RoomHeader data-smart-title, decocms/chat#1379):
+                            // chat's picture, "chat", your Inbox with notices, news and a summary only you see
+                            None if self.in_smart() => self.chat_title(ui, p),
                             // a room's main thread: its icon and name (web RoomBarTitle `roomHeading`, 14/500); the
                             // sidebar has no room row since web #1385
                             None => {
@@ -8415,6 +8407,12 @@ impl App {
                                     // the whole date and time (dayline.rs): "17/12/2026, 14:01:00"
                                     r.ds_tooltip(dayline::date_time(&t, i18n::english()));
                                 }
+                                // chat's lines in the Inbox (decocms/chat#1379): a copied channel notice is "Aviso oficial", the
+                                // others (the summary) are only yours, "só você vê"
+                                if let Some(mark) = inbox_chat::mark(&room.room_id, &m.from, m.client_id.as_deref()) {
+                                    let r = inbox_chat::mark_pill(ui, mark, p);
+                                    self.hits.insert(if mark == inbox_chat::Mark::Notice { "chat_notice_pill".into() } else { "chat_private_pill".into() }, r.rect);
+                                }
                                 // "14:21 · via Decochat for iOS": where its author sent it from, when they showed it; an
                                 // agent named by its @name adds its model ("via Decochat CLI · Claude Opus 5.5")
                                 if let Some(app) = api::sent_via_text(m.sent_via.as_deref(), m.agent_model.as_deref()) {
@@ -9471,7 +9469,14 @@ fn continues(a: &Message, b: &Message) -> bool {
         (Some(x), Some(y)) => (y - x).num_seconds() < 300,
         _ => false,
     };
-    a.from == b.from && a.by_agent == b.by_agent && a.tag == b.tag && close && b.reply_to.is_none() && b.card.is_none()
+    a.from == b.from
+        && a.by_agent == b.by_agent
+        && a.tag == b.tag
+        && close
+        && b.reply_to.is_none()
+        && b.card.is_none()
+        // in the Inbox, chat's official notice and chat's summary are two lines, each with its own pill (decocms/chat#1379)
+        && inbox_chat::is_notice(&a.from, a.client_id.as_deref()) == inbox_chat::is_notice(&b.from, b.client_id.as_deref())
 }
 
 /// The card of a thread under the message it came from (web ThreadCards.svelte: a Button variant="outline", the body's

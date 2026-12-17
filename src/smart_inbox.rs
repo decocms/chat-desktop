@@ -15,7 +15,9 @@
 //!   of who opened it with its room's icon in the corner, and its unsent draft ("Rascunho: …") over the last line. A
 //!   row opens beside the list (the sidebar stays: `beside`), and keeps its place while open (`hold_open`). The list
 //!   slides in from the side of the tab you went to (200 ms, fading; still with reduced motion).
-//! - no Equipe (a room of one person); the top bar says "Inbox · Só você e seus agents veem".
+//! - no Equipe (a room of one person); the Inbox is the conversation "chat" (inbox_chat.rs, decocms/chat#1379): its
+//!   top bar, "chat" pinned on top of both tabs (not a row of either), chat's pills in the chat and the composer
+//!   without an agent.
 //! - chat's summary of the day in the chat (brief.rs, decocms/chat#1355): what needs you, what looks done, what is
 //!   stuck, and its triage. The doc "Hoje" opens beside the chat with "Uso da semana" (your plans' week: bars, the pace
 //!   as quiet text, red only when the week runs out first) over the doc your agent keeps; no "Precisa de você" there
@@ -241,8 +243,10 @@ fn inbox_dms(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) -> V
 /// Before you ever wrote in "Você" it has no room (`own_ref` None) and no time: it goes at the bottom (web DmNav `flat`,
 /// decocms/chat#1328: `updated_at ?? 0`).
 pub fn dm_tab(talked: &[(RoomRef, String)], own: &str, own_ref: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
+    // the chat channel is the pinned "chat" on top (inbox_chat.rs, web inboxDms), not a DM row
+    let talked: Vec<(RoomRef, String)> = talked.iter().filter(|(r, _)| !crate::inbox_chat::is_chat_channel(&r.room_id)).cloned().collect();
     let room = own_ref.cloned().or_else(|| (!own.is_empty()).then(|| RoomRef { room_id: own.to_string(), ..Default::default() }));
-    with_own_dm(talked, room.as_ref(), me)
+    with_own_dm(&talked, room.as_ref(), me)
 }
 
 fn with_own_dm(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
@@ -262,7 +266,8 @@ fn with_own_dm(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) ->
 /// threads.
 pub fn todas<'a>(threads: &'a [InboxThread], convos: Vec<crate::groups::Convo<'a>>) -> Vec<Conv<'a>> {
     let mut out: Vec<Conv> = threads.iter().filter(|t| !crate::inbox::is_done(t)).map(Conv::Thread).collect();
-    out.extend(convos.into_iter().map(Conv::Convo));
+    // the chat channel is the pinned "chat" on top (inbox_chat.rs), not a row here
+    out.extend(convos.into_iter().filter(|c| !crate::inbox_chat::is_chat_channel(&c.room().room_id)).map(Conv::Convo));
     out.sort_by_key(|c| std::cmp::Reverse(c.at()));
     out
 }
@@ -555,6 +560,8 @@ impl App {
         if let Some(id) = self.room_id.clone().filter(|id| is_id(id) && self.smart.id.as_deref() != Some(id.as_str())) {
             self.smart.id = Some(id);
         }
+        // the Inbox has chat's notices of the chat channel: open, the channel is read (web AppShell)
+        self.chat_read_tick();
         let want = self.smart_reads();
         if want != self.smart.told {
             self.smart.told = want;
@@ -609,7 +616,10 @@ impl App {
             self.sidebar_search_button(ui, search_r, convo, p);
         }
         ui.painter().hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
-        let mut list = Rect::from_min_max(pos2(area.left(), head.bottom() + 8.0), area.max);
+        // "chat", the Inbox, pinned on top of both tabs (inbox_chat.rs, web ChatPinned)
+        let top = head.bottom() + 8.0;
+        let pinned = self.chat_pinned(ui, Rect::from_min_max(pos2(area.left(), top), area.max), p);
+        let mut list = Rect::from_min_max(pos2(area.left(), top + pinned), area.max);
         // the tab switch: 0.75rem from the tab's side to its place in 200 ms, ease-out, fading in (web #12852)
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("smart_list").max_rect(list));
         lui.set_clip_rect(list.intersect(ui.clip_rect()));

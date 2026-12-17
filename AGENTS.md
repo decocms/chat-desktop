@@ -448,7 +448,7 @@ In this repo:
   corner, "Sala · Nome: texto", time, the red number of its waits; room rows: its icon); DMs is in Pra você's pattern: one
   list of DmNav's rows by time, "Você" among them by its time (always there: the tab is its shortcut; at the bottom before you ever wrote there, as
   the web DmNav `flat`), no "Conversas"
-  header and no Caixa de entrada row (`dm_tab`, `dm_nav_in`; the home's DmNav keeps "Você" pinned and the header). No Equipe; the bar says "Inbox · Só você e seus agents veem". The
+  header and no Caixa de entrada row (`dm_tab`, `dm_nav_in`; the home's DmNav keeps "Você" pinned and the header). No Equipe. The Inbox is the conversation "chat" (next item). The
   doc opens beside the chat with "Uso da semana" (from the room's agents read: `mine[].usage`, one line per computer +
   client, the bar with the warning mark of what the pace would have used by now, the pace as muted text, red only when
   the week runs out first) over the doc; no "Precisa de você" and no agent hint there (decocms/chat#1355: chat's
@@ -468,17 +468,36 @@ In this repo:
   posts it there as `ai` (drawn as @vibe) once a day, edited in place; its card's state `inbox_brief` holds the summary,
   which `brief::of` reads and `brief_ui` draws in place of the card and the text: the greeting with the counts of what is
   left, "Precisa de você" (5 rows, "+N mais"; verb · há N, red past a day for decidir; a click opens the thread beside
-  the Inbox's list), "N parecem concluídas" (proofs on click, "Concluir N"), each stuck thread with "Lembrar {nome}"
+  the Inbox's list), "Parecem concluídas" one row per thread (decocms/chat#1379: room icon, title, "why · room"; a click
+  opens it; ✓ "Concluir" and × "Não fechar" on hover or on the row J/K focused, E/M/Enter on it; the row handled becomes
+  "Concluída · Desfazer" / "Mantida aberta · Desfazer" in place for 5 s, `Pending.inline`; "Concluir todas (N)"; a
+  quiet key hint line under the box), each stuck thread with "Lembrar {nome}"
   (shows the line, sends only on "Enviar": the room command `msg` as the person) and "Triar agora" (T). The triage: one
-  row at a time ("3 de 5", a bar), E concluir, S adiar até amanhã 9:00, R responder (opens the thread), J próxima, Esc
-  sai; each row that leaves is a one-line receipt; the end is one muted line ("Fim da triagem · …" / "Tudo em dia").
+  row at a time ("3 de 5", a bar): what needs you, then what looks done, then what is stuck; E concluir, S adiar até
+  amanhã 9:00, R responder (opens the thread), J próxima, Esc sai; on a row that looks done E concluir, M manter
+  aberta, Enter abrir (no S, no R); each row that leaves is a one-line receipt; the end is one muted line ("Fim da
+  triagem · …" / "Tudo em dia").
   The keys belong to the newest summary on screen and never fire while a text field has focus ("Triar agora" takes the
   focus off the composer). Concluir / Adiar wait 5 s with "Desfazer" (a newer action, leaving the Inbox or quitting
   sends the waiting one at once; a failure puts the rows back with "Não deu certo"). Routes, the web's: `POST
-  /api/books/<id>/threads/<epic>/done` (404 = done already) + `/api/waits/resolve-many`, `POST /api/smart-inbox/snooze`.
+  /api/books/<id>/threads/<epic>/done` (404 = done already) + `/api/waits/resolve-many`, `POST /api/smart-inbox/snooze`,
+  `POST /api/smart-inbox/keep {book_id, thread}` (Não fechar / M: not offered as done again until a newer line).
   Local state is per message and per run (the web's is per tab). Its words are in brief.rs `COPY` (not i18n.rs: the
-  count phrases are also keys of #232's foot line). `DECO_BRIEF=triage|end|remind|proofs` opens it in that state;
-  screenshots `brief*` (session-mock.py `smart`, whose room ends with the summary).
+  count phrases are also keys of #232's foot line). `DECO_BRIEF=triage|triage-done|end|remind|done` opens it in that
+  state; screenshots `brief*` (session-mock.py `smart`, whose room ends with the summary).
+- The Inbox is one conversation, "chat" (`src/inbox_chat.rs`; Pamela, Dec 2026; decocms/chat#1379, mock chat-inbox-v3).
+  The server copies the chat channel's notices (`ch` + 20 hex) into the Inbox as `ai` lines with `client_id`
+  `chat-notice-<id>`. Here: the top bar is chat's picture (assets/chat-avatar.png, the same file as #228), "chat" and
+  "Seu Inbox · avisos, novidades e resumo · (lock) resumo só seu"; "chat" is pinned on top of both tabs (`chat_pinned`:
+  the pin, the channel's /api/me row's last line and a red dot while it is unread; a click is the cube's) and the channel
+  is not a row of Pra você or DMs (`conversas`, `dm_tab`); the Inbox open marks the channel read (`chat_read_tick`,
+  `POST /api/books/<ch…>/read`); chat's lines in the Inbox carry "Aviso oficial" (a copied notice) or "só você vê"
+  (the rest: the summary) beside the time, and a notice and a summary never share a header (main.rs `continues`); the
+  composer (`composer_mode`, from the room's agents read: your `callable` rows with `on`) is a bar "Ligue seu agent para
+  conversar aqui · Ligar" (opens the add-agent dialog) with no agent on, else the box with "Fale com @nome…"; until the
+  agents are read, the plain composer. Its words are in its own `COPY`. Screenshots `chat`, `chat-dms`
+  (session-mock.py `smart` has the channel and a copied notice). Not here: the author is still @vibe until #228 lands
+  ("chat" with the mark), and the rail still shows the channel as a room until #230 lists it with the DMs.
 - The list's filter (Bia, Dec 2026; the web has none: its Inbox v2 dropped the tabs, and Gimenes took "Concluídas" out
   of its list in chat#1167, so here done threads show only when picked): one button beside the title with the current
   option and a chevron (panels.rs `filter_menu`, the DS dropdown, the current one checked). inbox.rs `Filter`: Pendentes
