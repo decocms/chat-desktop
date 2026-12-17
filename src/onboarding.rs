@@ -10,13 +10,24 @@
 //!    (`POST /api/books/<id>/request`), the room goes on the rail and the row says "Na sala". "Criar uma sala" opens
 //!    a field to start one (`POST /api/books/start {text}`, "Nova sala"'s). Skipped when there is nothing to join and
 //!    you have rooms already.
-//! 3. **Tour**: a spotlight over each area of the app (the cube's inbox, the rooms, the room's topics, the composer,
-//!    the doc, Nova sala, Buscar, the guide) with a card beside it; stops that are not on screen are passed.
+//! 3. **Agent** (paper cut 5, after the web's welcome, decocms/chat#1312 web/features/welcome): "Conecte o seu agent",
+//!    Claude Code or Codex, then a live status line with a presence dot: "Esperando o Claude Code…" → "Conectando…" →
+//!    "Online ✓". This computer is checked first (local_agents.rs): not installed → "Como instalar"; not logged in →
+//!    "Entre no Claude Code" and the command; the CLI without a session → "Conectar" (its login). Once this computer
+//!    reports the agent (`machines[].kinds` of the Inbox room's `GET /api/books/<id>/agents`, read every 3 s), it is
+//!    added as yours in one go (`POST /api/books/<id>/room-agents`, the wizard's step 2, with the next free name). After
+//!    60 s without it, "Não apareceu?" and what to check. "Pular por agora", small and grey, on the right.
+//! 4. **Tour**: a spotlight over each area of the app (the cube's inbox, the rooms, the room's topics, the composer,
+//!    the doc, your agent, Nova sala, Buscar, the guide) with a card beside it; stops that are not on screen are passed.
+//!
+//! The steps' header counts the steps shown ("Passo n de 3", or of 2 without Salas); the tour has its bars, no second
+//! count (paper cut 22).
 //!
 //! Finished or skipped, it is kept per account (eframe storage `onboarding`, not an account key: signing out keeps
 //! it); the rail's 📖 menu has "Ver o tour" to see the tour again. It starts after a login made in this
 //! window (an update never shows it to someone already signed in) and only in a normal launch; `DECO_ONBOARDING=
-//! welcome|taken|rooms[:<id>,…][@<scroll>]|tour|tour:<n>` opens a step in a scripted run (screenshots).
+//! welcome|taken|rooms[:<id>,…][@<scroll>]|agent[:claude|codex][@<seconds since the pick>]|tour|tour:<n>` opens a
+//! step in a scripted run (screenshots).
 
 use crate::App;
 use crate::Cmd;
@@ -31,12 +42,14 @@ use crate::ds::{self, weight};
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::jobs::Job;
+use crate::local_agents::{self, Here, Local};
 use crate::login::{self, Art};
 use crate::theme::Palette;
 use egui::{Align2, Color32, Context, Id, Key, Order, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 /// eframe storage: email → how the onboarding ended.
 pub const KEY: &str = "onboarding";
@@ -46,6 +59,8 @@ pub const KEY: &str = "onboarding";
 pub enum Step {
     Welcome,
     Rooms,
+    /// Connect your agent (Claude Code or Codex).
+    Agent,
     /// The tour at stop `n` of `STOPS`.
     Tour(usize),
 }
@@ -71,21 +86,106 @@ pub enum Next {
     Finish(Outcome),
 }
 
-/// The flow. `rooms_step`: there is something to join, or no room yet. `stops[i]`: tour stop `i` is on screen.
+/// The flow. `rooms_step`: there is something to join, or no room yet. `stops[i]`: tour stop `i` is on screen. The
+/// Agent step always comes before the tour.
 pub fn advance(step: Step, action: Action, rooms_step: bool, stops: &[bool]) -> Next {
     let tour = || stops.iter().position(|&on| on).map_or(Next::Finish(Outcome::Completed), |i| Next::Go(Step::Tour(i)));
     match (step, action) {
         (Step::Welcome, Action::Continue | Action::Skip) if rooms_step => Next::Go(Step::Rooms),
-        (Step::Welcome, Action::Continue | Action::Skip) => tour(),
+        (Step::Welcome, Action::Continue | Action::Skip) => Next::Go(Step::Agent),
         (Step::Welcome, Action::Back) => Next::Go(Step::Welcome),
-        (Step::Rooms, Action::Continue | Action::Skip) => tour(),
+        (Step::Rooms, Action::Continue | Action::Skip) => Next::Go(Step::Agent),
         (Step::Rooms, Action::Back) => Next::Go(Step::Welcome),
+        (Step::Agent, Action::Continue | Action::Skip) => tour(),
+        (Step::Agent, Action::Back) if rooms_step => Next::Go(Step::Rooms),
+        (Step::Agent, Action::Back) => Next::Go(Step::Welcome),
         (Step::Tour(i), Action::Continue) => {
             (i + 1..stops.len()).find(|&j| stops[j]).map_or(Next::Finish(Outcome::Completed), |j| Next::Go(Step::Tour(j)))
         }
         (Step::Tour(i), Action::Back) => Next::Go(Step::Tour((0..i).rev().find(|&j| stops[j]).unwrap_or(i))),
         (Step::Tour(_), Action::Skip) => Next::Finish(Outcome::Skipped),
     }
+}
+
+/// The header's "Passo n de total": the steps shown before the tour (Salas only when it has something).
+pub fn step_count(step: Step, rooms_step: bool) -> (u32, u32) {
+    let total = if rooms_step { 3 } else { 2 };
+    let n = match step {
+        Step::Welcome => 1,
+        Step::Rooms => 2,
+        Step::Agent | Step::Tour(_) => total,
+    };
+    (n, total)
+}
+
+// ---- the agent (paper cut 5) ----
+
+/// Where your agent is, for the Agent step's status line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentState {
+    /// Not installed on this computer: "Como instalar".
+    Missing,
+    /// Installed, not logged in: "Entre no Claude Code" and the command.
+    LoggedOut,
+    /// The CLI has no session here: "Conectar" (its login).
+    NoComputer,
+    /// Waiting for this computer to report it.
+    Waiting,
+    /// Being added (or added, not online yet; or the CLI's login is open).
+    Connecting,
+    /// Online, with its @name.
+    Online(String),
+}
+
+/// One of your agents of `kind` in the room's agents read: its @name and whether it is online.
+fn yours_of(data: Option<&Value>, kind: &str) -> Vec<(String, bool)> {
+    data.map(crate::agents::yours).unwrap_or_default().iter().filter(|a| a["kind"] == kind).map(|a| (a["name"].as_str().unwrap_or(kind).to_string(), a["online"] == true)).collect()
+}
+
+/// The status line's state, from the room's agents read (`data`), this computer's check (`local`), the CLI's session
+/// (`cli_in`, `cli_opening`: its login runs) and an add on its way (`adding`).
+pub fn agent_state(kind: &str, data: Option<&Value>, local: Option<&Local>, cli_in: bool, cli_opening: bool, adding: bool) -> AgentState {
+    let mine = yours_of(data, kind);
+    if let Some((name, _)) = mine.iter().find(|(_, on)| *on) {
+        return AgentState::Online(name.clone());
+    }
+    match local.map(Local::here) {
+        Some(Here::Missing) => return AgentState::Missing,
+        Some(Here::LoggedOut) => return AgentState::LoggedOut,
+        Some(Here::Ready) | None => {}
+    }
+    if !cli_in {
+        return if cli_opening { AgentState::Connecting } else { AgentState::NoComputer };
+    }
+    if adding || !mine.is_empty() { AgentState::Connecting } else { AgentState::Waiting }
+}
+
+/// The computer to add the agent on: online, not a sandbox, with `kind` installed; this one (`here`) first.
+pub fn machine_for(data: &Value, kind: &str, here: &str) -> Option<String> {
+    let ok: Vec<&Value> = data["machines"].as_array()?.iter().filter(|m| m["online"] == true && m["kind"] != "sandbox" && m["kinds"].get(kind).is_some_and(|v| !v.is_null())).collect();
+    ok.iter().find(|m| m["name"] == here).or(ok.first()).and_then(|m| m["id"].as_str()).map(String::from)
+}
+
+/// How long before "Não apareceu?" (the web's LATE_MS).
+pub const LATE: Duration = Duration::from_secs(60);
+
+/// The Agent step's state.
+#[derive(Default)]
+pub struct AgentStep {
+    pub pick: Option<&'static str>,
+    picked_at: Option<Instant>,
+    /// The room the agent is added in and read from: your Inbox (else your first room).
+    room: Option<String>,
+    asked_room: bool,
+    /// The room's `GET /api/books/<id>/agents`, newest.
+    data: Option<Value>,
+    reading: bool,
+    next_read: Option<Instant>,
+    next_local: Option<Instant>,
+    adding: bool,
+    /// Added once in this onboarding (never twice, even before the read shows it).
+    added: bool,
+    failed: bool,
 }
 
 // ---- the @ (the web's rules) ----
@@ -201,12 +301,13 @@ pub struct Stop {
     pub body: &'static str,
 }
 
-pub const STOPS: [Stop; 8] = [
+pub const STOPS: [Stop; 9] = [
     Stop { key: "rail_home", title: "Caixa de entrada", body: "Menções, pedidos e respostas dos agents, de todas as salas, chegam aqui." },
     Stop { key: "rail_rooms", title: "Suas salas", body: "Cada quadrado é uma sala. Clique com o botão direito pra editar, mover pra uma pasta ou arquivar." },
     Stop { key: "sidebar", title: "Tópicos", body: "Cada assunto da sala vira um tópico, com dono e status." },
     Stop { key: "composer", title: "Escreva aqui", body: "Sua mensagem vai pra sala toda. Com @, você chama uma pessoa ou um agent." },
     Stop { key: "doc", title: "O doc da sala", body: "O que a sala decidiu fica escrito aqui. Pessoas e agents editam o mesmo doc." },
+    Stop { key: "agent_foot", title: "Seu agent", body: "Aqui você vê se seu agent está online. Clique pra ligar ou desligar ele nesta sala." },
     Stop { key: "rail_new", title: "Nova sala", body: "Um projeto novo começa aqui. Quem você citar recebe o convite." },
     Stop { key: "rail_search", title: "Buscar", body: "Procure salas, mensagens e pessoas. Atalho: {key}K." },
     Stop { key: "rail_guide", title: "Guia e tour", body: "Aqui ficam o guia do deco.chat e este tour, se quiser ver de novo." },
@@ -250,6 +351,8 @@ pub struct Onboarding {
     missing: u32,
     /// DECO_ONBOARDING, until it ran.
     forced: Option<String>,
+    /// The Agent step.
+    pub agent: AgentStep,
 }
 
 impl Onboarding {
@@ -287,6 +390,10 @@ impl App {
                 self.onboarding_read_rooms();
             }
         }
+        if step == Step::Agent {
+            self.onb.agent.next_read = None;
+            self.onb.agent.next_local = None;
+        }
     }
 
     fn onboarding_read_rooms(&mut self) {
@@ -317,8 +424,7 @@ impl App {
 
     fn onboarding_go(&mut self, action: Action) {
         let Some(step) = self.onb.step else { return };
-        let rooms_step = self.rooms.is_empty() || self.onb.rooms.as_ref().is_none_or(|r| !r.is_empty());
-        match advance(step, action, rooms_step, &stops_on(&self.hits)) {
+        match advance(step, action, self.onb_rooms_step(), &stops_on(&self.hits)) {
             Next::Go(s) => self.onboarding_start(s),
             Next::Finish(outcome) => {
                 self.onb.step = None;
@@ -327,6 +433,11 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The Salas step has something: rooms to join, or none of your own yet.
+    fn onb_rooms_step(&self) -> bool {
+        self.rooms.is_empty() || self.onb.rooms.as_ref().is_none_or(|r| !r.is_empty())
     }
 
     /// An onboarding job answered (panels.rs nav_frame).
@@ -380,6 +491,33 @@ impl App {
                     self.tx.send(Cmd::Inbox).ok();
                 } else {
                     self.onb.joins.insert(id, Join::Failed);
+                }
+            }
+            "onb_inbox" => {
+                // your Inbox room (POST /api/smart-inbox), else your first room
+                let id = r.ok().and_then(|v| v["body"]["id"].as_str().map(String::from)).filter(|id| crate::smart_inbox::is_id(id));
+                if let Some(id) = &id {
+                    self.smart.id.get_or_insert_with(|| id.clone());
+                }
+                self.onb.agent.room = id.or_else(|| self.rooms.first().map(|r| r.room_id.clone()));
+            }
+            "onb_agents" => {
+                self.onb.agent.reading = false;
+                if let Ok(v) = r {
+                    self.onb.agent.data = Some(v);
+                }
+            }
+            "onb_add" => {
+                self.onb.agent.adding = false;
+                match r {
+                    Ok(_) => {
+                        self.onb.agent.added = true;
+                        self.onb.agent.next_read = None; // read at once
+                    }
+                    Err(e) => {
+                        eprintln!("onboarding: the agent was not added: {e}");
+                        self.onb.agent.failed = true;
+                    }
                 }
             }
             "onb_create" => {
@@ -438,6 +576,54 @@ impl App {
         });
     }
 
+    /// The Agent step's reads and its one add, once a frame while it shows.
+    fn agent_tick(&mut self, ctx: &Context) {
+        let now = Instant::now();
+        let a = &mut self.onb.agent;
+        // this computer's agents: at once, then every 6 s (a new install or login shows by itself)
+        if a.next_local.is_none_or(|t| now >= t) {
+            a.next_local = Some(now + Duration::from_secs(6));
+            self.local.refresh(ctx);
+        }
+        let a = &mut self.onb.agent;
+        if a.room.is_none() {
+            if let Some(id) = self.smart.id.clone() {
+                a.room = Some(id);
+            } else if !a.asked_room {
+                a.asked_room = true;
+                self.nav.jobs.write(Job::Write("onb_inbox"), Self::onb_origin(), |pe| {
+                    let (status, body) = pe.api_post_status("/api/smart-inbox", json!({}))?;
+                    Ok(json!({"status": status, "body": body}))
+                });
+            }
+        }
+        let a = &mut self.onb.agent;
+        if let Some(room) = a.room.clone()
+            && !a.reading
+            && a.next_read.is_none_or(|t| now >= t)
+        {
+            a.reading = true;
+            a.next_read = Some(now + Duration::from_secs(3));
+            self.nav.jobs.write(Job::Write("onb_agents"), Self::onb_origin(), move |pe| pe.get(&format!("/api/books/{room}/agents")));
+        }
+        // picked, and this computer reports it: add it as yours (the wizard's step 2, with the next free name)
+        let a = &self.onb.agent;
+        if let (Some(kind), Some(data), Some(room)) = (a.pick, a.data.clone(), a.room.clone())
+            && !a.adding
+            && !a.added
+            && !a.failed
+            && yours_of(Some(&data), kind).is_empty()
+            && let Some(machine) = machine_for(&data, kind, &local_agents::machine_name())
+        {
+            let taken: Vec<String> = crate::agents::rows(&data, &self.me).into_iter().map(|r| r.name).collect();
+            let body = json!({"machine": machine, "kind": kind, "name": crate::agents::free_name(kind, &taken)});
+            eprintln!("onboarding: adding {kind} on {machine}");
+            self.onb.agent.adding = true;
+            self.nav.jobs.write(Job::Write("onb_add"), Self::onb_origin(), move |pe| pe.api_post(&format!("/api/books/{room}/room-agents"), body));
+        }
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+
     /// Continuar on the rooms: the room in the field created (if any), then the tour.
     fn onboarding_create(&mut self) {
         let text = self.onb.new_room.trim().to_string();
@@ -469,6 +655,15 @@ impl App {
                     self.onboarding_start(Step::Welcome);
                     (self.onb.handle, self.onb.note) = ("ana".into(), Some(HandleNote::Taken));
                 }
+                a if a.starts_with("agent") => {
+                    // `agent:<kind>@<seconds since the pick>`: picked already, that long ago
+                    let rest = a.strip_prefix("agent").unwrap_or("").trim_start_matches(':');
+                    let (kind, ago) = rest.split_once('@').map_or((rest, None), |(k, s)| (k, s.parse::<u64>().ok()));
+                    self.onboarding_start(Step::Agent);
+                    self.onb.agent.pick = local_agents::KINDS.iter().copied().find(|k| *k == kind);
+                    let now = Instant::now();
+                    self.onb.agent.picked_at = self.onb.agent.pick.map(|_| ago.and_then(|s| now.checked_sub(Duration::from_secs(s))).unwrap_or(now));
+                }
                 t if t.starts_with("tour") => self.onboarding_start(Step::Tour(t.strip_prefix("tour:").and_then(|n| n.parse().ok()).unwrap_or(0))),
                 _ => self.onboarding_start(Step::Welcome),
             }
@@ -477,6 +672,7 @@ impl App {
             None => {}
             Some(Step::Welcome) => self.welcome(ctx, p),
             Some(Step::Rooms) => self.rooms_step(ctx, p),
+            Some(Step::Agent) => self.agent_step(ctx, p),
             Some(Step::Tour(i)) => self.tour(ctx, p, i),
         }
     }
@@ -486,7 +682,8 @@ impl App {
     fn welcome(&mut self, ctx: &Context, p: &Palette) {
         let shown = Dialog::new("onb_welcome").alert().width(480.0).busy(self.onb.busy).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            banner(ui, 1);
+            let (n, total) = step_count(Step::Welcome, self.onb_rooms_step());
+            banner(ui, n, total);
             ui.add_space(24.0);
             // no name yet: it is confirmed on this step
             heading(ui, tr("Antes de começar"), p);
@@ -558,7 +755,8 @@ impl App {
         let list_h = (ctx.content_rect().height() - 470.0).clamp(300.0, 520.0);
         let shown = Dialog::new("onb_rooms").alert().width(520.0).busy(self.onb.busy).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            banner(ui, 2);
+            let (n, total) = step_count(Step::Rooms, self.onb_rooms_step());
+            banner(ui, n, total);
             ui.add_space(24.0);
             let org = self.onb.rooms.clone();
             let domain = corporate_domain(&self.me).unwrap_or_default();
@@ -593,7 +791,7 @@ impl App {
                 if has_org {
                     input::label(ui, tr("Criar uma sala"));
                 }
-                let _ = Input::area(&mut self.onb.new_room).id(Id::new("onb_new_room")).rows(2).hint(tr("Ex.: viagem de avião pra SP com os dogs, eu e a Alexia")).show(ui);
+                let _ = Input::area(&mut self.onb.new_room).id(Id::new("onb_new_room")).rows(2).hint(tr("Ex.: Lançamento do site, com a bia@empresa.com")).show(ui);
             }
             if let Some(e) = &self.onb.error {
                 ui.add_space(8.0);
@@ -606,12 +804,20 @@ impl App {
                 (false, false) => tr("Continuar"),
             };
             let mut act = None;
+            // an empty field never skips in silence (paper cut 21): it waits for words, Pular skips
+            let empty_field = field && self.onb.new_room.trim().is_empty();
+            let label = if empty_field && !has_org { tr("Criar e continuar") } else { label };
             dialog::footer(ui, |ui| {
-                if ui.add_enabled(!self.onb.busy, Button::new(label)).clicked() {
+                let go = ui.add_enabled(!self.onb.busy && org.is_some() && !empty_field, Button::new(label));
+                self.hits.insert("onb_rooms_continue".into(), go.rect);
+                if go.clicked() {
                     act = Some(Action::Continue);
                 }
                 if has_org && !self.onb.creating && ui.add_enabled(!self.onb.busy, Button::new(tr("Criar uma sala")).variant(Variant::Outline)).clicked() {
                     self.onb.creating = true;
+                }
+                if ui.add_enabled(!self.onb.busy, Button::new(tr("Pular")).variant(Variant::Ghost)).clicked() {
+                    act = Some(Action::Skip);
                 }
                 if ui.add_enabled(!self.onb.busy, Button::new(tr("Voltar")).variant(Variant::Ghost)).clicked() {
                     act = Some(Action::Back);
@@ -623,6 +829,122 @@ impl App {
         match shown.inner {
             Some(Action::Continue) => self.onboarding_create(),
             Some(a @ (Action::Skip | Action::Back)) => self.onboarding_go(a),
+            None if shown.close => self.onboarding_go(Action::Skip),
+            None => {}
+        }
+    }
+
+    // ---- 3. Agent ----
+
+    fn agent_step(&mut self, ctx: &Context, p: &Palette) {
+        self.agent_tick(ctx);
+        let cli_in = self.tray.as_ref().is_none_or(|t| t.cli_signed_in()) || std::env::var("DECO_ONB_CLI").is_ok_and(|v| v == "1");
+        let cli_opening = self.tray.as_ref().is_some_and(|t| t.cli_logging_in());
+        let pick = self.onb.agent.pick;
+        let state = pick.map(|k| agent_state(k, self.onb.agent.data.as_ref(), self.local.of(k).as_ref(), cli_in, cli_opening, self.onb.agent.adding));
+        let online = matches!(state, Some(AgentState::Online(_)));
+        let late = self.onb.agent.picked_at.is_some_and(|t| t.elapsed() >= LATE) && matches!(state, Some(AgentState::Waiting | AgentState::Connecting));
+        if pick.is_some() && !online && !late {
+            // the help shows by itself at 60 s
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+        let dark = ds::is_dark(ctx);
+        let mut chosen: Option<&'static str> = None;
+        let mut todo: Option<AgentTodo> = None;
+        let shown = Dialog::new("onb_agent").alert().width(520.0).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let (n, total) = step_count(Step::Agent, self.onb_rooms_step());
+            banner(ui, n, total);
+            ui.add_space(24.0);
+            heading(ui, tr("Conecte o seu agent"), p);
+            ui.add_space(10.0);
+            para(ui, tr("Ele trabalha com você nas salas: lê, responde e entrega tarefas. Qual você usa?"), p);
+            ui.add_space(16.0);
+            // the two agents, in their colours (Claude Code's orange, Codex neutral: black or white by theme)
+            let w = ui.available_width();
+            let (band, _) = ui.allocate_exact_size(vec2(w, 64.0), Sense::hover());
+            let tw = (w - 12.0) / 2.0;
+            for (i, kind) in local_agents::KINDS.iter().copied().enumerate() {
+                let r = Rect::from_min_size(pos2(band.left() + i as f32 * (tw + 12.0), band.top()), vec2(tw, band.height()));
+                let resp = ui.interact(r, Id::new(("onb_agent_pick", kind)), if online { Sense::hover() } else { Sense::click() });
+                self.hits.insert(format!("onb_agent_{kind}"), r);
+                let (bg, fg) = if kind == "claude" { (p.agent_claude, Color32::WHITE) } else if dark { (p.foreground, p.background) } else { (crate::theme::agent_glyph("codex").1, Color32::WHITE) };
+                let picked = pick == Some(kind);
+                let fade = pick.is_some() && !picked;
+                let hover = resp.hovered() && !online;
+                let fill = if hover { crate::theme::mix(bg, fg, 0.08) } else { bg };
+                let tint = |c: Color32| if fade { c.gamma_multiply(0.4) } else { c };
+                ui.painter().rect_filled(r, ds::radius::LG, tint(fill));
+                // its mark in a ring, its name, → or ✓
+                let face = Rect::from_center_size(pos2(r.left() + 14.0 + 16.0, r.center().y), Vec2::splat(32.0));
+                ui.painter().circle_stroke(face.center(), 16.0, Stroke::new(2.0, tint(fg.gamma_multiply(0.35))));
+                ui.painter().text(face.center(), Align2::CENTER_CENTER, crate::theme::agent_glyph(kind).0, ds::font(16.0, weight::REGULAR), tint(fg));
+                ui.painter().text(pos2(face.right() + 12.0, r.center().y), Align2::LEFT_CENTER, crate::agents::kind_name(kind), ds::font(16.0, weight::SEMIBOLD), tint(fg));
+                let icon = if picked { Icon::CircleCheck } else { Icon::ArrowRight };
+                icons::paint(ui.painter(), Rect::from_center_size(pos2(r.right() - 14.0 - 9.0, r.center().y), Vec2::splat(18.0)), icon, 18.0, tint(fg.gamma_multiply(0.85)));
+                if resp.on_hover_cursor(if online { egui::CursorIcon::Default } else { egui::CursorIcon::PointingHand }).clicked() && !online {
+                    chosen = Some(kind);
+                }
+            }
+            // "Pular por agora": small, grey, on the right
+            if !online {
+                ui.add_space(6.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let g = ui.painter().layout_no_wrap(tr("Pular por agora").into(), ds::meta(), p.muted_fg);
+                    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 24.0), Sense::click());
+                    let c = if resp.hovered() { p.foreground } else { p.muted_fg };
+                    ui.painter().galley(pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0), g, c);
+                    self.hits.insert("onb_agent_skip".into(), r);
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        todo = Some(AgentTodo::Skip);
+                    }
+                });
+            }
+            if let (Some(kind), Some(state)) = (pick, &state) {
+                ui.add_space(if online { 16.0 } else { 6.0 });
+                if let Some(t) = agent_status(ui, kind, state, late, self.onb.agent.failed, p) {
+                    todo = Some(t);
+                }
+            }
+            let mut act = None;
+            dialog::footer(ui, |ui| {
+                let go = ui.add_enabled(online, Button::new(tr("Continuar")));
+                self.hits.insert("onb_agent_continue".into(), go.rect);
+                if go.clicked() {
+                    act = Some(Action::Continue);
+                }
+                if ui.add(Button::new(tr("Voltar")).variant(Variant::Ghost)).clicked() {
+                    act = Some(Action::Back);
+                }
+            });
+            let enter = online && ui.input(|i| i.key_pressed(Key::Enter));
+            if enter { Some(Action::Continue) } else { act }
+        });
+        self.hits.insert("onb_agent".into(), shown.rect);
+        if let Some(kind) = chosen
+            && self.onb.agent.pick != Some(kind)
+        {
+            let a = &mut self.onb.agent;
+            (a.pick, a.picked_at, a.failed, a.next_read) = (Some(kind), Some(Instant::now()), false, None);
+            self.local.refresh(ctx);
+        }
+        match todo {
+            Some(AgentTodo::Skip) => return self.onboarding_go(Action::Skip),
+            Some(AgentTodo::Install(kind)) => {
+                let _ = crate::open_url(local_agents::install_url(kind));
+            }
+            Some(AgentTodo::Connect) => self.connect_this_computer(),
+            Some(AgentTodo::Recheck) => {
+                let cards = self.onb.agent.data.as_ref().map(crate::agents::cards).unwrap_or_default();
+                self.recheck_agents(ctx, &cards);
+                let a = &mut self.onb.agent;
+                (a.failed, a.next_read, a.next_local) = (false, None, Some(Instant::now() + Duration::from_secs(6)));
+            }
+            Some(AgentTodo::Copy(cmd)) => ctx.copy_text(cmd.into()),
+            None => {}
+        }
+        match shown.inner {
+            Some(a) => self.onboarding_go(a),
             None if shown.close => self.onboarding_go(Action::Skip),
             None => {}
         }
@@ -763,12 +1085,10 @@ impl App {
             painter.rect(card, 16.0, p.popover, Stroke::new(1.0, p.border), StrokeKind::Inside);
             let x = card.left() + 16.0;
             let mut y = card.top() + 16.0;
-            let count = trf("{n} de {total}", &[("n", &(pos + 1).to_string()), ("total", &shown.len().to_string())]);
-            painter.text(pos2(x, y + 8.0), Align2::LEFT_CENTER, count, ds::meta(), p.muted_fg);
-            // the progress: one short bar a stop
+            // the progress: one short bar a stop, no "n de m" (the steps' header counts the steps; paper cut 22)
             let seg = 14.0;
             for k in 0..shown.len() {
-                let sx = card.right() - 16.0 - (shown.len() - k) as f32 * (seg + 4.0) + 4.0;
+                let sx = x + k as f32 * (seg + 4.0);
                 let c = if k <= pos { p.foreground } else { p.border };
                 painter.rect_filled(Rect::from_min_size(pos2(sx, y + 7.0), vec2(seg, 3.0)), 1.5, c);
             }
@@ -818,8 +1138,120 @@ impl App {
     }
 }
 
-/// The steps' header: the login's green with its bolt, the negative deco mark, "Passo n de 2".
-fn banner(ui: &mut egui::Ui, n: u32) {
+/// What the Agent step's status asks for.
+enum AgentTodo {
+    Skip,
+    Install(&'static str),
+    Connect,
+    Recheck,
+    Copy(&'static str),
+}
+
+/// The Agent step's status: a card with the presence dot and the line ("Esperando o Claude Code…", "Conectando…",
+/// "Online ✓"), or what this computer needs first (install, login, connect), and after 60 s "Não apareceu?".
+fn agent_status(ui: &mut egui::Ui, kind: &'static str, state: &AgentState, late: bool, failed: bool, p: &Palette) -> Option<AgentTodo> {
+    let name = crate::agents::kind_name(kind);
+    let mut todo = None;
+    let w = ui.available_width();
+    egui::Frame::new().fill(p.muted).corner_radius(ds::radius::LG).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+        ui.set_width(w - 28.0);
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        let (dot, line, sub): (Color32, String, Option<String>) = match state {
+            AgentState::Online(n) => (p.brand, tr("Online").to_string(), Some(format!("@{n}"))),
+            AgentState::Connecting => (p.warning, tr("Conectando…").to_string(), Some(tr("Se o navegador abrir, clique em Permitir.").to_string())),
+            AgentState::Waiting => (p.subtle_fg, trf("Esperando o {client}…", &[("client", name)]), Some(tr("O deco.chat abre ele neste computador e ele entra na sala.").to_string())),
+            AgentState::Missing => (p.subtle_fg, trf("O {client} não está neste computador", &[("client", name)]), Some(trf("Instale o {client} e volte aqui.", &[("client", name)]))),
+            AgentState::LoggedOut => (p.warning, trf("Entre no {agent}", &[("agent", name)]), Some(crate::agents::login_words(kind).1)),
+            AgentState::NoComputer => (p.subtle_fg, tr("Este computador ainda não está conectado").to_string(), Some(tr("Conecte e seu agent entra por ele.").to_string())),
+        };
+        let (row, _) = ui.allocate_exact_size(vec2(w - 28.0, 22.0), Sense::hover());
+        ui.painter().circle_filled(pos2(row.left() + 5.0, row.center().y), 5.0, dot);
+        let g = ui.painter().layout_no_wrap(line, ds::font(15.0, weight::MEDIUM), p.foreground);
+        let gw = g.size().x;
+        ui.painter().galley(pos2(row.left() + 18.0, row.center().y - g.size().y / 2.0), g, p.foreground);
+        if matches!(state, AgentState::Online(_)) {
+            icons::paint(ui.painter(), Rect::from_center_size(pos2(row.left() + 18.0 + gw + 12.0, row.center().y), Vec2::splat(16.0)), Icon::Check, 16.0, p.foreground);
+        }
+        if let Some(sub) = sub {
+            ui.add_space(4.0);
+            let x = 18.0;
+            ui.horizontal(|ui| {
+                ui.add_space(x);
+                ui.add(egui::Label::new(egui::RichText::new(sub).font(ds::meta()).color(p.muted_fg)).wrap());
+            });
+        }
+        if failed && !matches!(state, AgentState::Online(_)) {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                ui.label(egui::RichText::new(tr("Não deu certo. Tente de novo.")).font(ds::meta()).color(p.destructive));
+            });
+        }
+        // what to do, under the line
+        let mut buttons: Vec<(&str, AgentTodo, Variant)> = vec![];
+        match state {
+            AgentState::Missing => {
+                buttons.push((tr("Como instalar"), AgentTodo::Install(kind), Variant::Default));
+                buttons.push((tr("Verificar de novo"), AgentTodo::Recheck, Variant::Outline));
+            }
+            AgentState::LoggedOut => buttons.push((tr("Verificar de novo"), AgentTodo::Recheck, Variant::Outline)),
+            AgentState::NoComputer => buttons.push((tr("Conectar"), AgentTodo::Connect, Variant::Default)),
+            _ if failed => buttons.push((tr("Tentar de novo"), AgentTodo::Recheck, Variant::Outline)),
+            _ => {}
+        }
+        if matches!(state, AgentState::LoggedOut) {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                let cmd = local_agents::login_command(kind);
+                let g = ui.painter().layout_no_wrap(cmd.into(), egui::FontId::monospace(13.0), p.foreground);
+                let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 28.0), Sense::click());
+                ui.painter().rect(r, ds::radius::MD, p.background, Stroke::new(1.0, p.border), StrokeKind::Inside);
+                ui.painter().galley(pos2(r.left() + 10.0, r.center().y - g.size().y / 2.0), g, p.foreground);
+                if resp.on_hover_cursor(egui::CursorIcon::Copy).clicked() {
+                    todo = Some(AgentTodo::Copy(cmd));
+                }
+            });
+        }
+        if !buttons.is_empty() {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(18.0);
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for (label, t, v) in buttons {
+                    let b = ui.add(Button::new(label).size(BtnSize::Sm).variant(v));
+                    if b.clicked() {
+                        todo = Some(t);
+                    }
+                }
+            });
+        }
+        if late {
+            // the web's notShown + its help (Rafael, msg 427): what to check, at the step where it stopped
+            ui.add_space(12.0);
+            let (sep, _) = ui.allocate_exact_size(vec2(w - 28.0, 1.0), Sense::hover());
+            ui.painter().hline(sep.x_range(), sep.center().y, Stroke::new(1.0, p.border));
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new(tr("Não apareceu?")).font(ds::font(13.0, weight::MEDIUM)).color(p.foreground));
+            ui.add_space(4.0);
+            for line in [
+                trf("Confira se você está logado no {client}.", &[("client", name)]),
+                tr("Veja se o deco.chat está na barra de menu. Se não estiver, abra o app de novo.").to_string(),
+            ] {
+                ui.add(egui::Label::new(egui::RichText::new(format!("•  {line}")).font(ds::meta()).color(p.muted_fg)).wrap());
+                ui.add_space(2.0);
+            }
+            ui.add_space(8.0);
+            if ui.add(Button::new(tr("Verificar de novo")).size(BtnSize::Sm).variant(Variant::Outline)).clicked() {
+                todo = Some(AgentTodo::Recheck);
+            }
+        }
+    });
+    todo
+}
+
+/// The steps' header: the login's green with its bolt, the negative deco mark, "Passo n de total".
+fn banner(ui: &mut egui::Ui, n: u32, total: u32) {
     let ctx = ui.ctx().clone();
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 104.0), Sense::hover());
@@ -833,7 +1265,7 @@ fn banner(ui: &mut egui::Ui, n: u32) {
     let logo = login::art(&ctx, Art::LogoNegative);
     ui.painter().image(logo.id(), Rect::from_min_size(pos2(rect.left() + 20.0, rect.center().y - 20.0), Vec2::splat(40.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     let c = ds::colors(&ctx);
-    let step = trf("Passo {n} de 2", &[("n", &n.to_string())]);
+    let step = trf("Passo {n} de {total}", &[("n", &n.to_string()), ("total", &total.to_string())]);
     let g = ui.painter().layout_no_wrap(step, ds::font(12.0, weight::MEDIUM), c.brand_foreground);
     let pill = Rect::from_min_size(pos2(rect.right() - 20.0 - g.size().x - 20.0, rect.top() + 16.0), vec2(g.size().x + 20.0, 24.0));
     ui.painter().rect_filled(pill, 12.0, c.brand);
@@ -879,15 +1311,20 @@ fn feature(ui: &mut egui::Ui, icon: Icon, line: &str, p: &Palette) {
 mod tests {
     use super::*;
 
-    const ALL: [bool; 8] = [true; 8];
+    const ALL: [bool; STOPS.len()] = [true; STOPS.len()];
 
     #[test]
     fn the_steps_go_in_order_and_skip_what_has_nothing() {
         assert_eq!(advance(Step::Welcome, Action::Continue, true, &ALL), Next::Go(Step::Rooms));
         assert_eq!(advance(Step::Welcome, Action::Skip, true, &ALL), Next::Go(Step::Rooms), "Pular passes one step, not the onboarding");
-        // nothing to join and rooms of your own: straight to the tour
-        assert_eq!(advance(Step::Welcome, Action::Continue, false, &ALL), Next::Go(Step::Tour(0)));
-        assert_eq!(advance(Step::Rooms, Action::Continue, true, &ALL), Next::Go(Step::Tour(0)));
+        // nothing to join and rooms of your own: straight to the agent (paper cut 5: the onboarding connects one)
+        assert_eq!(advance(Step::Welcome, Action::Continue, false, &ALL), Next::Go(Step::Agent));
+        assert_eq!(advance(Step::Rooms, Action::Continue, true, &ALL), Next::Go(Step::Agent));
+        assert_eq!(advance(Step::Rooms, Action::Skip, true, &ALL), Next::Go(Step::Agent), "Salas has Pular (paper cut 21)");
+        assert_eq!(advance(Step::Agent, Action::Continue, true, &ALL), Next::Go(Step::Tour(0)));
+        assert_eq!(advance(Step::Agent, Action::Skip, true, &ALL), Next::Go(Step::Tour(0)), "Pular por agora: the tour still comes");
+        assert_eq!(advance(Step::Agent, Action::Back, true, &ALL), Next::Go(Step::Rooms));
+        assert_eq!(advance(Step::Agent, Action::Back, false, &ALL), Next::Go(Step::Welcome));
         assert_eq!(advance(Step::Rooms, Action::Back, true, &ALL), Next::Go(Step::Welcome));
         assert_eq!(advance(Step::Welcome, Action::Back, true, &ALL), Next::Go(Step::Welcome));
     }
@@ -898,13 +1335,62 @@ mod tests {
         on[0] = false; // no inbox cube?
         on[3] = false; // no room open: no composer
         on[4] = false; // nor its doc
-        assert_eq!(advance(Step::Rooms, Action::Skip, true, &on), Next::Go(Step::Tour(1)));
+        assert_eq!(advance(Step::Agent, Action::Skip, true, &on), Next::Go(Step::Tour(1)));
         assert_eq!(advance(Step::Tour(2), Action::Continue, true, &on), Next::Go(Step::Tour(5)));
         assert_eq!(advance(Step::Tour(5), Action::Back, true, &on), Next::Go(Step::Tour(2)));
         assert_eq!(advance(Step::Tour(1), Action::Back, true, &on), Next::Go(Step::Tour(1)), "the first stop has no Voltar");
-        assert_eq!(advance(Step::Tour(7), Action::Continue, true, &on), Next::Finish(Outcome::Completed));
+        assert_eq!(advance(Step::Tour(8), Action::Continue, true, &on), Next::Finish(Outcome::Completed));
         assert_eq!(advance(Step::Tour(3), Action::Skip, true, &on), Next::Finish(Outcome::Skipped));
-        assert_eq!(advance(Step::Rooms, Action::Continue, true, &[false; 8]), Next::Finish(Outcome::Completed), "nothing to show: done");
+        assert_eq!(advance(Step::Agent, Action::Continue, true, &[false; STOPS.len()]), Next::Finish(Outcome::Completed), "nothing to show: done");
+    }
+
+    /// Paper cut 22: one count, the steps shown ("Passo n de 3", of 2 without Salas); the tour has no "n de m".
+    #[test]
+    fn the_header_counts_the_steps_shown() {
+        assert_eq!(step_count(Step::Welcome, true), (1, 3));
+        assert_eq!(step_count(Step::Rooms, true), (2, 3));
+        assert_eq!(step_count(Step::Agent, true), (3, 3));
+        assert_eq!(step_count(Step::Agent, false), (2, 2));
+        assert!(!include_str!("onboarding.rs").contains(&["\"{n} de ", "{total}\""].concat()), "the tour draws no count of its own");
+        assert!(STOPS.iter().any(|s| s.key == "agent_foot" && s.title == "Seu agent"), "a tour stop on your agent");
+    }
+
+    fn agents(mine: Value, machines: Value) -> Value {
+        json!({"mine": mine, "callable": [], "machines": machines, "roster": []})
+    }
+
+    /// Paper cut 5: the Agent step's line, from this computer's check, the CLI's session and the server's read.
+    #[test]
+    fn the_agent_status_follows_this_computer_and_the_server() {
+        let ready = Local { kind: "claude", installed: true, logged_in: true };
+        let none = agents(json!([]), json!([{"id": "m1", "name": "mac", "online": true, "kinds": {}}]));
+        // what this computer needs comes first
+        assert_eq!(agent_state("claude", Some(&none), Some(&Local { installed: false, ..ready.clone() }), true, false, false), AgentState::Missing);
+        assert_eq!(agent_state("claude", Some(&none), Some(&Local { logged_in: false, ..ready.clone() }), true, false, false), AgentState::LoggedOut);
+        assert_eq!(agent_state("claude", Some(&none), Some(&ready), false, false, false), AgentState::NoComputer);
+        assert_eq!(agent_state("claude", Some(&none), Some(&ready), false, true, false), AgentState::Connecting, "the CLI's login is open");
+        // Esperando → Conectando → Online
+        assert_eq!(agent_state("claude", Some(&none), Some(&ready), true, false, false), AgentState::Waiting);
+        assert_eq!(agent_state("claude", Some(&none), Some(&ready), true, false, true), AgentState::Connecting);
+        let added = agents(json!([{"id": "a1", "name": "claude", "kind": "claude", "online": false}]), json!([]));
+        assert_eq!(agent_state("claude", Some(&added), Some(&ready), true, false, false), AgentState::Connecting);
+        let on = agents(json!([{"id": "a1", "name": "claude-2", "kind": "claude", "online": true}]), json!([]));
+        assert_eq!(agent_state("claude", Some(&on), None, false, false, false), AgentState::Online("claude-2".into()), "online wins");
+        assert_eq!(agent_state("codex", Some(&on), Some(&Local { kind: "codex", ..ready.clone() }), true, false, false), AgentState::Waiting, "another kind");
+    }
+
+    #[test]
+    fn the_agent_goes_on_this_computer_first() {
+        let v = json!({"machines": [
+            {"id": "sb", "name": "nuvem", "kind": "sandbox", "online": true, "kinds": {"claude": "1"}},
+            {"id": "other", "name": "work", "online": true, "kinds": {"claude": "2.1.0"}},
+            {"id": "off", "name": "mac", "online": false, "kinds": {"claude": "2.1.0"}},
+            {"id": "here", "name": "mac-ana", "online": true, "kinds": {"claude": "2.1.0", "codex": "0.5"}},
+        ]});
+        assert_eq!(machine_for(&v, "claude", "mac-ana").as_deref(), Some("here"));
+        assert_eq!(machine_for(&v, "claude", "elsewhere").as_deref(), Some("other"), "else the first one online");
+        assert_eq!(machine_for(&v, "codex", "x").as_deref(), Some("here"));
+        assert_eq!(machine_for(&json!({"machines": [{"id": "m", "online": true, "kinds": {}}]}), "claude", "m"), None, "not installed there");
     }
 
     #[test]

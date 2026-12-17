@@ -333,7 +333,7 @@ impl App {
                 Job::Write("smart_inbox") => self.smart_answered(r),
                 Job::Write("invite_answer") => self.invite_answered(r),
                 Job::Write(kind @ ("org_rooms" | "org_join" | "org_seen")) => self.company_answered(kind, r),
-                Job::Write(kind @ ("onb_profile" | "onb_rooms" | "onb_save" | "onb_join" | "onb_create")) => self.onboarding_answered(kind, r),
+                Job::Write(kind @ ("onb_profile" | "onb_rooms" | "onb_save" | "onb_join" | "onb_create" | "onb_inbox" | "onb_agents" | "onb_add")) => self.onboarding_answered(kind, r),
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
                 Job::Write(kind) if crate::room_menu::answers(kind) => self.room_wrote(kind, r),
                 Job::Write(kind) if crate::settings::answers(kind) => self.settings_answered(kind, r),
@@ -2402,7 +2402,7 @@ impl App {
                             i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if modifiers.is_none()));
                             i.events.len() != n
                         });
-                    let r = field(ui, text, tr("Ex.: viagem de avião pra SP com os dogs, eu e a Alexia"), "new_room", 4);
+                    let r = field(ui, text, tr("Ex.: Lançamento do site, com a bia@empresa.com"), "new_room", 4);
                     if !r.has_focus() && text.is_empty() {
                         r.request_focus();
                     }

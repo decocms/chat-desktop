@@ -591,7 +591,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Mostrar nomes", "Show names"),
     ("Esconder nomes", "Hide names"),
     ("O que é e com quem?", "What is it and who is it with?"),
-    ("Ex.: viagem de avião pra SP com os dogs, eu e a Alexia", "E.g. flying to SP with the dogs, me and Alexia"),
     (
         "Vira o título da sala e a primeira mensagem. Quem você citar é convidado, e seu agent já liga na sala.",
         "It becomes the room's title and first message. Whoever you name is invited, and your agent joins the room.",
@@ -1099,6 +1098,22 @@ const TABLE: &[(&str, &str)] = &[
     ("Entre no {agent}", "Sign in to {agent}"),
     ("Rode {cmd} no terminal para entrar.", "Run {cmd} in a terminal to sign in."),
     ("O app não conseguiu abrir o deco-chat que vem com ele.", "The app could not open the deco-chat that comes with it."),
+    ("Conecte o seu agent", "Connect your agent"),
+    ("Ele trabalha com você nas salas: lê, responde e entrega tarefas. Qual você usa?", "It works with you in the rooms: it reads, answers and delivers tasks. Which one do you use?"),
+    ("Pular por agora", "Skip for now"),
+    ("Se o navegador abrir, clique em Permitir.", "If the browser opens, click Allow."),
+    ("Esperando o {client}…", "Waiting for your {client}…"),
+    ("O deco.chat abre ele neste computador e ele entra na sala.", "deco.chat opens it on this computer and it joins the room."),
+    ("O {client} não está neste computador", "{client} is not on this computer"),
+    ("Instale o {client} e volte aqui.", "Install {client} and come back here."),
+    ("Conecte e seu agent entra por ele.", "Connect it and your agent joins through it."),
+    ("Como instalar", "How to install"),
+    ("Não apareceu?", "Not showing up?"),
+    ("Confira se você está logado no {client}.", "Check that you are signed in to {client}."),
+    ("Veja se o deco.chat está na barra de menu. Se não estiver, abra o app de novo.", "Check that deco.chat is in the menu bar. If it is not, open the app again."),
+    ("Ex.: Lançamento do site, com a bia@empresa.com", "E.g. Site launch, with bia@company.com"),
+    ("Passo {n} de {total}", "Step {n} of {total}"),
+    ("Aqui você vê se seu agent está online. Clique pra ligar ou desligar ele nesta sala.", "Here you see whether your agent is online. Click to turn it on or off in this room."),
     // END onboarding paper cuts
 ];
 
