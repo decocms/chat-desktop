@@ -81,6 +81,19 @@ pub struct Who {
     pub cli: Option<String>,
     /// The CLI's login was refused (its agents are off): "Reconectar".
     pub relogin: Relogin,
+    /// This computer's CLI never had a session (no `session.json`): a first run, not an expired login. Its words say
+    /// "Conecte", not "desconectados… expirou" (onboarding paper cut 1).
+    pub first: bool,
+}
+
+/// The agents' login line and its action: a first run's ("Conecte seus agents a este computador", "Conectar") or a
+/// refused login's ("Os agents desta máquina estão desconectados", "Reconectar").
+pub fn relogin_words(first: bool) -> (&'static str, &'static str) {
+    if first {
+        (tr("Conecte seus agents a este computador"), tr("Conectar"))
+    } else {
+        (tr("Os agents desta máquina estão desconectados"), tr("Reconectar"))
+    }
 }
 
 /// The agents' login, refused by the server (the grant revoked): the person's window still works, every agent of this
@@ -214,11 +227,12 @@ impl Menu {
             Relogin::Fine if who.cli.is_none() => m.push(item("login", tr("Entrar no deco.chat…"))),
             Relogin::Fine => {}
             r => {
-                m.push(off("relogin_line", tr("Os agents desta máquina estão desconectados")));
+                let (line, action) = relogin_words(who.first);
+                m.push(off("relogin_line", line));
                 if r == Relogin::Failed {
-                    m.push(off("relogin_error", tr("Não deu para reconectar")));
+                    m.push(off("relogin_error", if who.first { tr("Não deu para conectar") } else { tr("Não deu para reconectar") }));
                 }
-                m.push(if r == Relogin::Opening { off("login", tr("Abrindo o navegador…")) } else { item("login", tr("Reconectar")) });
+                m.push(if r == Relogin::Opening { off("login", tr("Abrindo o navegador…")) } else { item("login", action) });
                 m.push(sep());
             }
         }
@@ -440,7 +454,7 @@ mod tests {
     }
 
     fn both() -> Who {
-        Who { person: Some("ana@example.test".into()), cli: Some("ana@example.test".into()), relogin: Relogin::Fine }
+        Who { person: Some("ana@example.test".into()), cli: Some("ana@example.test".into()), relogin: Relogin::Fine, first: false }
     }
 
     #[test]
@@ -511,6 +525,19 @@ mod tests {
         assert_eq!(failed[5].enabled, None);
         // fine again: as before
         assert_eq!(ids(&m.items(&at(Relogin::Fine))), ["who", "version", "-", "check", "open", "-", "logout", "quit"]);
+    }
+
+    /// Paper cut 1: a computer whose CLI never had a session is not told its login "expired": the first run's words.
+    #[test]
+    fn a_first_run_says_connect_not_disconnected() {
+        let m = Menu::new("1.11.0");
+        let first = m.items(&Who { relogin: Relogin::Needed, first: true, cli: None, ..both() });
+        assert_eq!(first[3].label, tr("Conecte seus agents a este computador"));
+        assert_eq!(first[4].label, tr("Conectar"));
+        assert!(!first.iter().any(|i| i.label.contains("desconectad") || i.label == tr("Reconectar")));
+        let failed = m.items(&Who { relogin: Relogin::Failed, first: true, cli: None, ..both() });
+        assert_eq!(failed[4].label, tr("Não deu para conectar"));
+        assert_eq!(relogin_words(false), (tr("Os agents desta máquina estão desconectados"), tr("Reconectar")));
     }
 
     #[test]

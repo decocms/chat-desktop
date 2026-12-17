@@ -504,18 +504,26 @@ impl App {
     fn relogin_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
         use crate::tray_menu::Relogin;
         let state = self.relogin();
-        if state == Relogin::Fine || self.relogin_hidden {
+        // never over the onboarding (paper cut 3): its own Agent step connects this computer
+        if state == Relogin::Fine || self.relogin_hidden || self.onb.step.is_some() {
             return;
         }
         let opening = state == Relogin::Opening;
+        // a first run: no login ever expired here, the agents were never connected (paper cut 1)
+        let first = self.relogin_first();
+        let (title, desc) = if first {
+            (tr("Conecte seus agents a este computador"), tr("Entre uma vez e os agents deste computador passam a responder nas salas."))
+        } else {
+            (tr("Seus agents estão desconectados"), tr("O login dos agents deste computador expirou. Até você entrar de novo, eles não respondem nas salas."))
+        };
         let shown = DsDialog::new("relogin_dialog")
-            .title(tr("Seus agents estão desconectados"))
-            .description(tr("O login dos agents deste computador expirou. Até você entrar de novo, eles não respondem nas salas."))
+            .title(title)
+            .description(desc)
             .busy(opening)
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let line = match state {
-                    Relogin::Failed => Some((tr("Não deu para reconectar. Tente de novo."), p.destructive)),
+                    Relogin::Failed => Some((if first { tr("Não deu para conectar. Tente de novo.") } else { tr("Não deu para reconectar. Tente de novo.") }, p.destructive)),
                     Relogin::Opening => Some((tr("Termine o login no navegador que abriu."), p.muted_fg)),
                     _ => None,
                 };
@@ -523,7 +531,7 @@ impl App {
                     ui.label(RichText::new(t).font(FontId::proportional(14.0)).color(c));
                 }
                 dialog::footer(ui, |ui| {
-                    let go = button(ui, if opening { tr("Abrindo o navegador…") } else { tr("Entrar") }, true, p).clicked() && !opening;
+                    let go = button(ui, if opening { tr("Abrindo o navegador…") } else if first { tr("Conectar") } else { tr("Entrar") }, true, p).clicked() && !opening;
                     (go, button(ui, tr("Agora não"), false, p).clicked())
                 })
             });
@@ -568,6 +576,15 @@ impl App {
         self.tray.as_ref().map_or(crate::tray_menu::Relogin::Fine, |t| t.relogin())
     }
 
+    /// The agents' card is a first run's (no CLI session ever here): "Conecte", not "desconectados".
+    /// `DECO_RELOGIN_DEMO=first` draws it.
+    pub(crate) fn relogin_first(&self) -> bool {
+        if let Ok(v) = std::env::var("DECO_RELOGIN_DEMO") {
+            return v == "first";
+        }
+        self.tray.as_ref().is_some_and(|t| t.relogin_first())
+    }
+
     /// What the foot holds under the update card: the invites, then the agents' card.
     pub(crate) fn foot_cards_height(&self) -> f32 {
         let h = crate::update_ui::relogin_height(self.relogin());
@@ -582,7 +599,7 @@ impl App {
         if rh > 0.0 {
             let rect = egui::Rect::from_min_size(pos2(l + 4.0, top + h + 4.0), vec2(r - l - 8.0, rh - 2.0));
             self.hits.insert("relogin_card".into(), rect);
-            if crate::update_ui::relogin_card(ui, rect, state, "relogin", p)
+            if crate::update_ui::relogin_card(ui, rect, state, self.relogin_first(), "relogin", p)
                 && let Some(t) = self.tray.as_mut()
             {
                 t.click("login");

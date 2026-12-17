@@ -325,6 +325,11 @@ fn cli_command() -> Option<Command> {
     })
 }
 
+/// This computer's CLI never had a session: no `session.json` in its home (a first run, or after `deco-chat logout`).
+fn cli_first(home: &std::path::Path) -> bool {
+    !home.join("session.json").exists()
+}
+
 /// The CLI's session ran out (`expires_at`, ms, passed): its runner refreshes it well before, so a session still out
 /// after a minute is one the CLI could not refresh.
 fn cli_session_stale(home: &std::path::Path, now_ms: u64) -> bool {
@@ -578,7 +583,7 @@ impl Own {
         });
         Own {
             menu,
-            who: tray_menu::Who { person: None, cli: crate::app_update::cli_account(&home), relogin: tray_menu::Relogin::Fine },
+            who: tray_menu::Who { person: None, cli: crate::app_update::cli_account(&home), relogin: tray_menu::Relogin::Fine, first: cli_first(&home) },
             home,
             bundle: if cfg!(target_os = "macos") { crate::app_update::bundle_of(&exe) } else { None },
             tx,
@@ -675,6 +680,7 @@ impl Own {
         if now >= self.next_read {
             self.next_read = now + Duration::from_secs(15);
             self.who.cli = crate::app_update::cli_account(&self.home);
+            self.who.first = cli_first(&self.home);
             self.read_relogin(now);
             self.menu.on_disk = self.bundle.as_deref().map(|b| crate::app_update::on_disk(b, &self.menu.app)).unwrap_or_default();
         }
@@ -882,11 +888,14 @@ impl Own {
         }
         #[cfg(target_os = "macos")]
         if crate::mac::banners_supported() {
+            // a first run (no session ever) is asked to connect, not told its login expired (paper cut 1)
+            let (title, _) = tray_menu::relogin_words(self.who.first);
+            let body = if self.who.first { crate::i18n::tr("Clique em Conectar no deco.chat.") } else { crate::i18n::tr("Clique em Reconectar no deco.chat.") };
             crate::mac::banner(crate::mac::Banner {
                 id: "cli-relogin".into(),
                 group: "cli-relogin".into(),
-                title: crate::i18n::tr("Os agents desta máquina estão desconectados").into(),
-                body: crate::i18n::tr("Clique em Reconectar no deco.chat.").into(),
+                title: title.into(),
+                body: body.into(),
                 sound: false,
             });
         }
@@ -1109,6 +1118,16 @@ impl Tray {
     /// The agents' login, for the foot's card (main.rs); Fine without the menu built here.
     pub fn relogin(&self) -> tray_menu::Relogin {
         self.own.as_ref().map_or(tray_menu::Relogin::Fine, |o| o.who.relogin)
+    }
+
+    /// This computer's CLI never had a session (the agents' card and dialog say "Conecte", not "desconectados").
+    pub fn relogin_first(&self) -> bool {
+        self.own.as_ref().is_some_and(|o| o.who.first)
+    }
+
+    /// The CLI has a session (this computer's agents can connect).
+    pub fn cli_signed_in(&self) -> bool {
+        self.own.as_ref().is_some_and(|o| o.who.cli.is_some())
     }
 
     /// The app quits the normal way (App::on_exit): a staged version goes in once it has ended.
