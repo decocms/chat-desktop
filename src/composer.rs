@@ -236,21 +236,14 @@ fn composer_long(comp: &Composer, draft: &str) -> bool {
     comp.composed(draft).chars().count() > crate::outbox::TEXT_LIMIT
 }
 
-/// Lower case, accents off, spaces and punctuation kept: the words of a name stay apart (the web's `loose`).
+/// Lower case, NFD, the combining marks U+0300-U+036F removed; spaces and punctuation kept: the words of a name stay
+/// apart (the web's `loose`). A letter NFD does not decompose (`ø`, `ł`, `ß`) stays as it is.
 fn loose(s: &str) -> String {
-    s.to_lowercase()
+    let lower = s.to_lowercase();
+    icu_normalizer::DecomposingNormalizerBorrowed::new_nfd()
+        .normalize(&lower)
         .chars()
-        .map(|c| match c {
-            'á' | 'à' | 'â' | 'ã' | 'ä' | 'å' => 'a',
-            'é' | 'è' | 'ê' | 'ë' => 'e',
-            'í' | 'ì' | 'î' | 'ï' => 'i',
-            'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o',
-            'ú' | 'ù' | 'û' | 'ü' => 'u',
-            'ç' => 'c',
-            'ñ' => 'n',
-            'ý' | 'ÿ' => 'y',
-            c => c,
-        })
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
         .collect()
 }
 
@@ -264,7 +257,8 @@ fn compact(s: &str) -> String {
     s.chars().filter(|c| !"._-".contains(*c)).collect()
 }
 
-/// `query` at the start of a word of `text`: at its start or after a character that is not [a-z0-9].
+/// `query` at the start of a word of `text`: at its start or after a character that is not [a-z0-9] (ASCII only, as
+/// the web: `ren` starts a word in "Søren").
 fn word_start(text: &str, query: &str) -> bool {
     let (t, q): (Vec<char>, Vec<char>) = (loose(text).chars().collect(), query.chars().collect());
     !q.is_empty()
@@ -272,7 +266,8 @@ fn word_start(text: &str, query: &str) -> bool {
         && (0..=t.len() - q.len()).any(|i| t[i..i + q.len()] == q[..] && (i == 0 || !(t[i - 1].is_ascii_lowercase() || t[i - 1].is_ascii_digit())))
 }
 
-/// A substring match needs at least this many typed characters; one character matches only at a start.
+/// A substring match needs at least this many typed characters, not counting `.`, `_` and `-`; one character matches
+/// only at a start (`@a-` is one character).
 pub const MENTION_SUBSTRING_MIN: usize = 2;
 
 /// How well a typed @partial names a row of the `@` list (lower is better), or None if it does not. The web's
@@ -281,11 +276,11 @@ pub const MENTION_SUBSTRING_MIN: usize = 2;
 /// the @, or of a word of it or of the @handle (`claude` in `jdoe-claude`); 4 anywhere in the @handle, the name or the
 /// email before the @, only from MENTION_SUBSTRING_MIN typed characters. Case and accents never count, and `.`, `_`
 /// and `-` in a handle are optional. `names` are the row's label and an agent's own name; the email's domain never
-/// counts.
+/// counts. Nothing typed ranks every row 0; typed text that folds to nothing (`@李`) matches no row.
 pub fn mention_rank(typed: &str, handle: &str, names: &[&str], email: &str) -> Option<u8> {
     let query = fold(typed);
     if query.is_empty() {
-        return Some(0);
+        return typed.trim().is_empty().then_some(0);
     }
     let handle = fold(handle);
     let tight = match compact(&query) {
@@ -306,7 +301,7 @@ pub fn mention_rank(typed: &str, handle: &str, names: &[&str], email: &str) -> O
     if [handle.as_str(), local.as_str()].iter().any(|t| word_start(t, &query)) {
         return Some(3);
     }
-    let anywhere = query.chars().count() >= MENTION_SUBSTRING_MIN
+    let anywhere = compact(&query).chars().count() >= MENTION_SUBSTRING_MIN
         && (compact(&handle).contains(&tight) || fold(&local).contains(&query) || names.iter().any(|n| fold(n).contains(&query)));
     anywhere.then_some(4)
 }
@@ -428,7 +423,8 @@ pub fn mention_picks(text: &str, caret: usize, who: &Mentionable) -> Option<(usi
     if i == 0 || before[i - 1] != '@' || (i >= 2 && !before[i - 2].is_whitespace()) {
         return None;
     }
-    let query = fold(&before[i..].iter().collect::<String>());
+    // What was typed: mention_rank folds it (text that folds to nothing matches no row).
+    let query: String = before[i..].iter().collect();
     let local = |email: &str| email.split('@').next().unwrap_or("").to_string();
     let name_of = |email: &str| who.names.get(email).cloned().unwrap_or_else(|| local(email));
     let mut people: Vec<Pick> = who
@@ -2549,8 +2545,40 @@ mod tests {
     }
 
     #[test]
+    fn mention_rank_port_cases() {
+        // The table of decocms/chat scripts/composer.test.ts "mentionRank: the cases each client's port copies".
+        let jdoe = ("janedoe", "Jane", "jane@example.com");
+        let carlos = ("carlos", "Carlos", "c@example.com");
+        let joao = ("jsilva", "João Silva", "js@example.com");
+        let soren = ("soren", "Søren Ørsted", "so@example.com");
+        let cases: [(&str, (&str, &str, &str), Option<u8>); 12] = [
+            ("a-", carlos, None), // `.`, `_` and `-` do not count toward the two characters
+            ("j.", jdoe, Some(1)),
+            ("o.", jdoe, None),
+            ("oe", jdoe, Some(4)),
+            ("", jdoe, Some(0)),    // nothing typed: every row
+            ("李", jdoe, None),     // typed text that folds to nothing: no row
+            ("ø", soren, None),
+            ("joa\u{303}o", joao, Some(2)), // NFD typed, NFC name
+            ("orsted", soren, None), // `ø` is dropped, not folded to `o`
+            ("rsted", soren, Some(2)), // and it starts a word
+            ("ørsted", soren, Some(2)),
+            ("ren", soren, Some(2)),
+        ];
+        for (typed, (handle, label, email), want) in cases {
+            assert_eq!(mention_rank(typed, handle, &[label], email), want, "{typed}");
+        }
+        // Accents that the old table missed fold as NFD does: Žaneta, Šimon, ř, ę.
+        assert_eq!(mention_rank("zaneta", "zn", &["Žaneta Nováková"], "zn@example.com"), Some(2));
+        assert_eq!(mention_rank("aneta", "zn", &["Žaneta"], "zn@example.com"), Some(4));
+        assert_eq!(mention_rank("šimon", "simon", &["Šimon"], "s@example.com"), Some(0));
+        assert_eq!(mention_rank("lukasz", "lk", &["Łukasz"], "lk@example.com"), None); // ł does not decompose (as the web)
+    }
+
+    #[test]
     fn at_finds_a_piece_of_a_handle_and_the_room_tags() {
-        let members = vec!["vik@example.com @vikroe".to_string(), "jane@example.com @janedoe".to_string(), "kim@example.com @kimvik".to_string()];
+        // kim first: `@vik` must sort vik (a handle start) above kim (a piece inside the handle).
+        let members = vec!["kim@example.com @kimvik".to_string(), "vik@example.com @vikroe".to_string(), "jane@example.com @janedoe".to_string()];
         let names = HashMap::from([
             ("vik@example.com".to_string(), "Vik".to_string()),
             ("jane@example.com".to_string(), "Jane".to_string()),
@@ -2565,12 +2593,26 @@ mod tests {
         assert_eq!(found("@doe"), ["@janedoe", "@janedoe-claude"]);
         // the start of a handle before a piece inside another one, whatever the room's order
         assert_eq!(found("@vik"), ["@vikroe", "@kimvik"]);
+        assert_eq!(found("@ik"), ["@kimvik", "@vikroe"]); // a tie keeps the room's order
         assert_eq!(found("@k"), ["@kimvik"]); // one character: only starts
+        assert_eq!(found("@k-"), ["@kimvik"]); // `-` does not count as a character
+        assert!(found("@李").is_empty()); // text that folds to nothing lists no one
         assert_eq!(found("@claude"), ["@janedoe-claude"]);
         assert_eq!(found("@VÍK"), ["@vikroe", "@kimvik"]);
         for tag in ["@room", "@sala", "@todos"] {
             assert_eq!(found(tag), ["@room"], "{tag}");
         }
+        // Another person's agent never ranks above the worst of your agents that match. `@janedoe`: jane's agent
+        // `janedoe-claude` is a handle start (1), your agent `janedoe-helper` a word of its name (2), so jane's goes to 2
+        // and yours, listed first, stays above it.
+        let mine_too = [
+            MentionAgent { name: "janedoe-helper".into(), email: "me@example.com".into(), kind: "claude".into(), agent_id: Some("a_me".into()), ..Default::default() },
+            MentionAgent { name: "claude".into(), email: "jane@example.com".into(), kind: "claude".into(), agent_id: Some("a_j".into()), ..Default::default() },
+        ];
+        let who2 = Mentionable { agents: &mine_too, ..who };
+        let picks = mention_picks("@janedoe", 8, &who2).unwrap().1;
+        let order: Vec<(&str, bool)> = picks.iter().map(|p| (p.email.as_str(), p.agent.is_some())).collect();
+        assert_eq!(order, [("jane@example.com", false), ("me@example.com", true), ("jane@example.com", true)]);
     }
 
     #[test]

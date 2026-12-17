@@ -1027,6 +1027,7 @@ dependencies = [
  "eframe",
  "egui",
  "getrandom 0.4.3",
+ "icu_normalizer",
  "image",
  "libc",
  "libwebrtc",
