@@ -14,6 +14,7 @@ mod apps;
 mod audio;
 mod avatar;
 mod board;
+mod brief;
 mod briefing;
 mod chart;
 mod company;
@@ -923,6 +924,8 @@ struct App {
     places: recent::Places,
     /// The deploy cards at a thread's end dismissed on this device, oldest first (live_ui.rs `prod_dismiss_key`).
     prod_dismissed: Vec<String>,
+    /// chat's summaries of the day in the smart Inbox: their triage, receipts and actions held for "Desfazer" (brief.rs).
+    brief: brief::Briefs,
     /// A room just opened: its message list goes to the bottom once drawn.
     to_bottom: bool,
     /// A room was just opened: the composer takes the keyboard once it is drawn, so you can type right away.
@@ -1269,6 +1272,7 @@ impl App {
             focus_msg: None,
             room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             prod_dismissed: kept().and_then(|s| eframe::get_value(s, PROD_DISMISSED_KEY)).unwrap_or_default(),
+            brief: Default::default(),
             to_bottom: true,
             focus_composer: cache_on(), // as the web: the caret is in the composer of the room it opens on (not in a scripted run)
             msg_at_bottom: true,
@@ -4100,6 +4104,7 @@ impl eframe::App for App {
         self.updated_fade_in(ctx);
         self.panel_frame(ctx);
         self.inbox_frame(ctx);
+        self.brief_tick(ctx);
         // The live stream of the agent browser stops while the window is minimized, covered or hidden: `ui`, which keeps
         // it on while its pane is drawn, is not called then.
         #[cfg(target_os = "macos")]
@@ -4128,6 +4133,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.resolve_on_exit();
+        self.brief_on_exit();
         // a version staged and not restarted into ("Depois"): it goes in once this app has ended (updater.rs)
         if let Some(t) = self.tray.as_mut() {
             t.on_quit();
@@ -8072,7 +8078,13 @@ impl App {
                         }
                         let text = display_text(&m.text);
                         md::set_author(&email, &self.name_of(&email)); // an @claude in it is this person's agent
-                        if self.editing(m.id) {
+                        // chat's summary of the day in your smart Inbox (brief.rs): it draws its own greeting and rows,
+                        // in place of the text and the card (those are for the clients that don't know it)
+                        let summary = m.card.as_ref().filter(|_| is_vibe && smart_inbox::is_id(&room.room_id) && !m.deleted).and_then(brief::of);
+                        if let Some(b) = &summary {
+                            let at = chrono::DateTime::parse_from_rfc3339(&m.at).map_or(b.at, |t| t.timestamp_millis());
+                            self.brief_ui(ui, &room.room_id, m.id, at, b, p);
+                        } else if self.editing(m.id) {
                             self.edit_box(ui, m, body_w, p);
                         } else if m.deleted {
                             ui.label(RichText::new("Mensagem apagada").font(ds::italic(14.0)).color(p.muted_fg));
@@ -8089,7 +8101,7 @@ impl App {
                         // the last block above the row under the message: text, or a card, choices, a poll, files
                         let mut under = Under::Text;
                         let (actionable, picked) = (self.can_answer(room, m), actions::answer_of(room, m).map(|a| display_text(&a.text)));
-                        if let Some(card) = &m.card {
+                        if let Some(card) = m.card.as_ref().filter(|_| summary.is_none()) {
                             under = Under::Media;
                             ui.add_space(6.0); // web pt-1.5
                             let out = self.card_ui(ui, m.id, card, native_app::CardCx { actionable, picked: picked.as_deref() }, p);
