@@ -124,9 +124,11 @@ fn script_steps(spec: &str) -> Vec<Step> {
             let (k, v) = s.split_once(':').unwrap_or((s, ""));
             match k {
                 "tap" => vec![Step::Click(name(v))],
+                "shift-tap" => vec![Step::Mods(Modifiers::SHIFT), Step::Click(name(v)), Step::Mods(Modifiers::NONE)],
                 "hover" => vec![Step::Hover(name(v)), Step::Frame(vec![]), Step::Frame(vec![])],
                 "rclick" => vec![Step::Hover(name(v)), Step::Secondary],
                 "key" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), Modifiers::NONE)),
+                "cmd" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), command_mods())),
                 "text" => text(v),
                 "wait" => wait(v.parse().unwrap_or(3)),
                 _ => vec![],
@@ -248,7 +250,7 @@ impl Probe {
             ),
             "search_palette" => Some([cmd(Key::K), wait(3), text("paridade"), wait(150), enter(), wait(4)].concat()),
             "room_search" => Some([tap("room_search"), text("aquecendo"), wait(4)].concat()),
-            // `DECO_PROBE_STEPS=tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|…>,text:<s>,wait:<frames>`: a state to look
+            // `DECO_PROBE_STEPS=tap:<hit>,shift-tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|…>,cmd:<K|1|…> (⌘, Ctrl elsewhere),text:<s>,wait:<frames>`: a state to look
             // at (with DECO_SCREENSHOT: its picture), as the web's side of the same screen
             "steps" | "write_steps" => Some(script_steps(&std::env::var("DECO_PROBE_STEPS").unwrap_or_default())),
             "home_view" => Some([tap("rail_home"), wait(4)].concat()),

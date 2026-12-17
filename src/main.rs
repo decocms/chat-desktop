@@ -7,6 +7,8 @@ mod api;
 mod app_update;
 mod applinks;
 mod arrive;
+mod askbar;
+mod asks;
 mod apps;
 mod audio;
 mod avatar;
@@ -18,6 +20,7 @@ mod cube;
 mod dayline;
 mod composer;
 mod convo_search;
+mod digits;
 mod doc_edit;
 mod ds;
 mod emoji;
@@ -26,6 +29,8 @@ mod emoji_apple;
 mod files;
 mod fileview;
 mod folders;
+mod forward;
+mod forward_ui;
 mod groups;
 mod github;
 mod i18n;
@@ -73,6 +78,7 @@ mod people;
 mod person;
 mod probe;
 mod rail;
+mod recent;
 mod room_menu;
 mod rooms;
 mod rows;
@@ -618,9 +624,9 @@ const ROOM_VIEWS_KEY: &str = "room_views";
 /// eframe storage: the deploy cards dismissed with their × (`App::prod_dismissed`, live_ui.rs `prod_dismiss_key`), as
 /// the web's localStorage `vb.prod.dismissed.<email>`.
 const PROD_DISMISSED_KEY: &str = "prod_dismissed";
-/// What eframe storage keeps of one account: its rail, folders open, Ctrl+Tab order, rooms' views, unsent messages and
+/// What eframe storage keeps of one account: its recent places, rail, folders open, Ctrl+Tab order, rooms' views, unsent messages and
 /// dismissed deploy cards (removed on a sign-out).
-const ACCOUNT_KEYS: [&str; 8] = [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY];
+const ACCOUNT_KEYS: [&str; 9] = [recent::KEY, CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY];
 
 /// What the next launch draws before the network answers: the rail and which room was open, for the account they
 /// belong to (the rooms themselves are in rooms.rs's disk cache).
@@ -801,6 +807,8 @@ struct App {
     /// "Deletar thread" and "Renomear thread" (thread_actions.rs): what is drawn before the room takes it, the
     /// notice's Desfazer, the title being edited.
     thread_acts: thread_actions::ThreadActs,
+    /// Picking messages to copy or forward, and a forward on its way to a composer (forward.rs).
+    forward: forward::Forward,
     room_id: Option<String>,
     room: Option<Room>,
     /// Whether each room's live connection was up when last seen (outbox.live_again fires on false → true).
@@ -816,6 +824,8 @@ struct App {
     expired: bool,
     /// Your messages the room did not echo yet, every room's (outbox.rs): drawn at the end of their thread.
     outbox: outbox::Outbox,
+    /// Your Claude's questions in the composer's place, by thread (askbar.rs).
+    asks: askbar::Asks,
     /// The chat's rows popping in (arrive.rs: a live append, your send).
     arrivals: arrive::Arrivals,
     /// The conversations unread for you in all rooms (live, the sum of /api/me `counts`): the red number on the
@@ -899,6 +909,8 @@ struct App {
     focus_msg: Option<i64>,
     /// The thread last open in each room ("main" or an epic id), as the web's: a room opens where you left it.
     room_views: HashMap<String, String>,
+    /// The places you had on screen last, for ⌘K (recent.rs).
+    places: recent::Places,
     /// The deploy cards at a thread's end dismissed on this device, oldest first (live_ui.rs `prod_dismiss_key`).
     prod_dismissed: Vec<String>,
     /// A room just opened: its message list goes to the bottom once drawn.
@@ -1156,6 +1168,7 @@ impl App {
         let mut app = Self {
             tx,
             rx,
+            places: kept().and_then(|s| eframe::get_value::<recent::Places>(s, recent::KEY)).unwrap_or_default().kept(&cache.me),
             me: cache.me,
             my_name: cache.name,
             live: false,
@@ -1175,6 +1188,7 @@ impl App {
             folders: cache.folders,
             room_menu: room_menu::RoomMenuUi::new(),
             thread_acts: Default::default(),
+            forward: Default::default(),
             company: Default::default(),
             invites: invites::Invites::demo().unwrap_or_default(),
             relogin_hidden: false,
@@ -1194,6 +1208,7 @@ impl App {
             expired: false,
             arrivals: Default::default(),
             outbox: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<outbox::Outbox>(s, OUTBOX_KEY)).unwrap_or_default().loaded(),
+            asks: Default::default(),
             waiting: 0,
             window_title: String::new(),
             thread_counts: Default::default(),
@@ -1462,15 +1477,28 @@ impl App {
     /// Whether a key belongs to something else this frame: a focused text field, a dialog or confirm, a menu or popover
     /// (ds::float), an egui popup or modal, ⌘K's search, the room switcher or the home over the room.
     pub(crate) fn keys_elsewhere(&self, ctx: &egui::Context) -> bool {
+        self.keys_taken(ctx) || self.nav.home
+    }
+
+    /// The same, the home apart: for a request drawn on the home (askbar.rs), whose keys the home leaves to it.
+    pub(crate) fn keys_taken(&self, ctx: &egui::Context) -> bool {
         ctx.egui_wants_keyboard_input()
             || self.nav.dialog.is_some()
             || self.acts.confirm.is_some()
             || self.acts.history.is_some()
             || self.nav.search.open
-            || self.nav.home
             || !self.switcher.items.is_empty()
             || ds::float::any_open(ctx)
             || egui::Popup::is_any_open(ctx)
+            || ctx.memory(|m| m.top_modal_layer()).is_some()
+    }
+
+    /// A dialog or a confirm is up (⌘K and the room switcher too), over the room.
+    fn dialog_up(&self, ctx: &egui::Context) -> bool {
+        self.nav.dialog.is_some()
+            || self.acts.confirm.is_some()
+            || self.nav.search.open
+            || self.switcher.active()
             || ctx.memory(|m| m.top_modal_layer()).is_some()
     }
 
@@ -2264,6 +2292,9 @@ impl App {
             return;
         }
         let Some(room) = self.room_id.clone() else { return };
+        // a typed reply to your Claude's permission is a deny: "ok, …" would approve it (asks.rs)
+        let asked = self.acts.reply.and_then(|id| self.room.as_ref()?.messages.iter().find(|m| m.id == id));
+        let text = asks::reply_text(asked, &self.me_email(), &text);
         // the web's submit checks (drafts.ts): uploads first, then the reply, then the length
         let Some(files) = self.comp.ready_files() else {
             self.comp.error = Some(outbox::error_text("attachments-pending"));
@@ -3447,9 +3478,10 @@ fn row_signal(e: &InboxLine) -> Signal {
     }
 }
 
-/// A thread's row in the room's inbox. Its tooltip (the title) waits 400 ms. On hover its task count (or, without one,
+/// A thread's row in the room's inbox. Its tooltip (the title, then the keys of `digit`, its place among the first
+/// rows, which show on its face while the pointer is on it: digits.rs) waits 400 ms. On hover its task count (or, without one,
 /// that spot) gives way to ✓ (mark done) or, in Done, to reopen; a click there does not open the thread.
-fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> (RowHit, egui::Response) {
+fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, digit: Option<usize>, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> (RowHit, egui::Response) {
     let strong = e.unread && !selected;
     let count = row_count(e);
     let signal = row_signal(e);
@@ -3483,6 +3515,10 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
     // click marks the thread done (in Done: reopens it) and stays off the row.
     let complete = matches!(count, Count::Complete(_));
     let pointed = ui.rect_contains_pointer(row);
+    if let Some(n) = digit.filter(|_| pointed) {
+        let face = egui::Rect::from_min_size(row.min + vec2(12.0, 10.0), Vec2::splat(32.0));
+        hits.insert("epic_row_digit".into(), digits::paint_hint(ui.painter(), face, n, p));
+    }
     if let Some(action) = row_action(e).filter(|_| pointed || complete) {
         let b = row_check_rect(ui.painter(), row, &count);
         let br = ui
@@ -3501,7 +3537,11 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
             return (RowHit::Status(e.id.clone(), action), resp);
         }
     }
-    let resp = resp.ds_tip(Tip::new(&e.title).side(Side::Right, 6.0).max_width(256.0).delay(400));
+    let mut tip = Tip::new(&e.title).side(Side::Right, 6.0).max_width(256.0).delay(400);
+    if let Some(n) = digit {
+        tip = tip.note(digits::tip(n));
+    }
+    let resp = resp.ds_tip(tip);
     (if resp.clicked() { RowHit::Open(e.id.clone()) } else { RowHit::None }, resp)
 }
 
@@ -3817,6 +3857,7 @@ impl eframe::App for App {
                 views.insert(r.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
             }
             eframe::set_value(storage, ROOM_VIEWS_KEY, &views);
+            eframe::set_value(storage, recent::KEY, &self.places);
             eframe::set_value(storage, PROD_DISMISSED_KEY, &self.prod_dismissed);
             storage.set_string(convos::PINS_CLOSED_KEY, if self.convos.closed { "1" } else { "0" }.into());
         }
@@ -3966,6 +4007,7 @@ impl App {
         self.outbox = Default::default();
         (self.draft, self.acts.reply) = (String::new(), None);
         (self.switcher.mru, self.room_views, self.history) = Default::default();
+        self.places = Default::default(); // they keep titles
         self.convos = Default::default();
     }
 
@@ -4050,6 +4092,7 @@ impl App {
         self.back_input(&ctx);
         self.hits.clear();
         parity::clear(&ctx);
+        self.note_place();
         self.nav_frame(&ctx);
         let p = palette(&ctx);
         apply_visuals(&ctx, &p);
@@ -4085,6 +4128,7 @@ impl App {
         }
         // Esc with a file (or the doc) expanded closes it before anything else drawn this frame sees the key
         self.esc_expanded(&ctx);
+        self.forward_frame(&ctx);
         self.rail(ui, &p);
         // The room is a rounded card on the chrome colour, 7 px from the top and 6 from the right and bottom (web).
         let full = ui.available_rect_before_wrap();
@@ -5453,8 +5497,15 @@ impl App {
                         let msg = if room.epics.is_empty() { "Nenhuma conversa ainda" } else { "Nenhuma thread aqui." };
                         ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, i18n::tr(msg), ds::body(ds::weight::REGULAR), p.muted_fg);
                     }
-                    for e in rows {
-                        let (hit, resp) = inbox_row(ui, e, open.as_deref() == Some(e.id.as_str()), &mut self.hits, p);
+                    // ⌘1…⌘8: these rows, in this order (digits.rs); the search's results are another list
+                    if !searching && self.sidebar_open && self.room_in_view() && !self.dialog_up(ui.ctx()) {
+                        if let Some(e) = ui.input_mut(|i| digits::take(i, rows.len().min(digits::ROWS))).and_then(|n| rows.get(n)) {
+                            self.go(View::Epic(e.id.clone()));
+                        }
+                    }
+                    for (n, e) in rows.into_iter().enumerate() {
+                        let digit = (!searching && n < digits::ROWS).then_some(n);
+                        let (hit, resp) = inbox_row(ui, e, open.as_deref() == Some(e.id.as_str()), digit, &mut self.hits, p);
                         match hit {
                             RowHit::None => {}
                             RowHit::Open(id) => self.go(View::Epic(id)),
@@ -6575,7 +6626,15 @@ impl App {
                 }
             }
         }
-        let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == view_epic).collect();
+        // your Claude's questions (asks.rs): the composer holds the open ones, a line says how the others ended
+        let asks = asks::thread(&room, &view_epic, live_ui::now_ms());
+        if let Some(line) = reveal.and_then(|id| asks.hidden.get(&id)) {
+            reveal = *line; // your answer: its question's line; one that waits: it is under the list
+            if line.is_none() {
+                (self.jump, self.to_bottom) = (None, true);
+            }
+        }
+        let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == view_epic && !asks.hidden.contains_key(&m.id)).collect();
         let files = thread_files::list(&room, &view_epic);
         if !files.is_empty() {
             let strip = Frame::new().fill(p.background).inner_margin(Margin::symmetric(16, 0));
@@ -6703,7 +6762,11 @@ impl App {
                                 continue;
                             }
                             let m = row.m();
-                            let span = &rows[i..=i];
+                            // approved permissions of one agent in a row are one line too (web AskRun)
+                            let approved = |r: &notices::Row| asks.done.get(&r.m().id).is_some_and(asks::Done::approval) && day_of(r.m()) == day_of(m) && r.m().from == m.from && r.m().via == m.via;
+                            let approvals = rows[i..].iter().take_while(|r| approved(r)).count();
+                            // the rows this one stands for: an approvals run's all, else its own
+                            let span = if approvals > 1 { &rows[i..i + approvals] } else { &rows[i..=i] };
                             let holds = |id: i64| span.iter().any(|r| r.holds(id));
                             let day = day_of(row.group[0]);
                             let new_day = prev.is_none_or(|pm| day_of(pm) != day);
@@ -6727,7 +6790,7 @@ impl App {
                             if prev.is_none() {
                                 first = Some((m.id, top - start));
                             }
-                            let row_kind = if m.tag.as_deref() == Some("call") { RowKind::Call } else if row.system { RowKind::System } else if notices::is_presence(m) { RowKind::Presence } else if notices::kind(m) != notices::Kind::Regular { RowKind::Notice } else { RowKind::Message };
+                            let row_kind = if asks.done.contains_key(&m.id) { RowKind::Ask } else if m.tag.as_deref() == Some("call") { RowKind::Call } else if row.system { RowKind::System } else if notices::is_presence(m) { RowKind::Presence } else if notices::kind(m) != notices::Kind::Regular { RowKind::Notice } else { RowKind::Message };
                             // the message the home's item cites (web [data-inbox-target]: bg-muted), under the row
                             let lit = ui.painter().add(egui::Shape::Noop);
                             // right under another small centred line, none of the 12 px above one
@@ -6746,6 +6809,10 @@ impl App {
                                         ui.add_space(12.0);
                                         self.call_row(ui, &room, m, row_w, p);
                                         self.row_foot(ui, m.id, foot, Under::Media, row_w, p);
+                                    } else if row_kind == RowKind::Ask {
+                                        let run: Vec<&asks::Done> = span.iter().filter_map(|r| asks.done.get(&r.m().id)).collect();
+                                        self.ask_line(ui, m.id, &run, if new_day { ds::sp(3.0) } else { ds::sp(2.0) }, row_w, p);
+                                        self.row_foot(ui, m.id, foot, Under::Text, row_w, p);
                                     } else if row_kind == RowKind::Presence {
                                         // where a message moved to (web `data-presence-line`)
                                         if !m.text.is_empty() {
@@ -6767,14 +6834,17 @@ impl App {
                                     } else if row_kind == RowKind::Notice {
                                         // a reminder, an issue or a deploy: one small line (web Message.svelte `compact`)
                                         ui.add_space(if new_day { ds::sp(3.0) } else { 0.0 });
-                                        self.notice_row(ui, row, notices::kind(m), reader.lit(&room, m), row_w, p);
-                                        self.row_foot(ui, m.id, foot, Under::Text, row_w, p);
+                                        let lit = reader.lit(&room, m);
+                                        self.forward_shift(ui, m, row_w, |a, ui, w| {
+                                            a.notice_row(ui, row, notices::kind(m), lit, w, p);
+                                            a.row_foot(ui, m.id, foot, Under::Text, w, p);
+                                        });
                                     } else {
                                         // a call's line, a presence line or a notice ends a run: the next message starts a
                                         // group (web: only a regular message continues one)
-                                        let run = prev.is_some_and(|pm| continues(pm, m) && pm.tag.as_deref() != Some("call") && !notices::is_presence(pm) && notices::kind(pm) == notices::Kind::Regular);
+                                        let run = prev.is_some_and(|pm| continues(pm, m) && !asks.done.contains_key(&pm.id) && pm.tag.as_deref() != Some("call") && !notices::is_presence(pm) && notices::kind(pm) == notices::Kind::Regular);
                                         let lead = lead_of(new_day, run);
-                                        self.message_row(ui, &room, m, lead, foot, reader.lit(&room, m), row_w, false, p);
+                                        self.forward_row(ui, &room, m, lead, foot, reader.lit(&room, m), row_w, p);
                                     }
                                 })
                                 .inner
@@ -7391,6 +7461,7 @@ impl App {
             ui.painter().set(lit_bg, rows::lit_shape(lit_rect, c));
         }
         self.hits.insert("message".into(), r.rect);
+        self.hits.insert("message_row".into(), lit_rect);
         parity::mark(ui, "message.row", r.rect); // web article[data-chat-message], the newest drawn
         if let Some(rect) = photo {
             self.hits.insert("author_photo".into(), rect);
@@ -7433,7 +7504,7 @@ impl App {
         if bar_at.is_none() {
             self.drop_toolbar_popups(m.id);
         }
-        if (hovered || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) && m.id > 0 {
+        if (hovered || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) && m.id > 0 && self.forward.selection.is_none() {
             // the jump's highlight wins over the hover's grey while it shows
             if flash.is_none_or(|a| a < 0.05) {
                 let grey = theme::mix(p.background, p.accent, 0.55);
@@ -7957,13 +8028,14 @@ fn attention(ui: &mut egui::Ui, room: &Room, id: i64, lit: rows::Lit) -> bool {
 /// The jump highlight at opacity `a` over the row `row` (the list's full width): the accent's tint, and its bar on the
 /// left edge, both at `a` (Discord's look). Light: the purple at 10 %, the bar #6a58d6; dark: 16 %, the bar #a595ff.
 /// What a row of the chat is: a call's line, a row of system lines, where a message moved to (a presence line with a
-/// reply), a notice (folded), or a message.
+/// reply), a notice (folded), how a question of your Claude ended, or a message.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RowKind {
     Call,
     System,
     Presence,
     Notice,
+    Ask,
     Message,
 }
 
@@ -8748,6 +8820,7 @@ mod tests {
         assert!(!stale_after_sign_out(&Ev::LoginFailed("x".into()), true, true));
         // what storage keeps of the account goes with it, unsent messages included (never sent as the next one)
         assert!(ACCOUNT_KEYS.contains(&OUTBOX_KEY) && ACCOUNT_KEYS.contains(&CACHE_KEY) && ACCOUNT_KEYS.contains(&switcher::MRU_KEY));
+        assert!(ACCOUNT_KEYS.contains(&crate::recent::KEY), "the recent places keep titles");
     }
 
     #[test]
