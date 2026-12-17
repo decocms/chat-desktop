@@ -2648,6 +2648,18 @@ enum Pane {
 }
 
 impl Pane {
+    /// The card's tile ink: the web's `--vb-project-*` for each pane (SidePanelLauncher `launcherTint`), the same in light
+    /// and dark; the tile is this at 15 %.
+    fn tint(self) -> Color32 {
+        match self {
+            Pane::Doc => Color32::from_rgb(0xa8, 0x55, 0xf7),       // project-purple
+            Pane::Files => Color32::from_rgb(0x3b, 0x82, 0xf6),     // project-blue
+            Pane::Apps => Color32::from_rgb(0x22, 0xc5, 0x5e),      // project-green
+            Pane::Reminders => Color32::from_rgb(0xf5, 0x9e, 0x0b), // project-amber
+            Pane::People => Color32::from_rgb(0xef, 0x44, 0x44),    // project-red
+        }
+    }
+
     /// Every pane, in the card's order (the old top bar's).
     const ALL: [Pane; 5] = [Pane::Doc, Pane::People, Pane::Files, Pane::Apps, Pane::Reminders];
 
@@ -2802,6 +2814,33 @@ fn open_chip(ui: &mut egui::Ui, id: &str, label: &str, on: bool, p: &Palette) ->
     let close = close.ds_tooltip(i18n::tr("Fechar {pane}").replace("{pane}", label));
     let body = body.on_hover_cursor(egui::CursorIcon::PointingHand);
     (body.clicked() && !close.clicked(), close.clicked(), rect)
+}
+
+/// The full-screen header's way back to the chat (web SidePanelHeader `data-side-panel-back`): a ghost 32 px button
+/// with 💬 and the chat's name in muted ink, cut at 240 px; hover fills it, keyboard focus rings it, its tooltip says
+/// where it goes. Enter on it clicks (egui's focused-widget activation).
+fn back_crumb(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Response {
+    let c = ds::colors(ui.ctx());
+    let painter = ui.painter().clone();
+    let cut = |ink| {
+        let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), ds::body(ds::weight::REGULAR), ink);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(240.0 - 8.0 - 16.0 - 6.0 - 8.0);
+        painter.layout_job(job)
+    };
+    let w = 8.0 + 16.0 + 6.0 + cut(p.muted_fg).size().x + 8.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    let on = resp.hovered() || resp.has_focus();
+    if on {
+        painter.rect_filled(rect, radius::LG, c.accent);
+    }
+    let ink = if on { p.foreground } else { p.muted_fg };
+    icons::paint(&painter, egui::Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 8.0), Vec2::splat(16.0)), Icon::MessageCircle, 16.0, ink);
+    let g = cut(ink);
+    painter.galley(pos2(rect.left() + 30.0, rect.center().y - g.size().y / 2.0), g, ink);
+    if resp.has_focus() {
+        ds::elevation::focus_ring(&painter, rect, radius::LG, c.ring);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(i18n::tr("Voltar para o chat"))
 }
 
 /// The room side card's width (the card and its 12 pt margin), and the chat it must leave: under that the card
@@ -5733,6 +5772,19 @@ impl App {
         room.members.iter().filter_map(|m| m.split_whitespace().next()).find(|e| !e.eq_ignore_ascii_case(&me)).map(str::to_string).or(Some(me))
     }
 
+    /// The open room's name: the room's title, else the DM's, else the group's (the top bar; the full-screen crumb).
+    fn room_title(&self) -> String {
+        let group = if self.dm_peer().is_none() { self.open_group().cloned() } else { None };
+        self.room
+            .as_ref()
+            .filter(|r| Some(&r.room_id) == self.room_id.as_ref())
+            .map(|r| r.title.clone())
+            .filter(|t| !t.is_empty())
+            .or_else(|| self.dms.iter().find(|(r, _)| Some(&r.room_id) == self.room_id.as_ref()).map(|(r, _)| r.title.clone()))
+            .or_else(|| group.as_ref().map(|g| g.title()))
+            .unwrap_or_default()
+    }
+
     fn current_epic(&self) -> Option<&Epic> {
         let View::Epic(id) = &self.view else { return None };
         self.room.as_ref()?.epics.iter().find(|e| &e.id == id)
@@ -5809,7 +5861,10 @@ impl App {
         }
         let items = Pane::available(self.pane_set());
         let count = self.doc_count();
-        const ROW: f32 = 32.0;
+        // one pane per row, stacked, each with a small tinted tile (Valls, web SidePanelLauncher: h-10 rows, size-7 tiles
+        // with a 16 px icon)
+        const ROW: f32 = 40.0;
+        const TILE: f32 = 28.0;
         const HEAD: f32 = 26.0;
         let card = egui::Rect::from_min_size(pos2(rest.max.x - SIDE_CARD_W, rest.min.y + 12.0), vec2(SIDE_CARD_W - 12.0, 12.0 + HEAD + ROW * items.len() as f32));
         ui.painter().rect(card, radius::LG, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
@@ -5823,9 +5878,11 @@ impl App {
             if r.hovered() {
                 ui.painter().rect_filled(row, radius::MD, p.accent);
             }
-            let ink = if r.hovered() { p.foreground } else { p.muted_fg };
-            icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(row.left() + 8.0, row.center().y - 8.0), Vec2::splat(16.0)), pane.icon(), 16.0, ink);
-            ui.painter().text(pos2(row.left() + 32.0, row.center().y), egui::Align2::LEFT_CENTER, pane.label(), ds::body(ds::weight::MEDIUM), p.foreground);
+            let tint = pane.tint();
+            let tile = egui::Rect::from_min_size(pos2(row.left() + 6.0, row.center().y - TILE / 2.0), Vec2::splat(TILE));
+            ui.painter().rect_filled(tile, radius::MD, tint.gamma_multiply(0.15));
+            icons::paint(ui.painter(), egui::Rect::from_center_size(tile.center(), Vec2::splat(16.0)), pane.icon(), 16.0, tint);
+            ui.painter().text(pos2(tile.right() + 10.0, row.center().y), egui::Align2::LEFT_CENTER, pane.label(), ds::body(ds::weight::MEDIUM), p.foreground);
             if let (Pane::Doc, Some(n)) = (pane, &count) {
                 ui.painter().text(pos2(row.right() - 8.0, row.center().y), egui::Align2::RIGHT_CENTER, n, ds::meta(), p.muted_fg);
             }
@@ -5884,6 +5941,24 @@ impl App {
         ui.set_clip_rect(chips_rect.intersect(head));
         ui.spacing_mut().item_spacing.x = 4.0;
         let ui = &mut ui;
+        // full screen: where the chat was first, as a breadcrumb (web SidePanelHeader `data-side-panel-back`, Valls):
+        // 💬 the thread's title (else the room's name), muted and cut, then ›, then the chips. A click (or Enter) leaves
+        // full screen, back to the chat; ⤡ and Esc still do too
+        let expanded = if doc_open { self.doc.expanded } else { (file_open || app_open) && self.nav.full };
+        if expanded {
+            let label = self.current_epic().map(|e| e.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| self.room_title());
+            let back = back_crumb(ui, &label, p);
+            self.hits.insert("column_back".into(), back.rect);
+            let (chevron, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            icons::paint(ui.painter(), chevron, Icon::ChevronRight, 16.0, p.muted_fg);
+            if back.clicked() {
+                if doc_open {
+                    self.doc.expanded = false;
+                } else {
+                    self.nav.full = false;
+                }
+            }
+        }
         let on = Pane::of(&self.nav.side);
         let chips = pane_chips(&self.pane_tabs, on, place);
         self.pane_tabs = chips.clone();
@@ -5951,15 +6026,7 @@ impl App {
         // a group conversation (decocms/chat#1098): a DM's bar with its two faces and its title, no Doc, no Pessoas
         // (#1104), no "Ligar para" (a DM's)
         let group = if peer.is_none() { self.open_group().cloned() } else { None };
-        let room_title = self
-            .room
-            .as_ref()
-            .filter(|r| Some(&r.room_id) == self.room_id.as_ref())
-            .map(|r| r.title.clone())
-            .filter(|t| !t.is_empty())
-            .or_else(|| self.dms.iter().find(|(r, _)| Some(&r.room_id) == self.room_id.as_ref()).map(|(r, _)| r.title.clone()))
-            .or_else(|| group.as_ref().map(|g| g.title()))
-            .unwrap_or_default();
+        let room_title = self.room_title();
         let conversation = peer.is_some() || group.is_some();
         let mut act = None;
         egui::Panel::top("top")

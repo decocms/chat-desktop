@@ -745,6 +745,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Editar", "Edit"),
     ("Expandir", "Expand"),
     ("Sair da tela cheia", "Exit full screen"),
+    ("Voltar para o chat", "Back to the chat"),
     ("Doc da sala", "Room doc"),
     ("Doc da thread", "Thread doc"),
     ("Atual (ao vivo)", "Current (live)"),
