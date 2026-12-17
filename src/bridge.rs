@@ -259,7 +259,11 @@ impl Bridge {
 
     pub fn handle(&mut self, raw: &str, h: &Host) -> Vec<Do> {
         let Ok(v) = serde_json::from_str::<Value>(raw) else { return vec![] };
+        let channel = crate::chat_channel::is_id(&h.room.room_id);
         if v["vbEmbed"] == 1 {
+            if channel {
+                return vec![];
+            }
             // an old embed's send(text): a post, asked like any other (its height means nothing in the pane)
             return v["send"].as_str().map(|t| self.post(Value::Null, t, h.thread, h, Shape::Message)).unwrap_or_default();
         }
@@ -274,10 +278,15 @@ impl Bridge {
         match (method, &id) {
             ("ui/initialize", Some(_)) => {
                 self.sent = h.context.clone();
+                let host_capabilities = if channel {
+                    json!({"openLinks": {}, "serverTools": {}, "logging": {}})
+                } else {
+                    json!({"openLinks": {}, "serverTools": {}, "logging": {}, "message": {"text": {}}, "updateModelContext": {"text": {}, "structuredContent": {}}})
+                };
                 // the SDK's host answers its only version whatever the app asked for
                 reply(json!({
                     "protocolVersion": PROTOCOL,
-                    "hostCapabilities": {"openLinks": {}, "serverTools": {}, "logging": {}, "message": {"text": {}}, "updateModelContext": {"text": {}, "structuredContent": {}}},
+                    "hostCapabilities": host_capabilities,
                     "hostInfo": {"name": "vibebook", "version": "1"},
                     "hostContext": h.context,
                 }))
@@ -287,17 +296,25 @@ impl Bridge {
                 let input = Do::Reply(notify("ui/notifications/tool-input", json!({"arguments": {}})));
                 let first = match &self.conn {
                     None => Do::Reply(notify("ui/notifications/tool-result", tool_output(room_read(h.room, &json!({}), h.me, h.my_name)))),
+                    Some(_) if channel => Do::Reply(notify("ui/notifications/tool-result", tool_error(tr(crate::chat_channel::NOTICE)))),
                     Some(cid) => Do::Run(Job { id: Value::Null, work: Work::Call { cid: cid.clone(), tool: self.tool.clone(), args: json!({}), check: false }, shape: Shape::First }),
                 };
                 vec![input, first]
             }
             ("ping", Some(_)) => reply(json!({})),
-            ("tools/list", Some(_)) => reply(json!({"tools": if self.conn.is_none() { room_tools() } else { json!([]) }})),
+            ("tools/list", Some(_)) => {
+                let mut tools = if self.conn.is_none() { room_tools() } else { json!([]) };
+                if channel && let Some(tools) = tools.as_array_mut() {
+                    tools.retain(|tool| tool["name"] == "deco_chat_read");
+                }
+                reply(json!({"tools": tools}))
+            }
             ("tools/call", Some(id)) => {
                 let name = p["name"].as_str().unwrap_or("");
                 let args = if p["arguments"].is_object() { p["arguments"].clone() } else { json!({}) };
                 self.call(id.clone(), name, &args, h)
             }
+            ("ui/message" | "ui/update-model-context", Some(_)) if channel => reply(json!({"isError": true})),
             ("ui/message", Some(id)) => self.message(id.clone(), p, h),
             ("ui/open-link", Some(id)) => match safe_link(p["url"].as_str().unwrap_or("")) {
                 Some(url) => vec![Do::Ask(Ask { what: tr("abrir um link").into(), detail: url.clone(), then: Then::Open { id: id.clone(), url }, cancel: rpc_ok(id.clone(), json!({"isError": true})) })],
@@ -366,12 +383,15 @@ impl Bridge {
     fn call(&mut self, id: Value, called: &str, args: &Value, h: &Host) -> Vec<Do> {
         let run = |work| vec![Do::Run(Job { id: id.clone(), work, shape: Shape::Tool })];
         let answer = |v| vec![Do::Reply(rpc_ok(id.clone(), v))];
+        let name = called.strip_prefix("vibebook_").map_or_else(|| called.to_string(), |r| format!("deco_chat_{r}"));
+        let room = &h.room.room_id;
+        if crate::chat_channel::is_id(room) && (self.conn.is_some() || name != "deco_chat_read") {
+            return answer(tool_error(tr(crate::chat_channel::NOTICE)));
+        }
         // a connection app calls its own connection, as the web's callRemote (no question: the server decides)
         if let Some(cid) = &self.conn {
             return run(Work::Call { cid: cid.clone(), tool: called.into(), args: args.clone(), check: false });
         }
-        let name = called.strip_prefix("vibebook_").map_or_else(|| called.to_string(), |r| format!("deco_chat_{r}"));
-        let room = &h.room.room_id;
         let thread = |v: &Value| match v.as_str() {
             Some(t) if t != "main" => h.room.epics.iter().any(|e| e.id == t).then(|| t.to_string()),
             _ => Some("main".to_string()),
@@ -489,6 +509,7 @@ impl crate::App {
         let name = if self.my_name.is_empty() { room.live.as_ref().map(|x| x.name(&self.me)).unwrap_or_default() } else { self.my_name.clone() };
         // the web's AppFrame: inline in a doc, fullscreen in the Apps panel
         let mode = if a.inline { "inline" } else { "fullscreen" };
+        let compose = !crate::chat_channel::is_id(&room.room_id);
         let context = json!({
             "theme": if ctx.global_style().visuals.dark_mode { "dark" } else { "light" },
             "displayMode": mode,
@@ -500,8 +521,8 @@ impl crate::App {
             "user": {"email": self.me, "name": name},
             "room": {"id": room.room_id, "title": room.title},
             "toolInfo": {"tool": a.tool},
-            "deco-chat/compose": true,
-            "vibebook/compose": true,
+            "deco-chat/compose": compose,
+            "vibebook/compose": compose,
         });
         let h = Host { room, me: &self.me, my_name: &name, thread: &thread, context };
         let mut todo = a.bridge.drain(&h);
@@ -649,6 +670,35 @@ mod tests {
             assert!(!valid_audio_id(bad));
         }
         assert!(room_tools().as_array().unwrap().iter().any(|t| t["name"] == "deco_chat_file"));
+    }
+
+    #[test]
+    fn channel_apps_read_without_opening_a_write_or_compose_prompt() {
+        let mut r = room();
+        r.room_id = "ch0123456789abcdef0123".into();
+        let (mut bridge, _tx) = Bridge::new(None, "painel".into());
+        let call = |method: &str, params: Value| json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let d = one(&mut bridge, &r, call("ui/initialize", json!({})));
+        let [Do::Reply(v)] = &d[..] else { panic!("expected initialization") };
+        assert!(v["result"]["hostCapabilities"].get("message").is_none());
+        let d = one(&mut bridge, &r, call("tools/list", json!({})));
+        let [Do::Reply(v)] = &d[..] else { panic!("expected tools") };
+        let tools = v["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], "deco_chat_read");
+        let d = one(&mut bridge, &r, call("tools/call", json!({"name": "vibebook_read"})));
+        let [Do::Reply(v)] = &d[..] else { panic!("expected the read result") };
+        assert_eq!(v["result"]["structuredContent"]["room"]["title"], "Sala");
+        for (method, params) in [
+            ("tools/call", json!({"name": "deco_chat_post", "arguments": {"text": "x"}})),
+            ("tools/call", json!({"name": "deco_chat_add_task", "arguments": {"title": "x"}})),
+            ("ui/message", json!({"content": [{"type": "text", "text": "x", "_meta": {"deco-chat/compose": true}}]})),
+        ] {
+            let d = one(&mut bridge, &r, call(method, params));
+            let [Do::Reply(v)] = &d[..] else { panic!("must refuse {method}") };
+            assert_eq!(v["result"]["isError"], true);
+        }
+        assert!(one(&mut bridge, &r, json!({"vbEmbed": 1, "send": "x"})).is_empty());
     }
 
     #[test]

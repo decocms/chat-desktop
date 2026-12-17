@@ -214,7 +214,7 @@ impl Who {
 
     /// A conversation (your DM, a DM, a group): its rows are the conversation's, never a thread's.
     pub fn is_conversation(&self, book: &str) -> bool {
-        book == self.dm || self.dms.contains_key(book) || self.groups.contains(book) || crate::live::is_dm_id(book)
+        book == self.dm || self.dms.contains_key(book) || self.groups.contains(book) || crate::live::is_dm_id(book) || crate::chat_channel::is_id(book)
     }
 
     /// Their name when your home knows it, else their email (web personName).
@@ -225,6 +225,9 @@ impl Who {
 
     /// A room's name in a list across rooms: a DM is named after the other person, yours is "Você" (web roomLabel).
     pub fn room_label(&self, book: &str, title: &str) -> String {
+        if crate::chat_channel::is_id(book) {
+            return crate::chat_channel::NAME.into();
+        }
         if !self.dm.is_empty() && book == self.dm {
             return tr("Você").into();
         }

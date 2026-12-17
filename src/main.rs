@@ -18,6 +18,7 @@ mod board;
 mod brief;
 mod briefing;
 mod chart;
+mod chat_channel;
 mod company;
 mod cube;
 mod dayline;
@@ -1503,7 +1504,7 @@ impl App {
             let (room, thread) = (room.to_string(), thread.to_string());
             return self.later.push(Box::new(move |a| a.open_at(&room, &thread)));
         }
-        let view = if thread == "main" { View::Main } else { View::Epic(thread.to_string()) };
+        let view = if thread == "main" || chat_channel::is_id(room) { View::Main } else { View::Epic(thread.to_string()) };
         if self.nav.home || self.room_id.as_deref() != Some(room) {
             self.open_room(room);
             self.view = view;
@@ -1680,7 +1681,7 @@ impl App {
     /// `id` is drawn as a conversation, a DM's layout (web isConversationRoom): a DM, or one of your groups. What only
     /// a DM has (its person, presence, "Ligar para") keys on `is_dm` / `dm_peer` instead.
     pub(crate) fn is_conversation(&self, id: &str) -> bool {
-        self.is_dm(id) || self.is_group(id)
+        chat_channel::is_id(id) || self.is_dm(id) || self.is_group(id)
     }
 
     /// The open room is a group conversation: its row.
@@ -1692,7 +1693,7 @@ impl App {
     /// `id` is a DM (yours, one you talked in, or any DM id: web AppNavigation `dmIds(me).has(id) || isDmId(id)`), so
     /// it opens as one even before its first message puts it in /api/me's books.
     pub(crate) fn is_dm(&self, id: &str) -> bool {
-        !id.is_empty() && (id == self.own_dm || live::is_dm_id(id) || self.dms.iter().any(|(r, _)| r.room_id == id))
+        !id.is_empty() && !chat_channel::is_id(id) && (id == self.own_dm || live::is_dm_id(id) || self.dms.iter().any(|(r, _)| r.room_id == id))
     }
 
     /// Where the window is now (None: the home, or no room yet).
@@ -1948,6 +1949,9 @@ impl App {
     /// A room app (`conn` None: `apps/<name>.html`) or the MCP app `name` of connection `conn`, in the doc pane.
     fn open_app_in(&mut self, conn: Option<String>, name: &str) {
         let Some(room) = self.room_id.clone() else { return };
+        if chat_channel::is_id(&room) && conn.is_some() {
+            return;
+        }
         self.show_doc = true;
         self.native = None;
         self.nav.side = None; // the app takes the right pane, as the web's apps panel
@@ -2317,6 +2321,9 @@ impl App {
     }
 
     fn send_draft(&mut self) {
+        if self.chat_channel_open() {
+            return;
+        }
         if self.expired {
             return; // the draft stays; the bar over the composer asks to log in first
         }
@@ -4542,7 +4549,9 @@ impl App {
         // a DM has no doc (web RoomHeader: no Doc or Pessoas there): its pane shows only what ⋮ opens (People left
         // open in a room doesn't follow you into a DM, whose bar has no button to close it)
         let dm_doc = (self.dm_peer().is_some() || self.open_group().is_some()) && matches!(self.nav.side, None | Some(panels::Side::People)) && self.app.is_none() && self.native.is_none();
-        let panel = (self.show_doc && !dm_doc) || self.launcher;
+        // the official chat channel (chat_channel.rs) has no doc: its column shows only a file, an app or search
+        let channel_pane = !self.chat_channel_open() || self.app.is_some() || matches!(self.nav.side, Some(panels::Side::File(_) | panels::Side::Search));
+        let panel = (self.show_doc && !dm_doc && channel_pane) || self.launcher;
         // the column slides open and shut (web #1370: 220 ms, ease-out; at once with reduced motion, and not on the
         // first frame)
         let slide = ctx.animate_bool_with_time_and_easing(egui::Id::new("column_slide"), panel, if ds::motion::reduce_motion() { 0.0 } else { 0.22 }, ds::motion::ease_out_cubic);
@@ -5408,7 +5417,11 @@ impl App {
                         if named {
                             live_ui::rail_name(ui.painter(), row, tile, &r.title, true, false, resp.hovered(), p);
                         }
-                        avatar::paint(ui.ctx(), ui.painter(), tile, email);
+                        if chat_channel::is_id(&r.room_id) {
+                            chat_channel::paint(ui.ctx(), ui.painter(), tile);
+                        } else {
+                            avatar::paint(ui.ctx(), ui.painter(), tile, email);
+                        }
                         let n = r.new_messages.max(1);
                         let count = ds::badge::corner(ui.painter(), tile.max + vec2(2.0, 2.0), n, p.sidebar, p);
                         self.hits.insert(format!("rail_dm_{}", r.room_id), tile);
@@ -5508,7 +5521,8 @@ impl App {
                 if smart || dm.is_some() {
                     let id = dm.unwrap_or_default();
                     let update_h = panels::update_space(self.foot_update().as_ref()) + self.foot_cards_height();
-                    let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
+                    let account_h = if chat_channel::is_id(&id) { 52.0 } else { 102.0 };
+                    let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - account_h - update_h), pos2(r, full.bottom() - 8.0));
                     self.sidebar_foot(ui, foot, &room, p);
                     // the call you are in, over the foot (CallPanel)
                     let call_h = self.call_panel_height();
@@ -6062,7 +6076,7 @@ impl App {
                     // the open one is being read
                     r.filter(|_| !here).map_or((Signal::None, false), news_signal)
                 };
-                let who = r.filter(|r| !r.last_text.is_empty()).map(|r| {
+                let who = r.filter(|r| !r.last_text.is_empty() && !chat_channel::is_id(id)).map(|r| {
                     if r.last_agent {
                         Some(LastWho::Name(if r.last_agent_name.is_empty() { "agent".into() } else { r.last_agent_name.clone() }))
                     } else if r.last_by == "ai" {
@@ -6094,6 +6108,9 @@ impl App {
                     let resp = inbox_item(ui, &it, |painter, rect| avatar::paint_group(painter.ctx(), painter, rect, &g.faces(), p.sidebar), p);
                     let names = g.names();
                     return if names.is_empty() || names == title { resp } else { resp.ds_tip(Tip::new(title).meta(names).side(Side::Right, 6.0).max_width(256.0).delay(400)) };
+                }
+                if chat_channel::is_id(id) {
+                    return inbox_item(ui, &it, |painter, rect| chat_channel::paint(painter.ctx(), painter, rect), p);
                 }
                 let resp = inbox_item(ui, &it, |painter, rect| {
                     avatar::paint(painter.ctx(), painter, rect, email);
@@ -6141,6 +6158,9 @@ impl App {
                         (&g.room, resp, false)
                     }
                 };
+                if chat_channel::is_id(&r.room_id) {
+                    self.hits.insert("chat_channel_row".into(), resp.rect);
+                }
                 if resp.clicked() {
                     if !inbox_row {
                         self.smart.dm_hold = Some((r.room_id.clone(), index));
@@ -6185,7 +6205,8 @@ impl App {
     /// photo, full name, Online; the web's row opens Settings, here the Tema control).
     fn sidebar_foot(&mut self, ui: &mut egui::Ui, foot: egui::Rect, room: &Room, p: &Palette) {
         ui.painter().rect_filled(foot, radius::XL, theme::mix(p.sidebar, p.sidebar_accent, 0.5));
-        if let Some(id) = self.room_id.clone() {
+        let channel = chat_channel::is_id(&room.room_id);
+        if let Some(id) = self.room_id.clone().filter(|_| !channel) {
             self.people_reads(&id); // /api/books/<id>/agents, as People
         }
         let me = self.me.clone();
@@ -6207,58 +6228,64 @@ impl App {
         }
         // then the room invites waiting for your yes (web Requests `center`, next in the user center)
         top += self.foot_cards(ui, foot.left(), foot.right(), top, p);
-        // 1: your agent (AgentFoot's `foot`): none / off / down / working / listening
-        let agent = egui::Rect::from_min_max(pos2(foot.left() + 4.0, top + 4.0), pos2(foot.right() - 4.0, top + 52.0));
-        let resp = ui.interact(agent, egui::Id::new("agent_foot"), Sense::click());
-        self.hits.insert("agent_foot".into(), agent);
-        let listening: Vec<&people::AgentRow> = rows.iter().filter(|r| r.listening).collect();
-        let busy = agents::busy(room, &me, live_ui::now_ms());
-        let (status, dot) = agents::foot(data.as_ref(), &me, busy, p);
-        // the agents' login refused (tray.rs): no Claude opens until a new login, whatever the room's list wants
-        let out = self.relogin() != crate::tray_menu::Relogin::Fine && status == i18n::tr("Abrindo o Claude Code…");
-        let status = if out { i18n::tr("desconectado · entre de novo").to_string() } else { status };
-        if resp.hovered() {
-            ui.painter().rect_filled(agent, radius::MD, p.sidebar_accent);
-        }
-        let tile = egui::Rect::from_center_size(pos2(agent.left() + 24.0, agent.center().y), Vec2::splat(28.0));
-        let lead = listening.first().copied().or_else(|| rows.iter().find(|r| r.on));
-        match dot {
-            Some(dot) => {
-                let (glyph, bg, fg) = theme::agent_glyph(lead.map_or("claude", |a| a.via.as_str()), p);
-                ui.painter().rect_filled(tile, radius::MD, bg);
-                ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, glyph, ds::body(ds::weight::REGULAR), fg);
-                let c = tile.right_bottom() - vec2(3.0, 3.0);
-                ui.painter().circle_filled(c, 6.0, p.sidebar);
-                ui.painter().circle_filled(c, 4.5, dot);
-            }
-            _ => {
-                dashed_round_rect(ui.painter(), tile, 8.0, Stroke::new(1.5, p.muted_fg));
-                ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, "✻", FontId::proportional(13.0), p.muted_fg);
-            }
-        }
-        let tx = tile.right() + 10.0;
-        let title = if listening.len() > 1 { i18n::tr("Seus agents") } else { i18n::tr("Seu agent") };
-        ui.painter().text(pos2(tx, agent.center().y - 8.0), egui::Align2::LEFT_CENTER, title, ds::body(ds::weight::REGULAR), p.foreground);
-        let sub_c = if out || status == i18n::tr("computador offline") { p.warning } else { p.muted_fg };
-        ui.painter().text(pos2(tx, agent.center().y + 9.0), egui::Align2::LEFT_CENTER, &status, ds::meta(), sub_c);
-        if dot.is_none() {
-            // the web's "Conectar": opens the picker on its three ways in
-            let g = ui.painter().layout_no_wrap(i18n::tr("Conectar").into(), ds::body(ds::weight::MEDIUM), p.primary_fg);
-            let pill = egui::Rect::from_min_max(pos2(agent.right() - 8.0 - g.size().x - 24.0, agent.center().y - 13.0), pos2(agent.right() - 8.0, agent.center().y + 13.0));
-            ui.painter().rect_filled(pill, 13.0, p.primary);
-            ui.painter().galley(pill.center() - g.size() / 2.0, g, p.primary_fg);
+        // the official chat channel has no agents: its foot is only you
+        let account_top = if channel {
+            top + 4.0
         } else {
-            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(agent.right() - 18.0, agent.center().y), Vec2::splat(16.0)), Icon::ChevronsUpDown, 16.0, p.muted_fg);
-        }
-        let toggled = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-        // the Inbox: the box opens "Seus agents" (smart_inbox.rs), not the popover
-        let smart = self.in_smart();
-        if smart && toggled {
-            self.smart.modal = Some(smart_inbox::Tab::Agents);
-        }
-        self.agent_picker(ui.ctx(), agent, toggled && !smart, p);
+            // 1: your agent (AgentFoot's `foot`): none / off / down / working / listening
+            let agent = egui::Rect::from_min_max(pos2(foot.left() + 4.0, top + 4.0), pos2(foot.right() - 4.0, top + 52.0));
+            let resp = ui.interact(agent, egui::Id::new("agent_foot"), Sense::click());
+            self.hits.insert("agent_foot".into(), agent);
+            let listening: Vec<&people::AgentRow> = rows.iter().filter(|r| r.listening).collect();
+            let busy = agents::busy(room, &me, live_ui::now_ms());
+            let (status, dot) = agents::foot(data.as_ref(), &me, busy, p);
+            // the agents' login refused (tray.rs): no Claude opens until a new login, whatever the room's list wants
+            let out = self.relogin() != crate::tray_menu::Relogin::Fine && status == i18n::tr("Abrindo o Claude Code…");
+            let status = if out { i18n::tr("desconectado · entre de novo").to_string() } else { status };
+            if resp.hovered() {
+                ui.painter().rect_filled(agent, radius::MD, p.sidebar_accent);
+            }
+            let tile = egui::Rect::from_center_size(pos2(agent.left() + 24.0, agent.center().y), Vec2::splat(28.0));
+            let lead = listening.first().copied().or_else(|| rows.iter().find(|r| r.on));
+            match dot {
+                Some(dot) => {
+                    let (glyph, bg, fg) = theme::agent_glyph(lead.map_or("claude", |a| a.via.as_str()), p);
+                    ui.painter().rect_filled(tile, radius::MD, bg);
+                    ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, glyph, ds::body(ds::weight::REGULAR), fg);
+                    let c = tile.right_bottom() - vec2(3.0, 3.0);
+                    ui.painter().circle_filled(c, 6.0, p.sidebar);
+                    ui.painter().circle_filled(c, 4.5, dot);
+                }
+                _ => {
+                    dashed_round_rect(ui.painter(), tile, 8.0, Stroke::new(1.5, p.muted_fg));
+                    ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, "✻", FontId::proportional(13.0), p.muted_fg);
+                }
+            }
+            let tx = tile.right() + 10.0;
+            let title = if listening.len() > 1 { i18n::tr("Seus agents") } else { i18n::tr("Seu agent") };
+            ui.painter().text(pos2(tx, agent.center().y - 8.0), egui::Align2::LEFT_CENTER, title, ds::body(ds::weight::REGULAR), p.foreground);
+            let sub_c = if out || status == i18n::tr("computador offline") { p.warning } else { p.muted_fg };
+            ui.painter().text(pos2(tx, agent.center().y + 9.0), egui::Align2::LEFT_CENTER, &status, ds::meta(), sub_c);
+            if dot.is_none() {
+                // the web's "Conectar": opens the picker on its three ways in
+                let g = ui.painter().layout_no_wrap(i18n::tr("Conectar").into(), ds::body(ds::weight::MEDIUM), p.primary_fg);
+                let pill = egui::Rect::from_min_max(pos2(agent.right() - 8.0 - g.size().x - 24.0, agent.center().y - 13.0), pos2(agent.right() - 8.0, agent.center().y + 13.0));
+                ui.painter().rect_filled(pill, 13.0, p.primary);
+                ui.painter().galley(pill.center() - g.size() / 2.0, g, p.primary_fg);
+            } else {
+                icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(agent.right() - 18.0, agent.center().y), Vec2::splat(16.0)), Icon::ChevronsUpDown, 16.0, p.muted_fg);
+            }
+            let toggled = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+            // the Inbox: the box opens "Seus agents" (smart_inbox.rs), not the popover
+            let smart = self.in_smart();
+            if smart && toggled {
+                self.smart.modal = Some(smart_inbox::Tab::Agents);
+            }
+            self.agent_picker(ui.ctx(), agent, toggled && !smart, p);
+            agent.bottom() + 2.0
+        };
         // 2: you
-        let you = egui::Rect::from_min_max(pos2(foot.left() + 4.0, agent.bottom() + 2.0), pos2(foot.right() - 4.0, agent.bottom() + 46.0));
+        let you = egui::Rect::from_min_max(pos2(foot.left() + 4.0, account_top), pos2(foot.right() - 4.0, account_top + 44.0));
         let resp = ui.interact(you, egui::Id::new("account_row"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         self.hits.insert("account_row".into(), you);
         if resp.hovered() {
@@ -6289,7 +6316,7 @@ impl App {
 
     /// The open room is a DM: the other person's email (yours in your own DM).
     fn dm_peer(&self) -> Option<String> {
-        let id = self.room_id.as_deref().filter(|id| !id.is_empty())?;
+        let id = self.room_id.as_deref().filter(|id| !id.is_empty() && !chat_channel::is_id(id))?;
         if id == self.own_dm {
             return Some(self.me.clone());
         }
@@ -6305,6 +6332,9 @@ impl App {
 
     /// The open room's name: the room's title, else the DM's, else the group's (the top bar; the full-screen crumb).
     fn room_title(&self) -> String {
+        if self.chat_channel_open() {
+            return chat_channel::NAME.to_string();
+        }
         let group = if self.dm_peer().is_none() { self.open_group().cloned() } else { None };
         self.room
             .as_ref()
@@ -6361,7 +6391,12 @@ impl App {
     fn toggle_panel(&mut self) {
         let place = self.pane_set();
         let tabs = self.pane_tabs.get(&place).cloned().unwrap_or_default();
-        match toggled(self.panel_state(), !tabs.is_empty()) {
+        let state = toggled(self.panel_state(), !tabs.is_empty());
+        // the official chat channel opens no launcher or pane of its own: ◫ only closes what it shows
+        if self.chat_channel_open() && state != PanelState::Closed {
+            return;
+        }
+        match state {
             PanelState::Closed => {
                 self.launcher = false;
                 self.show_doc = false;
@@ -6579,10 +6614,17 @@ impl App {
         }
         // an app on screen (side None) is not the Doc: no chip shows as on screen for it
         let on = if app_open || launcher { None } else { Pane::of(&self.nav.side) };
-        let tabs = self.pane_tabs.entry(place).or_default();
-        let chips = pane_chips(tabs, on, place);
-        tabs.clone_from(&chips);
-        let more = panel_more(&chips, place);
+        // the official chat channel has no panes: no chips and no + (its file, app or search stays)
+        let channel = self.chat_channel_open();
+        let chips = if channel {
+            Vec::new()
+        } else {
+            let tabs = self.pane_tabs.entry(place).or_default();
+            let chips = pane_chips(tabs, on, place);
+            tabs.clone_from(&chips);
+            chips
+        };
+        let more = if channel { Vec::new() } else { panel_more(&chips, place) };
         // what doesn't fit (the file's chip and + keep their room) goes to ⌄ at the row's end
         let file_name = match &self.nav.side {
             Some(panels::Side::File(f)) => Some(f["name"].as_str().unwrap_or("").to_string()),
@@ -6689,7 +6731,8 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let epic = self.current_epic().cloned();
+        let channel = self.chat_channel_open();
+        let epic = self.current_epic().cloned().filter(|_| !channel);
         // a click on the open thread's title renames it (web RoomBarTitle); the field closes without saving when the
         // thread changes or can't be renamed any more
         let me = self.me_email();
@@ -6700,7 +6743,7 @@ impl App {
         // (#1104), no "Ligar para" (a DM's)
         let group = if peer.is_none() { self.open_group().cloned() } else { None };
         let room_title = self.room_title();
-        let conversation = peer.is_some() || group.is_some();
+        let conversation = channel || peer.is_some() || group.is_some();
         let mut act = None;
         egui::Panel::top("top")
             .exact_size(52.0)
@@ -6724,7 +6767,8 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     // The room side panel: while it is closed, ◫ at the bar's end opens it; while it is open, ◫, the
                     // chips and + are in the column's own header (column_header), and this bar ends at its border.
-                    if self.panel_state() == PanelState::Closed {
+                    // the official chat channel has no doc and no panes to open (only a file, an app or search)
+                    if self.panel_state() == PanelState::Closed && !channel {
                         let toggle = panel_toggle(ui, false, p);
                         self.hits.insert("doc_toggle".into(), toggle.rect);
                         if toggle.clicked() {
@@ -6733,7 +6777,9 @@ impl App {
                     }
                     // the room's call: "Iniciar chamada", the green phone before it (CallControls)
                     let peer_name = peer.as_ref().map(|_| room_title.split_whitespace().next().unwrap_or("").to_string());
-                    self.call_start_button(ui, peer_name.as_deref(), p);
+                    if !channel {
+                        self.call_start_button(ui, peer_name.as_deref(), p);
+                    }
                     // a DM's or a group's search at the bar's end (web RoomHeader: "a DM (no inbox) keeps it here");
                     // a room's is on the bar's left (below)
                     if conversation {
@@ -6759,7 +6805,9 @@ impl App {
                             }
                         }
                     }
-                    self.call_controls(ui, p);
+                    if !channel {
+                        self.call_controls(ui, p);
+                    }
                     // the left side in what the right left: the title cut where its pieces after it start
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         // gap-1 between the bar's pieces, gap-2 inside the title
@@ -6827,6 +6875,14 @@ impl App {
                                         self.copy_thread_link(&room, &e.id);
                                     }
                                 }
+                            }
+                            None if channel => {
+                                ui.add_space(4.0);
+                                let (icon, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                                chat_channel::paint(ui.ctx(), ui.painter(), icon);
+                                ui.add_space(4.0);
+                                let name = ui.label(RichText::new(chat_channel::NAME).font(ds::body(ds::weight::MEDIUM)).color(p.foreground));
+                                self.hits.insert("chat_channel_title".into(), name.rect);
                             }
                             None if peer.is_some() => {
                                 // RoomBarTitle in a DM: the person, their face beside the name (14/500)
@@ -8012,6 +8068,7 @@ impl App {
         let (name, email) = person(&m.from);
         let via = m.from_agent.clone().unwrap_or_default();
         let is_vibe = m.from == "@vibe";
+        let official = is_vibe && chat_channel::is_id(&room.room_id);
         let agent = m.by_agent;
         let time = local_time(&m.at);
         let hhmm = time.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
@@ -8053,6 +8110,9 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     if cont {
                         ui.allocate_exact_size(vec2(40.0, 1.0), Sense::hover());
+                    } else if official {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                        chat_channel::paint(ui.ctx(), ui.painter(), rect);
                     } else if is_vibe {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
                         avatar::paint(ui.ctx(), ui.painter(), rect, "ai");
@@ -8081,7 +8141,9 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.set_min_height(20.0);
                                 ui.spacing_mut().item_spacing.x = 8.0;
-                                let (label, color) = if is_vibe {
+                                let (label, color) = if official {
+                                    (chat_channel::NAME.into(), p.foreground)
+                                } else if is_vibe {
                                     (crate::api::CHAT_NAME.into(), p.foreground)
                                 } else if m.bot.is_some() {
                                     // its own name, not its creator's: a webhook is not a person's agent (messageAuthor)
@@ -8134,7 +8196,7 @@ impl App {
                         if let Some(b) = &summary {
                             let at = chrono::DateTime::parse_from_rfc3339(&m.at).map_or(b.at, |t| t.timestamp_millis());
                             self.brief_ui(ui, &room.room_id, m.id, at, b, p);
-                        } else if self.editing(m.id) {
+                        } else if !chat_channel::is_id(&room.room_id) && self.editing(m.id) {
                             self.edit_box(ui, m, body_w, p);
                         } else if m.deleted {
                             ui.label(RichText::new("Mensagem apagada").font(ds::italic(14.0)).color(p.muted_fg));

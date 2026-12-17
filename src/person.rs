@@ -544,7 +544,10 @@ impl Person {
     /// versions, an `older` page); the change itself comes to everyone as room events. A refusal is an `RpcError`.
     pub fn command(&mut self, room: &str, cmd: Value) -> Result<Vec<Value>> {
         let method = cmd["t"].as_str().unwrap_or("").to_string();
-        let out = self.rpc("room.command", json!({"room": room, "command": cmd})).with_context(|| format!("{method}"))?;
+        if !crate::chat_channel::allows_command(room, &method) {
+            return Err(RpcError { code: -32001, message: "this conversation is receive-only".into() }.into());
+        }
+        let out = self.rpc("room.command", json!({"room": room, "command": cmd})).with_context(|| method)?;
         Ok(out["events"].as_array().cloned().unwrap_or_default())
     }
 

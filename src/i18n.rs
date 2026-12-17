@@ -681,6 +681,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Nada esperando você", "Nothing waiting for you"),
     ("Mande algo na caixa acima. Quando alguém precisar de você, aparece aqui.", "Send something in the box above. When someone needs you, it shows up here."),
     ("Mensagens diretas", "Direct messages"),
+    ("Esta conversa é só para receber.", "This conversation is receive-only."),
     ("Você", "You"),
     ("rodou {n}×", "ran {n}×"),
     ("{n} deploys", "{n} deploys"),

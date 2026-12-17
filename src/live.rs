@@ -803,8 +803,13 @@ fn rooms(books: &[Value], seen: &HashMap<String, i64>, needs: &HashMap<String, u
     let n = |b: &Value, k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
     // a DM is never a room (web home/model.ts `!room.dm`), its id saying so too if a row came without the flag
     // nor a group conversation (web roomsOnly `!room.group`): those are listed with the DMs (groups.rs)
-    let mut list: Vec<&Value> =
-        books.iter().filter(|b| n(b, "dm") == 0 && b["dm"] != true && !b["id"].as_str().is_some_and(is_dm_id) && !crate::groups::is_group_row(b)).collect();
+    let mut list: Vec<&Value> = books
+        .iter()
+        .filter(|b| {
+            let id = b["id"].as_str().unwrap_or_default();
+            n(b, "dm") == 0 && b["dm"] != true && !is_dm_id(id) && !crate::chat_channel::is_id(id) && !crate::groups::is_group_row(b)
+        })
+        .collect();
     list.sort_by_key(|b| (b["position"].as_f64().map_or(i64::MAX, |p| p as i64), n(b, "created_at")));
     list.into_iter().map(|b| room_ref(b, seen, needs)).collect()
 }
@@ -817,7 +822,13 @@ fn dms(me: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) ->
     let mut talked: Vec<(RoomRef, String)> = books
         .iter()
         .filter_map(|b| {
-            let email = who.dms.get(b["id"].as_str()?)?;
+            let id = b["id"].as_str()?;
+            if crate::chat_channel::is_id(id) {
+                let mut r = room_ref(b, seen, needs);
+                r.title = crate::chat_channel::NAME.into();
+                return Some((r, "ai".into()));
+            }
+            let email = who.dms.get(id)?;
             let mut r = room_ref(b, seen, needs);
             r.title = who.person_name(email);
             Some((r, email.clone()))
@@ -2888,6 +2899,31 @@ mod tests {
         let rows: Vec<_> = talked.iter().map(|(r, e)| (r.room_id.as_str(), r.title.as_str(), e.as_str())).collect();
         assert_eq!(rows, [("dcau", "cau@x.test", "cau@x.test"), ("dbia", "Bia Lima", "bia@x.test")], "newest first, named, no rooms, not yours");
         assert_eq!(talked[1].0.unread.as_deref(), Some("human"));
+    }
+
+    #[test]
+    fn the_server_provided_channel_lists_with_conversations() {
+        let channel = "ch0123456789abcdef0123";
+        let me = json!({
+            "email": "ana@x.test",
+            "books": [
+                {"id": channel, "title": "chat", "owner": "ana@x.test", "updated_at": 20, "last_human_id": 3},
+                {"id": "dm0123456789abcdef0123", "dm": 1, "members": "ana@x.test,bia@x.test", "updated_at": 10},
+                {"id": "ordinary", "title": "Sala", "updated_at": 40},
+            ],
+        });
+        let seen = HashMap::new();
+        let needs = HashMap::new();
+        let (_, _, talked) = dms(&me, &seen, &needs);
+        assert_eq!(talked.len(), 2);
+        assert_eq!(talked[0].0.room_id, channel);
+        assert_eq!(talked[0].0.title, "chat");
+        assert_eq!(talked[0].1, "ai");
+        assert_eq!(talked[0].0.unread.as_deref(), Some("human"));
+        let ordinary = rooms(me["books"].as_array().unwrap(), &seen, &needs);
+        assert_eq!(ordinary.len(), 1);
+        assert_eq!(ordinary[0].room_id, "ordinary");
+        assert!(dms(&json!({"email": "ana@x.test"}), &seen, &needs).2.is_empty());
     }
 
     #[test]

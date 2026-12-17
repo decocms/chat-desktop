@@ -117,7 +117,7 @@ impl App {
 
     /// The open room's call, when this person may use calls and the room has them.
     fn room_call(&self) -> Option<&RoomCall> {
-        let id = self.room_id.as_ref()?;
+        let id = self.room_id.as_ref().filter(|id| !crate::chat_channel::is_id(id))?;
         self.calls.allowed.then(|| self.calls.rooms.get(id)).flatten()
     }
 
@@ -141,6 +141,9 @@ impl App {
 
     /// Join `room`'s call. Built without the engine: the room in the browser.
     fn join_call(&self, room: &str, title: &str, thread: &str) {
+        if crate::chat_channel::is_id(room) {
+            return;
+        }
         let Some(h) = self.calls.hub.clone().filter(|_| call::NATIVE) else {
             if self.calls.demo.is_none() {
                 let _ = crate::open_url(&format!("{}/b/{room}", crate::jobs::origin()));

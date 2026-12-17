@@ -215,6 +215,9 @@ impl App {
     /// (the old tool) when the write has one, else a socket of its own. The bench's probe records it, and only its
     /// `write_*` checks really send it (to a loopback server).
     pub fn act(&mut self, method: &str, params: Value, mcp: Option<(&'static str, Value)>) {
+        if self.room_id.as_deref().is_some_and(|room| !crate::chat_channel::allows_command(room, method)) {
+            return;
+        }
         if let Some(p) = self.probe.as_mut() {
             p.sent = Some(format!("{method} {params}"));
             if !probe_writes(&p.name) {
@@ -246,7 +249,7 @@ impl App {
     /// The web's canAnswer: an agent's message of yours with no answer yet, in a room you are in.
     pub fn can_answer(&self, room: &Room, m: &Message) -> bool {
         let member = room.live.as_ref().is_none_or(|l| l.members.contains(&self.me_email()));
-        member && m.by_agent && author(m) == self.me_email() && answer_of(room, m).is_none()
+        !crate::chat_channel::is_id(&room.room_id) && member && m.by_agent && author(m) == self.me_email() && answer_of(room, m).is_none()
     }
 
     // ---- the hover toolbar (chat/MessageActions.svelte) ----
@@ -255,13 +258,14 @@ impl App {
     /// reply / forward / copy on someone else's, and ⋯ with the rest (copy, thread, delete). Returns the rect it (and its popup) covers.
     pub fn message_toolbar(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, anchor: egui::Pos2, copy: &str, p: &Palette) -> Rect {
         let me = self.me_email();
-        let mine = author(m) == me && !m.by_agent;
+        let channel = crate::chat_channel::is_id(&room.room_id);
+        let mine = !channel && author(m) == me && !m.by_agent;
         let thread = room.epics.iter().find(|e| e.from_message_id == Some(m.id)).map(|e| e.id.clone());
-        let can_thread = thread.is_some() || (m.tag.is_none() && m.from != "@vibe");
+        let can_thread = !channel && (thread.is_some() || (m.tag.is_none() && m.from != "@vibe"));
         let can_edit = mine && !m.deleted && !m.text.is_empty();
-        let owner = room.live.as_ref().is_some_and(|l| !l.owner.is_empty() && l.owner == me);
+        let owner = !channel && room.live.as_ref().is_some_and(|l| !l.owner.is_empty() && l.owner == me);
         let can_delete = !m.deleted && thread.is_none() && (mine || owner);
-        let can_react = !m.deleted && m.from != "@vibe" && m.tag.as_deref() != Some("reminder");
+        let can_react = !m.deleted && (channel || m.from != "@vibe") && m.tag.as_deref() != Some("reminder");
         let can_forward = crate::forward::pickable(room, m, &me);
         let mut items: Vec<(Bar, String)> = vec![];
         let now = ui.input(|i| i.time);
@@ -279,7 +283,9 @@ impl App {
         }
         let split = items.len();
         let thread_tip = tr(if thread.is_some() { "Abrir thread" } else { "Criar thread" });
-        items.push((Bar::Reply, tr("Responder").into()));
+        if !channel {
+            items.push((Bar::Reply, tr("Responder").into()));
+        }
         if mine {
             if can_edit {
                 items.push((Bar::Edit, tr("Editar mensagem").into()));
@@ -592,6 +598,9 @@ impl App {
     /// ↑ in an empty composer: your last message in the thread you write in goes into its edit box, like the web's
     /// lastEditable (yours, not an agent's, not deleted, with text). False when there is none.
     pub fn edit_last(&mut self) -> bool {
+        if self.chat_channel_open() {
+            return false;
+        }
         let me = self.me_email();
         // the message list's rule (main.rs messages): its thread (the chat is never filtered)
         let thread = match &self.view {

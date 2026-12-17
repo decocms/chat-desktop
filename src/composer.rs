@@ -1250,6 +1250,26 @@ impl App {
     /// focused) holding the reply bar and the attachment cards on top, then the 56 px row: `+`, the field (15 px),
     /// emoji, mic and a round send, bottom-aligned with 2 px between.
     pub(crate) fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        if self.chat_channel_open() {
+            egui::Panel::bottom("receive_only_channel")
+                .frame(egui::Frame::new().fill(p.background).inner_margin(egui::Margin::symmetric(16, 12)))
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    if self.expired {
+                        let (clicked, button) = crate::login::session_bar(ui, p, &self.login);
+                        self.hits.insert("session_relogin".into(), button);
+                        if clicked {
+                            (self.login.waiting, self.login.error) = (true, None);
+                            self.tx.send(crate::Cmd::Login).ok();
+                        }
+                    }
+                    let r = ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new(tr(crate::chat_channel::NOTICE)).font(crate::ds::body(crate::ds::weight::REGULAR)).color(p.muted_fg))
+                    });
+                    self.hits.insert("receive_only_channel".into(), r.response.rect);
+                });
+            return;
+        }
         let key = self.thread_key();
         self.comp.switch(&key, &mut self.draft, &mut self.acts.reply);
         let ctx = ui.ctx().clone();
