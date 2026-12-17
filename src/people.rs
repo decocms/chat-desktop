@@ -23,6 +23,33 @@ use serde_json::{Value, json};
 use std::collections::HashSet;
 
 /// Equipe's Online list with you first (web people/model.ts peopleModel): your block holds your agents' switches.
+/// Equipe at a wide column, a design question for the team (Rafael, Dec 2026), behind `DECO_TEAM_WIDE`: `a` snaps
+/// the column to 360 while Equipe is on screen (main.rs), `b` keeps the width and draws the people as a grid of cards
+/// when the column is wide. Unset: today's behaviour (the column at most 330 while Equipe is on screen). For scripted
+/// runs only (the screenshots that compare them), as AGENTS.md has every `DECO_*` but the tray's escape hatch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TeamWide {
+    Snap,
+    Grid,
+}
+
+pub fn team_wide() -> Option<TeamWide> {
+    team_wide_of(std::env::var("DECO_TEAM_WIDE").ok().as_deref())
+}
+
+fn team_wide_of(v: Option<&str>) -> Option<TeamWide> {
+    match v {
+        Some("a") => Some(TeamWide::Snap),
+        Some("b") => Some(TeamWide::Grid),
+        _ => None,
+    }
+}
+
+/// Option B's grid: how many card columns fit `w` (cards at least 200 wide, 8 apart); 1 = the list.
+pub fn grid_columns(w: f32) -> usize {
+    (((w + 8.0) / 208.0).floor() as usize).max(1)
+}
+
 pub fn you_first(mut list: Vec<String>, me: &str) -> Vec<String> {
     list.sort_by_key(|e| e != me);
     list
@@ -391,6 +418,8 @@ impl App {
             ("invited", tr("Convidados"), invited.clone()),
         ];
         let agents = self.nav.agents.as_ref().filter(|(r, _)| *r == id).map(|(_, v)| v.clone());
+        // option B (DECO_TEAM_WIDE=b) on a wide column: cards in a grid, your agents under them at full width
+        let grid = team_wide() == Some(TeamWide::Grid) && grid_columns(w) >= 2;
         let mut first = true;
         for (key, title, list) in groups {
             if list.is_empty() {
@@ -400,6 +429,10 @@ impl App {
             first = false;
             let (h, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
             ui.painter().text(pos2(h.left() + 8.0, h.center().y - 1.0), Align2::LEFT_CENTER, format!("{title} — {}", list.len()), ds::body(ds::weight::SEMIBOLD), p.muted_fg);
+            if grid {
+                self.people_cards(ui, key, &list, agents.as_ref(), &name_of, p);
+                continue;
+            }
             for email in &list {
                 let (row, resp) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
                 let hot = ui.rect_contains_pointer(row);
@@ -509,6 +542,71 @@ impl App {
                     }
                 }
             }
+        }
+        if grid && self.live {
+            // your agents, with their switches and "Conectar agent", as under your row in the list
+            ui.add_space(12.0);
+            let (h, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
+            ui.painter().text(pos2(h.left() + 8.0, h.center().y - 1.0), Align2::LEFT_CENTER, tr("Seus agents"), ds::body(ds::weight::SEMIBOLD), p.muted_fg);
+            let v = agents.clone().unwrap_or(Value::Null);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                self.picker_body(ui, &v, &id, &me, true, p);
+            });
+        }
+    }
+
+    /// Option B's cards (DECO_TEAM_WIDE=b): one per person, in as many columns as fit: the face with its dot, the name
+    /// and a line (Online / Offline / aguardando, and their agents). A click opens your DM with them.
+    fn people_cards(&mut self, ui: &mut egui::Ui, key: &str, list: &[String], agents: Option<&Value>, name_of: &dyn Fn(&str) -> String, p: &Palette) {
+        let w = ui.available_width();
+        let cols = grid_columns(w);
+        let cw = (w - 8.0 * (cols - 1) as f32) / cols as f32;
+        let me = self.me_email();
+        let live = self.room.as_ref().and_then(|r| r.live.clone());
+        for chunk in list.chunks(cols) {
+            let (line, _) = ui.allocate_exact_size(vec2(w, 64.0), Sense::hover());
+            for (i, email) in chunk.iter().enumerate() {
+                let card = Rect::from_min_size(pos2(line.left() + i as f32 * (cw + 8.0), line.top()), vec2(cw, 64.0));
+                let resp = ui.interact(card, egui::Id::new(("member_card", email)), Sense::click());
+                let fill = if resp.hovered() { p.accent } else { p.card };
+                ui.painter().rect(card, radius::LG, fill, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                let face = Rect::from_center_size(pos2(card.left() + 28.0, card.center().y), Vec2::splat(32.0));
+                crate::avatar::paint(ui.ctx(), ui.painter(), face, email);
+                if key != "invited" {
+                    let c = face.right_bottom() - vec2(3.0, 3.0);
+                    ui.painter().circle_filled(c, 7.0, fill);
+                    ui.painter().circle_filled(c, 5.0, if key == "online" { p.brand } else { p.subtle_fg });
+                }
+                let declined = live.as_ref().is_some_and(|l| l.declined.contains(email));
+                let mut sub = match key {
+                    "online" => tr("Online").to_string(),
+                    "offline" => tr("Offline").to_string(),
+                    _ => tr(if declined { "recusou" } else { "aguardando" }).to_string(),
+                };
+                let n = if *email == me { 0 } else { agents.map_or(0, |a| agent_rows(a, email, &me).len()) };
+                if n > 0 {
+                    sub = format!("{sub} · {n} agents");
+                }
+                let left = card.left() + 52.0;
+                let room_for = (card.right() - 10.0 - left).max(20.0);
+                for (j, (text, font, color)) in [(name_of(email), ds::body(ds::weight::MEDIUM), p.foreground), (sub, ds::meta(), p.muted_fg)].into_iter().enumerate() {
+                    let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(room_for);
+                    let g = ui.painter().layout_job(job);
+                    ui.painter().galley(pos2(left, card.center().y + if j == 0 { -g.size().y - 1.0 } else { 2.0 }), g, color);
+                }
+                if key != "online" && !resp.hovered() {
+                    ui.painter().rect_filled(card, radius::LG, p.background.gamma_multiply(0.5)); // offline and invited, as the list's
+                }
+                self.hits.entry("member".into()).or_insert(card);
+                let opens = key != "invited" && *email != me && self.live && !self.nav.busy;
+                let resp = resp.ds_tip(Tip::new(email.as_str()).side(Side::Top, 4.0).max_width(320.0));
+                if opens && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.open_dm(email);
+                }
+            }
+            ui.add_space(4.0);
         }
     }
 
@@ -627,6 +725,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn team_wide_options_and_grid_columns() {
+        assert_eq!(team_wide_of(None), None);
+        assert_eq!(team_wide_of(Some("a")), Some(TeamWide::Snap));
+        assert_eq!(team_wide_of(Some("b")), Some(TeamWide::Grid));
+        assert_eq!(team_wide_of(Some("c")), None);
+        // a 330 column is the list; 760 (less the pane's margins) takes three cards
+        assert_eq!(grid_columns(314.0), 1);
+        assert_eq!(grid_columns(416.0), 2);
+        assert_eq!(grid_columns(744.0), 3);
+    }
+
     #[test]
     fn equipe_lists_you_first() {
         let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
