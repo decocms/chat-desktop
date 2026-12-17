@@ -480,6 +480,13 @@ pub struct Room {
     pub live: Option<crate::live::Extra>,
 }
 
+impl Room {
+    /// You dismissed this thread's notifications (live.rs `Extra::dismissed`).
+    pub fn dismissed(&self, thread: &str) -> bool {
+        self.live.as_ref().is_some_and(|l| l.dismissed.contains(thread))
+    }
+}
+
 /// read_room fences other people's text as untrusted data and prefixes reply quotes.
 /// The web strips both for display; so do we.
 pub fn display_text(raw: &str) -> String {

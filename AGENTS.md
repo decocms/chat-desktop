@@ -227,6 +227,11 @@ In this repo:
 - `src/thread_menu.rs`: also ⌘⇧E (Ctrl+Shift+E off a Mac), the web's RoomHeader key: the open thread is done, or open again
   (the same `row_status` as the menu, its notice). Nothing in the main thread; the composer keeps it for its code block.
   The status pill's tooltip and the menu's status item show the keys.
+- "Dispensar notificações" (`src/thread_actions.rs`, web ThreadMenu, decocms/chat#1363): in the thread menu after Copiar
+  link, for an open thread you have not dismissed. `thread.dismiss {id, seen_id}`, `seen_id` the last message the menu
+  showed when it opened; the thread leaves Pra você and stops counting until someone takes part again (`room.get`
+  `dismissedThreads`, the `threadFollow` event). "Notificações dispensadas"; the server's `thread changed` says "A thread
+  tem mensagens novas. Abra a thread e tente de novo.".
 - `src/thread_actions.rs`: "Deletar thread" and "Renomear thread" (web threadActions.ts, session.ts, shared/threadKill.ts;
   contract decocms/chat-ux `room-sidebar.kill-thread`, `room-shell.rename-thread`). Deletar: the thread menu's last
   item, after a separator, red, only for who may (`can_kill_thread`: your email in the epic's `can_kill`, or without it
@@ -323,7 +328,7 @@ In this repo:
   type; not in its search, under a dialog or with the sidebar closed. The hovered row shows its keys (`digits-hover`).
 - `src/links.rs`: deco.chat links read like the web's router (`applicationRoute`): a link to the person's server opens
   in the app, `/b/<id>` with `?t=`/`#e<id>` (thread), `#m<id>` (a jump, `src/jump.rs`), `#f<id>` (the file in the viewer once a loaded message shows it), `#doc[:thread]`,
-  `#app:<conn>[/<tool>]`; `/` and `/?inbox` the home; `/settings`, `/archived` and other servers in the browser. A bare
+  `#app:<conn>[/<tool>]`; `/` and `/?inbox` the home; `/settings`, `/archived` (a link's, not the app's own pages) and other servers in the browser. A bare
   hash in a message is the open room's and keeps its thread. `DECO_LINK=<link>` opens at one on launch. A link to this app
   (its chip, or the plain URL on chat.decocms.com or this server) is `src/applinks.rs`'s first, as is `decochat://`.
   `src/history.rs`: back/forward (⌘[ ⌘], the mouse's buttons, a two-finger swipe) over rooms, threads and the home,
@@ -582,7 +587,7 @@ In this repo:
   sidebar-accent) with the folder icon in its tint over its rooms, 200 ms open/close; open, the head shows no signals and
   each room its own, as a loose room's (its pill on the rail's edge, outside the block: the block clips only above and
   below, `folder_clip`, as the web's list is `overflow-visible`). Click toggles (open ids per device:
-  eframe storage `rail_open`, the web's localStorage); right click: Marcar pasta como lida (`POST /api/books/<id>/read`
+  eframe storage `rail_open`, the web's localStorage); right click (each item with its icon): Marcar pasta como lida (`POST /api/books/<id>/read`
   each), Configurações da pasta… (name + 7 swatches → `POST /api/rail/folders/<id>`), Mover ▸ up/down, Fechar todas as
   pastas. A room's right click (room_menu.rs) has Mover ▸ up/down / each folder / Nova pasta / Tirar da pasta. Drag any tile: it
   follows the pointer, its list previews the place, a folder or room it would go into gets the 2 pt outline; Esc
@@ -594,6 +599,8 @@ In this repo:
   every folder (screenshots); `bun bench/folders.ts` seeds a folder on the reference (a person's line in its second room: news,
   the pill on the closed folder and on that room when open), captures web | desktop and runs
   `DECO_PROBE=write_rail_folder` (drag the first lone room onto the first folder, checked on the server's /api/me).
+  A room with a colour (`tint`) sits on a block of it (22 %, 6 pt around the tile, rounded 18); neighbours of one colour
+  share one block (`rail::runs`).
 - The rail with names (Slack's sidebar, Hugo Dec 2026; the web has it too): the rail's foot button (align-left, not the sidebar's layout-left; under +,
   hit `rail_names`) or ⌘⇧D / Ctrl+Shift+D widens it to 232 pt (`folders::WIDE_W`) with each room's, folder's and new
   DM's name beside its tile (`live_ui::rail_name`: news from people semibold, the open one on the inbox rows' highlight,
@@ -605,8 +612,8 @@ In this repo:
   (+ DECO_SCREENSHOT for the picture). Without names: the cube, the pinned rooms' tiles and the foot buttons.
 - `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
   TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the
-  dot goes at once), Editar sala…, Mover ▸ (folders.rs), Copiar link da sala (`<origin>/b/<id>`, then the web's
-  "Copiado" pill at the window's foot, 2.5 s), the desktop's Notificações ▸ Tudo / Só @menções / Nada (src/mute.rs, Discord's levels: per room and per rail folder, kept on this device since the server has no mute; also in a folder's menu; `DECO_MUTE=<room>=mentions,folder:<id>=nothing,all=on` and `DECO_NAV=menu-notify:<room>` for screenshots), Arquivar and, when someone else
+  dot goes at once), Editar sala…, Mover ▸ (folders.rs), Favoritar sala / Tirar dos favoritos (`POST /favorite`, not a DM), Copiar link da sala (`<origin>/b/<id>`, then the web's
+  "Copiado" pill at the window's foot, 2.5 s), Webhooks (the room's, as its header's button; not a DM), the desktop's Notificações ▸ Tudo / Só @menções / Nada (src/mute.rs, Discord's levels: per room and per rail folder, kept on this device since the server has no mute; also in a folder's menu; `DECO_MUTE=<room>=mentions,folder:<id>=nothing,all=on` and `DECO_NAV=menu-notify:<room>` for screenshots), Arquivar and, when someone else
   made the room (/api/me `owner`), Sair da sala, and when you made it (not a DM or a group), Apagar sala (all red, solid
   on hover, each behind the web's confirm: `POST /archive {archived:true}`, `POST /leave`, `DELETE /api/books/<id>`
   (decocms/chat#1147: 400 a DM/group, 403 not the owner, 404 gone; a server without the route, 404/405, says "Este
@@ -665,7 +672,7 @@ In this repo:
   other person's text alone), one signal (@ badge, amber dot when it waits on you, red unread count), bold with a
   signal. In a DM the top bar shows the person (face + name) and the pane buttons but Doc and Equipe; no Doc pane. A right click on a row is the
   room menu's DM form (room_menu.rs). Under the list "Arquivadas" with /api/me `archived_dms` (DMs and groups; a
-  click opens the web's `/archived` in the browser: the desktop has no Archive of its own).
+  click opens the Archive, `src/archived.rs`).
 - Group conversations (`src/groups.rs`, decocms/chat#1094, #1098, #1104): an ordinary room whose /api/me row has
   `group: 1` (its `dm` 0; `RoomRef::group`, read leniently). Never with the rooms (live.rs `rooms`, Ev::Inbox: not on
   the rail, the switcher, the home's rooms, favorites); in "Conversas" mixed with the DMs by the newest line
@@ -730,8 +737,12 @@ In this repo:
   web's /settings: AccountPanel + SettingsNav) over the window as the home is: Perfil (photo, name, @, public profile),
   Como você entra, Agents (connected grants, check to remove), Agents na nuvem (in the browser, as the picker's
   "Nuvem"), Este aparelho (Notificações, Tema automatic / light / dark kept in eframe storage `theme`, Idioma PT / EN
-  kept in `lang`; `DECO_THEME` overrides the theme for the run) and Conta (read receipts, Aprovar tudo, via, Salas
-  arquivadas, Sair, Sair de tudo). The web's Face ID lock has no desktop counterpart. `DECO_SETTINGS=1` opens it. The "Salas com novidades" demo is only `DECO_NATIVE_APP=rooms-news`.
+  kept in `lang`; `DECO_THEME` overrides the theme for the run) and Conta (read receipts, Aprovar tudo, via, Avisos de
+  threads paradas (off unless /api/me says `true`), Salas arquivadas, Sair, Sair de tudo). It opens at its top, you at its
+  sidebar's foot. The web's Face ID lock has no desktop counterpart. `DECO_SETTINGS=1` opens it (`account`: at Conta).
+  Salas arquivadas is `src/archived.rs` (web ArchivedPanel): `GET /api/archived`, rooms then Conversas, each with Abrir and
+  Restaurar (`POST /api/books/<id>/archive {archived: false}`, one at a time; the room leaves when a list no longer has it,
+  read at 0, 1, 3 and 6 s, unconfirmed after 10 s). `DECO_SETTINGS=archived` opens it. The "Salas com novidades" demo is only `DECO_NATIVE_APP=rooms-news`.
   The update card (web UpdateRow, "Nova versão · Clique pra atualizar") sits first in the foot everywhere: a room's, a
   DM's, the home's (panels.rs `home_foot`: the card over you, 50 pt more) and the sidebar with no room open (the home's
   foot); same look and same click (the core's update line, tray.rs `update_item`).

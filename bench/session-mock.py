@@ -37,8 +37,12 @@ mode foryou : the person's token is good: room.get of r-foryou-<n> answers a roo
               scripts/screenshots.sh `for-you-*` (the room lands on Todas; its empty Pra você and the open-threads pill).
 mode threads: like groups (the same /api/me), and room.get of r-produto answers a room with threads: two of Ana's, one
               of Bia's and one whose `can_kill` lets Ana and Caio delete it, the first open with two lines; room.command
-              answers ok (THREADS_REFUSE=kill|rename refuses those, as a room without the right would), for
-              scripts/screenshots.sh `thread-*` (Deletar thread, Renomear thread).
+              answers ok (THREADS_REFUSE=kill|rename refuses those, as a room without the right would; dismiss answers
+              "thread changed"), a thread.dismiss with its `threadFollow`, for scripts/screenshots.sh `thread-*`
+              (Deletar thread, Renomear thread, Dispensar notificações).
+mode menus  : like rail, some rooms with a colour (neighbours of one colour, one alone), one starred, the folder with a
+              colour; every POST /api/… is logged with its body and taken (MENUS_REFUSE=1: 403 forbidden), for
+              scripts/screenshots.sh `room-menu`, `folder-menu`, `new-room` and `folder-settings`.
 mode asks   : the person's token is good: room.get of r-ask-<what> answers a room where Ana's Claude waits on her (bash:
               one command; site: a URL, with "Aprovar sempre"; many: three at once; question: several picks; card: a ⏸ message
               that is not the hooks'; done: answered and closed ones, and her rules), and /api/me counts them in the foot, /api/inbox has the first.
@@ -169,6 +173,24 @@ class H(BaseHTTPRequestHandler):
             if self.who() != "new":
                 return self.send(401, {"error": "unauthenticated"})
             return self.send(200, {"id": SMART_ID})
+        if mode == "menus" and self.path.startswith("/api/") and self.path != "/api/rpc":
+            # what the room menu, the folder menu and the dialogs save: logged with its body, taken (MENUS_REFUSE: 403)
+            log(f"POST {self.path} {self.who()} {body}")
+            if self.who() != "new":
+                return self.send(401, {"error": "unauthenticated"})
+            if os.environ.get("MENUS_REFUSE"):
+                return self.send(403, {"error": "forbidden"})
+            if self.path.endswith("/favorite"):
+                with lock:
+                    for b in MENUS_ME["books"]:
+                        if b["id"] == self.path.split("/")[3]:
+                            b["favorite_at"] = int(time.time() * 1000) if json.loads(body).get("favorite") else None
+            if self.path.startswith("/api/me/"):
+                return self.send(200, json.loads(body))
+            if self.path.endswith("/archive") and not os.environ.get("ARCHIVE_STUCK"):
+                with lock:
+                    MENUS_RESTORED[self.path.split("/")[3]] = 2
+            return self.send(200, {"ok": True})
         if self.path == "/api/rpc":
             # the content API (docs/content-rpc.md): only the calls the app makes, with a room of its own
             try:
@@ -196,6 +218,10 @@ class H(BaseHTTPRequestHandler):
                 refuse = {"epic.kill": "kill", "epic.restore": "kill", "epic.rename": "rename"}.get(cmd.get("t", ""))
                 if refuse and refuse in os.environ.get("THREADS_REFUSE", "").split(","):
                     return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32000, "message": "unknown epic"}})
+                if cmd.get("t") == "thread.dismiss":
+                    if "dismiss" in os.environ.get("THREADS_REFUSE", "").split(","):
+                        return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32000, "message": "thread changed"}})
+                    return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "result": {"events": [{"t": "threadFollow", "dismissed": [cmd.get("id")]}]}})
             if method == "room.get" and mode in ("groups", "threads", "forward"):
                 room = (call.get("params") or {}).get("room", "")
                 with lock:
@@ -343,6 +369,9 @@ class H(BaseHTTPRequestHandler):
                 {"id": "g1", "client": "Claude Code", "connected_at": now - 30 * day, "used_at": now - 3600_000},
                 {"id": "g2", "client": "Claude Code", "connected_at": now - 60 * day, "used_at": now - 20 * day},
                 {"id": "g3", "client": "Codex", "connected_at": now - 2 * day, "used_at": None}]})
+        if self.path == "/api/archived" and mode == "menus":
+            with lock:
+                return self.send(200, menus_archived())
         if self.path.startswith("/auth/profile/"):
             return self.send(200, {"handle": "ana", "name": "Ana Teste", "avatar": None, "public": True, "self": True,
                                    "since": now - 90 * day,
@@ -350,6 +379,9 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith("/api/me"):
             if mode == "inbox":
                 return self.send(200, {**INBOX_ME, "waits": INBOX["waits"]})
+            if mode == "menus":
+                with lock:
+                    return self.send(200, MENUS_ME)
             if mode == "linhas":
                 return self.send(200, {"email": "ana@example.test", "name": "Ana Teste", "books": [], "waits": [
                     {"book_id": "r-linhas", "room": "Sala de teste", "ref": "m14", "thread": "main", "author": "bia@example.test",
@@ -604,6 +636,35 @@ def rail_me():
             counts.setdefault(rid, {})[t] = 1
     return {"email": "ana@example.test", "name": "Ana Teste", "books": books, "waits": waits, "counts": counts,
             "folders": [{"id": "f-clientes", "name": "Clientes", "tint": None, "position": 7.5}]}
+
+
+def menus_archived():
+    """/api/archived for mode menus: two rooms and a DM. A restored one is still in the next list, gone from the one after
+    (ARCHIVE_STUCK=1: it never goes)."""
+    now = int(time.time() * 1000)
+    rows = [("a-campanha", "Campanha de março", "O que foi ao ar, o que ficou para depois.", 3, False),
+            ("a-site", "Site antigo", None, 40, False), ("a-caio", "Caio Teste", None, 9, True)]
+    for k in list(MENUS_RESTORED):
+        MENUS_RESTORED[k] -= 1
+    return {"books": [{"id": i, "title": t, "folder": None, "summary": s, "updated_at": now, "archived_at": now - d * 86400000,
+                       "members": "ana@example.test", "dm": dm, "group": False} for i, t, s, d, dm in rows if MENUS_RESTORED.get(i, 1) > 0]}
+
+
+MENUS_RESTORED = {}
+
+
+def menus_me():
+    """/api/me for mode menus: the rail's rooms, some with a colour (two blues and three greens side by side, a pink one
+    alone), one starred, one not Ana's, and a folder with a colour."""
+    me = rail_me()
+    tints = {"r-suporte": "blue", "r-design": "blue", "r-infra": "pink", "r-ops": "green", "r-lab": "green", "r-mkt": "green"}
+    for b in me["books"]:
+        b["tint"] = tints.get(b["id"])
+        b["favorite_at"] = 1765000000000 if b["id"] == "r-design" else None
+        if b["id"] == "r-vendas":
+            b["owner"] = "bia@example.test"
+    me["folders"][0]["tint"] = "orange"
+    return me
 
 
 def inbox_data():
@@ -921,6 +982,7 @@ SMART_THREADS = smart_threads() if mode == "smart" else None
 BUSCA_ME = busca_me() if mode == "busca" else None
 GROUPS_ME = groups_me() if mode in ("groups", "threads", "forward") else None
 RAIL_ME = rail_me() if mode == "rail" else None
+MENUS_ME = menus_me() if mode == "menus" else None
 INBOX_ME, INBOX = inbox_data() if mode == "inbox" else (None, None)
 INBOX_THREADS = inbox_threads() if mode == "inbox" else None
 srv = ThreadingHTTPServer(("127.0.0.1", 0), H)

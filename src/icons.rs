@@ -157,6 +157,13 @@ icons! {
     Phone,
     /// untitled-ui share-06 (the web's "Encaminhar").
     Forward,
+    /// untitled-ui folder-plus and settings-01 (Nova pasta, Configurações da pasta…).
+    FolderPlus,
+    Settings,
+    /// untitled-ui home-02, stars-01 and phone-01 (the settings' menu: Início, Agents, Este aparelho).
+    Home,
+    Stars,
+    Device,
 }
 
 /// Where an icon's pixels come from.
@@ -284,6 +291,11 @@ impl Icon {
             Icon::Rocket => svg!("rocket-01"),
             Icon::Phone => svg!("phone"),
             Icon::Forward => svg!("share-06"),
+            Icon::FolderPlus => svg!("folder-plus"),
+            Icon::Settings => svg!("settings-01"),
+            Icon::Home => svg!("home-02"),
+            Icon::Stars => svg!("stars-01"),
+            Icon::Device => svg!("phone-01"),
         }
     }
 
