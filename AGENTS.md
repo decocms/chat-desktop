@@ -442,7 +442,7 @@ In this repo:
   switches, remove and "Conectar agent" (agents.rs `picker_body` with `team`: the foot's list without its title, plus
   each agent's usage as the others' rows show it: · N%, the context bar and the hover card, matched by @name from
   `people::agent_rows`); the other people's agents are read-only. Then: a
-  card with "Convidar pessoas" (→ email field, `POST /api/books/<id>/members`) and "Aberta pra @<domain>" (a switch;
+  card with "Convidar pessoas" (→ the web's InviteDialog, `src/invite_dialog.rs`: emails as chips, typed, pasted as a list or picked from the people you share rooms with (`contacts`), "Ou mande o link da sala" + Copiar link, "Aberta pra @domain" with its explanation, Convites pendentes with copiar / reenviar / Cancelar convite (confirmed in the row), "N pessoas selecionadas", Cancelar / Enviar convites; one `POST /api/books/<id>/members` per email; all sent: it closes and the web's pill says "Convite enviado para {name}" / "{n} convites enviados"; the failed stay as chips with why in a red box. A line under the card is red only for a refusal: `people::notice_tone`) and "Aberta pra @<domain>" (a switch;
   `GET`/`POST /api/books/<id>/org {open}` as the person over HTTP, as the web does: not a socket command; the row shows
   when the GET gives a `domain`, never in a DM), then Online — N / Offline — N (dimmed) / Convidados — N (state
   `pending`/`invited`/`declined`), faces with presence dots (`online`), and under each person their agents
