@@ -212,7 +212,9 @@ In this repo:
 - `src/composer.rs`: the web's composer. `+` menu (native open panel, `src/mac.rs`), drop on the window, ⌘V of an image
   (`mac.rs` watches ⌘V: egui-winit drops it when the clipboard has no text). Files upload at once as the person
   (`POST /api/books/<id>/files`, raw body + `x-filename`) and show as chips; the message carries their ids (`msg.files`).
-  `@par` and `:sho` suggestions, emoji picker. `@` lists as the web's mentionPicks: the room's people, then every agent
+  The field is the web's 15 px on 20 px lines, its buttons stay on the last line (`field_row`), the ring shows only with
+  the focus. `@par`, `#sal` and `:sho` suggestions, emoji picker. `#` lists your rooms and groups, last opened first
+  (`mention_rooms`), then threads of all your rooms (the web: only the open room's). `@` lists as the web's mentionPicks: the room's people, then every agent
   by its full form `@<handle>-<agent>` (yours "seu agent nesta sala" / "no sandbox", another person's "Ana · claude";
   from People's `/api/books/<id>/agents` read: `callable` rows that are on + the `roster`'s agents of others with an
   id, no webhook), then @room; a pick inserts the web's mentionInsert (`[@valls-claude](…/a/<id>)`, a person with a
@@ -242,8 +244,8 @@ In this repo:
   Someone else's delete or rename arrives as `epicsPatch` (no notice). Prints: screenshots.sh `thread-*` (session-mock.py
   `threads`; `THREADS_REFUSE=kill|rename` makes the mock refuse them).
 - `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧E/⌘⇧9/⌘⇧K in the composer, a URL pasted over a
-  selection makes a link, a formatting bar (DS popover + icon buttons, each tip shows its keys) over the selection
-  while text is selected (the selection is mapped through the field's chip view; the web has only a hints strip). The
+  selection makes a link; while text is selected the web's line of keys (`hints`: ⌘B Negrito · ⌘I Itálico…) stands over
+  the field (composer.rs `format_hints`; a picture, not buttons). The
   field styles the marks as you type (`md::field_marks`: markers muted, the text bold/italic/…; not on the web). A person's message renders the marks (`md::person`: inlineMarks.ts + project.ts `human`: bold, italic,
   `__underline__`, strikethrough, `code`, quotes and ``` blocks).
 - `src/outbox.rs`: the web's optimistic send (composer/outbox.ts + drafts.ts deliver). Enter empties the box and the
@@ -277,7 +279,9 @@ In this repo:
   `DECO_COMPOSER_DEMO=emoji` opens the composer's picker (screenshots). The pickers (the composer's, the edit box's and the toolbar's reaction 🙂, all
   `composer::emoji_popover`) list the web's catalog (`catalog`: `assets/emoji/emojiData.json`, a copy of decocms/chat
   web/features/composer/emojiData.json; copy it again when the web's changes) by category, with the web's search
-  (`picks`: Portuguese/English names, words, :shortcodes:). The picker, suggestions and reactions paint them
+  (`picks`: Portuguese/English names, words, :shortcodes:), its jump bar, sticky titles and Recentes (`recent`: your last
+  16, per account, in eframe storage `emoji_recent`; the edit box has none, as the web's). Enter in the search picks the
+  first listed; ↓ goes into the grid. The picker, suggestions and reactions paint them
   (`paint`); all other text goes
   through `install`'s end-of-pass hook: each painted text shape with emoji is taken out of its layer, its emoji glyphs
   collapsed and the images drawn in their place (font size × 1.1, on the text's baseline), same layer, order and clip;
@@ -903,7 +907,8 @@ In this repo:
   (`ds::badge`, 11); glyphs drawn inside an icon or tile (the agent's mark, ✻); the DS tooltip (`text::XS`, as the
   web's); the sidebar's filter chips "Pra você" / "Todas" / "Done" (13, Rafael's call); the Inbox briefing's title
   (32/40 medium) and summary (17/28), the web's HomeBriefing `text-[2rem]` / `text-[17px]` (Pamela's v2: the
-  briefing is read as a headline), and its key hints' kbd (11). A new exception goes into this list with its reason.
+  briefing is read as a headline), and its key hints' kbd (11); the composer's field (15/20), its suggestions' hints (11.2, a
+  `<small>`), its attachment cards and error line (`text-xs`), as the web's composer, side by side with it. A new exception goes into this list with its reason.
   `ds::tooltip` is the web's Tooltip (chat-ux `areas/ds/tooltip.md`): `resp.ds_tooltip(text)` (top, offset 0, the
   web's IconButton), `.ds_tooltip_side(text, Side::Right, 8.0)` (the rail), `.ds_tip(Tip::stack(..)/Tip::new(..).lead(e))`
   for the rail tile's and the reaction's richer content. Inverted box, arrow, no delay, opens on hover or keyboard focus,
@@ -1137,7 +1142,7 @@ DECO_HOME=1 <live env> cargo run                                # opens on the h
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 cargo run  # the home with sample Inbox data, no account
 #   + DECO_PROBE=home_inbox_resolve (✓, Desfazer, ✓, sent once after 5 s) | home_inbox_toast | home_inbox_open, + DECO_SCREENSHOT=…
 #   DECO_HOME_VISIT=<minutes ago> (the "new" dots), DECO_HOME_MENU=1 (⋯ held open)
-# DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|Escape…>,text:<s>,wait:<n>
+# DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|Escape…>,text:<s>,ime:<s>,wait:<n>
 #   + DECO_SCREENSHOT=…: the state as the last step leaves it (taken then: a 2.4 s notice is still up), to compare with the web's (targets are `hits` names, e.g. home_tab_tasks, home_card_0,
 #   rail_room_<title>); DECO_PROBE=write_steps does the same and its writes go out (local DECO_ORIGIN only)
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 DECO_PROBE=traffic_lights cargo run  # macOS: resize, zoom,

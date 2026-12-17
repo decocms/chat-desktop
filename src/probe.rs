@@ -128,6 +128,11 @@ fn script_steps(spec: &str) -> Vec<Step> {
                 "rclick" => vec![Step::Hover(name(v)), Step::Secondary],
                 "key" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), Modifiers::NONE)),
                 "text" => text(v),
+                // what a dead key or an input method hands over (´ then e): the accent shown, then the letter
+                "ime" => vec![
+                    Step::Frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "´".into(), active_range_chars: None })]),
+                    Step::Frame(vec![Event::Ime(egui::ImeEvent::Commit(v.into()))]),
+                ],
                 "wait" => wait(v.parse().unwrap_or(3)),
                 _ => vec![],
             }
@@ -228,8 +233,6 @@ impl Probe {
             "shot_poll_vote" => Some([wait(30), vec![Step::Hover("vote_1")], wait(30)].concat()),
             // the format hints over a selection, ⌘B on it
             "shot_format_hints" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(4)].concat()),
-            // the bar's first button hovered: its tooltip with the shortcut's keys
-            "shot_format_tip" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(6), vec![Step::Hover("format_negrito")], wait(10)].concat()),
             // the top bar's ◧ hovered: its tooltip with ⌘\
             "shot_sidebar_tip" => Some([wait(30), vec![Step::Hover("sidebar_toggle")], wait(10)].concat()),
             "shot_format_bold" => Some([wait(30), tap("composer"), text("deixa isso em negrito"), wait(2), steps(key(Key::A, command_mods())), wait(2), steps(key(Key::B, command_mods())), wait(4)].concat()),
@@ -239,7 +242,6 @@ impl Probe {
             "composer_md_strike" => Some(
                 [tap("composer"), text("riscado"), wait(2), steps(key(Key::A, command_mods())), wait(2), vec![Step::Mods(command_mods() | Modifiers::SHIFT)], steps(vec![vec![Event::Cut]]), vec![Step::Mods(Modifiers::NONE)], wait(4)].concat(),
             ),
-            "composer_format_click" => Some([tap("composer"), text("negrito"), wait(2), steps(key(Key::A, command_mods())), wait(6), tap("format_negrito"), wait(4)].concat()),
             "composer_paste_link" => Some([tap("composer"), text("veja"), wait(2), steps(key(Key::A, command_mods())), wait(2), steps(vec![vec![Event::Paste("https://deco.chat".into())]]), wait(4)].concat()),
             "shot_poll" => Some([wait(30), tap("composer_more"), wait(3), tap("composer_poll"), wait(6)].concat()),
             "composer_mention" => Some([tap("composer"), text("@ro"), wait(3), enter(), wait(2)].concat()),
@@ -248,7 +250,7 @@ impl Probe {
             ),
             "search_palette" => Some([cmd(Key::K), wait(3), text("paridade"), wait(150), enter(), wait(4)].concat()),
             "room_search" => Some([tap("room_search"), text("aquecendo"), wait(4)].concat()),
-            // `DECO_PROBE_STEPS=tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|…>,text:<s>,wait:<frames>`: a state to look
+            // `DECO_PROBE_STEPS=tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|…>,text:<s>,ime:<s>,wait:<frames>`: a state to look
             // at (with DECO_SCREENSHOT: its picture), as the web's side of the same screen
             "steps" | "write_steps" => Some(script_steps(&std::env::var("DECO_PROBE_STEPS").unwrap_or_default())),
             "home_view" => Some([tap("rail_home"), wait(4)].concat()),

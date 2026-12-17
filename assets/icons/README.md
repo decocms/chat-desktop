@@ -8,8 +8,8 @@ deco Studio uses) inside the attributes of its `web/lib/studio/Icon.svelte`:
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="…"/></svg>
 ```
 
-Taken from decocms/chat `fd601303`. `code-01`, `code-square-01` and `strikethrough-01` (the composer's formatting bar)
-are not in the web's set: they come from the same package, `@untitledui/icons@0.0.23` `dist/<PascalName>.mjs`.
+Taken from decocms/chat `fd601303` (`feather`, `heart`, `lightbulb-02`, `plane`, `shopping-cart-01` and `trophy-01`,
+the emoji picker's categories, from `aa58c69e`).
 `app-laptop` is the web's own (icons.ts `appIcons`). Untitled UI has no double tick, quote or pause: `Icon::CheckCheck`,
 `TextQuote` and `Pause` are still drawn in `src/icons.rs`.
 

@@ -18,13 +18,17 @@
 # accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread deletada · Desfazer" after deleting a row; nothing is sent: a probe's steps), invite (its access card's "Convidar pessoas":
 # the invite dialog, empty, with an invite that waits), invite-chips (an email as a chip, "d" typed: the suggestions)
 # and invite-sent (that invite sent: the dialog closed, the pill "Convite enviado para …").
+# composer-lines (four lines typed: the buttons on the last one), composer-select (text selected: the shortcuts' keys over
+# the field), composer-mention and composer-rooms (the @ and # lists; # with the groups), composer-emoji (the picker with
+# its categories), composer-emoji-recent (opened again after a search and Enter: Recentes first) and composer-attach (a
+# file's card after a failed upload).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
 # Exits 1 when a state gave no PNG or a blank one.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,composer-lines,composer-select,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -138,6 +142,19 @@ for state in ${ONLY//,/ }; do
       # write_steps: the invite really goes out, to the loopback mock only (actions.rs probe_writes)
       invite-sent) shot invite-sent "$theme" groups DECO_ROOM=r-produto DECO_PROBE=write_steps \
         "DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:invite_toggle,wait:30,text:gabi@example.test;,wait:10,key:Enter,wait:90" ;;
+      # the composer of the room Produto
+      composer-lines) shot composer-lines "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=$'wait:90,tap:composer,text:Pauta de hoje:\n- revisar o contrato\n- fechar o orçamento\n- marcar a reunião,wait:20' ;;
+      composer-select) shot composer-select "$theme" groups DECO_ROOM=r-produto DECO_PROBE=shot_format_hints ;;
+      composer-mention) shot composer-mention "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:composer,text:@,wait:30 ;;
+      composer-rooms) shot composer-rooms "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:composer,text:#,wait:30 ;;
+      composer-emoji) shot composer-emoji "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:emoji_button,wait:40 ;;
+      composer-emoji-recent) shot composer-emoji-recent "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:emoji_button,wait:20,text:tada,wait:5,key:Enter,wait:20,tap:emoji_button,wait:40 ;;
+      composer-attach) shot composer-attach "$theme" groups DECO_ROOM=r-produto DECO_COMPOSER_DEMO=attach-failed ;;
       *) echo "unknown state: $state" >&2; fail=1 ;;
     esac
   done
