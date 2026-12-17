@@ -41,7 +41,7 @@ pub(crate) fn empty(ui: &mut egui::Ui, icon: Icon, title: &str, about: &str, act
         ui.add_space(16.0);
         let line = |s: &str, w: u16, color: Color32| RichText::new(s).font(ds::body(w)).line_height(Some(20.0)).color(color);
         ui.scope(|ui| {
-            ui.set_max_width(w);
+            ui.set_max_width(w + 4.0); // the same words per line as the web's 320
             ui.label(line(title, weight::MEDIUM, c.foreground));
             ui.add_space(4.0);
             ui.label(line(about, weight::REGULAR, c.muted_foreground));

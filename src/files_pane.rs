@@ -414,6 +414,7 @@ impl App {
         let (loading, failed) = (matches!(self.nav.files_pane.load, Load::Asked(..)), matches!(self.nav.files_pane.load, Load::Failed(_)));
         if all.is_empty() && !loading && !failed {
             let ask = tr("Sobe nesta sala capturas de tela do que você já fez.");
+            ui.add_space(12.0);
             let got = crate::pane::empty(
                 ui,
                 Icon::Paperclip,
@@ -558,7 +559,7 @@ impl App {
                 } else {
                     let ext: String = str_of(f, "name").rsplit('.').next().unwrap_or("").chars().take(4).collect::<String>().to_uppercase();
                     icons::paint(ui.painter(), Rect::from_center_size(top.center() - vec2(0.0, 11.0), Vec2::splat(24.0)), Icon::Doc, 24.0, p.muted_fg);
-                    ui.painter().text(top.center() + vec2(0.0, 15.0), Align2::CENTER_CENTER, ext, ds::font(11.0, weight::SEMIBOLD), p.muted_fg);
+                    ui.painter().text(top.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, ext, ds::font(11.0, weight::SEMIBOLD), p.muted_fg);
                 }
                 ui.painter().rect_stroke(r, radius::LG, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
                 let name = str_of(f, "name");
