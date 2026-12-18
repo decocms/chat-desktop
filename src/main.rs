@@ -7220,7 +7220,11 @@ impl App {
         }
         // in a thread the link is the thread's (web #1464, Gimenes msg 3140: thread_link, as the thread menu's item);
         // in the main view, the room's
-        let thread = self.current_epic().map(|e| e.id.clone());
+        // the open thread, its epic read or not yet (web RoomActions takes header.thread)
+        let thread = match &self.view {
+            View::Epic(t) => Some(t.clone()),
+            _ => None,
+        };
         let share = if thread.is_some() { "Copiar link da thread" } else { "Copiar link da sala" };
         for (key, glyph, tip) in [("room_hooks", Icon::Zap, "Webhooks"), ("room_share", Icon::Link, share)] {
             let b = ui.add(ds::button::Button::icon(glyph, i18n::tr(tip)).size(ds::button::Size::Icon).glyph(16.0).tooltip_side(Side::Bottom, 0.0).color(p.muted_fg).hover(p.accent, p.foreground));
@@ -7236,7 +7240,9 @@ impl App {
                 }
             }
         }
-        let listed = self.rooms.iter().find(|x| x.room_id == id);
+        // ☆ only in a room: not on a thread the Inbox opened beside its list (web #1464, Gimenes msg 3167)
+        let beside = self.smart.beside.as_deref() == Some(id.as_str());
+        let listed = self.rooms.iter().find(|x| x.room_id == id).filter(|_| !beside);
         if let Some(on) = listed.map(|x| room_menu::is_favorite(x, self.room_menu.stars.get(&x.room_id).copied())) {
             let (glyph, tip) = room_menu::star_look(on);
             let ink = if on { p.warning } else { p.muted_fg };
