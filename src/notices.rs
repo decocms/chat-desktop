@@ -315,6 +315,24 @@ pub fn reminder_parts(text: &str) -> (Option<String>, String, String) {
     (None, head.to_string(), body.to_string())
 }
 
+/// What a click on a notice's line does: open the thread started from it, or show what it says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoticeClick {
+    Thread(String),
+    Toggle,
+}
+
+/// A reminder with nothing more to show that started a thread (the smart Inbox's "Revisão do dia" @-naming its agents,
+/// whose answer is that thread; Gui, Dec 18): the click opens the thread, as its card does. With a body to show, a
+/// folded run (its days to show, "rodou N×") or an issue, the click shows what it says; the cards still open threads.
+pub fn notice_click(row: &Row, epics: &[crate::api::Epic]) -> NoticeClick {
+    let m = row.m();
+    if row.group.len() > 1 || kind(m) != Kind::Reminder || !reminder_parts(&m.text).2.trim().is_empty() {
+        return NoticeClick::Toggle;
+    }
+    epics.iter().find(|e| e.from_message_id == Some(m.id)).map_or(NoticeClick::Toggle, |e| NoticeClick::Thread(e.id.clone()))
+}
+
 /// An issue's head (its first paragraph, without the ⚠) and body (web issueParts).
 pub fn issue_parts(text: &str) -> (String, String) {
     let (head, body) = text.split_once("\n\n").unwrap_or((text, ""));
@@ -464,6 +482,34 @@ mod tests {
         let d = banner(9, "🚀 Site novo");
         assert_eq!(kind(&d), Kind::Deploy);
         assert_eq!(deploy(&d), Some(Deploy { title: "Site novo".into(), link: Some(("PR 12".into(), "https://x.test/12".into())) }));
+    }
+
+    /// Gui, Dec 18: the smart Inbox's "Revisão do dia" is a person's reminder with no body; a thread its agent started
+    /// from it opens on a click. One with a body, one with no thread and an issue show what they say.
+    #[test]
+    fn a_reminder_that_started_a_thread_opens_it() {
+        let ana = "Ana <ana@x.test>";
+        let epic = |id: &str, from: i64| -> crate::api::Epic { serde_json::from_value(json!({"id": id, "title": "Day start", "from_message_id": from})).unwrap() };
+        let review = [msg(19, ana, "Revisão do dia [@ana-claude](https://x.test/a/a_1)", Some("reminder"))];
+        let row = &rows(&review, |_| false)[0];
+        assert_eq!(notice_click(row, &[epic("e9", 7), epic("e1", 19)]), NoticeClick::Thread("e1".into()));
+        assert_eq!(notice_click(row, &[epic("e9", 7)]), NoticeClick::Toggle, "no thread: nothing to open");
+        let body = [msg(2, ana, "⏰ **daily** Bom dia\n\nO que tem hoje", Some("reminder"))];
+        assert_eq!(notice_click(&rows(&body, |_| false)[0], &[epic("e1", 2)]), NoticeClick::Toggle, "a body to show");
+        let issue = [msg(3, ana, "⚠ Caiu", Some("issue"))];
+        assert_eq!(notice_click(&rows(&issue, |_| false)[0], &[epic("e1", 3)]), NoticeClick::Toggle);
+        // a folded run shows its days (web "rodou N×"): its cards open the threads
+        let run = [msg(4, ana, "Revisão do dia", Some("reminder")), msg(5, ana, "Revisão do dia", Some("reminder"))];
+        let row = &rows(&run, |_| false)[0];
+        assert_eq!(row.group.len(), 2);
+        assert_eq!(notice_click(row, &[epic("old", 4), epic("new", 5)]), NoticeClick::Toggle);
+    }
+
+    /// The same line's mention link reads as the @name its chip shows, not as Markdown (md::plain_mentions).
+    #[test]
+    fn a_notice_line_reads_its_mention_as_a_name() {
+        let (_, head, _) = reminder_parts("Revisão do dia [@guilherme-rodrigues-claude](https://chat.decocms.com/a/a_1)");
+        assert_eq!(crate::md::plain_mentions(&head), "Revisão do dia @guilherme-rodrigues-claude");
     }
 
     #[test]

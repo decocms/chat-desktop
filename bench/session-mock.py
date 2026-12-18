@@ -303,7 +303,7 @@ class H(BaseHTTPRequestHandler):
             elif method == "room.get" and mode == "quote":
                 result = quote_room()
             elif method == "room.get" and mode == "linhas":
-                result = rows_room()
+                result = notices_room() if (call.get("params") or {}).get("room") == "r-avisos" else rows_room()
             elif method == "room.get" and mode == "foryou":
                 result = foryou_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get":
@@ -534,6 +534,38 @@ def rows_room():
                        "tasks": []}],
             "counts": {"main": 14, "e1": 3}, "countsAt": 22,
             "members": [ana, bia, caio], "names": {ana: "Ana Teste", bia: "Bia Teste", caio: "Caio Teste"}, "online": [ana], "doc": ""}
+
+
+def notices_room():
+    """r-avisos (Gui, Dec 18): @vibe's reminders of two names every 15 min (one folded system line per run, as the web),
+    a message with a thread between them, and the smart Inbox's "Revisão do dia" (a person's reminder whose text is a
+    mention link) that an agent's thread started from."""
+    now = int(time.time() * 1000)
+    ana, hugo = "ana@example.test", "hugo@example.test"
+    names = ("sincronizar-web-apps", "loop-operacional-3h")
+    msgs, at = [], now - 300 * 60000
+
+    def add(author, text, **k):
+        msgs.append({"id": len(msgs) + 1, "thread": "main", "author": author, "ts": at, "text": text, **k})
+        return len(msgs)
+
+    for i in range(12):
+        add("ai", f"⏰ **{names[i % 2]}** · lembrete de Ana\n\nRodar o loop.", tag="reminder")
+        at += 15 * 60000
+    hugo_id = add(hugo, "@ana os apps não carregam no Windows, dá uma olhada?")
+    at += 10 * 60000
+    for i in range(4):
+        add("ai", f"⏰ **{names[i % 2]}** · lembrete de Ana\n\nRodar o loop.", tag="reminder")
+        at += 15 * 60000
+    review = add(ana, "Revisão do dia [@ana-claude](https://chat.decocms.com/a/a_0123456789)", tag="reminder")
+    msgs.append({"id": 30, "thread": "e2", "author": ana, "kind": "agent", "agent_name": "claude", "ts": at + 60000, "text": "Bom dia! 3 coisas precisam de você."})
+    msgs.append({"id": 31, "thread": "e1", "author": ana, "kind": "agent", "agent_name": "claude", "ts": at - 60 * 60000, "text": "Olhando."})
+    return {"t": "state", "me": ana, "book": {"title": "Sala de avisos", "owner": ana}, "messages": msgs,
+            "epics": [{"id": "e1", "title": "Apps da sala: não carregam no Windows", "status": "doing", "owner": ana, "created": now - 100 * 60000,
+                       "from_msg": hugo_id, "tasks": [{"id": "t1", "title": "Reproduzir", "done": True}, {"id": "t2", "title": "Corrigir", "done": False}]},
+                      {"id": "e2", "title": "Day start: 18/12", "status": "doing", "owner": ana, "created": at, "from_msg": review, "tasks": []}],
+            "counts": {"main": len(msgs) - 2, "e1": 1, "e2": 1}, "countsAt": 31,
+            "members": [ana, hugo], "names": {ana: "Ana Teste", hugo: "Hugo Teste"}, "online": [ana], "doc": ""}
 
 
 def asks_room(room):
