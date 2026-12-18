@@ -47,11 +47,12 @@ default = []
 calls = ["dep:libwebrtc", "dep:tokio", "dep:tokio-stream"]
 
 # The native file picker and the ⌘V watch (paste of an image): AppKit, already in the tree through wry/arboard.
+# NSLocale: the person's preferred languages when the app has no LANG (i18n.rs `system_languages`).
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication", "NSView", "NSApplication", "NSDockTile", "NSSound", "NSScreen", "NSColor", "NSColorSpace", "NSButton", "NSControl", "NSWorkspace", "NSAccessibility"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSURL", "NSString", "NSGeometry", "NSBundle", "NSError", "NSNotification", "NSOperation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSURL", "NSString", "NSGeometry", "NSBundle", "NSError", "NSNotification", "NSOperation", "NSLocale"] }
 # The main queue (mac.rs place_traffic_lights puts the window's buttons back after AppKit's layout). Already in the
 # tree through glutin; no new crate.
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
@@ -70,7 +71,7 @@ objc2-core-text = { version = "0.3", default-features = false, features = ["std"
 wry = { version = "0.58", default-features = false }
 
 # Windows (src/win.rs): the open dialog, the Ctrl+V watch, the one-app event and the chime (MessageBeep); already in
-# the tree (winit's).
+# the tree (winit's). Globalization: the display languages (i18n.rs `system_languages`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -84,7 +85,7 @@ FileDescription = "deco.chat"
 ProductName = "deco.chat"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 # Linux: X11 and Wayland windows (eframe's own defaults, off above with its other defaults); the tray over D-Bus
 # StatusNotifierItem (ksni: its own thread, no gtk loop, no libappindicator).
