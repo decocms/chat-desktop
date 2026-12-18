@@ -668,6 +668,16 @@ impl App {
                 match c {
                     Conv::Thread(t) => {
                         let n = thread_unread(&self.thread_counts, t);
+                        // web badge.ts with the level (decocms/chat#1401): an unread m<message> wait is the red @, in
+                        // place of the number; at Só @menções only the @; at Nada nothing (mute.rs)
+                        let level = self.notify.level(&t.book_id);
+                        let mention = self.waits.iter().any(|w| w.book_id == t.book_id && w.thread == t.thread && w.r#ref.starts_with('m'));
+                        let signal = match level {
+                            crate::mute::Level::Nothing => Signal::None,
+                            _ if mention => Signal::Mention,
+                            crate::mute::Level::All if n > 0 => Signal::Unread(n),
+                            _ => Signal::None,
+                        };
                         let last = t.last.as_ref();
                         let (face, who) = thread_speaker(t, &me);
                         let text = last.map(|l| l.text.as_str()).unwrap_or("");
@@ -682,7 +692,7 @@ impl App {
                                 Some(d) => (Some(&draft_who), d.as_str()),
                                 None => (who.as_ref(), text),
                             }),
-                            signal: if n > 0 { Signal::Unread(n) } else { Signal::None },
+                            signal,
                             count: crate::Count::None,
                             selected: current.0.as_deref() == Some(t.book_id.as_str()) && current.1 == View::Epic(t.thread.clone()),
                             action: false,

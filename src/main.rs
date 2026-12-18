@@ -3824,18 +3824,20 @@ fn row_check_rect(painter: &egui::Painter, row: egui::Rect, count: &Count) -> eg
     }
 }
 
-/// The one signal at the end of a thread's row: the red number (web InboxList `badge.count`, /api/me counts for the
-/// thread, 1 per conversation unread for you) first, as it is what the room's tile adds up; then what waits on you,
-/// an unread @. News that is not for you has no mark: its title is bold (`inbox_row`). A done thread: none.
-fn row_signal(e: &InboxLine) -> Signal {
-    if e.done {
+/// The one signal at the end of a thread's row, after your notification level (mute.rs; web waits/badge.ts
+/// `stateBadge` with `level`, decocms/chat#1401): an unread @ of you is the red "@" in the count's badge, in place of
+/// the number; else, at Tudo, the red number (web InboxList `badge.count`, /api/me counts for the thread, 1 per
+/// conversation unread for you), then the amber dot of what waits on you. At Só @menções only the @ (and what waits on
+/// you); at Nada nothing. News that is not for you has no mark: its title is bold (`inbox_row`). A done thread: none.
+fn row_signal(e: &InboxLine, level: mute::Level) -> Signal {
+    if e.done || level == mute::Level::Nothing {
         Signal::None
-    } else if e.needs_you > 0 {
+    } else if e.mention {
+        Signal::Mention
+    } else if e.needs_you > 0 && level == mute::Level::All {
         Signal::Unread(e.needs_you as u64)
     } else if e.need {
         Signal::Need
-    } else if e.mention {
-        Signal::Mention
     } else {
         Signal::None
     }
@@ -3854,10 +3856,10 @@ fn news_signal(r: &RoomRef) -> (Signal, bool) {
 /// A thread's row in the room's inbox. Its tooltip (the title, then the keys of `digit`, its place among the first
 /// rows, which show on its face while the pointer is on it: digits.rs) waits 400 ms. On hover its task count (or, without one,
 /// that spot) gives way to ✓ (mark done) or, in Done, to reopen; a click there does not open the thread.
-fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, digit: Option<usize>, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> (RowHit, egui::Response) {
+fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, digit: Option<usize>, level: mute::Level, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> (RowHit, egui::Response) {
     let strong = e.unread && !selected;
     let count = row_count(e);
-    let signal = row_signal(e);
+    let signal = row_signal(e, level);
     // none of its lines loaded: how many it has, as the web says it (inbox.ts `unloaded`)
     let replies = match e.unloaded {
         0 => String::new(),
@@ -5627,6 +5629,10 @@ impl App {
                         l.needs_you = counts.get(&l.id).copied().filter(|_| !room.dismissed(&l.id)).unwrap_or(0);
                     }
                 }
+                // an unread m<message> wait of /api/me is a mention too (web badge.ts: who a message @tags)
+                for l in lines.iter_mut() {
+                    l.mention |= !l.done && self.waits.iter().any(|w| w.book_id == room.room_id && w.thread == l.id && w.r#ref.starts_with('m'));
+                }
                 let n_you = lines.iter().filter(|r| r.for_you).count();
                 // inboxChips: the three, always (INBOX_CHIPS); the room lands on Todas when Pra você is empty
                 // (inbox_landing), once, when its threads are there
@@ -5946,9 +5952,10 @@ impl App {
                             self.go(View::Epic(e.id.clone()));
                         }
                     }
+                    let level = self.notify.level(&room.room_id);
                     for (n, e) in rows.into_iter().enumerate() {
                         let digit = (!searching && n < digits::ROWS).then_some(n);
-                        let (hit, resp) = inbox_row(ui, e, open.as_deref() == Some(e.id.as_str()), digit, &mut self.hits, p);
+                        let (hit, resp) = inbox_row(ui, e, open.as_deref() == Some(e.id.as_str()), digit, level, &mut self.hits, p);
                         match hit {
                             RowHit::None => {}
                             RowHit::Open(id) => self.go(View::Epic(id)),
