@@ -55,6 +55,20 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   exists. decocms/chat's `publish-cli.yml` can send the `repository_dispatch` to cut the wait from 15 minutes to
   one; it needs a token there that may dispatch on this repo (not set up: the schedule alone is enough).
   `main` has no branch protection; if it gets one, the bot's commit needs a bypass (or the run fails at the push).
+- **macOS signing** (Gui, Dec 2026): until the company has its own Apple Developer account, the Mac builds are signed
+  with Gui's personal Developer ID (team `V8H62PWVV9`; Gatekeeper shows his legal name). The repository's secrets, set
+  by Gui from his own terminal (`gh secret set NAME -R decocms/chat-desktop < file`), never pasted anywhere:
+  `APPLE_CERTIFICATE` (base64 of the "Developer ID Application" .p12) + `APPLE_CERTIFICATE_PASSWORD`, and for
+  notarization either a **team** App Store Connect API key (`APPLE_API_KEY_P8` = the .p8's text, `APPLE_API_KEY` = key
+  id, `APPLE_API_ISSUER`; individual keys cannot notarize) or `APPLE_ID` + `APPLE_PASSWORD` (app-specific) +
+  `APPLE_TEAM_ID`. With them, the macOS builds import the certificate into a temporary keychain, `scripts/sign-mac.sh`
+  signs inside out with the hardened runtime and a timestamp (`deco-chat`: `scripts/macos/deco-chat.entitlements`,
+  allow-jit for Bun; the app: `scripts/macos/app.entitlements`, audio-input for calls; `hc`: none), and
+  `scripts/notarize-mac.sh` notarizes and staples the .app (before the .app.tar.gz and the .dmg are made from it), then
+  the signed .dmg. Without the certificate's secrets (forks, or before they exist) the builds are ad hoc as before.
+  Moving to the company's team later changes the Team ID in the designated requirement: macOS asks again for the
+  permissions it granted (notifications are kept by bundle id; microphone etc. are asked again) and Keychain items
+  made by the old signature would ask for access: so keep the session in its 0600 file (person.rs) until then.
 - By hand: Actions → Release → Run workflow. `dry_run` (default on) only builds: the files are in the run's artifacts
   (`app-<system>`); `calls` on with it builds with `--features calls` (a private build to try calls, never a
   release). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
@@ -1381,8 +1395,9 @@ APP_NAME=deco.chat APP_VERSION=<version> APP_TARGET=<triple> APP_CLI=<deco-chat>
 scripts/dev-install.sh     # this checkout's binary into the installed deco.chat.app (~/Applications or /Applications,
                            # DECO_CHAT_APP=<path>); quits and reopens it. Without an installed app it says to run setup.sh
 ```
-Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's old Tauri tray app. No cargo-bundle (bun only for `scripts/bins.ts`). Not signed with a
-certificate and not notarized (ad hoc signature only); nothing is installed by bundle.sh. release.yml runs it with
+Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's old Tauri tray app. No cargo-bundle (bun only for `scripts/bins.ts`). bundle.sh signs ad hoc
+only; release.yml then runs `scripts/sign-mac.sh` (Developer ID when the secrets are set, see "Release / deploy",
+"macOS signing") and `scripts/notarize-mac.sh`; nothing is installed by bundle.sh. release.yml runs it with
 `APP_NAME=deco.chat APP_TARGET APP_CLI APP_HC APP_LICENSES` (and `APP_VERSION`) and takes `target/deco.chat.app`. `APP_NAME` defaults to
 `deco.chat` too. `scripts/install.sh` installs nothing now: it prints the setup.sh line (kept for the old one-liner).
 The deco.chat app (`APP_*`): the same exe as CFBundleExecutable, `deco-chat` and `hc` beside it in Contents/MacOS, herdr-core's
