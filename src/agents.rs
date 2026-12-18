@@ -63,6 +63,8 @@ pub struct Why {
     pub fix: String,
     /// The web's tone: "bad" (red), else "off" (muted: its computer is offline).
     pub bad: bool,
+    /// The server turned its switch off with this reason (`off_reason`); false for a warning from its computer's `kinds`.
+    pub off: bool,
 }
 
 /// The reasons the server sends in `off_reason` (decocms/chat shared/agentStage.ts AGENT_STAGE_REASONS). `missing`: the
@@ -100,7 +102,7 @@ pub fn stage_text(reason: &str, kind: &str, machine: &str, managed: bool, detail
         }
         f
     };
-    Some(Why { message, fix, bad: reason != "offline" })
+    Some(Why { message, fix, bad: reason != "offline", off: true })
 }
 
 /// How to install the client of this kind on a computer of this platform (`win32`, `darwin`, `linux`; None: each)
@@ -140,13 +142,13 @@ fn why(p: &Value, on: bool, machines: &[Value]) -> Option<Why> {
     if !on && let Some(reason) = p["off_reason"].as_str().filter(|r| REASONS.contains(r)) {
         return stage_text(reason, kind, &machine, managed, p["off_detail"].as_str());
     }
-    lacks(p, machines).then(|| stage_text("missing", kind, &machine, true, None)).flatten()
+    lacks(p, machines).then(|| stage_text("missing", kind, &machine, true, None)).flatten().map(|w| Why { off: false, ..w })
 }
 
 /// The muted word after a row's @name: ouvindo (· N%), desligado (switched off here), or not listening yet.
 pub fn row_status(r: &Row) -> String {
     if !r.on {
-        return tr(if r.why.is_some() { "desligou" } else { "desligado" }).into();
+        return tr(if r.why.as_ref().is_some_and(|w| w.off) { "desligou" } else { "desligado" }).into();
     }
     if !r.listening {
         return tr(if r.online { "não ouvindo" } else { "offline" }).into();
