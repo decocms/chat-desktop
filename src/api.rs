@@ -456,6 +456,10 @@ pub struct Wait {
     /// r<msg>: what you asked from the home's box; a<msg>: the question's choices (`{options, multi}` JSON).
     #[serde(default)]
     pub about: Option<String>,
+    /// 1: you dismissed this thread's notifications (decocms/chat `thread_dismissed`): the wait stays, the thread is out
+    /// of the Inbox's Pra você until you write there or are mentioned (inbox.rs `thread_rows_of`).
+    #[serde(default)]
+    pub thread_dismissed: Option<u8>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
