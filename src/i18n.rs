@@ -179,7 +179,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Seus agents nesta sala", "Your agents in this room"),
     ("{name} nesta sala", "{name} in this room"),
     ("Adicionar agent", "Add agent"),
-    ("Máquina", "Machine"),
     ("em breve", "soon"),
     ("Adicionar", "Add"),
     ("Limites", "Limits"),
@@ -350,10 +349,15 @@ const TABLE: &[(&str, &str)] = &[
     // the right pane: people and their agents (web Equipe, decocms/chat#1089)
     ("Equipe", "Team"),
     ("Conectar agent", "Connect agent"),
-    // Equipe v3 (people.rs): a mark's card, and "Conectar agent"'s three ways (agents.rs)
-    ("@{agent} da {person}", "{person}'s @{agent}"),
-    ("Status", "Status"),
-    ("Modelo", "Model"),
+    // Equipe "B" v3 (people.rs, web TeamAgentsCard / AgentUsage): a person's agents card; then "Conectar agent"'s three
+    // ways (agents.rs)
+    ("Agents de {person}", "{person}'s agents"),
+    ("Sem uso informado", "No usage reported"),
+    ("visto agora", "seen just now"),
+    ("Uso", "Usage"),
+    ("5h", "5h"),
+    ("renova {when}", "resets {when}"),
+    ("No ritmo atual, acaba {when}", "At this pace, it runs out {when}"),
     ("No seu computador", "On your computer"),
     ("Pelo app deco.chat ou por um comando no terminal.", "With the deco.chat app or a command in the terminal."),
     ("Outro computador? Rode o comando nele.", "Another computer? Run the command on it."),
