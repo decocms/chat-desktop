@@ -4167,12 +4167,6 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::R
     ui.add(ds::button::Button::icon(icon, tip).size(ds::button::Size::Icon).color(p.muted_fg).hover(p.accent, p.foreground))
 }
 
-/// The bars' IconButton (Rafael, msg 1530; web #1375): every control of the room's top bar and the panel's header is the
-/// default 32 px button, one variant and one ink (muted, `accent` with `foreground` on hover).
-fn bar_icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::Response {
-    ui.add(ds::button::Button::icon(icon, tip).size(ds::button::Size::Icon).color(p.muted_fg).hover(p.accent, p.foreground))
-}
-
 /// The side panel header's IconButtons (web SidePanelHeader: ⌄, +, expand; `size="icon"`, `<Icon size={18}>`, the
 /// tooltip below): the bar's button with the web's 18 px glyph.
 fn header_icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::Response {
@@ -5736,81 +5730,6 @@ impl App {
                     }
                     return;
                 }
-                // the room's bar: marble, name; opens the main thread
-                let head = egui::Rect::from_min_max(pos2(l, full.top() + 8.0), pos2(r, full.top() + 44.0)); // centred on the 52 px bar
-                let h = ui.interact(head, egui::Id::new("room_home"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                if h.hovered() {
-                    ui.painter().rect_filled(head, radius::MD, p.sidebar_accent);
-                }
-                let icon = self.rooms.iter().find(|x| x.room_id == room.room_id).and_then(|x| x.icon).map(|v| (room.room_id.as_str(), v));
-                // the room's actions (web room-sidebar/RoomActions), right after its name: ☆ (FavoriteStar, only on a room
-                // of yours), 🔗 "Copiar link da sala", ⚡ "Webhooks" (the browser's HooksDialog: none here)
-                let listed = self.rooms.iter().find(|x| x.room_id == room.room_id);
-                let starred = listed.map(|x| room_menu::is_favorite(x, self.room_menu.stars.get(&x.room_id).copied()));
-                // the default 32 px icon buttons, as the top bar's (Rafael, msg 1530)
-                let hooks = egui::Rect::from_center_size(pos2(r - 16.0, head.center().y), Vec2::splat(32.0));
-                let share = hooks.translate(vec2(-32.0, 0.0));
-                let star = share.translate(vec2(-32.0, 0.0));
-                let first = if starred.is_some() { star } else { share };
-                if room.title.is_empty() {
-                    let c = skeleton::ink(ui.ctx(), p);
-                    ui.painter().rect_filled(egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), radius::SM, c);
-                    ui.painter().rect_filled(egui::Rect::from_min_size(pos2(l + 40.0, head.center().y - 6.0), vec2(128.0, 12.0)), radius::SM, c);
-                } else {
-                    avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(l + 20.0, head.center().y), Vec2::splat(24.0)), &room.title, radius::LG, icon);
-                    // a quiet room (mute.rs): its name dimmed, the crossed-out bell after it
-                    let quiet = self.notify.level(&room.room_id).quiet();
-                    let ink = if quiet { p.muted_fg } else { p.foreground };
-                    let mut title = egui::text::LayoutJob::single_section(room.title.clone(), egui::TextFormat::simple(ds::body(ds::weight::SEMIBOLD), ink));
-                    title.wrap = egui::text::TextWrapping::truncate_at_width(first.left() - 4.0 - (l + 40.0) - if quiet { 20.0 } else { 0.0 });
-                    let galley = ui.painter().layout_job(title);
-                    let end = l + 40.0 + galley.size().x;
-                    ui.painter().galley(pos2(l + 40.0, head.center().y - galley.size().y / 2.0), galley, ink);
-                    if quiet {
-                        let bell = egui::Rect::from_center_size(pos2(end + 12.0, head.center().y), Vec2::splat(14.0));
-                        icons::paint(ui.painter(), bell, Icon::BellOff, 14.0, p.muted_fg);
-                        self.hits.insert("room_quiet".into(), bell);
-                    }
-                }
-                let mut acted = false;
-                for (rect, id, glyph, tip) in [(share, "room_share", Icon::Link, "Copiar link da sala"), (hooks, "room_hooks", Icon::Zap, "Webhooks")] {
-                    let b = ui.interact(rect, egui::Id::new(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    self.hits.insert(id.into(), rect);
-                    let b = b.ds_tip(Tip::new(i18n::tr(tip)));
-                    if b.hovered() {
-                        ui.painter().rect_filled(rect, radius::FULL, p.sidebar_accent);
-                    }
-                    icons::paint(ui.painter(), rect, glyph, 16.0, if b.hovered() { p.foreground } else { p.muted_fg });
-                    if b.clicked() {
-                        acted = true;
-                        if id == "room_share" {
-                            self.copy_link(&room.room_id);
-                        } else {
-                            self.open_thread_hooks(&room.room_id, "main");
-                        }
-                    }
-                }
-                let mut star_clicked = false;
-                if let Some(on) = starred {
-                    let (glyph, tip) = room_menu::star_look(on);
-                    let st = ui.interact(star, egui::Id::new("room_favorite"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    self.hits.insert("room_favorite".into(), star);
-                    let st = st.ds_tip(Tip::new(i18n::tr(tip)));
-                    if st.hovered() {
-                        ui.painter().rect_filled(star, radius::FULL, p.sidebar_accent);
-                    }
-                    // text-warning when on (filled), muted otherwise
-                    let ink = if on { p.warning } else if st.hovered() { p.foreground } else { p.muted_fg };
-                    icons::paint(ui.painter(), star, glyph, 16.0, ink);
-                    star_clicked = st.clicked();
-                }
-                if star_clicked {
-                    let id = room.room_id.clone();
-                    self.toggle_favorite(&id);
-                } else if h.clicked() && !acted {
-                    self.go(View::Main);
-                }
-                ui.painter().rect_filled(egui::Rect::from_min_max(pos2(full.left(), full.top() + 51.0), pos2(full.right(), full.top() + 52.0)), 0.0, p.border);
                 // The inbox (web room-sidebar/InboxList + InboxRow): a bar of chips (Pra você / Todas / Done) with 🔍 and
                 // 📌, Fixados sliding open under it, then one two-line row per thread; only the rows scroll.
                 let me = self.me.clone();
@@ -5843,7 +5762,8 @@ impl App {
                 let mut searching = self.inbox_search;
                 let mut pins_open = ui.ctx().data(|d| d.get_temp::<bool>(pins_id)).unwrap_or(false);
                 // h-8 px-3 pb-2, 12 in from the sidebar's edges; 30 pt controls for the 14 px text (desktop's call)
-                let bar_y = full.top() + 61.0;
+                // the chips sit in the sidebar's top row, centred on the 52 px top bar (web: no room row above them since #1385)
+                let bar_y = full.top() + 11.0;
                 let bar_h = 30.0;
                 let (bl, br) = (full.left() + 12.0, full.right() - 12.0);
                 let ptr = egui::CursorIcon::PointingHand;
@@ -6538,10 +6458,10 @@ impl App {
         self.room.as_ref()?.epics.iter().find(|e| &e.id == id)
     }
 
-    /// The room's top bar (web room-shell/RoomHeader + RoomBarTitle, desktop): ← in a thread, the view's title (the
-    /// thread's face, 14/500, its status pill (Feito is in its menu); a room's main thread nothing, as the web), then at
-    /// the end Doc and Pessoas as tab buttons (no tooltip: they show their text) and ⋮ "Mais opções". The room's
-    /// search is in the sidebar's inbox (InboxList), not here.
+    /// The room's top bar (web room-shell/RoomHeader + RoomBarTitle, desktop): the room's tile and name (in a thread,
+    /// muted and a link to the main chat, then ›, the thread's face, its title 14/500 and its status pill), then at the
+    /// end the view's controls, ☆ 🔗 ⚡, "Convidar pessoas", the call and, in a narrow room, ◫. The room's search is in
+    /// the sidebar's inbox (InboxList), not here.
     /// A DM or a group whose panel has nothing to show (they have no Doc and no Equipe).
     fn dm_without_pane(&self) -> bool {
         (self.dm_peer().is_some() || self.open_group().is_some()) && matches!(self.nav.side, None | Some(panels::Side::People)) && self.app.is_none() && self.native.is_none()
@@ -6991,7 +6911,7 @@ impl App {
                 // a narrow bar (web #1368: under 36rem of the bar itself, a container query) keeps the thread's status
                 // as its icon alone, its name in the tooltip
                 let compact = bar_compact(bar.width());
-                let after_title = epic.as_ref().map_or(0.0, |e| 4.0 + status_pill_w(ui, e, compact) + 4.0 + 28.0) + if renamable { PENCIL_W } else { 0.0 } + if room_search { 8.0 + self.convo_search_w(ui.ctx()) } else { 0.0 };
+                let after_title = epic.as_ref().map_or(0.0, |e| 4.0 + status_pill_w(ui, e, compact)) + if renamable { PENCIL_W } else { 0.0 } + if room_search { 8.0 + self.convo_search_w(ui.ctx()) } else { 0.0 };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     // The room side panel: while it is closed, ◫ at the bar's end opens it; while it is open, ✕, the
@@ -7015,6 +6935,11 @@ impl App {
                     let peer_name = peer.as_ref().map(|_| room_title.split_whitespace().next().unwrap_or("").to_string());
                     if !channel {
                         self.call_start_button(ui, peer_name.as_deref(), p);
+                    }
+                    // a room's actions, before the call (web RoomHeader, #1385: they left the sidebar's top row):
+                    // ☆ (a room of yours), 🔗 "Copiar link da sala", ⚡ "Webhooks", then "Convidar pessoas"
+                    if !conversation && !self.in_smart() {
+                        self.room_actions(ui, p);
                     }
                     // a DM's or a group's search at the bar's end (web RoomHeader: "a DM (no inbox) keeps it here");
                     // a room's is on the bar's left (below)
@@ -7056,14 +6981,15 @@ impl App {
                         match &epic {
                             Some(e) => {
                                 let owner = person(e.owner.as_deref().unwrap_or("")).1;
-                                let back = bar_icon_button(ui, Icon::ArrowLeft, p, i18n::tr("Voltar pra sala principal"));
-                                self.hits.insert("thread_back".into(), back.rect);
-                                if back.clicked() {
+                                // web RoomBarTitle `crumb`: no ← on a computer; the room's icon and name, muted, link back
+                                // to its main chat, then › (chevron-right 14, subtle), then the thread
+                                if self.room_crumb(ui, false, p) {
                                     // always this room's main chat (back() is the browser's history: it went to the place
                                     // before, a thread of another room); a step back can undo
                                     self.go(View::Main);
                                 }
-                                ui.add_space(4.0); // the h2's pl-1
+                                let (chev, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                icons::paint(ui.painter(), chev, Icon::ChevronRight, 14.0, p.subtle_fg);
                                 face(ui, &owner, 24.0);
                                 ui.add_space(4.0);
                                 let room_id = self.room_id.clone();
@@ -7101,14 +7027,9 @@ impl App {
                                         ds::menu::ContextMenu::new(&title).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room, &e.id, epic_action(e), thread_actions::Via::Header));
                                     }
                                 }
+                                // the thread's link is in its menu (right click on the title, the row's ⋯); the bar's 🔗
+                                // is the room's (web RoomActions)
                                 act = status_pill(ui, e, compact, &mut self.hits, p);
-                                let link = bar_icon_button(ui, Icon::Link, p, i18n::tr("Copiar link da thread"));
-                                self.hits.insert("thread_link".into(), link.rect);
-                                if link.clicked() {
-                                    if let Some(room) = self.room_id.clone() {
-                                        self.copy_thread_link(&room, &e.id);
-                                    }
-                                }
                             }
                             None if channel => {
                                 ui.add_space(4.0);
@@ -7154,9 +7075,11 @@ impl App {
                                 ui.painter().galley(r.min, g, p.foreground);
                                 self.hits.insert("smart_title".into(), r);
                             }
-                            // a room's main thread: no name in the bar (web RoomHeader `mainNoName`: the room's name and
-                            // actions are in the sidebar's top row)
-                            None => {}
+                            // a room's main thread: its icon and name (web RoomBarTitle `roomHeading`, 14/500); the
+                            // sidebar has no room row since web #1385
+                            None => {
+                                self.room_crumb(ui, true, p);
+                            }
                         }
                         // a room's search on the bar's left (Rafael's mockups: "Buscar em <sala>"); the same field and
                         // Search pane as a DM's (convo_search.rs)
@@ -7169,6 +7092,82 @@ impl App {
             });
         if let Some(a) = act {
             self.task_act(a);
+        }
+    }
+
+    /// The room's name in the top bar (web RoomBarTitle): its tile (RoomAvatar xs, 20) and its name, 14 px. In a thread
+    /// (`main` false) the name is muted, up to 224 px (`max-w-56`), bold while the main chat is unread, with the warning
+    /// pencil when the main chat has a draft, and a click goes to the main chat (true). In the main chat it is the
+    /// heading: 14/500 in the foreground, no link.
+    fn room_crumb(&mut self, ui: &mut egui::Ui, main: bool, p: &Palette) -> bool {
+        let Some(id) = self.room_id.clone() else { return false };
+        let title = self.room_title();
+        let icon = self.rooms.iter().find(|x| x.room_id == id).and_then(|x| x.icon);
+        let unread = !main && self.room.as_ref().and_then(|r| r.live.as_ref()).is_some_and(|l| l.unread.contains("main"));
+        let draft = !main && self.comp.unsent(&id, "main").is_some();
+        let (weight, ink) = if main {
+            (ds::weight::MEDIUM, p.foreground)
+        } else if unread {
+            (ds::weight::BOLD, p.muted_fg)
+        } else {
+            (ds::weight::REGULAR, p.muted_fg)
+        };
+        let max = if main { (ui.available_width() - 28.0).max(40.0) } else { 224.0 - 20.0 - 8.0 - if draft { 14.0 } else { 0.0 } };
+        let mut job = egui::text::LayoutJob::simple_singleline(title, ds::body(weight), ink);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(max);
+        let g = ui.fonts_mut(|f| f.layout_job(job));
+        // the tile, px-1 around the name, the pencil
+        let w = 20.0 + 4.0 + g.size().x + 4.0 + if draft { 14.0 } else { 0.0 };
+        let sense = if main { Sense::hover() } else { Sense::click() };
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), sense);
+        let tile = egui::Rect::from_min_size(pos2(r.left(), r.center().y - 10.0), Vec2::splat(20.0));
+        avatar::paint_room(ui.ctx(), ui.painter(), tile, &self.room_title(), radius::MD, icon.map(|v| (id.as_str(), v)));
+        let name_at = pos2(tile.right() + 4.0, r.center().y - g.size().y / 2.0);
+        let name_end = name_at.x + g.size().x;
+        let hover = !main && resp.hovered();
+        ui.painter().galley(name_at, g, if hover { p.foreground } else { ink });
+        if draft {
+            let pen = egui::Rect::from_center_size(pos2(name_end + 4.0 + 7.0, r.center().y), Vec2::splat(14.0));
+            icons::paint(ui.painter(), pen, Icon::Pencil, 14.0, p.warning);
+        }
+        if main {
+            self.hits.insert("room_heading".into(), r);
+            return false;
+        }
+        self.hits.insert("thread_back".into(), r);
+        self.hits.insert("room_home".into(), r);
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(i18n::tr("Voltar pra sala principal")).clicked()
+    }
+
+    /// The room's actions at the top bar's end (web room-sidebar/RoomActions + the invite): laid right to left, so the
+    /// invite comes first here and ☆ last. The default 32 px ghost icon buttons, 16 px glyphs, muted.
+    fn room_actions(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let Some(id) = self.room_id.clone() else { return };
+        let invite = ui.add(ds::button::Button::icon(Icon::UserPlus, i18n::tr("Convidar pessoas")).size(ds::button::Size::Icon).glyph(18.0).tooltip_side(Side::Bottom, 0.0).color(p.muted_fg).hover(p.accent, p.foreground));
+        self.hits.insert("room_invite".into(), invite.rect);
+        if invite.clicked() {
+            self.open_invite();
+        }
+        for (key, glyph, tip) in [("room_hooks", Icon::Zap, "Webhooks"), ("room_share", Icon::Link, "Copiar link da sala")] {
+            let b = ui.add(ds::button::Button::icon(glyph, i18n::tr(tip)).size(ds::button::Size::Icon).glyph(16.0).tooltip_side(Side::Bottom, 0.0).color(p.muted_fg).hover(p.accent, p.foreground));
+            self.hits.insert(key.into(), b.rect);
+            if b.clicked() {
+                if key == "room_share" {
+                    self.copy_link(&id);
+                } else {
+                    self.open_thread_hooks(&id, "main");
+                }
+            }
+        }
+        let listed = self.rooms.iter().find(|x| x.room_id == id);
+        if let Some(on) = listed.map(|x| room_menu::is_favorite(x, self.room_menu.stars.get(&x.room_id).copied())) {
+            let (glyph, tip) = room_menu::star_look(on);
+            let ink = if on { p.warning } else { p.muted_fg };
+            let st = ui.add(ds::button::Button::icon(glyph, i18n::tr(tip)).size(ds::button::Size::Icon).glyph(16.0).tooltip_side(Side::Bottom, 0.0).color(ink).hover(p.accent, if on { p.warning } else { p.foreground }));
+            self.hits.insert("room_favorite".into(), st.rect);
+            if st.clicked() {
+                self.toggle_favorite(&id);
+            }
         }
     }
 
