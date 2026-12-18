@@ -3716,7 +3716,8 @@ fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, priority: Option<(&s
             }
             None => {}
         }
-        job.append(&text.split_whitespace().collect::<Vec<_>>().join(" "), 0.0, fmt(small, p.muted_fg));
+        // one plain line, no Markdown marks (web dmInbox's plainWaitText): a broadcast's line starts "**Comunicado: …**"
+        job.append(&inbox::preview(text).split_whitespace().collect::<Vec<_>>().join(" "), 0.0, fmt(small, p.muted_fg));
         job.wrap = egui::text::TextWrapping::truncate_at_width(pend - px);
         let g = ui.painter().layout_job(job);
         parity::mark(ui, "sidebar.row.preview", egui::Rect::from_min_size(pos2(tx, cy - g.size().y / 2.0), g.size() + vec2(px - tx, 0.0)));
