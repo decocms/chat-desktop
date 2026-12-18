@@ -11,7 +11,9 @@
 //!    yet: said in the card, with what to do. "Não apareceu?" after 60 s.
 //! 3. Your rooms ("Você já está em…") and the company's to join, each only when there are some; "Como funciona", three
 //!    points; then a room made right there.
-//! 4. The end: "Ver o deco.chat todo". The column widens to the chat's and settles (350 ms; at once with reduced
+//! 4. The end, as the web's (decocms/chat 68ec3c2): a room made here, or one of yours opened, and @chat says "Pronto.
+//!    Te levo pra sala.": the welcome turns into that room, where your agent (when online) gets your request
+//!    (`welcome_land`). Without a room: "Ver o deco.chat todo". The column widens to the chat's and settles (350 ms; at once with reduced
 //!    motion), and the conversation becomes your DM with @chat in the app's own timeline and composer, as its history:
 //!    each line reads on its own (the web's `historyOf`, #1312 2a39b75). The rail comes in when the rooms are shown,
 //!    the conversation's header with "Como funciona", the sidebar at the end.
@@ -20,7 +22,8 @@
 //! Inbox, where your agent answers (the web's dmFoot).
 //!
 //! `DECO_ONBOARDING=chat[:<flags>]` opens it in a scripted run, every line at once unless `live`. Flags, with commas:
-//! `claude`|`codex` (picked; `@<s>`: that long ago), `skip`, `room=<title>` (made), `end` (then the DM),
+//! `claude`|`codex` (picked; `@<s>`: that long ago), `skip`, `room=<title>` (made: lands there; `stay` holds the last
+//! line), `end` (then the DM),
 //! `settle=<0..1>` (the end held there), `live` (line by line, as in a real run).
 
 use crate::App;
@@ -74,7 +77,10 @@ pub enum Say {
     RoomsOpen,
     How,
     CreateAsk,
-    Created,
+    /// You have rooms: make one, or open one of yours.
+    CreateOrPick,
+    /// You made or picked a room: the welcome turns into it.
+    Landing,
     ToInbox,
 }
 
@@ -92,15 +98,16 @@ impl Say {
             Say::RoomsIn => "Você já está nestas salas:",
             Say::RoomsOpen => "E estas estão abertas pra sua empresa. Entre com um toque:",
             Say::How => "Como funciona:",
-            Say::CreateAsk => "Por último: quer criar uma sala? Me diz sobre o que é.",
-            Say::Created => "Feito. A sala está pronta.",
+            Say::CreateAsk => "Por último: crie uma sala pro que você está fazendo agora. Me diz sobre o que é, e eu te levo pra lá.",
+            Say::CreateOrPick => "Por último: crie uma sala pro que você está fazendo agora, ou abra uma das suas. Eu te levo pra lá.",
+            Say::Landing => "Pronto. Te levo pra sala.",
             Say::ToInbox => "Tudo pronto. Agora eu abro o resto do deco.chat pra você, e esta conversa fica como o seu DM comigo.",
         }
     }
 
     /// A new part of the conversation: one more second before it, so the part before is read first.
     fn section(self) -> bool {
-        matches!(self, Say::RoomsIn | Say::RoomsOpen | Say::How | Say::CreateAsk | Say::ToInbox)
+        matches!(self, Say::RoomsIn | Say::RoomsOpen | Say::How | Say::CreateAsk | Say::CreateOrPick | Say::ToInbox)
     }
 }
 
@@ -127,9 +134,7 @@ pub enum Line {
     How,
     /// A room made here.
     Create,
-    /// The room made: "Abrir sala".
-    Created,
-    /// "Ver o deco.chat todo".
+    /// "Ver o deco.chat todo" (no room made or picked: the conversation becomes your DM with @chat).
     End,
 }
 
@@ -146,6 +151,9 @@ pub struct Progress {
     pub skipped: bool,
     /// The room you made: its id and title.
     pub created: Option<(String, String)>,
+    /// The room the welcome ends in (the web's `landed`): the one you made, or one of yours you opened. Its id, its
+    /// title, and what you said it is about (empty when you opened one of yours).
+    pub landed: Option<(String, String, String)>,
     pub finished: bool,
 }
 
@@ -180,11 +188,13 @@ pub fn script(pr: &Progress, online: bool, facts: Facts, skip_label: &str) -> Ve
     if org > 0 {
         lines.extend([Line::Guide(Say::RoomsOpen), Line::Org]);
     }
-    lines.extend([Line::Guide(Say::How), Line::How, Line::Guide(Say::CreateAsk), Line::Create]);
-    if let Some((_, title)) = &pr.created {
-        lines.extend([Line::You(title.clone()), Line::Guide(Say::Created), Line::Created]);
+    // the last step (the web's, decocms/chat 68ec3c2): make a room, or open one of yours; the welcome turns into it
+    lines.extend([Line::Guide(Say::How), Line::How, Line::Guide(if facts.rooms > 0 { Say::CreateOrPick } else { Say::CreateAsk }), Line::Create]);
+    match &pr.landed {
+        Some((_, title, _)) => lines.extend([Line::You(title.clone()), Line::Guide(Say::Landing)]),
+        // no room: the desktop's way out, the conversation as your DM with @chat (approved mock chat-online)
+        None => lines.extend([Line::Guide(Say::ToInbox), Line::End]),
     }
-    lines.extend([Line::Guide(Say::ToInbox), Line::End]);
     lines
 }
 
@@ -257,9 +267,11 @@ pub fn history_of(lines: &[Line], had: &[String], joined: &[String]) -> Vec<Hist
                     out.push(Hist::Joined(joined.join(", ")));
                 }
             }
-            Line::Guide(Say::CreateAsk) => {
+            Line::Guide(Say::CreateAsk | Say::CreateOrPick) => {
                 if lines.get(i + 1) == Some(&Line::Create) && lines.get(i + 2).is_some_and(Line::you) {
-                    out.push(Hist::Guide(Say::CreateAsk));
+                    if let Line::Guide(s) = line {
+                        out.push(Hist::Guide(*s));
+                    }
                 }
             }
             Line::Guide(s) => out.push(Hist::Guide(*s)),
@@ -338,6 +350,12 @@ pub struct Chat {
     /// When the rail and the header came in.
     rail_at: Option<Instant>,
     header_at: Option<Instant>,
+    /// When "Te levo pra sala" showed: the welcome turns into the room a moment later.
+    land_at: Option<Instant>,
+    /// A scripted run's `stay`: never ends by itself (a screenshot of the last line).
+    stay: bool,
+    /// "Rever onboarding" (or DECO_ONBOARDING=1): a run from the start for anyone; what it ends with is not kept.
+    pub forced: bool,
 }
 
 impl Chat {
@@ -356,6 +374,9 @@ impl Chat {
             held: None,
             rail_at: None,
             header_at: None,
+            land_at: None,
+            stay: false,
+            forced: false,
         }
     }
 
@@ -406,7 +427,7 @@ impl Chat {
 }
 
 /// A button under the waiting card: its label, what it asks for (given the agent's kind), its look.
-type CardButton = (&'static str, fn(&'static str) -> Act, Variant);
+type CardButton = (String, fn(&'static str) -> Act, Variant);
 
 /// What a card asks for.
 enum Act {
@@ -415,10 +436,14 @@ enum Act {
     Install(&'static str),
     Connect,
     Recheck,
-    Copy(&'static str),
+    Copy(String),
     Open(String),
     Create,
     End,
+    /// `deco-chat doctor --fix` (doctor.rs): installs what needs no sudo.
+    Fix(&'static str),
+    /// The web's prompt for an agent opened by hand (no runner here to connect it).
+    Prompt,
 }
 
 /// How far something that came in at `at` is in (1: all the way; at once with reduced motion).
@@ -429,6 +454,10 @@ fn come_in(at: Option<Instant>, now: Instant) -> f32 {
         None => 0.0,
     }
 }
+
+/// What the welcome posts as you in the room it ends in, for your agent (the web's kickoffMade / kickoffPicked).
+const KICKOFF_MADE: &str = "@{agent} oi! Acabei de abrir esta sala no deco.chat. Ela é sobre: {idea}\n\nMe dá as boas-vindas aqui, escreve um primeiro rascunho do doc da sala a partir disso e propõe 2 ou 3 threads, cada uma com um dono.";
+const KICKOFF_PICKED: &str = "@{agent} oi! Comecei a usar o deco.chat agora. Me dá as boas-vindas nesta sala, escreve ou atualiza o doc da sala com o que você vê aqui e propõe 2 ou 3 threads, cada uma com um dono.";
 
 /// @chat's face: the deco mark on its lime, rounded as a person's photo is.
 pub fn chat_face(ui: &egui::Ui, rect: Rect) {
@@ -461,7 +490,12 @@ impl App {
                     chat.end_when_shown = true;
                     chat.held = h["settle=".len()..].parse::<f32>().ok().map(|v| v.clamp(0.0, 1.0));
                 }
-                r if r.starts_with("room=") => chat.progress.created = Some(("r-new".into(), r["room=".len()..].to_string())),
+                r if r.starts_with("room=") => {
+                    let title = r["room=".len()..].to_string();
+                    chat.progress.created = Some(("r-new".into(), title.clone()));
+                    chat.progress.landed = Some(("r-new".into(), title.clone(), title));
+                }
+                "stay" => chat.stay = true,
                 _ => {}
             }
         }
@@ -488,7 +522,10 @@ impl App {
         let kind = self.onb.agent.pick?;
         let cli_in = self.tray.as_ref().is_none_or(|t| t.cli_signed_in()) || std::env::var("DECO_ONB_CLI").is_ok_and(|v| v == "1");
         let cli_opening = self.tray.as_ref().is_some_and(|t| t.cli_logging_in());
-        Some(agent_state(kind, self.onb.agent.data.as_ref(), self.local.of(kind).as_ref(), cli_in, cli_opening, self.onb.agent.adding))
+        let state = agent_state(kind, self.onb.agent.data.as_ref(), self.local.of(kind).as_ref(), cli_in, cli_opening, self.onb.agent.adding);
+        // `doctor --fix` at work: the agent is being installed (or its plugin and Node.js)
+        let fixing = self.local.doctor().fixing || std::env::var("DECO_ONB_FIXING").is_ok_and(|v| v == "1");
+        Some(if fixing && matches!(state, AgentState::Missing | AgentState::LoggedOut) { AgentState::Installing } else { state })
     }
 
     /// The words of @chat's line `s`, filled.
@@ -538,6 +575,14 @@ impl App {
             chat.step(&lines, |i| words.get(i).copied().unwrap_or(0), now);
         }
         let shown = &lines[..chat.shown.min(lines.len())];
+        // "Te levo pra sala" read: the welcome turns into the room (a moment after it showed; at once with reduced motion)
+        if chat.progress.landed.is_some() && chat.phase == Phase::Chat && !chat.stay && shown.last() == Some(&Line::Guide(Say::Landing)) {
+            let at = *chat.land_at.get_or_insert_with(|| now + if ds::motion::reduce_motion() { Duration::ZERO } else { Duration::from_millis(1200) });
+            if now >= at {
+                chat.progress.finished = true;
+                chat.phase = Phase::Settling(now);
+            }
+        }
         if chat.end_when_shown && chat.shown >= lines.len() && lines.last() == Some(&Line::End) && chat.phase == Phase::Chat {
             chat.progress.finished = true;
             chat.phase = Phase::Settling(now);
@@ -555,7 +600,11 @@ impl App {
             && chat.held.is_none()
             && (now.saturating_duration_since(t) >= SETTLE || ds::motion::reduce_motion())
         {
-            self.welcome_to_dm(&lines);
+            if let Some(landed) = self.onb.chat.as_ref().and_then(|c| c.progress.landed.clone()) {
+                self.welcome_land(&lines, landed);
+            } else {
+                self.welcome_to_dm(&lines);
+            }
             return false;
         }
         let shown = shown.to_vec();
@@ -593,11 +642,11 @@ impl App {
         ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(1.0, p.edge), StrokeKind::Inside);
         self.hits.insert("welcome".into(), surface);
         if let Some(a) = act {
-            self.welcome_act(&ctx, a, &lines);
+            self.welcome_act(&ctx, a);
         }
         // the next line, a fade, the help at 60 s, the end
         let chat = self.onb.chat.as_ref();
-        let busy = chat.is_some_and(|c| c.next_at.is_some() || c.phase != Phase::Chat || c.appeared.iter().any(|t| now.saturating_duration_since(*t) < FADE)) || rail_in < 1.0 || header_in < 1.0;
+        let busy = chat.is_some_and(|c| c.next_at.is_some() || c.land_at.is_some() || c.phase != Phase::Chat || c.appeared.iter().any(|t| now.saturating_duration_since(*t) < FADE)) || rail_in < 1.0 || header_in < 1.0;
         if busy {
             ctx.request_repaint();
         } else {
@@ -732,12 +781,6 @@ impl App {
                 None
             }
             Line::Create => self.welcome_create(ui, w, p),
-            Line::Created => {
-                let id = self.onb.chat.as_ref().and_then(|c| c.progress.created.as_ref()).map(|(id, _)| id.clone())?;
-                let b = ui.add(Button::new(tr("Abrir sala")).size(BtnSize::Sm).variant(Variant::Outline));
-                self.hits.insert("welcome_open_room".into(), b.rect);
-                b.clicked().then_some(Act::Open(id))
-            }
             Line::End => {
                 let b = ui.add(Button::new(tr("Ver o deco.chat todo")).size(BtnSize::Sm).leading(Icon::ArrowRight));
                 self.hits.insert("welcome_end".into(), b.rect);
@@ -806,7 +849,30 @@ impl App {
         let failed = self.onb.agent.failed && !matches!(state, AgentState::Online(_));
         let name = crate::agents::kind_name(kind);
         let dark = ds::is_dark(ui.ctx());
+        // what `deco-chat doctor` says (doctor.rs; None with a CLI before decocms/chat#1420: the app's own checks only)
+        let doctor = self.local.doctor();
+        let report = doctor.report.clone();
+        let can_install = report.as_ref().is_some_and(|r| r.can_install(kind));
+        // the doctor's lines in the app's words (its titles are English)
+        let fixable: Vec<String> = report
+            .as_ref()
+            .map(|r| {
+                r.fixable_for(kind)
+                    .iter()
+                    .map(|c| match c.id.as_str() {
+                        "node" => tr("Node.js (pros hooks do plugin)").to_string(),
+                        id if id.ends_with("-plugin") => trf("o plugin do deco-chat no {client}", &[("client", name)]),
+                        _ => name.to_string(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let login_cmd: String = report.as_ref().and_then(|r| r.login_fix(kind)).map_or_else(|| local_agents::login_command(kind).to_string(), String::from);
+        let copied = self.onb.agent.copied.is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
         let mut act = None;
+        if std::mem::replace(&mut self.onb.agent.fixing, doctor.fixing) && !doctor.fixing {
+            act = Some(Act::Recheck);
+        }
         card(ui, w.min(560.0), p, |ui, iw| {
             let (row, _) = ui.allocate_exact_size(vec2(iw, 40.0), Sense::hover());
             let tile = Rect::from_min_size(pos2(row.left(), row.center().y - 18.0), Vec2::splat(36.0));
@@ -819,6 +885,7 @@ impl App {
                 AgentState::Waiting => (p.subtle_fg, trf("Esperando o {client}…", &[("client", name)]), p.muted_fg),
                 AgentState::Missing => (p.subtle_fg, trf("O {client} não está neste computador", &[("client", name)]), p.foreground),
                 AgentState::LoggedOut => (p.warning, trf("Entre no {agent}", &[("agent", name)]), p.foreground),
+                AgentState::Installing => (p.warning, trf("Instalando o {client}…", &[("client", name)]), p.muted_fg),
                 AgentState::NoComputer => (p.subtle_fg, tr("Este computador ainda não está conectado").to_string(), p.foreground),
             };
             // the presence dot at the tile's corner, ringed by the card
@@ -835,7 +902,12 @@ impl App {
             self.hits.insert("welcome_waiting".into(), row);
             // what this computer needs first, in the card
             let sub = match &state {
+                AgentState::Missing if can_install => Some(tr("Eu instalo pra você, aqui mesmo e sem pedir senha.").to_string()),
+                AgentState::Missing if doctor.fix_failed => Some(tr("Não deu pra instalar sozinho. Veja como instalar e volte aqui.").to_string()),
                 AgentState::Missing => Some(trf("Instale o {client} e volte aqui.", &[("client", name)])),
+                AgentState::Installing => Some(tr("Pode levar um minuto ou dois. Eu sigo daqui quando terminar.").to_string()),
+                // the doctor's command logs in without opening the agent: no /login to type
+                AgentState::LoggedOut if login_cmd.contains(' ') => Some(tr("Rode no terminal e siga o login. Depois, Verificar de novo.").to_string()),
                 AgentState::LoggedOut => Some(crate::agents::login_words(kind).1),
                 AgentState::NoComputer => Some(tr("Conecte e seu agent entra por ele.").to_string()),
                 _ if failed => Some(tr("Não deu certo. Tente de novo.").to_string()),
@@ -854,8 +926,8 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.add_space(indent);
-                    let cmd = local_agents::login_command(kind);
-                    let g = ui.painter().layout_no_wrap(cmd.into(), egui::FontId::monospace(13.0), p.foreground);
+                    let cmd = login_cmd.clone();
+                    let g = ui.painter().layout_no_wrap(cmd.clone(), egui::FontId::monospace(13.0), p.foreground);
                     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0, 28.0), Sense::click());
                     ui.painter().rect(r, radius::MD, p.background, Stroke::new(1.0, p.border), StrokeKind::Inside);
                     ui.painter().galley(pos2(r.left() + 10.0, r.center().y - g.size().y / 2.0), g, p.foreground);
@@ -866,13 +938,18 @@ impl App {
             }
             let mut buttons: Vec<CardButton> = vec![];
             match &state {
-                AgentState::Missing => {
-                    buttons.push((tr("Como instalar"), Act::Install, Variant::Default));
-                    buttons.push((tr("Verificar de novo"), |_| Act::Recheck, Variant::Outline));
+                // one click: `deco-chat doctor --fix` installs it (Claude Code with Anthropic's installer, no sudo)
+                AgentState::Missing if can_install => {
+                    buttons.push((trf("Instalar o {client}", &[("client", name)]), Act::Fix, Variant::Default));
+                    buttons.push((tr("Como instalar").to_string(), Act::Install, Variant::Outline));
                 }
-                AgentState::LoggedOut => buttons.push((tr("Verificar de novo"), |_| Act::Recheck, Variant::Outline)),
-                AgentState::NoComputer => buttons.push((tr("Conectar"), |_| Act::Connect, Variant::Default)),
-                _ if failed => buttons.push((tr("Tentar de novo"), |_| Act::Recheck, Variant::Outline)),
+                AgentState::Missing => {
+                    buttons.push((tr("Como instalar").to_string(), Act::Install, Variant::Default));
+                    buttons.push((tr("Verificar de novo").to_string(), |_| Act::Recheck, Variant::Outline));
+                }
+                AgentState::LoggedOut => buttons.push((tr("Verificar de novo").to_string(), |_| Act::Recheck, Variant::Outline)),
+                AgentState::NoComputer => buttons.push((tr("Conectar").to_string(), |_| Act::Connect, Variant::Default)),
+                _ if failed => buttons.push((tr("Tentar de novo").to_string(), |_| Act::Recheck, Variant::Outline)),
                 _ => {}
             }
             if !buttons.is_empty() {
@@ -881,8 +958,8 @@ impl App {
                     ui.add_space(indent);
                     ui.spacing_mut().item_spacing.x = 8.0;
                     for (label, make, v) in buttons {
-                        let b = ui.add(Button::new(label).size(BtnSize::Sm).variant(v));
-                        self.hits.entry(format!("welcome_{label}")).or_insert(b.rect);
+                        let b = ui.add(Button::new(&label).size(BtnSize::Sm).variant(v));
+                        self.hits.entry(format!("welcome_{}", label.to_lowercase().replace(' ', "_"))).or_insert(b.rect);
                         if b.clicked() {
                             act = Some(make(kind));
                         }
@@ -904,10 +981,33 @@ impl App {
                     ui.add(egui::Label::new(egui::RichText::new(format!("•  {line}")).font(ds::meta()).color(p.muted_fg)).wrap());
                     ui.add_space(2.0);
                 }
-                ui.add_space(8.0);
-                if ui.add(Button::new(tr("Verificar de novo")).size(BtnSize::Sm).variant(Variant::Outline)).clicked() {
-                    act = Some(Act::Recheck);
+                // what the doctor can still fix for it (its plugin, Node.js for its hooks): one click
+                if !fixable.is_empty() {
+                    let line = trf("Falta neste computador: {what}.", &[("what", &fixable.join(", "))]);
+                    ui.add(egui::Label::new(egui::RichText::new(format!("•  {line}")).font(ds::meta()).color(p.muted_fg)).wrap());
+                    ui.add_space(2.0);
                 }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if !fixable.is_empty() {
+                        let b = ui.add(Button::new(tr("Consertar")).size(BtnSize::Sm));
+                        self.hits.insert("welcome_fix".into(), b.rect);
+                        if b.clicked() {
+                            act = Some(Act::Fix(kind));
+                        }
+                    }
+                    if ui.add(Button::new(tr("Verificar de novo")).size(BtnSize::Sm).variant(Variant::Outline)).clicked() {
+                        act = Some(Act::Recheck);
+                    }
+                    // the web's way, for an agent opened by hand in a terminal (the runner here did not bring it)
+                    let label = if copied { format!("✓ {}", tr("Copiado")) } else { tr("Copiar prompt").to_string() };
+                    let b = ui.add(Button::new(&label).size(BtnSize::Sm).variant(Variant::Ghost));
+                    self.hits.insert("welcome_prompt".into(), b.rect);
+                    if b.clicked() {
+                        act = Some(Act::Prompt);
+                    }
+                });
             }
         });
         act
@@ -945,7 +1045,7 @@ impl App {
         act
     }
 
-    fn welcome_act(&mut self, ctx: &egui::Context, act: Act, lines: &[Line]) {
+    fn welcome_act(&mut self, ctx: &egui::Context, act: Act) {
         match act {
             Act::Pick(kind) => {
                 let a = &mut self.onb.agent;
@@ -967,10 +1067,17 @@ impl App {
                 let a = &mut self.onb.agent;
                 (a.failed, a.next_read, a.next_local) = (false, None, Some(Instant::now() + Duration::from_secs(6)));
             }
-            Act::Copy(cmd) => ctx.copy_text(cmd.into()),
+            Act::Copy(cmd) => ctx.copy_text(cmd),
+            // one of your rooms: the welcome ends there, as with a room made here
             Act::Open(id) => {
-                self.welcome_leave(lines);
-                self.open_room(&id);
+                let title = self.rooms.iter().find(|r| r.room_id == id).map(|r| r.title.clone()).unwrap_or_default();
+                self.welcome_land_on(id, title, String::new());
+            }
+            Act::Fix(kind) => self.local.fix(ctx, kind),
+            Act::Prompt => {
+                let room = self.smart.id.clone().or_else(|| self.onb.agent.room.clone()).unwrap_or_default();
+                ctx.copy_text(crate::agents::connect_prompt(&crate::jobs::origin(), &room));
+                self.onb.agent.copied = Some(Instant::now());
             }
             Act::Create => {
                 let Some(chat) = self.onb.chat.as_mut() else { return };
@@ -995,12 +1102,84 @@ impl App {
             Ok(v) => {
                 let id = v["id"].as_str().unwrap_or("").to_string();
                 let title = v["title"].as_str().map(String::from).unwrap_or_else(|| suggest_title(&chat.create));
-                chat.progress.created = Some((id, title));
+                let idea = chat.create.trim().to_string();
+                chat.progress.created = Some((id.clone(), title.clone()));
                 self.tx.send(crate::Cmd::Me).ok();
                 self.tx.send(crate::Cmd::Inbox).ok();
+                self.welcome_land_on(id, title, idea);
             }
             Err(e) => chat.create_error = Some(crate::outbox::readable(e)),
         }
+    }
+
+    /// You made or opened a room: "Te levo pra sala", then the welcome turns into it (`welcome_land`). The lines after
+    /// the room's card come in again, in order.
+    fn welcome_land_on(&mut self, id: String, title: String, idea: String) {
+        if let Some(c) = self.onb.chat.as_mut() {
+            c.progress.landed = Some((id, title, idea));
+        }
+        let (lines, _, _) = self.welcome_lines();
+        let Some(i) = lines.iter().position(|l| *l == Line::Create) else { return };
+        if let Some(c) = self.onb.chat.as_mut() {
+            c.shown = c.shown.min(i + 1);
+            c.next_at = None;
+            c.appeared.truncate(c.shown);
+        }
+    }
+
+    /// The end (the web's `land`, decocms/chat 68ec3c2): the welcome is kept as your DM with @chat and the room you made
+    /// or opened takes the window. With your agent online it gets a seat there that is on (yours already, or added on a
+    /// computer of yours that has it) and your request, posted as you (your own messages wake your agents), so it
+    /// starts the room with you.
+    fn welcome_land(&mut self, lines: &[Line], (id, title, idea): (String, String, String)) {
+        let agent = match (self.onb.agent.pick, self.welcome_agent()) {
+            (Some(kind), Some(AgentState::Online(name))) => Some((kind, name)),
+            _ => None,
+        };
+        let forced = self.onb.chat.as_ref().is_some_and(|c| c.forced);
+        // a scripted run's `room=<title>`: the mock's room of that name, when it has one
+        let id = if id == "r-new" { self.rooms.iter().find(|r| r.title == title).map_or(id, |r| r.room_id.clone()) } else { id };
+        self.welcome_keep(lines, Outcome::Completed);
+        self.open_room(&id);
+        let Some((kind, name)) = agent else { return };
+        if forced && !crate::cache_on() {
+            return; // a scripted "Rever onboarding" posts nothing
+        }
+        let kickoff = |n: &str| {
+            if idea.is_empty() {
+                trf(KICKOFF_PICKED, &[("agent", n)])
+            } else {
+                trf(KICKOFF_MADE, &[("agent", n), ("idea", &idea)])
+            }
+        };
+        let machine = self.onb.agent.data.as_ref().and_then(|d| crate::onboarding::machine_for(d, kind, &local_agents::machine_name()));
+        let (room, origin) = (id.clone(), crate::jobs::origin());
+        let texts: Vec<(String, String)> = std::iter::once(name.clone()).chain((2..6).map(|i| format!("{kind}-{i}"))).map(|n| (n.clone(), kickoff(&n))).collect();
+        eprintln!("onboarding: landing in {title} ({id}), calling @{name}");
+        self.nav.jobs.write(Job::Write("onb_land"), origin, move |pe| {
+            let here = pe.get(&format!("/api/books/{room}/agents"))?;
+            let seat = crate::agents::yours(&here).into_iter().find(|a| a["kind"] == kind);
+            let mut called = name.clone();
+            match seat {
+                Some(a) => {
+                    called = a["name"].as_str().unwrap_or(&name).to_string();
+                    if a["on"] != true
+                        && let Some(aid) = a["id"].as_str()
+                    {
+                        pe.api_post(&format!("/api/books/{room}/delivery"), json!({"on": true, "agent": aid}))?;
+                    }
+                }
+                None => {
+                    if let Some(m) = machine {
+                        let made = pe.api_post(&format!("/api/books/{room}/room-agents"), json!({"machine": m, "kind": kind, "name": name}))?;
+                        called = made["name"].as_str().unwrap_or(&name).to_string();
+                    }
+                }
+            }
+            let text = texts.iter().find(|(n, _)| *n == called).map(|(_, t)| t.clone()).unwrap_or_else(|| texts[0].1.replace(&format!("@{name}"), &format!("@{called}")));
+            pe.post(&room, "main", &text, &[])?;
+            Ok(json!({"room": room, "agent": called}))
+        });
     }
 
     /// The conversation as your DM's lines (`history_of`, the words filled).
@@ -1028,10 +1207,12 @@ impl App {
             .collect()
     }
 
-    /// The first run is over: what was said is kept as your DM with @chat.
+    /// The first run is over: what was said is kept as your DM with @chat. A forced run ("Rever onboarding") keeps
+    /// nothing: the account's DM and how its first run ended stay as they were.
     fn welcome_keep(&mut self, lines: &[Line], outcome: Outcome) {
         let said = self.welcome_said(lines);
-        if !self.me.is_empty() {
+        let forced = self.onb.chat.as_ref().is_some_and(|c| c.forced);
+        if !self.me.is_empty() && (!forced || !self.onb.dm.contains_key(&self.me)) {
             self.onb.dm.insert(self.me.clone(), said);
             self.onb.seen.insert(self.me.clone(), outcome);
         }

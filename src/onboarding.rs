@@ -79,6 +79,8 @@ pub enum AgentState {
     Missing,
     /// Installed, not logged in: "Entre no Claude Code" and the command.
     LoggedOut,
+    /// `deco-chat doctor --fix` is installing it (doctor.rs).
+    Installing,
     /// The CLI has no session here: "Conectar" (its login).
     NoComputer,
     /// Waiting for this computer to report it.
@@ -118,6 +120,19 @@ pub fn machine_for(data: &Value, kind: &str, here: &str) -> Option<String> {
     ok.iter().find(|m| m["name"] == here).or(ok.first()).and_then(|m| m["id"].as_str()).map(String::from)
 }
 
+/// The web's rule (decocms/chat web/features/onboarding/model.ts `onboardingEligible`, reused by `welcomeEligible`):
+/// signed in, no room yet, and its first run not finished or skipped here. Someone with a room is an existing person and
+/// never sees it.
+pub fn eligible(rooms: usize, seen: bool) -> bool {
+    rooms == 0 && !seen
+}
+
+/// A room for the rule: not your Inbox (POST /api/smart-inbox makes it for anyone) and not the official @chat
+/// channel (the server's, chat_channel.rs), which a new account may already have.
+pub fn counts_as_room(id: &str) -> bool {
+    !crate::smart_inbox::is_id(id) && !crate::chat_channel::is_id(id)
+}
+
 /// How long before "Não apareceu?" (the web's LATE_MS).
 pub const LATE: Duration = Duration::from_secs(60);
 
@@ -138,6 +153,11 @@ pub struct AgentStep {
     /// Added once in this onboarding (never twice, even before the read shows it).
     pub added: bool,
     pub failed: bool,
+    /// "Copiar prompt" was clicked (its label says Copiado for a moment).
+    pub copied: Option<Instant>,
+    /// A `doctor --fix` was running: when it ends, this computer is checked again (and the core restarted when the
+    /// CLI's list missed the new install, agents.rs `recheck_agents`).
+    pub fixing: bool,
 }
 
 /// Lowercase without the accents (the server's NFD and dropping U+0300–U+036F), every other character kept.
@@ -208,8 +228,10 @@ pub struct Onboarding {
     pub tour: Option<usize>,
     /// The first run's chat (welcome.rs) while it is on screen.
     pub chat: Option<Chat>,
-    /// A login just happened in this window: the account's first run starts once /api/me says who it is.
+    /// A login just happened in this window (kept for the log; the rule is `eligible`).
     pub pending: bool,
+    /// The live rooms list (/api/me's books) came at least once in this process: the disk cache's is not the rule's.
+    pub rooms_seen: bool,
     /// /api/me answered in this process (the email on screen before it may be the cache's).
     pub me_seen: bool,
     /// How it ended, per account.
@@ -234,7 +256,9 @@ pub struct Onboarding {
 
 impl Onboarding {
     pub fn new(seen: BTreeMap<String, Outcome>, dm: BTreeMap<String, Vec<Said>>) -> Self {
-        Onboarding { seen, dm, forced: std::env::var("DECO_ONBOARDING").ok().filter(|v| !v.is_empty()), ..Default::default() }
+        // `--onboarding` (or DECO_ONBOARDING=1): the web's `?onboarding=1`, the whole first run again for anyone
+        let flag = std::env::args().any(|a| a == "--onboarding").then(|| "1".to_string());
+        Onboarding { seen, dm, forced: std::env::var("DECO_ONBOARDING").ok().filter(|v| !v.is_empty()).or(flag), ..Default::default() }
     }
 
     /// Whether the first run may start in this process: a normal launch, or a scripted one that asked for it.
@@ -261,14 +285,28 @@ impl App {
         self.nav.jobs.write(Job::Write("onb_rooms"), Self::onb_origin(), |pe| pe.get("/api/org/rooms"));
     }
 
-    /// Once /api/me said who you are: a login made here starts this account's first run, once.
+    /// Once /api/me said who you are and which rooms you have: a new person's first run (the web's `welcomeEligible`).
     fn onboarding_me(&mut self) {
-        if self.onb.pending && self.onb.me_seen && self.live && !self.me.is_empty() {
+        if !(self.onb.me_seen && self.onb.rooms_seen && self.dms_known && self.live && !self.me.is_empty()) || self.onb.active() || !Onboarding::allowed(crate::cache_on()) {
+            return;
+        }
+        let rooms = self.rooms.iter().filter(|r| counts_as_room(&r.room_id)).count() + self.dms.len() + self.groups.len();
+        if eligible(rooms, self.onb.seen.contains_key(&self.me)) {
+            eprintln!("onboarding: a new account (no room yet): the welcome starts");
             self.onb.pending = false;
-            if self.onb.seen.contains_key(&self.me) || self.onb.active() {
-                return;
-            }
             self.welcome_start("");
+        }
+    }
+
+    /// "Rever onboarding" (the rail's 📖 menu, `--onboarding`, DECO_ONBOARDING=1): the welcome from the start, live,
+    /// for anyone, as the web's `?onboarding=1`. What it ends with is not kept (`welcome_keep`).
+    pub(crate) fn onboarding_again(&mut self) {
+        self.onb.agent = AgentStep::default();
+        self.onb.joins.clear();
+        self.onb.rooms = None;
+        self.welcome_start("live");
+        if let Some(c) = self.onb.chat.as_mut() {
+            c.forced = true;
         }
     }
 
@@ -341,6 +379,11 @@ impl App {
                 }
             }
             "onb_create" => self.welcome_created(r),
+            // the room the welcome ended in: your agent called there (welcome.rs `welcome_land`)
+            "onb_land" => match r {
+                Ok(v) => eprintln!("onboarding: called @{} in {}", v["agent"].as_str().unwrap_or(""), v["room"].as_str().unwrap_or("")),
+                Err(e) => eprintln!("onboarding: could not call your agent in the room: {e}"),
+            },
             _ => {}
         }
     }
@@ -491,6 +534,9 @@ impl App {
         if let Some(f) = self.onb.forced.clone().filter(|_| self.live && !self.me.is_empty()) {
             self.onb.forced = None;
             match f.as_str() {
+                "1" => self.onboarding_again(),
+                // the rule alone, in a scripted run (bench/onboarding.sh eligible-*): `onboarding_me` decides
+                "auto" => {}
                 t if t.starts_with("tour") => self.onb.tour = Some(t.strip_prefix("tour:").and_then(|n| n.parse().ok()).unwrap_or(0)),
                 c => self.welcome_start(c.strip_prefix("chat").unwrap_or("").trim_start_matches(':')),
             }

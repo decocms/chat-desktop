@@ -4,7 +4,9 @@
 #   cargo build && bench/onboarding.sh [light|dark] [case regex]     → bench/out/onboarding/<case>-<theme>.png
 # Cases: login, chat-hi, chat-waiting, chat-connecting, chat-late, chat-missing, chat-codex-missing, chat-loggedout,
 # chat-nocomputer, chat-online, chat-skip, chat-made, chat-settle, chat-dm, relogin-first, relogin-expired, add-empty,
-# add-nomachine, add-loggedout, add-other, foot-loggedout, core-failed, panel-first.
+# add-nomachine, add-loggedout, add-other, foot-loggedout, core-failed, panel-first; with `deco-chat doctor`
+# (decocms/chat#1420, the fake core's FAKE_DOCTOR): doctor-missing, doctor-installing, doctor-loggedout, doctor-late,
+# and the end that lands in a room: chat-landing, chat-landed, chat-pick.
 set -u
 cd "$(dirname "$0")/.."
 R=$PWD; APP=$R/target/debug/deco-chat-desktop
@@ -58,6 +60,22 @@ run chat-skip "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=chat:skip FR_KINDS=none FR
 run chat-made "AGBIN=ok LOGGED=1" $SK "DECO_ONBOARDING=chat:skip,room=Lançamento do site" FR_KINDS=none FR_ROOMS=1 FR_ORG=0
 run chat-settle "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=chat:claude,settle=0.5 FR_KINDS=claude FR_ONLINE_AFTER=0 FR_ROOMS=2 FR_ORG=3
 run chat-dm "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=chat:claude,end FR_KINDS=claude FR_ONLINE_AFTER=0 FR_ROOMS=2 FR_ORG=3
+# `deco-chat doctor --json` drives what is missing (the fake core answers it; the file checks would say otherwise)
+DOC="CORE=1 CLI=1"
+run doctor-missing "$DOC" $SK DECO_ONBOARDING=chat:claude FR_KINDS=none FAKE_DOCTOR=missing
+run doctor-installing "$DOC" $SK DECO_ONBOARDING=chat:claude FR_KINDS=none FAKE_DOCTOR=missing DECO_ONB_FIXING=1
+# one click: "Instalar o Claude Code" runs the fake `doctor --fix` (1 s), and the card moves to the login it can't do
+run doctor-fixed "$DOC" $SK DECO_ONBOARDING=chat:claude FR_KINDS=none FAKE_DOCTOR=missing FAKE_DOCTOR_FIX_SECS=1 DECO_PROBE=steps "DECO_PROBE_STEPS=wait:90,tap:welcome_instalar_o_claude_code,wait:240"
+run doctor-loggedout "AGBIN=ok LOGGED=1 $DOC" $SK DECO_ONBOARDING=chat:claude FR_KINDS=claude FAKE_DOCTOR=loggedout
+run doctor-late "AGBIN=ok LOGGED=1 $DOC" $SK DECO_ONBOARDING=chat:claude@75 FR_KINDS=none FAKE_DOCTOR=plugin
+# the end: a room made (or one of yours opened) → "Te levo pra sala" → that room
+run chat-landing "AGBIN=ok LOGGED=1" $SK "DECO_ONBOARDING=chat:claude,room=Lançamento do site,stay" FR_KINDS=claude FR_ONLINE_AFTER=0 FR_ROOMS=2 FR_ORG=0
+run chat-landed "AGBIN=ok LOGGED=1" "DECO_ONBOARDING=chat:claude,room=Lançamento do site" FR_KINDS=claude FR_ONLINE_AFTER=0 FR_ROOMS=2 FR_ORG=0
+# who sees it (the web's rule): a new account (no room) gets the welcome; one with rooms never does; "Rever onboarding"
+# (DECO_ONBOARDING=1, the 📖 menu, --onboarding) runs it from the start for anyone, line by line
+run eligible-new "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=auto FR_KINDS=none FR_ROOMS=0 FR_ORG=0
+run eligible-existing "AGBIN=ok LOGGED=1" DECO_ONBOARDING=auto FR_KINDS=none FR_ROOMS=2 FR_ORG=0
+run chat-forced "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=1 FR_KINDS=none FR_ROOMS=2 FR_ORG=0
 run relogin-first "LOGGED=1" $SK DECO_RELOGIN_DEMO=first
 run relogin-expired "LOGGED=1" $SK DECO_RELOGIN_DEMO=needed
 run add-empty "LOGGED=1" $ROOM DECO_ADD_AGENT=1 FR_KINDS=none

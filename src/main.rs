@@ -59,6 +59,7 @@ use win as os;
 mod live;
 mod local_agents;
 mod login;
+mod doctor;
 mod onboarding;
 mod welcome;
 mod history;
@@ -2175,6 +2176,7 @@ impl App {
                         }
                     }
                     self.rooms = rooms;
+                    self.onb.rooms_seen = true;
                     room_menu::settle_stars(&mut self.room_menu.stars, &self.rooms, &self.groups);
                     self.apply_levels();
                     if reload {
@@ -4564,6 +4566,7 @@ impl App {
         // the first run's chat (welcome.rs): only the conversation, the app comes in around it
         if self.welcome_frame(ui, &p) {
             self.onboarding_frame(&ctx, &p);
+            self.run_probe(&ctx); // DECO_PROBE_STEPS taps the welcome's cards too (bench/onboarding.sh doctor-fixed)
             self.maybe_screenshot(&ctx);
             return;
         }
@@ -4704,7 +4707,7 @@ impl App {
             }
         }
         // no pane open: the card of panes beside the chat (crossfades in as the column goes)
-        if !panel && !file_full && !app_full && self.room_in_view() && self.room_id.is_some() {
+        if !panel && !file_full && !app_full && !welcome_dm && self.room_in_view() && self.room_id.is_some() {
             rest = self.side_card(ui, rest, &p);
         }
         // under the home (an Area over the room), the room's conversation is not drawn: the home's workspace draws
@@ -5025,6 +5028,8 @@ impl App {
         // (a scripted state on the home, DECO_INBOX_DEMO included, starts once the Inbox is read: no room needed)
         let home_probe = self.probe.as_ref().is_some_and(|p| p.name.starts_with("home_inbox") || p.name == "write_inbox_resolve" || (p.name.ends_with("steps") && self.nav.home));
         let home_ready = home_probe && self.inbox.data.is_some();
+        // the first run's chat (welcome.rs) has no room: its steps run on its cards
+        let welcome_ready = self.onb.chat.is_some() && self.probe.as_ref().is_some_and(|p| p.name.ends_with("steps"));
         let (inbox_trace, inbox_lists) = if home_probe { (self.inbox.trace.clone(), self.inbox.lists()) } else { Default::default() };
         let inbox_order = if home_probe { self.inbox_order() } else { vec![] };
         // message_link_jump: once the script starts, the link to DECO_PROBE_MSG is followed (as a click on it would)
@@ -5036,7 +5041,7 @@ impl App {
         self.nav.was_inbox |= self.in_smart() && self.hits.contains_key("smart_tabs");
         let Some(p) = self.probe.as_mut() else { return };
         ctx.request_repaint();
-        if self.room.is_none() && !home_ready {
+        if self.room.is_none() && !home_ready && !welcome_ready {
             if let Some(e) = &self.error {
                 p.report(false, &format!("app error: {e}"));
             }
@@ -5428,6 +5433,7 @@ impl App {
                     let resp = ui.interact(r, egui::Id::new(("rail_btn", y as i32)), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0);
                     // 📖: the guide room or the app's tour again (onboarding.rs)
                     let mut help = None;
+                    let mut again = false;
                     if matches!(icon, Icon::BookOpen) {
                         ds::menu::Dropdown::new(&resp).side(Side::Right, 8.0).align(ds::float::Align::End).show(|m| {
                             if m.item(ds::menu::Item::new(i18n::tr("Abrir o guia")).icon(Icon::BookOpen)).clicked() {
@@ -5436,7 +5442,14 @@ impl App {
                             if m.item(ds::menu::Item::new(i18n::tr("Ver o tour")).icon(Icon::Target)).clicked() {
                                 help = Some(true);
                             }
+                            // the web's "Rever onboarding" (`?onboarding=1`): the welcome from the start, for anyone
+                            if m.item(ds::menu::Item::new(i18n::tr("Rever onboarding")).icon(Icon::MessageCircle)).clicked() {
+                                again = true;
+                            }
                         });
+                    }
+                    if again {
+                        self.onboarding_again();
                     }
                     match help {
                         Some(true) => self.tour_again(),

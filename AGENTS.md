@@ -582,9 +582,23 @@ In this repo:
   Code / Codex, "Pular por agora"), then a waiting card moves on its own ("Esperando…" → "Conectando…" → "Online ✓":
   the app adds this computer's agent itself, onboarding.rs `agent_tick`; not installed / not logged in / not connected
   are said in the card; "Não apareceu?" after 60 s), your rooms and the company's (only when there are some), "Como
-  funciona", a room made inline. "Ver o deco.chat todo" widens and settles the column and the conversation becomes your
+  funciona", then the web's last step (decocms/chat 68ec3c2): make a room, or open one of yours ("Abrir"). @chat says
+  "Pronto. Te levo pra sala." and the welcome turns into that room (`welcome_land`): with your agent online it gets a
+  seat there that is on (yours, or added on this computer) and your request, posted as you (the web's kickoffMade /
+  kickoffPicked). Without a room, "Ver o deco.chat todo" widens and settles the column and the conversation becomes your
   DM with @chat (`welcome::DM_ID`, kept per account, never sent to the server) in the regular timeline and composer;
-  what you write there goes to your Inbox. The rail comes in with the rooms, the header with "Como funciona", the
+  what you write there goes to your Inbox. Either way the conversation is kept as that DM.
+  Who sees it is the web's rule (`onboardingEligible`/`welcomeEligible`): signed in, no room yet (the Inbox and the
+  official chat channel don't count; DMs and groups do), and its first run not ended here (`onboarding::eligible`,
+  read once the live rooms list and the DMs came). "Rever onboarding" in the rail's 📖 menu, `--onboarding` or
+  `DECO_ONBOARDING=1` run it from the start for anyone (the web's `?onboarding=1`), keeping nothing it ends with.
+  What this computer is missing comes from `deco-chat doctor --json` (decocms/chat#1420; `src/doctor.rs`), read through
+  the bundled CLI when it has `doctor` (`help doctor` names it: feature-detected once, then every 30 s or on "Verificar
+  de novo"), else from the app's own file checks: Claude Code not installed → "Instalar o Claude Code" runs `doctor
+  --fix` (no sudo: Anthropic's installer, the plugin, Node.js) and the card says "Instalando…", then checks again;
+  installed but not logged in → "Entre no Claude Code" with the doctor's `claude auth login` (no stuck terminal);
+  "Não apareceu?" adds what `--fix` can still do ("Consertar") and the web's "Copiar prompt". Codex has no fixer (npm,
+  brew or its installer): "Como instalar". The rail comes in with the rooms, the header with "Como funciona", the
   sidebar at the end. No dialogs, no step counter; the tour no longer runs after it (the rail's 📖 still has it).
   `src/local_agents.rs` checks this computer itself (installed on PATH or the CLI's agentDirs; logged in by Claude
   Code's / Codex's own files, the Keychain item's name on macOS in a normal launch only): "Entre no Claude Code" instead
@@ -1285,7 +1299,7 @@ DECO_CHAT_HOME=<test hub home> DECO_SIDE=browser DECO_SKELETON=1 DECO_ROOM=<room
 DECO_AGENTS_OPEN=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the foot's agent picker held open
 DECO_ADD_AGENT=2 <bench env> DECO_SCREENSHOT=/tmp/x.png cargo run  # "Conectar agent" held open on its ways (1) or the name (2)
 DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab panel held open (DECO_PROBE=room_switcher checks keys)
-bench/onboarding.sh [light|dark] [case regex]           # the first run's chat and first-run states (bench/session-mock.py firstrun, temp HOME,
+bench/onboarding.sh [light|dark] [case regex]           # the first run's chat and first-run states, the doctor's (fake core FAKE_DOCTOR=missing|loggedout|plugin|ok), the landing and who sees it (bench/session-mock.py firstrun, temp HOME,
 #   fake claude/codex on a temp PATH): login, the first run's chat in each state and its DM, the first-run agents card,
 #   Adicionar agent's dead ends, the foot's "Entre no Claude Code", the core that failed to start → bench/out/onboarding
 DECO_ONBOARDING=chat[:claude|codex[@<s>],skip,room=<t>,end,settle=<0..1>,live] <live env> DECO_SKELETON=1 DECO_SCREENSHOT=… cargo run  # the chat
