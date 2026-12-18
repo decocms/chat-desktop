@@ -34,6 +34,8 @@ pub enum Job {
     Resolve(Vec<crate::inbox::Clear>),
     /// An item's room command from the home (Aprovar, Reprovar, a choice, Concluir).
     Command(crate::inbox::Command),
+    /// What the person chose on a question of their Claude (askbar.rs `Plan`), by its `room:thread`.
+    Ask(String),
 }
 
 pub struct Jobs {

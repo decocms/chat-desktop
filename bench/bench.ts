@@ -971,9 +971,9 @@ CHECKS.push(
     seed: () => fromAgent({ text: `Card reply ${Date.now()}`, card: tabsCard.card }),
     web: async (page, c) => (await msgEl(page, c.id).waitFor({ timeout: 15000 }), msgEl(page, c.id).locator("[data-card-answer]", { hasText: "Gostei" }).first().click()),
     verify: answered(tabsReply) }),
-  W("write_permission", "A permission ask: Aprovar, confirmed, answers it", {
+  W("write_permission", "A permission ask: one click on Aprovar answers it", {
     seed: () => fromAgent({ text: `⏸ Seu Claude quer rodar \`ls\` (${Date.now()})`, choices: ["Aprovar", "Negar"] }),
-    web: async (page, c) => (await msgEl(page, c.id).locator('[data-permission-value="Aprovar"]').first().click(), confirmBtn(page, "Confirmar").click()),
+    web: async (page, c) => msgEl(page, c.id).locator('[data-permission-value="Aprovar"]').first().click(),
     verify: answered("Aprovar") }),
   W("write_poll_vote", "Voting in a poll", { seed: newPoll,
     web: async (page, c) => msgEl(page, c.id).locator('[data-vote="0"]').first().click(),

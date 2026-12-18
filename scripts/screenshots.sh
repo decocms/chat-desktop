@@ -17,7 +17,12 @@
 # thread-menu (a thread row's menu with "Deletar thread"), thread-title-hover (the open thread's title under the pointer:
 # accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread deletada · Desfazer" after deleting a row; nothing is sent: a probe's steps), invite (its access card's "Convidar pessoas":
 # the invite dialog, empty, with an invite that waits), invite-chips (an email as a chip, "d" typed: the suggestions)
-# and invite-sent (that invite sent: the dialog closed, the pill "Convite enviado para …").
+# and invite-sent (that invite sent: the dialog closed, the pill "Convite enviado para …"),
+# ask-permission (your Claude's permission in the composer's place, the foot's "2 precisam de você"), ask-always (one with
+# a URL: "Aprovar sempre para <host>" and the input as fields), ask-many and ask-review (three at once: the tabs, Revisar),
+# ask-other ("Outra coisa…": the composer, its pill and that the text counts as Negar), ask-refused (the rule refused:
+# nothing approved), ask-card (a ⏸ message's own buttons, and someone else's), ask-done (how answered ones read),
+# ask-rules (your "Aprovar sempre" rules in Equipe), ask-inbox (the same request, opened from the home's Inbox).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
 # The side panel (web #1370): panel-card (closed: the card), panel-tabs (open on its tabs), panel-launcher (◫ with no
 # tab: the colored launcher), panel-last-tab (the last tab closed: the launcher), panel-crowded (every pane a tab);
@@ -27,7 +32,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -148,6 +153,20 @@ for state in ${ONLY//,/ }; do
       # write_steps: the invite really goes out, to the loopback mock only (actions.rs probe_writes)
       invite-sent) shot invite-sent "$theme" groups DECO_ROOM=r-produto DECO_PROBE=write_steps \
         "DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:invite_toggle,wait:30,text:gabi@example.test;,wait:10,key:Enter,wait:90" ;;
+      # your Claude's requests (src/askbar.rs). Each takes no click in its first 400 ms: the waits are past it
+      ask-permission) shot ask-permission "$theme" asks DECO_ROOM=r-ask-bash DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
+      ask-always) shot ask-always "$theme" asks DECO_ROOM=r-ask-site DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
+      ask-many) shot ask-many "$theme" asks DECO_ROOM=r-ask-many DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:ask_option_0,wait:60 ;;
+      ask-review) shot ask-review "$theme" asks DECO_ROOM=r-ask-many DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:120,tap:ask_option_0,wait:20,tap:ask_option_0,wait:20,tap:ask_tab_review,wait:60 ;;
+      ask-other) shot ask-other "$theme" asks DECO_ROOM=r-ask-bash DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:120,tap:ask_option_2,wait:30,text:ok mas espera a Bia,wait:60" ;;
+      ask-refused) shot ask-refused "$theme" asks DECO_ROOM=r-ask-norule DECO_PROBE=write_steps \
+        DECO_PROBE_STEPS=wait:120,tap:ask_always,wait:120 ;;
+      ask-inbox) shot ask-inbox "$theme" asks DECO_HOME=1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:home_card_0,wait:120 ;;
+      ask-card) shot ask-card "$theme" asks DECO_ROOM=r-ask-card DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
+      ask-done) shot ask-done "$theme" asks DECO_ROOM=r-ask-done DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
+      ask-rules) shot ask-rules "$theme" asks DECO_ROOM=r-ask-rules DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:people_button,wait:90 ;;
       *) echo "unknown state: $state" >&2; fail=1 ;;
     esac
   done

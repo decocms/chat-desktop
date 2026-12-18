@@ -534,7 +534,10 @@ impl App {
                     ui.scope(|ui| {
                         ui.spacing_mut().indent = 36.0;
                         ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-                        ui.indent("team_mine", |ui| self.picker_body(ui, &v, &id, &me, true, p));
+                        ui.indent("team_mine", |ui| {
+                            self.picker_body(ui, &v, &id, &me, true, p);
+                            self.approve_rules(ui, p);
+                        });
                     });
                 } else if let Some(a) = &agents {
                     for agent in agent_rows(a, email, &me) {
@@ -552,6 +555,8 @@ impl App {
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                 self.picker_body(ui, &v, &id, &me, true, p);
+                // your "Aprovar sempre" rules, as under your agents in the list (askbar.rs)
+                self.approve_rules(ui, p);
             });
         }
     }
