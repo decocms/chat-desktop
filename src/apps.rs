@@ -316,10 +316,21 @@ pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<St
                 ctx.request_repaint();
             }
         })
-        // the HTML string itself (about:blank) and srcdoc frames; links and redirects stay put
-        .with_navigation_handler(|url| url.starts_with("about:"))
+        .with_navigation_handler({
+            let first = std::cell::Cell::new(true);
+            move |url| html_nav(&first, &url)
+        })
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .build_as_child(parent)
+}
+
+/// `open`'s navigations: the first is the HTML string itself, then only about: (srcdoc frames); links and redirects
+/// stay put. The first is let through whatever its URL: WKWebView loads the string at about:blank, but WebView2's
+/// NavigateToString starts at `data:text/html;charset=utf-8;base64,…`, and refusing it left every room app blank on
+/// Windows.
+#[cfg(not(target_os = "linux"))]
+fn html_nav(first: &std::cell::Cell<bool>, url: &str) -> bool {
+    first.replace(false) || url.starts_with("about:")
 }
 
 /// The scheme a message file is served from in its webview (`open_file`): its own origin, never deco.chat's.
