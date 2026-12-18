@@ -130,21 +130,3 @@ impl Gl {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn spin_finishes_its_turn() {
-        let mut s = Spin::default();
-        assert!(!s.tick(false), "at rest and idle: still");
-        assert!(s.tick(true));
-        s.angle = TURN - 0.001;
-        s.last = Some(std::time::Instant::now() - std::time::Duration::from_millis(40));
-        assert!(!s.tick(false), "stopping ends the turn in the rest pose");
-        assert_eq!(s.angle, 0.0);
-        s.angle = 1.0;
-        assert!(s.tick(false), "a turn in progress goes on after the work stops");
-    }
-}

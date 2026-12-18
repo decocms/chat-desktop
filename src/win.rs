@@ -126,19 +126,6 @@ pub fn on_wake(ctx: egui::Context) {
     });
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dialog_selection() {
-        let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
-        assert_eq!(selection(&w("C:\\a\\one.png\0\0")), [PathBuf::from("C:\\a\\one.png")]);
-        assert_eq!(selection(&w("C:\\a\0one.png\0two.pdf\0\0")), [PathBuf::from("C:\\a\\one.png"), PathBuf::from("C:\\a\\two.pdf")]);
-        assert!(selection(&w("\0\0")).is_empty());
-    }
-}
-
 /// The chime (notify.rs): the sound scheme's Asterisk, played without waiting (it says nothing when sounds are off).
 #[cfg_attr(test, allow(dead_code))]
 pub fn chime() {

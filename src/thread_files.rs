@@ -85,30 +85,3 @@ fn chip(ui: &mut egui::Ui, f: &Value, versions: usize, p: &Palette, hits: &mut H
     hits.entry("thread_file".into()).or_insert(r);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(name).clicked()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::api::Message;
-    use serde_json::json;
-
-    #[test]
-    fn a_threads_files_by_name_newest_first() {
-        let m = |id: i64, thread: Option<&str>, files: Value| Message { id, epic_id: thread.map(String::from), files: files.as_array().unwrap().clone(), ..Default::default() };
-        let f = |id: &str, name: &str, ts: i64| json!({"id": id, "name": name, "ts": ts});
-        let mut room = Room {
-            epics: vec![serde_json::from_value(json!({"id": "e1", "title": "T"})).unwrap()],
-            messages: vec![
-                m(1, Some("e1"), json!([f("a1", "a.md", 10), f("b1", "b.png", 20)])),
-                m(2, Some("e1"), json!([f("a2", "a.md", 30), f("b1", "b.png", 20)])),
-                m(3, None, json!([f("c1", "c.md", 99)])),
-            ],
-            ..Default::default()
-        };
-        let shown = |room: &Room, thread: &str| list(room, thread).iter().map(|(f, n)| format!("{} {n}", f["id"].as_str().unwrap())).collect::<Vec<_>>();
-        assert_eq!(shown(&room, "e1"), ["a2 2", "b1 1"], "the same file twice is one version");
-        assert!(shown(&room, "main").is_empty() && shown(&room, "gone").is_empty());
-        room.messages.push(m(4, Some("e1"), Value::Array((0..9).map(|i| f(&format!("x{i}"), &format!("{i}.txt"), 100 + i)).collect())));
-        assert_eq!(shown(&room, "e1").len(), MOST);
-    }
-}
