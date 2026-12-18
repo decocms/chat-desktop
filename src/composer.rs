@@ -1338,6 +1338,16 @@ impl App {
             }
         }
         let agent_data = self.nav.agents.as_ref().filter(|(r, _)| Some(r) == self.room_id.as_ref()).map(|(_, v)| v);
+        // the Inbox, "chat" (inbox_chat.rs, decocms/chat#1379): no agent of yours on here, a bar with "Ligar" in the
+        // composer's place; with one, "Fale com @nome…"
+        let smart_mode = if self.in_smart() { crate::inbox_chat::composer_mode(agent_data, &self.me) } else { crate::inbox_chat::Composer::Unknown };
+        if smart_mode == crate::inbox_chat::Composer::Off && !self.expired {
+            return self.chat_agent_off(ui, p);
+        }
+        let box_hint = match &smart_mode {
+            crate::inbox_chat::Composer::On(name) => crate::inbox_chat::placeholder(name, crate::i18n::english()),
+            _ => tr("Mensagem…").to_string(),
+        };
         let agents = agent_data.map(|v| mention_agents(v, &self.me)).unwrap_or_default();
         let full_forms = agent_data.map(|v| agent_full_forms(v, &handles)).unwrap_or_default();
         let who = Mentionable { members: &members, names: &names, me: &self.me, agents: &agents, handles: &handles, uids: &uids };
@@ -1536,7 +1546,7 @@ impl App {
                                 let pills = ui.painter().add(egui::Shape::Noop);
                                 let out = egui::TextEdit::multiline(&mut buf)
                                     .id(id)
-                                    .hint_text(RichText::new(tr("Mensagem…")).font(field_font.clone()).line_height(Some(FIELD_LINE)))
+                                    .hint_text(RichText::new(box_hint.as_str()).font(field_font.clone()).line_height(Some(FIELD_LINE)))
                                     .font(field_font.clone())
                                     // egui 0.36 takes the padding from the frame when one is given (margin() is then ignored)
                                     .frame(Frame::NONE.inner_margin(pad))
