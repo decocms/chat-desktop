@@ -6978,7 +6978,8 @@ impl App {
                 // a narrow bar (web #1368: under 36rem of the bar itself, a container query) keeps the thread's status
                 // as its icon alone, its name in the tooltip
                 let compact = bar_compact(bar.width());
-                let after_title = epic.as_ref().map_or(0.0, |e| 4.0 + status_pill_w(ui, e, compact)) + if renamable { PENCIL_W } else { 0.0 } + if room_search { 8.0 + self.convo_search_w(ui.ctx()) } else { 0.0 };
+                // the status pill is the first of the bar's buttons on the right (web #1459, Gimenes msg 3102): not after the title
+                let after_title = if renamable { PENCIL_W } else { 0.0 } + if room_search { 8.0 + self.convo_search_w(ui.ctx()) } else { 0.0 };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     // The room side panel: while it is closed, ◫ at the bar's end opens it; while it is open, ✕, the
@@ -7036,6 +7037,15 @@ impl App {
                     }
                     if !channel {
                         self.call_controls(ui, p);
+                    }
+                    // the thread's status (A fazer … Feito): the left-most of the bar's buttons on the right (web #1459,
+                    // Gimenes msg 3102); right to left, so it is added last
+                    if let Some(e) = &epic {
+                        // its own box of its width: the pill's frame lays out left to right and would take the bar
+                        let w = status_pill_w(ui, e, compact);
+                        ui.allocate_ui_with_layout(vec2(w, 24.0), Layout::left_to_right(Align::Center), |ui| {
+                            act = status_pill(ui, e, compact, &mut self.hits, p);
+                        });
                     }
                     // the left side in what the right left: the title cut where its pieces after it start
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -7098,8 +7108,7 @@ impl App {
                                     }
                                 }
                                 // the thread's link is in its menu (right click on the title, the row's ⋯); the bar's 🔗
-                                // is the room's (web RoomActions)
-                                act = status_pill(ui, e, compact, &mut self.hits, p);
+                                // is the room's (web RoomActions); its status is on the bar's right
                             }
                             None if channel => {
                                 ui.add_space(4.0);
