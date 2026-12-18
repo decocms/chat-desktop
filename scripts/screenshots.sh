@@ -264,7 +264,7 @@ for theme in $THEMES; do
         DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,rclick:epic_row_e4,wait:20,tap:thread_menu_dismiss,wait:40 ;;
       for-you-dismiss) shot for-you-dismiss "$theme" threads DECO_ROOM=r-produto DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:filter_you,wait:10,rclick:epic_row_e1,wait:20,hover:thread_menu_dismiss,wait:10 ;;
-      for-you-dismissed) shot for-you-dismissed "$theme" threads DECO_ROOM=r-produto DECO_PROBE=steps \
+      for-you-dismissed) shot for-you-dismissed "$theme" threads DECO_ROOM=r-produto DECO_PROBE=write_steps \
         DECO_PROBE_STEPS=wait:90,tap:filter_you,wait:10,rclick:epic_row_e1,wait:20,tap:thread_menu_dismiss,wait:40 ;;
       room-menu) shot room-menu "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,hover:rail_room_Suporte,wait:10,rclick:rail_room_Suporte,wait:30 ;;
