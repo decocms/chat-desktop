@@ -56,7 +56,7 @@
 # doc-versions (the doc bar's versions menu), doc-version (an old one open) and doc-edit (the editor's Markdown).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
 # The side panel (web #1370): panel-card (closed: the card), panel-tabs (open on its tabs), panel-launcher (◫ with no
-# tab: the colored launcher), panel-last-tab (the last tab closed: the launcher), panel-crowded (every pane a tab);
+# tab: the colored launcher), panel-last-tab (the last tab closed: the panel closes, the card is back), panel-crowded (every pane a tab);
 # dm and dm-files (a DM's card, and its panel).
 # Every state light first, then every state dark, each pass with mocks of its own. SHOTS_BUDGET (seconds; 780 on GitHub
 # Actions, whose step stops the script at 900; none by default) skips the prints left once it is spent, so the dark
