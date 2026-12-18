@@ -136,7 +136,8 @@ pub fn pulse(t: f32) -> f32 {
     if t < 1.0 { 1.0 - 0.5 * half } else { 0.5 + 0.5 * half }
 }
 
-/// A quoted message, as `reply_quote` carries it. read_room's has only `from` and `text`.
+/// A quoted message, as `reply_quote` carries it. read_room's has `from` and `text`, and for an agent's line
+/// `from_agent` (its kind or model) and `agent_name` (its @name) once the server sends them (decocms/chat).
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct Quote {
@@ -151,6 +152,25 @@ pub struct Quote {
     files: Vec<String>,
     poll: bool,
     bot: Option<Bot>,
+    /// read_room's names for `kind` and `via` (an agent's line).
+    from_agent: Option<String>,
+    agent_name: Option<String>,
+}
+
+/// A text that opens with a ```card fence, with the fence as the card's title (its top `title`, else its root's
+/// props.title): a quote reads "🚀 b82c8a2 · Inbox sem banner", not the card's JSON. Anything else as it is.
+pub fn card_fence_as_title(text: &str) -> String {
+    let Some(rest) = text.trim_start().strip_prefix("```card") else { return text.to_string() };
+    let (spec, after) = match rest.find("```") {
+        Some(i) => (&rest[..i], &rest[i + 3..]),
+        None => (rest, ""),
+    };
+    let Ok(spec) = serde_json::from_str::<Value>(spec.trim()) else { return text.to_string() };
+    let title = spec["title"].as_str().or_else(|| spec["root"].as_str().and_then(|r| spec["elements"][r]["props"]["title"].as_str()));
+    match title.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(title) => format!("{title} {}", after.trim()).trim_end().to_string(),
+        None => text.to_string(),
+    }
 }
 
 /// Whose face a quote shows.
@@ -159,12 +179,20 @@ pub enum Face {
     Call,
     Vibe,
     Bot(Bot),
+    /// An agent's line: its tile, of this kind (web Avatar kind "agent"), never its person's face.
+    Agent(String),
     Person(String),
 }
 
 impl Quote {
     pub fn read(v: &Value) -> Quote {
-        Quote::deserialize(v).unwrap_or_default()
+        let mut q = Quote::deserialize(v).unwrap_or_default();
+        if let Some(kind) = q.from_agent.take().filter(|k| !k.is_empty()) {
+            q.by_agent = true;
+            q.kind = q.kind.or(Some(kind));
+            q.via = q.via.or(q.agent_name.take().filter(|n| !n.is_empty()));
+        }
+        q
     }
 
     pub fn face(&self) -> Face {
@@ -172,6 +200,7 @@ impl Quote {
             _ if self.call() => Face::Call,
             _ if self.from == "@vibe" => Face::Vibe,
             Some(b) => Face::Bot(b.clone()),
+            None if self.by_agent => Face::Agent(self.kind.clone().unwrap_or_default()),
             None => Face::Person(person(&self.from).1),
         }
     }
@@ -199,7 +228,7 @@ impl Quote {
     /// The start of what it says (web messageSnippet): its text without Markdown's marks, else its files, else that it
     /// is a poll.
     pub fn snippet(&self) -> String {
-        let text = md::plain_mentions(&display_text(&self.text));
+        let text = md::plain_mentions(&card_fence_as_title(&display_text(&self.text)));
         let text = if !text.is_empty() {
             text
         } else if !self.files.is_empty() {
@@ -367,12 +396,28 @@ mod tests {
         assert_eq!((pulse(0.0), pulse(1.0), pulse(ATTENTION), pulse(9.0)), (1.0, 0.5, 1.0, 1.0));
     }
 
+    /// A quoted ```card fence reads as the card's title, not its JSON (Rafael: "```card {"type":"Card",…").
+    #[test]
+    fn a_quoted_card_fence_reads_as_its_title() {
+        let flat = "```card\n{\"type\":\"Card\",\"title\":\"🚀 b82c8a2 · Inbox sem banner\",\"children\":[]}\n```";
+        assert_eq!(card_fence_as_title(flat), "🚀 b82c8a2 · Inbox sem banner");
+        let q = Quote::read(&json!({"id": 1, "from": "Bia Teste <bia@x.test>", "text": flat}));
+        assert_eq!(q.snippet(), "🚀 b82c8a2 · Inbox sem banner");
+        let spec = "```card\n{\"root\":\"c\",\"elements\":{\"c\":{\"type\":\"Card\",\"props\":{\"title\":\"Status\"}}}}\n```\nmais";
+        assert_eq!(card_fence_as_title(spec), "Status mais");
+        // no closing fence: its title when the JSON reads, else the text as it is
+        assert_eq!(card_fence_as_title("```card\n{\"title\":\"T\"}"), "T");
+        assert_eq!(card_fence_as_title("```card\n{\"title\":"), "```card\n{\"title\":");
+        assert_eq!(card_fence_as_title("oi ```card"), "oi ```card");
+        assert_eq!(card_fence_as_title("```card\n{\"x\":1}\n```"), "```card\n{\"x\":1}\n```");
+    }
+
     #[test]
     fn a_quote_names_the_agent_and_its_person() {
         let agent = Message { by_agent: true, via: Some("claude".into()), from_agent: Some("claude".into()), ..bia(1, "main", "**Feito**: `a`\n> e\n# b") };
         let q = Quote::read(&quote_of(&agent, &agent.from));
         assert_eq!(q.author(), (words("@claude de Bia Teste", "@Bia Teste's claude"), Some("claude".into())));
-        assert_eq!((q.face(), q.snippet()), (Face::Person("bia@x.test".into()), "Feito: a e b".into()));
+        assert_eq!((q.face(), q.snippet()), (Face::Agent("claude".into()), "Feito: a e b".into()), "the agent's tile, not Bia's face");
         let says = |m: Message| {
             let q = Quote::read(&quote_of(&m, &m.from));
             (q.author().0, q.snippet())
@@ -386,6 +431,13 @@ mod tests {
         // read_room's quote
         let q = Quote::read(&json!({"id": 1, "from": "Bia Teste <bia@x.test>", "text": "oi"}));
         assert_eq!((q.author(), q.snippet()), (("@Bia Teste".into(), None), "oi".into()));
+        assert_eq!(q.face(), Face::Person("bia@x.test".into()));
+        // read_room's quote of an agent's line (decocms/chat): its kind and @name
+        let q = Quote::read(&json!({"id": 1, "from": "Bia Teste <bia@x.test>", "text": "oi", "from_agent": "claude-opus-5-5", "agent_name": "claude-3"}));
+        assert_eq!(q.author(), (words("@claude-3 de Bia Teste", "@Bia Teste's claude-3"), Some("claude-opus-5-5".into())));
+        assert_eq!(q.face(), Face::Agent("claude-opus-5-5".into()));
+        let q = Quote::read(&json!({"id": 1, "from": "Bia Teste <bia@x.test>", "text": "oi", "from_agent": "claude"}));
+        assert_eq!(q.author().0, words("@claude de Bia Teste", "@Bia Teste's claude"), "no @name: its kind's");
     }
 
     #[test]
