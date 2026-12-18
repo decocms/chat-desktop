@@ -4036,6 +4036,18 @@ fn row_signal(e: &InboxLine, level: mute::Level) -> Signal {
 
 /// A room's or a DM's row by who wrote since you last looked (/api/me): the signal at its end and whether its title is
 /// bold. People: their new messages' red number. Only agents: bold, with no mark (web waits/badge.ts).
+/// A conversation row's mark (DM, group, and the Inbox's pinned "chat", web ConversationRow): its @ or ask of you,
+/// else its unread number; the open one is being read (`here`: none).
+pub(crate) fn conversation_signal(waits_here: &[&api::Wait], r: Option<&RoomRef>, here: bool) -> (Signal, bool) {
+    if waits_here.iter().any(|w| w.r#ref.starts_with('m')) {
+        (Signal::Mention, true)
+    } else if !waits_here.is_empty() {
+        (Signal::Need, true)
+    } else {
+        r.filter(|_| !here).map_or((Signal::None, false), news_signal)
+    }
+}
+
 fn news_signal(r: &RoomRef) -> (Signal, bool) {
     match r.unread.as_deref() {
         Some("human") => (Signal::Unread(r.new_messages.max(1)), true),
@@ -6243,14 +6255,7 @@ impl App {
                 // Nada: not even its waits' @ (mute.rs)
                 let waits_here: Vec<&api::Wait> = waits.iter().filter(|w| w.book_id == id && level.alerts_for_you()).collect();
                 let here = current == Some(id);
-                let (signal, strong) = if waits_here.iter().any(|w| w.r#ref.starts_with('m')) {
-                    (Signal::Mention, true)
-                } else if !waits_here.is_empty() {
-                    (Signal::Need, true)
-                } else {
-                    // the open one is being read
-                    r.filter(|_| !here).map_or((Signal::None, false), news_signal)
-                };
+                let (signal, strong) = conversation_signal(&waits_here, r, here);
                 let who = r.filter(|r| !r.last_text.is_empty() && !inbox_chat::is_owner_only(id)).map(|r| {
                     if r.last_agent {
                         Some(LastWho::Name(if r.last_agent_name.is_empty() { "agent".into() } else { r.last_agent_name.clone() }))

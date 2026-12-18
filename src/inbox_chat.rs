@@ -3,9 +3,10 @@
 //!
 //! - its top bar: chat's picture, "chat" and "Seu Inbox · avisos, novidades e resumo · (lock) resumo só seu";
 //! - "chat" pinned on top of the sidebar's two tabs, Pra você and DMs (web ChatPinned): chat's picture, a pin, the
-//!   Inbox's last line (its own /api/me row, a DM with chat once it has a line: decocms/chat#1460, one Inbox) and a red
-//!   dot while a notice there is unread. A click opens the Inbox (the rail's cube). The Inbox is not a row of those
-//!   lists (web isOwnerOnlyId: the Inbox and the legacy, read-only chat channels `ch…`);
+//!   Inbox's last line (its own /api/me row, a DM with chat once it has a line: decocms/chat#1460, one Inbox) and its
+//!   unread number. It is the DM list's row (`inbox_item` with the DM rows' mark, `conversation_signal`: web #1463,
+//!   ConversationRow), at their width and height, with no gap under it. A click opens the Inbox (the rail's cube). The
+//!   Inbox is not a row of those lists (web isOwnerOnlyId: the Inbox and the legacy, read-only chat channels `ch…`);
 //! - in the chat, chat's notice (author "ai", `client_id` "chat-notice-<key or id>", web isChatNotice) has the
 //!   pill "Aviso oficial"; chat's other lines there (the summary) have "só você vê" with a lock. A notice and a summary
 //!   never share one header (`continues`);
@@ -20,7 +21,7 @@ use crate::api::RoomRef;
 use crate::ds::radius;
 use crate::icons::{self, Icon};
 use crate::theme::Palette;
-use crate::{App, Item, Signal};
+use crate::{App, Item};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Color32, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::Value;
@@ -83,20 +84,18 @@ pub fn composer_mode(agents: Option<&Value>, me: &str) -> Composer {
     }
 }
 
-/// The pinned "chat" row: its line, whether something is new there (the red dot), and its time.
+/// The pinned "chat" row: its line and its time (its mark is the DM rows', `crate::conversation_signal`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pinned {
     pub line: String,
-    pub fresh: bool,
     pub at: Option<i64>,
 }
 
-/// From the Inbox's row of /api/me (None: no line there yet). `selected`: the Inbox is open (read there).
-pub fn pinned(channel: Option<&RoomRef>, selected: bool, en: bool) -> Pinned {
+/// From the Inbox's row of /api/me (None: no line there yet).
+pub fn pinned(channel: Option<&RoomRef>, en: bool) -> Pinned {
     let line = channel.map(|r| r.last_text.trim()).filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| say(en, "Seu Inbox · avisos, novidades e resumo").into());
-    let fresh = !selected && channel.is_some_and(|r| r.unread.is_some());
     let at = channel.and_then(|r| r.last_activity.parse::<i64>().ok()).filter(|t| *t > 0);
-    Pinned { line, fresh, at }
+    Pinned { line, at }
 }
 
 /// (pt-BR, English), the web's copy.ts lines for these.
@@ -110,7 +109,6 @@ const COPY: &[(&str, &str)] = &[
     ("Ligar", "Turn on"),
     ("Fale com @{name}…", "Talk to @{name}…"),
     ("Fixada", "Pinned"),
-    ("Novidade", "Something new"),
 ];
 
 pub fn say(en: bool, pt: &'static str) -> &'static str {
@@ -179,21 +177,26 @@ impl App {
     pub(crate) fn chat_pinned(&mut self, ui: &mut egui::Ui, area: Rect, p: &Palette) -> f32 {
         let en = crate::i18n::english();
         let selected = self.in_smart() && self.view == crate::View::Main && !self.nav.home;
-        let pin = pinned(self.inbox_row(), selected, en);
+        let row_ref = self.inbox_row().cloned();
+        let pin = pinned(row_ref.as_ref(), en);
         let now = crate::live_ui::now_ms();
+        // the DM rows' mark (web #1463: chat's row is ConversationRow): its @ or ask, else its unread number
+        let id = row_ref.as_ref().map(|r| r.room_id.clone()).unwrap_or_default();
+        let level = self.notify.level(&id);
+        let waits_here: Vec<&crate::api::Wait> = self.waits.iter().filter(|w| !id.is_empty() && w.book_id == id && level.alerts_for_you()).collect();
+        let (signal, strong) = crate::conversation_signal(&waits_here, row_ref.as_ref(), selected);
         let it = Item {
             title: NAME,
             time: pin.at.map(|t| crate::short_ago(t, now)),
-            strong: pin.fresh,
-            muted: false,
+            strong,
+            muted: level.quiet(),
             done: false,
             preview: Some((None, pin.line.as_str())),
-            // a fresh notice is the bold title only: no dot without a number (main's #243, as the web)
-            signal: Signal::None,
+            signal,
             count: crate::Count::None,
             selected,
             action: false,
-            quiet: false,
+            quiet: level.quiet(),
         };
         let row = Rect::from_min_size(area.min, vec2(area.width(), 62.0));
         let mut rui = ui.new_child(egui::UiBuilder::new().id_salt("chat_pinned").max_rect(row));
@@ -207,7 +210,8 @@ impl App {
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(say(en, "Fixada")).clicked() {
             self.cube_click();
         }
-        row.height() + 4.0
+        // no gap under it: the rows under it follow it as they follow each other (web #1463 drops ChatPinned's pb-1)
+        row.height()
     }
 
     /// The Inbox's top bar title (web RoomHeader `data-smart-title`): chat's picture, "chat" and what it holds.

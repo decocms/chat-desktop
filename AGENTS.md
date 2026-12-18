@@ -505,7 +505,9 @@ In this repo:
   picture (assets/chat-avatar.png, the same file as #228), "chat" and
   "Seu Inbox · avisos, novidades e resumo · (lock) resumo só seu"; "chat" is pinned on top of both tabs (`chat_pinned`:
   the pin, the Inbox's own /api/me row's last line (`inbox_row`: a DM with chat once it has a line) and a bold title
-  while it is unread, no dot (#243); a click is the cube's) and the Inbox is not a DM row anywhere (`is_owner_only`:
+  while it is unread, no dot (#243); it is the DM rows' row, the same `inbox_item`, width, height and mark
+  (`conversation_signal`: its @, ask or unread number; web #1463, ConversationRow), with no gap under it; a click is
+  the cube's) and the Inbox is not a DM row anywhere (`is_owner_only`:
   `conversas`, `dm_tab`, the home's DMs; inbox.rs `Who` keeps it out of the DMs, so its threads stay threads); chat's
   lines in the Inbox carry "Aviso oficial" (a notice) or "só você vê"
   (the rest: the summary) beside the time, and a notice and a summary never share a header (main.rs `continues`); the
