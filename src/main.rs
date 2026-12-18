@@ -2829,6 +2829,17 @@ impl Pane {
         }
     }
 
+    /// What it is, the second line of its tab's tooltip (web SidePanelHeader `kind`).
+    fn kind(self) -> &'static str {
+        match self {
+            Pane::Doc => i18n::tr("Documento da sala"),
+            Pane::People => i18n::tr("Pessoas e agents da sala"),
+            Pane::Files => i18n::tr("Arquivos da sala"),
+            Pane::Apps => i18n::tr("Apps da sala"),
+            Pane::Reminders => i18n::tr("Lembretes da sala"),
+        }
+    }
+
     /// Its hit (probes): the same name on the card's row and on its tab.
     fn hit(self) -> &'static str {
         match self {
@@ -2907,8 +2918,8 @@ enum AfterClose {
     Keep,
     /// The one on screen closed: show its left neighbour (else the first left).
     Show(Pane),
-    /// The last chip closed: the panel stays open on the colored launcher (web #1370).
-    Launcher,
+    /// The last chip closed: the panel closes (the card beside the chat comes back).
+    Closed,
 }
 
 /// The side panel's three states (web #1370): closed (the floating card beside the chat), open on a tab, open with no
@@ -2941,7 +2952,7 @@ fn close_chip(chips: &mut Vec<Pane>, i: usize, open: Option<Pane>) -> AfterClose
     }
     let gone = chips.remove(i);
     if chips.is_empty() {
-        return AfterClose::Launcher;
+        return AfterClose::Closed;
     }
     if open != Some(gone) {
         return AfterClose::Keep;
@@ -2949,55 +2960,122 @@ fn close_chip(chips: &mut Vec<Pane>, i: usize, open: Option<Pane>) -> AfterClose
     AfterClose::Show(chips[i.saturating_sub(1).min(chips.len() - 1)])
 }
 
-/// A chip of an open pane (the mockups' `Doc ×`): h-8 rounded-lg, the name (14/500) and an icon-xs ×; the one on
-/// screen on `accent`, the others plain (accent on hover). (body clicked, × clicked, its rect).
-fn open_chip(ui: &mut egui::Ui, id: &str, label: &str, max: f32, width: Option<f32>, on: bool, p: &Palette) -> (bool, bool, egui::Rect) {
+/// One tab of the side panel column's header (web SidePanelHeader's chip).
+struct PanelTab<'a> {
+    /// Its probe name, for the ×'s id.
+    id: &'a str,
+    label: &'a str,
+    icon: Icon,
+    /// The Doc's "2/4" (web SidePanelItem `count`), after the name.
+    count: Option<&'a str>,
+    /// What it is: the tooltip's second line (web `kind`).
+    kind: &'a str,
+    /// The name's widest (its count included): a long file name never pushes the others out.
+    max: f32,
+    /// Its width when the row is crowded (`squeeze_chips`); never wider than it needs.
+    width: Option<f32>,
+    /// On screen.
+    on: bool,
+}
+
+/// A tab of the side panel column's header, as the web draws it (SidePanelHeader + shape.ts `HEADER_PANEL_TAB*`):
+/// h-8 rounded-lg with a 1 px border; `pl-2.5` the 14 px icon, `gap-1.5` the name (14/500, its count after it at
+/// 12 px muted), `pr-7` the ×'s slot. On screen: `bg-card`, `border-border`, `text-card-foreground`, the icon in
+/// `foreground`. The others: no fill and a clear border, muted; hover `accent` and the name in `foreground` (the icon
+/// stays muted). The × (IconButton icon-xs: a 24 px circle, 14 px glyph, `right-1`) shows on the tab on screen, on
+/// hover and on keyboard focus. A name that does not fit fades out over its last 12 px (its mask-image); squeezed
+/// (narrower than its name needs, `data-squeezed`) the right padding tightens to `pr-2.5` and, while the × shows, the
+/// name fades out under it. (body clicked, × clicked, its rect).
+fn open_chip(ui: &mut egui::Ui, tab: PanelTab<'_>, p: &Palette) -> (bool, bool, egui::Rect) {
     let c = ds::colors(ui.ctx());
-    let g = chip_label(ui, label, max, p.foreground);
-    let natural = chip_w(ui, label, max);
-    // web HEADER_PANEL_TAB: h-7; squeezed (narrower than its name needs, many tabs) its name fades out under the ×
-    let w = width.unwrap_or(natural).min(natural);
+    let title = chip_title(ui, tab.label, tab.count, p.muted_fg);
+    let need = CHIP_CHROME + title.size().x;
+    let natural = CHIP_CHROME + title.size().x.min(tab.max);
+    let w = tab.width.unwrap_or(natural).min(natural);
+    // web markSqueezed: `room + 1 < need`
+    let squeezed = w + 1.0 < need;
     let (rect, body) = ui.allocate_exact_size(vec2(w, CHIP_H), Sense::click());
-    // balanced: the ×'s glyph sits as far from the right edge as the name from the left (10)
     let x = chip_x(rect);
-    let close = ui.interact(x, ui.id().with(("open_chip_x", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let lit = on || body.hovered() || close.hovered();
-    if lit {
-        ui.painter().rect_filled(rect, radius::LG, c.accent);
+    let close = ui.interact(x, ui.id().with(("open_chip_x", tab.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = body.hovered() || close.hovered();
+    let focused = body.has_focus() || close.has_focus();
+    let show_x = tab.on || hovered || focused;
+    let fill = if tab.on {
+        c.card
+    } else if hovered {
+        c.accent
+    } else {
+        p.background
+    };
+    if tab.on || hovered {
+        ui.painter().rect_filled(rect, radius::LG, fill);
     }
-    let ink = if on || body.hovered() { p.foreground } else { p.muted_fg };
-    let text = egui::Rect::from_min_max(pos2(rect.left() + 10.0, rect.top()), pos2(x.left() - 2.0, rect.bottom()));
-    ui.painter().with_clip_rect(text.intersect(ui.clip_rect())).galley(pos2(text.left(), rect.center().y - g.size().y / 2.0), g, ink);
-    if w < natural {
-        fade_right(ui.painter(), egui::Rect::from_min_max(pos2(text.right() - 14.0, rect.top() + 1.0), pos2(text.right(), rect.bottom() - 1.0)), if lit { c.accent } else { p.background });
+    if tab.on {
+        ui.painter().rect_stroke(rect, radius::LG, Stroke::new(CHIP_BORDER, c.border), egui::StrokeKind::Inside);
     }
-    if close.hovered() {
-        ui.painter().rect_filled(x, radius::MD, c.background);
+    let ink = if tab.on {
+        c.card_foreground
+    } else if hovered {
+        p.foreground
+    } else {
+        p.muted_fg
+    };
+    let left = rect.left() + CHIP_BORDER + CHIP_PL;
+    let glyph = egui::Rect::from_min_size(pos2(left, rect.center().y - CHIP_ICON / 2.0), Vec2::splat(CHIP_ICON));
+    icons::paint(ui.painter(), glyph, tab.icon, CHIP_ICON, if tab.on { p.foreground } else { p.muted_fg });
+    let pr = if squeezed { CHIP_PL } else { CHIP_PR };
+    let span = egui::Rect::from_min_max(pos2(glyph.right() + CHIP_GAP, rect.top() + CHIP_BORDER), pos2(rect.right() - CHIP_BORDER - pr, rect.bottom() - CHIP_BORDER));
+    let title_w = title.size().x;
+    ui.painter().with_clip_rect(span.intersect(ui.clip_rect())).galley(pos2(span.left(), rect.center().y - title.size().y / 2.0), title, ink);
+    // the name's mask: under the × (`--tab-hover-mask`: clear from 26 to 14 pt before its end), else its own end
+    // when it overflows (`--tab-overflow-mask`: the last 12 pt)
+    if show_x && squeezed {
+        fade_right(ui.painter(), egui::Rect::from_min_max(pos2(span.right() - 26.0, span.top()), pos2(span.right() - 14.0, span.bottom())), fill);
+        ui.painter().rect_filled(egui::Rect::from_min_max(pos2(span.right() - 14.0, span.top()), span.max), 0.0, fill);
+    } else if title_w > span.width() + 0.5 {
+        fade_right(ui.painter(), egui::Rect::from_min_max(pos2(span.right() - 12.0, span.top()), span.max), fill);
     }
-    icons::paint(ui.painter(), x, Icon::X, 14.0, if close.hovered() { p.foreground } else { p.muted_fg });
+    if show_x {
+        if close.hovered() {
+            ui.painter().rect_filled(x, radius::FULL, c.accent);
+        }
+        icons::paint(ui.painter(), egui::Rect::from_center_size(x.center(), Vec2::splat(CHIP_ICON)), Icon::X, CHIP_ICON, if close.hovered() { p.foreground } else { p.muted_fg });
+    }
     // Tab reaches the chip and its ×: each shows where the keyboard is
     if body.has_focus() {
         ds::elevation::focus_ring(ui.painter(), rect, radius::LG, c.ring);
     }
     if close.has_focus() {
-        ds::elevation::focus_ring(ui.painter(), x, radius::MD, c.ring);
+        ds::elevation::focus_ring(ui.painter(), x, radius::FULL, c.ring);
     }
-    let close = close.ds_tooltip(i18n::tr("Fechar {pane}").replace("{pane}", label));
+    let close = close.ds_tooltip_side(i18n::tr("Fechar {pane}").replace("{pane}", tab.label), Side::Bottom, 0.0);
     let body = body.on_hover_cursor(egui::CursorIcon::PointingHand);
+    // only a tab not on screen explains itself, after a short rest (web: `delayDuration={400}`, `disabled={active}`)
+    let body = if tab.on { body } else { body.ds_tip(Tip::new(tab.label).meta(tab.kind).max_width(288.0).side(Side::Bottom, 0.0).delay(400)) };
     (body.clicked() && !close.clicked(), close.clicked(), rect)
 }
 
-/// The chips' height: the default button's, as every control of the bars (Rafael, msg 1530: 32 px).
+/// The chips' height: the default button's, as every control of the bars (Rafael, msg 1530: 32 px; web `h-8`).
 const CHIP_H: f32 = 32.0;
 /// A tab's narrowest width (web sidePanel TAB_MIN_WIDTH); the open one never shrinks.
 const CHIP_MIN: f32 = 80.0;
-/// A tab's widest (web `max-w-40`) and so its name's widest: its padding, the gap and the × take the rest.
+/// A tab's widest (web `max-w-40`).
 const CHIP_MAX: f32 = 160.0;
-const CHIP_LABEL_MAX: f32 = CHIP_MAX - 10.0 - 4.0 - 27.0;
+/// The tab's border (web `border`), its left padding (`pl-2.5`), icon (14), the gap after it (`gap-1.5`) and the
+/// right padding that holds the × (`pr-7`).
+const CHIP_BORDER: f32 = 1.0;
+const CHIP_PL: f32 = 10.0;
+const CHIP_ICON: f32 = 14.0;
+const CHIP_GAP: f32 = 6.0;
+const CHIP_PR: f32 = 28.0;
+/// Everything but the name (web sidePanel `TAB_ROOMY_EXTRA`: 14 + 6 + 10 + 28 + 2).
+const CHIP_CHROME: f32 = 2.0 * CHIP_BORDER + CHIP_PL + CHIP_ICON + CHIP_GAP + CHIP_PR;
+/// A name's widest in a tab of `CHIP_MAX`.
+const CHIP_LABEL_MAX: f32 = CHIP_MAX - CHIP_CHROME;
 
-/// A chip's × target: 24 square, its 14 pt glyph 10 from the chip's right edge.
+/// A chip's × target (web `absolute inset-y-0 right-1 size-6`, inside the 1 px border): 24 square, 5 from the right edge.
 fn chip_x(rect: egui::Rect) -> egui::Rect {
-    egui::Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y), Vec2::splat(24.0))
+    egui::Rect::from_center_size(pos2(rect.right() - CHIP_BORDER - 4.0 - 12.0, rect.center().y), Vec2::splat(24.0))
 }
 
 /// A fade from clear to `ink` across `rect`, left to right: a name that goes on under it fades out (web mask-image).
@@ -3034,16 +3112,22 @@ fn squeeze_chips(natural: &[f32], on: Option<usize>, room: f32) -> Vec<f32> {
     out
 }
 
-/// A chip's name, cut at `max` pt (140 for a pane; a long file name never pushes the others out).
-fn chip_label(ui: &egui::Ui, label: &str, max: f32, ink: Color32) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), ds::body(ds::weight::MEDIUM), ink);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(max);
+/// A tab's title, whole (the web masks it, it never cuts it with …): the name at 14/500 in the painter's ink, then
+/// its count (`ml-1 text-xs text-muted-foreground`).
+fn chip_title(ui: &egui::Ui, label: &str, count: Option<&str>, muted: Color32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(label, 0.0, egui::TextFormat::simple(ds::body(ds::weight::MEDIUM), Color32::PLACEHOLDER));
+    if let Some(n) = count {
+        job.append(n, 4.0, egui::TextFormat { valign: Align::Center, ..egui::TextFormat::simple(ds::meta(), muted) });
+    }
+    job.wrap.max_rows = 1;
+    job.break_on_newline = false;
     ui.painter().layout_job(job)
 }
 
-/// A chip's width: its name, the gap and its ×.
-fn chip_w(ui: &egui::Ui, label: &str, max: f32) -> f32 {
-    10.0 + chip_label(ui, label, max, Color32::WHITE).size().x + 4.0 + 27.0
+/// A tab's width with room: its chrome and its title, the title no wider than `max`.
+fn chip_w(ui: &egui::Ui, label: &str, count: Option<&str>, max: f32) -> f32 {
+    CHIP_CHROME + chip_title(ui, label, count, Color32::WHITE).size().x.min(max)
 }
 
 /// The chips that fit in `room` (pt), in order, the one on screen always among them; the rest go to ⌄ (web
@@ -3098,9 +3182,11 @@ fn back_crumb(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(i18n::tr("Voltar para o chat"))
 }
 
-/// The room side card's width (the card and its 12 pt margin), and the chat it must leave: under that the card
-/// folds into the top bar's panel button.
-const SIDE_CARD_W: f32 = 184.0;
+/// The room side card's room: the card (web RoomLayoutFrame `w-60`) and its right margin (`mr-6`); under `CHAT_MIN`
+/// of chat beside it the card folds into the top bar's panel button.
+const SIDE_CARD_W: f32 = SIDE_CARD + SIDE_CARD_MARGIN;
+const SIDE_CARD: f32 = 240.0;
+const SIDE_CARD_MARGIN: f32 = 24.0;
 
 /// The top bar's one panel button (layout-right, the bar's 32 px ghost IconButton): opens or closes the side panel;
 /// its tooltip names the keys (⌥⌘B, Ctrl+Alt+B).
@@ -3110,6 +3196,7 @@ fn panel_toggle(ui: &mut egui::Ui, open: bool, p: &Palette) -> egui::Response {
     ui.add(
         ds::button::Button::icon(Icon::LayoutRight, label)
             .size(ds::button::Size::Icon)
+            .glyph(18.0)
             .tip(Tip::new(label).keys(keys))
             .color(p.muted_fg)
             .hover(p.accent, p.foreground),
@@ -4011,6 +4098,19 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::R
 /// default 32 px button, one variant and one ink (muted, `accent` with `foreground` on hover).
 fn bar_icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::Response {
     ui.add(ds::button::Button::icon(icon, tip).size(ds::button::Size::Icon).color(p.muted_fg).hover(p.accent, p.foreground))
+}
+
+/// The side panel header's IconButtons (web SidePanelHeader: ⌄, +, expand; `size="icon"`, `<Icon size={18}>`, the
+/// tooltip below): the bar's button with the web's 18 px glyph.
+fn header_icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::Response {
+    ui.add(
+        ds::button::Button::icon(icon, tip)
+            .size(ds::button::Size::Icon)
+            .glyph(18.0)
+            .tooltip_side(Side::Bottom, 0.0)
+            .color(p.muted_fg)
+            .hover(p.accent, p.foreground),
+    )
 }
 
 /// The top bar's ◧: the bar's IconButton (32, ghost), its glyph at 60 % of the muted ink until hovered (quiet chrome); the
@@ -6454,34 +6554,51 @@ impl App {
         }
         let items = Pane::available(self.pane_set());
         let count = self.doc_count();
-        // one pane per row, stacked, each with a small tinted tile (Valls, web SidePanelLauncher: h-10 rows, size-7 tiles
-        // with a 16 px icon)
+        // web SidePanelCard: `flex flex-col gap-0.5 rounded-xl border border-border bg-background p-2`, `mt-4 mr-6
+        // w-60` (RoomLayoutFrame); the heading `px-2 pt-1.5 pb-2 text-xs text-muted-foreground`; one Button
+        // `variant="menu"` per pane: `h-10 gap-2.5 px-2`, 14/400 in `foreground`, the hover `accent` on the button's
+        // pill radius; its tile `size-7 rounded-md` in the pane's tint at 15 % with a 16 px icon; a count `text-xs`
+        // muted at its right
+        const PAD: f32 = 8.0;
+        const GAP: f32 = 2.0;
+        const HEAD: f32 = 6.0 + 16.0 + 8.0;
         const ROW: f32 = 40.0;
         const TILE: f32 = 28.0;
-        const HEAD: f32 = 26.0;
-        let card = egui::Rect::from_min_size(pos2(rest.max.x - SIDE_CARD_W, rest.min.y + 12.0), vec2(SIDE_CARD_W - 12.0, 12.0 + HEAD + ROW * items.len() as f32));
-        ui.painter().rect(card, radius::LG, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-        // a small muted heading (the mockup's "Abrir nesta sala"; "Abrir nesta conversa" in a DM or a group)
-        ui.painter().text(pos2(card.left() + 14.0, card.top() + 6.0 + HEAD / 2.0), egui::Align2::LEFT_CENTER, i18n::tr(self.pane_set().heading()), ds::meta(), p.muted_fg);
+        let n = items.len() as f32;
+        let height = 2.0 + 2.0 * PAD + HEAD + n * (GAP + ROW);
+        let card = egui::Rect::from_min_size(pos2(rest.max.x - SIDE_CARD_MARGIN - SIDE_CARD, rest.min.y + 16.0), vec2(SIDE_CARD, height));
+        ui.painter().rect(card, radius::XL, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+        let inner = card.shrink(1.0 + PAD);
+        // the heading ("Abrir nesta sala"; "Abrir nesta conversa" in a DM or a group)
+        ui.painter().text(pos2(inner.left() + 8.0, inner.top() + 6.0 + 8.0), egui::Align2::LEFT_CENTER, i18n::tr(self.pane_set().heading()), ds::meta(), p.muted_fg);
         self.hits.insert("side_card".into(), card);
         let mut picked = None;
         for (i, pane) in items.iter().enumerate() {
-            let row = egui::Rect::from_min_size(pos2(card.left() + 6.0, card.top() + 6.0 + HEAD + ROW * i as f32), vec2(card.width() - 12.0, ROW));
+            let row = egui::Rect::from_min_size(pos2(inner.left(), inner.top() + HEAD + GAP + (ROW + GAP) * i as f32), vec2(inner.width(), ROW));
             let r = ui.interact(row, ui.id().with(("side_card", pane.hit())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if r.hovered() {
-                ui.painter().rect_filled(row, radius::MD, p.accent);
+                ui.painter().rect_filled(row, radius::BUTTON, p.accent);
             }
             if r.has_focus() {
-                ds::elevation::focus_ring(ui.painter(), row, radius::MD, ds::colors(ui.ctx()).ring);
+                ds::elevation::focus_ring(ui.painter(), row, radius::BUTTON, ds::colors(ui.ctx()).ring);
             }
             let tint = pane.tint();
-            let tile = egui::Rect::from_min_size(pos2(row.left() + 6.0, row.center().y - TILE / 2.0), Vec2::splat(TILE));
+            let tile = egui::Rect::from_min_size(pos2(row.left() + 8.0, row.center().y - TILE / 2.0), Vec2::splat(TILE));
             ui.painter().rect_filled(tile, radius::MD, tint.gamma_multiply(0.15));
             icons::paint(ui.painter(), egui::Rect::from_center_size(tile.center(), Vec2::splat(16.0)), pane.icon(), 16.0, tint);
-            ui.painter().text(pos2(tile.right() + 10.0, row.center().y), egui::Align2::LEFT_CENTER, pane.label(), ds::body(ds::weight::MEDIUM), p.foreground);
-            if let (Pane::Doc, Some(n)) = (pane, &count) {
-                ui.painter().text(pos2(row.right() - 8.0, row.center().y), egui::Align2::RIGHT_CENTER, n, ds::meta(), p.muted_fg);
-            }
+            let count_w = match (pane, &count) {
+                (Pane::Doc, Some(n)) => {
+                    let g = ui.painter().layout_no_wrap(n.clone(), ds::meta(), p.muted_fg);
+                    let w = g.size().x;
+                    ui.painter().galley(pos2(row.right() - 8.0 - w, row.center().y - g.size().y / 2.0), g, p.muted_fg);
+                    w + 10.0
+                }
+                _ => 0.0,
+            };
+            let mut job = egui::text::LayoutJob::simple_singleline(pane.label().to_string(), ds::body(ds::weight::REGULAR), p.foreground);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(row.right() - 8.0 - count_w - (tile.right() + 10.0));
+            let g = ui.painter().layout_job(job);
+            ui.painter().galley(pos2(tile.right() + 10.0, row.center().y - g.size().y / 2.0), g, p.foreground);
             self.hits.insert(pane.hit().into(), row);
             if r.clicked() {
                 picked = Some(*pane);
@@ -6559,7 +6676,8 @@ impl App {
         ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         window_drag(ui, head, "column_drag");
         self.hits.insert("column_header".into(), head);
-        let inner = egui::Rect::from_min_max(pos2(head.left() + 12.0, head.top()), pos2(head.right() - 13.0, head.bottom()));
+        // web: `pr-3 pl-2`, `gap-1` between its parts
+        let inner = egui::Rect::from_min_max(pos2(head.left() + 8.0, head.top()), pos2(head.right() - 12.0, head.bottom()));
         // the right side first: ◫, then ⤢ (only for the doc; a file and an app have their own)
         let mut right = ui.new_child(egui::UiBuilder::new().id_salt("column_right").max_rect(inner).layout(Layout::right_to_left(Align::Center)));
         right.spacing_mut().item_spacing.x = 4.0;
@@ -6577,7 +6695,7 @@ impl App {
         if !launcher && (doc_open || file_open || (self.nav.side.is_none() && self.app.is_some())) {
             let big = if doc_open { self.doc.expanded } else { self.nav.full };
             let (icon, tip) = if big { (Icon::Shrink, i18n::tr("Sair da tela cheia")) } else { (Icon::Expand, i18n::tr("Expandir")) };
-            let e = bar_icon_button(&mut right, icon, p, tip);
+            let e = header_icon_button(&mut right, icon, p, tip);
             let hit = if doc_open { "doc_expand" } else if file_open { "viewer_full" } else { "app_full" };
             self.hits.insert(hit.into(), e.rect);
             if e.clicked() {
@@ -6589,7 +6707,7 @@ impl App {
             }
         }
         let used = inner.right() - right.min_rect().left();
-        let chips_rect = egui::Rect::from_min_max(inner.min, pos2(inner.right() - used - 8.0, inner.bottom()));
+        let chips_rect = egui::Rect::from_min_max(inner.min, pos2(inner.right() - used - 4.0, inner.bottom()));
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("column_chips").max_rect(chips_rect).layout(Layout::left_to_right(Align::Center)));
         ui.set_clip_rect(chips_rect.intersect(head));
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -6631,9 +6749,12 @@ impl App {
             _ => None,
         };
         // the file's chip keeps its × in a narrow column: its name gives way first (room for ⌄ and + kept)
-        let file_max = (ui.available_width() - 42.0 - 4.0 - if more.is_empty() { 0.0 } else { 36.0 } - if chips.is_empty() { 0.0 } else { 36.0 }).clamp(24.0, 140.0);
-        let fixed = file_name.as_deref().map_or(0.0, |n| chip_w(ui, n, file_max) + 4.0) + if more.is_empty() { 0.0 } else { 36.0 };
-        let natural: Vec<f32> = chips.iter().map(|c| chip_w(ui, c.label(), CHIP_LABEL_MAX)).collect();
+        let file_max = (ui.available_width() - CHIP_CHROME - 4.0 - if more.is_empty() { 0.0 } else { 36.0 } - if chips.is_empty() { 0.0 } else { 36.0 }).clamp(24.0, CHIP_LABEL_MAX);
+        let fixed = file_name.as_deref().map_or(0.0, |n| chip_w(ui, n, None, file_max) + 4.0) + if more.is_empty() { 0.0 } else { 36.0 };
+        // the Doc's tasks after its name (web SidePanelItem `count`)
+        let doc_count = self.doc_count();
+        let count_of = |c: Pane| if c == Pane::Doc { doc_count.as_deref() } else { None };
+        let natural: Vec<f32> = chips.iter().map(|c| chip_w(ui, c.label(), count_of(*c), CHIP_LABEL_MAX)).collect();
         let on_at = chips.iter().position(|c| Some(*c) == on);
         // what goes to ⌄ is decided at the tabs' narrowest (web splitTabs), then the shown ones shrink to fit
         let narrowest: Vec<f32> = natural.iter().enumerate().map(|(i, w)| if Some(i) == on_at { *w } else { w.min(CHIP_MIN) }).collect();
@@ -6649,7 +6770,8 @@ impl App {
         let mut closed = None;
         for (k, &i) in shown.iter().enumerate() {
             let c = &chips[i];
-            let (body, x, rect) = open_chip(ui, c.hit(), c.label(), CHIP_LABEL_MAX, Some(squeezed[k]), on == Some(*c), p);
+            let tab = PanelTab { id: c.hit(), label: c.label(), icon: c.icon(), count: count_of(*c), kind: c.kind(), max: CHIP_LABEL_MAX, width: Some(squeezed[k]), on: on == Some(*c) };
+            let (body, x, rect) = open_chip(ui, tab, p);
             self.hits.insert(c.hit().into(), rect);
             self.hits.insert(format!("{}_close", c.hit()), chip_x(rect));
             if body {
@@ -6660,7 +6782,7 @@ impl App {
             }
         }
         if !hidden.is_empty() {
-            let fold = bar_icon_button(ui, Icon::ChevronDown, p, i18n::tr("Mais abas"));
+            let fold = header_icon_button(ui, Icon::ChevronDown, p, i18n::tr("Mais abas"));
             self.hits.insert("panel_more".into(), fold.rect);
             ds::menu::Dropdown::new(&fold).width(200.0).show(|menu| {
                 for &i in &hidden {
@@ -6676,13 +6798,14 @@ impl App {
         // a file open beside the chat is a chip too, on screen, its × closes it (back to the chip on its left)
         let mut file_closed = false;
         if let Some(name) = &file_name {
-            let (_, x, rect) = open_chip(ui, "file", name, file_max, None, true, p);
+            let tab = PanelTab { id: "file", label: name, icon: Icon::FileText, count: None, kind: i18n::tr("Arquivo ao lado do chat"), max: file_max, width: None, on: true };
+            let (_, x, rect) = open_chip(ui, tab, p);
             self.hits.insert("file_chip".into(), rect);
             self.hits.insert("viewer_close".into(), chip_x(rect));
             file_closed = x;
         }
         if !more.is_empty() {
-            let plus = bar_icon_button(ui, Icon::Plus, p, i18n::tr("Adicionar painel"));
+            let plus = header_icon_button(ui, Icon::Plus, p, i18n::tr("Adicionar aba"));
             self.hits.insert("panel_add".into(), plus.rect);
             // DECO_PANEL_ADD=1 holds it open (screenshots)
             let held = std::env::var("DECO_PANEL_ADD").is_ok_and(|v| v == "1");
@@ -6701,10 +6824,10 @@ impl App {
             match chips.last().copied() {
                 Some(t) => self.open_pane(t),
                 None => {
-                    // the file is gone too: the next ◫ must not bring it back; the panel shows the launcher
+                    // the file was the last tab: the panel closes, and the next ◫ must not bring it back
                     self.nav.side = None;
                     self.show_doc = false;
-                    self.launcher = true;
+                    self.launcher = false;
                 }
             }
         } else if let Some(i) = closed {
@@ -6714,10 +6837,10 @@ impl App {
             match after {
                 AfterClose::Keep => {}
                 AfterClose::Show(next) => self.open_pane(next),
-                AfterClose::Launcher => {
-                    // the launcher, centered in the column; a pick there opens its pane as the one tab
+                AfterClose::Closed => {
+                    // the last tab's ×: the panel closes, the card beside the chat comes back (Valls, Dec 18)
                     self.show_doc = false;
-                    self.launcher = true;
+                    self.launcher = false;
                     self.nav.side = resting_side(None, self.resting_people && !self.in_conversation());
                 }
             }
