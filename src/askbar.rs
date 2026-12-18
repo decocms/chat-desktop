@@ -925,7 +925,7 @@ impl App {
         self.hits.insert(format!("ask_line_{id}"), r);
     }
 
-    /// Your "Aprovar sempre" rules in this room, under your agents in Equipe (web AgentsPane `data-approve-rules`): what
+    /// Your "Aprovar sempre" rules in this room, under your agents in Equipe's "Seus agents" (people.rs `team_agents`; web AgentsPane `data-approve-rules`): what
     /// each approves, how often, and × to remove it. Nothing from a server without rules.
     pub(crate) fn approve_rules(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let Some(rules) = self.room.as_ref().and_then(|r| r.live.as_ref()).and_then(|l| l.approve_rules.as_ref()) else { return };
