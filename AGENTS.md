@@ -792,10 +792,15 @@ In this repo:
   Not live: loaded matches only. A room's words come from its sidebar inbox's field (it still filters the threads): two
   letters open the same Search pane; closing the field ends the search and gives the pane back. Divergences: the
   person list has no search field and no faces (ds::menu rows); the web's desktop room lists the message hits inline
-  under the threads, the desktop beside the chat (chat-ux room-shell.room-search). The Inbox's scope searches the open
-  room (the Inbox's room, or the thread's own room beside a thread the Inbox opened) in the Search pane; the web shows
-  the Inbox room's threads and messages inline in the sidebar (room-sidebar/InboxSearchResults), scoped to the Inbox
-  room even beside an opened thread. `bench/dm-search.sh [light|dark]`
+  under the threads, the desktop beside the chat (chat-ux room-shell.room-search). The Inbox's scope (web #1429,
+  room-sidebar/InboxSearchResults; `inbox_search_results`) searches the Inbox room, even beside a thread it opened, and
+  draws in the sidebar in place of the list, no Search pane: THREADS (titles, newest first), MENSAGENS in the web's
+  compact row (`inbox_hit_row`: a muted tile with message-circle, "author: text" on one line with its time, "mensagem
+  em <thread>"), words marked warning/20; while the first page is asked with nothing to show, three rows of the Inbox
+  skeleton (`skeleton::inbox_rows`, web InboxSkeleton); a failed ask (`Search::failure`, the first page or Mostrar mais)
+  shows "Não foi possível buscar no histórico." and an outline "Tentar de novo" (`Search::retry`) in place of Mostrar
+  mais. Screenshot states `smart-search`, `smart-search-loading` (the mock holds q=demora) and `smart-search-error`
+  (q=falhou answers 500). The Search pane has no error row yet. `bench/dm-search.sh [light|dark]`
   (session-mock.py `groups` answers the search): shots of the bar, results, Mostrar mais, the people list, a person,
   nothing found, a jump and Esc; the searches checked in the mock's log (its `wait:60` after typing can beat the 300 ms
   debounce on a fast, idle machine). `bench/room-search.sh [light|dark]`: a room's search (results, the people list, a
@@ -813,7 +818,9 @@ In this repo:
   ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill, 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
   (no search field: search lives in the sidebar's top bar, web decocms/chat#1414) the browser tab (while the agent browser is open), the call and a file's chip. No row
   of pane buttons (Rafael, Dec 2026; web counterpart decocms/chat feat/room-side-panel). While the side panel is open
-  the bar ends at its column's left border; while it is closed ◫ (layout-right, hit `doc_toggle`, "Abrir painel", ⌥⌘B
+  the bar ends at its column's left border (the column fades and moves 24 px, web #1435; the chat changes its width
+  once per toggle: `DECO_PROBE=doc_toggle_resizes_once` shuts it with ✕ and opens it with ⌥⌘B, samples the chat's width
+  on every frame and wants two changes, as web screens.ts --dock-video); while it is closed ◫ (layout-right, hit `doc_toggle`, "Abrir painel", ⌥⌘B
   in its tooltip) is at the bar's end only where the card can't show (`card_fits`: a narrow room; web #1442, where a
   call beside the chat keeps it too, which the desktop has not). Where the card shows, the card opens the panel.
 - Room side panel (main.rs `side_card`, `column_header`, `Pane`, `PaneSet`, `pane_chips`, `close_chip`, `open_chip`):

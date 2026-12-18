@@ -59,6 +59,27 @@ pub fn threads(painter: &Painter, l: f32, r: f32, top: f32, c: Color32) {
     }
 }
 
+/// One Inbox row's height in its skeleton (py-2.5 around a 20 px title line, 2 px, an 18 px preview line).
+pub const INBOX_ROW: f32 = 60.0;
+
+/// The Inbox list's rows while it loads (web InboxSkeleton): a 32 px face, the title bar (h-3, staggered widths) with
+/// the time's (h-2.5 w-7) at the end, then the preview's bar (h-2.5); px-3, no dividers. `l`..`r` is the list's span.
+pub fn inbox_rows(painter: &Painter, l: f32, r: f32, top: f32, rows: usize, c: Color32) {
+    const TITLE: [f32; 8] = [0.75, 0.5, 2.0 / 3.0, 0.6, 0.8, 0.4, 0.5, 0.75];
+    const PREVIEW: [f32; 8] = [11.0 / 12.0, 0.75, 0.8, 2.0 / 3.0, 5.0 / 6.0, 0.6, 0.75, 0.8];
+    for i in 0..rows {
+        let y = top + INBOX_ROW * i as f32 + 10.0;
+        painter.circle_filled(pos2(l + 12.0 + 16.0, y + 16.0), 16.0, c);
+        let x = l + 12.0 + 32.0 + 10.0;
+        let span = (r - 12.0 - x).max(0.0);
+        // the title line (h-5): the title's bar, the time's at the end (ml-auto, gap-1.5)
+        bar(painter, r - 12.0 - 28.0, y + 10.0 - 5.0, 28.0, 10.0, c);
+        bar(painter, x, y + 10.0 - 6.0, (span * TITLE[i % 8]).min(span - 28.0 - 6.0).max(0.0), 12.0, c);
+        // the preview line (h-[18px])
+        bar(painter, x, y + 20.0 + 2.0 + 9.0 - 5.0, span * PREVIEW[i % 8], 10.0, c);
+    }
+}
+
 /// The doc pane: a heading and three lines.
 pub fn doc(painter: &Painter, area: Rect, c: Color32) {
     let (x, w) = (area.left() + 16.0, area.width() - 32.0);

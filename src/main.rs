@@ -5212,6 +5212,11 @@ impl App {
             }
             return;
         }
+        if p.name == "doc_toggle_resizes_once"
+            && let Some(r) = self.hits.get("chat_panel")
+        {
+            p.seen.push(r.width().round());
+        }
         if p.left > 0 {
             return;
         }
@@ -5225,6 +5230,14 @@ impl App {
                 format!("doc {} → {} after close/reopen (shown: {})", p.before, self.doc_w, self.show_doc),
             ),
             "doc_toggle_button" => (!self.show_doc, format!("doc shown: {}", self.show_doc)),
+            // web #1435 (screens.ts --dock-video): the chat column changes its width once per toggle, not on each frame
+            // of the column's motion. Two toggles: two changes.
+            "doc_toggle_resizes_once" => {
+                let mut widths: Vec<f32> = p.seen.clone();
+                widths.dedup();
+                let changes = widths.len().saturating_sub(1);
+                (changes == 2, format!("chat widths {} ({changes} changes over 2 toggles)", widths.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(" → ")))
+            }
             // closed: the panel is gone (no `sidebar` hit) and the ◧ that opens it again is still in the bar
             "sidebar_shortcut" | "sidebar_toggle_button" => (
                 !self.sidebar_open && !self.hits.contains_key("sidebar") && self.hits.contains_key("sidebar_toggle"),

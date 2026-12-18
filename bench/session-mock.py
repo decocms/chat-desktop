@@ -469,6 +469,13 @@ class H(BaseHTTPRequestHandler):
         if mode == "smart" and self.path.startswith("/api/inbox/threads"):
             return self.send(200, {"threads": SMART_THREADS, "next": None})
         if mode == "smart" and self.path.startswith(f"/api/books/{SMART_ID}/search"):
+            # "demora" never comes back in time (the skeleton), "falhou" fails (the error with Tentar de novo)
+            if "q=demora" in self.path:
+                log(f"SEARCH {SMART_ID} q=demora (held)")
+                time.sleep(90)
+            if "q=falhou" in self.path:
+                log(f"SEARCH {SMART_ID} q=falhou -> 500")
+                return self.send(500, {"error": "search failed"})
             return self.send(200, smart_search(self.path))
         if mode == "smart" and self.path.startswith("/api/me"):
             return self.send(200, SMART_ME)
