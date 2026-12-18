@@ -489,7 +489,7 @@ In this repo:
   The server copies the chat channel's notices (`ch` + 20 hex) into the Inbox as `ai` lines with `client_id`
   `chat-notice-<id>`. Here: the top bar is chat's picture (assets/chat-avatar.png, the same file as #228), "chat" and
   "Seu Inbox · avisos, novidades e resumo · (lock) resumo só seu"; "chat" is pinned on top of both tabs (`chat_pinned`:
-  the pin, the channel's /api/me row's last line and a red dot while it is unread; a click is the cube's) and the channel
+  the pin, the channel's /api/me row's last line and a bold title while it is unread, no dot (#243); a click is the cube's) and the channel
   is not a row of Pra você or DMs (`conversas`, `dm_tab`); the Inbox open marks the channel read (`chat_read_tick`,
   `POST /api/books/<ch…>/read`); chat's lines in the Inbox carry "Aviso oficial" (a copied notice) or "só você vê"
   (the rest: the summary) beside the time, and a notice and a summary never share a header (main.rs `continues`); the

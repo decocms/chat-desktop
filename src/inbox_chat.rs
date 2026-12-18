@@ -188,7 +188,8 @@ impl App {
             muted: false,
             done: false,
             preview: Some((None, pin.line.as_str())),
-            signal: if pin.fresh { Signal::Dot } else { Signal::None },
+            // a fresh notice is the bold title only: no dot without a number (main's #243, as the web)
+            signal: Signal::None,
             count: crate::Count::None,
             selected,
             action: false,
