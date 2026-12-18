@@ -880,6 +880,7 @@ const TABLE: &[(&str, &str)] = &[
     // doc pane (web/features/documents)
     ("Editar", "Edit"),
     ("Expandir", "Expand"),
+    ("Tabela", "Table"),
     ("Sair da tela cheia", "Exit full screen"),
     ("Voltar para o chat", "Back to the chat"),
     ("Mais abas", "More tabs"),

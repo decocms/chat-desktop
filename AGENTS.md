@@ -1049,7 +1049,8 @@ In this repo:
   (`ds::badge`, 11); glyphs drawn inside an icon or tile (the agent's mark, ✻); the DS tooltip (`text::XS`, as the
   web's); the sidebar's filter chips "Pra você" / "Todas" (13, Rafael's call); the Inbox briefing's title
   (32/40 medium) and summary (17/28), the web's HomeBriefing `text-[2rem]` / `text-[17px]` (Pamela's v2: the
-  briefing is read as a headline), and its key hints' kbd (11). A new exception goes into this list with its reason.
+  briefing is read as a headline), and its key hints' kbd (11); a card's Stat number (22/28, the web's CardStat: the
+  tile exists to show that number). A new exception goes into this list with its reason.
   The chat's rows follow the web's rules (`web/features/chat/model.ts`, `Message.svelte`): `src/rows.rs` (pure) says which
   row is lit (purple: it mentions you; orange: an `m<id>` wait of /api/me; neither once you reacted to it or wrote later in
   its thread; `@room` or a reply alone lights nothing), what a quote shows and a thread card's small line;
@@ -1068,7 +1069,8 @@ In this repo:
   circle, 150 ms colour, −1 px press, 40 % disabled, keyboard focus ring), `ds::menu` (`Dropdown::new(&trigger)`,
   `ContextMenu::new(&resp)`, `Menu::new(id, anchor)` when the caller holds the open state; `MenuUi::item(Item::new(..)
   .icon().shortcut().destructive().checked().current())`, `separator`, `label`, `submenu`; ↑/↓/Enter/Esc/→/←),
-  `ds::popover::Popover` (default and glass), `ds::input::Input` (`Input::new`, `Input::area` = Textarea, `input::label`)
+  `ds::popover::Popover` (default and glass), `ds::input::Input` (`Input::new`, `Input::area` = Textarea, `input::label`),
+  `ds::select::select` and `ds::switch::switch` (the web's Select and Switch, with its label)
   and `ds::dialog::Dialog` (overlay `scrim`, glass card over `blur.rs`, title/description, ✕, `.alert()`,
   `dialog::footer`; a question's buttons are `dialog::confirm_footer`: Cancelar takes the focus, so Enter cancels and Tab
   reaches the action; never listen to Enter for a destructive one). Menus, popovers and dialogs share `ds::float` (placement, flip, shift) and `ds::motion` (curves,
@@ -1249,7 +1251,8 @@ In this repo:
   knows only the agent id), and a headed Chrome renders no frames for a tab behind another or a minimized window (the
   pane keeps the last frame). The auto open/close is checked by hand (screenshots), not by a probe. Windows and Linux
   build it but nobody ran it there.
-- Message cards: no "Abrir em tela cheia" for tables, no `#m<id>` scroll-to-message.
+- Message cards: no `#m<id>` scroll-to-message.
+- A video in a message is a file card (it opens in the system's player); the web plays it in place.
   The web collapses "🚀 No ar" deploy cards into a quiet line; the desktop draws them as cards.
 - Windows and Linux (what works: rooms, live, posting, cards, native apps, the tray with its core, close-to-tray,
   `--menu-bar`; verified by CI builds/tests, packaging, and on Linux one Xvfb frame; the GUI was never run by hand there):

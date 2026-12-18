@@ -564,10 +564,9 @@ fn review_ui(ui: &mut egui::Ui, bar: &Bar, open: &[Ask], hits: &mut Hits, p: &Pa
 }
 
 /// The request on screen (web ComposerAsk: COMPOSER_BOX p-3 gap-3); what the person did on it. `keys`: nothing else has
-/// the keyboard.
-fn bar_ui(ui: &mut egui::Ui, bar: &mut Bar, open: &[Ask], keys: bool, hits: &mut Hits, p: &Palette) -> Option<Did> {
+/// the keyboard. `now`: the guard's clock.
+fn bar_ui(ui: &mut egui::Ui, bar: &mut Bar, open: &[Ask], keys: bool, now: Instant, hits: &mut Hits, p: &Palette) -> Option<Did> {
     let ctx = ui.ctx().clone();
-    let now = Instant::now();
     bar.keep(open);
     let alone = (open.len() == 1).then(|| open[0].id);
     let pass = ctx.cumulative_pass_nr();
@@ -733,7 +732,7 @@ impl App {
         let did = egui::Panel::bottom("composer_ask")
             .frame(Frame::new().fill(p.background).inner_margin(margin))
             .show_separator_line(false)
-            .show(ui, |ui| bar_ui(ui, &mut bar, &open, keys, &mut self.hits, p))
+            .show(ui, |ui| bar_ui(ui, &mut bar, &open, keys, Instant::now(), &mut self.hits, p))
             .inner;
         let effect = did.and_then(|d| bar.apply(&open, d));
         self.asks.bars.insert(scope.clone(), bar);

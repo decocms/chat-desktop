@@ -491,6 +491,7 @@ impl App {
         self.palette(ctx, p);
         self.forward_picker(ctx, p);
         self.dialogs(ctx, p);
+        crate::native_app::full_table(ctx, p);
         self.invite_dialog(ctx, p);
         self.relogin_dialog(ctx, p);
         self.smart_agents_modal(ctx, p);
@@ -2005,7 +2006,7 @@ impl App {
         }
     }
 
-    /// An image inline (min 220, max 320 wide, max 260 high, cover from the top, rounded-control, 1 px border; a click
+    /// An image inline (`image_box`, cover from the top, rounded-control, 1 px border; a click
     /// opens it full screen). False until it decoded (the card stands in, as it does for an image it can't).
     fn image_preview(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) -> bool {
         let id = f["id"].as_str().unwrap_or("").to_string();
@@ -2015,10 +2016,9 @@ impl App {
         self.want_file(f);
         let Some(FileData::Image(t)) = self.nav.files.get(&id) else { return false };
         let s = t.size_vec2();
-        let w = s.x.clamp(220.0, 320.0).min(ui.available_width());
-        let full = s.y * w / s.x;
-        let h = full.min(260.0);
-        let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+        let (box_, full) = image_box(s, ui.available_width());
+        let h = box_.y;
+        let (r, resp) = ui.allocate_exact_size(box_, Sense::click());
         let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, h / full));
         egui::Image::from_texture((t.id(), s)).uv(uv).corner_radius(radius::CONTROL).paint_at(ui, r);
         ui.painter().rect_stroke(r, radius::CONTROL, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
@@ -2892,6 +2892,16 @@ struct FilterMenu {
     /// Open this frame (as it closes too): its keys are not the list's.
     open: bool,
     picked: Option<inbox::Filter>,
+}
+
+/// An image's box under a message, and how tall the whole picture is at that width (the box cuts it at the bottom).
+/// Attachments.svelte (`min-w-[220px] max-w-[320px]`, `max-h-[260px] min-w-full object-cover object-top`): scaled
+/// down to fit 320 × 260, never up, then at least 220 wide. So a tall picture is 220 × 260, not 320 × 260.
+fn image_box(size: egui::Vec2, avail: f32) -> (egui::Vec2, f32) {
+    let fit = (320.0 / size.x).min(260.0 / size.y).min(1.0);
+    let w = (size.x * fit).max(220.0).min(avail);
+    let full = size.y * w / size.x;
+    (vec2(w, full.min(260.0)), full)
 }
 
 /// The Inbox's filter: one button with the current option and a chevron, its left middle at `at`; it opens the DS
