@@ -1,16 +1,14 @@
-//! The search of a DM or a group conversation, as the web's (web/features/chat/roomSearch.ts, RoomSearchField.svelte,
-//! RoomSearch.svelte; decocms/chat RoomHeader: "a DM (no inbox) keeps it here, at the bar's end"): a field at the end
-//! of the conversation's top bar ("Buscar na conversa"; w-44, w-60 while focused, w-64 with a person) with a people
-//! filter (user-01: "Filtrar por pessoa", the picked person as a chip before the words). Typing two letters or
-//! picking a person opens the Search pane beside the chat; clearing it gives the column back as it was (the pane open
-//! before, or none). The pane lists the matches this room has loaded and the server's pages of the conversation
+//! The search of a room, a DM, a group or the Inbox, as the web's (web/features/chat/roomSearch.ts, RoomSearch.svelte;
+//! decocms/chat#1414, #1429): its words come from the sidebar top bar's field (main.rs `sidebar_search_field`, opened by
+//! 🔍, the bar's last button, or "/"); no top bar has a search field any more (`convo_search_field` is not drawn).
+//! Typing two letters or picking a person opens the Search pane beside the chat; clearing it gives the column back as it
+//! was (the pane open before, or none). The pane's top row holds the person filter ("Filtrar por pessoa", the chip with
+//! ×), then the matches this room has loaded and the server's pages of the conversation
 //! (`GET /api/books/<id>/search?q=&from=&before=` as the person, 300 ms after typing stops), newest first, with the
 //! words marked, "N resultados", "Mostrar mais" and, when nothing came back, "Nada encontrado para “<words>”" (the
-//! words of the search that came back empty; "Nada encontrado nesta sala" with a person alone); a click jumps to the message
-//! (jump.rs). Esc and × clear the search; Backspace in an empty field takes the person out. The search belongs to its
-//! conversation: another room starts without it. A room's words come from its sidebar's search field (main.rs): typing
-//! there opens the same Search pane, whose top row holds the person filter ("Filtrar por pessoa", the chip with ×).
-//! A room also has this field on its top bar's left ("Buscar em <sala>", 104 pt wider; Rafael's mockups, Dec 2026).
+//! words of the search that came back empty; "Nada encontrado nesta sala" with a person alone); a click jumps to the
+//! message (jump.rs). Esc and × close the field and end the search. The search belongs to its conversation: another
+//! room starts without it.
 
 use crate::App;
 use crate::api::Message;
