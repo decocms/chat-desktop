@@ -738,7 +738,8 @@ In this repo:
   the star (web app-navigation/FavoriteStar, untitled-ui star-01, `warning` and filled when on;
   "Favoritar sala" / "Tirar dos favoritos"; probe hit `room_favorite`): `POST /api/books/<id>/favorite {favorite}`,
   the same Favoritos as the web's (/api/me `favorite_at`, per person), then 🔗 "Copiar link da sala" (copies
-  `<origin>/b/<room>`, "Copiado" pill; hit `room_share`) and ⚡ "Webhooks" (the room in the browser, whose ⚡ opens the
+  `<origin>/b/<room>`, "Copiado" pill; hit `room_share`; in a thread it is "Copiar link da thread" and copies
+  `thread_link`, `<origin>/b/<room>?t=<thread>`, web #1464, Gimenes msg 3140; screenshots `thread-link`, `room-link`; no ☆ on a thread the Inbox opened beside its list, `smart.beside`, Gimenes msg 3167) and ⚡ "Webhooks" (the room in the browser, whose ⚡ opens the
   web's HooksDialog: no dialog here; hit `room_hooks`). The desktop has no Favoritos list of its own
   yet: the star is the only place it shows. A click shows at once (`RoomMenuUi::stars`, until /api/me agrees; a
   refusal puts it back).
