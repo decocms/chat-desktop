@@ -584,7 +584,8 @@ impl App {
     /// What the foot holds under the update card: the invites, your agents' questions, then the agents' card.
     pub(crate) fn foot_cards_height(&self) -> f32 {
         let h = crate::update_ui::relogin_height(self.relogin());
-        self.invites.height() + self.asks_foot_height() + if h > 0.0 { h + 2.0 } else { 0.0 }
+        let pilot = crate::pilot::height(&self.pilot);
+        self.invites.height() + self.asks_foot_height() + if h > 0.0 { h + 2.0 } else { 0.0 } + if pilot > 0.0 { pilot + 2.0 } else { 0.0 }
     }
 
     /// Draws `foot_cards_height`'s cards from `top`; the height used. A click on "Reconectar" runs the CLI's login.
@@ -602,6 +603,18 @@ impl App {
                 t.click("login");
             }
             h += rh + 2.0;
+        }
+        // Deco Pilot (experimental): the entry, or the brake while it runs (pilot.rs)
+        let ph = crate::pilot::height(&self.pilot);
+        if ph > 0.0 {
+            let rect = egui::Rect::from_min_size(pos2(l + 4.0, top + h + 4.0), vec2(r - l - 8.0, ph - 2.0));
+            self.hits.insert("pilot_card".into(), rect);
+            match crate::pilot::card(ui, rect, self.pilot.state(), "pilot", p) {
+                Some(crate::pilot::Click::Open) => self.pilot.open(std::time::Instant::now()),
+                Some(crate::pilot::Click::Stop) => self.pilot.stop(std::time::Instant::now()),
+                None => {}
+            }
+            h += ph + 2.0;
         }
         h
     }

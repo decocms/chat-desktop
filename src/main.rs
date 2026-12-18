@@ -81,6 +81,7 @@ mod convos;
 mod panel;
 mod panels;
 mod parity;
+mod pilot;
 mod people;
 mod person;
 mod probe;
@@ -1029,6 +1030,8 @@ struct App {
     browser_was_active: bool,
     /// Rooms' calls and the app's own (call_ui.rs, call/).
     calls: call_ui::Calls,
+    /// Deco Pilot (experimental), for /api/me `flags.pilot` (pilot.rs).
+    pilot: pilot::Pilot,
     /// Configurações, opened from your row at a sidebar's foot (settings.rs).
     settings: settings::Settings,
 }
@@ -1341,6 +1344,10 @@ impl App {
             browser_auto: None,
             browser_was_active: false,
             calls: call_ui::Calls::new(),
+            pilot: pilot::Pilot::new(
+                std::env::var("DECO_PILOT_DEMO").ok().filter(|_| !cache_on()).as_deref(),
+                !cache_on() && std::env::var("DECO_PILOT").as_deref() == Ok("1"),
+            ),
             settings: Default::default(),
         };
         #[cfg(target_os = "macos")]
@@ -2124,7 +2131,10 @@ impl App {
                     };
                     self.typers.apply(&book, e, typing::now_ms());
                 }
-                Ev::Flags(f) => self.calls.allowed = call::allowed(&json!({"flags": f}), !cache_on()) || std::env::var_os("DECO_CALL_DEMO").is_some(),
+                Ev::Flags(f) => {
+                    self.pilot.set_allowed(pilot::allowed(&f));
+                    self.calls.allowed = call::allowed(&json!({"flags": f}), !cache_on()) || std::env::var_os("DECO_CALL_DEMO").is_some();
+                }
                 #[cfg(feature = "calls")]
                 Ev::CallHub(h) => {
                     if !self.me.is_empty() {
@@ -4135,6 +4145,11 @@ impl eframe::App for App {
             }
         }
         self.call_frame();
+        // Deco Pilot: ⌃⌥⎋ and the look at whether it runs, also with the window hidden (pilot.rs)
+        match self.pilot.tick(ctx, Instant::now()) {
+            Some(d) => ctx.request_repaint_after(d),
+            None => self.pilot.release(),
+        }
         self.ring_frame(ctx);
         self.tray_frame(ctx);
         self.relogin_frame(ctx);
@@ -4797,6 +4812,9 @@ impl App {
                 panel::Action::Open { room, thread } => self.reveal_room(ctx, &room, thread),
                 // the core's item, as clicked in its menu (tray.rs: open shows this window, the browser item sends the
                 // core's open, the rest go to the core: the update line, quit…)
+                // Deco Pilot's rows (pilot.rs `menu`): here, never the core's
+                panel::Action::Menu(id) if id == pilot::MENU_OPEN => self.pilot.open(Instant::now()),
+                panel::Action::Menu(id) if id == pilot::MENU_STOP => self.pilot.stop(Instant::now()),
                 panel::Action::Menu(id) => match self.tray.as_ref() {
                     Some(t) => t.menu_click(&id),
                     None if id == tray::OPEN => tray::show(ctx, true),
@@ -4833,7 +4851,7 @@ impl App {
         m.me = me.clone();
         m.name = self.my_name.clone();
         m.offline = self.offline;
-        m.menu = menu;
+        m.menu = self.pilot.menu(menu);
         m.update = self.tray.as_ref().and_then(|t| t.update_view());
         m.waits = self.waits.clone();
         m.rooms = self.rooms.clone();
