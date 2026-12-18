@@ -648,6 +648,7 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             // web: the message's pill; http(s) opens the browser (↗), a room place (`#e…`, `#app:room/…`) goes there (→).
             // A link to this app (chat.decocms.com/b/<room>?t=<thread>, the Inbox's "Resumo do dia") is a room place
             // too: in a message card it goes to main.rs's card_link, which opens it here (applinks.rs), not the browser.
+            // Outside a message card (an app's item or state preview) every http(s) link opens in the browser.
             // Not egui's open_url: eframe is built without its "links" feature, so that click did nothing.
             let url = s("url");
             let web = url.starts_with("https://") || url.starts_with("http://");
