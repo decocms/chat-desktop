@@ -434,8 +434,9 @@ impl App {
             }
         }
         // the title: semibold 14, cut where the controls start; none when they leave it no room (a narrow pane)
+        // it shrinks to nothing before the controls do (web min-w-0)
         let title_w = title_right - row.left() - 16.0 - 8.0;
-        if title_w < 40.0 {
+        if title_w < 12.0 {
             return;
         }
         let mut job = egui::text::LayoutJob::simple_singleline(

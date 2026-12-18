@@ -30,13 +30,15 @@ mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). PO
               /api/me has rooms, DMs and waits (Precisa de você), /api/inbox/threads the threads for Conversas, and
               /api/books/<id>/agents your agents with their plans' week (Claude on pace, Codex running out) and a
               computer with an agent that never joined (Ligar como), for scripts/screenshots.sh `smart*`.
+              Its chat ends with chat's summary of the day (author ai, its card's state `inbox_brief`: 4 need you, 2 look
+              done, 1 stuck), for scripts/screenshots.sh `brief*`; POST /api/smart-inbox/snooze and
+              /api/books/<id>/threads/<epic>/done log and answer ok.
 mode team   : mode groups, and the room Produto has six people (four online), GET /api/books/r-produto/agents answers
               everyone's agents (Ana's Claude listening and Codex off, Bia's Claude, Caio's Claude working on a message
               and his Codex, Edu's Claude seen hours ago) and the room's acks say Caio's Claude is doing a line, for
               scripts/screenshots.sh `team*` (Equipe's one row per person with their agents' marks, a mark's tooltip,
               and the "Conectar agent" dialog).
-mode smart-off: mode smart with none of your agents on: Hoje shows the daily review's hint ("Ligar agent") over
-              "Uso da semana", for scripts/screenshots.sh `smart-hint*`.
+mode smart-off: mode smart with none of your agents on (the sidebar foot's "Seu agent" without one).
 mode foryou : the person's token is good: room.get of r-foryou-<n> answers a room with n open threads (n = 0, 1 or 3)
               where colleagues and Caio's Claude wrote and nothing is for Ana, and one done thread of hers, for
               scripts/screenshots.sh `for-you-*` (the room lands on Todas; its empty Pra você and the open-threads pill).
@@ -201,6 +203,12 @@ class H(BaseHTTPRequestHandler):
             except (ValueError, AttributeError):
                 email = ""
             log(f"POST {self.path} {self.who()} {email}")
+            if self.who() != "new":
+                return self.send(401, {"error": "unauthenticated"})
+            return self.send(200, {"ok": True})
+        if mode == "smart" and (self.path == "/api/smart-inbox/snooze" or (self.path.startswith("/api/books/") and self.path.endswith("/done"))):
+            # the summary's Adiar and Concluir (src/brief.rs): logged, answered ok
+            log(f"POST {self.path} {self.who()} {body}")
             if self.who() != "new":
                 return self.send(401, {"error": "unauthenticated"})
             return self.send(200, {"ok": True})
@@ -1098,11 +1106,40 @@ def smart_room():
               "3. **Vendas** · a thread \"Proposta Acme\" está pronta pra fechar.\n\n"
               "No ritmo atual o Codex acaba quinta: deixei as tarefas longas no Claude.")
     msgs = [{"id": 1, "thread": "main", "author": ana, "ts": now - 20 * 60000, "text": "Revisão do dia @ana-claude", "tag": "reminder"},
-            {"id": 2, "thread": "main", "author": ana, "kind": "agent", "agent_name": "claude", "ts": now - 19 * 60000, "text": review}]
+            {"id": 2, "thread": "main", "author": ana, "kind": "agent", "agent_name": "claude", "ts": now - 19 * 60000, "text": review},
+            {"id": 3, "thread": "main", "author": "ai", "ts": now - 60000, "text": brief_text(), "card": json.dumps(brief_card(now))}]
     doc = ("# Hoje\n\n## Andando sem você\n\n- **deco.chat desktop**: o Claude da Bia está no PR do Inbox novo.\n"
            "- **Infra**: deploy de ontem estável, nada a fazer.\n\n## O que eu li\n\n- 14 mensagens em 5 salas desde ontem.\n")
     return {"t": "state", "me": ana, "book": {"title": "Inbox inteligente", "owner": ana}, "messages": msgs, "epics": [],
             "members": [ana], "names": {ana: "Ana Teste"}, "online": [ana], "doc": doc}
+
+
+def brief_text():
+    return "Bom dia, Ana. **4 precisam de você**, 2 parecem concluídas e 1 está parada."
+
+
+def brief_card(now):
+    """chat's summary of the day (decocms/chat shared/inboxBrief.ts), as the server posts it in the Inbox: a plain card
+    for other clients, the summary in its state (`inbox_brief`), drawn by src/brief.rs. The web's screens' rows."""
+    def need(book, room, thread, title, verb, ago, who, line, refs):
+        return {"key": f"{book}/{thread}", "book": book, "room": room, "thread": thread, "title": title, "since": now - ago * 60000,
+                "verb": verb, "who": who, "line": line, "refs": refs, "msg": 31}
+    needs = [need("r-produto", "Produto", "e1", "Plano do Q1", "decide", 6, "chat", "Seu agent pergunta: fecho o plano do Q1 com a meta nova?", ["a40"]),
+             need("r-design", "Design", "e2", "Frete grátis", "approve", 3, "chat", "Seu Claude pede permissão: Bash", ["b41"]),
+             need("r-vendas", "Vendas", "e3", "Loja", "review", 180, "Bia", "Revisar o texto da busca vazia", ["t9"]),
+             need("r-produto", "Produto", "e4", "Preço do plano anual", "reply", 12, "Bia", "@ana o anual sai com 20% mesmo?", ["m31"])]
+    done = [{"key": "r-produto/e5", "book": "r-produto", "room": "Produto", "thread": "e5", "title": "Review #1308", "since": now - 5 * 3600000, "proof": "delivered"},
+            {"key": "r-produto/e6", "book": "r-produto", "room": "Produto", "thread": "e6", "title": "Paridade do layout", "since": now - 20 * 3600000,
+             "proof": "said", "quote": "Os dois lados batem, pronto pra fechar."}]
+    stuck = [{"key": "r-produto/e7", "book": "r-produto", "room": "Produto", "thread": "e7", "title": "Webhook do PR feed", "since": now - 3 * 86400000,
+              "who": {"email": "bia@example.test", "name": "Bia", "handle": "bia-souza"},
+              "line": "Bia, é por sala. Consegue trocar o do Produto até sexta?"}]
+    brief = {"v": 1, "day": time.strftime("%Y-%m-%d"), "at": now, "name": "Ana", "needs": needs, "done": done, "stuck": stuck,
+             "total": {"needs": 4, "done": 2, "stuck": 1}}
+    links = {"n": {"type": "Section", "props": {"title": "Precisa de você"}, "children": ["n0"]},
+             "n0": {"type": "LinkButton", "props": {"label": "Plano do Q1 · decidir", "url": "/b/r-produto?t=e1"}, "children": []},
+             "card": {"type": "Card", "props": {"title": "Resumo do dia"}, "children": ["n"]}}
+    return {"root": "card", "elements": links, "state": {"inbox_brief": brief}}
 
 
 def smart_me():

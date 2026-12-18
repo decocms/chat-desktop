@@ -173,6 +173,10 @@ icons! {
     Home,
     Stars,
     Device,
+    /// untitled-ui corner-down-right and chevron-up: the Inbox summary's "respondendo" receipt and its "Mostrar menos"
+    /// (brief.rs).
+    CornerDownRight,
+    ChevronUp,
 }
 
 /// Where an icon's pixels come from.
@@ -312,6 +316,8 @@ impl Icon {
             Icon::Home => svg!("home-02"),
             Icon::Stars => svg!("stars-01"),
             Icon::Device => svg!("phone-01"),
+            Icon::CornerDownRight => svg!("corner-down-right"),
+            Icon::ChevronUp => svg!("chevron-up"),
         }
     }
 
