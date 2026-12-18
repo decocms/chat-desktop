@@ -1545,11 +1545,17 @@ impl App {
     fn swap_room(&mut self, id: &str) {
         // a post on its way belongs to the room left (its answer lands there, `in_room`): this room's composer is free
         self.sending = false;
-        // the inbox's search is this room's: another room or a DM starts without it
-        self.inbox_query.clear();
-        self.inbox_search = false;
-        // and a conversation's search, with its pane
-        self.convo_search_end();
+        // the Inbox's search stays while the sidebar stays the Inbox's: a hit opened beside it, or a jump into the
+        // Inbox room (web #1429); otherwise the inbox's search is this room's: another room or a DM starts without it
+        let inbox_kept = self.inbox_search
+            && self.csearch.room == self.smart.id.clone().unwrap_or_default()
+            && (self.smart.id.as_deref() == Some(id) || self.smart.beside.as_deref() == Some(id));
+        if !inbox_kept {
+            self.inbox_query.clear();
+            self.inbox_search = false;
+            // and a conversation's search, with its pane
+            self.convo_search_end();
+        }
         self.forget_room_messages();
         self.forget_room_files();
         // and a jump or its highlight: ids restart in each room, so either would land on another message there
