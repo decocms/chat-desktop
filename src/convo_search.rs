@@ -293,6 +293,9 @@ pub struct Search {
     /// The question the list answers (trimmed): the last first page that came back, or the loaded matches when no
     /// server is asked. The empty line names its words, not the field's while a newer search is on its way.
     pub came_back: Filter,
+    /// The last ask failed: Some(None) the first page, Some(Some(before)) "Mostrar mais" (web InboxSearchResults
+    /// `failure`: "Tentar de novo" asks it again).
+    pub failure: Option<Option<i64>>,
 }
 
 impl Search {
@@ -314,6 +317,7 @@ impl Search {
         self.remote.clear();
         self.more = false;
         self.paging = false;
+        self.failure = None;
         let on = active(&self.filter);
         self.loading = on;
         self.due = on.then(|| now + DEBOUNCE);
@@ -339,8 +343,22 @@ impl Search {
         Some((self.generation, self.filter.asked(), before))
     }
 
+    /// "Tentar de novo": the failed ask again, (generation, filter, before); None while another is on its way.
+    pub fn retry(&mut self) -> Option<(u64, Filter, Option<i64>)> {
+        if self.loading || self.paging {
+            return None;
+        }
+        let before = self.failure.take()?;
+        if before.is_some() {
+            self.paging = true;
+        } else {
+            self.loading = true;
+        }
+        Some((self.generation, self.filter.asked(), before))
+    }
+
     /// The server answered the ask of `generation` (a page: `page`). An old search's answer is dropped; a failed one
-    /// keeps what the list has.
+    /// keeps what the list has and is marked (`failure`).
     pub fn answered(&mut self, generation: u64, page: bool, r: Result<Value, String>) {
         if generation != self.generation {
             return;
@@ -351,7 +369,11 @@ impl Search {
             self.loading = false;
             self.came_back = self.filter.asked();
         }
-        let Ok(v) = r else { return };
+        let Ok(v) = r else {
+            self.failure = Some(if page { self.remote.iter().map(|h| h.id).min() } else { None });
+            return;
+        };
+        self.failure = None;
         let (hits, more) = parse(&v);
         if page {
             self.remote.extend(hits);
@@ -364,6 +386,7 @@ impl Search {
     /// No server to ask (not live): the loaded matches are all there is.
     pub fn offline(&mut self) {
         self.due = None;
+        self.failure = None;
         self.loading = false;
         self.came_back = self.filter.asked();
     }
@@ -770,9 +793,16 @@ impl App {
         threads.sort_by(|a, b| b.ts.total_cmp(&a.ts));
         let room = self.room.as_ref().filter(|r| r.room_id == inbox);
         let local: Vec<Hit> = room.map(|r| r.messages.iter().map(Hit::of).filter(|h| matches(h, &f)).collect()).unwrap_or_default();
-        let titles: Vec<(String, String)> = room.map(|r| r.epics.iter().map(|e| (e.id.clone(), e.title.clone())).collect()).unwrap_or_default();
+        // "mensagem em <thread>": the Inbox room's threads (its own list when it is open, else the Inbox's rows), and
+        // the room's name for its main chat (web threadName)
+        let for_you: Vec<crate::inbox::InboxThread> =
+            self.inbox.data.as_ref().and_then(|d| d.for_you.as_ref()).map(|all| all.iter().filter(|t| t.book_id == inbox).cloned().collect()).unwrap_or_default();
+        let mut titles: Vec<(String, String)> = room.map(|r| r.epics.iter().map(|e| (e.id.clone(), e.title.clone())).collect()).unwrap_or_default();
+        titles.extend(for_you.iter().map(|t| (t.thread.clone(), t.title.clone())));
+        let main_title = room.map(|r| r.title.clone()).filter(|t| !t.is_empty()).or_else(|| for_you.first().map(|t| t.room.clone())).unwrap_or_else(|| "main".into());
+        titles.push(("main".into(), main_title));
         let hits = merge(&local, &self.csearch.remote, self.csearch.more);
-        let (loading, more, paging) = (self.csearch.loading, self.csearch.more, self.csearch.paging);
+        let (loading, more, paging, failure) = (self.csearch.loading, self.csearch.more, self.csearch.paging, self.csearch.failure.is_some());
         let current = match (&self.room_id, &self.view) {
             (Some(r), crate::View::Epic(t)) => Some((r.clone(), t.clone())),
             _ => None,
@@ -780,81 +810,92 @@ impl App {
         let mut open: Option<(String, String)> = None;
         let mut go: Option<(i64, String)> = None;
         let mut page = false;
+        let mut retry = false;
+        let mark_bg = theme::mix(p.background, p.warning, 0.2);
         egui::ScrollArea::vertical().id_salt("inbox_search_scroll").auto_shrink([false, false]).show(&mut lui, |ui| {
             if threads.is_empty() && hits.is_empty() {
                 if loading {
-                    ui.add_space(24.0);
-                    ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(16.0).color(p.muted_fg)));
-                } else {
+                    // the list's own skeleton, three rows (web InboxSkeleton rows={3})
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 3.0 * crate::skeleton::INBOX_ROW), Sense::hover());
+                    self.hits.insert("inbox_search_skeleton".into(), r);
+                    crate::skeleton::inbox_rows(ui.painter(), r.left(), r.right(), r.top(), 3, crate::skeleton::ink(ui.ctx(), p));
+                } else if !failure {
                     let line = if text.is_empty() { tr("Nenhum resultado").to_string() } else { trf("Nada para “{q}”", &[("q", &text)]) };
                     muted(ui, line, "inbox_search_empty", &mut self.hits);
                 }
-                return;
-            }
-            // a section's head (px-3 pt-2 pb-0.5, 11/500 uppercase muted, its count at the end)
-            let head = |ui: &mut egui::Ui, label: &str, n: usize, spin: bool| {
-                let (r, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
-                let y = r.bottom() - 2.0 - 8.0;
-                let font = ds::font(11.0, ds::weight::MEDIUM);
-                ui.painter().text(pos2(r.left() + 12.0, y), Align2::LEFT_CENTER, label, font, p.muted_fg);
-                ui.painter().text(pos2(r.right() - 12.0, y), Align2::RIGHT_CENTER, n.to_string(), ds::font(11.0, ds::weight::REGULAR), p.muted_fg);
-                if spin {
-                    let sr = Rect::from_center_size(pos2(r.right() - 12.0 - 24.0, y), Vec2::splat(10.0));
-                    ui.put(sr, egui::Spinner::new().size(10.0).color(p.muted_fg));
-                }
-            };
-            if !threads.is_empty() {
-                head(ui, tr("THREADS"), threads.len(), false);
-                let mark_bg = theme::mix(p.background, p.brand, 0.3);
-                for (k, t) in threads.iter().enumerate() {
-                    // px-3 py-2, 13/500 title with the words marked, its time (11, muted) at the end
-                    let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
-                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if k == 0 {
-                        self.hits.insert("inbox_search_thread".into(), rect);
+            } else {
+                // a section's head (px-3 pt-2 pb-0.5, 11/500 uppercase muted, its count at the end)
+                let head = |ui: &mut egui::Ui, label: &str, n: usize, spin: bool| {
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+                    let y = r.bottom() - 2.0 - 8.0;
+                    let font = ds::font(11.0, ds::weight::MEDIUM);
+                    ui.painter().text(pos2(r.left() + 12.0, y), Align2::LEFT_CENTER, label, font, p.muted_fg);
+                    ui.painter().text(pos2(r.right() - 12.0, y), Align2::RIGHT_CENTER, n.to_string(), ds::font(11.0, ds::weight::REGULAR), p.muted_fg);
+                    if spin {
+                        let sr = Rect::from_center_size(pos2(r.right() - 12.0 - 24.0, y), Vec2::splat(10.0));
+                        ui.put(sr, egui::Spinner::new().size(10.0).color(p.muted_fg));
                     }
-                    let bg = rect.shrink2(vec2(4.0, 2.0));
-                    let here = current.as_ref().is_some_and(|(r, th)| *r == t.book_id && *th == t.thread);
-                    if here {
-                        ui.painter().rect_filled(bg, radius::LG, p.sidebar_accent);
-                    } else if resp.hovered() {
-                        ui.painter().rect_filled(bg, radius::LG, p.sidebar_accent.gamma_multiply(0.7));
-                    }
-                    let time = if t.ts > 0.0 { crate::live_ui::ago(t.ts as i64) } else { String::new() };
-                    let tg = ui.painter().layout_no_wrap(time, ds::font(11.0, ds::weight::REGULAR), p.muted_fg);
-                    let mut job = egui::text::LayoutJob::default();
-                    for (piece, on) in marks(&t.title, &text) {
-                        let mut fmt = egui::TextFormat::simple(ds::font(13.0, ds::weight::MEDIUM), p.foreground);
-                        if on {
-                            fmt.background = mark_bg;
+                };
+                if !threads.is_empty() {
+                    head(ui, tr("THREADS"), threads.len(), false);
+                    for (k, t) in threads.iter().enumerate() {
+                        // px-3 py-2, 13/500 title with the words marked, its time (11, muted) at the end
+                        let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+                        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if k == 0 {
+                            self.hits.insert("inbox_search_thread".into(), rect);
                         }
-                        job.append(&piece, 0.0, fmt);
-                    }
-                    job.wrap = egui::text::TextWrapping::truncate_at_width((w - 24.0 - tg.size().x - 10.0).max(40.0));
-                    let g = ui.fonts_mut(|fo| fo.layout_job(job));
-                    ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
-                    ui.painter().galley(pos2(rect.right() - 12.0 - tg.size().x, rect.center().y - tg.size().y / 2.0), tg, p.muted_fg);
-                    if resp.clicked() {
-                        open = Some((t.book_id.clone(), t.thread.clone()));
-                    }
-                }
-            }
-            if !hits.is_empty() {
-                head(ui, tr("MENSAGENS"), hits.len(), loading);
-                let inner = ui.available_width();
-                ui.horizontal(|ui| {
-                    ui.add_space(4.0);
-                    ui.vertical(|ui| {
-                        ui.set_width(inner - 8.0);
-                        for (k, h) in hits.iter().enumerate() {
-                            if let Some(to) = self.search_row(ui, h, &f.text, &titles, k == 0, p) {
-                                go = Some(to);
+                        let bg = rect.shrink2(vec2(4.0, 2.0));
+                        let here = current.as_ref().is_some_and(|(r, th)| *r == t.book_id && *th == t.thread);
+                        if here {
+                            ui.painter().rect_filled(bg, radius::LG, p.sidebar_accent);
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(bg, radius::LG, p.sidebar_accent.gamma_multiply(0.7));
+                        }
+                        let time = if t.ts > 0.0 { crate::live_ui::ago(t.ts as i64) } else { String::new() };
+                        let tg = ui.painter().layout_no_wrap(time, ds::font(11.0, ds::weight::REGULAR), p.muted_fg);
+                        let mut job = egui::text::LayoutJob::default();
+                        for (piece, on) in marks(&t.title, &text) {
+                            let mut fmt = egui::TextFormat::simple(ds::font(13.0, ds::weight::MEDIUM), p.foreground);
+                            if on {
+                                fmt.background = mark_bg;
                             }
+                            job.append(&piece, 0.0, fmt);
                         }
-                    });
-                });
+                        job.wrap = egui::text::TextWrapping::truncate_at_width((w - 24.0 - tg.size().x - 10.0).max(40.0));
+                        let g = ui.fonts_mut(|fo| fo.layout_job(job));
+                        ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
+                        ui.painter().galley(pos2(rect.right() - 12.0 - tg.size().x, rect.center().y - tg.size().y / 2.0), tg, p.muted_fg);
+                        if resp.clicked() {
+                            open = Some((t.book_id.clone(), t.thread.clone()));
+                        }
+                    }
+                }
+                if !hits.is_empty() {
+                    head(ui, tr("MENSAGENS"), hits.len(), loading);
+                    for (k, h) in hits.iter().enumerate() {
+                        if let Some(to) = self.inbox_hit_row(ui, w, h, &text, &titles, mark_bg, k == 0, p) {
+                            go = Some(to);
+                        }
+                    }
+                }
             }
-            if more && !loading {
+            if failure {
+                // flex-col items-center gap-2 px-3 py-4: the line (13, muted) over an outline "Tentar de novo"
+                ui.add_space(16.0);
+                let job = empty_job(tr("Não foi possível buscar no histórico."), (w - 24.0).max(40.0), p.muted_fg);
+                let g = ui.fonts_mut(|fo| fo.layout_job(job));
+                let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
+                self.hits.insert("inbox_search_error".into(), r);
+                ui.painter().galley(pos2(r.center().x, r.top()), g, p.muted_fg);
+                ui.add_space(8.0);
+                let b = ui
+                    .vertical_centered(|ui| ui.add(ds::button::Button::new(tr("Tentar de novo")).variant(ds::button::Variant::Outline).size(ds::button::Size::Sm)))
+                    .inner;
+                self.hits.insert("inbox_search_retry".into(), b.rect);
+                retry = b.clicked();
+                ui.add_space(16.0);
+            } else if more && !loading {
                 ui.add_space(8.0);
                 let r = ui
                     .vertical_centered(|ui| {
@@ -868,6 +909,9 @@ impl App {
         });
         if page && let Some((generation, f, before)) = self.csearch.next_page() {
             self.convo_search_ask(generation, f, Some(before));
+        }
+        if retry && let Some((generation, f, before)) = self.csearch.retry() {
+            self.convo_search_ask(generation, f, before);
         }
         if let Some((room, thread)) = open {
             // as a click in the list: it opens beside the list, the sidebar stays the Inbox's (and its search)
@@ -884,6 +928,59 @@ impl App {
                 self.jump = Some(crate::jump::Jump::new(id, thread).in_room(Some(inbox.to_string())));
             }
         }
+    }
+
+    /// One message hit of the Inbox's search (web InboxSearchResults' row, px-3 py-2 gap-2.5): a muted tile with the
+    /// message icon, "author: text" (12.5, the words marked) with its time, then "mensagem em <thread>" (11).
+    /// Its (id, thread) when clicked.
+    #[allow(clippy::too_many_arguments)]
+    fn inbox_hit_row(&mut self, ui: &mut egui::Ui, w: f32, h: &Hit, query: &str, titles: &[(String, String)], mark_bg: egui::Color32, first: bool, p: &Palette) -> Option<(i64, String)> {
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 52.0), Sense::click());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if first {
+            self.hits.insert("inbox_search_hit".into(), rect);
+        }
+        if resp.hovered() {
+            ui.painter().rect_filled(rect.shrink2(vec2(4.0, 2.0)), radius::LG, p.sidebar_accent.gamma_multiply(0.7));
+        }
+        let tile = Rect::from_min_size(rect.min + vec2(12.0, 8.0), Vec2::splat(32.0));
+        ui.painter().rect_filled(tile, radius::LG, p.muted);
+        crate::icons::paint(ui.painter(), Rect::from_center_size(tile.center(), Vec2::splat(15.0)), crate::icons::Icon::MessageCircle, 15.0, p.muted_fg);
+        let x0 = tile.right() + 10.0;
+        let right = rect.right() - 12.0;
+        // who: "Você" (not your agent's), a bot's or agent's name ("Webhook"), else the person's
+        let who = if h.author == "ai" {
+            crate::api::CHAT_NAME.to_string()
+        } else if h.by_agent {
+            h.agent.clone().unwrap_or_else(|| tr("Webhook").to_string())
+        } else if h.author == self.me_email() {
+            tr("Você").to_string()
+        } else {
+            self.name_of(&h.author)
+        };
+        let tg = ui.painter().layout_no_wrap(crate::live_ui::ago(h.ts), ds::font(11.0, ds::weight::REGULAR), p.muted_fg);
+        let mut job = egui::text::LayoutJob::default();
+        job.append(&format!("{who}: "), 0.0, egui::TextFormat::simple(ds::font(12.5, ds::weight::MEDIUM), p.foreground));
+        for (piece, on) in marks(&h.line().replace('\n', " "), query) {
+            let mut fmt = egui::TextFormat::simple(ds::font(12.5, ds::weight::REGULAR), p.foreground);
+            if on {
+                fmt.background = mark_bg;
+            }
+            job.append(&piece, 0.0, fmt);
+        }
+        job.wrap = egui::text::TextWrapping::truncate_at_width((right - x0 - tg.size().x - 6.0).max(40.0));
+        let g = ui.fonts_mut(|fo| fo.layout_job(job));
+        let cy = tile.top() + 9.0;
+        ui.painter().galley(pos2(x0, cy - g.size().y / 2.0), g, p.foreground);
+        ui.painter().galley(pos2(right - tg.size().x, cy - tg.size().y / 2.0), tg, p.muted_fg);
+        let thread = titles.iter().find(|t| t.0 == h.thread).map_or(h.thread.clone(), |t| t.1.clone());
+        let mut job = egui::text::LayoutJob::default();
+        job.append(&format!("{} ", tr("mensagem em")), 0.0, egui::TextFormat::simple(ds::font(11.0, ds::weight::REGULAR), p.muted_fg));
+        job.append(&thread, 0.0, egui::TextFormat::simple(ds::font(11.0, ds::weight::MEDIUM), p.foreground));
+        job.wrap = egui::text::TextWrapping::truncate_at_width((right - x0).max(40.0));
+        let g = ui.fonts_mut(|fo| fo.layout_job(job));
+        ui.painter().galley(pos2(x0, cy + 9.0 + 2.0 + 8.0 - g.size().y / 2.0), g, p.foreground);
+        resp.clicked().then(|| (h.id, h.thread.clone()))
     }
 
     /// One hit (p-2.5 gap-3 rounded-lg, accent on hover): who wrote it, its time and thread, the line with the
