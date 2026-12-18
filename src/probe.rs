@@ -55,6 +55,12 @@ pub enum Step {
     Hover(&'static str),
     /// A right click where the pointer is.
     Secondary,
+    /// The primary button pressed where the pointer is, and held (a drag's start; `glide` moves it).
+    Press,
+    /// The primary button let go where the pointer is (a drag's drop).
+    Release,
+    /// The pointer moved onto a target in ten frames (button held or not); `<hit>@0.1` aims at 10% of its height.
+    Glide(&'static str, f32),
     /// Modifiers held from now on (Ctrl down, then up), as egui-winit reports them: no key event, a ModifiersChanged.
     Mods(Modifiers),
 }
@@ -129,6 +135,12 @@ fn script_steps(spec: &str) -> Vec<Step> {
                 "shift-tap" => vec![Step::Mods(Modifiers::SHIFT), Step::Click(name(v)), Step::Mods(Modifiers::NONE)],
                 "hover" => vec![Step::Hover(name(v)), Step::Frame(vec![]), Step::Frame(vec![])],
                 "rclick" => vec![Step::Hover(name(v)), Step::Secondary],
+                "press" => vec![Step::Press],
+                "release" => vec![Step::Release],
+                "glide" => {
+                    let (target, at) = v.split_once('@').map(|(t, f)| (t, f.parse().unwrap_or(0.5))).unwrap_or((v, 0.5));
+                    vec![Step::Glide(name(target), at)]
+                }
                 "key" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), Modifiers::NONE)),
                 "cmd" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), command_mods())),
                 "cmd-alt" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), command_mods() | Modifiers::ALT)),
@@ -270,7 +282,7 @@ impl Probe {
             ),
             "search_palette" => Some([cmd(Key::K), wait(3), text("paridade"), wait(150), enter(), wait(4)].concat()),
             "room_search" => Some([tap("room_search"), text("aquecendo"), wait(4)].concat()),
-            // `DECO_PROBE_STEPS=tap:<hit>,shift-tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|…>,cmd:<K|1|…> (⌘, Ctrl elsewhere),cmd-alt:<B|…> (⌥⌘),text:<s>,ime:<s>,wait:<frames>`: a state to look
+            // `DECO_PROBE_STEPS=tap:<hit>,shift-tap:<hit>,hover:<hit>,rclick:<hit>,press,glide:<hit>[@y],release,key:<J|K|E|…>,cmd:<K|1|…> (⌘, Ctrl elsewhere),cmd-alt:<B|…> (⌥⌘),text:<s>,ime:<s>,wait:<frames>`: a state to look
             // at (with DECO_SCREENSHOT: its picture), as the web's side of the same screen
             "steps" | "write_steps" => Some(script_steps(&std::env::var("DECO_PROBE_STEPS").unwrap_or_default())),
             // the cube opens the Inbox room (smart_inbox.rs) once the server names it: the steps after it wait for its tabs
@@ -399,6 +411,25 @@ impl Probe {
                 let at = self.pointer;
                 let b = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
                 return Some(vec![b(true), b(false)]);
+            }
+            Step::Press => {
+                return Some(vec![Event::PointerButton { pos: self.pointer, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+            }
+            Step::Release => {
+                return Some(vec![Event::PointerButton { pos: self.pointer, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+            }
+            Step::Glide(name, at) => {
+                let Some(r) = hits.get(name).filter(|r| r.is_positive()) else {
+                    eprintln!("probe: {name} never appeared");
+                    self.missing.get_or_insert(name);
+                    return Some(vec![]);
+                };
+                let (from, to) = (self.pointer, pos2(r.center().x, r.top() + r.height() * at));
+                for i in (2..=10).rev() {
+                    frames.push_front(Step::Frame(vec![Event::PointerMoved(from + (to - from) * i as f32 / 10.0)]));
+                }
+                self.pointer = to;
+                return Some(vec![Event::PointerMoved(from + (to - from) * 0.1)]);
             }
             Step::Click(name) | Step::Hover(name) => name,
         };

@@ -719,20 +719,29 @@ In this repo:
   to messages drawn (release, local reference, measured on the old room sockets): visited room 3–19 ms (one frame),
   first visit ~105–125 ms, was 64–115 ms for both.
 - `src/rail.rs` + `src/folders.rs`: the rail's folders, as the web's (app-navigation/railFolders.ts, RailFolder, FolderMenu,
-  FolderSettings, RoomMenu's Mover). rail.rs is the web's model ported line by line (pure, unit-tested): /api/me
+  RoomMenu's "Mover para pasta"; Pamela's mocks "pastas" and "pastas-descoberta", Dec 2026). rail.rs is the web's model ported line by line (pure, unit-tested): /api/me
   `folders` + each book's `position`/`rail_folder` → a shape (rooms and folders by position; a room whose folder is gone
   stands alone, an empty folder is not drawn), the moves (combine, place, take out, new folder, step), `drop_intent`
   (a tile's middle half = together, its quarters = before/after; inside an open folder's box = among its rooms) and the
-  `POST /api/rail` body (the whole rail). folders.rs draws it: closed, a 36 pt tile in sidebar-accent with the first four
+  `POST /api/rail` body (the whole rail), `drop_folder` (Excluir: its rooms in its place and order), `next_tint`, `label`
+  (a folder's one name: its own, else its first room's). folders.rs draws it: closed, a 36 pt tile in sidebar-accent with the first four
   rooms 2×2 (12 pt marks) and their signals summed (news pill, red number, call); open, a 48 pt block (rounded 16,
   sidebar-accent) with the folder icon in its tint over its rooms, 200 ms open/close; open, the head shows no signals and
   each room its own, as a loose room's (its pill on the rail's edge, outside the block: the block clips only above and
   below, `folder_clip`, as the web's list is `overflow-visible`). Click toggles (open ids per device:
-  eframe storage `rail_open`, the web's localStorage); right click (each item with its icon): Marcar pasta como lida (`POST /api/books/<id>/read`
-  each), Configurações da pasta… (name + 7 swatches → `POST /api/rail/folders/<id>`), Mover ▸ up/down, Fechar todas as
-  pastas. A room's right click (room_menu.rs) has Mover ▸ up/down / each folder / Nova pasta / Tirar da pasta. Drag any tile: it
-  follows the pointer, its list previews the place, a folder or room it would go into gets the 2 pt outline; Esc
-  cancels. Writes as the person (`person_write`), drawn at once (`RailUi::local`, cleared when /api/me agrees or after
+  eframe storage `rail_open`, the web's localStorage); double click or F2 over it: its name field beside it
+  (an egui Area, the name selected, Enter or a click outside saves, Esc cancels, 40 characters); right click (each item with its icon): Renomear
+  pasta (F2), Cor da pasta ▸ (no colour + 6, a click saves: `POST /api/rail/folders/<id>`), Marcar pasta como lida
+  (`POST /api/books/<id>/read` each), Notificações ▸, Reordenar ▸ up/down, Fechar todas as pastas, Excluir pasta (red, no
+  confirm: the rooms back in its place, the window's notice "<Nome> excluída · N salas voltaram pro rail · Desfazer" for
+  5 s; Desfazer = the old rail, then the folder's name and colour, in one write: no delete route). A room's right click
+  (room_menu.rs) has Mover para pasta ▸ (always: "Pastas" or "Você ainda não tem pastas", each folder with its colour and
+  rooms, the current one checked; Nova pasta…; in a folder Remover da pasta) and Reordenar ▸ up/down. A folder made by a
+  drop or Nova pasta… gets its first room's name and the first free colour in the same write as the rail
+  (`change_rail`), opens, and its name field opens empty: Enter keeps the room's name, Esc puts the rail back. Drag any
+  tile: it follows the pointer, its list previews the place, a folder or room it would go into gets the 2 pt outline,
+  and a dark label beside the pointer says what a drop does ("Solte para criar uma pasta", "Solte para mover para
+  <Nome>", "Solte para tirar de <Nome>"); Esc cancels. Writes as the person (`person_write`), drawn at once (`RailUi::local`, cleared when /api/me agrees or after
   10 s), a failure rolls back with the error. Sync: every non-GET `/api/*` of the server pokes your `/realtime`
   (src/index.ts), so a change on the web or another device re-reads /api/me here, and vice versa. `App::rooms` is kept
   in the rail's flat order (folder rooms included: the switcher, the menu bar panel), the folders go in the `cache`
@@ -753,7 +762,7 @@ In this repo:
   (+ DECO_SCREENSHOT for the picture). Without names: the cube, the pinned rooms' tiles and the foot buttons.
 - `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
   TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the
-  dot goes at once), Editar sala…, Mover ▸ (folders.rs), Favoritar sala / Tirar dos favoritos (`POST /favorite`, not a DM), Copiar link da sala (`<origin>/b/<id>`, then the web's
+  dot goes at once), Editar sala…, Mover para pasta ▸ and Reordenar ▸ (folders.rs), Favoritar sala / Tirar dos favoritos (`POST /favorite`, not a DM), Copiar link da sala (`<origin>/b/<id>`, then the web's
   "Copiado" pill at the window's foot, 2.5 s), Webhooks (the room's, as its header's button; not a DM), the desktop's Notificações ▸ Tudo / Só @menções / Nada (src/mute.rs, Discord's levels: per room and per rail folder, kept on this device since the server has no mute; also in a folder's menu; `DECO_MUTE=<room>=mentions,folder:<id>=nothing,all=on` and `DECO_NAV=menu-notify:<room>` for screenshots), Arquivar and, when someone else
   made the room (/api/me `owner`), Sair da sala, and when you made it (not a DM or a group), Apagar sala (all red, solid
   on hover, each behind the web's confirm: `POST /archive {archived:true}`, `POST /leave`, `DELETE /api/books/<id>`
@@ -1269,7 +1278,7 @@ In this repo:
   they had (no `resume` from the room's change log).
 - Live: your agent's @name (read_room `you_are`) is not in the room state, so the foot says "agent". The rail has no
   DMs-with-news under the cube.
-- Rail folders: no keyboard (the web's Shift+F10 menus and focus ring: the rail takes no focus), no auto-scroll while
+- Rail folders: no keyboard besides F2 over a folder (the web's Shift+F10 menus and focus ring: the rail takes no focus), no auto-scroll while
   dragging near the rail's ends, menus are egui's (not the web's DropdownMenu look), and rooms' own tints (the web's
   tinted runs of same-colour neighbours) are still not drawn.
 - Posting as the person needs decocms/chat#656 deployed; until then the login says the server has no `person` scope.

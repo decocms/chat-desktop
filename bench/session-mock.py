@@ -222,6 +222,37 @@ class H(BaseHTTPRequestHandler):
             with lock:
                 INBOX["waits"] = [w for w in INBOX["waits"] if (w["book_id"], w["ref"]) not in gone]
             return self.send(200, {"ok": True})
+        if mode == "rail" and (self.path == "/api/rail" or self.path.startswith("/api/rail/folders/")):
+            # your rail's folders (the server's src/railFolders.ts): the whole rail, or one folder's name and colour
+            try:
+                sent = json.loads(body)
+            except ValueError:
+                sent = {}
+            log(f"POST {self.path} {self.who()} {body}")
+            if self.who() != "new":
+                return self.send(401, {"error": "unauthenticated"})
+            with lock:
+                folders = {f["id"]: f for f in RAIL_ME["folders"]}
+                if self.path == "/api/rail":
+                    books = {b["id"]: b for b in RAIL_ME["books"]}
+                    kept, pos = [], 0
+                    for item in sent.get("items", []):
+                        rooms = item.get("rooms") or [item.get("room")]
+                        if item.get("folder"):
+                            f = folders.get(item["folder"]) or {"id": item["folder"], "name": None, "tint": None}
+                            f["position"] = pos + 1
+                            kept.append(f)
+                        for r in rooms:
+                            pos += 1
+                            if r in books:
+                                books[r]["position"], books[r]["rail_folder"] = pos, item.get("folder")
+                    RAIL_ME["folders"] = kept
+                    return self.send(200, {"ok": True})
+                f = folders.get(self.path.rsplit("/", 1)[1])
+                if not f:
+                    return self.send(404, {"error": "no folder"})
+                f["name"], f["tint"] = sent.get("name"), sent.get("tint")
+            return self.send(200, {"ok": True})
         if mode == "groups" and self.path == "/api/groups":
             try:
                 emails = json.loads(body).get("emails", [])
