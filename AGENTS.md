@@ -102,10 +102,19 @@ What makes green worth trusting:
    repo").
 2. CI runs on every PR. Never merge red. Never skip, weaken or turn off a check to get green.
 3. `main` is always shippable: a merge to `main` is a release, or goes out with the next one. If `main` breaks, fix
-   forward at once (a revert is a good fix) before other work.
+   forward at once before other work ("After your PR merges").
 4. Risky, large or half-done work goes in behind a feature flag, off by default, so it merges early and in small PRs.
    Remove the flag when the feature is done.
 5. Small PRs: one feature or one epic per PR.
+
+After your PR merges (Gimenes, 2026-12-18). PR CI is fast (lint, compile, quick checks); the long e2e, device and
+loopback tests run only on `main`, so `main` is where a change is verified:
+
+- Watch `main`'s CI run for your merge commit until it completes (`gh run list --branch main --commit <sha>`, then
+  `gh run watch <id>`). Each merge commit gets its own run on `main`; only PR runs cancel each other.
+- If `main` goes red, open a follow-up fix PR at once: fix forward; revert only when a fix is not quick. Link the PR
+  that broke `main` in the fix PR, and say so in the deco.chat thread.
+- Never leave `main` red, and merge nothing on a red `main` except the fix.
 
 Across repos:
 
