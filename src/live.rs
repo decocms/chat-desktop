@@ -402,10 +402,10 @@ fn for_you_reasons<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HashMap<Str
 }
 
 impl Wire {
-    /// read_room's `from`: "Name <email>", the bare email, or "@vibe".
+    /// read_room's `from`: "Name <email>", the bare email, or "chat".
     fn who(&self, email: &str) -> String {
         match (email, self.names.get(email)) {
-            ("ai", _) => "@vibe".into(),
+            ("ai", _) => "chat".into(),
             (_, Some(n)) if !n.is_empty() => format!("{n} <{email}>"),
             _ => email.to_string(),
         }

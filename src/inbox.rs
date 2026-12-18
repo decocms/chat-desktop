@@ -1,7 +1,7 @@
 //! The web's Inbox on the home (web/features/application/homeInboxLists.ts + roomInboxModel.ts, shared/threadWait.ts):
 //! `GET /api/inbox` as the person (shared/schemas.ts InboxResult: `{waits, mentions, tasks, threads}`) made into the
 //! home's three tabs. Pra você: everything that needs you, newest first (asks and @mentions, your tasks in review, your
-//! Claude's questions, answers to what you sent from the home's box, your threads ready to close or that @vibe called
+//! Claude's questions, answers to what you sent from the home's box, your threads ready to close or that @chat called
 //! you about). Menções: the held @mentions and the asks that @ you by first name or handle. Tarefas: your open threads,
 //! then your open tasks. ✓ hides a card at once and tells the server 5 s later (`POST /api/waits/resolve`), so Desfazer
 //! only puts it back (web inbox.ts `resolveLater`, INBOX_UNDO_MS).
@@ -458,7 +458,7 @@ pub fn choices_of(raw: Option<&str>) -> Option<Choices> {
 
 // ---- threads you own (shared/threadWait.ts) ----
 
-/// An open thread of yours, from its wait (e<epic>, text `status|done/total`, author "ai" once @vibe called you).
+/// An open thread of yours, from its wait (e<epic>, text `status|done/total`, author "ai" once @chat called you).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreadWait {
     pub status: &'static str,
@@ -466,7 +466,7 @@ pub struct ThreadWait {
     pub total: u64,
     /// All its tasks are done: it only waits for you to mark it done.
     pub ready: bool,
-    /// @vibe called you: it stood still for 3 days.
+    /// @chat called you: it stood still for 3 days.
     pub stale: bool,
 }
 
@@ -750,7 +750,7 @@ impl Card {
             return tr("Sua tarefa").into();
         }
         if self.author == "ai" {
-            return "@vibe".into();
+            return "chat".into();
         }
         let mine = (who.email == self.author).then(|| who.name.clone());
         [self.author_name.clone(), mine.or_else(|| who.friends.get(&self.author).cloned()), Some(self.author.split('@').next().unwrap_or("").to_string())]
@@ -909,7 +909,7 @@ pub fn lists(data: &InboxResult, hidden: &HashSet<String>) -> Lists {
         count: msg.count,
         ..blank(msg.key.clone(), msg.kind, &msg.book, &msg.room, &msg.thread)
     };
-    // your open threads: all of them in Tarefas; in Pra você only the ones ready to close or that @vibe called you about
+    // your open threads: all of them in Tarefas; in Pra você only the ones ready to close or that @chat called you about
     let threads: Vec<Card> = m
         .threads
         .iter()
@@ -2211,7 +2211,7 @@ pub(crate) mod tests {
         assert_eq!(card(Kind::Ask, "zé@x.test", Some("Zé")).who(&who), "Zé");
         assert_eq!(card(Kind::Ask, "bia@x.test", None).who(&who), "Bia");
         assert_eq!(card(Kind::Ask, "caio@x.test", None).who(&who), "caio", "only friends name an author, else the handle");
-        assert_eq!(card(Kind::Ask, "ai", None).who(&who), "@vibe");
+        assert_eq!(card(Kind::Ask, "ai", None).who(&who), "chat");
         assert_eq!(card(Kind::Claude, "ana.silva@x.test", None).who(&who), tr("Seu Claude"));
         assert_eq!(card(Kind::Reply, "ana.silva@x.test", None).who(&who), tr("Seu Claude"));
         assert_eq!(card(Kind::Review, "bia@x.test", Some("Bia")).who(&who), tr("Sua tarefa"));

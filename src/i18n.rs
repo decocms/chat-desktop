@@ -831,8 +831,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Apagar lembrete", "Delete reminder"),
     ("Apagar este lembrete?", "Delete this reminder?"),
     ("Nenhum lembrete ainda", "No reminders yet"),
-    ("Algo que roda num horário. Na hora, o @vibe posta o texto na sala e seu Claude faz.", "Something that runs on a schedule. When it is time, @vibe posts the text in the room and your Claude does it."),
-    ("Quando o lembrete roda, o @vibe publica o texto aqui para seu agent.", "When the reminder runs, @vibe posts the text here for your agent."),
+    ("Algo que roda num horário. Na hora, o chat posta o texto na sala e seu Claude faz.", "Something that runs on a schedule. When it is time, chat posts the text in the room and your Claude does it."),
+    ("Quando o lembrete roda, o chat publica o texto aqui para seu agent.", "When the reminder runs, chat posts the text here for your agent."),
     ("próximo {when}", "next {when}"),
     ("de {who}", "by {who}"),
     // the home's Inbox (web application/HomeDesk.svelte, homeInboxLists.ts, copy.ts)

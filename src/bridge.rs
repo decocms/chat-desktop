@@ -159,7 +159,7 @@ fn room_tools() -> Value {
     ])
 }
 
-/// "Name <email>" / "email" / "@vibe" → the email (or the text itself).
+/// "Name <email>" / "email" / "chat" → the email (or the text itself).
 fn email_of(who: &str) -> &str {
     match split_from(who) {
         (n, "") => n,
@@ -191,7 +191,7 @@ pub fn room_read(room: &Room, args: &Value, me: &str, my_name: &str) -> Value {
         "room_tasks": [],
         "messages": msgs.iter().map(|m| json!({
             "id": m.id,
-            "from": if m.from == "@vibe" { "@vibe".to_string() } else { name(email_of(&m.from)) },
+            "from": if m.from == "chat" { "chat".to_string() } else { name(email_of(&m.from)) },
             "agent": m.by_agent,
             "text": crate::api::display_text(&m.text),
             "at": m.at,
@@ -594,7 +594,7 @@ mod tests {
             title: "Sala".into(),
             epics: vec![Epic { id: "e1".into(), title: "Épico".into(), archived: false, status: String::new(), from_message_id: None, owner: None, doc: None,
                 tasks: vec![crate::api::Task { id: "t1".into(), title: "Tarefa".into(), done: false, owner: Some("Ana <ana@x.test>".into()), status: "doing".into() }], pinned: false, created: None, last: None, done: false, prod: None, can_kill: None }],
-            messages: vec![msg(1, None, "Ana <ana@x.test>", "oi"), msg(2, Some("e1"), "@vibe", "no épico")],
+            messages: vec![msg(1, None, "Ana <ana@x.test>", "oi"), msg(2, Some("e1"), "chat", "no épico")],
             members: vec!["ana@x.test @ana".into()],
             ..Default::default()
         }
@@ -625,7 +625,7 @@ mod tests {
         let [Do::Reply(v)] = &d[..] else { panic!() };
         let s = &v["result"]["structuredContent"];
         assert_eq!(s["messages"][0]["text"], "no épico");
-        assert_eq!(s["messages"][0]["from"], "@vibe");
+        assert_eq!(s["messages"][0]["from"], "chat");
         assert_eq!(s["epics"][0]["tasks"][0]["status"], "doing");
         assert_eq!(s["epics"][0]["tasks"][0]["owner"], "ana@x.test");
         assert_eq!(s["members"][0]["email"], "ana@x.test");

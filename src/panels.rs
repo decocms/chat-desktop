@@ -1316,7 +1316,7 @@ impl App {
             painter.rect_filled(egui::Rect::from_min_max(pos2(row.left(), row.top() + 10.0), pos2(row.left() + 2.0, row.bottom() - 10.0)), 1.0, p.foreground);
         }
         let l1 = row.top() + 20.0;
-        // the face (web HomeDesk `face`): a thread's bubble, your Claude's mark, a review's check, @vibe's cube, a person
+        // the face (web HomeDesk `face`): a thread's bubble, your Claude's mark, a review's check, @chat's cube, a person
         let face = egui::Rect::from_center_size(pos2(row.left() + 26.0, l1), Vec2::splat(24.0));
         match c.kind {
             // a thread of the one list: who opened it (web ThreadInbox `avatar`): an agent's mark with the person in

@@ -133,6 +133,8 @@ pub struct CardOut {
     pub answer_rect: Option<egui::Rect>,
     /// The last setState button drawn (the bench's `card_set_state` target).
     pub set_rect: Option<egui::Rect>,
+    /// Its first link pill (the bench's `card_link` target).
+    pub link_rect: Option<egui::Rect>,
 }
 
 fn truthy(v: &Value) -> bool {
@@ -643,17 +645,23 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             });
         }
         "LinkButton" => {
-            // web: the message's pill; http(s) opens the browser (↗), a room place (`#e…`, `#app:room/…`) goes there (→)
+            // web: the message's pill; http(s) opens the browser (↗), a room place (`#e…`, `#app:room/…`) goes there (→).
+            // A link to this app (chat.decocms.com/b/<room>?t=<thread>, the Inbox's "Resumo do dia") is a room place
+            // too: in a message card it goes to main.rs's card_link, which opens it here (applinks.rs), not the browser.
+            // Not egui's open_url: eframe is built without its "links" feature, so that click did nothing.
             let url = s("url");
             let web = url.starts_with("https://") || url.starts_with("http://");
+            let app = web && sc.card.is_some() && crate::applinks::parse(&url).is_some();
             let room_place = url.starts_with('#') && sc.card.is_some();
             if web || room_place {
-                let b = pill(&s("label"), &props).trailing(if web { Icon::LinkExternal } else { Icon::ArrowRight });
-                if ui.add(b).ds_tooltip(&url).clicked() {
-                    if web {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
-                    } else {
+                let b = pill(&s("label"), &props).trailing(if web && !app { Icon::LinkExternal } else { Icon::ArrowRight });
+                let r = ui.add(b);
+                out.card.link_rect.get_or_insert(r.rect);
+                if r.ds_tooltip(&url).clicked() {
+                    if sc.card.is_some() {
                         out.card.link = Some(url);
+                    } else {
+                        let _ = crate::open_url(&url);
                     }
                 }
             }
@@ -1169,6 +1177,36 @@ mod tests {
         for bad in ["{\"type\":", "[1,2]", r#"{"type":"nope"}"#, r#"{"root":"t","elements":{"t":{"type":"Table"}}}"#] {
             assert!(doc_card(bad).is_none(), "{bad}");
         }
+    }
+
+    /// The Inbox's "Resumo do dia" (decocms/chat shared/inboxBrief.ts briefCardSpec, through cardOf): its pills are
+    /// links to threads of this app. A click hands the link to main.rs (card_link: the thread opens here); it called
+    /// egui's open_url, which eframe without its "links" feature drops, so nothing opened (Gui, 2026-12-17).
+    #[test]
+    fn brief_pills_open_their_thread_in_the_app() {
+        let card = json!({"root":"card","elements":{"card":{"type":"Card","props":{"title":"Resumo do dia"},"children":["n","d","x"]},"n":{"type":"Section","props":{"title":"Precisa de você"},"children":["n0"]},"n0":{"type":"LinkButton","props":{"label":"Inbox do desktop igual ao da web · revisar","url":"https://chat.decocms.com/b/abcdef123456?t=e1a2b3c4"},"children":[]},"d":{"type":"Section","props":{"title":"Parecem concluídas (1)"},"children":["d0"]},"d0":{"type":"LinkButton","props":{"label":"Notificações: só por @menção","url":"https://chat.decocms.com/b/abcdef123456?t=e5d6"},"children":[]},"x":{"type":"LinkButton","props":{"label":"Docs","url":"https://example.com/docs"},"children":[]}},"state":{}});
+        let ctx = ctx();
+        let mut app = NativeApp::from_card(&card);
+        let cx = CardCx { actionable: false, picked: None };
+        let click = |r: egui::Rect| {
+            let pos = r.center();
+            let b = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            vec![egui::Event::PointerMoved(pos), b(true), b(false)]
+        };
+        let (t, _) = frame(&ctx, &mut app, cx, vec![]);
+        let at = |s: &str| t.iter().find(|(x, _)| x.starts_with(s)).unwrap_or_else(|| panic!("{s} not drawn: {t:?}")).1;
+        for (label, url) in [
+            ("Inbox do desktop", "https://chat.decocms.com/b/abcdef123456?t=e1a2b3c4"),
+            ("Notificações", "https://chat.decocms.com/b/abcdef123456?t=e5d6"),
+            // another site: main.rs's card_link sends it to the browser (crate::open_url)
+            ("Docs", "https://example.com/docs"),
+        ] {
+            let (_, got) = frame(&ctx, &mut app, cx, click(at(label)));
+            assert_eq!(got.link.as_deref(), Some(url), "{label}");
+        }
+        // and card_link reads the brief's link as the thread of that room
+        let link = crate::applinks::parse("https://chat.decocms.com/b/abcdef123456?t=e1a2b3c4").unwrap();
+        assert_eq!((link.room.as_str(), link.thread.as_deref()), ("abcdef123456", Some("e1a2b3c4")));
     }
 
     #[test]

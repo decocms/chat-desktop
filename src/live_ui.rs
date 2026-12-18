@@ -639,7 +639,7 @@ pub fn production<'a>(room: &'a Room, thread: &str) -> Option<(ProdStatus, &'a c
         .iter()
         .chain(live.origins.iter())
         .filter(|m| ids.insert(m.id))
-        .filter(|m| thread_of(m) == thread && !m.by_agent && m.from != "@vibe" && email_of(m) == live.me)
+        .filter(|m| thread_of(m) == thread && !m.by_agent && m.from != "chat" && email_of(m) == live.me)
         .map(ts)
         .max();
     let changed = !epic.done && prod.at.is_some_and(|at| newest.is_some_and(|n| n as f64 > at));

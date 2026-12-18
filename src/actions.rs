@@ -257,11 +257,11 @@ impl App {
         let me = self.me_email();
         let mine = author(m) == me && !m.by_agent;
         let thread = room.epics.iter().find(|e| e.from_message_id == Some(m.id)).map(|e| e.id.clone());
-        let can_thread = thread.is_some() || (m.tag.is_none() && m.from != "@vibe");
+        let can_thread = thread.is_some() || (m.tag.is_none() && m.from != "chat");
         let can_edit = mine && !m.deleted && !m.text.is_empty();
         let owner = room.live.as_ref().is_some_and(|l| !l.owner.is_empty() && l.owner == me);
         let can_delete = !m.deleted && thread.is_none() && (mine || owner);
-        let can_react = !m.deleted && m.from != "@vibe" && m.tag.as_deref() != Some("reminder");
+        let can_react = !m.deleted && m.from != "chat" && m.tag.as_deref() != Some("reminder");
         let mut items: Vec<(Bar, String)> = vec![];
         let now = ui.input(|i| i.time);
         let copied = self.acts.copied.filter(|c| c.0 == m.id && now - c.2 < 1.5).map(|c| c.1);
@@ -753,7 +753,7 @@ impl App {
         match &m {
             Some(m) => {
                 let (name, email) = person(&m.from);
-                let who = if m.from == "@vibe" { "@vibe".to_string() } else if m.by_agent { trf("{via} de {who}", &[("via", "Agent"), ("who", &self.name_of(&email))]) } else if email.is_empty() { name } else { self.name_of(&email) };
+                let who = if m.from == "chat" { "chat".to_string() } else if m.by_agent { trf("{via} de {who}", &[("via", "Agent"), ("who", &self.name_of(&email))]) } else if email.is_empty() { name } else { self.name_of(&email) };
                 job.append(tr("Respondendo a "), 0.0, plain.clone());
                 job.append(&who, 0.0, egui::TextFormat::simple(semibold(12.0), p.foreground));
                 let snippet: String = display_text(&m.text).split_whitespace().collect::<Vec<_>>().join(" ");
