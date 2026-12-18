@@ -129,6 +129,8 @@ pub struct Nav {
     pub(crate) was_full: bool,
     /// The bench's esc_stage_keeps_reply: the large viewer or the image stage was open at some point.
     pub(crate) was_big: bool,
+    /// Probes: the Inbox room was open at some point of the script (home_back must leave it, not never reach it).
+    pub(crate) was_inbox: bool,
     /// What a write would have sent, when the bench's probe swallows it.
     pub swallowed: Option<String>,
     /// The group just made from "Nova mensagem": listed from its chips until /api/me has it (main.rs Ev::Dms).
@@ -172,6 +174,7 @@ impl Nav {
             full: false,
             was_full: false,
             was_big: false,
+            was_inbox: false,
             swallowed: None,
             made_group: None,
             probe_frames: 0,
@@ -2639,16 +2642,17 @@ impl App {
                 out(s.is_some_and(|s| s.position() > 0.2), format!("playing {}, at {:?}", s.is_some(), s.map(|s| s.position())))
             }
             "app_card" => out(self.app.is_some() && self.nav.full, format!("app {}, full {}", self.app.is_some(), self.nav.full)),
-            "home_view" => out(self.nav.home && (self.hits.contains_key("home_room") || self.hits.contains_key("home_list")), format!("home: {}", self.nav.home)),
+            "home_view" => out(self.in_smart() && self.hits.contains_key("smart_row_0"), format!("Inbox room open: {}, its list drawn: {}", self.in_smart(), self.hits.contains_key("smart_row_0"))),
             "home_back" => {
                 let room = std::env::var("DECO_ROOM").ok();
-                out(!self.nav.home && self.room_id.is_some() && (room.is_none() || self.room_id == room), format!("home: {}, room {:?} (launched on {room:?})", self.nav.home, self.room_id))
+                let back = !self.nav.home && self.room_id.is_some() && (room.is_none() || self.room_id == room);
+                out(self.nav.was_inbox && back, format!("the Inbox opened: {}, room {:?} (launched on {room:?})", self.nav.was_inbox, self.room_id))
             }
             "company_open" => {
                 let (ok, d) = self.company.probe();
                 out(ok && self.hits.contains_key("company_rooms"), d)
             }
-            "home_forward" => out(self.nav.home, format!("home: {}, room under it {:?}", self.nav.home, self.room_id)),
+            "home_forward" => out(self.in_smart(), format!("Inbox room open: {}, room {:?}", self.in_smart(), self.room_id)),
             "new_room_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("room ")), format!("write: {:?}", self.nav.swallowed)),
             "new_dm_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("dm ")), format!("write: {:?}", self.nav.swallowed)),
             "people_copy_invite" => {

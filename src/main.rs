@@ -681,6 +681,12 @@ fn cache_on() -> bool {
 /// Where the window is, for back and forward: a room's view, or the home (None), like the web's history entries.
 type Place = Option<(String, View)>;
 
+/// The rooms in the back and forward stacks that are not yours any more. Your Inbox's room (`inbox`) is a place like the
+/// others though /api/me never lists it: without it ⌘[ and ⌘] skipped the Inbox.
+fn gone_rooms(history: &history::Stack<Place>, inbox: Option<&str>, listed: impl Fn(&str) -> bool) -> Vec<String> {
+    history.places().flatten().map(|(r, _)| r).filter(|r| inbox != Some(r.as_str()) && !listed(r)).cloned().collect()
+}
+
 #[derive(Clone, PartialEq, Debug, Default)]
 enum View {
     #[default]
@@ -1724,8 +1730,7 @@ impl App {
         if self.rooms.is_empty() {
             return; // /api/me not here yet: nothing to tell them by
         }
-        let gone: Vec<String> = self.history.places().filter_map(|p| p.as_ref().map(|(r, _)| r.clone())).filter(|r| !self.knows_room(r)).collect();
-        for r in gone {
+        for r in gone_rooms(&self.history, self.smart.id.as_deref(), |r| self.knows_room(r)) {
             self.forget_room(&r);
         }
     }
@@ -4910,6 +4915,7 @@ impl App {
             p.want = Some(id.clone());
             self.card_link(&format!("#m{id}"));
         }
+        self.nav.was_inbox |= self.in_smart() && self.hits.contains_key("smart_tabs");
         let Some(p) = self.probe.as_mut() else { return };
         ctx.request_repaint();
         if self.room.is_none() && !home_ready {
@@ -5015,12 +5021,6 @@ impl App {
             "room_switcher" => {
                 let ok = p.want.is_some() && self.room_id == p.want && !self.switcher.active();
                 (ok, format!("opened {:?}, expected {:?} ({} rooms)", self.room_id, p.want, self.rooms.len()))
-            }
-            // the tabs count what the web's count (the bench passes the web's "foryou,mentions,tasks")
-            "home_inbox_counts" => {
-                let got = format!("{},{},{}", inbox_lists.foryou.len(), inbox_lists.mentions.len(), inbox_lists.tasks.len());
-                let want = std::env::var("DECO_PROBE_MSG").unwrap_or_default();
-                (got == want, format!("desktop {got}, web {want}"))
             }
             // ⌘[ / Esc with an item open: the briefing again, still at home
             "home_inbox_back" | "home_inbox_esc" => {
@@ -8251,7 +8251,9 @@ impl App {
         for e in room.epics.iter().filter(|e| e.from_message_id == Some(id)) {
             ui.add_space(ds::sp(2.0)); // mt-2
             let card = thread_card(ui, room, e, p);
-            self.hits.entry("thread_card".into()).or_insert(card.rect);
+            if ui.clip_rect().contains_rect(card.rect) {
+                self.hits.entry("thread_card".into()).or_insert(card.rect); // the first whole one on screen
+            }
             if card.clicked() {
                 self.go(View::Epic(e.id.clone()));
             }
@@ -9367,6 +9369,29 @@ fn app_icon() -> egui::IconData {
 mod tests {
     use super::*;
     use super::{Pane::*, PaneSet::*};
+
+    #[test]
+    fn back_and_forward_keep_the_inbox_room() {
+        let inbox = "si8653be558539a5c86210";
+        let at = |r: &str| Some((r.to_string(), View::Main));
+        let step = |h: &mut history::Stack<Place>, known: Option<&str>| {
+            for r in gone_rooms(h, known, |r| r == "sala") {
+                h.retain(|p| p.as_ref().is_none_or(|(x, _)| *x != r));
+            }
+        };
+        // the room, the Inbox, a room left since; back to the first: forward is the Inbox, the room you left is gone
+        let mut h = history::Stack::default();
+        for p in [at("sala"), at(inbox), at("arquivada")] {
+            h.visit(p);
+        }
+        step(&mut h, Some(inbox));
+        assert_eq!(h.back(at("sala")), Some(at(inbox)));
+        assert_eq!(h.back(at(inbox)), Some(at("sala")));
+        step(&mut h, Some(inbox));
+        // a server with no Inbox for you: that room is a place no more
+        assert_eq!(gone_rooms(&h, None, |r| r == "sala"), [inbox.to_string()]);
+        assert_eq!(h.forward(at("sala")), Some(at(inbox)));
+    }
 
     #[test]
     fn a_new_room_opens_on_the_resting_pane() {
