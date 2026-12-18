@@ -229,6 +229,8 @@ impl Probe {
             // had some; Enter on ◫ puts the focus on the list's first item, Esc shuts it and gives the focus back to ◫
             // (the run starts with the focus on ◫, as after a keyboard close); one dock width for the Doc and Equipe
             "narrow_panel_list" => Some([wait(30), tap("side_panel_close"), wait(30), tap("doc_toggle"), wait(30)].concat()),
+            // web #1433: the Equipe tab's × with the mouse, then Enter on the Doc's (the last tab's) ×
+            "last_tab_keys" => Some([wait(90), tap("people_button_close"), wait(20), steps(key(Key::Enter, Modifiers::NONE)), wait(30)].concat()),
             "narrow_panel_keys" => Some([wait(30), steps(key(Key::Enter, Modifiers::NONE)), wait(20), steps(key(Key::Escape, Modifiers::NONE)), wait(20)].concat()),
             "dock_same_width" => Some([wait(30), tap("doc_button"), wait(40), tap("people_button"), wait(40)].concat()),
             "composer_emoji_picker" => Some([tap("emoji_button"), wait(3), tap("emoji_first"), wait(3)].concat()),

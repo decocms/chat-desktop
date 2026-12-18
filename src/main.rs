@@ -942,6 +942,11 @@ struct App {
     /// The panel was shut from the keyboard (Enter on its ✕): the focus goes to the top bar's ◫, else to the composer
     /// (web #1442).
     focus_after_close: bool,
+    /// The last tab was closed from the keyboard where the card shows: its first row takes the focus once drawn, the
+    /// way to open the panel again (web #1433 `closePanel(…, card)`).
+    focus_card_first: bool,
+    /// Probe `last_tab_keys`: the last chip's × takes the keyboard focus once it is the only chip.
+    probe_focus_last_x: bool,
     /// The card of panes shows beside the chat while the panel is closed (`card_fits`): the top bar has no ◫ then.
     card_beside: bool,
     /// The message list ended last frame at its newest line: a line that comes in keeps it there.
@@ -1298,6 +1303,8 @@ impl App {
             to_bottom: true,
             focus_composer: cache_on(), // as the web: the caret is in the composer of the room it opens on (not in a scripted run)
             focus_after_close: false,
+            focus_card_first: false,
+            probe_focus_last_x: false,
             card_beside: false,
             msg_at_bottom: true,
             swipe: Default::default(),
@@ -5187,6 +5194,9 @@ impl App {
                 if p.name == "narrow_panel_keys" {
                     self.focus_after_close = true; // ◫ takes the focus, as after Enter on the panel's ✕
                 }
+                if p.name == "last_tab_keys" {
+                    self.probe_focus_last_x = true;
+                }
                 if p.name == "write_rail_folder" {
                     // the room dragged and the folder it is dropped on (folders.rs records them as it draws)
                     p.want = self.rail_ui.first_loose.clone().zip(self.rail_ui.first_folder.clone()).map(|(r, f)| format!("{r}>{f}"));
@@ -5226,6 +5236,10 @@ impl App {
         {
             p.seen.push(r.width().round());
         }
+        // last_tab_keys: the card's first row had the focus at some point (after Enter on the last tab's ×)
+        if p.name == "last_tab_keys" && self.hits.contains_key("side_card_focused") {
+            p.seen.push(1.0);
+        }
         // narrow_panel_keys: the list's first item had the focus at some point (after Enter on ◫)
         if p.name == "narrow_panel_keys" && self.hits.contains_key("launcher_first_focused") {
             p.seen.push(1.0);
@@ -5263,6 +5277,11 @@ impl App {
             "narrow_panel_list" => {
                 let list = self.launcher && self.hits.contains_key("side_panel_launcher");
                 (list && panel_tabs == 0, format!("launcher {}, list drawn {list}, tabs {panel_tabs}", self.launcher))
+            }
+            // web #1433: Enter on the last tab's × shuts the panel and puts the focus on the card's first row
+            "last_tab_keys" => {
+                let card = !p.seen.is_empty();
+                (card && panel_shut, format!("shut {panel_shut}, card's first row focused {card}"))
             }
             "narrow_panel_keys" => {
                 let first = !p.seen.is_empty();
@@ -6606,6 +6625,7 @@ impl App {
     /// makes the chips that pane, then Equipe. Returns the chat's rect;
     /// when the chat would get narrower than `CHAT_MIN` the card folds into the top bar's panel button.
     fn side_card(&mut self, ui: &mut egui::Ui, rest: egui::Rect, p: &Palette) -> egui::Rect {
+        let focus_first = std::mem::take(&mut self.focus_card_first);
         if !card_fits(rest.width()) {
             return rest;
         }
@@ -6633,6 +6653,12 @@ impl App {
         for (i, pane) in items.iter().enumerate() {
             let row = egui::Rect::from_min_size(pos2(inner.left(), inner.top() + HEAD + GAP + (ROW + GAP) * i as f32), vec2(inner.width(), ROW));
             let r = ui.interact(row, ui.id().with(("side_card", pane.hit())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if i == 0 && focus_first {
+                r.request_focus();
+            }
+            if r.has_focus() {
+                self.hits.insert("side_card_focused".into(), row);
+            }
             if r.hovered() {
                 ui.painter().rect_filled(row, radius::BUTTON, p.accent);
             }
@@ -6863,6 +6889,10 @@ impl App {
         for (k, &i) in shown.iter().enumerate() {
             let c = &chips[i];
             let tab = PanelTab { id: c.hit(), label: c.label(), icon: c.icon(), count: count_of(*c), kind: c.kind(), max: CHIP_LABEL_MAX, width: Some(squeezed[k]), on: on == Some(*c) };
+            if self.probe_focus_last_x && chips.len() == 1 && file_name.is_none() {
+                self.probe_focus_last_x = false;
+                ui.memory_mut(|m| m.request_focus(ui.id().with(("open_chip_x", c.hit()))));
+            }
             let (body, x, rect) = open_chip(ui, tab, p);
             self.hits.insert(c.hit().into(), rect);
             self.hits.insert(format!("{}_close", c.hit()), chip_x(rect));
@@ -6930,7 +6960,16 @@ impl App {
                 AfterClose::Keep => {}
                 AfterClose::Show(next) => self.open_pane(next),
                 AfterClose::Closed => {
-                    // the last tab's ×: the panel closes, the card beside the chat comes back (Valls, Dec 18)
+                    // the last tab's ×: the panel closes, the card beside the chat comes back (Valls, Dec 18). From
+                    // the keyboard (Enter or Space on the ×, which is gone now), the focus goes to what opens the
+                    // panel again: the card's first row, or the bar's ◫ in a narrow room (web #1433).
+                    if ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)) {
+                        if self.card_beside {
+                            self.focus_card_first = true;
+                        } else {
+                            self.focus_after_close = true;
+                        }
+                    }
                     self.show_doc = false;
                     self.launcher = false;
                     self.nav.side = resting_side(None, self.resting_people && !self.in_conversation());
