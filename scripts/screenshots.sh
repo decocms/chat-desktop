@@ -37,6 +37,8 @@
 # and no tooltip over it; rooms with a colour on their blocks), folder-menu (a folder's), new-room and folder-settings
 # (the simple dialogs, their buttons at the left), settings-account (Configurações at its end: Conta), archived (the
 # Archive: two rooms and a DM) and archived-restored (one restored: it leaves with the list that no longer has it).
+# notices (r-avisos: @vibe's reminders folded, the smart Inbox's daily review with its thread card) and notices-open
+# (a click on that review: its thread opens),
 # rows (each kind of row in the chat: system lines, a thread's card, an agent's quote, a mention of you and a question that
 # waits on you), rows-system (the folded system row open: each line with its time), thread-files (a thread's files under its header).
 # and invite-sent (that invite sent: the dialog closed, the pill "Convite enviado para …").
@@ -60,7 +62,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-hover,team-you-hover,team-mine,team-wizard,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-hover,team-you-hover,team-mine,team-wizard,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,notices,notices-open,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 BUDGET=${SHOTS_BUDGET:-$([ "${GITHUB_ACTIONS:-}" = true ] && echo 780 || echo 0)}
@@ -197,6 +199,9 @@ for theme in $THEMES; do
         "DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:invite_toggle,wait:30,text:gabi@example.test;,wait:10,key:Enter,wait:90" ;;
       # each kind of row in the chat (session-mock.py `linhas`), the system row's popover, and a thread's files
       rows) shot rows "$theme" linhas DECO_ROOM=r-linhas ;;
+      # Gui, Dec 18: @vibe's reminders folded, and a person's reminder that started a thread (its card, its mention)
+      notices) shot notices "$theme" linhas DECO_ROOM=r-avisos ;;
+      notices-open) shot notices-open "$theme" linhas DECO_ROOM=r-avisos DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:notice_reminder,wait:60 ;;
       rows-system) shot rows-system "$theme" linhas DECO_ROOM=r-linhas DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:system_line,wait:40 ;;
       thread-files) shot thread-files "$theme" linhas DECO_ROOM=r-linhas DECO_EPIC=e1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90 ;;
       # the room's files (session-mock.py `files`), the pane at its own side (DECO_SIDE)
