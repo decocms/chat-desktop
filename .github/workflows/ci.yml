@@ -76,8 +76,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y imagemagick fonts-dejavu-core
+          # about 9 s a state; with the media, card and receipt states the list took 15 min on the runner
           DECO_APP=target/deco.chat/deco-chat-desktop \
-            timeout 900 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" scripts/screenshots.sh shots
+            timeout 1500 dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" scripts/screenshots.sh shots
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         with:
