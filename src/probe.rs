@@ -225,6 +225,12 @@ impl Probe {
             // ✕ shuts the panel (`doc_toggle` while open), ⌥⌘B opens it again (web #1442: no ◫ where the card shows), each
             // given time to settle: the chat's width is sampled on every frame
             "doc_toggle_resizes_once" => Some([wait(10), tap("doc_toggle"), wait(60), steps(key(Key::B, command_mods() | Modifiers::ALT)), wait(60)].concat()),
+            // web #1455: in a narrow room the bar's ◫ opens the panel on its list (no menu), with no tabs even when it
+            // had some; Enter on ◫ puts the focus on the list's first item, Esc shuts it and gives the focus back to ◫
+            // (the run starts with the focus on ◫, as after a keyboard close); one dock width for the Doc and Equipe
+            "narrow_panel_list" => Some([wait(30), tap("side_panel_close"), wait(30), tap("doc_toggle"), wait(30)].concat()),
+            "narrow_panel_keys" => Some([wait(30), steps(key(Key::Enter, Modifiers::NONE)), wait(20), steps(key(Key::Escape, Modifiers::NONE)), wait(20)].concat()),
+            "dock_same_width" => Some([wait(30), tap("doc_button"), wait(40), tap("people_button"), wait(40)].concat()),
             "composer_emoji_picker" => Some([tap("emoji_button"), wait(3), tap("emoji_first"), wait(3)].concat()),
             // composer states for DECO_SCREENSHOT side by side with the web (no verdict: the picture is the check)
             "shot_composer_focus" => Some([wait(30), tap("composer"), wait(3)].concat()),

@@ -960,6 +960,13 @@ struct App {
     pane_tabs: HashMap<PaneSet, Vec<Pane>>,
     /// The side panel is open with no tab (web #1367/#1370, state 3): its column shows the colored launcher, centered.
     launcher: bool,
+    /// Enter on the bar's ◫ opened the launcher: its first item takes the focus (web SidePanelLauncher, #1455).
+    launcher_focus_first: bool,
+    /// A launcher item had the focus last frame: Esc (which egui turns into no focus before the launcher draws)
+    /// closes the panel and gives the focus back to ◫, else to the composer (web #1455).
+    launcher_had_focus: bool,
+    /// The bar's ◫ had the focus this frame (`narrow_panel_keys`).
+    toggle_focused: bool,
     /// The column's last open width: it slides shut from there.
     col_last: f32,
     /// (pointer x, width) when the drag started: the edge follows the pointer, as on the web.
@@ -1298,6 +1305,9 @@ impl App {
             resting_people,
             pane_tabs: HashMap::new(),
             launcher: false,
+            launcher_focus_first: false,
+            launcher_had_focus: false,
+            toggle_focused: false,
             col_last: 0.0,
             resize_from: None,
             msg_scroll: 0.0,
@@ -3216,10 +3226,11 @@ fn card_fits(w: f32) -> bool {
     w >= CHAT_MIN + SIDE_CARD_W
 }
 
-/// The top bar's panel button (layout-right, the bar's 32 px ghost IconButton): opens the side panel where the card
-/// can't (a narrow room); its tooltip names the keys (⌥⌘B, Ctrl+Alt+B). The open panel shuts with its header's ✕.
+/// The top bar's panel button (layout-right, "Painel", the bar's 32 px ghost IconButton, web `data-room-panel-toggle`):
+/// where the card can't show (a narrow room) it opens the side panel on its list of items, no menu (web #1455); its
+/// tooltip names the keys (⌥⌘B, Ctrl+Alt+B). The open panel shuts with its header's ✕.
 fn panel_toggle(ui: &mut egui::Ui, p: &Palette) -> egui::Response {
-    let label = i18n::tr("Abrir painel");
+    let label = i18n::tr("Painel");
     let keys: [&str; 3] = if cfg!(target_os = "macos") { ["⌥", "⌘", "B"] } else { ["Ctrl", "Alt", "B"] };
     ui.add(
         ds::button::Button::icon(Icon::LayoutRight, label)
@@ -4739,17 +4750,9 @@ impl App {
             if self.nav.full && !full {
                 self.nav.full = false; // what was full closed: the next viewer opens beside again
             }
+            // one width for every pane: the Doc, Equipe, the apps, a file (web #1455, Gimenes msg 3035); it changes
+            // only with a drag of the column's border or the room's width
             col_w = if !self.launcher && ((self.doc.expanded && self.nav.side.is_none()) || full) { area.width() } else { self.doc_w.clamp(DOC_MIN, max) };
-            if self.nav.side == Some(panels::Side::People) && !self.launcher {
-                // a member list never needs more, whatever the doc was dragged to (web max-w-[330px]); the team's
-                // options at a wide column (people.rs TeamWide): a, the column snaps to 360 while Equipe is on screen
-                // (the doc's width comes back with the Doc chip); b, the column keeps its width and Equipe is a grid
-                col_w = match people::team_wide() {
-                    None => col_w.min(330.0),
-                    Some(people::TeamWide::Snap) => col_w.min(360.0),
-                    Some(people::TeamWide::Grid) => col_w,
-                };
-            }
         }
         // the open width, or the last one while it slides shut; what shows of it now
         let full_w = if panel { col_w } else { self.col_last.min(max) };
@@ -5150,6 +5153,8 @@ impl App {
             self.card_link(&format!("#m{id}"));
         }
         self.nav.was_inbox |= self.in_smart() && self.hits.contains_key("smart_tabs");
+        let panel_tabs = self.pane_tabs.get(&self.pane_set()).map_or(0, Vec::len);
+        let panel_shut = self.panel_state() == PanelState::Closed;
         let Some(p) = self.probe.as_mut() else { return };
         ctx.request_repaint();
         if self.room.is_none() && !home_ready {
@@ -5177,6 +5182,9 @@ impl App {
                     let other = other.or_else(|| self.room_id.clone()).map(|r| (r, View::Epic("probe-elsewhere".into())));
                     self.history.visit(other);
                     p.want = self.room_id.clone();
+                }
+                if p.name == "narrow_panel_keys" {
+                    self.focus_after_close = true; // ◫ takes the focus, as after Enter on the panel's ✕
                 }
                 if p.name == "write_rail_folder" {
                     // the room dragged and the folder it is dropped on (folders.rs records them as it draws)
@@ -5217,6 +5225,18 @@ impl App {
         {
             p.seen.push(r.width().round());
         }
+        // narrow_panel_keys: the list's first item had the focus at some point (after Enter on ◫)
+        if p.name == "narrow_panel_keys" && self.hits.contains_key("launcher_first_focused") {
+            p.seen.push(1.0);
+        }
+        // dock_same_width: the column's width while the Doc is on screen
+        if p.name == "dock_same_width"
+            && self.show_doc
+            && self.nav.side.is_none()
+            && let Some(r) = self.hits.get("doc")
+        {
+            p.before = r.width().round();
+        }
         if p.left > 0 {
             return;
         }
@@ -5237,6 +5257,20 @@ impl App {
                 widths.dedup();
                 let changes = widths.len().saturating_sub(1);
                 (changes == 2, format!("chat widths {} ({changes} changes over 2 toggles)", widths.iter().map(|w| w.to_string()).collect::<Vec<_>>().join(" → ")))
+            }
+            // web #1455: ◫ in a narrow room opens the panel on its list, with no tabs
+            "narrow_panel_list" => {
+                let list = self.launcher && self.hits.contains_key("side_panel_launcher");
+                (list && panel_tabs == 0, format!("launcher {}, list drawn {list}, tabs {panel_tabs}", self.launcher))
+            }
+            "narrow_panel_keys" => {
+                let first = !p.seen.is_empty();
+                (first && panel_shut && self.toggle_focused, format!("first item focused after Enter {first}, shut after Esc {panel_shut}, ◫ focused {}", self.toggle_focused))
+            }
+            // one dock width: Equipe has the Doc's width
+            "dock_same_width" => {
+                let people = self.hits.get("doc").filter(|_| self.nav.side == Some(panels::Side::People)).map_or(0.0, |r| r.width().round());
+                (p.before > 0.0 && (people - p.before).abs() <= 1.0, format!("dock {} px for the Doc, {people} px for Equipe", p.before))
             }
             // closed: the panel is gone (no `sidebar` hit) and the ◧ that opens it again is still in the bar
             "sidebar_shortcut" | "sidebar_toggle_button" => (
@@ -6524,6 +6558,19 @@ impl App {
         }
     }
 
+    /// ◫ where the card does not show: the panel opens on its list (the launcher), the card's items inside the panel
+    /// (web #1455, Gimenes msg 3032). It starts from no tabs, as the card does, so the list is always the panel's home
+    /// here; ⌥⌘B keeps its own rule (`toggle_panel`: the tabs it had, Valls msg 217).
+    fn open_panel_list(&mut self) {
+        if self.panel_state() != PanelState::Closed || self.chat_channel_open() {
+            return;
+        }
+        self.pane_tabs.remove(&self.pane_set());
+        self.launcher_had_focus = false;
+        self.launcher = true;
+        self.show_doc = false;
+    }
+
     /// Opens a pane in the side panel (a card row, a tab, a + item).
     fn open_pane(&mut self, pane: Pane) {
         let conversation = self.in_conversation();
@@ -6642,12 +6689,29 @@ impl App {
         let grid_h = HEAD + rows as f32 * ROW + rows.saturating_sub(1) as f32 * GAP;
         let origin = pos2((area.center().x - grid_w / 2.0).max(area.left() + 24.0), (area.center().y - grid_h / 2.0).max(area.top() + 24.0));
         self.hits.insert("side_panel_launcher".into(), egui::Rect::from_min_size(origin, vec2(grid_w, grid_h)));
+        // Esc with the focus in the list: the panel shuts, the focus goes back to ◫ (else to the composer)
+        if std::mem::take(&mut self.launcher_had_focus) && ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.launcher = false;
+            self.show_doc = false;
+            self.focus_after_close = true;
+            return;
+        }
+        let focus_first = std::mem::take(&mut self.launcher_focus_first);
         ui.painter().text(pos2(origin.x + 4.0, origin.y + HEAD / 2.0 - 4.0), egui::Align2::LEFT_CENTER, i18n::tr(place.heading()), ds::meta(), p.muted_fg);
         let mut picked = None;
         for (i, pane) in items.iter().enumerate() {
             let (r, c) = (i / cols, i % cols);
             let cell = egui::Rect::from_min_size(pos2(origin.x + c as f32 * (cell_w + GAP), origin.y + HEAD + r as f32 * (ROW + GAP)), vec2(cell_w, ROW));
             let resp = ui.interact(cell, ui.id().with(("column_launcher", pane.hit())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if focus_first && i == 0 {
+                resp.request_focus();
+            }
+            if resp.has_focus() {
+                self.launcher_had_focus = true;
+                if i == 0 {
+                    self.hits.insert("launcher_first_focused".into(), cell);
+                }
+            }
             if resp.hovered() {
                 ui.painter().rect_filled(cell, radius::LG, p.accent);
             }
@@ -6926,8 +6990,11 @@ impl App {
                         if std::mem::take(&mut self.focus_after_close) {
                             toggle.request_focus();
                         }
+                        self.toggle_focused = toggle.has_focus();
                         if toggle.clicked() {
-                            self.toggle_panel();
+                            // Enter (or Space) on it: the list's first item takes the focus
+                            self.launcher_focus_first = toggle.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space));
+                            self.open_panel_list();
                         }
                     }
                     if std::mem::take(&mut self.focus_after_close) {
