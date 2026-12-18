@@ -23,6 +23,7 @@
 # (your chip: your five agents with "Uso", the pace tick and projection, and the 5h / Semana mini bars), team-remove
 # (Bia's row on hover: the remove icon and its tooltip "Remover da sala") and team-wizard (the
 # "Conectar agent" dialog: on your computer, in the cloud, in an open session),
+# thread-link, room-link and inbox-thread-link (the bar's 🔗 under the pointer, the last on a thread the Inbox opened: no ☆; "Copiar link da thread" in a thread, "Copiar link da sala" in main),
 # thread-menu (a thread row's menu with "Deletar thread"), thread-title-hover (the open thread's title under the pointer:
 # accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread deletada · Desfazer" after deleting a row; nothing is sent: a probe's steps), invite (its access card's "Convidar pessoas":
 # the invite dialog, empty, with an invite that waits), invite-chips (an email as a chip, "d" typed: the suggestions)
@@ -79,7 +80,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-dismissed,for-you-dismiss,for-you-dismissed,for-you-paused,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,chat,chat-dms,brief,brief-done,brief-gap,brief-remind,brief-triage,brief-triage-done,brief-end,smart-agents,smart-usage,smart-search,smart-search-loading,smart-search-error,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-hover,team-chip,team-chip-mine,team-remove,team-you-hover,team-mine,team-wizard,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit,app-share-private,app-share-public,chat-channel,chat-channel-reactions,rich-text,receipts,media,card-form,card-select,card-table-full,card-numbers,broadcast-dm,broadcast-thread,broadcast-done,broadcast-inbox}
+ONLY=${2:-room,agents,cards,inbox,inbox-dismissed,for-you-dismiss,for-you-dismissed,for-you-paused,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,chat,chat-dms,brief,brief-done,brief-gap,brief-remind,brief-triage,brief-triage-done,brief-end,smart-agents,smart-usage,smart-search,smart-search-loading,smart-search-error,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-hover,team-chip,team-chip-mine,team-remove,team-you-hover,team-mine,team-wizard,thread-menu,thread-title-hover,thread-link,room-link,inbox-thread-link,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit,app-share-private,app-share-public,chat-channel,chat-channel-reactions,rich-text,receipts,media,card-form,card-select,card-table-full,card-numbers,broadcast-dm,broadcast-thread,broadcast-done,broadcast-inbox}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 BUDGET=${SHOTS_BUDGET:-$([ "${GITHUB_ACTIONS:-}" = true ] && echo 780 || echo 0)}
@@ -238,6 +239,12 @@ for theme in $THEMES; do
       # menu on "Revisar contrato de API", which Ana may delete (its can_kill)
       thread-menu) shot thread-menu "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,rclick:epic_row_e4,wait:30 ;;
+      thread-link) shot thread-link "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,hover:room_share,wait:40 ;;
+      inbox-thread-link) shot inbox-thread-link "$theme" smart DECO_SMART=1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:120,tap:smart_row_1,wait:90,hover:room_share,wait:40 ;;
+      room-link) shot room-link "$theme" threads DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,hover:room_share,wait:40 ;;
       thread-title-hover) shot thread-title-hover "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,hover:thread_title,wait:10 ;;
       thread-rename) shot thread-rename "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \

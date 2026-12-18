@@ -243,8 +243,8 @@ fn inbox_dms(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) -> V
 /// Before you ever wrote in "Você" it has no room (`own_ref` None) and no time: it goes at the bottom (web DmNav `flat`,
 /// decocms/chat#1328: `updated_at ?? 0`).
 pub fn dm_tab(talked: &[(RoomRef, String)], own: &str, own_ref: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
-    // the chat channel is the pinned "chat" on top (inbox_chat.rs, web inboxDms), not a DM row
-    let talked: Vec<(RoomRef, String)> = talked.iter().filter(|(r, _)| !crate::inbox_chat::is_chat_channel(&r.room_id)).cloned().collect();
+    // the Inbox is the pinned "chat" on top (inbox_chat.rs, web DmNav isOwnerOnlyId), not a DM row
+    let talked: Vec<(RoomRef, String)> = talked.iter().filter(|(r, _)| !crate::inbox_chat::is_owner_only(&r.room_id)).cloned().collect();
     let room = own_ref.cloned().or_else(|| (!own.is_empty()).then(|| RoomRef { room_id: own.to_string(), ..Default::default() }));
     with_own_dm(&talked, room.as_ref(), me)
 }
@@ -266,8 +266,8 @@ fn with_own_dm(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) ->
 /// threads.
 pub fn todas<'a>(threads: &'a [InboxThread], convos: Vec<crate::groups::Convo<'a>>) -> Vec<Conv<'a>> {
     let mut out: Vec<Conv> = threads.iter().filter(|t| !crate::inbox::is_done(t)).map(Conv::Thread).collect();
-    // the chat channel is the pinned "chat" on top (inbox_chat.rs), not a row here
-    out.extend(convos.into_iter().filter(|c| !crate::inbox_chat::is_chat_channel(&c.room().room_id)).map(Conv::Convo));
+    // the Inbox is the pinned "chat" on top (inbox_chat.rs), not a row here
+    out.extend(convos.into_iter().filter(|c| !crate::inbox_chat::is_owner_only(&c.room().room_id)).map(Conv::Convo));
     out.sort_by_key(|c| std::cmp::Reverse(c.at()));
     out
 }
@@ -560,8 +560,6 @@ impl App {
         if let Some(id) = self.room_id.clone().filter(|id| is_id(id) && self.smart.id.as_deref() != Some(id.as_str())) {
             self.smart.id = Some(id);
         }
-        // the Inbox has chat's notices of the chat channel: open, the channel is read (web AppShell)
-        self.chat_read_tick();
         let want = self.smart_reads();
         if want != self.smart.told {
             self.smart.told = want;

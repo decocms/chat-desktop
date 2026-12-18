@@ -2,11 +2,11 @@
 //! smart Inbox's room (`si…`, smart_inbox.rs) is drawn as chat's conversation:
 //!
 //! - its top bar: chat's picture, "chat" and "Seu Inbox · avisos, novidades e resumo · (lock) resumo só seu";
-//! - "chat" pinned on top of the sidebar's two tabs, Pra você and DMs (web ChatPinned): chat's picture, a pin, the chat
-//!   channel's last line (`ch…`, its /api/me row) and a red dot while a notice there is unread. A click opens the Inbox
-//!   (the rail's cube). The channel is not a row of those lists. Opening the Inbox marks the channel read (`POST
-//!   /api/books/<ch…>/read`): its notices are copied into the Inbox by the server, and read there;
-//! - in the chat, chat's copy of a channel notice (author "ai", `client_id` "chat-notice-<id>", web isChatNotice) has the
+//! - "chat" pinned on top of the sidebar's two tabs, Pra você and DMs (web ChatPinned): chat's picture, a pin, the
+//!   Inbox's last line (its own /api/me row, a DM with chat once it has a line: decocms/chat#1460, one Inbox) and a red
+//!   dot while a notice there is unread. A click opens the Inbox (the rail's cube). The Inbox is not a row of those
+//!   lists (web isOwnerOnlyId: the Inbox and the legacy, read-only chat channels `ch…`);
+//! - in the chat, chat's notice (author "ai", `client_id` "chat-notice-<key or id>", web isChatNotice) has the
 //!   pill "Aviso oficial"; chat's other lines there (the summary) have "só você vê" with a lock. A notice and a summary
 //!   never share one header (`continues`);
 //! - the composer (web SmartComposer): with no agent of yours switched on in the room (your `callable` rows with `on`),
@@ -35,7 +35,12 @@ pub fn is_chat_channel(id: &str) -> bool {
     crate::chat_channel::is_id(id)
 }
 
-/// A copy of a chat channel notice (shared/dm.ts isChatNotice): chat's ("ai", @vibe here) with the notice's client_id.
+/// A room of one person (web isOwnerOnlyId): the smart Inbox or a legacy chat channel. Never a DM row.
+pub fn is_owner_only(id: &str) -> bool {
+    is_chat_channel(id) || crate::smart_inbox::is_id(id)
+}
+
+/// chat's notice in the Inbox (shared/dm.ts isChatNotice): chat's ("ai", @vibe here) with the notice's client_id.
 pub fn is_notice(from: &str, client_id: Option<&str>) -> bool {
     from == "@vibe" && client_id.is_some_and(|c| c.starts_with(NOTICE_PREFIX))
 }
@@ -86,7 +91,7 @@ pub struct Pinned {
     pub at: Option<i64>,
 }
 
-/// From the chat channel's row (None: chat never wrote there yet). `selected`: the Inbox is open (read there).
+/// From the Inbox's row of /api/me (None: no line there yet). `selected`: the Inbox is open (read there).
 pub fn pinned(channel: Option<&RoomRef>, selected: bool, en: bool) -> Pinned {
     let line = channel.map(|r| r.last_text.trim()).filter(|t| !t.is_empty()).map(String::from).unwrap_or_else(|| say(en, "Seu Inbox · avisos, novidades e resumo").into());
     let fresh = !selected && channel.is_some_and(|r| r.unread.is_some());
@@ -141,6 +146,11 @@ pub fn picture(ctx: &egui::Context, painter: &egui::Painter, rect: Rect, roundin
     }
 }
 
+/// The face of a one-person row (`is_owner_only`): chat's picture for the Inbox, the official mark for a legacy channel.
+pub fn face(ctx: &egui::Context, painter: &egui::Painter, rect: Rect, id: &str) {
+    if is_chat_channel(id) { crate::chat_channel::paint(ctx, painter, rect) } else { picture(ctx, painter, rect, radius::LG) }
+}
+
 /// The pill beside a line's time: "Aviso oficial" (lime, bell) or "só você vê" (muted, lock).
 pub fn mark_pill(ui: &mut egui::Ui, m: Mark, p: &Palette) -> egui::Response {
     let en = crate::i18n::english();
@@ -160,26 +170,16 @@ pub fn mark_pill(ui: &mut egui::Ui, m: Mark, p: &Palette) -> egui::Response {
 }
 
 impl App {
-    /// The chat channel's row of /api/me (a room here, or a DM row once a client lists it there).
-    pub(crate) fn chat_channel(&self) -> Option<&RoomRef> {
-        self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).find(|r| is_chat_channel(&r.room_id))
-    }
-
-    /// Once a frame (smart_inbox.rs smart_frame): the Inbox open reads the channel's notices, so the channel is read.
-    pub(crate) fn chat_read_tick(&mut self) {
-        if self.nav.home || !self.in_smart() {
-            return;
-        }
-        if let Some(id) = self.chat_channel().filter(|r| r.unread.is_some()).map(|r| r.room_id.clone()) {
-            self.room_menu_mark_read(&id);
-        }
+    /// The Inbox's row of /api/me (web inboxChatRow): listed as a DM with chat once it has a line.
+    pub(crate) fn inbox_row(&self) -> Option<&RoomRef> {
+        self.dms.iter().map(|(r, _)| r).find(|r| crate::smart_inbox::is_id(&r.room_id))
     }
 
     /// "chat" pinned on top of the Inbox's list (web ChatPinned), in `area`'s top; answers the height it took.
     pub(crate) fn chat_pinned(&mut self, ui: &mut egui::Ui, area: Rect, p: &Palette) -> f32 {
         let en = crate::i18n::english();
         let selected = self.in_smart() && self.view == crate::View::Main && !self.nav.home;
-        let pin = pinned(self.chat_channel(), selected, en);
+        let pin = pinned(self.inbox_row(), selected, en);
         let now = crate::live_ui::now_ms();
         let it = Item {
             title: NAME,
