@@ -155,6 +155,8 @@ icons! {
     AlertTriangle,
     Rocket,
     Phone,
+    /// untitled-ui share-06 (the web's "Encaminhar").
+    Forward,
 }
 
 /// Where an icon's pixels come from.
@@ -281,6 +283,7 @@ impl Icon {
             Icon::AlertTriangle => svg!("alert-triangle"),
             Icon::Rocket => svg!("rocket-01"),
             Icon::Phone => svg!("phone"),
+            Icon::Forward => svg!("share-06"),
         }
     }
 

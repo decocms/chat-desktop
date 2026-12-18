@@ -1224,12 +1224,20 @@ impl App {
     pub(crate) fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let key = self.thread_key();
         self.comp.switch(&key, &mut self.draft, &mut self.acts.reply);
+        let ctx = ui.ctx().clone();
+        self.forward_fill(&ctx);
+        if self.forward_bar(ui, p) {
+            // picking messages: the bar has the composer's place (forward_ui.rs), its draft kept, also over a request of
+            // your Claude (web RoomScene `forwarding`), which comes back after with its guard
+            self.asks.shown = self.asks.shown.take().filter(|s| *s != key);
+            self.typing_tick(false);
+            return;
+        }
         if self.ask_bar(ui, p) {
             self.typing_tick(false); // your Claude's request is in the composer's place (askbar.rs), the draft kept
             return;
         }
         let id = egui::Id::from("composer");
-        let ctx = ui.ctx().clone();
         let c = crate::ds::colors(&ctx);
         let focused = ctx.memory(|m| m.has_focus(id));
         self.typing_tick(focused);

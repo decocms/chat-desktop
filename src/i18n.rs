@@ -7,6 +7,22 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
+    // picking messages, copying and forwarding them (forward.rs, forward_ui.rs; web application/copy.ts)
+    ("Encaminhar", "Forward"),
+    ("Selecionar mensagem", "Select message"),
+    ("1 mensagem selecionada", "1 message selected"),
+    ("{n} mensagens selecionadas", "{n} messages selected"),
+    ("Shift+clique seleciona um intervalo", "Shift+click selects a range"),
+    ("Não deu pra copiar. Tente de novo.", "Couldn't copy. Try again."),
+    ("Encaminhar para…", "Forward to…"),
+    ("Nesta sala", "In this room"),
+    ("Threads de outras salas", "Threads in other rooms"),
+    ("Buscando threads…", "Searching threads…"),
+    ("Não deu pra copiar o arquivo {name}. Tente de novo.", "Couldn't copy the file {name}. Try again."),
+    ("Não deu pra encaminhar. Tente de novo.", "Couldn't forward. Try again."),
+    ("Encaminhado de {from}", "Forwarded from {from}"),
+    ("Anexo: {name}", "Attachment: {name}"),
+    ("Anexos: {names}", "Attachments: {names}"),
     ("ocultar", "hide"),
     // a bot's line (web BotTag.svelte, messageAuthor) and who types in the thread (web composer/typing.ts typingLine)
     ("Mensagem enviada por um bot", "Message sent by a bot"),
@@ -286,7 +302,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Favoritar sala", "Add room to favorites"),
     ("Tirar dos favoritos", "Remove from favorites"),
     ("Link copiado", "Link copied"),
-    ("Sala principal", "Main room"),
+    ("Sala principal", "Main thread"),
     ("Fixados", "Pinned"),
     ("Todas", "All"),
     ("Done", "Done"),
@@ -663,7 +679,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Recentes", "Recent"),
     ("Abrir este link", "Open this link"),
     ("Atalho: {keys}", "Shortcut: {keys}"),
-    ("Nada com esse nome.", "No rooms with that name."),
+    ("Nada com esse nome.", "Nothing by that name."),
     ("Salas", "Rooms"),
     ("Épicos", "Threads"),
     ("Nas conversas", "In conversations"),

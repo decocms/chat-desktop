@@ -25,7 +25,11 @@
 # ask-rules (your "Aprovar sempre" rules in Equipe), ask-inbox (the same request, opened from the home's Inbox),
 # palette-recents (⌘K with nothing typed: Recentes, then Salas), palette-link and palette-link-other-room (a link pasted
 # there: a thread of a room of Ana's, a message of a room she isn't in) and digits-hover (a room's row under the pointer:
-# ⌘5 on its face and in its tooltip).
+# ⌘5 on its face and in its tooltip),
+# forward-hover (Encaminhar in a message's bar), forward-one and forward-range (picking messages: checkboxes, and the bar
+# in the composer's place), forward-picker and forward-search (Encaminhar para…, then a query with a thread of another
+# room), forward-error (a file that could not be copied), forward-composer (the package and its files waiting in the
+# destination's composer), forward-copied ("Copiado" after Copiar) and forward-over-ask (picking while your Claude asks).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
 # The side panel (web #1370): panel-card (closed: the card), panel-tabs (open on its tabs), panel-launcher (◫ with no
 # tab: the colored launcher), panel-last-tab (the last tab closed: the launcher), panel-crowded (every pane a tab);
@@ -35,7 +39,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -181,6 +185,25 @@ for state in ${ONLY//,/ }; do
       # the room's list: the pointer on a row shows the row's keys on its face, and its tooltip names them
       digits-hover) shot digits-hover "$theme" busca DECO_ROOM=atalhos00001 DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,hover:epic_row_d0000007,wait:60 ;;
+      # a request of your Claude waits: picking messages takes its place (src/composer.rs), as on the web
+      forward-over-ask) shot forward-over-ask "$theme" asks DECO_ROOM=r-ask-bash DECO_PROBE=steps DECO_PROBE_MSG=1 \
+        DECO_PROBE_STEPS=wait:120,hover:target,wait:10,tap:tb_forward,wait:40 ;;
+      # the room Produto with a conversation to pick from (session-mock.py `forward`): from Ana's line 32
+      forward-*)
+        pick=wait:90,hover:target,wait:10 go=tap:tb_forward,wait:15 mock=forward
+        range=shift-tap:forward_pick_36,wait:10,hover:forward_bar,wait:5
+        case $state in
+          forward-hover) steps=$pick ;;
+          forward-one) steps=$pick,$go,hover:forward_bar,wait:5 ;;
+          forward-range) steps=$pick,$go,$range ;;
+          forward-picker) steps=$pick,$go,$range,tap:forward_open,wait:20 ;;
+          forward-search) steps=$pick,$go,$range,tap:forward_open,wait:20,text:evento,wait:90 ;;
+          forward-error) steps=$pick,$go,$range,tap:forward_open,wait:20,text:bia,wait:60,tap:forward_to_dm000000000000000000b1:main,wait:60 mock=forward-fail ;;
+          forward-composer) steps=$pick,$go,$range,tap:forward_open,wait:20,tap:forward_to_room-expiry:main,wait:150 ;;
+          forward-copied) steps=$pick,$go,tap:forward_copy,wait:20 ;;
+          *) echo "unknown state: $state" >&2; fail=1; continue ;;
+        esac
+        shot "$state" "$theme" "$mock" DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_MSG=32 DECO_PROBE_STEPS="$steps" ;;
       *) echo "unknown state: $state" >&2; fail=1 ;;
     esac
   done

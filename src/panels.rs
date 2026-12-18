@@ -336,6 +336,7 @@ impl App {
                 Job::Write(kind) if crate::room_menu::answers(kind) => self.room_wrote(kind, r),
                 Job::Write(kind) if crate::settings::answers(kind) => self.settings_answered(kind, r),
                 Job::App(generation) => self.app_answered(generation, r),
+                Job::Forward(step) => self.forward_answered(step, r),
                 Job::Ask(scope) => self.ask_sent(&scope, r),
                 Job::Write("approve_rule") => {
                     self.nav.busy = false;
@@ -482,6 +483,7 @@ impl App {
     /// Everything drawn over the window: ⌘K, the dialogs, the ⋮ menu.
     pub(crate) fn overlays(&mut self, ctx: &egui::Context, p: &Palette) {
         self.palette(ctx, p);
+        self.forward_picker(ctx, p);
         self.dialogs(ctx, p);
         self.invite_dialog(ctx, p);
         self.relogin_dialog(ctx, p);

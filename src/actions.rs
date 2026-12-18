@@ -187,6 +187,7 @@ enum Bar {
     Picker,
     Reply,
     Edit,
+    Forward,
     Thread,
     Copy,
     More,
@@ -251,8 +252,8 @@ impl App {
 
     // ---- the hover toolbar (chat/MessageActions.svelte) ----
 
-    /// The floating toolbar over a hovered message: reactions, 🙂, a rule, then reply / edit / thread on yours, reply /
-    /// copy on someone else's, and ⋯ with the rest (copy, thread, delete). Returns the rect it (and its popup) covers.
+    /// The floating toolbar over a hovered message: reactions, 🙂, a rule, then reply / edit / forward / thread on yours,
+    /// reply / forward / copy on someone else's, and ⋯ with the rest (copy, thread, delete). Returns the rect it (and its popup) covers.
     pub fn message_toolbar(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, anchor: egui::Pos2, copy: &str, p: &Palette) -> Rect {
         let me = self.me_email();
         let mine = author(m) == me && !m.by_agent;
@@ -262,6 +263,7 @@ impl App {
         let owner = room.live.as_ref().is_some_and(|l| !l.owner.is_empty() && l.owner == me);
         let can_delete = !m.deleted && thread.is_none() && (mine || owner);
         let can_react = !m.deleted && m.from != "@vibe" && m.tag.as_deref() != Some("reminder");
+        let can_forward = crate::forward::pickable(room, m, &me);
         let mut items: Vec<(Bar, String)> = vec![];
         let now = ui.input(|i| i.time);
         let copied = self.acts.copied.filter(|c| c.0 == m.id && now - c.2 < 1.5).map(|c| c.1);
@@ -283,10 +285,16 @@ impl App {
             if can_edit {
                 items.push((Bar::Edit, tr("Editar mensagem").into()));
             }
+            if can_forward {
+                items.push((Bar::Forward, tr("Encaminhar").into()));
+            }
             if can_thread {
                 items.push((Bar::Thread, thread_tip.into()));
             }
         } else {
+            if can_forward {
+                items.push((Bar::Forward, tr("Encaminhar").into()));
+            }
             items.push((Bar::Copy, tr(if copied == Some(true) { "Copiado" } else { "Copiar texto" }).into()));
         }
         // the ⋯ menu: what the bar left out (web menuGroups), delete last
@@ -358,6 +366,10 @@ impl App {
                     Bar::Edit => {
                         icons::paint(ui.painter(), r, Icon::Pencil, 15.0, fg);
                         "tb_edit".into()
+                    }
+                    Bar::Forward => {
+                        icons::paint(ui.painter(), r, Icon::Forward, 16.0, fg);
+                        "tb_forward".into()
                     }
                     Bar::Thread => {
                         icons::paint(ui.painter(), r, Icon::Branch, 16.0, fg);
@@ -470,6 +482,7 @@ impl App {
                 ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
             }
             Some(Bar::Edit) => (self.acts.editing, self.acts.return_to_composer) = (Some((m.id, m.text.clone(), true)), false),
+            Some(Bar::Forward) => self.forward_start(ui.ctx(), room, m),
             Some(Bar::Thread) => self.thread_from(m, thread),
             Some(Bar::Copy) => {
                 ui.ctx().copy_text(copy.to_string());

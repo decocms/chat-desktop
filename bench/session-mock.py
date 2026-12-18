@@ -49,6 +49,11 @@ mode busca  : the person's token is good: /api/me has four rooms and two DMs wit
               (aurora000001 with the thread "Preparar a demo de sexta"; atalhos00001 with twelve threads, for ⌘1 to ⌘8) and
               refuses any other room (-32001, not a member); GET /api/search logs the words and finds nothing; POST
               /api/books/<id>/favorite logs and keeps the star, for scripts/screenshots.sh `palette-*` and `digits-hover`.
+mode forward: like threads, with a conversation in r-produto to pick from: Ana's and Bia's lines, one with a picture and
+              a PDF, a reminder and a deleted line (not to be picked). GET .../files/<id> serves the files
+              (FORWARD_FAIL=<file id> fails that one; mode forward-fail fails the PDF), POST .../files takes an upload, POST .../forwarded the counts
+              event, GET /api/search two threads of other rooms; all of them and each room.command are logged, for
+              bench/forward.sh and scripts/screenshots.sh `forward-*`.
 mode quote  : the person's token is good: room.get answers a long room whose newest line answers the twelfth (its quote
               bar goes up to it), with a Markdown file and a picture in the middle; GET /api/books/<room>/files/<id> serves
               them, for bench/quote-esc.sh (a quote's jump lands in the middle; Esc closes an expanded file).
@@ -57,9 +62,12 @@ Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-
 """
 import base64, hashlib, json, os, struct, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 port_file, log_file, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+FORWARD_FAIL = "f-plano" if mode == "forward-fail" else os.environ.get("FORWARD_FAIL")
+if mode == "forward-fail":
+    mode = "forward"
 AGENTS_OFF = mode == "smart-off"
 if AGENTS_OFF:
     mode = "smart"
@@ -94,7 +102,17 @@ class H(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get("content-length") or 0)
-        body = self.rfile.read(n).decode()
+        raw = self.rfile.read(n)
+        if mode == "forward" and self.path.startswith("/api/books/") and self.path.endswith("/files"):
+            name, ctype = unquote(self.headers.get("x-filename", "")), self.headers.get("content-type", "")
+            log(f"UPLOAD {self.path} {self.who()} {name} {ctype} {n} {hashlib.sha1(raw).hexdigest()[:8]}")
+            if self.who() != "new":
+                return self.send(401, {"error": "unauthenticated"})
+            return self.send(200, {"id": f"up-{name}", "name": name, "type": ctype, "size": n})
+        body = raw.decode()
+        if mode == "forward" and self.path.startswith("/api/books/") and self.path.endswith("/forwarded"):
+            log(f"FORWARDED {self.path} {self.who()} {body}")
+            return self.send(200, {"ok": True}) if self.who() == "new" else self.send(401, {"error": "unauthenticated"})
         if self.path == "/oauth/register":
             log("POST /oauth/register")
             return self.send(201, {"client_id": "fake-client-2"})
@@ -166,13 +184,15 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), **answer})
             if method == "room.get" and mode == "threads" and (call.get("params") or {}).get("room") == "r-produto":
                 return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "result": threads_room()})
-            if method == "room.command" and mode == "threads":
+            if method == "room.get" and mode == "forward" and (call.get("params") or {}).get("room") == "r-produto":
+                return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "result": forward_room()})
+            if method == "room.command" and mode in ("threads", "forward"):
                 cmd = ((call.get("params") or {}).get("command") or {})
                 log(f"command {json.dumps(cmd, ensure_ascii=False, sort_keys=True)}")
                 refuse = {"epic.kill": "kill", "epic.restore": "kill", "epic.rename": "rename"}.get(cmd.get("t", ""))
                 if refuse and refuse in os.environ.get("THREADS_REFUSE", "").split(","):
                     return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32000, "message": "unknown epic"}})
-            if method == "room.get" and mode in ("groups", "threads"):
+            if method == "room.get" and mode in ("groups", "threads", "forward"):
                 room = (call.get("params") or {}).get("room", "")
                 with lock:
                     book = next((b for b in GROUPS_ME["books"] if b["id"] == room), None)
@@ -256,9 +276,13 @@ class H(BaseHTTPRequestHandler):
                     break
             self.close_connection = True
             return
-        if mode == "quote" and self.path.startswith("/api/books/") and "/files/" in self.path:
+        if mode == "forward" and self.path.startswith("/api/search"):
+            return self.send(200, forward_search(self.path))
+        if mode in ("quote", "forward") and self.path.startswith("/api/books/") and "/files/" in self.path:
             fid = self.path.rsplit("/", 1)[-1]
-            raw, ctype = (QUOTE_PNG, "image/png") if fid == "f-print" else (QUOTE_MD.encode(), "text/markdown")
+            if mode == "forward" and fid == FORWARD_FAIL:
+                return self.send(500, {"error": "storage"})
+            raw, ctype = (FORWARD_PNG if mode == "forward" else QUOTE_PNG, "image/png") if fid == "f-print" else (b"%PDF-1.4 plano de teste", "application/pdf") if fid == "f-plano" else (QUOTE_MD.encode(), "text/markdown")
             self.send_response(200)
             self.send_header("content-type", ctype)
             self.send_header("content-length", str(len(raw)))
@@ -290,11 +314,11 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, BUSCA_ME)
         if mode == "groups" and self.path.startswith("/api/books/") and self.path.endswith("/org"):
             return self.send(200, {"domain": "example.test", "org": None})
-        if mode in ("groups", "threads", "busca") and self.path.startswith("/api/inbox"):
+        if mode in ("groups", "threads", "busca", "forward") and self.path.startswith("/api/inbox"):
             return self.send(200, {"waits": [], "mentions": [], "tasks": [], "threads": []})
         if mode == "groups" and self.path.startswith("/api/books/") and "/search" in self.path:
             return self.send(200, conversation_search(self.path))
-        if mode in ("groups", "threads") and self.path.startswith("/api/me"):
+        if mode in ("groups", "threads", "forward") and self.path.startswith("/api/me"):
             with lock:
                 return self.send(200, GROUPS_ME)
         if mode == "inbox" and self.path.startswith("/api/inbox/threads"):
@@ -481,6 +505,7 @@ def png(w, h):
 
 
 QUOTE_PNG = png(480, 300)
+FORWARD_PNG = png(480, 90)
 PROPOSAL = "Proposta: o login do Dex passa a ser pelo WhatsApp, com um código de 6 dígitos que vale 10 minutos."
 
 
@@ -732,6 +757,33 @@ def busca_room(rid):
         msgs.append({"id": 2 + i, "thread": eid, "author": owner, "ts": at, "text": "Eu vejo isto hoje."})
     return {"t": "state", "me": ana, "book": {"title": book["title"], "owner": ana}, "messages": msgs, "epics": epics,
             "members": book["members"].split(","), "names": NAMES, "online": [ana], "doc": "", "full": ["main", *[t[0] for t in threads]]}
+def forward_room():
+    """room.get of r-produto for mode forward: a conversation to pick from, short enough to fit a screen whole (a probe
+    clicks what is drawn), and threads_room's threads."""
+    now = int(time.time() * 1000)
+    ana, bia, caio = "ana@example.test", "bia@example.test", "caio@example.test"
+
+    def line(i, who, ago, text, **more):
+        return {"id": i, "thread": "main", "author": who, "ts": now - ago * 60000, "text": text, **more}
+    files = [{"id": "f-print", "name": "plano-do-evento.png", "type": "image/png", "size": len(FORWARD_PNG), "author": ana, "ts": now},
+             {"id": "f-plano", "name": "plano.pdf", "type": "application/pdf", "size": 23, "author": ana, "ts": now}]
+    msgs = [line(31, bia, 70, "Oi Ana, conseguiu ver o espaço do evento?"),
+            line(32, ana, 60, "Consegui! Fechei o orçamento com o salão.\n\nFicou em duas parcelas."),
+            line(34, bia, 40, "Boa! A primeira é em dezembro?"),
+            line(35, "ai", 35, "Lembrete: confirmar o buffet", tag="reminder"),
+            line(36, ana, 30, "Segue o plano com as datas.", files=files),
+            line(37, bia, 20, "", deleted=now - 19 * 60000),
+            line(38, bia, 10, "Perfeito, vou mandar pro financeiro hoje.")]
+    return {**threads_room(), "messages": msgs, "full": ["main"], "members": [ana, bia, caio]}
+
+
+def forward_search(path):
+    """GET /api/search for mode forward (shared/schemas.ts SearchResult): threads whose title has the query."""
+    q = parse_qs(path.partition("?")[2]).get("q", [""])[0].lower()
+    threads = [{"id": "x1", "title": "Pagamento do evento", "room_id": "room-expiry", "room": "Sala de teste", "done": False, "ts": 1},
+               {"id": "x2", "title": "Pagamento antigo", "room_id": "room-expiry", "room": "Sala de teste", "done": True, "ts": 1},
+               {"id": "e1", "title": "Corrigir login no Android", "room_id": "r-produto", "room": "Produto", "done": False, "ts": 1}]
+    return {"rooms": 2, "epics": [t for t in threads if q in t["title"].lower()], "messages": []}
 
 
 SMART_ID = "si0123456789abcdef0123"
@@ -826,7 +878,7 @@ def smart_agents():
 SMART_ME = smart_me() if mode == "smart" else None
 SMART_THREADS = smart_threads() if mode == "smart" else None
 BUSCA_ME = busca_me() if mode == "busca" else None
-GROUPS_ME = groups_me() if mode in ("groups", "threads") else None
+GROUPS_ME = groups_me() if mode in ("groups", "threads", "forward") else None
 RAIL_ME = rail_me() if mode == "rail" else None
 INBOX_ME, INBOX = inbox_data() if mode == "inbox" else (None, None)
 INBOX_THREADS = inbox_threads() if mode == "inbox" else None
