@@ -544,7 +544,10 @@ impl Person {
     /// versions, an `older` page); the change itself comes to everyone as room events. A refusal is an `RpcError`.
     pub fn command(&mut self, room: &str, cmd: Value) -> Result<Vec<Value>> {
         let method = cmd["t"].as_str().unwrap_or("").to_string();
-        let out = self.rpc("room.command", json!({"room": room, "command": cmd})).with_context(|| format!("{method}"))?;
+        if !crate::chat_channel::allows_command(room, &method) {
+            return Err(RpcError { code: -32001, message: "this conversation is receive-only".into() }.into());
+        }
+        let out = self.rpc("room.command", json!({"room": room, "command": cmd})).with_context(|| method)?;
         Ok(out["events"].as_array().cloned().unwrap_or_default())
     }
 
@@ -663,6 +666,26 @@ impl Person {
     /// GET a page of this server as the person and where its redirects land (`/guide` → `/b/<id>`).
     pub fn landing(&mut self, path: &str) -> Result<String> {
         self.store.call(&self.origin, |token| Ok(checked(http()?.get(format!("{}{path}", self.origin)).bearer_auth(token).send()?)?.url().to_string()))
+    }
+
+    /// The room comes from the host. Never follow a redirect or buffer an unbounded response.
+    pub fn app_audio(&mut self, room: &str, id: &str) -> Result<(String, Vec<u8>)> {
+        use std::io::Read;
+        const LIMIT: u64 = 25 * 1024 * 1024;
+        let client = reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(60)).build()?;
+        self.store.call(&self.origin, |token| {
+            let res = checked(client.get(format!("{}/api/books/{room}/files/{id}", self.origin)).bearer_auth(token).send()?)?;
+            if !res.status().is_success() { bail!("audio unavailable"); }
+            let mime = res.headers().get("content-type").and_then(|h| h.to_str().ok()).unwrap_or("")
+                .split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+            if !["audio/mp4", "audio/x-m4a", "audio/m4a", "audio/mpeg", "audio/mp3", "audio/wav", "audio/x-wav", "audio/wave", "audio/aac", "audio/x-aac", "audio/ogg", "audio/webm", "audio/flac", "audio/x-flac"].contains(&mime.as_str()) { bail!("not an audio file"); }
+            if res.content_length().is_some_and(|n| n > LIMIT) { bail!("file over 25 MB"); }
+            let mut data = Vec::new();
+            res.take(LIMIT + 1).read_to_end(&mut data)?;
+            if data.len() as u64 > LIMIT { bail!("file over 25 MB"); }
+            Ok((mime, data))
+        })
     }
 
     /// GET raw bytes (an avatar, a file) as the person.

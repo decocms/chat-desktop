@@ -656,7 +656,7 @@ pub fn set_author(email: &str, name: &str) {
 enum Tag {
     /// @room / @sala / @todos: everyone here (the composer's @room).
     Room,
-    /// @vibe / @ai.
+    /// @chat, its old @vibe alias, or @ai.
     Ai,
     /// The author's agent: what its pill reads ("@claude" to its owner, "claude de Ana" to everyone else), its
     /// person (the author, when known) and its name.
@@ -670,7 +670,8 @@ fn tag_of(raw: &str) -> Option<Tag> {
     if ["room", "sala", "todos"].contains(&h.as_str()) {
         return Some(Tag::Room);
     }
-    if h == "vibe" || h == "ai" {
+    let chat = h == crate::api::CHAT_NAME;
+    if h == "vibe" || h == "ai" || (chat && KNOWN.with(|k| k.borrow().who(&h).is_none())) {
         return Some(Tag::Ai);
     }
     // an agent's name is never a person's: it wins over a member called Claude (agentMentionTarget's `generic`)
@@ -828,6 +829,7 @@ fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette, www: bo
             if let Some(tag) = (end > i + 1).then(|| tag_of(&text[i + 1..end])).flatten() {
                 job.append(&text[at..i], 0.0, fmt.clone());
                 let (shown, mine, who) = match tag {
+                    Tag::Ai if !text[i..end].eq_ignore_ascii_case("@ai") => (crate::api::CHAT_NAME.into(), false, None),
                     Tag::Room | Tag::Ai => (text[i..end].to_string(), false, None),
                     Tag::Agent { label, owner, name } => (label, false, owner.map(|owner| Who::Agent { owner, name })),
                     Tag::Person { shown, mine, email } => (shown, mine, Some(Who::Person(email))),
@@ -2257,8 +2259,8 @@ mod rich_tests {
         let other = BRAND_PURPLE.gamma_multiply(0.12);
         // @room (and @sala, @todos), the app's AI, a person by first name (shown as their @handle), you (bolder)
         assert_eq!(
-            pills("@room @sala @vibe @ana @eu"),
-            vec![("@room".into(), other), ("@sala".into(), other), ("@vibe".into(), other), ("@aninha".into(), other), ("@eu".into(), BRAND_PURPLE.gamma_multiply(0.25))]
+            pills("@room @sala @vibe @chat @ana @eu"),
+            vec![("@room".into(), other), ("@sala".into(), other), ("chat".into(), other), ("chat".into(), other), ("@aninha".into(), other), ("@eu".into(), BRAND_PURPLE.gamma_multiply(0.25))]
         );
         // two people at the same strength reach no one; a stranger stays text
         assert!(pills("@rafa @ninguem").is_empty());

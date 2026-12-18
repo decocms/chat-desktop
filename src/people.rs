@@ -79,6 +79,7 @@ pub struct AgentRow {
     pub all_rooms: bool,
     /// {tokens, window, limits: {five_hour|seven_day: {p, r}}} or null: the hover card's meters.
     pub context: Value,
+    pub usage: Value,
 }
 
 fn ctx_percent(c: &Value) -> Option<u8> {
@@ -91,20 +92,75 @@ fn compact_tokens(v: f64) -> String {
     if v >= 1e6 { format!("{}M", (v / 1e5).round() / 10.0) } else { format!("{}k", (v / 1000.0).round()) }
 }
 
+fn projection(week: bool, pct: f64, reset: f64, at: f64, now: f64) -> Option<(f32, String)> {
+    let (length, first, step) = if week { (604800., 86400., 3600.) } else { (18000., 3600., 600.) };
+    let passed = at - (reset - length);
+    if reset <= now || passed < first || passed >= length || (now - at).abs() > 3600. || pct >= 100. {
+        return None;
+    }
+    let fraction = passed / length;
+    let end = pct / fraction;
+    let text = if end > 105. {
+        let out = reset - length + passed * 100. / pct;
+        if out <= now { return None; }
+        let near = (out / step).round() * step;
+        let time = chrono::DateTime::from_timestamp((if near > now { near } else { near + step }) as i64, 0)?.with_timezone(&chrono::Local);
+        let mut when = time.format("%H:%M").to_string();
+        if week { when = format!("{} {when}", weekday(time.format("%u").to_string().parse().ok()?)); }
+        trf("No ritmo atual, acaba em {time}", &[("time", &when)])
+    } else if end >= 95. {
+        tr("No ritmo").to_owned()
+    } else {
+        let by = if fraction < 0.5 { 5. } else { 1. };
+        let left = ((100. - end) / by).round() * by;
+        trf("No ritmo atual, sobra cerca de {left}%", &[("left", &left.to_string())])
+    };
+    Some((fraction as f32, text))
+}
+
+#[test]
+fn plan_forecast() {
+    let now = 1800000000.;
+    assert_eq!(projection(false, 50., now + 9000., now, now).unwrap().0, 0.5);
+    assert!(projection(true, 20., now + 302400., now, now).unwrap().1.contains("60%"));
+    assert!(projection(false, 50., now + 9000., now, now + 3601.).is_none());
+    assert!(projection(false, 25., now + 17000., now, now).is_none());
+}
+
 /// The hover card's meters (web contextSections): context, then the plan's limits not yet reset. (label, %, detail)
 pub fn context_sections(c: &Value, now_ms: i64) -> Vec<(&'static str, u8, String)> {
-    let Some(pct) = ctx_percent(c) else { return vec![] };
-    let mut out = vec![(tr("Contexto"), pct, format!("{pct}% · {}/{}", compact_tokens(c["tokens"].as_f64().unwrap_or(0.0)), compact_tokens(c["window"].as_f64().unwrap_or(0.0))))];
+    card_sections(c, &Value::Null, now_ms).into_iter().map(|(l,p,d,_)| (l,p,d)).collect()
+}
+
+type CardMeter = (&'static str, u8, String, Option<(f32, String)>);
+
+fn card_sections(c: &Value, usage: &Value, now_ms: i64) -> Vec<CardMeter> {
+    let now = now_ms as f64 / 1000.;
+    let at = usage["at"].as_f64().map(|ms| ms / 1000.).filter(|at| {
+        !["five_hour", "seven_day"].iter().any(|k| usage[*k]["resets_at"].as_f64().is_some_and(|r| r > 0. && r <= *at))
+    });
+    let mut out = Vec::new();
+    if let Some(pct) = ctx_percent(c) {
+        out.push((tr("Contexto"), pct, format!("{pct}% · {}/{}", compact_tokens(c["tokens"].as_f64().unwrap_or(0.0)), compact_tokens(c["window"].as_f64().unwrap_or(0.0))), None));
+    }
     for key in ["five_hour", "seven_day"] {
         let l = &c["limits"][key];
-        let (Some(p), Some(r)) = (l["p"].as_f64(), l["r"].as_i64()) else { continue };
-        if r * 1000 < now_ms {
-            continue;
-        }
+        let label = if key == "five_hour" { tr("Sessão de 5h") } else { tr("Semana") };
+        let reading = &usage[key];
+        let (p, r, pace) = if let (Some(p), Some(r)) = (reading["pct"].as_f64(), reading["resets_at"].as_f64()) {
+            let p = p.clamp(0., 100.);
+            if r == 0. {
+                out.push((label, p.round() as u8, format!("{}%", p.round()), None));
+                continue;
+            }
+            (p, r as i64, at.and_then(|t| projection(key == "seven_day", p, r, t, now)))
+        } else if let (Some(p), Some(r)) = (l["p"].as_f64(), l["r"].as_i64()) {
+            (p, r, None)
+        } else { continue };
+        if r as f64 <= now { continue; }
         let Some(at) = chrono::DateTime::from_timestamp(r, 0).map(|t| t.with_timezone(&chrono::Local)) else { continue };
         let at = if key == "five_hour" { at.format("%H:%M").to_string() } else { format!("{} {}", weekday(at.format("%u").to_string().parse().unwrap_or(1)), at.format("%H:%M")) };
-        let label = if key == "five_hour" { tr("Sessão de 5h") } else { tr("Semana") };
-        out.push((label, p.round().clamp(0.0, 100.0) as u8, trf("{p}% · reseta {at}", &[("p", &(p.round() as i64).to_string()), ("at", &at)])));
+        out.push((label, p.round().clamp(0.0, 100.0) as u8, trf("{p}% · reseta {at}", &[("p", &(p.round() as i64).to_string()), ("at", &at)]), pace));
     }
     out
 }
@@ -179,6 +235,8 @@ pub fn agent_rows(data: &Value, email: &str, me: &str) -> Vec<AgentRow> {
                         ctx: ctx_percent(&r["context"]),
                         all_rooms: process.is_some_and(|a| a["all_rooms"] == true),
                         context: r["context"].clone(),
+                        usage: data["mine"].as_array().and_then(|mine| mine.iter().find(|m| r["id"].is_string() && m["id"] == r["id"]))
+                            .map(|m| m["usage"].clone()).unwrap_or_default(),
                     }
                 })
                 .collect();
@@ -209,6 +267,7 @@ pub fn agent_rows(data: &Value, email: &str, me: &str) -> Vec<AgentRow> {
             ctx: ctx_percent(&a["context"]),
             all_rooms: a["all_rooms"] == true,
             context: a["context"].clone(),
+            usage: Value::Null,
         })
         .collect()
 }
@@ -601,7 +660,7 @@ impl App {
                     }
                     if let Some(i) = over {
                         let (a, st) = &row_model.marks[i];
-                        let a = AgentRow { name: a.name.clone(), via: a.via.clone(), who: a.who.clone(), repo: a.repo.clone(), machine: a.machine.clone(), on: a.on, listening: a.listening, seen_at: a.seen_at, ctx: a.ctx, all_rooms: a.all_rooms, context: a.context.clone() };
+                        let a = AgentRow { name: a.name.clone(), via: a.via.clone(), who: a.who.clone(), repo: a.repo.clone(), machine: a.machine.clone(), on: a.on, listening: a.listening, seen_at: a.seen_at, ctx: a.ctx, all_rooms: a.all_rooms, context: a.context.clone(), usage: a.usage.clone() };
                         tip = Some((rects[i], a, *st, name_of(email), row_model.you));
                         on_mark = true;
                     }
@@ -898,7 +957,7 @@ impl App {
             Some(repo) => format!("{repo} · {status}"),
             None => status,
         };
-        let sections = context_sections(&a.context, crate::live_ui::now_ms());
+        let sections = card_sections(&a.context, &a.usage, crate::live_ui::now_ms());
         let w = 256.0;
         let pos = pos2((row.left() - 8.0 - w).max(8.0), row.top());
         let area = egui::Area::new(egui::Id::new("agent_card")).order(egui::Order::Tooltip).fixed_pos(pos).interactable(false).show(ctx, |ui| {
@@ -907,7 +966,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(egui::RichText::new(format!("{model} · {person}")).font(ds::body(ds::weight::SEMIBOLD)).color(p.foreground));
                 ui.label(egui::RichText::new(line).font(ds::meta()).color(p.muted_fg));
-                for (label, pct, detail) in &sections {
+                for (label, pct, detail, pace) in &sections {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(*label).font(ds::body(ds::weight::SEMIBOLD)).color(p.foreground));
@@ -916,6 +975,10 @@ impl App {
                     ui.add_space(2.0);
                     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
                     meter(ui.painter(), bar, *pct, p);
+                    if let Some((fraction, text)) = pace {
+                        ui.painter().vline(bar.left() + bar.width() * *fraction, bar.y_range(), Stroke::new(2.0, p.foreground));
+                        ui.label(egui::RichText::new(text.as_str()).font(ds::meta()).color(p.muted_fg));
+                    }
                 }
             });
         });

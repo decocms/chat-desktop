@@ -214,7 +214,7 @@ impl Who {
 
     /// A conversation (your DM, a DM, a group): its rows are the conversation's, never a thread's.
     pub fn is_conversation(&self, book: &str) -> bool {
-        book == self.dm || self.dms.contains_key(book) || self.groups.contains(book) || crate::live::is_dm_id(book)
+        book == self.dm || self.dms.contains_key(book) || self.groups.contains(book) || crate::live::is_dm_id(book) || crate::chat_channel::is_id(book)
     }
 
     /// Their name when your home knows it, else their email (web personName).
@@ -225,6 +225,9 @@ impl Who {
 
     /// A room's name in a list across rooms: a DM is named after the other person, yours is "Você" (web roomLabel).
     pub fn room_label(&self, book: &str, title: &str) -> String {
+        if crate::chat_channel::is_id(book) {
+            return crate::chat_channel::NAME.into();
+        }
         if !self.dm.is_empty() && book == self.dm {
             return tr("Você").into();
         }
@@ -759,7 +762,7 @@ impl Card {
             return tr("Sua tarefa").into();
         }
         if self.author == "ai" {
-            return "@vibe".into();
+            return crate::api::CHAT_NAME.into();
         }
         let mine = (who.email == self.author).then(|| who.name.clone());
         [self.author_name.clone(), mine.or_else(|| who.friends.get(&self.author).cloned()), Some(self.author.split('@').next().unwrap_or("").to_string())]
@@ -2220,7 +2223,7 @@ pub(crate) mod tests {
         assert_eq!(card(Kind::Ask, "zé@x.test", Some("Zé")).who(&who), "Zé");
         assert_eq!(card(Kind::Ask, "bia@x.test", None).who(&who), "Bia");
         assert_eq!(card(Kind::Ask, "caio@x.test", None).who(&who), "caio", "only friends name an author, else the handle");
-        assert_eq!(card(Kind::Ask, "ai", None).who(&who), "@vibe");
+        assert_eq!(card(Kind::Ask, "ai", None).who(&who), "chat");
         assert_eq!(card(Kind::Claude, "ana.silva@x.test", None).who(&who), tr("Seu Claude"));
         assert_eq!(card(Kind::Reply, "ana.silva@x.test", None).who(&who), tr("Seu Claude"));
         assert_eq!(card(Kind::Review, "bia@x.test", Some("Bia")).who(&who), tr("Sua tarefa"));

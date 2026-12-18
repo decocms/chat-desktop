@@ -707,10 +707,10 @@ fn tags(text: &str) -> Vec<String> {
     out
 }
 
-/// The web's notificationTitle: "Ana · Produto", "Agente · Produto", "@vibe · Produto"; a DM only who wrote.
+/// The web's notificationTitle: "Ana · Produto", "Agente · Produto", "chat · Produto"; a DM only who wrote.
 fn title(m: &Message, room: &Room) -> String {
     let who = if m.from == "@vibe" {
-        "@vibe".to_string()
+        crate::api::CHAT_NAME.into()
     } else if m.by_agent {
         tr("Agente").to_string()
     } else {
@@ -735,7 +735,7 @@ pub(crate) fn wait_line(w: &Wait, dm: bool) -> Option<Line> {
     let kind = w.r#ref.get(..1)?;
     let id = &w.r#ref[1..];
     let name = match (w.author.as_str(), w.author_name.as_deref().filter(|n| !n.is_empty())) {
-        ("ai", _) => "@vibe".to_string(),
+        ("ai", _) => crate::api::CHAT_NAME.into(),
         (_, Some(n)) => n.to_string(),
         (a, None) => a.split('@').next().unwrap_or(a).to_string(),
     };
