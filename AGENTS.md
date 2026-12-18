@@ -331,8 +331,8 @@ In this repo:
   macOS) or no font: Twemoji, as on Windows and Linux. Twemoji 72×72 PNGs (CC-BY 4.0, `assets/emoji/LICENSE.txt`): all
   4009 of Twemoji 17.0.3 unmodified in `assets/emoji/twemoji.bin` (4.3 MB; `scripts/twemoji.sh [tag]` repacks it),
   decoded on first use into a mipmapped texture; their names are also the sequences an emoji can be.
-  `DECO_COMPOSER_DEMO=emoji` opens the composer's picker (screenshots). The pickers (the composer's, the edit box's and the toolbar's reaction 🙂, all
-  `composer::emoji_popover`) list the web's catalog (`catalog`: `assets/emoji/emojiData.json`, a copy of decocms/chat
+  `DECO_COMPOSER_DEMO=emoji` opens the composer's picker (screenshots). The pickers (the composer's, the edit box's, the toolbar's reaction 🙂 and the one
+  beside a message's reactions, all `composer::emoji_popover`) list the web's catalog (`catalog`: `assets/emoji/emojiData.json`, a copy of decocms/chat
   web/features/composer/emojiData.json; copy it again when the web's changes) by category, with the web's search
   (`picks`: Portuguese/English names, words, :shortcodes:), its jump bar, sticky titles and Recentes (`recent`: your last
   16, per account, in eframe storage `emoji_recent`; the edit box has none, as the web's). Enter in the search picks the
@@ -577,11 +577,20 @@ In this repo:
   only) · visto). Plan usage (`AgentRow.usage`, the room's `mine[].usage`) shows only on your own agents; the pace is
   the web's planPace (`plan_pace`, `usage_meters`). No "Fazendo agora": working is the amber dot and "trabalhando".
 - `src/actions.rs`: every write the web makes from a room, as the person, with the web's UI: the hover toolbar (quick
-  reactions, emoji picker, reply, edit, thread, ⋯ copy/delete; only while the message's top is inside the list's view,
+  reactions, emoji picker, reply, edit, forward, thread on yours and on what your agent wrote, reply, forward, copy on
+  anyone else's, the rest in ⋯: `places`; only while the message's top is inside the list's view,
   never over the top bar: `toolbar_place`, Rafael, Dec 2026), reaction chips, reply bar over the composer, edit in
   place, delete confirm, answers to choices / card buttons / permission asks, polls, task toggle/add/rename/owner and
   thread status. Live: `Cmd::RoomCmd` → `Live::send` (`room.command`); else `room.command` on its own (`person::with`), or
   the old /mcp tool (`Cmd::Write`) for the task writes that have one.
+  An edit and a delete wait for the room's own answer (`WAITED`, by the message's id, the same `Out::Epic` route as
+  thread_actions.rs; `Acts::answered`): the box and the dialog stay, with what was typed, and say why it failed.
+  The keyboard: one stop after each message (`toolbar_entry`, nothing drawn) brings its bar up with the focus on the first
+  button (the last one with Shift+Tab); the bar stays while the focus is in it, and ⋯ and 🙂 give it back when they close.
+  `src/reaction_chips.rs` draws the chips under a message, in the order the reactions were given (the keys' order in the
+  room's JSON: serde_json's `preserve_order`), with the web's motion and the 🙂 that shows on hover; `src/poll_card.rs`
+  the poll: options that fill the card, the voters' faces and names, the trophy of a closed one. Prints: screenshots.sh
+  `actions-*` (session-mock.py `acoes`).
 - Your Claude's questions and permission asks (web ComposerAsk, PermissionAsk, AskLine; chat#718, #1130, #1293):
   `src/asks.rs` is the rules with no drawing (which messages are an ask of YOUR agents that still waits: choices, member,
   not answered, not `closed`, younger than 15 min; what it says before you approve: `view`, `parts`, a command as code or
@@ -1125,7 +1134,7 @@ In this repo:
   web's IconButton), `.ds_tooltip_side(text, Side::Right, 8.0)` (the rail), `.ds_tip(Tip::stack(..)/Tip::new(..).lead(e))`
   for the rail tile's and the reaction's richer content. Inverted box, arrow, no delay, opens on hover or keyboard focus,
   150 ms entrance (none with the system's reduced motion on macOS and Windows, or in scripted runs on any platform; Linux has no reduced-motion check, so outside scripted runs it always animates), closes at once; the text is also the trigger's accessible description. Use it instead of egui's
-  `on_hover_text`; egui's stays only where the web has a HoverCard (a poll's voters). `DECO_PROBE=rail_search_tooltip`
+  `on_hover_text`; where the web has a HoverCard the app draws its own (a poll's voters, an agent's row). `DECO_PROBE=rail_search_tooltip`
   hovers the rail's search.
   The primitives (each file's header has the web's values and its chat-ux spec; build new UI from these, not by hand):
   `ds::button::Button` (`Button::new(label).variant(..).size(..)`, `Button::icon(icon, label)` = IconButton: pill /

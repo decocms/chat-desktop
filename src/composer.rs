@@ -2276,7 +2276,7 @@ impl App {
     /// The composer's emoji picker (`emoji_popover` over the 🙂); a pick goes in at the caret.
     fn emoji_picker(&mut self, ctx: &egui::Context, field: egui::Id, anchor: egui::Rect, p: &Palette) {
         let Some(mut query) = self.comp.picker.take() else { return };
-        let (pick, dismissed) = emoji_popover(ctx, "emoji_picker", anchor, &mut query, p, &mut self.hits);
+        let (pick, dismissed) = emoji_popover(ctx, "emoji_picker", anchor, crate::ds::float::Align::End, &mut query, p, &mut self.hits);
         let shown = Dismissed { dismissed };
         match pick {
             Some(e) => {
@@ -2382,13 +2382,14 @@ struct GridState {
 }
 
 /// The web's EmojiPicker on a computer (EmojiPicker + EmojiGrid): a popover over the button that opened it (side top,
-/// align end, 6 away), w-88 p-3 gap-2: the search (the DS Input), the jump bar (a button per category, the one at the
+/// align end, or start for the 🙂 beside a message's reactions; 6 away), w-88 p-3 gap-2: the search (the DS Input), the jump bar (a button per category, the one at the
 /// grid's top lit; not while searching), then Recentes and every emoji of the web's catalog (`emoji::catalog`) by
 /// category under its sticky name, 8 per h-9 row, in an h-72 scroll. A search lists the matches, best first. Enter picks
 /// the first emoji listed; ↓ goes into the grid, where the arrows move and Enter picks. A pick is remembered
 /// (`emoji::remember`), but not in a message's edit box (`edit_emoji`), whose picker has no Recentes, as the web's.
 /// Returns the pick and whether Esc or a click outside closed it; `hits["{key}_popover"]` is the popover's rect.
-pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, query: &mut String, p: &Palette, hits: &mut HashMap<String, egui::Rect>) -> (Option<&'static str>, bool) {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, align: crate::ds::float::Align, query: &mut String, p: &Palette, hits: &mut HashMap<String, egui::Rect>) -> (Option<&'static str>, bool) {
     let mut pick: Option<&'static str> = None;
     // w-88 less its 1 px border and p-3
     let inner_w = 352.0 - 2.0 * 13.0;
@@ -2402,7 +2403,7 @@ pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, 
     }
     let shown = crate::ds::popover::Popover::new(egui::Id::new(key), anchor)
         .side(Side::Top, 6.0)
-        .align(crate::ds::float::Align::End)
+        .align(align)
         .width(Some(352.0))
         .pad(Vec2::splat(13.0))
         .show(ctx, |ui| {
