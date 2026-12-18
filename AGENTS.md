@@ -433,9 +433,8 @@ In this repo:
   header and no Caixa de entrada row (`dm_tab`, `dm_nav_in`; the home's DmNav keeps "Você" pinned and the header). No Equipe; the bar says "Inbox · Só você e seus agents veem". The
   doc opens beside the chat with "Uso da semana" (from the room's agents read: `mine[].usage`, one line per computer +
   client, the bar with the warning mark of what the pace would have used by now, the pace as muted text, red only when
-  the week runs out first) and "Precisa de você" (/api/me waits by Responder / Aprovar / Revisar / Decidir, newest
-  first, red word past a day; a click opens the thread) over the doc; with no agent of yours on, "Ligue um agent para
-  receber a revisão do dia". The foot's "Seu agent" box opens "Seus agents" (a DS Dialog): Agents (agents.rs
+  the week runs out first) over the doc; no "Precisa de você" and no agent hint there (decocms/chat#1355: chat's
+  summary in the chat has what needs you, and needs no agent). The foot's "Seu agent" box opens "Seus agents" (a DS Dialog): Agents (agents.rs
   `picker_body` with `team`: logos, switches, remove, Conectar agent; then "Ligar como @nome" for an agent installed on
   an open computer that never joined, `POST /room-agents`) and Uso e ritmo (a card per plan: % of the week, the bar,
   Esperado hoje, Renova, the pace line, the 5-hour window). Pure parts unit-tested (the web's groups.ts, usagePace.ts,
@@ -444,6 +443,21 @@ In this repo:
   (`Smart.beside`: the sidebar stays the Inbox's while that room is open, as the web's `?inbox=1`), and a thread's
   unsent draft takes its row's last line ("Rascunho: …", `LastWho::Draft`, composer.rs `unsent`; Gimenes #12809). Not
   here yet: the phone's foot bar (no phone), the review's action buttons (the web has none either).
+- chat's summary of the day in the smart Inbox (`src/brief.rs`; decocms/chat#1355, the web's SmartBrief). The server
+  posts it there as `ai` (drawn as @vibe) once a day, edited in place; its card's state `inbox_brief` holds the summary,
+  which `brief::of` reads and `brief_ui` draws in place of the card and the text: the greeting with the counts of what is
+  left, "Precisa de você" (5 rows, "+N mais"; verb · há N, red past a day for decidir; a click opens the thread beside
+  the Inbox's list), "N parecem concluídas" (proofs on click, "Concluir N"), each stuck thread with "Lembrar {nome}"
+  (shows the line, sends only on "Enviar": the room command `msg` as the person) and "Triar agora" (T). The triage: one
+  row at a time ("3 de 5", a bar), E concluir, S adiar até amanhã 9:00, R responder (opens the thread), J próxima, Esc
+  sai; each row that leaves is a one-line receipt; the end is one muted line ("Fim da triagem · …" / "Tudo em dia").
+  The keys belong to the newest summary on screen and never fire while a text field has focus ("Triar agora" takes the
+  focus off the composer). Concluir / Adiar wait 5 s with "Desfazer" (a newer action, leaving the Inbox or quitting
+  sends the waiting one at once; a failure puts the rows back with "Não deu certo"). Routes, the web's: `POST
+  /api/books/<id>/threads/<epic>/done` (404 = done already) + `/api/waits/resolve-many`, `POST /api/smart-inbox/snooze`.
+  Local state is per message and per run (the web's is per tab). Its words are in brief.rs `COPY` (not i18n.rs: the
+  count phrases are also keys of #232's foot line). `DECO_BRIEF=triage|end|remind|proofs` opens it in that state;
+  screenshots `brief*` (session-mock.py `smart`, whose room ends with the summary).
 - The list's filter (Bia, Dec 2026; the web has none: its Inbox v2 dropped the tabs, and Gimenes took "Concluídas" out
   of its list in chat#1167, so here done threads show only when picked): one button beside the title with the current
   option and a chevron (panels.rs `filter_menu`, the DS dropdown, the current one checked). inbox.rs `Filter`: Pendentes
