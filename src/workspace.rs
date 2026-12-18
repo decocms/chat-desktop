@@ -72,7 +72,7 @@ impl App {
             self.work.at = Some(at.clone());
         }
         let painter = ui.painter().clone();
-        // header (h-14, border-b, pl-5 pr-3, gap-2.5): the room's mark, "room › thread", the room link, ✕
+        // header (h-14, border-b, pl-5 pr-3, gap-2.5): the room's mark, "room › thread", the room link
         let head = Rect::from_min_size(right.min, vec2(right.width(), 56.0));
         painter.hline(right.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         let cy = head.center().y;
@@ -81,8 +81,7 @@ impl App {
         crate::avatar::paint_room(ui.ctx(), &painter, mark, &c.room, 5.0, icon.map(|v| (c.book.as_str(), v)));
         let mut hui = ui.new_child(egui::UiBuilder::new().id_salt("work_head").max_rect(Rect::from_min_max(pos2(mark.right() + 10.0, head.top()), pos2(head.right() - 12.0, head.bottom()))).layout(Layout::right_to_left(Align::Center)));
         hui.spacing_mut().item_spacing.x = 4.0;
-        let close = hui.add(Button::icon(Icon::X, tr("Fechar")).size(ButtonSize::IconSm).color(p.muted_fg).hover(p.accent, p.foreground));
-        self.hits.insert("work_close".into(), close.rect);
+        // no ✕ (web #1459, Gimenes msg 3100): Esc and ⌘[ close the item (App::back, the home's keys), and the list stays
         let open = hui.add(Button::new(tr("Ver a conversa inteira na sala")).variant(Variant::Ghost).size(ButtonSize::Sm).leading(Icon::LinkExternal));
         self.hits.insert("home_open".into(), open.rect);
         let loaded = self.work.ctx.room.clone();
@@ -101,9 +100,6 @@ impl App {
         job.wrap = egui::text::TextWrapping::truncate_at_width((open.rect.left() - 12.0 - (mark.right() + 10.0)).max(8.0));
         let g = ui.fonts_mut(|f| f.layout_job(job));
         painter.galley(pos2(mark.right() + 10.0, cy - g.size().y / 2.0), g, p.foreground);
-        if close.clicked() {
-            self.inbox.closed = true;
-        }
         if open.clicked() {
             self.open_card(c);
             return;
