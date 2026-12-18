@@ -237,7 +237,7 @@ pub fn room_link(origin: &str, id: &str) -> String {
 }
 
 /// The web's homeIssue for a write's refusal: what the server said, else a plain line.
-fn issue(e: &str) -> String {
+pub(crate) fn issue(e: &str) -> String {
     if e.contains("403") || e.to_lowercase().contains("forbidden") {
         tr("Você não tem permissão pra isso.").into()
     } else if e.trim().is_empty() {

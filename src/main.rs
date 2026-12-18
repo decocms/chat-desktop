@@ -6,6 +6,7 @@ mod agents;
 mod api;
 mod app_update;
 mod applinks;
+mod archived;
 mod arrive;
 mod askbar;
 mod asks;
@@ -6108,7 +6109,7 @@ impl App {
                 }
             }
             // the DMs and groups you archived stay out of the list: one row says how many (web DmNav data-dm-archived:
-            // RoomRow faded, archive icon, the count at its end); the Archive is the web's, so it opens there
+            // RoomRow faded, archive icon, the count at its end); it opens the Archive (archived.rs)
             if archived > 0 {
                 ui.add_space(12.0);
                 let (cell, ar) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
@@ -6124,7 +6125,7 @@ impl App {
             }
         });
         if archive {
-            let _ = open_url(&format!("{}/archived", jobs::origin()));
+            self.open_archived();
         }
         if inbox {
             self.go_home(true);

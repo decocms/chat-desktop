@@ -2842,6 +2842,11 @@ pub(crate) fn home_foot_rect(l: f32, r: f32, bottom: f32, update: Option<&crate:
 /// card's rect and the item a click on it sends, when drawn, and whether you were clicked (web AccountRow: your
 /// settings); `id` is its widget id (the home is drawn over the room's sidebar, which can draw this foot too).
 pub(crate) fn home_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, me: &str, update: Option<&crate::tray_menu::View>, p: &Palette) -> (Option<(egui::Rect, Option<String>)>, bool) {
+    account_foot(ui, foot, id, (me, me), update, false, p)
+}
+
+/// `home_foot` for `(email, name)`, its row marked as the page you are on when `current` (web AccountRow `aria-current`: the settings).
+pub(crate) fn account_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, (email, me): (&str, &str), update: Option<&crate::tray_menu::View>, current: bool, p: &Palette) -> (Option<(egui::Rect, Option<String>)>, bool) {
     let painter = ui.painter().clone();
     painter.rect_filled(foot, radius::SURFACE, p.muted);
     let resp = update.filter(|v| crate::update_ui::card_height(v) > 0.0).map(|v| {
@@ -2851,10 +2856,14 @@ pub(crate) fn home_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, me: &str,
     let y = foot.bottom() - 30.0; // the middle of the bottom 60: where you sat before
     let you = egui::Rect::from_min_max(pos2(foot.left() + 4.0, y - 26.0), pos2(foot.right() - 4.0, y + 26.0));
     let account = ui.interact(you, egui::Id::new((id, "account_row")), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    if account.hovered() {
+    if current || account.hovered() {
         painter.rect_filled(you, radius::MD, p.sidebar_accent);
     }
-    crate::avatar::paint(ui.ctx(), &painter, egui::Rect::from_center_size(pos2(foot.left() + 28.0, y), Vec2::splat(28.0)), me);
+    let face = egui::Rect::from_center_size(pos2(foot.left() + 28.0, y), Vec2::splat(28.0));
+    crate::avatar::paint(ui.ctx(), &painter, face, email);
+    // online, as on your row in a room's foot (web AccountRow data-status-dot)
+    painter.circle_filled(face.right_bottom() - vec2(3.0, 3.0), 7.0, p.sidebar);
+    painter.circle_filled(face.right_bottom() - vec2(3.0, 3.0), 5.0, crate::ds::colors(ui.ctx()).brand);
     let vx = version_at(&painter, foot.right() - 12.0, y, p);
     let mut job = egui::text::LayoutJob::simple_singleline(me.to_string(), FontId::proportional(14.0), p.foreground);
     job.wrap = egui::text::TextWrapping::truncate_at_width(vx - 8.0 - (foot.left() + 52.0));

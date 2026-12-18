@@ -181,6 +181,11 @@ class H(BaseHTTPRequestHandler):
                     for b in MENUS_ME["books"]:
                         if b["id"] == self.path.split("/")[3]:
                             b["favorite_at"] = int(time.time() * 1000) if json.loads(body).get("favorite") else None
+            if self.path.startswith("/api/me/"):
+                return self.send(200, json.loads(body))
+            if self.path.endswith("/archive") and not os.environ.get("ARCHIVE_STUCK"):
+                with lock:
+                    MENUS_RESTORED[self.path.split("/")[3]] = 2
             return self.send(200, {"ok": True})
         if self.path == "/api/rpc":
             # the content API (docs/content-rpc.md): only the calls the app makes, with a room of its own
@@ -358,6 +363,9 @@ class H(BaseHTTPRequestHandler):
                 {"id": "g1", "client": "Claude Code", "connected_at": now - 30 * day, "used_at": now - 3600_000},
                 {"id": "g2", "client": "Claude Code", "connected_at": now - 60 * day, "used_at": now - 20 * day},
                 {"id": "g3", "client": "Codex", "connected_at": now - 2 * day, "used_at": None}]})
+        if self.path == "/api/archived" and mode == "menus":
+            with lock:
+                return self.send(200, menus_archived())
         if self.path.startswith("/auth/profile/"):
             return self.send(200, {"handle": "ana", "name": "Ana Teste", "avatar": None, "public": True, "self": True,
                                    "since": now - 90 * day,
@@ -587,6 +595,21 @@ def rail_me():
             counts.setdefault(rid, {})[t] = 1
     return {"email": "ana@example.test", "name": "Ana Teste", "books": books, "waits": waits, "counts": counts,
             "folders": [{"id": "f-clientes", "name": "Clientes", "tint": None, "position": 7.5}]}
+
+
+def menus_archived():
+    """/api/archived for mode menus: two rooms and a DM. A restored one is still in the next list, gone from the one after
+    (ARCHIVE_STUCK=1: it never goes)."""
+    now = int(time.time() * 1000)
+    rows = [("a-campanha", "Campanha de março", "O que foi ao ar, o que ficou para depois.", 3, False),
+            ("a-site", "Site antigo", None, 40, False), ("a-caio", "Caio Teste", None, 9, True)]
+    for k in list(MENUS_RESTORED):
+        MENUS_RESTORED[k] -= 1
+    return {"books": [{"id": i, "title": t, "folder": None, "summary": s, "updated_at": now, "archived_at": now - d * 86400000,
+                       "members": "ana@example.test", "dm": dm, "group": False} for i, t, s, d, dm in rows if MENUS_RESTORED.get(i, 1) > 0]}
+
+
+MENUS_RESTORED = {}
 
 
 def menus_me():
