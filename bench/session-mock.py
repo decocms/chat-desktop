@@ -52,6 +52,8 @@ mode threads: like groups (the same /api/me), and room.get of r-produto answers 
               answers ok (THREADS_REFUSE=kill|rename refuses those, as a room without the right would; dismiss answers
               "thread changed"), a thread.dismiss with its `threadFollow`, for scripts/screenshots.sh `thread-*`
               (Deletar thread, Renomear thread, Dispensar notificações).
+mode threads-paused: mode threads where Ana dismissed e1's notifications on another device: room.get's state has
+              `dismissedThreads: ["e1"]`, for scripts/screenshots.sh `for-you-paused`.
 mode menus  : like rail, some rooms with a colour (neighbours of one colour, one alone), one starred, the folder with a
               colour; every POST /api/… is logged with its body and taken (MENUS_REFUSE=1: 403 forbidden), for
               scripts/screenshots.sh `room-menu`, `folder-menu`, `new-room` and `folder-settings`.
@@ -103,6 +105,10 @@ if mode == "forward-fail":
 DISMISSED = "e4" if mode == "inbox-dismissed" else None
 if DISMISSED:
     mode = "inbox"
+# mode threads-paused: mode threads where Ana already dismissed e1 elsewhere (the web): the room's state says it
+THREADS_PAUSED = mode == "threads-paused"
+if THREADS_PAUSED:
+    mode = "threads"
 AGENTS_OFF = mode == "smart-off"
 if AGENTS_OFF:
     mode = "smart"
@@ -277,7 +283,10 @@ class H(BaseHTTPRequestHandler):
                 if cmd.get("t") == "thread.dismiss":
                     if "dismiss" in os.environ.get("THREADS_REFUSE", "").split(","):
                         return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32000, "message": "thread changed"}})
-                    return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "result": {"events": [{"t": "threadFollow", "dismissed": [cmd.get("id")]}]}})
+                    with lock:
+                        THREADS_DISMISSED.add(cmd.get("id"))
+                        dismissed = sorted(THREADS_DISMISSED)
+                    return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "result": {"events": [{"t": "threadFollow", "dismissed": dismissed}]}})
             if method == "room.command" and mode == "boards":
                 p = call.get("params") or {}
                 cmd = p.get("command") or {}
@@ -1068,6 +1077,10 @@ def files_command(room, cmd):
     return []
 
 
+# the threads Ana dismissed in r-produto (thread.dismiss), kept so a room.get read again still says them
+THREADS_DISMISSED = {"e1"} if THREADS_PAUSED else set()
+
+
 def threads_room():
     """room.get of r-produto for mode threads: four threads (test data), the first with its two lines."""
     now = int(time.time() * 1000)
@@ -1090,7 +1103,8 @@ def threads_room():
                       epic("e3", "Relatório de uso semanal", ana, 60),
                       epic("e4", "Revisar contrato de API", caio, 90, status="todo", can_kill=[ana, caio])],
             "members": [ana, bia, caio], "names": NAMES, "online": [ana], "doc": "", "full": ["e1", "main"],
-            "unread": ["e2"]}  # only an agent wrote there: a bold title, no mark
+            "unread": ["e2"],  # only an agent wrote there: a bold title, no mark
+            "dismissedThreads": sorted(THREADS_DISMISSED)}  # as the room's state says them (Book.dismissedThreads)
 
 
 def busca_me():
