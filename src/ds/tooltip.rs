@@ -469,6 +469,37 @@ fn state_id() -> Id {
     Id::new("ds_tooltip_state")
 }
 
+/// A strip that takes no hover until the pointer moves (web `data-quiet-bar`, #1442): a click shut what was over it,
+/// and what now sits under the still pointer must not light up or open its tooltip.
+#[derive(Clone, Copy)]
+struct Quiet {
+    rect: Rect,
+    at: Pos2,
+}
+
+fn quiet_id() -> Id {
+    Id::new("ds_quiet")
+}
+
+/// Quiets `rect` from where the pointer is now until it moves.
+pub fn quiet(ctx: &egui::Context, rect: Rect) {
+    if let Some(at) = ctx.input(|i| i.pointer.latest_pos()) {
+        ctx.data_mut(|d| d.insert_temp(quiet_id(), Quiet { rect, at }));
+    }
+}
+
+/// Whether `rect` is in a quiet strip and the pointer has not moved since.
+pub fn quieted(ctx: &egui::Context, rect: Rect) -> bool {
+    let Some(q) = ctx.data(|d| d.get_temp::<Quiet>(quiet_id())) else {
+        return false;
+    };
+    if ctx.input(|i| i.pointer.latest_pos()) != Some(q.at) {
+        ctx.data_mut(|d| d.remove::<Quiet>(quiet_id()));
+        return false;
+    }
+    q.rect.intersects(rect)
+}
+
 pub(crate) fn layer() -> LayerId {
     LayerId::new(Order::Tooltip, Id::new("ds_tooltip"))
 }
@@ -485,7 +516,7 @@ fn show(resp: &Response, tip: &Tip) {
     if press {
         st.keyboard = false;
     }
-    let hovered = if tip.disabled { !resp.enabled() && resp.contains_pointer() } else { resp.hovered() };
+    let hovered = (if tip.disabled { !resp.enabled() && resp.contains_pointer() } else { resp.hovered() }) && !quieted(ctx, resp.rect);
     let focused = st.keyboard && resp.has_focus();
     // a right click closes it too, also one that keeps a click's tooltip: its menu opens there
     let pressed = !tip.keep_on_click && (resp.is_pointer_button_down_on() || resp.clicked()) || resp.secondary_clicked();
