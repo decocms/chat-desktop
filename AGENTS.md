@@ -805,19 +805,22 @@ In this repo:
   (no search field: search lives in the sidebar's top bar, web decocms/chat#1414) the browser tab (while the agent browser is open), the call and a file's chip. No row
   of pane buttons (Rafael, Dec 2026; web counterpart decocms/chat feat/room-side-panel). While the side panel is open
   the bar ends at its column's left border; while it is closed ◫ (layout-right, hit `doc_toggle`, "Abrir painel", ⌥⌘B
-  in its tooltip) is at the bar's end.
+  in its tooltip) is at the bar's end only where the card can't show (`card_fits`: a narrow room; web #1442, where a
+  call beside the chat keeps it too, which the desktop has not). Where the card shows, the card opens the panel.
 - Room side panel (main.rs `side_card`, `column_header`, `Pane`, `PaneSet`, `pane_chips`, `close_chip`, `open_chip`):
   the panel is a full-height column (Rafael, Dec 2026), from the card's top to its bottom, with a left border the whole
   height. Its header (52, aligned with the room's top bar, a hairline under it) has the open panes as chips on the
   left, `[Doc ×] [Equipe ×] [+]` (the one on screen on `accent`, the others plain, accent on hover), and on the right
-  ⤢ (the doc's expand: the only one, the doc's own bar has none; a file and an app keep theirs) and ◫ ("Fechar
-  painel"). The pane's own header (the doc's title, ✎, ⋯) is under it. A chip's click shows its pane; its × closes only
+  ⤢ (the doc's expand: the only one, the doc's own bar has none; a file and an app keep theirs) and ✕ ("Fechar
+  painel", hit `side_panel_close`, also `doc_toggle` while open; web #1442). A mouse click on ✕ moves no focus, and
+  the strip of the bar under the pointer takes no hover until it moves (`ds::tooltip::quiet`): no tooltip left open
+  where ✕ was. Enter on ✕ gives the focus to the bar's ◫, else to the composer (`focus_after_close`). The pane's own header (the doc's title, ✎, ⋯) is under it. A chip's click shows its pane; its × closes only
   that chip (the one on screen gives way to its left neighbour, else the first; the last one closes the panel). + lists
   the panes not yet chips; a pick adds that one and shows it. With no pane open, a card on the chat's right
   (`SIDE_CARD_W` 184) has a muted heading "Abrir nesta sala" ("Open in this room") and every pane, icon + label: Doc
   (d/n), Equipe, Arquivos, Apps, Lembretes (`PaneSet`: a DM or a group has no Doc and no Equipe, the Inbox no Equipe).
   A row opens its pane and makes the chips that pane, then Equipe (`opened_from_card`). The chips stay in memory while
-  you switch rooms. When the chat would get narrower than `CHAT_MIN` the card is not drawn (◫ still opens the panel).
+  you switch rooms. When the chat would get narrower than `CHAT_MIN` the card is not drawn (the bar's ◫ opens the panel).
   Obvious before clean (decocms/chat rule 14): Doc and Equipe are always visible on the card or as chips, never only
   inside a menu. A row and its chip share a hit (`doc_button`, `people_button`, `files_button`, `apps_button`,
   `reminders_button`; the × `<hit>_close`, + `panel_add`, its rows `add_<hit>`, ⤢ `doc_expand`). Screenshots:
