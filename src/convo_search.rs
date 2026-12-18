@@ -758,10 +758,7 @@ impl App {
             ui.painter().rect_filled(rect, radius::LG, p.accent);
         }
         let face = Rect::from_min_size(rect.min + vec2(10.0, 10.0), Vec2::splat(32.0));
-        if h.author == "ai" {
-            ui.painter().rect_filled(face, radius::MD, p.muted);
-            ui.painter().text(face.center(), Align2::CENTER_CENTER, "✦", egui::FontId::proportional(16.0), p.foreground);
-        } else if h.by_agent {
+        if h.by_agent && h.author != "ai" {
             let (glyph, bg, fg) = theme::agent_glyph(h.agent.as_deref().unwrap_or(""), p);
             ui.painter().rect_filled(face, radius::MD, bg);
             ui.painter().text(face.center(), Align2::CENTER_CENTER, glyph, egui::FontId::proportional(16.0), fg);
@@ -774,7 +771,7 @@ impl App {
         // the name (14/600), the time (12, muted), "› thread"
         let x0 = face.right() + 12.0;
         let name = if h.author == "ai" {
-            "@vibe".to_string()
+            crate::api::CHAT_NAME.into()
         } else if h.by_agent {
             crate::mention::agent_of_person(h.agent.as_deref().unwrap_or("agent"), &h.author, &self.name_of_full(&h.author))
         } else if h.author == self.me_email() {

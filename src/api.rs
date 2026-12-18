@@ -524,7 +524,10 @@ pub fn display_text(raw: &str) -> String {
     t.trim().to_string()
 }
 
-/// "Name <email>" -> ("Name", "email")
+/// The system author's name on this surface. Wire messages still identify it as ai or @vibe.
+pub const CHAT_NAME: &str = "chat";
+
+/// "Name <email>" -> ("Name", "email").
 pub fn split_from(from: &str) -> (&str, &str) {
     match from.find('<') {
         Some(i) => (from[..i].trim(), from[i + 1..].trim_end_matches('>').trim()),

@@ -25,6 +25,7 @@ mode pills  : the person's token is good: room.get answers a room where Ana's Cl
               bench/pills.sh (every button in a message is the same DS pill).
 mode agents : the person's token is good: room.get answers a room where one agent of each kind posts (Claude, Codex, Gemini,
               Cursor, Copilot, OpenCode), one of them with a code block, for scripts/screenshots.sh `agents`.
+mode app-share / app-share-public: a room with a chat-authored app attachment and a private/public share state.
 mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). POST /api/smart-inbox logs and answers the
               Inbox room's id (SMART_ID); room.get of it answers the daily review in its chat and the doc "Hoje";
               /api/me has rooms, DMs and waits (Precisa de você), /api/inbox/threads the threads for Conversas, and
@@ -308,6 +309,8 @@ class H(BaseHTTPRequestHandler):
                 result = files_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get" and mode == "asks":
                 result = asks_room((call.get("params") or {}).get("room", ""))
+            elif method == "room.get" and mode in ("app-share", "app-share-public"):
+                result = share_room()
             elif method == "room.get" and mode == "quote":
                 result = quote_room()
             elif method == "room.get" and mode == "linhas":
@@ -376,6 +379,10 @@ class H(BaseHTTPRequestHandler):
                     break
             self.close_connection = True
             return
+        if mode in ("app-share", "app-share-public") and self.path == "/api/share?book=r-share&fid=f-report":
+            token = "a" * 43
+            link = {"url": f"http://{self.headers['host']}/s/{token}", "token": token}
+            return self.send(200, {"link": link if mode == "app-share-public" else None})
         if mode == "forward" and self.path.startswith("/api/search"):
             return self.send(200, forward_search(self.path))
         if mode in ("quote", "linhas", "forward", "files") and self.path.startswith("/api/books/") and "/files/" in self.path:
@@ -461,6 +468,18 @@ class H(BaseHTTPRequestHandler):
                      "author_name": "Bia Teste", "text": "Posso fechar com o fornecedor hoje?", "ts": now}]})
             return self.send(200, RAIL_ME if mode == "rail" else {"email": "ana@example.test", "name": "Ana Teste", "books": [], "waits": []})
         self.send(404, {"error": "not found"})
+
+
+def share_room():
+    ana = "ana@example.test"
+    now = int(time.time() * 1000)
+    file = {"id": "f-report", "name": "apps/retrospectiva.html", "type": "text/html", "author": "ai", "size": 140}
+    return {"t": "state", "me": ana, "book": {"title": "Produto", "owner": ana}, "members": [ana],
+            "names": {ana: "Ana Teste"}, "files": [file], "epics": [],
+            "messages": [{"id": 1, "thread": "main", "author": "ai", "ts": now - 60000,
+                          "text": "A retrospectiva já está pronta.", "files": [file]},
+                         {"id": 2, "thread": "main", "author": ana, "ts": now,
+                          "text": "Obrigado, @vibe!"}]}
 
 
 def pills_room():

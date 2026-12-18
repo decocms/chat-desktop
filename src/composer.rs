@@ -559,7 +559,7 @@ pub fn room_picks(text: &str, caret: usize, places: &Places) -> Option<(usize, V
 }
 
 /// The handles the field draws as mentions (the web's knownMention + the composer's agentsByFull): the room's
-/// people, @vibe/@ai, @room/@sala/@todos, and the room's agents by their full form (`agents`, agent_full_forms: a
+/// people, @chat/@ai, @room/@sala/@todos, and the room's agents by their full form (`agents`, agent_full_forms: a
 /// bare `@claude` names no agent).
 pub fn known_handles(members: &[String], agents: &[String]) -> Vec<String> {
     let mut known: Vec<String> = members
@@ -569,7 +569,7 @@ pub fn known_handles(members: &[String], agents: &[String]) -> Vec<String> {
             (email, _) => fold(email.split('@').next().unwrap_or("")),
         })
         .collect();
-    known.extend(["vibe", "ai", "room", "sala", "todos"].map(String::from));
+    known.extend([crate::api::CHAT_NAME, "ai", "room", "sala", "todos"].map(String::from));
     known.extend(agents.iter().cloned());
     known
 }
@@ -3234,6 +3234,17 @@ mod tests {
         let spans: Vec<String> = mention_spans(text, &known).into_iter().map(|(a, b)| text.chars().skip(a).take(b - a).collect()).collect();
         // a bare @claude names no agent (shared/refs/resolve.ts: no short aliases)
         assert_eq!(spans, ["@valls-claude", "@thales-claude", "@ana"]);
+    }
+
+    #[test]
+    fn chat_is_the_known_system_mention_in_a_draft() {
+        let text = "oi @chat, @vibe e @ai";
+        let known = known_handles(&[], &[]);
+        let spans = mention_spans(text, &known)
+            .into_iter()
+            .map(|(from, to)| text.chars().skip(from).take(to - from).collect::<String>())
+            .collect::<Vec<_>>();
+        assert_eq!(spans, ["@chat", "@ai"]);
     }
 
     #[test]

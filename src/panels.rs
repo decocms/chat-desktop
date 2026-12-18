@@ -97,6 +97,7 @@ pub struct Nav {
     /// Apps: the room's `/api/books/<id>/connections` ({connections}) and the room its reads were asked for.
     pub connections: Option<(String, Value)>,
     pub apps_for: Option<String>,
+    pub(crate) app_shares: HashMap<crate::app_share::Target, crate::app_share::Status>,
     /// A read failed: no new ones before this (then asked again; they were never asked again, and the foot said "não
     /// conectado" until another room was opened).
     pub read_after: Option<std::time::Instant>,
@@ -159,6 +160,7 @@ impl Nav {
             agents_for: None,
             connections: None,
             apps_for: None,
+            app_shares: HashMap::new(),
             read_after: None,
             status: None,
             copied: None,
@@ -345,6 +347,7 @@ impl App {
                     self.nav.busy = false;
                     self.nav.notice = r.is_err().then(|| tr("Não foi possível concluir. Tente novamente.").into());
                 }
+                Job::AppShare(target, action) => self.app_share_answered(target, action, r),
                 Job::Resolve(items) => {
                     if let Err(e) = &r {
                         eprintln!("error: resolve: {e}");
@@ -1362,10 +1365,6 @@ impl App {
                 painter.rect_filled(mark, 8.0, bg);
                 painter.text(mark.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(13.0), fg);
             }
-            _ if c.author == "ai" => {
-                painter.rect_filled(face, 8.0, p.foreground);
-                painter.text(face.center(), Align2::CENTER_CENTER, "◆", FontId::proportional(11.0), p.background);
-            }
             _ if !c.author.is_empty() => {
                 crate::avatar::paint(ui.ctx(), painter, face, &c.author);
             }
@@ -1953,10 +1952,15 @@ impl App {
             files::Kind::App(tool) => {
                 // the shared card: its body and "Abrir ao lado" open the app beside the chat, "Expandir" in the room
                 let author = f["author"].as_str().unwrap_or("");
-                let who = names(room).get(author).cloned().unwrap_or_else(|| author.split('@').next().unwrap_or(author).to_string());
+                let who = if matches!(author, "ai" | "@vibe") {
+                    crate::api::CHAT_NAME.into()
+                } else {
+                    names(room).get(author).cloned().unwrap_or_else(|| author.split('@').next().unwrap_or(author).to_string())
+                };
                 let meta = trf("App · {who}", &[("who", &who)]);
                 let acts = [(Icon::LayoutRight, tr("Abrir ao lado"), "app_beside"), (Icon::Expand, tr("Expandir"), "app_expand")];
-                let (body, act) = self.file_card(ui, ("app_card", &id), Icon::Grid, &tool, &meta, &acts, p);
+                let share = crate::app_share::Target::for_file(&room.room_id, &self.me_email(), f);
+                let (body, act) = self.file_card(ui, ("app_card", &id), Icon::Grid, &tool, &meta, (&acts, share.as_ref()), p);
                 if body || act.is_some() {
                     self.open_app_in(None, &tool);
                     self.nav.full = act == Some(1);
@@ -1967,7 +1971,7 @@ impl App {
                 let open = matches!(&self.nav.side, Some(Side::File(o)) if o["id"] == f["id"]) && self.show_doc;
                 let meta = if open { tr("aberto ao lado").to_string() } else { files::meta(f) };
                 let hit = if f["type"] == "text/html" { "html_card" } else { "beside_card" };
-                let (body, act) = self.file_card(ui, (hit, &id), file_icon, &name, &meta, &[download, expand], p);
+                let (body, act) = self.file_card(ui, (hit, &id), file_icon, &name, &meta, (&[download, expand], None), p);
                 match act {
                     Some(0) => self.save_file(f),
                     Some(_) => self.open_viewer(f),
@@ -1979,7 +1983,7 @@ impl App {
             files::Kind::Image if self.image_preview(ui, f, p) => {}
             files::Kind::Audio => {
                 // a format the system can't play: its card, which opens it in the system's app
-                let (body, act) = self.file_card(ui, ("file_card", &id), file_icon, &name, &files::meta(f), &[download], p);
+                let (body, act) = self.file_card(ui, ("file_card", &id), file_icon, &name, &files::meta(f), (&[download], None), p);
                 match act {
                     Some(_) => self.save_file(f),
                     None if body => self.open_file(f),
@@ -1990,7 +1994,7 @@ impl App {
                 // any other file (web data-file-card): the body and ⤢ open the large viewer, which shows what it can
                 // (a PDF, a CSV, an image) and offers the rest as "Baixar / abrir arquivo"
                 let hit = if crate::fileview::kind_of(f) != crate::fileview::ViewerKind::Download || files::opens_in_system_app(f) { "file_card" } else { "unsafe_card" };
-                let (body, act) = self.file_card(ui, (hit, &id), file_icon, &name, &files::meta(f), &[download, expand], p);
+                let (body, act) = self.file_card(ui, (hit, &id), file_icon, &name, &files::meta(f), (&[download, expand], None), p);
                 match act {
                     Some(0) => self.save_file(f),
                     Some(_) => self.open_viewer(f),
@@ -2261,12 +2265,14 @@ impl App {
     /// button, p-2 gap-3) holds a 40 px tile (rounded-lg bg-input, the icon 18 muted), the name and the meta line; at
     /// the right the quiet icons `acts` (32 px, hover bg-input). Whether the body was clicked, and which icon was.
     #[allow(clippy::too_many_arguments)]
-    fn file_card(&mut self, ui: &mut egui::Ui, key: (&str, &str), icon: Icon, name: &str, meta: &str, acts: &[(Icon, &str, &str)], p: &Palette) -> (bool, Option<usize>) {
+    fn file_card(&mut self, ui: &mut egui::Ui, key: (&str, &str), icon: Icon, name: &str, meta: &str, actions: (&[(Icon, &str, &str)], Option<&crate::app_share::Target>), p: &Palette) -> (bool, Option<usize>) {
+        let (acts, share) = actions;
         let c = crate::ds::colors(ui.ctx());
         let w = ui.available_width().min(448.0);
         let (r, _) = ui.allocate_exact_size(vec2(w, 68.0), Sense::hover());
         ui.painter().rect_filled(r, radius::XL2, c.secondary_hover);
-        let icons_w = acts.len() as f32 * 32.0;
+        let share_w = share.map_or(0.0, |target| self.app_share_width(ui, target));
+        let icons_w = acts.len() as f32 * 32.0 + share_w;
         let body = egui::Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 6.0), pos2(r.right() - 10.0 - icons_w - 4.0, r.bottom() - 6.0));
         let resp = ui.interact(body, egui::Id::new(key), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let tile = egui::Rect::from_min_size(pos2(body.left() + 8.0, body.center().y - 20.0), Vec2::splat(40.0));
@@ -2287,6 +2293,11 @@ impl App {
         self.hits.entry(key.0.into()).or_insert(r);
         self.hits.insert(format!("card:{name}"), body);
         let mut x = r.right() - 10.0 - icons_w;
+        if let Some(target) = share {
+            let rect = egui::Rect::from_min_size(pos2(x, r.center().y - 16.0), vec2(share_w, 32.0));
+            self.app_share_button(ui, target, Some(rect));
+            x += share_w;
+        }
         let mut clicked = None;
         for (i, (icon, tip, hit)) in acts.iter().enumerate() {
             let b = egui::Rect::from_min_size(pos2(x, r.center().y - 16.0), Vec2::splat(32.0));

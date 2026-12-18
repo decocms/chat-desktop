@@ -759,7 +759,7 @@ impl Card {
             return tr("Sua tarefa").into();
         }
         if self.author == "ai" {
-            return "@vibe".into();
+            return crate::api::CHAT_NAME.into();
         }
         let mine = (who.email == self.author).then(|| who.name.clone());
         [self.author_name.clone(), mine.or_else(|| who.friends.get(&self.author).cloned()), Some(self.author.split('@').next().unwrap_or("").to_string())]
@@ -2220,7 +2220,7 @@ pub(crate) mod tests {
         assert_eq!(card(Kind::Ask, "zé@x.test", Some("Zé")).who(&who), "Zé");
         assert_eq!(card(Kind::Ask, "bia@x.test", None).who(&who), "Bia");
         assert_eq!(card(Kind::Ask, "caio@x.test", None).who(&who), "caio", "only friends name an author, else the handle");
-        assert_eq!(card(Kind::Ask, "ai", None).who(&who), "@vibe");
+        assert_eq!(card(Kind::Ask, "ai", None).who(&who), "chat");
         assert_eq!(card(Kind::Claude, "ana.silva@x.test", None).who(&who), tr("Seu Claude"));
         assert_eq!(card(Kind::Reply, "ana.silva@x.test", None).who(&who), tr("Seu Claude"));
         assert_eq!(card(Kind::Review, "bia@x.test", Some("Bia")).who(&who), tr("Sua tarefa"));
