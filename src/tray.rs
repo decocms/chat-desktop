@@ -49,9 +49,14 @@ fn window_visible() -> bool {
 
 /// `DECO_UPDATE_DEMO=offer|downloading[:<0..1>]|verifying|ready|later|failed|applying|flow`: the update card in that
 /// state, nothing downloaded or applied (screenshots, the visual check). `flow` walks through a download in 8 s and
-/// back, again and again.
+/// back, again and again. `DECO_UPDATE_NOTES=<file>`: the feed's `notes` for it (`[{version, pt, en}]`, versions
+/// `{next}` = the demo's version), the card's bullets.
 fn demo(menu: &mut tray_menu::Menu) {
     let Ok(v) = std::env::var("DECO_UPDATE_DEMO") else { return };
+    if let Some(raw) = std::env::var_os("DECO_UPDATE_NOTES").and_then(|f| std::fs::read_to_string(f).ok()) {
+        let raw = raw.replace("{next}", &demo_version()).replace("{app}", &menu.app);
+        menu.notes = serde_json::from_str(&raw).map(|v| crate::updater::notes_of(&v)).unwrap_or_default();
+    }
     let (state, arg) = v.split_once(':').unwrap_or((&v, ""));
     menu.latest = demo_version();
     menu.line = tray_menu::Line::Checked;
@@ -613,6 +618,9 @@ impl Own {
         std::thread::spawn(move || {
             let latest = crate::app_update::fetch_release(&origin);
             eprintln!("update: newest deco.chat {}", latest.as_ref().map_or("not read", |r| r.version.as_str()));
+            if let Some(r) = latest.as_ref().filter(|r| !r.notes.is_empty()) {
+                eprintln!("update: notes of {}", r.notes.iter().map(|n| n.version.as_str()).collect::<Vec<_>>().join(", "));
+            }
             tx.send(Event::Latest { loud, seen, latest }).ok();
             wake.request_repaint();
         });
@@ -625,6 +633,9 @@ impl Own {
             match e {
                 Event::Latest { loud, seen, latest } => {
                     let version = latest.as_ref().map(|r| r.version.clone());
+                    if let Some(r) = &latest {
+                        self.menu.notes = r.notes.clone();
+                    }
                     if latest.is_some() {
                         self.release = latest;
                     }
@@ -1102,7 +1113,7 @@ impl Tray {
     pub fn update_view(&self) -> Option<tray_menu::View> {
         match &self.own {
             Some(o) => o.menu.view(),
-            None => update_item(&self.menu).map(|i| tray_menu::View::Offer { id: i.id.clone() }),
+            None => update_item(&self.menu).map(|i| tray_menu::View::Offer { id: i.id.clone(), notes: Vec::new() }),
         }
     }
 

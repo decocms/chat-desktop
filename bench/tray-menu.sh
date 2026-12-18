@@ -4,7 +4,7 @@
 # only writes a line and exits 1). Temp HOME and CLI folder: never the person's session, the real CLI, setup.sh or
 # /Applications. macOS (the scripted steps run on the root window; Linux and Windows run the unit tests).
 #   bench/tray-menu.sh            (the build in target/debug; DECO_APP=<exe> for another)
-# Checks: a quiet check lights "Instalar atualização · deco.chat 9.9.9"; check → Procurando… → the install line;
+# Checks: the feed's `notes` are read (the update card's bullets); a quiet check lights "Instalar atualização · deco.chat 9.9.9"; check → Procurando… → the install line;
 # update → Instalando… → setup.sh ran with the full PATH and logged → "A instalação do app parou. Tentar de novo";
 # "Entrar no deco.chat…" runs the CLI's `login` (the icon lights); quit stops the core. Then an update's
 # app-updated.json: "Atualizado" (read before the core starts), back to "Procurar atualizações" after 30 s.
@@ -52,9 +52,11 @@ run() {
   done
 }
 
-echo '{"version":"9.9.9","tag":"v9.9.9","assets":{}}' > "$OUT/origin/api/tray/latest"
+# with what is new (release.json's `notes`, passed on by decocms/chat): a bad entry is skipped, the rest read
+echo '{"version":"9.9.9","tag":"v9.9.9","assets":{},"notes":[{"version":"9.9.9","pt":["Novidade"],"en":["New"]},{"version":"x","pt":["ruim"]},{"version":"9.9.8","pt":[]},{"version":"9.9.7","pt":["Outra"]}]}' > "$OUT/origin/api/tray/latest"
 run update wait,check,wait,update,wait,wait,login,wait,quit
 L=$OUT/update.log
+check "$L" "update: notes of 9.9.9, 9.9.7" "the feed's notes are read, the bad ones left out"
 check "$L" "Entrar no deco.chat… | Instalar atualização · deco.chat 9.9.9 | Abrir o deco.chat | Sair] icon off" "a quiet check lights the install line; no CLI session: Entrar, icon off"
 check "$L" "Procurando atualizações…" "check: Procurando…"
 check "$L" "Instalando atualização…" "update: Instalando…"

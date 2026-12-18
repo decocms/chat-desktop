@@ -1,0 +1,5 @@
+[
+  {"version": "{next}", "pt": ["O aviso de atualização mostra as novidades"], "en": ["The update notice shows what's new"]},
+  {"version": "{next}", "pt": ["Resumo do dia no Inbox, com triagem", "Inbox junta threads e DMs, não lidas primeiro", "Fica de fora: o card mostra até 3"], "en": ["Daily summary in your Inbox, with triage", "Inbox mixes threads and DMs, unread first", "Left out: the card shows up to 3"]},
+  {"version": "{app}", "pt": ["Já instalada: não aparece"], "en": ["Already installed: never shown"]}
+]

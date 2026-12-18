@@ -27,11 +27,68 @@ pub const STAGE_DIR: &str = ".deco.chat-update";
 /// What the folder keeps between launches: the version staged (so a restart later still finds it).
 const STAGED_JSON: &str = "staged.json";
 
-/// The newest release as `/api/tray/latest` gives it (`{version, tag, assets: {<key>: <url>}}`).
+/// The newest release as `/api/tray/latest` gives it (`{version, tag, assets: {<key>: <url>}, notes?}`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Release {
     pub version: String,
     pub assets: HashMap<String, String>,
+    /// What is new, release by release, newest first (the feed's `notes`: the newest releases' `release-notes/<version>.json`
+    /// of this repo, carried by each release's release.json). Empty from an older server: the card looks as before.
+    pub notes: Vec<Note>,
+}
+
+/// One release's bullets for the update card: 1-3 short lines that say why to update, in Portuguese and English.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Note {
+    pub version: String,
+    pub pt: Vec<String>,
+    pub en: Vec<String>,
+}
+
+/// The most bullets the card shows, all the versions skipped included.
+pub const NOTES_MAX: usize = 3;
+
+/// The bullets for an update from `app` to `to`: those of every release above `app` up to `to`, newest first, in English
+/// when `en` (a release without English gives its Portuguese), repeated lines once, at most `NOTES_MAX`.
+pub fn notes_between(notes: &[Note], app: &str, to: &str, en: bool) -> Vec<String> {
+    let mut picked: Vec<&Note> = notes
+        .iter()
+        .filter(|n| crate::app_update::newer(&n.version, app) && !crate::app_update::newer(&n.version, to))
+        .collect();
+    let key = |v: &str| v.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    picked.sort_by_key(|n| std::cmp::Reverse(key(&n.version)));
+    let mut out: Vec<String> = Vec::new();
+    for n in picked {
+        let lines = if en && !n.en.is_empty() { &n.en } else { &n.pt };
+        for l in lines {
+            if out.len() < NOTES_MAX && !out.contains(l) {
+                out.push(l.clone());
+            }
+        }
+    }
+    out
+}
+
+/// The feed's `notes` (`[{version, pt: [..], en: [..]}]`), what can be read of it: a bad entry is skipped, never the
+/// release.
+pub fn notes_of(v: &serde_json::Value) -> Vec<Note> {
+    let lines = |v: &serde_json::Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| a.iter().filter_map(|l| l.as_str()).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty() && l.chars().count() <= 120).take(NOTES_MAX).collect())
+            .unwrap_or_default()
+    };
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .take(50)
+                .filter_map(|n| {
+                    let version = n["version"].as_str()?.trim();
+                    let note = Note { version: version.to_string(), pt: lines(&n["pt"]), en: lines(&n["en"]) };
+                    (is_version(version) && !note.pt.is_empty()).then_some(note)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn is_version(v: &str) -> bool {
@@ -50,7 +107,7 @@ pub fn release_of(body: &str) -> Option<Release> {
         .as_object()
         .map(|o| o.iter().filter_map(|(k, u)| Some((k.clone(), u.as_str()?.to_string()))).collect())
         .unwrap_or_default();
-    Some(Release { version: version.to_string(), assets })
+    Some(Release { version: version.to_string(), assets, notes: notes_of(&v["notes"]) })
 }
 
 /// The release file for this computer (setup.sh's names): the .app's tarball on macOS, the AppImage on Linux (only
