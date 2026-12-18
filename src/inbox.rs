@@ -1136,18 +1136,21 @@ pub fn is_done(item: &InboxThread) -> bool {
 /// rows are the conversation's.
 pub fn thread_rows_of(threads: &[InboxThread], waits: &[Wait], who: &Who) -> Vec<Card> {
     let here = |book: &str, thread: &str| -> Vec<Wait> { waits.iter().filter(|w| w.book_id == book && w.thread == thread).cloned().collect() };
+    // the threads whose notifications you dismissed (a wait with `thread_dismissed`): no row, from a page or a wait,
+    // until you write there or are mentioned and the server drops the flag (web threadInboxRows `dismissed`)
+    let dismissed: HashSet<String> = waits.iter().filter(|w| w.thread_dismissed.is_some()).map(|w| format!("{}/{}", w.book_id, w.thread)).collect();
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = vec![];
     for item in threads {
         let key = format!("{}/{}", item.book_id, item.thread);
-        if is_done(item) || !seen.insert(key) {
+        if is_done(item) || dismissed.contains(&key) || !seen.insert(key) {
             continue;
         }
         out.push(thread_card(item.clone(), here(&item.book_id, &item.thread), who));
     }
     for w in waits {
         let key = format!("{}/{}", w.book_id, w.thread);
-        if w.thread.is_empty() || w.thread == "main" || who.is_conversation(&w.book_id) || seen.contains(&key) {
+        if w.thread.is_empty() || w.thread == "main" || who.is_conversation(&w.book_id) || seen.contains(&key) || dismissed.contains(&key) {
             continue;
         }
         let ws = here(&w.book_id, &w.thread);
@@ -1923,6 +1926,7 @@ pub fn demo(now: f64) -> InboxResult {
         text: text.into(),
         ts: (now - ago * min) as i64,
         about: None,
+        thread_dismissed: None,
     };
     let me = "ana@example.test";
     let mut claude = w("r1", "Lançamento", "a41", "be7c4b3e", Some("Paridade do desktop"), me, Some("Ana"), "⏸ Seu Claude pede permissão: rodar `cargo test` no repositório?", 12.0);
