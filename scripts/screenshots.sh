@@ -22,7 +22,10 @@
 # a URL: "Aprovar sempre para <host>" and the input as fields), ask-many and ask-review (three at once: the tabs, Revisar),
 # ask-other ("Outra coisa…": the composer, its pill and that the text counts as Negar), ask-refused (the rule refused:
 # nothing approved), ask-card (a ⏸ message's own buttons, and someone else's), ask-done (how answered ones read),
-# ask-rules (your "Aprovar sempre" rules in Equipe), ask-inbox (the same request, opened from the home's Inbox).
+# ask-rules (your "Aprovar sempre" rules in Equipe), ask-inbox (the same request, opened from the home's Inbox),
+# palette-recents (⌘K with nothing typed: Recentes, then Salas), palette-link and palette-link-other-room (a link pasted
+# there: a thread of a room of Ana's, a message of a room she isn't in) and digits-hover (a room's row under the pointer:
+# ⌘5 on its face and in its tooltip).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
 # The side panel (web #1370): panel-card (closed: the card), panel-tabs (open on its tabs), panel-launcher (◫ with no
 # tab: the colored launcher), panel-last-tab (the last tab closed: the launcher), panel-crowded (every pane a tab);
@@ -32,7 +35,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -167,6 +170,17 @@ for state in ${ONLY//,/ }; do
       ask-card) shot ask-card "$theme" asks DECO_ROOM=r-ask-card DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
       ask-done) shot ask-done "$theme" asks DECO_ROOM=r-ask-done DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
       ask-rules) shot ask-rules "$theme" asks DECO_ROOM=r-ask-rules DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:people_button,wait:90 ;;
+      # ⌘K with nothing typed after three places (a room, its thread, another room), and with a link pasted: to a thread
+      # of a room of Ana's, to a message of a room she isn't in
+      palette-recents) shot palette-recents "$theme" busca DECO_ROOM=aurora000001 DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,tap:epic_row_e0000002,wait:30,tap:rail_room_Sala de apoio,wait:60,cmd:K,wait:30" ;;
+      palette-link) shot palette-link "$theme" busca DECO_ROOM=apoio0000001 DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,cmd:K,wait:5,text:https://chat.decocms.com/b/aurora000001?t=e0000002,wait:40" ;;
+      palette-link-other-room) shot palette-link-other-room "$theme" busca DECO_ROOM=apoio0000001 DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,cmd:K,wait:5,text:chat.decocms.com/b/abc123def456#m7,wait:40" ;;
+      # the room's list: the pointer on a row shows the row's keys on its face, and its tooltip names them
+      digits-hover) shot digits-hover "$theme" busca DECO_ROOM=atalhos00001 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,hover:epic_row_d0000007,wait:60 ;;
       *) echo "unknown state: $state" >&2; fail=1 ;;
     esac
   done

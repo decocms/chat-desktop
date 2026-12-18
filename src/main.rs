@@ -20,6 +20,7 @@ mod cube;
 mod dayline;
 mod composer;
 mod convo_search;
+mod digits;
 mod doc_edit;
 mod ds;
 mod emoji;
@@ -75,6 +76,7 @@ mod people;
 mod person;
 mod probe;
 mod rail;
+mod recent;
 mod room_menu;
 mod rooms;
 mod settings;
@@ -617,9 +619,9 @@ const ROOM_VIEWS_KEY: &str = "room_views";
 /// eframe storage: the deploy cards dismissed with their × (`App::prod_dismissed`, live_ui.rs `prod_dismiss_key`), as
 /// the web's localStorage `vb.prod.dismissed.<email>`.
 const PROD_DISMISSED_KEY: &str = "prod_dismissed";
-/// What eframe storage keeps of one account: its rail, folders open, Ctrl+Tab order, rooms' views, unsent messages and
+/// What eframe storage keeps of one account: its recent places, rail, folders open, Ctrl+Tab order, rooms' views, unsent messages and
 /// dismissed deploy cards (removed on a sign-out).
-const ACCOUNT_KEYS: [&str; 8] = [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY];
+const ACCOUNT_KEYS: [&str; 9] = [recent::KEY, CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY];
 
 /// What the next launch draws before the network answers: the rail and which room was open, for the account they
 /// belong to (the rooms themselves are in rooms.rs's disk cache).
@@ -900,6 +902,8 @@ struct App {
     focus_msg: Option<i64>,
     /// The thread last open in each room ("main" or an epic id), as the web's: a room opens where you left it.
     room_views: HashMap<String, String>,
+    /// The places you had on screen last, for ⌘K (recent.rs).
+    places: recent::Places,
     /// The deploy cards at a thread's end dismissed on this device, oldest first (live_ui.rs `prod_dismiss_key`).
     prod_dismissed: Vec<String>,
     /// A room just opened: its message list goes to the bottom once drawn.
@@ -1165,6 +1169,7 @@ impl App {
         let mut app = Self {
             tx,
             rx,
+            places: kept().and_then(|s| eframe::get_value::<recent::Places>(s, recent::KEY)).unwrap_or_default().kept(&cache.me),
             me: cache.me,
             my_name: cache.name,
             live: false,
@@ -1497,6 +1502,15 @@ impl App {
             || !self.switcher.items.is_empty()
             || ds::float::any_open(ctx)
             || egui::Popup::is_any_open(ctx)
+            || ctx.memory(|m| m.top_modal_layer()).is_some()
+    }
+
+    /// A dialog or a confirm is up (⌘K and the room switcher too), over the room.
+    fn dialog_up(&self, ctx: &egui::Context) -> bool {
+        self.nav.dialog.is_some()
+            || self.acts.confirm.is_some()
+            || self.nav.search.open
+            || self.switcher.active()
             || ctx.memory(|m| m.top_modal_layer()).is_some()
     }
 
@@ -3772,9 +3786,10 @@ fn row_signal(e: &InboxLine) -> Signal {
     }
 }
 
-/// A thread's row in the room's inbox. Its tooltip (the title) waits 400 ms. On hover its task count (or, without one,
+/// A thread's row in the room's inbox. Its tooltip (the title, then the keys of `digit`, its place among the first
+/// rows, which show on its face while the pointer is on it: digits.rs) waits 400 ms. On hover its task count (or, without one,
 /// that spot) gives way to ✓ (mark done) or, in Done, to reopen; a click there does not open the thread.
-fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> (RowHit, egui::Response) {
+fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, digit: Option<usize>, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> (RowHit, egui::Response) {
     let strong = e.unread && !selected;
     let count = row_count(e);
     let signal = row_signal(e);
@@ -3808,6 +3823,10 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
     // click marks the thread done (in Done: reopens it) and stays off the row.
     let complete = matches!(count, Count::Complete(_));
     let pointed = ui.rect_contains_pointer(row);
+    if let Some(n) = digit.filter(|_| pointed) {
+        let face = egui::Rect::from_min_size(row.min + vec2(12.0, 10.0), Vec2::splat(32.0));
+        hits.insert("epic_row_digit".into(), digits::paint_hint(ui.painter(), face, n, p));
+    }
     if let Some(action) = row_action(e).filter(|_| pointed || complete) {
         let b = row_check_rect(ui.painter(), row, &count);
         let br = ui
@@ -3826,7 +3845,11 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
             return (RowHit::Status(e.id.clone(), action), resp);
         }
     }
-    let resp = resp.ds_tip(Tip::new(&e.title).side(Side::Right, 6.0).max_width(256.0).delay(400));
+    let mut tip = Tip::new(&e.title).side(Side::Right, 6.0).max_width(256.0).delay(400);
+    if let Some(n) = digit {
+        tip = tip.note(digits::tip(n));
+    }
+    let resp = resp.ds_tip(tip);
     (if resp.clicked() { RowHit::Open(e.id.clone()) } else { RowHit::None }, resp)
 }
 
@@ -4166,6 +4189,7 @@ impl eframe::App for App {
                 views.insert(r.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
             }
             eframe::set_value(storage, ROOM_VIEWS_KEY, &views);
+            eframe::set_value(storage, recent::KEY, &self.places);
             eframe::set_value(storage, PROD_DISMISSED_KEY, &self.prod_dismissed);
             storage.set_string(convos::PINS_CLOSED_KEY, if self.convos.closed { "1" } else { "0" }.into());
         }
@@ -4315,6 +4339,7 @@ impl App {
         self.outbox = Default::default();
         (self.draft, self.acts.reply) = (String::new(), None);
         (self.switcher.mru, self.room_views, self.history) = Default::default();
+        self.places = Default::default(); // they keep titles
         self.convos = Default::default();
     }
 
@@ -4399,6 +4424,7 @@ impl App {
         self.back_input(&ctx);
         self.hits.clear();
         parity::clear(&ctx);
+        self.note_place();
         self.nav_frame(&ctx);
         let p = palette(&ctx);
         apply_visuals(&ctx, &p);
@@ -5851,8 +5877,15 @@ impl App {
                         let msg = if room.epics.is_empty() { "Nenhuma conversa ainda" } else { "Nenhuma thread aqui." };
                         ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, i18n::tr(msg), ds::body(ds::weight::REGULAR), p.muted_fg);
                     }
-                    for e in rows {
-                        let (hit, resp) = inbox_row(ui, e, open.as_deref() == Some(e.id.as_str()), &mut self.hits, p);
+                    // ⌘1…⌘8: these rows, in this order (digits.rs); the search's results are another list
+                    if !searching && self.sidebar_open && self.room_in_view() && !self.dialog_up(ui.ctx()) {
+                        if let Some(e) = ui.input_mut(|i| digits::take(i, rows.len().min(digits::ROWS))).and_then(|n| rows.get(n)) {
+                            self.go(View::Epic(e.id.clone()));
+                        }
+                    }
+                    for (n, e) in rows.into_iter().enumerate() {
+                        let digit = (!searching && n < digits::ROWS).then_some(n);
+                        let (hit, resp) = inbox_row(ui, e, open.as_deref() == Some(e.id.as_str()), digit, &mut self.hits, p);
                         match hit {
                             RowHit::None => {}
                             RowHit::Open(id) => self.go(View::Epic(id)),
@@ -9545,6 +9578,7 @@ mod tests {
         assert!(!stale_after_sign_out(&Ev::LoginFailed("x".into()), true, true));
         // what storage keeps of the account goes with it, unsent messages included (never sent as the next one)
         assert!(ACCOUNT_KEYS.contains(&OUTBOX_KEY) && ACCOUNT_KEYS.contains(&CACHE_KEY) && ACCOUNT_KEYS.contains(&switcher::MRU_KEY));
+        assert!(ACCOUNT_KEYS.contains(&crate::recent::KEY), "the recent places keep titles");
     }
 
     #[test]
