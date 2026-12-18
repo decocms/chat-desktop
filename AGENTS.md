@@ -853,9 +853,13 @@ In this repo:
   of pane buttons (Rafael, Dec 2026; web counterpart decocms/chat feat/room-side-panel). While the side panel is open
   the bar ends at its column's left border (the column fades and moves 24 px, web #1435; the chat changes its width
   once per toggle: `DECO_PROBE=doc_toggle_resizes_once` shuts it with ✕ and opens it with ⌥⌘B, samples the chat's width
-  on every frame and wants two changes, as web screens.ts --dock-video); while it is closed ◫ (layout-right, hit `doc_toggle`, "Abrir painel", ⌥⌘B
+  on every frame and wants two changes, as web screens.ts --dock-video); while it is closed ◫ (layout-right, hit `doc_toggle`, "Painel", ⌥⌘B
   in its tooltip) is at the bar's end only where the card can't show (`card_fits`: a narrow room; web #1442, where a
-  call beside the chat keeps it too, which the desktop has not). Where the card shows, the card opens the panel.
+  call beside the chat keeps it too, which the desktop has not). Where the card shows, the card opens the panel. ◫ has
+  no menu (web #1455, Gimenes msg 3032): a click opens the panel on its list (the launcher, the card's items with their
+  tiles and counts, `open_panel_list`), starting from no tabs as the card does; a pick shows that pane. ⌥⌘B keeps its
+  rule (the tabs it had). Enter on ◫ puts the focus on the list's first item; Esc in the list shuts the panel and gives
+  the focus back to ◫. Probes: `narrow_panel_list`, `narrow_panel_keys`; prints: screenshots.sh `panel-narrow-list`.
 - Room side panel (main.rs `side_card`, `column_header`, `Pane`, `PaneSet`, `pane_chips`, `close_chip`, `open_chip`):
   the panel is a full-height column (Rafael, Dec 2026), from the card's top to its bottom, with a left border the whole
   height. Its header (52, aligned with the room's top bar, a hairline under it) has the open panes as chips on the
@@ -878,10 +882,10 @@ In this repo:
   beside the chat is a chip too (its name, on screen; its × goes back to the last pane chip, else closes the panel), and
   the column's ⤢ is its full screen and an app's (`nav.full`), the doc's expand otherwise: the file viewer's and the
   app's own bars have no ⤢ and the file viewer no ×. The header stays over a file or an app in full screen (its ⤢ and
-  Esc come back). Equipe at a wide column, a question for the team: `DECO_TEAM_WIDE=a` snaps the column to 360 while
-  Equipe is on screen (the doc's width comes back with Doc), `b` keeps the width and draws people as cards in a grid
-  (`people.rs` `people_cards`, `grid_columns`: two or more columns of 200+), your card opening "Seus agents" as your row does; unset, the
-  column is at most 330 while Equipe is on screen. Tests: `the_open_panes_are_chips`, `closing_a_chip`, `the_side_card_lists_every_pane`.
+  Esc come back). The column has one width for every pane, the Doc, Equipe, an app, a file (web #1455, Gimenes msg
+  3035: no 330 limit and no option A for Equipe; `DECO_PROBE=dock_same_width`). `DECO_TEAM_WIDE=b` draws Equipe's people
+  as cards in a grid on a wide column (`people.rs` `people_cards`, `grid_columns`: two or more columns of 200+), your card
+  opening "Seus agents" as your row does; unset, the list. Tests: `the_open_panes_are_chips`, `closing_a_chip`, `the_side_card_lists_every_pane`.
 - Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
   não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from
   `/api/books/<id>/agents` `callable`), then you (photo, full name from /api/me, Online / Reconectando… / Offline).

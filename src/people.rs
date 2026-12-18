@@ -29,26 +29,17 @@ use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
-/// Equipe at a wide column, a design question for the team (Rafael, Dec 2026), behind `DECO_TEAM_WIDE`: `a` snaps
-/// the column to 360 while Equipe is on screen (main.rs), `b` keeps the width and draws the people as a grid of cards
-/// when the column is wide. Unset: today's behaviour (the column at most 330 while Equipe is on screen). For scripted
-/// runs only (the screenshots that compare them), as AGENTS.md has every `DECO_*` but the tray's escape hatch.
+/// Equipe at a wide column (Rafael, Dec 2026), behind `DECO_TEAM_WIDE`: `b` draws the people as a grid of cards when
+/// the column is wide. Unset: the list. The column has one width for every pane (web #1455, Gimenes msg 3035): the old
+/// option A, which narrowed it for Equipe, and the 330 limit are gone. For scripted runs only (the screenshots), as
+/// AGENTS.md has every `DECO_*` but the tray's escape hatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TeamWide {
-    Snap,
     Grid,
 }
 
 pub fn team_wide() -> Option<TeamWide> {
-    team_wide_of(std::env::var("DECO_TEAM_WIDE").ok().as_deref())
-}
-
-fn team_wide_of(v: Option<&str>) -> Option<TeamWide> {
-    match v {
-        Some("a") => Some(TeamWide::Snap),
-        Some("b") => Some(TeamWide::Grid),
-        _ => None,
-    }
+    (std::env::var("DECO_TEAM_WIDE").ok().as_deref() == Some("b")).then_some(TeamWide::Grid)
 }
 
 /// Option B's grid: how many card columns fit `w` (cards at least 200 wide, 8 apart); 1 = the list.

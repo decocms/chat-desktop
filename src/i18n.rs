@@ -380,7 +380,7 @@ const TABLE: &[(&str, &str)] = &[
     ("desligado", "off"),
     ("Fechar {pane}", "Close {pane}"),
     ("Fechar painel", "Close panel"),
-    ("Abrir painel", "Open panel"),
+    ("Painel", "Panel"),
     ("Adicionar painel", "Add a pane"),
     ("Abrir nesta sala", "Open in this room"),
     ("Abrir nesta conversa", "Open in this conversation"),
