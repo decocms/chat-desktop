@@ -538,7 +538,7 @@ impl App {
         }
         // you at the foot, as in every sidebar, marked: this page is yours (web AccountRow `current`)
         let name = if self.my_name.is_empty() { &self.me } else { &self.my_name };
-        let foot = crate::panels::home_foot_rect(side.left() + 8.0, side.right() - 8.0, side.bottom(), None, 0.0);
+        let foot = crate::panels::home_foot_rect(ui.ctx(), side.left() + 8.0, side.right() - 8.0, side.bottom(), None, 0.0);
         crate::panels::account_foot(ui, foot, "settings_foot", (&self.me, name), None, true, p);
         self.hits.insert("settings_account_row".into(), foot);
         // the page

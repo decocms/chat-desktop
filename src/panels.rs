@@ -568,7 +568,7 @@ impl App {
 
     /// The foot's update card when it is up (main.rs `update_view`; update_ui.rs draws it).
     pub(crate) fn foot_update(&self) -> Option<crate::tray_menu::View> {
-        self.tray.as_ref().and_then(|t| t.update_view()).filter(|v| crate::update_ui::card_height(v) > 0.0)
+        self.tray.as_ref().and_then(|t| t.update_view()).filter(crate::update_ui::shows)
     }
 
     /// The agents' login, refused (tray.rs): its card's state (Fine without a menu bar).
@@ -629,14 +629,14 @@ impl App {
         let (l, r) = (side.left() + 9.0, side.right() - 8.0);
         // the foot: you, and over you in the same card the update card when there is one (the room foot's place)
         let update = self.foot_update();
-        let foot = home_foot_rect(l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
+        let foot = home_foot_rect(ui.ctx(), l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
         // DmNav: the same sidebar a DM shows (main.rs `dm_nav`), the Caixa de entrada selected
         self.dm_nav(ui, egui::Rect::from_min_max(side.min, pos2(side.right(), foot.top() - 8.0)), None, p);
         let (row, account) = home_foot(ui, foot, "home_update_row", &self.me, update.as_ref(), p);
         if account {
             self.open_settings();
         }
-        self.foot_cards(ui, foot.left(), foot.right(), foot.top() + update_space(update.as_ref()), p);
+        self.foot_cards(ui, foot.left(), foot.right(), foot.top() + update_space(ui.ctx(), update.as_ref(), foot.width()), p);
         if let Some((rect, clicked)) = row {
             self.hits.insert("update_row".into(), rect);
             if let Some(id) = clicked {
@@ -2800,15 +2800,15 @@ pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card
     out
 }
 
-/// The update card's room in a foot: its height and 2 pt, 0 without one.
-pub(crate) fn update_space(update: Option<&crate::tray_menu::View>) -> f32 {
-    update.map(crate::update_ui::card_height).filter(|h| *h > 0.0).map_or(0.0, |h| h + 2.0)
+/// The update card's room in a foot `width` wide: its height and 2 pt, 0 without one.
+pub(crate) fn update_space(ctx: &egui::Context, update: Option<&crate::tray_menu::View>, width: f32) -> f32 {
+    update.map(|v| crate::update_ui::card_height(ctx, v, width - 8.0)).filter(|h| *h > 0.0).map_or(0.0, |h| h + 2.0)
 }
 
 /// The home's foot card: 60 pt for you at the bottom, the update card's room over it when it is up (as a room's
 /// foot: 50 for each state), and `invites` (invites.rs rows, under the update card).
-pub(crate) fn home_foot_rect(l: f32, r: f32, bottom: f32, update: Option<&crate::tray_menu::View>, invites: f32) -> egui::Rect {
-    egui::Rect::from_min_max(pos2(l, bottom - 8.0 - 60.0 - update_space(update) - invites), pos2(r, bottom - 8.0))
+pub(crate) fn home_foot_rect(ctx: &egui::Context, l: f32, r: f32, bottom: f32, update: Option<&crate::tray_menu::View>, invites: f32) -> egui::Rect {
+    egui::Rect::from_min_max(pos2(l, bottom - 8.0 - 60.0 - update_space(ctx, update, r - l) - invites), pos2(r, bottom - 8.0))
 }
 
 /// Draws the home's foot in `foot` (home_foot_rect): the muted card, the update card first when `update` is up
@@ -2823,8 +2823,8 @@ pub(crate) fn home_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, me: &str,
 pub(crate) fn account_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, (email, me): (&str, &str), update: Option<&crate::tray_menu::View>, current: bool, p: &Palette) -> (Option<(egui::Rect, Option<String>)>, bool) {
     let painter = ui.painter().clone();
     painter.rect_filled(foot, radius::SURFACE, p.muted);
-    let resp = update.filter(|v| crate::update_ui::card_height(v) > 0.0).map(|v| {
-        let row = egui::Rect::from_min_size(pos2(foot.left() + 4.0, foot.top() + 4.0), vec2(foot.width() - 8.0, crate::update_ui::card_height(v)));
+    let resp = update.filter(|v| crate::update_ui::shows(v)).map(|v| {
+        let row = egui::Rect::from_min_size(pos2(foot.left() + 4.0, foot.top() + 4.0), vec2(foot.width() - 8.0, crate::update_ui::card_height(ui.ctx(), v, foot.width() - 8.0)));
         (row, crate::update_ui::card(ui, row, v, id, p))
     });
     let y = foot.bottom() - 30.0; // the middle of the bottom 60: where you sat before

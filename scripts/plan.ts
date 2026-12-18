@@ -4,11 +4,17 @@
 //   an app release, so when npm's latest is newer than the CLI in this repo's newest release (its release.json), the
 //   workflow releases the next patch (1.11.0 -> 1.11.1) with that CLI, and commits the version to main. A schedule
 //   (and a repository_dispatch from decocms/chat's publish, when it has a token for it) checks it.
-// `decide` is pure; `main` reads the facts (git tags, gh, npm, /api/tray/latest) and
+// What is new (Gui, Dec 2026: "every update should have like 1-3 bullet points, short, describing new features"): a release
+// by version needs release-notes/<version>.json, {"pt": [1-3 lines], "en": [the same in English]}, each line at most
+// NOTE_MAX characters; a pull request that bumps the version fails without it, so the merge can't. The release.json of
+// every release carries the notes of the newest NOTES_HISTORY versions up to it (`notes`, newest first): decocms/chat's
+// /api/tray/latest passes them on, and the app's update card shows those of every version above the installed one
+// (src/updater.rs `notes_between`). A CLI patch (automatic) writes no notes: it carries the earlier ones.
+// `decide` is pure; `main` reads the facts (git tags, gh, npm, /api/tray/latest, release-notes/) and
 // writes the outputs for the workflow.
 //   bun scripts/plan.ts            (in the workflow: env EVENT, MODE, DRY_RUN, CLI_INPUT, REPO, GITHUB_REF, GH_TOKEN)
 
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync } from "node:fs";
 
 export type Mode = "version" | "cli-patch";
 export type Facts = {
@@ -23,6 +29,7 @@ export type Facts = {
   cliInput: string; // workflow_dispatch's cli_version
   served: string; // chat.decocms.com/api/tray/latest's version ("" when it could not be read)
   recentFailure: boolean; // an automatic (cli-patch) run failed in the last hours
+  notes: Record<string, string>; // release-notes/<version>.json's text, by version
 };
 export type Plan = {
   version: string;
@@ -31,6 +38,8 @@ export type Plan = {
   publish: boolean;
   /** Commit `version` to Cargo.toml/Cargo.lock on main before the release (cli-patch only). */
   bump: boolean;
+  /** What is new up to `version` (release.json's `notes`), newest first. */
+  notes: Note[];
   /** Why, one line (the run's summary). */
   why: string;
   /** Set: the run fails with it (something a person must fix). */
@@ -53,7 +62,52 @@ export const nextPatch = (v: string) => {
 /** Automatic runs: the schedule, or decocms/chat saying it published a CLI. */
 export const automatic = (event: string) => event === "schedule" || event === "repository_dispatch";
 
-const nothing = (why: string, extra: Partial<Plan> = {}): Plan => ({ version: "", cli: "", build: false, publish: false, bump: false, why, ...extra });
+const nothing = (why: string, extra: Partial<Plan> = {}): Plan => ({ version: "", cli: "", build: false, publish: false, bump: false, notes: [], why, ...extra });
+
+/** One release's bullets: why to update, short, for people (not a changelog). */
+export type Note = { version: string; pt: string[]; en: string[] };
+/** Characters in a bullet at most (two lines of the app's update card). */
+export const NOTE_MAX = 56;
+/** The versions whose notes a release.json carries (someone many versions behind sees the newest ones). */
+export const NOTES_HISTORY = 20;
+
+/** release-notes/<version>.json read: the note, or what is wrong with it. */
+export function checkNote(version: string, raw: string | undefined): Note | { error: string } {
+  const file = `release-notes/${version}.json`;
+  if (raw === undefined)
+    return { error: `${file} is missing: write 1-3 short lines on what is new for people, {"pt": ["..."], "en": ["..."]} (Portuguese; English the same lines).` };
+  let j: unknown;
+  try {
+    j = JSON.parse(raw);
+  } catch {
+    return { error: `${file} is not JSON.` };
+  }
+  const o = (j ?? {}) as { pt?: unknown; en?: unknown };
+  const lines = (v: unknown, lang: string): string[] | string => {
+    if (!Array.isArray(v) || v.some((l) => typeof l !== "string")) return `${file}: "${lang}" must be a list of lines.`;
+    const out = (v as string[]).map((l) => l.trim());
+    if (out.length < 1 || out.length > 3) return `${file}: "${lang}" has ${out.length} lines; write 1 to 3.`;
+    const bad = out.find((l) => !l || /[\n\r]/.test(l) || [...l].length > NOTE_MAX);
+    if (bad !== undefined) return `${file}: "${bad}" is empty or longer than ${NOTE_MAX} characters (the card shows two short lines).`;
+    return out;
+  };
+  const pt = lines(o.pt, "pt");
+  if (typeof pt === "string") return { error: pt };
+  const en = o.en === undefined ? [] : lines(o.en, "en");
+  if (typeof en === "string") return { error: en };
+  if (en.length && en.length !== pt.length) return { error: `${file}: "en" must have the same lines as "pt" (${pt.length}).` };
+  return { version, pt, en };
+}
+
+/** The notes up to `version`, newest first, at most NOTES_HISTORY versions; a file that does not read is left out. */
+export function history(notes: Record<string, string>, version: string): Note[] {
+  return Object.keys(notes)
+    .filter((v) => SEMVER.test(v) && !newer(v, version))
+    .sort((a, b) => (newer(a, b) ? -1 : newer(b, a) ? 1 : 0))
+    .map((v) => checkNote(v, notes[v]))
+    .filter((n): n is Note => !("error" in n))
+    .slice(0, NOTES_HISTORY);
+}
 
 export function decide(f: Facts): Plan {
   if (!SEMVER.test(f.cargo)) return nothing("", { error: `Cargo.toml version '${f.cargo}' is not x.y.z` });
@@ -74,10 +128,15 @@ function byVersion(f: Facts): Plan {
     if (tagged) return nothing("", { error: `v${v} exists. Raise Cargo.toml's version, or delete the release and its tag first.` });
     publish = true;
   }
+  // What is new: required to publish, and on a pull request whose version is not released yet (one that bumps the
+  // version would otherwise merge without it and fail here after the merge; a version already out, e.g. a CLI patch's,
+  // asks nothing). A dry run by hand only warns.
+  const note = checkNote(v, f.notes[v]);
+  if ("error" in note && (publish || (f.event === "pull_request" && !tagged))) return nothing("", { error: note.error });
   const cli = f.cliInput || f.npmCli;
   if (!SEMVER.test(cli)) return nothing("", { error: "Couldn't read npm's latest @decocms/chat." });
-  const plan: Plan = { version: v, cli, build: true, publish, bump: false, why: publish ? `Cargo.toml's ${v} has no release yet.` : "Dry run." };
-  return served(f, plan);
+  const plan: Plan = { version: v, cli, build: true, publish, bump: false, notes: history(f.notes, v), why: publish ? `Cargo.toml's ${v} has no release yet.` : "Dry run." };
+  return served(f, "error" in note ? { ...plan, warning: note.error } : plan);
 }
 
 /** The installed apps update only to a version above the newest one (decocms/chat's /api/tray/latest, which reads this
@@ -105,11 +164,12 @@ function cliPatch(f: Facts): Plan {
   // latest CLI too. Two releases at once would race for the next number.
   if (!f.tags.has(`v${f.cargo}`) && newer(f.cargo, f.latest.version)) {
     // By hand, it is how a person recovers one: e.g. this workflow's own commit reached main and its release then
-    // failed (that commit started no run). It is released as it is, with the newest CLI, and nothing is committed.
+    // failed (that commit started no run). It is released as it is, with the newest CLI, and nothing is committed. Its
+    // notes are not required here: a bump by hand had them checked on its pull request, the bot's commit has none.
     if (f.event === "workflow_dispatch") {
       const publish = !f.dryRun;
       if (publish && !f.onMain) return nothing("", { error: "Publish only from main." });
-      return served(f, { version: f.cargo, cli, build: true, publish, bump: false, why: `Cargo.toml's ${f.cargo} is not released yet: releasing it with CLI ${cli}.` });
+      return served(f, { version: f.cargo, cli, build: true, publish, bump: false, notes: history(f.notes, f.cargo), why: `Cargo.toml's ${f.cargo} is not released yet: releasing it with CLI ${cli}.` });
     }
     return nothing(`Cargo.toml's ${f.cargo} is not released yet: its release takes CLI ${cli} (run cli-patch by hand if its run failed).`, {
       warning: `Cargo.toml's ${f.cargo} has no release yet.`,
@@ -134,6 +194,7 @@ function cliPatch(f: Facts): Plan {
     build: true,
     publish,
     bump: publish,
+    notes: history(f.notes, version),
     why: `CLI ${cli} is on npm; v${f.latest.version} has ${f.latest.cli}: deco.chat ${version} with it.`,
   };
   return served(f, plan);
@@ -186,6 +247,16 @@ async function main() {
       (r) => automatic(r.event) && r.conclusion === "failure" && Date.parse(r.createdAt) > since,
     );
   } catch {}
+  // no folder (an older branch): no notes; byVersion still refuses a release that needs one
+  const notes: Record<string, string> = {};
+  let files: string[] = [];
+  try {
+    files = readdirSync("release-notes");
+  } catch {}
+  for (const name of files) {
+    const v = name.match(/^(\d+\.\d+\.\d+)\.json$/)?.[1];
+    if (v) notes[v] = readFileSync(`release-notes/${name}`, "utf8");
+  }
   const facts: Facts = {
     event: env.EVENT ?? "",
     mode,
@@ -198,6 +269,7 @@ async function main() {
     cliInput,
     served,
     recentFailure,
+    notes,
   };
   const plan = decide(facts);
   const line = `${mode}: ${plan.why || plan.error} (deco.chat ${plan.version || "-"} · CLI ${plan.cli || "-"} · build=${plan.build} publish=${plan.publish} bump=${plan.bump})`;
@@ -206,7 +278,7 @@ async function main() {
   if (plan.warning) console.log(`::warning::${plan.warning}`);
   if (env.GITHUB_OUTPUT) {
     const out = ["version", "cli", "build", "publish", "bump"].map((k) => `${k}=${plan[k as keyof Plan] ?? ""}`).join("\n");
-    appendFileSync(env.GITHUB_OUTPUT, `${out}\n`);
+    appendFileSync(env.GITHUB_OUTPUT, `${out}\nnotes=${JSON.stringify(plan.notes)}\n`);
   }
   // A pull request also shows what the schedule would do now (nothing is built or published for it).
   if (env.EVENT === "pull_request" && mode === "version") {
