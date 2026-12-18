@@ -3262,18 +3262,11 @@ fn panel_toggle(ui: &mut egui::Ui, p: &Palette) -> egui::Response {
     )
 }
 
-/// status_pill's width (pill: 8 in, its icon, 4, the label, 4, the chevron, 8 in).
-fn status_pill_w(ui: &egui::Ui, e: &Epic, compact: bool) -> f32 {
-    if compact {
-        return 8.0 + 14.0 + 8.0;
-    }
-    let label = i18n::tr(match e.status.as_str() {
-        "doing" => "Fazendo",
-        "review" => "Em revisão",
-        "done" | "dismissed" => "Feito",
-        _ => "A fazer",
-    });
-    8.0 + 14.0 + 4.0 + ui.painter().layout_no_wrap(label.into(), ds::body(ds::weight::MEDIUM), Color32::WHITE).size().x + 4.0 + 14.0 + 8.0
+/// The status pill's width (web #1474, room-shell/shape.ts HEADER_STATUS_WIDTH): one width whatever its status, 128 px
+/// (the widest label, "Em revisão", fits), 32 px with only its icon in a narrow bar. The loading bar reserves this slot
+/// before the room says the status, so nothing on the bar moves when it lands (Gimenes, msg 3287).
+fn status_pill_w(compact: bool) -> f32 {
+    if compact { 32.0 } else { 128.0 }
 }
 
 /// A pin's tile in the sidebar (web PinnedItems `data-pin-icon`).
@@ -4232,35 +4225,6 @@ fn sidebar_toggle(ui: &mut egui::Ui, open: bool, p: &Palette) -> egui::Response 
     ui.add(ds::button::Button::icon(Icon::LayoutLeft, label).size(ds::button::Size::Icon).tip(Tip::new(label).keys(sidebar_keys())).color(p.muted_fg).hover(p.accent, p.foreground))
 }
 
-/// A 24 px rounded-full chip (the web's ghost xs button): icon, semibold 12 px label, optional trailing chevron.
-fn pill(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, trail: Option<Icon>, fg: Color32, bg: Color32, p: &Palette) -> egui::Response {
-    let r = Frame::new()
-        .fill(bg)
-        .corner_radius(radius::BUTTON)
-        .inner_margin(Margin::symmetric(8, 0))
-        .show(ui, |ui| {
-            ui.set_height(24.0);
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                if let Some(i) = icon {
-                    icons::icon(ui, i, 14.0, fg);
-                }
-                ui.label(RichText::new(label).font(ds::body(ds::weight::MEDIUM)).color(fg));
-                if let Some(i) = trail {
-                    icons::icon(ui, i, 14.0, fg.gamma_multiply(0.7));
-                }
-            });
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if r.hovered() && bg == Color32::TRANSPARENT {
-        ui.painter().rect_filled(r.rect, radius::BUTTON, fg.gamma_multiply(0.12));
-    }
-    let _ = p;
-    r
-}
-
 /// How a thread state looks (web room-sidebar/model.ts epicStatusLooks): its icon, ink and the pill's tint.
 fn status_look(status: &str, p: &Palette) -> (Icon, Color32, Color32) {
     match status {
@@ -4286,7 +4250,27 @@ fn status_pill(ui: &mut egui::Ui, e: &Epic, compact: bool, hits: &mut Hits, p: &
     // the tooltip names ⌘⇧E (thread_menu.rs), as the web's EpicActions
     let hint = if current == "done" { "Reabrir thread ({keys})" } else { "Marcar como feita ({keys})" };
     let tip = i18n::tr(hint).replace("{keys}", thread_menu::done_keys());
-    let r = if compact { pill(ui, Some(icon), "", None, fg, bg, p).ds_tooltip(format!("{label} · {tip}")) } else { pill(ui, Some(icon), label, Some(Icon::ChevronDown), fg, bg, p).ds_tooltip(tip) };
+    // its slot's width whatever the label (status_pill_w), the icon, label and chevron centred in it
+    let (r, resp) = ui.allocate_exact_size(vec2(status_pill_w(compact), 24.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let pt = ui.painter();
+    pt.rect_filled(r, radius::BUTTON, bg);
+    if resp.hovered() && bg == Color32::TRANSPARENT {
+        pt.rect_filled(r, radius::BUTTON, fg.gamma_multiply(0.12));
+    }
+    if compact {
+        icons::paint(pt, Rect::from_center_size(r.center(), Vec2::splat(14.0)), icon, 14.0, fg);
+    } else {
+        let g = pt.layout_no_wrap(label.to_string(), ds::body(ds::weight::MEDIUM), fg);
+        let x = r.center().x - (14.0 + 4.0 + g.size().x + 4.0 + 14.0) / 2.0;
+        icons::paint(pt, Rect::from_center_size(pos2(x + 7.0, r.center().y), Vec2::splat(14.0)), icon, 14.0, fg);
+        let gx = x + 18.0;
+        let chev = gx + g.size().x + 4.0;
+        pt.galley(ds::text_pos(gx, r.center().y, &g), g, fg);
+        icons::paint(pt, Rect::from_center_size(pos2(chev + 7.0, r.center().y), Vec2::splat(14.0)), Icon::ChevronDown, 14.0, fg.gamma_multiply(0.7));
+    }
+    let r = if compact { resp.ds_tooltip(format!("{label} · {tip}")) } else { resp.ds_tooltip(tip) };
+    let _ = p;
     hits.insert("status_pill".into(), r.rect);
     let mut act = None;
     // EpicActions: align="end", w-52, the "Status" heading text-xs muted
@@ -7016,6 +7000,9 @@ impl App {
         let group = if peer.is_none() { self.open_group().cloned() } else { None };
         let room_title = self.room_title();
         let conversation = channel || peer.is_some() || group.is_some();
+        // a room's thread (beside the Inbox's list too) while the room is not read yet: its status is not known, its
+        // slot is (web #1474)
+        let loading_thread = self.room.is_none() && matches!(self.view, View::Epic(_)) && !conversation && !self.in_smart();
         let mut act = None;
         egui::Panel::top("top")
             .exact_size(52.0)
@@ -7098,11 +7085,13 @@ impl App {
                     // the thread's status (A fazer … Feito): the left-most of the bar's buttons on the right (web #1459,
                     // Gimenes msg 3102); right to left, so it is added last
                     if let Some(e) = &epic {
-                        // its own box of its width: the pill's frame lays out left to right and would take the bar
-                        let w = status_pill_w(ui, e, compact);
-                        ui.allocate_ui_with_layout(vec2(w, 24.0), Layout::left_to_right(Align::Center), |ui| {
-                            act = status_pill(ui, e, compact, &mut self.hits, p);
-                        });
+                        act = status_pill(ui, e, compact, &mut self.hits, p);
+                    } else if loading_thread {
+                        // the room not read yet (web #1474, RoomSkeleton): the pill's slot, its one width, so the title
+                        // and the buttons don't move when the status lands
+                        let (r, _) = ui.allocate_exact_size(vec2(status_pill_w(compact), 24.0), Sense::hover());
+                        ui.painter().rect_filled(r, radius::BUTTON, skeleton::ink(ui.ctx(), p));
+                        self.hits.insert("status_slot".into(), r);
                     }
                     // the left side in what the right left: the title cut where its pieces after it start
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
