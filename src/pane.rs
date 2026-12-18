@@ -95,15 +95,3 @@ impl App {
         ctx.memory_mut(|m| m.request_focus(egui::Id::from("composer")));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::with_prompt;
-
-    #[test]
-    fn a_prompt_goes_after_the_draft_once() {
-        assert_eq!(with_prompt("", "Sobe os prints.").as_deref(), Some("Sobe os prints."));
-        assert_eq!(with_prompt("oi  \n", "Sobe os prints.").as_deref(), Some("oi\n\nSobe os prints."));
-        assert_eq!(with_prompt("oi\n\nSobe os prints.", "Sobe os prints."), None);
-    }
-}

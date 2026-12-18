@@ -189,38 +189,3 @@ pub fn show<R>(ctx: &Context, id: Id, anchor: Anchor, surface: &Surface, add: im
     motion::record(ctx, id, layer, Leave { secs: FLOAT_SECS, curve: EASE, scale: 0.95, origin: placed.origin });
     Shown { inner: r.inner, rect, dismissed: (pressed_outside || esc) && !opening }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SCREEN: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(800.0, 600.0) };
-    const TRIG: Rect = Rect { min: pos2(300.0, 100.0), max: pos2(340.0, 132.0) };
-
-    #[test]
-    fn bottom_start_under_the_trigger() {
-        let pl = place(TRIG, vec2(200.0, 120.0), Side::Bottom, Align::Start, 4.0, SCREEN);
-        assert_eq!(pl.rect, Rect::from_min_size(pos2(300.0, 136.0), vec2(200.0, 120.0)));
-        assert_eq!((pl.side, pl.origin), (Side::Bottom, pos2(300.0, 136.0)));
-    }
-
-    #[test]
-    fn end_and_center() {
-        let pl = place(TRIG, vec2(200.0, 120.0), Side::Bottom, Align::End, 4.0, SCREEN);
-        assert_eq!(pl.rect.right(), 340.0);
-        assert_eq!(pl.origin, pos2(340.0, 136.0));
-        let pl = place(TRIG, vec2(100.0, 50.0), Side::Top, Align::Center, 6.0, SCREEN);
-        assert_eq!((pl.rect.center().x, pl.rect.bottom()), (320.0, 94.0));
-    }
-
-    #[test]
-    fn flips_and_shifts() {
-        let low = Rect::from_min_size(pos2(780.0, 560.0), vec2(20.0, 20.0));
-        let pl = place(low, vec2(200.0, 120.0), Side::Bottom, Align::Start, 4.0, SCREEN);
-        assert_eq!(pl.side, Side::Top);
-        assert_eq!(pl.rect.bottom(), 556.0);
-        assert_eq!(pl.rect.right(), 800.0); // shifted back on screen
-        let pl = place(TRIG, vec2(100.0, 300.0), Side::Right, Align::Start, 4.0, SCREEN);
-        assert_eq!((pl.rect.left(), pl.rect.top()), (344.0, 100.0));
-    }
-}

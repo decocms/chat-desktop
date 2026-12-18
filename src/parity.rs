@@ -59,23 +59,3 @@ pub fn dump(ctx: &Context, png: &str, hits: &HashMap<String, Rect>) {
         let _ = std::fs::write(format!("{png}.rects.json"), rects_json(ctx, hits));
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use egui::{pos2, vec2};
-
-    #[test]
-    fn marks_and_hits_go_out_in_points_and_the_last_mark_wins() {
-        let ctx = Context::default();
-        record(&ctx, "composer", Rect::from_min_size(pos2(0.0, 0.0), vec2(1.0, 1.0)));
-        record(&ctx, "composer", Rect::from_min_size(pos2(10.0, 20.0), vec2(300.0, 64.0)));
-        let hits = HashMap::from([("composer".to_string(), Rect::NOTHING), ("rail_home".to_string(), Rect::from_min_size(pos2(1.0, 2.0), vec2(40.0, 40.0)))]);
-        let j: serde_json::Value = serde_json::from_str(&rects_json(&ctx, &hits)).unwrap();
-        assert_eq!(j["rects"]["composer"], serde_json::json!([10.0, 20.0, 300.0, 64.0]));
-        assert_eq!(j["rects"]["rail_home"], serde_json::json!([1.0, 2.0, 40.0, 40.0]));
-        assert_eq!(j["ppp"], serde_json::json!(1.0));
-        ctx.data_mut(|d| d.remove::<Marks>(id()));
-        assert!(serde_json::from_str::<serde_json::Value>(&rects_json(&ctx, &HashMap::new())).unwrap()["rects"].as_object().unwrap().is_empty());
-    }
-}

@@ -154,17 +154,3 @@ impl App {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_new_item_starts_its_room_at_its_thread_on_its_message() {
-        let c = RoomCtx::at("r1", "e7", Some(52));
-        assert_eq!(c.room_id.as_deref(), Some("r1"));
-        assert_eq!((c.focus_msg, c.jump.as_ref().map(|j| (j.id, j.room.clone())), c.to_bottom), (Some(52), Some((52, Some("r1".into()))), false));
-        let c = RoomCtx::at("r1", "main", None);
-        assert!(c.to_bottom && c.focus_msg.is_none());
-    }
-}

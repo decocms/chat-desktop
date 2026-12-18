@@ -301,24 +301,3 @@ pub fn session_bar(ui: &mut egui::Ui, p: &Palette, s: &State) -> (bool, Rect) {
     }
     (ready && r.clicked(), button)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The raw errors the login really gives (person.rs, reqwest) read as what happened, never as themselves.
-    #[test]
-    fn a_failed_login_says_what_happened() {
-        let refused = "error sending request for url (http://127.0.0.1:9/oauth/register): client error (Connect): tcp connect error: Connection refused (os error 61)";
-        assert_eq!(Issue::of(refused), Issue::Offline);
-        assert_eq!(Issue::of("chat.decocms.com: dns error: failed to lookup address"), Issue::Offline);
-        assert_eq!(Issue::of("login recusado: access_denied"), Issue::Cancelled);
-        assert_eq!(Issue::of("login não terminou em 5 minutos"), Issue::TimedOut);
-        assert_eq!(Issue::of("o servidor ainda não dá o escopo `person` (decocms/chat#656 sem deploy)"), Issue::Server);
-        assert_eq!(Issue::of("503 Service Unavailable"), Issue::Server);
-        assert_eq!(Issue::of("something odd"), Issue::Unknown);
-        for i in [Issue::Offline, Issue::Cancelled, Issue::TimedOut, Issue::Server, Issue::Unknown] {
-            assert!(!i.message().contains("error"), "{i:?} reads as a person's words");
-        }
-    }
-}

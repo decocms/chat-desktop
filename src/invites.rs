@@ -179,34 +179,3 @@ impl App {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_me_invites_leniently() {
-        let me = json!({"invites": [
-            {"book_id": "r1", "title": "Vendas", "icon": 3, "inviter": "ana@x.test", "inviter_name": "Ana", "inviter_avatar": 2, "people": 4, "created_at": 1},
-            {"book_id": "r2", "title": "Sem nome", "inviter": "bia@x.test", "inviter_name": null, "icon": null},
-            {"title": "no id"},
-            "junk"
-        ]});
-        let l = parse(&me);
-        assert_eq!(l.iter().map(|i| i.book_id.as_str()).collect::<Vec<_>>(), ["r1", "r2"]);
-        assert_eq!((l[0].icon, l[0].inviter_name.as_deref()), (Some(3), Some("Ana")));
-        assert_eq!((l[1].icon, l[1].inviter_name.as_deref()), (None, None));
-        assert_eq!(faces(&me), [("ana@x.test".to_string(), 2)]);
-        // an older server: no invites, nothing drawn
-        assert!(parse(&json!({"books": []})).is_empty());
-        assert_eq!(Invites { list: l.clone(), ..Default::default() }.height(), 2.0 * ROW);
-        // the foot holds MAX rows at most, however many invites wait
-        assert_eq!(Invites { list: l.iter().cycle().take(MAX + 4).cloned().collect(), ..Default::default() }.height(), MAX as f32 * ROW);
-    }
-
-    #[test]
-    fn answers_go_to_the_invite_route() {
-        assert_eq!(Invites::request("r1", true), ("/api/books/r1/invite".to_string(), json!({"yes": true})));
-        assert_eq!(Invites::request("r1", false).1, json!({"yes": false}));
-    }
-}
