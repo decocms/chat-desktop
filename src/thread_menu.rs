@@ -1,6 +1,6 @@
 //! A thread's menu, as the web's (room-sidebar/ThreadMenu.svelte, Sidebar.svelte): a right click on a thread's row in
 //! the sidebar (or on the open thread's title in the top bar) opens it at the pointer. Copiar link da thread, then
-//! Marcar como feita (Reabrir thread when it is done), then Webhooks, each with the web's icon; then, after a
+//! Dispensar notificações (an open thread of a room you are in, not dismissed yet), Marcar como feita (Reabrir thread when it is done), then Webhooks, each with the web's icon; then, after a
 //! separator and only for who may (thread_actions.rs `can_kill_thread`), "Deletar thread" in red. Here too: deleting
 //! (the row gone at once, "Thread deletada · Desfazer" for 5 s) and the open thread's title as a field (Renomear).
 //!
@@ -13,7 +13,7 @@ use crate::i18n::tr;
 use crate::icons::Icon;
 use crate::person::url_encode;
 use crate::theme::Palette;
-use crate::thread_actions::{Command, TITLE_MAX, Via, can_kill_thread};
+use crate::thread_actions::{self, Command, TITLE_MAX, Via, can_dismiss, can_kill_thread, last_seen};
 use crate::{App, Cmd, PENCIL_W, RowAction, View, actions, ds, epic_action, jobs, open_url};
 use egui::{Margin, Sense, vec2};
 use std::time::Instant;
@@ -54,6 +54,16 @@ impl App {
         if link.clicked() {
             self.copy_thread_link(room, epic);
         }
+        let me = self.me_email();
+        let mine = self.room.as_ref().filter(|r| r.room_id == room);
+        if let Some(r) = mine.filter(|r| can_dismiss(r, epic, &me)) {
+            let seen = self.thread_acts.seen_at_open(room, epic, m.ui.ctx().cumulative_pass_nr(), last_seen(r, epic));
+            let dismiss = m.item(Item::new(tr("Dispensar notificações")).icon(Icon::BellOff));
+            self.hits.insert("thread_menu_dismiss".into(), dismiss.rect);
+            if dismiss.clicked() {
+                self.thread_cmd(room, thread_actions::dismiss(epic, seen));
+            }
+        }
         if let Some(action) = action {
             let status = m.item(Item::new(tr(action.menu_label())).icon(action.icon()).shortcut(done_keys()));
             self.hits.insert("thread_menu_status".into(), status.rect);
@@ -61,13 +71,12 @@ impl App {
                 self.row_status(epic, action);
             }
         }
-        let hooks = m.item(Item::new(tr("Webhooks")).icon(Icon::Link));
+        let hooks = m.item(Item::new(tr("Webhooks")).icon(Icon::Zap));
         self.hits.insert("thread_menu_hooks".into(), hooks.rect);
         if hooks.clicked() {
             self.open_thread_hooks(room, epic);
         }
         // "Deletar thread": last, after a separator, only for who may (no item rather than a disabled one)
-        let me = self.me_email();
         let killable = self.room.as_ref().filter(|r| r.room_id == room).and_then(|r| r.epics.iter().find(|e| e.id == epic)).is_some_and(|e| can_kill_thread(e, &me));
         if killable {
             m.separator();

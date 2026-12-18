@@ -1,6 +1,6 @@
 //! Configurações, the web's settings page (/settings: AccountPanel.svelte with SettingsNav.svelte). Your row at a
 //! sidebar's foot opens it (web AccountRow), and it is drawn over the window as the home is. Its sidebar has
-//! "Configurações", then Caixa de entrada (back to the home) and the sections (Perfil, Agents, Agents na nuvem, Este
+//! "Configurações", then Início (back to the home) and the sections (Perfil, Agents, Agents na nuvem, Este
 //! aparelho). A click on one scrolls the page to it. The page holds, as the web's does:
 //! - your photo (256 px JPEG, `POST /api/me/avatar`), name (`POST /api/me {name}`), @ (`POST /api/me/handle`, 409
 //!   `taken`, 400 `invalid`) and public profile (`POST /api/me/profile {public}`, read from `GET /auth/profile/<email>`);
@@ -9,11 +9,11 @@
 //! - cloud agents, in the browser (`/settings?room=<id>#cloud`), as the agent picker's "Nuvem" already does: their
 //!   panel has a terminal of its own;
 //! - this device: notifications (notify.rs), theme and language;
-//! - the account's automatic approvals (`POST /api/me/auto-approve {on}`), archived rooms, "Sair da
+//! - the account's switches (`POST /api/me/auto-approve|vibe-stale-alerts {on}`), archived rooms, "Sair da
 //!   conta" and "Sair de todos os aparelhos" (`POST /auth/logout-all`, then this app's own sign-out).
 //!
 //! The web's "Exigir Face ID ao abrir" (a browser WebAuthn lock) has no counterpart here and is left out.
-//! `DECO_SETTINGS=1` opens the page at start (screenshots). `DECO_SETTINGS=account` frames the Conta card.
+//! `DECO_SETTINGS=1` opens the page at start (screenshots), `account` at its end, `archived` the Archive (archived.rs).
 
 use crate::App;
 use crate::ds::button::{Button, Size as BtnSize, Variant};
@@ -27,7 +27,7 @@ use crate::jobs::{self, Job};
 use crate::theme::Palette;
 use egui::{Align, Align2, Frame, Id, Key, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub enum Section {
@@ -36,14 +36,31 @@ pub enum Section {
     Agents,
     Cloud,
     Device,
+    /// Conta, at the page's end: not in the sidebar (DECO_SETTINGS=account).
+    Account,
 }
 
-/// The sidebar's rows, in page order (web SETTINGS_SECTIONS and SettingsNav's icons; Agents has the laptop here, the
-/// app's word for where an agent runs).
+/// The sidebar's rows under Início, in page order (web SETTINGS_SECTIONS and SettingsNav's icons).
 const SECTIONS: [(Section, &str, Icon); 4] =
-    [(Section::Profile, "Perfil", Icon::User), (Section::Agents, "Agents", Icon::Laptop), (Section::Cloud, "Agents na nuvem", Icon::Cloud), (Section::Device, "Este aparelho", Icon::Phone)];
+    [(Section::Profile, "Perfil", Icon::User), (Section::Agents, "Agents", Icon::Stars), (Section::Cloud, "Agents na nuvem", Icon::Cloud), (Section::Device, "Este aparelho", Icon::Device)];
 
-const AUTO_APPROVE_JOB: &str = "settings_approve";
+/// The page's column: the web's `max-w-2xl` (672) with its `px-8` inside.
+const COLUMN: f32 = 608.0;
+
+/// The Conta card's switches (web AutoApproveSetting, VibeStaleAlertsSetting). Read receipts and message sources are
+/// always on (decocms/chat#1373): they have no switch.
+/// the job, the /api/me field (`switch_on`), the route that saves it (`{on}` → `{on}`), the label and the line under it.
+const SWITCHES: [(&str, &str, &str, &str, &str); 2] = [
+    ("settings_approve", "auto_approve", "/api/me/auto-approve", "Aprovar tudo", "Os pedidos de permissão dos seus agents são aprovados sozinhos, sem perguntar."),
+    ("settings_stale", STALE, "/api/me/vibe-stale-alerts", "Avisos de threads paradas", "O chat avisa na Caixa de entrada quando uma thread sua fica parada por 3 dias."),
+];
+
+const STALE: &str = "vibe_stale_alerts";
+
+/// A switch as /api/me says it (web AccountPanel): on unless it is `false`; the stale threads' alerts only on `true`.
+fn switch_on(field: &str, me: &Value) -> bool {
+    if field == STALE { me[field] == true } else { me[field] != false }
+}
 
 /// One way you signed in (shared/schemas.ts LoginsResult): when last, how many times.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,9 +108,12 @@ pub struct Settings {
     pub open: bool,
     /// This opening's reads went out.
     asked: bool,
-    /// The sidebar's current row, and the section the page scrolls to on its next frame.
+    /// The sidebar's current row, where the page scrolls on its next frame: back to its top, or to a section.
     current: Section,
+    to_top: bool,
     scroll_to: Option<Section>,
+    /// The Archive (archived.rs) is up over the page.
+    pub archive: crate::archived::Archive,
     name: String,
     name_saved: String,
     handle: String,
@@ -105,14 +125,25 @@ pub struct Settings {
     /// Writes on their way, and the ones whose last try failed, by job.
     busy: BTreeSet<&'static str>,
     failed: BTreeSet<&'static str>,
-    /// The account's automatic approval setting, once /api/me responds.
-    auto_approve: Option<bool>,
+    /// The Conta switches by job (SWITCHES), once /api/me said.
+    switches: HashMap<&'static str, bool>,
     logins: Option<Result<Vec<Login>, String>>,
     grants: Option<Result<Vec<Grant>, String>>,
     /// The grants checked to remove.
     picked: BTreeSet<String>,
     confirm: Option<Confirm>,
     copied: bool,
+}
+
+impl Settings {
+    /// Opened: read again, at its top (web: /settings with no hash), nothing left from last time.
+    fn opened(&mut self) {
+        (self.open, self.asked) = (true, false);
+        (self.note, self.confirm, self.copied) = (Note::Help, None, false);
+        self.failed.clear();
+        (self.current, self.to_top, self.scroll_to) = (Section::Profile, true, None);
+        self.archive.open = false;
+    }
 }
 
 /// A settings job's answer goes to `settings_answered`.
@@ -177,7 +208,7 @@ enum Act {
     Name,
     Handle,
     Public(bool),
-    AutoApprove(bool),
+    Switch(usize, bool),
     Logins,
     Grants,
     MarkOld,
@@ -203,16 +234,16 @@ enum Face {
 impl App {
     /// Your row at a sidebar's foot: the settings page, read fresh.
     pub(crate) fn open_settings(&mut self) {
-        self.settings.open = true;
-        self.settings.asked = false;
-        (self.settings.note, self.settings.confirm, self.settings.copied) = (Note::Help, None, false);
-        self.settings.failed.clear();
-        self.settings.scroll_to = Some(Section::Profile);
-        self.settings.current = Section::Profile;
+        self.settings.opened();
+        match std::env::var("DECO_SETTINGS").as_deref() {
+            Ok("account") => self.settings.scroll_to = Some(Section::Account),
+            Ok("archived") => self.open_archived(),
+            _ => {}
+        }
         self.notify.recheck(); // the banners' permission, for its help under Notificações
     }
 
-    /// The page reads your name, automatic approval, sign-ins, profile and agents.
+    /// The page's reads: /api/me (name, switches), your sign-ins, your profile (@, public) and your agents.
     fn settings_read(&mut self) {
         let origin = jobs::origin();
         let email = crate::person::url_encode(&self.me);
@@ -241,6 +272,9 @@ impl App {
 
     /// A settings job answered (panels.rs's job loop).
     pub(crate) fn settings_answered(&mut self, kind: &'static str, r: Result<Value, String>) {
+        if self.archived_answered(kind, &r) {
+            return;
+        }
         let s = &mut self.settings;
         s.busy.remove(kind);
         if let Err(e) = &r {
@@ -252,7 +286,9 @@ impl App {
                 if let Some(n) = v["name"].as_str() {
                     (s.name, s.name_saved) = (n.to_string(), n.to_string());
                 }
-                s.auto_approve = Some(v["auto_approve"] != false);
+                for (k, field, ..) in SWITCHES {
+                    s.switches.insert(k, switch_on(field, &v));
+                }
             }
             ("settings_logins", r) => s.logins = Some(r.map(|v| parse_logins(&v))),
             ("settings_grants", r) => {
@@ -313,11 +349,14 @@ impl App {
                 self.settings.confirm = None;
                 self.settings_sign_out();
             }
-            (AUTO_APPROVE_JOB, r) => {
-                let optimistic = s.auto_approve.unwrap_or(true);
-                s.auto_approve = Some(r.ok().and_then(|v| v["on"].as_bool()).unwrap_or(!optimistic));
+            (k, r) => {
+                // a switch: the saved value, or back to what it was
+                if let Some(&(key, ..)) = SWITCHES.iter().find(|(key, ..)| *key == k) {
+                    let was = s.switches.get(key).copied().unwrap_or(true);
+                    let now = r.ok().and_then(|v| v["on"].as_bool()).unwrap_or(!was);
+                    s.switches.insert(key, now);
+                }
             }
-            _ => {}
         }
     }
 
@@ -333,6 +372,9 @@ impl App {
     pub(crate) fn settings_over(&mut self, ctx: &egui::Context, surface: egui::Rect, p: &Palette) {
         if !self.settings.open {
             return;
+        }
+        if self.settings.archive.open {
+            return self.archived_over(ctx, surface, p);
         }
         if !self.settings.asked {
             self.settings.asked = true;
@@ -386,9 +428,10 @@ impl App {
                 self.settings_write("settings_handle", move |pe| pe.api_post("/api/me/handle", json!({ "handle": handle })));
             }
             Act::Public(on) => self.settings_write("settings_public", move |pe| pe.api_post("/api/me/profile", json!({ "public": on }))),
-            Act::AutoApprove(on) => {
-                self.settings.auto_approve = Some(on);
-                self.settings_write(AUTO_APPROVE_JOB, move |pe| pe.api_post("/api/me/auto-approve", json!({ "on": on })));
+            Act::Switch(i, on) => {
+                let (kind, _, path, ..) = SWITCHES[i];
+                self.settings.switches.insert(kind, on); // at once; the answer settles it
+                self.settings_write(kind, move |pe| pe.api_post(path, json!({ "on": on })));
             }
             Act::Logins => self.settings_logins(),
             Act::Grants => self.settings_grants(),
@@ -413,9 +456,7 @@ impl App {
             Act::Theme(t) => self.theme = t.to_string(),
             Act::Lang(l) => i18n::choose(Some(l)),
             Act::Levels => self.apply_levels(),
-            Act::Archived => {
-                let _ = crate::open_url(&format!("{origin}/archived"));
-            }
+            Act::Archived => self.open_archived(),
             Act::SignOut => self.settings_sign_out(),
             Act::AskLogoutAll => self.settings.confirm = Some(Confirm::LogoutAll),
             Act::Url(u) => {
@@ -445,12 +486,9 @@ impl App {
                 ui.label(RichText::new(t).size(12.0).color(p.destructive));
                 ui.add_space(8.0);
             }
-            dialog::footer(ui, |ui| {
-                let r = ui.add(Button::new(ok).variant(Variant::Destructive).enabled(!busy));
-                self.hits.insert("settings_confirm_ok".into(), r.rect);
-                yes = r.clicked() || (!busy && ui.input(|i| i.key_pressed(Key::Enter)));
-                no = ui.add(Button::new(tr("Cancelar")).variant(Variant::Outline)).clicked();
-            });
+            let a = dialog::confirm_footer(ui, &ok, Variant::Destructive, busy);
+            self.hits.insert("settings_confirm_ok".into(), a.action);
+            (yes, no) = (a.yes, a.no);
         });
         if no || modal.close && !yes {
             self.settings.confirm = None;
@@ -481,7 +519,7 @@ impl App {
         painter.text(pos2(side.left() + 16.0, head.center().y), Align2::LEFT_CENTER, tr("Configurações"), ds::body(ds::weight::SEMIBOLD), p.foreground);
         painter.hline(side.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         let mut y = head.bottom() + 12.0;
-        let rows = std::iter::once((None, "Caixa de entrada", Icon::Inbox)).chain(SECTIONS.iter().map(|(s, l, i)| (Some(*s), *l, *i)));
+        let rows = std::iter::once((None, "Início", Icon::Home)).chain(SECTIONS.iter().map(|(s, l, i)| (Some(*s), *l, *i)));
         for (sec, label, icon) in rows {
             let row = egui::Rect::from_min_size(pos2(side.left() + 8.0, y), vec2(side.width() - 16.0, 36.0));
             let r = ui.interact(row, Id::new(("settings_nav", label)), Sense::click()).on_hover_cursor(ptr);
@@ -498,14 +536,22 @@ impl App {
             }
             y += 38.0;
         }
+        // you at the foot, as in every sidebar, marked: this page is yours (web AccountRow `current`)
+        let name = if self.my_name.is_empty() { &self.me } else { &self.my_name };
+        let foot = crate::panels::home_foot_rect(side.left() + 8.0, side.right() - 8.0, side.bottom(), None, 0.0);
+        crate::panels::account_foot(ui, foot, "settings_foot", (&self.me, name), None, true, p);
+        self.hits.insert("settings_account_row".into(), foot);
         // the page
         let page = egui::Rect::from_min_max(pos2(side.right() + 1.0, full.top()), full.max);
         let mut pui = ui.new_child(egui::UiBuilder::new().id_salt("settings_page").max_rect(page));
         pui.set_clip_rect(page);
         let scroll_to = self.settings.scroll_to.take();
-        let account_shot = self.screenshot.is_some() && std::env::var("DECO_SETTINGS").is_ok_and(|value| value == "account");
-        egui::ScrollArea::vertical().id_salt("settings_scroll").auto_shrink(false).stick_to_bottom(account_shot).show(&mut pui, |ui| {
-            let col = (ui.available_width() - 64.0).clamp(280.0, 672.0);
+        let mut area = egui::ScrollArea::vertical().id_salt("settings_scroll").auto_shrink(false);
+        if std::mem::take(&mut self.settings.to_top) {
+            area = area.vertical_scroll_offset(0.0);
+        }
+        area.show(&mut pui, |ui| {
+            let col = (ui.available_width() - 64.0).clamp(280.0, COLUMN);
             let pad = ((ui.available_width() - col) / 2.0).max(16.0);
             ui.horizontal(|ui| {
                 ui.add_space(pad);
@@ -513,12 +559,15 @@ impl App {
                     ui.set_width(col);
                     ui.add_space(48.0);
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(RichText::new(tr("Configurações")).font(ds::font(24.0, ds::weight::SEMIBOLD)).color(p.foreground));
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(tr("Configurações")).font(ds::font(24.0, ds::weight::SEMIBOLD)).color(p.foreground));
+                    });
                     for sec in [Section::Profile, Section::Agents, Section::Cloud, Section::Device] {
                         ui.add_space(40.0);
                         let title = SECTIONS.iter().find(|(s, ..)| *s == sec).map_or("", |(_, l, _)| *l);
                         let h = heading(ui, tr(title), p);
-                        if !account_shot && scroll_to == Some(sec) {
+                        if scroll_to == Some(sec) {
                             h.scroll_to_me(Some(Align::Min));
                         }
                         match sec {
@@ -541,10 +590,14 @@ impl App {
                                 });
                             }),
                             Section::Device => self.settings_device(ui, p, acts),
+                            Section::Account => {}
                         }
                     }
                     ui.add_space(40.0);
-                    heading(ui, tr("Conta"), p);
+                    let h = heading(ui, tr("Conta"), p);
+                    if scroll_to == Some(Section::Account) {
+                        h.scroll_to_me(Some(Align::Min));
+                    }
                     self.settings_account(ui, p, acts);
                     ui.add_space(48.0);
                 });
@@ -839,26 +892,34 @@ impl App {
         });
     }
 
-    /// Conta: Aprovar tudo, Salas arquivadas, Sair, Sair de tudo.
+    /// Conta: the three switches, Salas arquivadas, Sair, Sair de tudo.
     fn settings_account(&mut self, ui: &mut Ui, p: &Palette, acts: &mut Vec<Act>) {
         let s = &self.settings;
         card(ui, p, |ui| {
-            let on = s.auto_approve.unwrap_or(true);
-            row(ui, p, false, 40.0, |ui| {
-                ui.label(RichText::new(tr("Aprovar tudo")).size(14.0).color(p.foreground));
-                ui.add(egui::Label::new(RichText::new(tr("Os pedidos de permissão dos seus agents são aprovados sozinhos, sem perguntar.")).size(12.0).color(p.muted_fg)).wrap());
-                if s.failed.contains(AUTO_APPROVE_JOB) {
-                    ui.label(RichText::new(tr("Não deu para salvar. Tente de novo.")).size(12.0).color(p.destructive));
-                }
-            }, |ui| {
-                if switch(ui, p, on, s.auto_approve.is_some() && !s.busy.contains(AUTO_APPROVE_JOB)) {
-                    acts.push(Act::AutoApprove(!on));
-                }
-            });
+            for (i, (kind, field, _, label, hint)) in SWITCHES.iter().enumerate() {
+                let on = s.switches.get(kind).copied().unwrap_or_else(|| switch_on(field, &Value::Null)); // /api/me still out: the default
+                let known = s.switches.contains_key(kind);
+                row(ui, p, i > 0, 40.0, |ui| {
+                    ui.label(RichText::new(tr(*label)).size(14.0).color(p.foreground));
+                    ui.add(egui::Label::new(RichText::new(tr(*hint)).size(12.0).color(p.muted_fg)).wrap());
+                    if s.failed.contains(kind) {
+                        ui.label(RichText::new(tr("Não deu para salvar. Tente de novo.")).size(12.0).color(p.destructive));
+                    }
+                }, |ui| {
+                    self.hits.insert((*kind).into(), ui.max_rect());
+                    if switch(ui, p, on, known && !s.busy.contains(kind)) {
+                        acts.push(Act::Switch(i, !on));
+                    }
+                });
+            }
+            // `text-destructive hover:bg-destructive/10` over the outline (the web's `border-destructive/40` has no width)
+            let everywhere = Button::new(tr("Sair de tudo")).variant(Variant::Outline).size(BtnSize::Sm);
+            let everywhere = everywhere.color(p.destructive).hover(ds::elevation::over(p.destructive.gamma_multiply(0.1), p.card), p.destructive);
+            let out = if i18n::english() { tr("Sair da conta") } else { "Sair" }; // "Sair" alone is the app's Quit
             let buttons: [(&str, Button, fn() -> Act, &str); 3] = [
                 (tr("Salas arquivadas"), Button::new(tr("Abrir")).variant(Variant::Outline).size(BtnSize::Sm), || Act::Archived, "settings_archived"),
-                (tr("Sair deste aparelho"), Button::new(tr("Sair da conta")).variant(Variant::Outline).size(BtnSize::Sm), || Act::SignOut, "settings_sign_out"),
-                (tr("Sair de todos os aparelhos"), Button::new(tr("Sair de tudo")).variant(Variant::Destructive).size(BtnSize::Sm), || Act::AskLogoutAll, "settings_logout_all"),
+                (tr("Sair deste aparelho"), Button::new(out).variant(Variant::Outline).size(BtnSize::Sm), || Act::SignOut, "settings_sign_out"),
+                (tr("Sair de todos os aparelhos"), everywhere, || Act::AskLogoutAll, "settings_logout_all"),
             ];
             for (label, b, act, hit) in buttons {
                 let w = b.measure(ui).x;
@@ -878,9 +939,12 @@ impl App {
 
 /// A section's heading (text-[0.9375rem] semibold, px-1), with the card 12 under it.
 fn heading(ui: &mut Ui, text: &str, p: &Palette) -> egui::Response {
-    let r = ui.label(RichText::new(text).font(ds::font(15.0, ds::weight::SEMIBOLD)).color(p.foreground));
+    let r = ui.horizontal(|ui| {
+        ui.add_space(4.0);
+        ui.label(RichText::new(text).font(ds::font(15.0, ds::weight::SEMIBOLD)).color(p.foreground))
+    });
     ui.add_space(12.0);
-    r
+    r.inner
 }
 
 /// The web's settings card: rounded-xl, border, bg-card; its rows split by hairlines.
@@ -952,7 +1016,7 @@ fn switch(ui: &mut Ui, p: &Palette, on: bool, enabled: bool) -> bool {
 }
 
 /// The web's Checkbox: a 16 px box, filled with ✓ when on.
-fn checkbox(painter: &egui::Painter, r: egui::Rect, on: bool, p: &Palette) {
+pub(crate) fn checkbox(painter: &egui::Painter, r: egui::Rect, on: bool, p: &Palette) {
     if on {
         painter.rect_filled(r, 4.0, p.primary);
         icons::paint(painter, r.shrink(2.0), Icon::Check, 12.0, p.primary_fg);
@@ -1039,9 +1103,31 @@ mod tests {
         assert!(avatar_jpeg(b"not an image").is_err());
     }
 
+    /// Opened from anywhere, the page starts at its top (web: /settings without a hash), not at Perfil's heading.
+    #[test]
+    fn it_opens_at_the_top() {
+        let mut s = Settings { current: Section::Device, scroll_to: Some(Section::Device), asked: true, ..Default::default() };
+        s.archive.open = true;
+        s.opened();
+        assert!(s.open && s.to_top && s.scroll_to.is_none() && !s.asked && !s.archive.open);
+        assert!(s.current == Section::Profile);
+    }
+
+    /// Web AccountPanel: `!== false` for Aprovar tudo, `=== true` for the stale threads' alerts.
+    #[test]
+    fn a_switch_nobody_set_shows_the_servers_default() {
+        let on = |me: &Value| SWITCHES.map(|(_, field, ..)| switch_on(field, me));
+        assert_eq!(on(&json!({})), [true, false]);
+        assert_eq!(on(&json!({"auto_approve": false, "vibe_stale_alerts": true})), [false, true]);
+        assert_eq!(SWITCHES[1].2, "/api/me/vibe-stale-alerts");
+        // read receipts and message sources are always on (decocms/chat#1373): no switch writes them
+        assert!(SWITCHES.iter().all(|(_, _, path, ..)| !path.ends_with("read-receipts") && !path.ends_with("message-via")));
+    }
+
     #[test]
     fn only_its_jobs() {
-        assert!(answers("settings_me") && answers(AUTO_APPROVE_JOB));
+        assert!(answers("settings_me") && answers("settings_approve"));
         assert!(!answers("rail") && !answers("onb_profile"));
+        assert!(SWITCHES.iter().all(|(k, ..)| answers(k)));
     }
 }

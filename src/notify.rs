@@ -2,9 +2,8 @@
 //! chime. The outputs are AppKit / UserNotifications calls in mac.rs; this file decides.
 //!
 //! - Badge: the cube's red number, the conversations unread for you (the sum of /api/me `counts`, `tray_count`: the
-//!   web's appBadge.ts / totalNeedsYou, the same number as the window's title `deco.chat (N)`, `window_title`); with
-//!   none, "•" while a rail room has news from people (the rail's foreground pill; not the open room, not one a level
-//!   quiets); else nothing. Set only when it changes. Nada rooms are out of the number (mute.rs `apply`).
+//!   web's appBadge.ts / totalNeedsYou, the same number as the window's title `deco.chat (N)`, `window_title`); at
+//!   0, nothing (no "•" for news without a number, as the web's appBadge.ts). Set only when it changes. Nada rooms are out of the number (mute.rs `apply`).
 //! - What alerts you is the web's (notifications/policy.ts `notificationPolicy`) and the server's pushes (src/book.ts
 //!   `notify`): never your own lines, quiet lines, or an agent's line that is not for you; in a thread, no line at all
 //!   that is not for you. A line is for you when it names you or your agent (by @name or by link; a person's @todos in a
@@ -91,7 +90,7 @@ pub struct Prefs {
     pub banners: bool,
     /// The banners' sound and the in-app chime.
     pub sound: bool,
-    /// The number (or •) on the Dock icon.
+    /// The number on the Dock icon.
     pub badge: bool,
     /// The notification levels per room and rail folder, and "Silenciar tudo" (mute.rs).
     pub levels: Levels,
@@ -390,12 +389,12 @@ impl Notifier {
     }
 
     /// Once a frame: the badge, the alerts whose wait is over, a clicked banner's (room, thread).
-    pub fn tick(&mut self, ctx: &egui::Context, here: &Here, live: bool, waiting: u32, rooms: &[RoomRef]) -> Option<(String, String, Option<i64>)> {
+    pub fn tick(&mut self, ctx: &egui::Context, here: &Here, live: bool, waiting: u32) -> Option<(String, String, Option<i64>)> {
         if !self.on {
             return None;
         }
         let shown = (live || self.demo.is_some()) && self.prefs.badge;
-        let label = badge_label(waiting, rooms, here.room.as_deref()).filter(|_| shown);
+        let label = badge_label(waiting).filter(|_| shown);
         if label != self.badge {
             #[cfg(all(target_os = "macos", not(test)))]
             crate::mac::dock_badge(label.as_deref());
@@ -585,12 +584,9 @@ fn refused() -> bool {
     scripted || refused
 }
 
-/// The Dock's label: what waits on you, else "•" for news from people in a room on the rail, else none. `rooms` with
-/// their levels applied (mute.rs): a quiet room has no news here.
-pub fn badge_label(waiting: u32, rooms: &[RoomRef], open: Option<&str>) -> Option<String> {
-    let news = || rooms.iter().any(|r| r.unread.as_deref() == Some("human") && Some(r.room_id.as_str()) != open);
+/// The Dock's label: the conversations unread for you, none at 0 (web notifications/appBadge.ts).
+pub fn badge_label(waiting: u32) -> Option<String> {
     match waiting {
-        0 if news() => Some("•".into()),
         0 => None,
         1..=99 => Some(waiting.to_string()),
         _ => Some("99+".into()),
@@ -607,8 +603,7 @@ pub fn alerts(m: &Message, room: &Room, me: &str, agents: &HashSet<String>) -> O
     }
     let text = display_text(&m.text);
     let (tags, links) = (tags(&text), links(&text));
-    let uid = room.live.as_ref().and_then(|l| l.uids.get(me));
-    let named = names(&tags, room, me) || links.iter().any(|e| matches!(e, Entity::Person(id) if Some(id) == uid));
+    let named = names_you(&text, room, me);
     let for_me = m.for_who.as_deref() == Some(me);
     let to_me = m.reply_to.and_then(|r| room.messages.iter().find(|x| x.id == r)).is_some_and(|x| crate::person(&x.from).1 == me);
     // in a DM the other person's agent is for you only when it names you
@@ -640,6 +635,12 @@ fn links(text: &str) -> Vec<Entity> {
     crate::composer::mention_links(text).into_iter().filter_map(url).collect()
 }
 
+/// Whether `text` names `me` (web mentionedIn): a mention link to your uid, your @handle or your email's name.
+pub(crate) fn names_you(text: &str, room: &Room, me: &str) -> bool {
+    let uid = room.live.as_ref().and_then(|l| l.uids.get(me));
+    names(&tags(text), room, me) || links(text).iter().any(|e| matches!(e, Entity::Person(id) if Some(id) == uid))
+}
+
 /// Whether one of `tags` is `me` (the web's `@handle` match): the handle the room gives them, or their email's name.
 fn names(tags: &[String], room: &Room, me: &str) -> bool {
     let fold = crate::composer::fold;
@@ -648,8 +649,49 @@ fn names(tags: &[String], room: &Room, me: &str) -> bool {
     tags.iter().any(|t| mine.contains(t))
 }
 
-/// The plain @tags of `text`, folded (a mention link's label is not one).
+/// `text` without its code (web shared/refs/parse.ts codeRanges): ``` and ~~~ blocks, and `spans` on one line.
+fn without_code(text: &str) -> String {
+    let mut out = String::new();
+    let mut fence: Option<(char, usize)> = None;
+    for line in text.split('\n') {
+        let body = line.trim_start_matches(' ');
+        let mark = body.chars().next().filter(|c| line.len() - body.len() <= 3 && matches!(c, '`' | '~'));
+        let mark = mark.map(|c| (c, body.chars().take_while(|x| *x == c).count())).filter(|m| m.1 >= 3);
+        match (fence, mark) {
+            (Some((c, n)), Some((c2, n2))) if c == c2 && n2 >= n && body[n2..].trim().is_empty() => fence = None,
+            (None, Some(m)) => fence = Some(m),
+            (None, None) => {
+                let mut rest = line;
+                while let Some(i) = rest.find('`') {
+                    let n = rest[i..].bytes().take_while(|b| *b == b'`').count();
+                    let (open, after) = rest.split_at(i + n);
+                    // the next run of as many backticks closes it
+                    let mut at = 0;
+                    let close = loop {
+                        let Some(j) = after[at..].find('`').map(|j| at + j) else { break None };
+                        let m = after[j..].bytes().take_while(|b| *b == b'`').count();
+                        if m == n {
+                            break Some(j + m);
+                        }
+                        at = j + m;
+                    };
+                    match close {
+                        Some(end) => (out.push_str(&open[..i]), rest = &after[end..]),
+                        None => (out.push_str(open), rest = after),
+                    };
+                }
+                out.push_str(rest);
+            }
+            _ => {}
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// The plain @tags of `text` outside its code, folded (a mention link's label is not one).
 fn tags(text: &str) -> Vec<String> {
+    let text = without_code(text);
     let mut prev = ' ';
     let mut out = vec![];
     for (i, c) in text.char_indices() {
@@ -758,6 +800,7 @@ mod tests {
             sent_via: None,
             agent_model: None,
             bot: None,
+            mentions: None,
         }
     }
 
@@ -920,7 +963,7 @@ mod tests {
         n.waits(&[], &away);
         n.alert("r3".into(), "Produto".into(), "e5".into(), true, &away);
         n.alerts.iter_mut().for_each(|a| a.2 -= ALERT_WAIT);
-        n.tick(&ctx, &away, true, 0, &[]);
+        n.tick(&ctx, &away, true, 0);
         assert!(matches!(&n.sent[..], [Sent::Banner { id, .. }] if id == "r3\te5\t"), "the alert's conversation: {:?}", n.sent);
         let u = Wait { book_id: "r3".into(), room: "Produto".into(), r#ref: "ue5".into(), thread: "e5".into(), author: "bia@x.test".into(), text: "oi".into(), ..Default::default() };
         n.waits(&[], &away);
@@ -945,13 +988,13 @@ mod tests {
         n.alert("r3".into(), "Produto".into(), String::new(), false, &away);
         n.alert("r1".into(), "Aberta".into(), String::new(), false, &away);
         n.alerts.iter_mut().for_each(|a| a.2 -= ALERT_WAIT);
-        n.tick(&ctx, &away, true, 0, &[]);
+        n.tick(&ctx, &away, true, 0);
         assert_eq!(banners(&n), ["Bia · Produto"], "its words, and no alert for the open room");
         n.alert("r3".into(), "Produto".into(), String::new(), false, &away);
         assert!(n.alerts.is_empty(), "≤1 per room every 20 s");
         n.alert("r4".into(), "Suporte".into(), String::new(), false, &away);
         n.alerts.iter_mut().for_each(|a| a.2 -= ALERT_WAIT);
-        n.tick(&ctx, &away, true, 0, &[]);
+        n.tick(&ctx, &away, true, 0);
         assert_eq!(banners(&n)[1], "Suporte", "no words: the room's name");
     }
 
@@ -1001,17 +1044,10 @@ mod tests {
     }
 
     #[test]
-    fn badge_is_the_rails() {
-        let r = |id: &str, unread: Option<&str>| RoomRef { room_id: id.into(), unread: unread.map(Into::into), ..Default::default() };
-        let rooms = [r("a", Some("agent")), r("b", None)];
-        assert_eq!(badge_label(0, &rooms, None), None);
-        assert_eq!(badge_label(3, &rooms, None), Some("3".into()));
-        assert_eq!(badge_label(140, &rooms, None), Some("99+".into()));
-        let mut rooms = [r("a", Some("human"))];
-        assert_eq!(badge_label(0, &rooms, None), Some("•".into()), "people's news");
-        assert_eq!(badge_label(0, &rooms, Some("a")), None, "the open room has no pill");
-        crate::mute::apply(&mut rooms[0], Level::Mentions, false);
-        assert_eq!(badge_label(0, &rooms, None), None, "a muted room");
+    fn badge_is_the_number_or_nothing() {
+        assert_eq!(badge_label(0), None, "nothing unread for you: no mark, whatever news the rooms have");
+        assert_eq!(badge_label(3), Some("3".into()));
+        assert_eq!(badge_label(140), Some("99+".into()));
     }
 
     #[test]
