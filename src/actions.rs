@@ -1113,12 +1113,9 @@ impl App {
         // the web's ConfirmDialog (AlertDialog): title, the body as its description, Cancelar (outline) and the
         // destructive action; no ✕, the overlay doesn't close it, Esc does
         let modal = Dialog::new("confirm").alert().title(title).description(body).show(ctx, |ui| {
-            dialog::footer(ui, |ui| {
-                let r = ui.add(Button::new(ok).variant(Variant::Destructive));
-                self.hits.insert("confirm_ok".into(), r.rect);
-                yes = r.clicked() || ui.input(|i| i.key_pressed(Key::Enter));
-                no = ui.add(Button::new(tr("Cancelar")).variant(Variant::Outline)).clicked();
-            });
+            let a = dialog::confirm_footer(ui, ok, Variant::Destructive, false);
+            self.hits.insert("confirm_ok".into(), a.action);
+            (yes, no) = (a.yes, a.no);
         });
         if no || modal.close && !yes {
             self.acts.confirm = None;

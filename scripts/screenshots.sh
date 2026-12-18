@@ -43,6 +43,9 @@
 # after a search and Enter: Recentes first) and composer-attach (a file's card after a failed upload).
 # files (a room's Arquivos: kinds, folders, tiles), files-folder (inside reminders/: one name with two versions),
 # files-versions (that file open, its versions' menu) and files-empty (a room with no file yet).
+# reminders (a room's Lembretes: running, off, one whose schedule could not be read), reminders-form, reminders-refused
+# (a switch the room refused), reminders-delete, reminders-empty, decisions (the doc's ⋯ → Decisões), decisions-empty,
+# doc-versions (the doc bar's versions menu), doc-version (an old one open) and doc-edit (the editor's Markdown).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
 # The side panel (web #1370): panel-card (closed: the card), panel-tabs (open on its tabs), panel-launcher (◫ with no
 # tab: the colored launcher), panel-last-tab (the last tab closed: the launcher), panel-crowded (every pane a tab);
@@ -52,7 +55,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -253,6 +256,20 @@ for state in ${ONLY//,/ }; do
       composer-emoji-recent) shot composer-emoji-recent "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:emoji_button,wait:20,text:tada,wait:5,key:Enter,wait:20,tap:emoji_button,wait:40 ;;
       composer-attach) shot composer-attach "$theme" groups DECO_ROOM=r-produto DECO_COMPOSER_DEMO=attach-failed ;;
+      # the boards and the doc (session-mock.py `boards`)
+      reminders) shot reminders "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:reminders_button,wait:40 ;;
+      reminders-form) shot reminders-form "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:reminders_button,wait:40,tap:rem_new,wait:30 ;;
+      reminders-refused) shot reminders-refused "$theme" boards-refuse DECO_ROOM=r-quadros DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:reminders_button,wait:40,tap:rem_open,wait:5,tap:rem_del,wait:30,tap:rem_confirm,wait:60 ;;
+      reminders-delete) shot reminders-delete "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:reminders_button,wait:40,tap:rem_del,wait:40 ;;
+      reminders-empty) shot reminders-empty "$theme" boards DECO_ROOM=r-vazia DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:reminders_button,wait:40 ;;
+      decisions) shot decisions "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:doc_more,wait:10,tap:doc_decisions,wait:40 ;;
+      decisions-empty) shot decisions-empty "$theme" boards DECO_ROOM=r-vazia DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:doc_more,wait:10,tap:doc_decisions,wait:40 ;;
+      doc-versions) shot doc-versions "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:doc_versions,wait:40 ;;
+      doc-version) shot doc-version "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:doc_versions,wait:20,tap:doc_version_1,wait:150 ;;
+      doc-edit) shot doc-edit "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:doc_edit,wait:40 ;;
       *) echo "unknown state: $state" >&2; fail=1 ;;
     esac
   done

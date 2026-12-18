@@ -505,13 +505,19 @@ In this repo:
   (`approve_rules`, `approveRule.del`). A plan is one job (`Job::Ask(scope)`), a retry repeats its client_id. The foot's
   "2 precisam de você · Abrir Inbox" counts `a` waits in every room and answers nothing. `bench/asks.sh` runs the app
   against the mock (`session-mock.py asks`) and compares every command it sends; never try this on a real account.
-- `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Atual (ao vivo) ⌄" versions, ✎ edit (⤢ is the side panel column header's), ⋯ room/thread
+- `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Ao vivo ⌄" / "v3 ⌄" versions, whose menu says each one whole, ✎ edit (⤢ is the side panel column header's), ⋯ room/thread
   doc and Decisões). Editing is plain Markdown text; it saves as the person by `room.command` (`doc {text, epic}` 400 ms after the
   last key, then `doc.get`), the web's plain-text path. A change from elsewhere over unsent edits is a conflict banner
-  (Usar o atual / Manter o meu). Versions: `doc.versions` / `doc.version`; an old one opens read-only with Restaurar.
+  (Usar o atual / Manter o meu). Versions: `doc.versions` / `doc.version`; an old one opens read-only with Ver na conversa
+  (its moment in the doc's own conversation: `version_message`), Restaurar (after a confirm) and Voltar ao atual.
+  `src/doc_text.rs`: the editor's Markdown as the web's CodeMirror draws it (marks dimmed, headings bold and
+  underlined, links…), laid out from `md::field_marks` line by line; CommitMono has no bold, so bold is drawn twice.
   Mermaid blocks are their source under a "Diagrama" label.
 - `src/board.rs`: Decisões (the room's decision log; × → `decision.del`) and the right pane's Lembretes (on/off →
-  `reminder.enable`, `reminder.delete`; Novo lembrete / Editar upload `reminders/<name>.md`). Lembretes opens from the top
+  `reminder.enable`, `reminder.delete`; Novo lembrete / Editar upload `reminders/<name>.md`). A write waits for the
+  room's own list (`Writes`: "Aguardando confirmação…", 10 s, then "Ainda não recebi a confirmação…"); the form closes
+  only when the upload's answer says the schedule was read (`Board::uploaded`). `src/pane.rs`: what the panes' lists
+  share, the count's pill and the empty tab with "Peça pro seu Claude". Lembretes opens from the top
   bar; Decisões from the doc bar's ⋯ (in the room's main thread too), drawn inside the Doc pane in place of the doc
   (`DocEdit::decisions`, kept across the room's threads), the bar showing ← and the doc's name to go back (hits
   `doc_more`, `doc_decisions`, `decisions_back`; `DECO_SIDE=decisions` opens it for screenshots). Divergence: the web keeps a Decisões pane in its top bar; Gui (Dec 2026) wants it with the doc.
@@ -1006,7 +1012,8 @@ In this repo:
   .icon().shortcut().destructive().checked().current())`, `separator`, `label`, `submenu`; ↑/↓/Enter/Esc/→/←),
   `ds::popover::Popover` (default and glass), `ds::input::Input` (`Input::new`, `Input::area` = Textarea, `input::label`)
   and `ds::dialog::Dialog` (overlay `scrim`, glass card over `blur.rs`, title/description, ✕, `.alert()`,
-  `dialog::footer`). Menus, popovers and dialogs share `ds::float` (placement, flip, shift) and `ds::motion` (curves,
+  `dialog::footer`; a question's buttons are `dialog::confirm_footer`: Cancelar takes the focus, so Enter cancels and Tab
+  reaches the action; never listen to Enter for a destructive one). Menus, popovers and dialogs share `ds::float` (placement, flip, shift) and `ds::motion` (curves,
   reduced motion, and the exit: an open surface records its layer's shapes each frame and `motion::paint_exits`, run
   once at the end of `App::ui`, replays the last picture fading out after its owner stops drawing it). Shadows and the
   focus ring: `ds::elevation`. `DECO_DS_GALLERY=components` shows them all in their states (live, plus pinned hover,

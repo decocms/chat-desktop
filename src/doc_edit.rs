@@ -1,5 +1,5 @@
 //! The doc pane's bar and editing, as the web's (web/features/documents: DocumentPanel, DocumentVersions): the
-//! doc's title, "Atual (ao vivo) ⌄" (its versions; an old one opens read-only with Restaurar), ✎ edit / Pronto,
+//! doc's title, "Ao vivo ⌄" (its versions; an old one opens read-only, with Ver na conversa and Restaurar), ✎ edit / Pronto,
 //! ⤢ expand (the doc takes the room; Esc leaves) and ⋯: in a thread Doc da sala / Doc da thread, and Decisões, the
 //! room's decision log (board.rs) drawn in the pane in place of the doc, ← back to it (the web has a Decisões pane in
 //! its top bar; Gui, Dec 2026: the log belongs with the doc).
@@ -7,10 +7,12 @@
 //! {text, epic}` 400 ms after the last key, then `doc.get` to read back what the server kept. A change from
 //! elsewhere over edits not sent yet is a conflict the person settles (the web's Yjs merges; this client can't).
 
+use crate::ds::button::{Button, Size, Variant};
 use crate::ds::float::Align;
 use crate::ds::menu::{Item, Menu};
+use crate::doc_text;
 use crate::ds::radius;
-use crate::i18n::tr;
+use crate::i18n::{english, tr};
 use crate::icons::{self, Icon};
 use crate::md::{self, semibold};
 use crate::theme::Palette;
@@ -47,6 +49,8 @@ pub struct DocEdit {
     more: bool,
     /// The old version asked for (doc.version); drawn once its answer is here.
     pub want: Option<i64>,
+    /// "Restaurar esta versão?" is on screen.
+    restoring: bool,
     /// doc.versions was asked for this doc (once the room is live).
     asked: bool,
 }
@@ -108,7 +112,7 @@ fn bar_button(
 ) -> egui::Response {
     let r = ui.interact(rect, ui.id().with(tip), Sense::click());
     if on || r.hovered() {
-        ui.painter().rect_filled(rect, radius::MD, p.accent);
+        ui.painter().rect_filled(rect, rect.height() / 2.0, p.accent);
     }
     icons::paint(
         ui.painter(),
@@ -126,10 +130,11 @@ fn bar_button(
 }
 
 /// A DS menu row (ds::menu's item look) for rows inside a scroll area, where `MenuUi::item` can't reach: 32 high,
-/// `accent` on hover with radius 10, 14/20 at 400, the current one ✓ at the right.
-fn menu_row(ui: &mut egui::Ui, label: &str, checked: bool, p: &Palette) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(200.0), crate::ds::menu::ITEM_H), Sense::click());
-    if resp.hovered() {
+/// `w` wide, `accent` on hover with radius 10, 14/20 at 400, the current one ✓ at the right.
+fn menu_row(ui: &mut egui::Ui, w: f32, label: &str, checked: bool, p: &Palette) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(w, crate::ds::menu::ITEM_H), Sense::click());
+    // the current one is lit until the pointer is over the list
+    if resp.hovered() || checked && !ui.ui_contains_pointer() {
         ui.painter().rect_filled(r, radius::LG, p.accent);
     }
     let sm = crate::ds::text::SM;
@@ -160,14 +165,42 @@ fn who(by: &Value, room: &crate::api::Room) -> String {
         .join(", ")
 }
 
-fn when(ts: f64) -> String {
+/// When a version was made: "17/12, 14:01"; English "12/17, 02:01 PM".
+fn when(ts: f64, en: bool) -> String {
     chrono::DateTime::from_timestamp_millis(ts as i64)
-        .map(|t| {
-            t.with_timezone(&chrono::Local)
-                .format("%d/%m, %H:%M")
-                .to_string()
-        })
+        .map(|t| t.with_timezone(&chrono::Local).format(if en { "%m/%d, %I:%M %p" } else { "%d/%m, %H:%M" }).to_string())
         .unwrap_or_default()
+}
+
+/// The message a version goes to ("Ver na conversa"): the doc's conversation as it was then, its newest one up to
+/// `msg_id`; with none loaded, `msg_id` itself.
+fn version_message(messages: &[(i64, Option<String>)], epic: &str, msg_id: i64) -> i64 {
+    let here = |t: &Option<String>| t.as_deref().unwrap_or("") == epic;
+    messages.iter().filter(|(id, t)| *id <= msg_id && here(t)).map(|(id, _)| *id).max().unwrap_or(msg_id)
+}
+
+/// The old version asked for, once its text is here.
+fn arrived(want: Option<i64>, v: Option<&Value>) -> Option<&Value> {
+    v.filter(|v| want.is_some() && v["id"].as_i64() == want)
+}
+
+/// The versions' row of what is on screen: 0 = the live doc, which stays, and is what the pill says, until the old
+/// version arrives.
+fn open_row(shown: Option<&Value>, versions: &[Value]) -> usize {
+    shown.and_then(|s| versions.iter().position(|v| v["id"] == s["id"])).map_or(0, |i| i + 1)
+}
+
+/// How wide the versions' rows are: the longest one, 8 before it and 32 after (the ✓).
+fn menu_width(ui: &egui::Ui, labels: &[String]) -> f32 {
+    let font = crate::ds::body(crate::ds::weight::REGULAR);
+    labels.iter().map(|l| ui.painter().layout_no_wrap(l.clone(), font.clone(), egui::Color32::WHITE).size().x).fold(0.0, f32::max).ceil() + 40.0
+}
+
+/// Where the versions' menu hangs from: the pill, or further left when the menu would pass 10 px from the window's
+/// right edge (the web's SelectContent, `collisionPadding = 10`). 4 is the menu's own padding on each side.
+fn menu_anchor(pill: egui::Rect, row_w: f32, window: egui::Rect) -> egui::Rect {
+    let x = (window.right() - 10.0 - row_w - 8.0).clamp(window.left(), pill.left().max(window.left()));
+    egui::Rect::from_min_max(pos2(x, pill.top()), pill.max)
 }
 
 impl App {
@@ -209,9 +242,8 @@ impl App {
 
     /// The old version on screen, once doc.version answered.
     fn open_version(&self) -> Option<Value> {
-        let want = self.doc.want?;
-        let v = self.room.as_ref()?.live.as_ref()?.doc_version.as_ref()?;
-        (v["id"].as_i64() == Some(want)).then(|| v.clone())
+        let v = self.room.as_ref()?.live.as_ref()?.doc_version.as_ref();
+        arrived(self.doc.want, v).cloned()
     }
 
     /// The doc bar (48 px with its rule) and the editor's bookkeeping; `server` is the doc's text as the room has it.
@@ -295,7 +327,7 @@ impl App {
                         }
                         m.separator();
                     }
-                    let d = m.item(Item::new(tr("Decisões")).icon(Icon::Check).current(self.doc.decisions));
+                    let d = m.item(Item::new(tr("Decisões")).icon(Icon::Flag).current(self.doc.decisions));
                     self.hits.insert("doc_decisions".into(), d.rect);
                     if d.clicked() {
                         self.doc.decisions = !self.doc.decisions;
@@ -313,10 +345,10 @@ impl App {
             if bar_button(ui, b, Icon::ArrowLeft, false, tr("Voltar pro doc"), p).clicked() {
                 self.doc.decisions = false;
             }
-            let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), semibold(14.0), p.muted_fg);
+            let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), semibold(14.0), p.foreground);
             job.wrap = egui::text::TextWrapping::truncate_at_width((x - b.right() - 16.0).max(40.0));
             let g = ui.fonts_mut(|f| f.layout_job(job));
-            ui.painter().galley(pos2(b.right() + 6.0, y - g.size().y / 2.0), g, p.muted_fg);
+            ui.painter().galley(pos2(b.right() + 2.0, y - g.size().y / 2.0), g, p.foreground);
             return;
         }
         // ⤢ is the side panel column's header (main.rs column_header): one expand, not two
@@ -347,52 +379,30 @@ impl App {
         let mut title_right = x;
         if !self.doc.editing && !versions.is_empty() && live {
             let n = versions.len();
-            let at = self
-                .doc
-                .want
-                .and_then(|w| versions.iter().position(|v| v["id"].as_i64() == Some(w)));
-            let label = match at {
-                Some(i) => format!(
-                    "v{} · {}",
-                    n - i,
-                    when(versions[i]["ts"].as_f64().unwrap_or(0.0))
-                ),
-                None => tr("Atual (ao vivo)").to_string(),
-            };
-            let g = ui
-                .painter()
-                .layout_no_wrap(label, FontId::proportional(14.0), p.foreground);
-            let w = (g.size().x + 36.0).min(row.width() * 0.55);
-            x -= 8.0;
-            let r = slot(&mut x, y, w);
+            let shown = self.open_version();
+            // the list says each version whole; the button only which one is open
+            let room = self.room.clone().unwrap_or_default();
+            let mut labels = vec![tr("Atual (ao vivo)").to_string()];
+            labels.extend(versions.iter().enumerate().map(|(i, v)| format!("v{} · {} · {}", n - i, when(v["ts"].as_f64().unwrap_or(0.0), english()), who(&v["by"], &room))));
+            let open = open_row(shown.as_ref(), &versions);
+            let short = if open == 0 { tr("Ao vivo").to_string() } else { format!("v{}", n + 1 - open) };
+            let g = ui.painter().layout_no_wrap(short, crate::ds::body(crate::ds::weight::MEDIUM), p.foreground);
+            // the web's SelectTrigger `filled` at `xs`: a 28 pill, 10 at its sides, 6 to the 14 chevron (its label is
+            // 12 there, 14 here: Rafael's rule, AGENTS.md "Type size")
+            let w = g.size().x + 20.0 + 6.0 + 14.0;
+            x -= 2.0;
+            let r = slot(&mut x, y, w).shrink2(vec2(0.0, 2.0));
             title_right = r.left();
-            let resp = ui
-                .interact(r, egui::Id::new("doc_versions"), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let resp = ui.interact(r, egui::Id::new("doc_versions"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             self.hits.insert("doc_versions".into(), r);
-            ui.painter().rect(
-                r,
-                8.0,
-                if resp.hovered() {
-                    p.accent
-                } else {
-                    p.background
-                },
-                Stroke::new(1.0, p.border),
-                egui::StrokeKind::Inside,
-            );
-            ui.painter().with_clip_rect(r.shrink(1.0)).galley(
-                pos2(r.left() + 10.0, y - g.size().y / 2.0),
-                g,
-                p.foreground,
-            );
-            icons::paint(
-                ui.painter(),
-                egui::Rect::from_center_size(pos2(r.right() - 16.0, y), Vec2::splat(16.0)),
-                Icon::ChevronDown,
-                16.0,
-                p.muted_fg,
-            );
+            let c = crate::ds::colors(ui.ctx());
+            ui.painter().rect_filled(r, 14.0, if resp.hovered() || self.doc.picker { c.secondary_hover } else { p.muted });
+            if resp.has_focus() && crate::ds::elevation::keyboard_focus(ui.ctx()) {
+                crate::ds::elevation::focus_ring(ui.painter(), r, 14.0, c.ring);
+            }
+            ui.painter().galley(pos2(r.left() + 10.0, y - g.size().y / 2.0), g, p.foreground);
+            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.right() - 17.0, y), Vec2::splat(14.0)), Icon::ChevronDown, 14.0, p.muted_fg);
+            let resp = if self.doc.picker { resp } else { resp.ds_tooltip_side(labels[open].as_str(), Side::Bottom, 0.0) };
             if resp.clicked() {
                 self.doc.picker = !self.doc.picker;
                 if self.doc.picker {
@@ -400,43 +410,23 @@ impl App {
                 }
             }
             if self.doc.picker {
-                let room = self.room.clone().unwrap_or_default();
-                let shown = Menu::new(egui::Id::new("doc_versions_menu"), r).align(Align::End).side(Side::Bottom, 6.0).min_width(260.0).show(ui.ctx(), |m| {
+                let row_w = menu_width(ui, &labels);
+                let shown = Menu::new(egui::Id::new("doc_versions_menu"), menu_anchor(r, row_w, ui.ctx().content_rect())).align(Align::Start).side(Side::Bottom, 4.0).min_width(0.0).show(ui.ctx(), |m| {
                     let ui = &mut *m.ui;
-                    {
-                        {
-                            if menu_row(ui, tr("Atual (ao vivo)"), self.doc.want.is_none(), p)
-                                .clicked()
-                            {
-                                (self.doc.want, self.doc.picker) = (None, false);
+                    egui::ScrollArea::vertical().max_height(352.0).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for (i, label) in labels.iter().enumerate() {
+                            let row = menu_row(ui, row_w, label, i == open, p);
+                            self.hits.insert(format!("doc_version_{i}"), row.rect);
+                            if row.clicked() {
+                                self.doc.picker = false;
+                                self.doc.want = if i == 0 { None } else { versions[i - 1]["id"].as_i64() };
+                                if let Some(id) = self.doc.want {
+                                    self.room_cmd(json!({"t": "doc.version", "id": id}));
+                                }
                             }
-                            egui::ScrollArea::vertical()
-                                .max_height(320.0)
-                                .show(ui, |ui| {
-                                    for (i, v) in versions.iter().enumerate() {
-                                        let id = v["id"].as_i64();
-                                        let label = format!(
-                                            "v{} · {} · {}",
-                                            n - i,
-                                            when(v["ts"].as_f64().unwrap_or(0.0)),
-                                            who(&v["by"], &room)
-                                        );
-                                        let row = menu_row(
-                                            ui,
-                                            &label,
-                                            self.doc.want.is_some() && self.doc.want == id,
-                                            p,
-                                        );
-                                        self.hits
-                                            .insert(format!("doc_version_{}", i + 1), row.rect);
-                                        if row.clicked() {
-                                            (self.doc.want, self.doc.picker) = (id, false);
-                                            self.room_cmd(json!({"t": "doc.version", "id": id}));
-                                        }
-                                    }
-                                });
                         }
-                    }
+                    });
                 });
                 if shown.close {
                     self.doc.picker = false;
@@ -508,15 +498,27 @@ impl App {
                 .max_height(h)
                 .auto_shrink(false)
                 .show(ui, |ui| {
+                    let dark = crate::ds::is_dark(ui.ctx());
+                    let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+                        ui.fonts_mut(|f| f.layout_job(doc_text::job(buf.as_str(), wrap, dark, false, p)))
+                    };
+                    ui.visuals_mut().text_cursor.stroke = Stroke::new(2.0, p.foreground);
                     let out = egui::TextEdit::multiline(&mut self.doc.text)
                         .id(egui::Id::new("doc_editor"))
-                        .font(FontId::monospace(14.0))
-                        .frame(Frame::NONE)
-                        .margin(Margin::same(16))
+                        .font(FontId::monospace(doc_text::SIZE))
+                        // the web's: 16 around the text, then the editor's own 4 above and 6 / 2 at a line's sides
+                        // (the padding goes in the frame: `margin()` is ignored once there is one)
+                        .frame(Frame::NONE.inner_margin(Margin { left: 22, right: 18, top: 21, bottom: 19 }))
                         .desired_width(f32::INFINITY)
-                        .desired_rows(((h - 32.0) / 18.0) as usize)
+                        .desired_rows(((h - 40.0) / doc_text::LINE) as usize)
                         .lock_focus(true)
+                        .layouter(&mut layouter)
                         .show(ui);
+                    let bold = ui.fonts_mut(|f| f.layout_job(doc_text::job(&self.doc.text, out.galley.job.wrap.max_width, dark, true, p)));
+                    ui.painter().with_clip_rect(out.text_clip_rect).galley(out.galley_pos + vec2(0.5, 0.0), bold, p.foreground);
+                    for (r, color) in doc_text::underlines(&self.doc.text, &out.galley, dark, p) {
+                        ui.painter().with_clip_rect(out.text_clip_rect).rect_filled(r.translate(out.galley_pos.to_vec2()), 0.0, color);
+                    }
                     self.hits.insert(
                         "doc_editor".into(),
                         out.response.rect.intersect(ui.clip_rect()),
@@ -552,47 +554,30 @@ impl App {
                 .position(|x| x["id"] == v["id"])
                 .unwrap_or(versions.len());
         let room = self.room.clone().unwrap_or_default();
-        let (mut restore, mut back) = (false, false);
+        let (mut restore, mut back, mut chat) = (false, false, false);
         egui::ScrollArea::vertical()
             .id_salt("doc_version")
             .auto_shrink(false)
             .show(ui, |ui| {
-                Frame::new()
-                    .inner_margin(Margin {
-                        left: 12,
-                        right: 12,
-                        top: 12,
-                        bottom: 0,
-                    })
-                    .show(ui, |ui| {
-                        let card = Frame::new()
-                            .fill(p.muted)
-                            .stroke(Stroke::new(1.0, p.border))
-                            .corner_radius(radius::CONTROL)
-                            .inner_margin(Margin::same(12))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                let head = format!(
-                                    "{} {n} · {} · {}",
-                                    tr("Versão"),
-                                    when(v["ts"].as_f64().unwrap_or(0.0)),
-                                    who(&v["by"], &room)
-                                );
-                                ui.label(
-                                    RichText::new(head).font(semibold(14.0)).color(p.foreground),
-                                );
-                                ui.add_space(6.0);
-                                ui.horizontal(|ui| {
-                                    restore = crate::panels::button(ui, tr("Restaurar"), true, p)
-                                        .clicked();
-                                    back =
-                                        crate::panels::button(ui, tr("Voltar ao atual"), false, p)
-                                            .clicked();
-                                });
-                            });
-                        self.hits
-                            .insert("doc_version_open".into(), card.response.rect);
+                Frame::new().inner_margin(Margin { left: 12, right: 12, top: 12, bottom: 0 }).show(ui, |ui| {
+                    let card = Frame::new().fill(p.muted).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::CONTROL).inner_margin(Margin::same(12)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                        let head = format!("{} {n} · {} · {}", tr("Versão"), when(v["ts"].as_f64().unwrap_or(0.0), english()), who(&v["by"], &room));
+                        ui.label(RichText::new(head).font(md::bold(14.0)).line_height(Some(20.0)).color(p.foreground));
+                        ui.horizontal_wrapped(|ui| {
+                            let mut b = |label: &str, variant: Variant, hit: &str| {
+                                let r = ui.add(Button::new(label).variant(variant).size(Size::Sm));
+                                self.hits.insert(hit.into(), r.rect);
+                                r.clicked()
+                            };
+                            chat = b(tr("Ver na conversa"), Variant::Ghost, "doc_version_chat");
+                            restore = b(tr("Restaurar"), Variant::Default, "doc_version_restore");
+                            back = b(tr("Voltar ao atual"), Variant::Ghost, "doc_version_back");
+                        });
                     });
+                    self.hits.insert("doc_version_open".into(), card.response.rect);
+                });
                 Frame::new()
                     .inner_margin(Margin {
                         left: 16,
@@ -605,11 +590,22 @@ impl App {
                         md::doc(ui, v["text"].as_str().unwrap_or(""), p);
                     });
             });
-        if restore {
-            // ponytail: no confirm dialog (the web asks); the live doc becomes a version too, nothing is lost
-            self.send_doc(v["text"].as_str().unwrap_or("").to_string(), &epic);
+        if chat {
+            let loaded: Vec<(i64, Option<String>)> = room.messages.iter().map(|m| (m.id, m.epic_id.clone())).collect();
+            let at = version_message(&loaded, &epic, v["msg_id"].as_i64().unwrap_or(0));
+            self.jump_to(at, (!epic.is_empty()).then(|| epic.clone()));
         }
-        if restore || back {
+        self.doc.restoring |= restore;
+        if self.doc.restoring {
+            let about = tr("O doc atual vira uma versão também, nada se perde.");
+            let a = crate::board::confirm(self, ui.ctx(), "doc_restore_confirm", tr("Restaurar esta versão?"), about, tr("Restaurar"), Variant::Default, false, None);
+            self.doc.restoring = !(a.yes || a.no);
+            if a.yes {
+                self.send_doc(v["text"].as_str().unwrap_or("").to_string(), &epic);
+                self.doc.want = None;
+            }
+        }
+        if back {
             self.doc.want = None;
         }
         true
@@ -689,5 +685,51 @@ mod tests {
         d.editing = false;
         d.sync("c", t0 + Duration::from_secs(2));
         assert_eq!((d.text.as_str(), d.conflict.is_none()), ("c", true));
+    }
+
+    #[test]
+    fn a_version_goes_to_its_moment_in_the_docs_own_conversation() {
+        let m = |id, t: Option<&str>| (id, t.map(String::from));
+        let all = [m(10, None), m(11, Some("e1")), m(12, None), m(20, None), m(21, Some("e1"))];
+        assert_eq!(version_message(&all, "", 15), 12, "the room's doc: its newest message by then");
+        assert_eq!(version_message(&all, "", 11), 10, "never a thread's");
+        assert_eq!(version_message(&all, "e1", 20), 11);
+        assert_eq!(version_message(&all, "", 4), 4, "not loaded: the jump looks for it");
+    }
+
+    #[test]
+    fn the_pill_says_live_until_the_old_version_arrives() {
+        let versions = [json!({"id": 7}), json!({"id": 4})];
+        let (old, other) = (json!({"id": 4, "text": "antes"}), json!({"id": 7}));
+        let row = |want, v| open_row(arrived(want, v), &versions);
+        assert_eq!(row(Some(4), None), 0, "asked for, not here yet");
+        assert_eq!(row(Some(4), Some(&other)), 0, "the one opened before");
+        assert_eq!(row(Some(4), Some(&old)), 2);
+        assert_eq!(row(None, Some(&old)), 0, "back to the live doc");
+    }
+
+    #[test]
+    fn the_versions_menu_stays_10_from_the_windows_edge() {
+        let window = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0));
+        let pill = |x: f32| egui::Rect::from_min_size(pos2(x, 60.0), vec2(90.0, 28.0));
+        assert_eq!(menu_anchor(pill(900.0), 212.0, window), pill(900.0), "there is room: under the pill");
+        let a = menu_anchor(pill(1230.0), 212.0, window);
+        assert_eq!((a.left() + 212.0 + 8.0, a.bottom()), (1430.0, 88.0));
+        assert_eq!(menu_anchor(pill(1230.0), 2000.0, window).left(), 0.0, "wider than the window");
+    }
+
+    #[test]
+    fn the_versions_menu_is_as_wide_as_its_longest_row() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let (mut one, mut two) = (0.0, 0.0);
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1440.0, 900.0))), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let long = "v1 · 17/12, 14:01 · Ana Teste".to_string();
+            one = menu_width(ui, &["Atual (ao vivo)".into()]);
+            two = menu_width(ui, &["Atual (ao vivo)".into(), long]);
+        });
+        out.textures_delta.clear();
+        assert!((100.0..160.0).contains(&one) && (200.0..240.0).contains(&two), "{one} {two}: the web's are 215");
     }
 }

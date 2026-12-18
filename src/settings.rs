@@ -487,12 +487,9 @@ impl App {
                 ui.label(RichText::new(t).size(12.0).color(p.destructive));
                 ui.add_space(8.0);
             }
-            dialog::footer(ui, |ui| {
-                let r = ui.add(Button::new(ok).variant(Variant::Destructive).enabled(!busy));
-                self.hits.insert("settings_confirm_ok".into(), r.rect);
-                yes = r.clicked() || (!busy && ui.input(|i| i.key_pressed(Key::Enter)));
-                no = ui.add(Button::new(tr("Cancelar")).variant(Variant::Outline)).clicked();
-            });
+            let a = dialog::confirm_footer(ui, &ok, Variant::Destructive, busy);
+            self.hits.insert("settings_confirm_ok".into(), a.action);
+            (yes, no) = (a.yes, a.no);
         });
         if no || modal.close && !yes {
             self.settings.confirm = None;

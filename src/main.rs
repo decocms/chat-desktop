@@ -23,6 +23,7 @@ mod composer;
 mod convo_search;
 mod digits;
 mod doc_edit;
+mod doc_text;
 mod ds;
 mod emoji;
 #[cfg(target_os = "macos")]
@@ -6865,7 +6866,7 @@ impl App {
                 self.doc_bar(ui, p, &name, epic.as_ref().map(|e| e.id.as_str()), &raw);
                 if self.doc.decisions {
                     egui::ScrollArea::vertical().id_salt("doc_decisions").auto_shrink(false).show(ui, |ui| {
-                        Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| self.decisions_pane(ui, p));
+                        Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| self.decisions_pane(ui, p));
                     });
                     return;
                 }
