@@ -13,8 +13,11 @@
 # (a person alone: "Nada encontrado nesta sala"), search-empty-long (a long term with %s {q} <b>: two lines, then …),
 # for-you-landing (a room with 3 open threads and nothing for you: it opens on Todas), for-you-3, for-you-1 and for-you-0
 # (its empty Pra você: "Nada esperando você" and the open-threads pill, or the phrase alone) and for-you-hover (the pill
-# under the pointer), team (a room's Equipe: one row per person, Online then Offline, each with their agents' marks and
-# status dots, "Conectar agent" under your row), team-hover (the tooltip of Bia's agent mark) and team-wizard (the
+# under the pointer), team (a room's Equipe: one row per person, Online then Offline, each with one chip of their
+# agents: the lead's mark, its status dot and "+N"; "Conectar agent" under your row), team-hover (Bia's chip: "Agents
+# de Bia" with one agent), team-chip (Caio's chip: his working Claude leads, then three compact rows), team-chip-mine
+# (your chip: your five agents with "Uso", the pace tick and projection, and the 5h / Semana mini bars), team-remove
+# (Bia's row on hover: the remove icon and its tooltip "Remover da sala") and team-wizard (the
 # "Conectar agent" dialog: on your computer, in the cloud, in an open session),
 # thread-menu (a thread row's menu with "Deletar thread"), thread-title-hover (the open thread's title under the pointer:
 # accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread deletada · Desfazer" after deleting a row; nothing is sent: a probe's steps), invite (its access card's "Convidar pessoas":
@@ -64,7 +67,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,brief,brief-proofs,brief-remind,brief-triage,brief-end,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-hover,team-you-hover,team-mine,team-wizard,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit,app-share-private,app-share-public,chat-channel,chat-channel-reactions,broadcast-dm,broadcast-thread,broadcast-done,broadcast-inbox}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,brief,brief-proofs,brief-remind,brief-triage,brief-end,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-hover,team-chip,team-chip-mine,team-remove,team-you-hover,team-mine,team-wizard,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit,app-share-private,app-share-public,chat-channel,chat-channel-reactions,broadcast-dm,broadcast-thread,broadcast-done,broadcast-inbox}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 BUDGET=${SHOTS_BUDGET:-$([ "${GITHUB_ACTIONS:-}" = true ] && echo 780 || echo 0)}
@@ -188,6 +191,12 @@ for theme in $THEMES; do
       team) shot team "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60 ;;
       team-hover) shot team-hover "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,hover:team_mark_bia@example.test_0,wait:30 ;;
+      team-chip) shot team-chip "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,hover:team_chip_caio@example.test,wait:30 ;;
+      team-chip-mine) shot team-chip-mine "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,hover:team_chip_ana@example.test,wait:30 ;;
+      team-remove) shot team-remove "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,hover:team_chip_bia@example.test,wait:10,hover:team_remove_bia@example.test,wait:60 ;;
       team-you-hover) shot team-you-hover "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,hover:team_you,wait:30 ;;
       team-mine) shot team-mine "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps \
