@@ -201,8 +201,7 @@ pub fn client_id() -> String {
     hex_id(16)
 }
 
-/// The app a person's `msg` says it was sent from (`sent_via`, decocms/chat shared/commands.ts): the server keeps it
-/// on the message only when the author turned on "Mostrar de onde envio minhas mensagens" (the web's settings).
+/// The app a person's `msg` says it was sent from (`sent_via`, decocms/chat shared/commands.ts).
 pub const SENT_VIA: &str = if cfg!(target_os = "macos") {
     "mac"
 } else if cfg!(target_os = "windows") {

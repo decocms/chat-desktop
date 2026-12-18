@@ -12,19 +12,20 @@
 //!   room's icon in the corner, a room's row its icon. DMs the same pattern: one list of the DM rows by time, "Você"
 //!   among them (`dm_tab`, DmNav without its header). A DM opened while the Inbox is known keeps the same sidebar.
 //! - no Equipe (a room of one person); the top bar says "Inbox · Só você e seus agents veem".
-//! - the doc "Hoje" opens beside the chat with "Uso da semana" (your plans' week: bars, the pace as quiet text, red
-//!   only when the week runs out first) and "Precisa de você" (what waits for you in your other rooms, from /api/me's
-//!   waits, by what you do: Responder, Aprovar, Revisar, Decidir) over the doc your agent keeps.
+//! - chat's summary of the day in the chat (brief.rs, decocms/chat#1355): what needs you, what looks done, what is
+//!   stuck, and its triage. The doc "Hoje" opens beside the chat with "Uso da semana" (your plans' week: bars, the pace
+//!   as quiet text, red only when the week runs out first) over the doc your agent keeps; no "Precisa de você" there
+//!   and no agent hint (the summary needs no agent).
 //! - the "Seu agent" box over your name opens "Seus agents": Agents (the app's own list, agents.rs `picker_body`, with
 //!   each agent's logo and switch, then "Ligar como @nome" for an agent installed on an open computer that never
 //!   joined) and "Uso e ritmo" (one card per plan: the week, the mark of what the pace would have used by now, what is
 //!   left at the week's end, the 5-hour window).
 //!
-//! The pure parts (`waits_by_action`, `usage_pace`, `usage_lines`, `pace_text`, `ligar`, `conversas`) port the web's
+//! The pure parts (`usage_pace`, `usage_lines`, `pace_text`, `ligar`, `conversas`) port the web's
 //! smart-inbox/groups.ts, shared/usagePace.ts, smart-inbox/usage.ts and agents.ts, and are unit-tested here.
 //! `DECO_SMART=1|dms|agents|usage` opens it on launch (screenshots: scripts/screenshots.sh `smart*`).
 
-use crate::api::{RoomRef, Wait};
+use crate::api::RoomRef;
 use crate::ds::radius;
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
@@ -42,65 +43,9 @@ pub fn is_id(id: &str) -> bool {
     id.len() == 22 && id.starts_with("si") && id[2..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// What you do about a wait (groups.ts ACTIONS), in the approved mock's order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    /// m/r/u: asks, answers to what you asked, unread conversations.
-    Reply,
-    /// a/b: your agent asks.
-    Approve,
-    /// t: a task in review.
-    Review,
-    /// e: a thread ready to close or that stood still.
-    Decide,
-}
-
-const ACTIONS: [Action; 4] = [Action::Reply, Action::Approve, Action::Review, Action::Decide];
-
-impl Action {
-    pub fn label(self) -> &'static str {
-        match self {
-            Action::Reply => tr("Responder"),
-            Action::Approve => tr("Aprovar"),
-            Action::Review => tr("Revisar"),
-            Action::Decide => tr("Decidir"),
-        }
-    }
-
-    fn has(self, w: &Wait) -> bool {
-        let r = w.r#ref.as_str();
-        match self {
-            Action::Reply => r.starts_with(['m', 'r', 'u']),
-            Action::Approve => r.starts_with(['a', 'b']),
-            Action::Review => r.starts_with('t'),
-            Action::Decide => r.starts_with('e'),
-        }
-    }
-}
-
-/// groups.ts waitsByAction, flattened: what waits for you in your other rooms, by what you do about it, the newest
-/// first inside each kind. A thread wait only when it is for you now (ready to close, or stood still); an unread
-/// conversation that already has a wait is listed once, under that wait.
-pub fn waits_by_action(waits: &[Wait]) -> Vec<(Action, &Wait)> {
-    let here: Vec<&Wait> = waits
-        .iter()
-        .filter(|w| !is_id(&w.book_id) && (!w.r#ref.starts_with('e') || crate::inbox::thread_wait(w).is_some_and(|t| t.ready || t.stale)))
-        .collect();
-    let asked: HashSet<(&str, &str)> = here.iter().filter(|w| !w.r#ref.starts_with('u')).map(|w| (w.book_id.as_str(), w.thread.as_str())).collect();
-    let mut out = Vec::new();
-    for a in ACTIONS {
-        let mut group: Vec<&Wait> = here.iter().copied().filter(|w| a.has(w) && !(w.r#ref.starts_with('u') && asked.contains(&(w.book_id.as_str(), w.thread.as_str())))).collect();
-        group.sort_by(|x, y| y.ts.cmp(&x.ts));
-        out.extend(group.into_iter().map(|w| (a, w)));
-    }
-    out
-}
-
 pub const WEEK_MS: f64 = 7.0 * 24.0 * 3_600_000.0;
 /// Before this part of the week has passed a projection says too little (usagePace.ts EARLY).
 const EARLY: f64 = 0.03;
-/// Older than a day: its word shows in red (WaitsForYou LATE_MS).
-const LATE_MS: i64 = 86_400_000;
 
 /// shared/usagePace.ts UsagePace: % of the week used, what the same pace would have used by now, what is left at the
 /// week's end at this pace (0 when it runs out first), when it runs out (before the reset), the reset, the 5-hour window.
@@ -403,29 +348,6 @@ fn row_fit(row: f32, text: f32, end: f32, gap: f32) -> RowFit {
     if text + gap + end <= row { RowFit::Inline } else { RowFit::Stacked }
 }
 
-/// A card's text and its action button: one row with the button on the right when both fit, else the text wraps and
-/// the button goes under it, on the left (`row_fit`). Answers the button's response.
-fn text_and_button(ui: &mut egui::Ui, text: egui::RichText, button: crate::ds::button::Button) -> egui::Response {
-    let row = ui.available_width();
-    let gap = ui.spacing().item_spacing.x;
-    let one_line = egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
-    let end = button.measure(ui);
-    match row_fit(row, one_line, end.x, gap) {
-        RowFit::Inline => {
-            ui.horizontal(|ui| {
-                ui.add(egui::Label::new(text).extend());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.add(button)).inner
-            })
-            .inner
-        }
-        RowFit::Stacked => {
-            ui.add(egui::Label::new(text).wrap());
-            ui.add_space(8.0);
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| ui.add(button)).inner
-        }
-    }
-}
-
 impl App {
     /// The Inbox is the open room.
     pub(crate) fn in_smart(&self) -> bool {
@@ -700,28 +622,14 @@ impl App {
         }
     }
 
-    /// The doc "Hoje"'s top (approved mock v5, item 5): the daily review's hint without an agent, "Uso da semana",
-    /// then "Precisa de você"; the doc your agent keeps follows.
+    /// The doc "Hoje"'s top (approved mock v5, item 5): "Uso da semana"; the doc your agent keeps follows. No "Precisa
+    /// de você" and no agent hint here (decocms/chat#1355, Pamela "Tira os repetidos"): chat's summary in the chat has
+    /// what needs you (brief.rs) and needs no agent; the "Seu agent" box at the sidebar's foot connects one.
     pub(crate) fn smart_today(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let w = ui.available_width();
         let data = self.room_id.as_ref().and_then(|r| self.nav.agents.as_ref().filter(|(x, _)| x == r)).map(|(_, v)| v.clone());
         let en = crate::i18n::english();
         let now = crate::live_ui::now_ms();
-        // no agent of yours on here: nothing wakes for the day's review (SmartReviewHint)
-        if let Some(v) = &data
-            && !crate::agents::yours(v).iter().any(|a| a["on"] == true)
-        {
-            card_frame(p).show(ui, |ui| {
-                ui.set_width(w - 26.0);
-                let text = egui::RichText::new(tr("Ligue um agent para receber a revisão do dia")).color(p.foreground);
-                let b = text_and_button(ui, text, crate::ds::button::Button::new(tr("Ligar agent")).size(crate::ds::button::Size::Sm));
-                self.hits.insert("smart_review_hint_button".into(), b.rect);
-                if b.clicked() {
-                    self.smart.modal = Some(Tab::Agents);
-                }
-            });
-            ui.add_space(12.0);
-        }
         // Uso da semana: one line per plan; a click opens "Seus agents" on Uso e ritmo
         let lines = data.as_ref().map(|v| usage_lines(v, now)).unwrap_or_default();
         let renews = lines.iter().find_map(|l| l.pace.as_ref().map(|p| p.resets_at).filter(|r| *r > 0));
@@ -773,51 +681,6 @@ impl App {
             self.smart.modal = Some(Tab::Usage);
         }
         ui.add_space(16.0);
-        // Precisa de você (WaitsForYou): one line per item, the most urgent kind first
-        ui.label(egui::RichText::new(tr("Precisa de você")).font(crate::ds::body(crate::ds::weight::SEMIBOLD)).color(p.foreground));
-        ui.add_space(8.0);
-        let waits = self.waits.clone();
-        let items = waits_by_action(&waits);
-        if items.is_empty() {
-            ui.label(egui::RichText::new(tr("Nada espera você agora.")).color(p.muted_fg));
-        } else {
-            let row_h = 40.0;
-            let (list, _) = ui.allocate_exact_size(vec2(w, row_h * items.len() as f32), Sense::hover());
-            ui.painter().rect_filled(list, radius::SURFACE, p.card);
-            let mut open = None;
-            for (i, (a, wt)) in items.iter().enumerate() {
-                let r = Rect::from_min_size(pos2(list.left(), list.top() + i as f32 * row_h), vec2(w, row_h));
-                let resp = ui.interact(r, egui::Id::new(("smart_wait", &wt.book_id, &wt.r#ref)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                if resp.hovered() {
-                    ui.painter().rect_filled(r.shrink(1.0), radius::SURFACE, theme::mix(p.card, p.accent, 0.4));
-                }
-                if i > 0 {
-                    ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
-                }
-                let icon = self.rooms.iter().find(|x| x.room_id == wt.book_id).and_then(|x| x.icon);
-                let tile = Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), Vec2::splat(20.0));
-                crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, &wt.room, radius::SM, icon.map(|v| (wt.book_id.as_str(), v)));
-                let late = now - wt.ts > LATE_MS;
-                let word = a.label().to_lowercase();
-                let wg = ui.painter().layout_no_wrap(word, crate::ds::meta(), if late { p.destructive } else { p.muted_fg });
-                let wx = r.right() - 12.0 - wg.size().x;
-                ui.painter().galley(pos2(wx, r.center().y - wg.size().y / 2.0), wg, p.muted_fg);
-                let title = wt.topic.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| wt.room.clone());
-                let mut job = egui::text::LayoutJob::simple_singleline(title, crate::ds::body(crate::ds::weight::REGULAR), p.foreground);
-                job.wrap = egui::text::TextWrapping::truncate_at_width(wx - 8.0 - (tile.right() + 10.0));
-                let g = ui.painter().layout_job(job);
-                ui.painter().galley(pos2(tile.right() + 10.0, r.center().y - g.size().y / 2.0), g, p.foreground);
-                self.hits.insert(format!("smart_wait_{i}"), r);
-                if resp.clicked() {
-                    open = Some((wt.book_id.clone(), if wt.thread.is_empty() { "main".to_string() } else { wt.thread.clone() }));
-                }
-            }
-            ui.painter().rect_stroke(list, radius::SURFACE, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-            if let Some((room, thread)) = open {
-                self.open_room_at(&room, &thread);
-            }
-        }
-        ui.add_space(20.0);
     }
 
     /// "Seus agents" (web SmartAgents): Agents | Uso e ritmo. Drawn over the window while open (panels.rs overlays).
@@ -976,10 +839,6 @@ impl App {
 mod tests {
     use super::*;
 
-    fn wait(book: &str, r: &str, thread: &str, ts: i64, text: &str, author: &str) -> Wait {
-        Wait { book_id: book.into(), r#ref: r.into(), thread: thread.into(), ts, text: text.into(), author: author.into(), room: "Sala".into(), ..Default::default() }
-    }
-
     /// Cecilia (Dec 2026): in a narrow window "Ligar agent" was drawn over "Ligue um agent para receber a revisão do
     /// dia". The button stays on the text's row only when both fit; else it goes under the text.
     #[test]
@@ -993,33 +852,6 @@ mod tests {
         // the gap counts
         assert_eq!(row_fit(430.0, 330.0, 100.0, 0.0), RowFit::Inline);
         assert_eq!(row_fit(430.0, 330.0, 100.0, 8.0), RowFit::Stacked);
-    }
-
-    /// The helper lays it out that way: with a narrow card the button's left edge is the text's and it sits below it;
-    /// in a wide one it is on the same row, at the right edge.
-    #[test]
-    fn text_and_button_stacks_in_a_narrow_card_and_not_in_a_wide_one() {
-        let lay = |width: f32| {
-            let ctx = egui::Context::default();
-            crate::install_fonts(&ctx);
-            let mut out = (Rect::NOTHING, Rect::NOTHING);
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 600.0))), ..Default::default() };
-            let mut frame = ctx.run_ui(input, |ui| {
-                let (left, top) = (ui.cursor().left(), ui.cursor().top());
-                let b = text_and_button(ui, egui::RichText::new("Ligue um agent para receber a revisão do dia"), crate::ds::button::Button::new("Ligar agent").size(crate::ds::button::Size::Sm));
-                out = (Rect::from_min_max(pos2(left, top), pos2(width, b.rect.top())), b.rect.translate(vec2(-left, -top)));
-            });
-            frame.textures_delta.clear();
-            out
-        };
-        let (above, b) = lay(260.0);
-        assert!(b.left().abs() <= 0.5, "narrow: the button on the left, {b:?}");
-        assert!(above.height() > 30.0, "narrow: the button under the wrapped text, {above:?} {b:?}");
-        assert!(b.right() <= 260.0);
-        let (above, b) = lay(900.0);
-        assert!((b.right() - (900.0 - above.left())).abs() <= 0.5 + above.left(), "wide: the button at the right edge, {b:?}");
-        assert!(b.left() > 400.0, "wide: right of the text, {b:?}");
-        assert!(b.top() < 8.0, "wide: on the text's row, {b:?}");
     }
 
     #[test]
@@ -1098,37 +930,6 @@ mod tests {
             crate::filter_chip(ui, pos2(12.0, 11.0), 30.0, tr("Pra você"), true, egui::Id::new("room_chip"), p);
         });
         assert_eq!(room[0], pills[0]);
-    }
-
-    /// groups.ts: by kind in the mock's order, newest first; the Inbox's own waits out; a thread wait only when it is
-    /// for you now; an unread conversation that already has a wait listed once.
-    #[test]
-    fn waits_grouped_by_action() {
-        let w = vec![
-            wait("r1", "u1", "e1", 10, "", "bia"),
-            wait("r1", "m5", "e1", 20, "", "bia"),
-            wait("r2", "a7", "main", 30, "", "me"),
-            wait("r2", "t3", "e2", 40, "", "me"),
-            wait("r3", "ee4", "e4", 50, "review|3/3", ""),
-            wait("r3", "ee5", "e5", 60, "doing|1/3", ""),
-            wait("r3", "ee6", "e6", 70, "todo|0/1", "ai"),
-            wait("r4", "u9", "e9", 80, "", "bia"),
-            wait("r4", "m6", "e8", 15, "", "bia"),
-            wait("si0123456789abcdef0123", "m1", "main", 90, "", "bia"),
-        ];
-        let got: Vec<(Action, &str)> = waits_by_action(&w).into_iter().map(|(a, w)| (a, w.r#ref.as_str())).collect();
-        assert_eq!(
-            got,
-            vec![
-                (Action::Reply, "u9"),
-                (Action::Reply, "m5"),
-                (Action::Reply, "m6"),
-                (Action::Approve, "a7"),
-                (Action::Review, "t3"),
-                (Action::Decide, "ee6"),
-                (Action::Decide, "ee4"),
-            ]
-        );
     }
 
     /// usagePace.ts: the week, the pace's mark, what is left, when it runs out; nothing past the reset or too early.

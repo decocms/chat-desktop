@@ -7,13 +7,15 @@
 # States: room (a room: rail with badges, chat, doc), agents (a room where an agent of each kind posts, with a code block), cards (agent cards, links, buttons and choices), inbox (the home's
 # Inbox, on Pendentes), inbox-filter (its filter open), inbox-done (on Concluídas), pins (the star under the cube, its folder open with the starred rooms, the first one's hover list open), pins-closed (the folder closed: only the star), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel),
 # settings (Configurações, your row's page), smart (the new Inbox the cube opens: Conversas, the doc Hoje), smart-dms (its
-# DMs tab), smart-hint and smart-hint-narrow (Hoje with no agent of yours on: the daily review's hint and its "Ligar
-# agent" over "Uso da semana", at DECO_SIZE and in a 1100 px window, where the doc pane is too narrow for the hint and its button on one row), smart-agents and smart-usage ("Seus agents" on Agents / Uso e ritmo), search-empty (a room's search that
+# DMs tab), brief, brief-proofs, brief-remind, brief-triage and brief-end (chat's summary of the day in the Inbox, with no
+# agent of yours on: its groups, the proofs open, Lembrar's confirm, the triage with two receipts and Desfazer, its end), smart-agents and smart-usage ("Seus agents" on Agents / Uso e ritmo), search-empty (a room's search that
 # finds nothing: "Nada encontrado para “boleto”"), search-empty-person (the same words and a person), search-empty-only-person
 # (a person alone: "Nada encontrado nesta sala"), search-empty-long (a long term with %s {q} <b>: two lines, then …),
 # for-you-landing (a room with 3 open threads and nothing for you: it opens on Todas), for-you-3, for-you-1 and for-you-0
 # (its empty Pra você: "Nada esperando você" and the open-threads pill, or the phrase alone) and for-you-hover (the pill
-# under the pointer), team (a room's Equipe: each person's name with the email under it),
+# under the pointer), team (a room's Equipe: one row per person, Online then Offline, each with their agents' marks and
+# status dots, "Conectar agent" under your row), team-hover (the tooltip of Bia's agent mark) and team-wizard (the
+# "Conectar agent" dialog: on your computer, in the cloud, in an open session),
 # thread-menu (a thread row's menu with "Deletar thread"), thread-title-hover (the open thread's title under the pointer:
 # accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread deletada · Desfazer" after deleting a row; nothing is sent: a probe's steps), invite (its access card's "Convidar pessoas":
 # the invite dialog, empty, with an invite that waits), invite-chips (an email as a chip, "d" typed: the suggestions)
@@ -22,7 +24,7 @@
 # a URL: "Aprovar sempre para <host>" and the input as fields), ask-many and ask-review (three at once: the tabs, Revisar),
 # ask-other ("Outra coisa…": the composer, its pill and that the text counts as Negar), ask-refused (the rule refused:
 # nothing approved), ask-card (a ⏸ message's own buttons, and someone else's), ask-done (how answered ones read),
-# ask-rules (your "Aprovar sempre" rules in Equipe), ask-inbox (the same request, opened from the home's Inbox),
+# ask-rules (your "Aprovar sempre" rules in Equipe's "Seus agents"), ask-inbox (the same request, opened from the home's Inbox),
 # palette-recents (⌘K with nothing typed: Recentes, then Salas), palette-link and palette-link-other-room (a link pasted
 # there: a thread of a room of Ana's, a message of a room she isn't in) and digits-hover (a room's row under the pointer:
 # ⌘5 on its face and in its tooltip),
@@ -59,14 +61,19 @@
 # The side panel (web #1370): panel-card (closed: the card), panel-tabs (open on its tabs), panel-launcher (◫ with no
 # tab: the colored launcher), panel-last-tab (the last tab closed: the launcher), panel-crowded (every pane a tab);
 # dm and dm-files (a DM's card, and its panel).
+# Every state light first, then every state dark, each pass with mocks of its own. SHOTS_BUDGET (seconds; 780 on GitHub
+# Actions, whose step stops the script at 900; none by default) skips the prints left once it is spent, so the dark
+# pass is cut short rather than the whole run timing out (main's Linux build did, Dec 18, at ~190 prints).
 # Exits 1 when a state gave no PNG or a blank one.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,actions-reactions,actions-chip-picker,actions-menu,actions-menu-agent,actions-reply,actions-poll,actions-poll-voters,actions-choices,actions-edit,actions-edit-failed,actions-delete-failed,actions-keyboard,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit,rich-text,receipts,media,card-form,card-select,card-table-full,card-numbers}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,brief,brief-proofs,brief-remind,brief-triage,brief-end,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-hover,team-you-hover,team-mine,team-wizard,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,actions-reactions,actions-chip-picker,actions-menu,actions-menu-agent,actions-reply,actions-poll,actions-poll-voters,actions-choices,actions-edit,actions-edit-failed,actions-delete-failed,actions-keyboard,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit,rich-text,receipts,media,card-form,card-select,card-table-full,card-numbers}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
+BUDGET=${SHOTS_BUDGET:-$([ "${GITHUB_ACTIONS:-}" = true ] && echo 780 || echo 0)}
+skipped=0
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
 WORK=$(mktemp -d)
 MOCKS=()
@@ -74,7 +81,7 @@ trap 'for p in "${MOCKS[@]}"; do kill "$p" 2>/dev/null; done; rm -rf "$WORK"' EX
 
 # One mock per mode, started on first use (in this shell, not a $(…): its stdout would hold that open); sets ORIGIN.
 mock() {
-  local mode=$1 dir=$WORK/mock-$1
+  local mode=$1 dir=$WORK/mock-$1-${PASS:-}
   if [ ! -s "$dir/port" ]; then
     mkdir -p "$dir"
     python3 -I "$ROOT/bench/session-mock.py" "$dir/port" "$dir/mock.log" "$mode" > "$dir/mock.out" 2>&1 &
@@ -91,6 +98,9 @@ made=()
 shot() {
   local state=$1 theme=$2 mode=$3; shift 3
   local name=$state-$theme d=$WORK/$state-$theme png=$OUT/$state-$theme.png
+  if [ "$BUDGET" -gt 0 ] && [ $SECONDS -ge "$BUDGET" ]; then
+    echo "skip $name: the ${BUDGET}s budget is spent"; skipped=$((skipped + 1)); return
+  fi
   mkdir -p "$d/home" "$d/vb"; rm -f "$png"
   local origin=http://127.0.0.1:9
   if [ "$mode" != - ]; then
@@ -123,8 +133,9 @@ shot() {
   made+=("$png")
 }
 
-for state in ${ONLY//,/ }; do
-  for theme in $THEMES; do
+for theme in $THEMES; do
+  PASS=$theme
+  for state in ${ONLY//,/ }; do
     case $state in
       room) shot room "$theme" rail DECO_ROOM=room-expiry ;;
       agents) shot agents "$theme" agents DECO_ROOM=r-agents ;;
@@ -147,8 +158,9 @@ for state in ${ONLY//,/ }; do
       settings) shot settings "$theme" inbox DECO_HOME=1 DECO_SETTINGS=1 ;;
       smart) shot smart "$theme" smart DECO_SMART=1 ;;
       smart-dms) shot smart-dms "$theme" smart DECO_SMART=dms ;;
-      smart-hint) shot smart-hint "$theme" smart-off DECO_SMART=1 ;;
-      smart-hint-narrow) shot smart-hint-narrow "$theme" smart-off DECO_SMART=1 DECO_SIZE=${NARROW_SIZE:-1100x860} ;;
+      # chat's summary of the day in the Inbox (src/brief.rs), and its states (DECO_BRIEF)
+      brief) shot brief "$theme" smart-off DECO_SMART=1 ;;
+      brief-proofs|brief-remind|brief-triage|brief-end) shot "$state" "$theme" smart-off DECO_SMART=1 DECO_BRIEF=${state#brief-} ;;
       smart-agents) shot smart-agents "$theme" smart DECO_SMART=agents ;;
       smart-usage) shot smart-usage "$theme" smart DECO_SMART=usage ;;
       # the room Produto's search (its sidebar field, the Search pane beside the chat); Fabi never wrote there
@@ -167,7 +179,15 @@ for state in ${ONLY//,/ }; do
         DECO_PROBE_STEPS=wait:90,tap:filter_you,wait:30 ;;
       for-you-hover) shot for-you-hover "$theme" foryou DECO_ROOM=r-foryou-3 DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:filter_you,wait:30,hover:for_you_open_threads,wait:30 ;;
-      team) shot team "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60 ;;
+      team) shot team "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60 ;;
+      team-hover) shot team-hover "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,hover:team_mark_bia@example.test_0,wait:30 ;;
+      team-you-hover) shot team-you-hover "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,hover:team_you,wait:30 ;;
+      team-mine) shot team-mine "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:team_you,wait:30 ;;
+      team-wizard) shot team-wizard "$theme" team DECO_ROOM=r-produto DECO_ADD_AGENT=1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60 ;;
       # the room Produto with threads (session-mock.py `threads`), the thread "Corrigir login no Android" open; the
       # menu on "Revisar contrato de API", which Ana may delete (its can_kill)
       thread-menu) shot thread-menu "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
@@ -228,7 +248,7 @@ for state in ${ONLY//,/ }; do
       ask-inbox) shot ask-inbox "$theme" asks DECO_HOME=1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:home_card_0,wait:120 ;;
       ask-card) shot ask-card "$theme" asks DECO_ROOM=r-ask-card DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
       ask-done) shot ask-done "$theme" asks DECO_ROOM=r-ask-done DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
-      ask-rules) shot ask-rules "$theme" asks DECO_ROOM=r-ask-rules DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:people_button,wait:90 ;;
+      ask-rules) shot ask-rules "$theme" asks DECO_ROOM=r-ask-rules DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:people_button,wait:90,tap:team_you,wait:30 ;;
       # ⌘K with nothing typed after three places (a room, its thread, another room), and with a link pasted: to a thread
       # of a room of Ana's, to a message of a room she isn't in
       palette-recents) shot palette-recents "$theme" busca DECO_ROOM=aurora000001 DECO_PROBE=steps \
@@ -312,11 +332,29 @@ for state in ${ONLY//,/ }; do
   done
 done
 
+[ $skipped -gt 0 ] && echo "$skipped prints skipped (SHOTS_BUDGET=$BUDGET s; run the rest locally)"
+
 # one sheet with every print, labelled (the PR comment links it)
 if [ ${#made[@]} -gt 0 ] && { command -v montage > /dev/null || command -v magick > /dev/null; }; then
   m=$(command -v magick > /dev/null && echo "magick montage" || echo montage)
   font=(); f=$(fc-match -f '%{file}' sans 2>/dev/null) && [ -f "$f" ] && font=(-font "$f")
-  $m "${made[@]}" -set label '%t' "${font[@]}" -pointsize 18 -depth 8 -geometry 800x506+12+12 -tile 2x -background '#e5e5e5' "$OUT/screenshots.png" \
-    && echo "sheet $OUT/screenshots.png"
+  # ImageMagick's policy caps a picture at 16K pixels a side (Ubuntu's: "width or height exceeds limit"): two columns of
+  # 800 while they fit, else smaller prints in a roughly square sheet
+  n=${#made[@]} geo=800x506 cols=2 pts=18
+  if [ $(( (n + 1) / 2 * 560 )) -gt 15000 ]; then
+    geo=400x253 pts=12 cols=2
+    while [ $(( (n + cols - 1) / cols * 290 )) -gt $(( cols * 424 )) ]; do cols=$((cols + 1)); done
+  fi
+  # each print shrunk on its own first: montage holds every input in memory, and the policy's cache is small
+  # ("cache resources exhausted" with ~140 full-size prints)
+  conv=$(command -v magick > /dev/null && echo magick || echo convert)
+  thumbs=()
+  mkdir -p "$WORK/thumbs"
+  for f in "${made[@]}"; do
+    t=$WORK/thumbs/$(basename "$f")
+    $conv "$f" -resize "$geo" -depth 8 "$t" && thumbs+=("$t")
+  done
+  $m "${thumbs[@]}" -set label '%t' "${font[@]}" -pointsize $pts -depth 8 -geometry $geo+12+12 -tile ${cols}x -background '#e5e5e5' "$OUT/screenshots.png" \
+    && echo "sheet $OUT/screenshots.png ($n prints, $cols columns)"
 fi
 exit $fail
