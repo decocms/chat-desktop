@@ -191,6 +191,8 @@ pub struct Button {
     backdrop: Option<Color32>,
     /// No longer a button (an answered question): no click, no hover, no pointer; not dimmed as disabled.
     passive: bool,
+    /// An icon-only button's glyph (a call site's `<Icon size={18}>`); `ICON` by default.
+    glyph: f32,
 }
 
 impl Button {
@@ -217,6 +219,7 @@ impl Button {
             id: None,
             backdrop: None,
             passive: false,
+            glyph: ICON,
         }
     }
 
@@ -305,6 +308,12 @@ impl Button {
     pub fn hover(mut self, fill: Color32, color: Color32) -> Self {
         self.hover_fill = Some(fill);
         self.hover_color = Some(color);
+        self
+    }
+
+    /// An icon-only button's glyph size (the web's `<Icon size={18}>` inside an IconButton).
+    pub fn glyph(mut self, size: f32) -> Self {
+        self.glyph = size;
         self
     }
 
@@ -434,7 +443,7 @@ impl Button {
         }
         if self.icon_only || self.size.is_icon() {
             if let Some(i) = self.icon {
-                icons::paint(&painter, Rect::from_center_size(r.center(), Vec2::splat(ICON)), i, ICON, fg);
+                icons::paint(&painter, Rect::from_center_size(r.center(), Vec2::splat(self.glyph)), i, self.glyph, fg);
             }
         } else {
             let g = label_galley;

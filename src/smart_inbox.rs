@@ -624,6 +624,12 @@ impl App {
                 ui.ctx().request_repaint();
             }
         }
+        // searching the Inbox: its results in place of the list (web InboxList `searching`)
+        if self.inbox_search
+            && let Some(inbox) = self.inbox_search_room()
+        {
+            return self.inbox_search_results(&mut lui, list, &inbox, p);
+        }
         if self.smart.dms {
             return self.dm_nav_in(&mut lui, list, current.as_deref(), false, p);
         }
@@ -652,18 +658,28 @@ impl App {
         }
     }
 
-    /// The open field over the sidebar's bar (`head`): its words search the open conversation (the Inbox's own room in
-    /// the Inbox) in the Search pane beside the chat, as a room's (convo_search.rs); closing it gives the column back.
+    /// The open field over the sidebar's bar (`head`): its words search the open DM or group in the Search pane beside
+    /// the chat, as a room's (convo_search.rs); anywhere else (the Inbox, a thread it opened) they search the Inbox
+    /// room, with the results in the sidebar (`inbox_search_results`, web #1429). Closing it gives the column back.
     pub(crate) fn sidebar_search_open(&mut self, ui: &mut egui::Ui, area: Rect, head: Rect, p: &Palette) {
         let field = Rect::from_min_max(pos2(area.left() + 12.0, head.center().y - 18.0), pos2(area.right() - 12.0, head.center().y + 18.0));
         self.inbox_search = self.sidebar_search_field(ui, field, p);
-        let room = self.room_id.clone().unwrap_or_default();
+        let inbox = self.inbox_search_room();
+        let pane = inbox.is_none();
+        let room = inbox.or_else(|| self.room_id.clone()).unwrap_or_default();
         let f = self.csearch.of(&room);
         let next = if self.inbox_search { crate::convo_search::Filter { text: self.inbox_query.clone(), person: f.person.clone() } } else { Default::default() };
         if next != f && !room.is_empty() {
-            self.convo_search_set(next);
+            self.convo_search_set_in(&room, next, pane);
         }
         self.convo_search_frame(ui.ctx());
+    }
+
+    /// The room the sidebar's 🔍 searches when it is the Inbox's (web AppShell `smartSearchRoom`): the Inbox room,
+    /// even beside a thread of another room it opened; None in a DM or group (that conversation is searched).
+    pub(crate) fn inbox_search_room(&self) -> Option<String> {
+        let convo = self.room_id.as_deref().is_some_and(|id| self.is_conversation(id));
+        if convo { None } else { self.smart.id.clone().or_else(|| self.room_id.clone().filter(|id| is_id(id))) }
     }
 
     fn conversas_list(&mut self, ui: &mut egui::Ui, list: Rect, p: &Palette) {
