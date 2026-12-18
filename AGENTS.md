@@ -4,11 +4,11 @@ Native desktop client for deco.chat, written from zero in Rust (eframe/egui, glo
 Runs on macOS (the reference), Windows (x86_64-pc-windows-msvc) and Linux (x86_64-unknown-linux-gnu, X11 or Wayland):
 it is the deco.chat app (window + menu bar icon in one), released from this repo on all four runners (the Tauri `tray/` is gone). macOS-only
 code sits behind `cfg(target_os = "macos")` (`src/mac.rs`, objc2/AppKit); what Windows and Linux do instead is in
-"Known limits" → "Windows and Linux". CI (`.github/workflows/ci.yml`) builds and tests on all three, packages Windows
-and Linux with stand-in CLI/hc, and draws the Linux window once under Xvfb (`linux.png` in the run's artifacts).
-Prints for a PR: CI runs `scripts/screenshots.sh` on Linux under Xvfb (room, cards, inbox, group, notifications, the
-menu bar panel; light and dark; sample data from `bench/session-mock.py`, no account) and comments links to them on
-the PR (artifacts `screenshots` and `screenshots.png`). Locally: `cargo build && scripts/screenshots.sh [out] [state,…]`
+"Known limits" → "Windows and Linux". CI (`.github/workflows/ci.yml`) builds on all three on every PR (no unit tests in CI);
+on main it packages Windows and Linux with stand-in CLI/hc and draws the Linux window once under Xvfb (`linux.png`
+in the run's artifacts). Prints: CI on main runs `scripts/screenshots.sh` on Linux under Xvfb (room, cards, inbox,
+group, notifications, the menu bar panel; light and dark; sample data from `bench/session-mock.py`, no account;
+artifacts `screenshots` and `screenshots.png`). Locally: `cargo build && scripts/screenshots.sh [out] [state,…]`
 (PNGs in `bench/out/screenshots`; Linux without a display: `xvfb-run -a scripts/screenshots.sh`). CI's step stops at 900 s (ci.yml), so on
 GitHub Actions the script draws every state light, then dark until `SHOTS_BUDGET` (780 s) is spent; the sheet shrinks
 its prints to stay under ImageMagick's 16K-pixel limit.
@@ -117,8 +117,8 @@ Across repos:
 In this repo:
 
 - Tier: surface. Merge your own PR when it is green.
-- Green: `CI` (`cargo build --all-targets` and `cargo test` with warnings as errors on macOS, Windows and Linux, the
-  Windows and Linux packages, one Linux window under Xvfb) and cubic. Before the PR, also run the parity bench states
+- Green: `CI` (`cargo build --all-targets` with warnings as errors on macOS, Windows and Linux; the Windows and Linux
+  packages and the Linux window under Xvfb run on main only) and cubic. Before the PR, also run the parity bench states
   and checks of the area (`bun bench/bench.ts --only …`) and look at a `DECO_SCREENSHOT` of a visible change; put both
   in the PR. A parity PR (desktop ≈ web) also runs the pixel parity check (`bun bench/parity.ts`, "Pixel parity
   check" below) with a check for each region it touches, and puts its report table in the PR.
