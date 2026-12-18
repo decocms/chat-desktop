@@ -832,7 +832,8 @@ fn dms(me: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) ->
         .iter()
         .filter_map(|b| {
             let id = b["id"].as_str()?;
-            if crate::chat_channel::is_id(id) {
+            // the Inbox's row (decocms/chat#1460: a DM with chat once it has a line) and a legacy channel's: chat's
+            if crate::inbox_chat::is_owner_only(id) {
                 let mut r = room_ref(b, seen, needs);
                 r.title = crate::chat_channel::NAME.into();
                 return Some((r, "ai".into()));

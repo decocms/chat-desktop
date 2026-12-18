@@ -1507,8 +1507,9 @@ def smart_me():
         return {"id": did, "title": "", "dm": 1, "members": f"{me},{other}", "updated_at": now - ago * 60000,
                 "last_human_id": 3, "read_id": read, "last_by": by, "last_by_name": NAMES.get(by, ""), "last_text": text,
                 "peer_name": NAMES[other], **more}
-    # the chat channel (a room of one, not a DM row in the Inbox's lists): its newest notice, not read yet
-    books.append({"id": CHANNEL_ID, "title": "chat", "owner": me, "members": me, "updated_at": now - 30000,
+    # the Inbox's own row (decocms/chat#1460: a DM with chat once it has a line; not a DM row in the Inbox's lists):
+    # its newest notice, not read yet
+    books.append({"id": SMART_ID, "title": "chat", "dm": 1, "owner": me, "members": f"{me},ai", "peer_name": "chat", "updated_at": now - 30000,
                   "last_human_id": 0, "last_agent_id": 41, "read_id": 40, "last_by": "ai", "last_text": NOTICE})
     books += [{"id": "dm0000000000000000self", "title": "", "dm": 1, "members": me, "updated_at": now - 60000,
                "last_human_id": 1, "read_id": 1, "last_by": me, "last_text": "Notas para amanhã"},

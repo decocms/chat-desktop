@@ -1733,7 +1733,7 @@ impl App {
     /// `id` is a DM (yours, one you talked in, or any DM id: web AppNavigation `dmIds(me).has(id) || isDmId(id)`), so
     /// it opens as one even before its first message puts it in /api/me's books.
     pub(crate) fn is_dm(&self, id: &str) -> bool {
-        !id.is_empty() && !chat_channel::is_id(id) && (id == self.own_dm || live::is_dm_id(id) || self.dms.iter().any(|(r, _)| r.room_id == id))
+        !id.is_empty() && !inbox_chat::is_owner_only(id) && (id == self.own_dm || live::is_dm_id(id) || self.dms.iter().any(|(r, _)| r.room_id == id))
     }
 
     /// Where the window is now (None: the home, or no room yet).
@@ -5678,8 +5678,8 @@ impl App {
                         if named {
                             live_ui::rail_name(ui.painter(), row, tile, &r.title, true, false, resp.hovered(), p);
                         }
-                        if chat_channel::is_id(&r.room_id) {
-                            chat_channel::paint(ui.ctx(), ui.painter(), tile);
+                        if inbox_chat::is_owner_only(&r.room_id) {
+                            inbox_chat::face(ui.ctx(), ui.painter(), tile, &r.room_id);
                         } else {
                             avatar::paint(ui.ctx(), ui.painter(), tile, email);
                         }
@@ -6251,7 +6251,7 @@ impl App {
                     // the open one is being read
                     r.filter(|_| !here).map_or((Signal::None, false), news_signal)
                 };
-                let who = r.filter(|r| !r.last_text.is_empty() && !chat_channel::is_id(id)).map(|r| {
+                let who = r.filter(|r| !r.last_text.is_empty() && !inbox_chat::is_owner_only(id)).map(|r| {
                     if r.last_agent {
                         Some(LastWho::Name(if r.last_agent_name.is_empty() { "agent".into() } else { r.last_agent_name.clone() }))
                     } else if r.last_by == "ai" {
@@ -6284,8 +6284,8 @@ impl App {
                     let names = g.names();
                     return if names.is_empty() || names == title { resp } else { resp.ds_tip(Tip::new(title).meta(names).side(Side::Right, 6.0).max_width(256.0).delay(400)) };
                 }
-                if chat_channel::is_id(id) {
-                    return inbox_item(ui, &it, |painter, rect| chat_channel::paint(painter.ctx(), painter, rect), p);
+                if inbox_chat::is_owner_only(id) {
+                    return inbox_item(ui, &it, |painter, rect| inbox_chat::face(painter.ctx(), painter, rect, id), p);
                 }
                 let resp = inbox_item(ui, &it, |painter, rect| {
                     avatar::paint(painter.ctx(), painter, rect, email);
@@ -6310,7 +6310,8 @@ impl App {
                 }
             }
             // "Conversas": the DMs you talked in and your group conversations, newest first (groups.rs)
-            let talked = if flat { smart_inbox::dm_tab(&dms, &own, own_ref.as_ref(), &me) } else { dms.clone() };
+            // the Inbox is "chat" from its own button, not a DM row (web home/model.ts isOwnerOnlyId)
+            let talked = if flat { smart_inbox::dm_tab(&dms, &own, own_ref.as_ref(), &me) } else { dms.iter().filter(|(r, _)| !inbox_chat::is_owner_only(&r.room_id)).cloned().collect() };
             let mut convos = groups::conversations(&talked, &groups);
             if flat {
                 // the DMs tab keeps the open row in its place (smart_inbox.rs `hold_dm`)
@@ -7158,8 +7159,8 @@ impl App {
                                         ds::menu::ContextMenu::new(&title).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room, &e.id, epic_action(e), thread_actions::Via::Header));
                                     }
                                 }
-                                // the thread's link is in its menu (right click on the title, the row's ⋯); the bar's 🔗
-                                // is the room's (web RoomActions); its status is on the bar's right
+                                // the bar's 🔗 copies this thread's link here (room_actions, web #1464); its status is on
+                                // the bar's right
                             }
                             None if channel => {
                                 ui.add_space(4.0);
@@ -7269,18 +7270,31 @@ impl App {
         if invite.clicked() {
             self.open_invite();
         }
-        for (key, glyph, tip) in [("room_hooks", Icon::Zap, "Webhooks"), ("room_share", Icon::Link, "Copiar link da sala")] {
+        // in a thread the link is the thread's (web #1464, Gimenes msg 3140: thread_link, as the thread menu's item);
+        // in the main view, the room's
+        // the open thread, its epic read or not yet (web RoomActions takes header.thread)
+        let thread = match &self.view {
+            View::Epic(t) => Some(t.clone()),
+            _ => None,
+        };
+        let share = if thread.is_some() { "Copiar link da thread" } else { "Copiar link da sala" };
+        for (key, glyph, tip) in [("room_hooks", Icon::Zap, "Webhooks"), ("room_share", Icon::Link, share)] {
             let b = ui.add(ds::button::Button::icon(glyph, i18n::tr(tip)).size(ds::button::Size::Icon).glyph(16.0).tooltip_side(Side::Bottom, 0.0).color(p.muted_fg).hover(p.accent, p.foreground));
             self.hits.insert(key.into(), b.rect);
             if b.clicked() {
                 if key == "room_share" {
-                    self.copy_link(&id);
+                    match &thread {
+                        Some(t) => self.copy_thread_link(&id, t),
+                        None => self.copy_link(&id),
+                    }
                 } else {
                     self.open_thread_hooks(&id, "main");
                 }
             }
         }
-        let listed = self.rooms.iter().find(|x| x.room_id == id);
+        // ☆ only in a room: not on a thread the Inbox opened beside its list (web #1464, Gimenes msg 3167)
+        let beside = self.smart.beside.as_deref() == Some(id.as_str());
+        let listed = self.rooms.iter().find(|x| x.room_id == id).filter(|_| !beside);
         if let Some(on) = listed.map(|x| room_menu::is_favorite(x, self.room_menu.stars.get(&x.room_id).copied())) {
             let (glyph, tip) = room_menu::star_look(on);
             let ink = if on { p.warning } else { p.muted_fg };
