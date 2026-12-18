@@ -7924,7 +7924,11 @@ impl App {
         }
         if toggle {
             match notices::notice_click(row, &room.epics) {
-                notices::NoticeClick::Thread(id) => self.go(View::Epic(id)),
+                notices::NoticeClick::Thread(id) => {
+                    // one left open before its thread existed closes as the thread opens
+                    self.open_notices.remove(&key);
+                    self.go(View::Epic(id));
+                }
                 notices::NoticeClick::Toggle => {
                     if !self.open_notices.remove(&key) {
                         self.open_notices.insert(key);

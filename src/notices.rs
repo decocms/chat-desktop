@@ -323,15 +323,14 @@ pub enum NoticeClick {
 }
 
 /// A reminder with nothing more to show that started a thread (the smart Inbox's "Revisão do dia" @-naming its agents,
-/// whose answer is that thread; Gui, Dec 18): the click opens the thread, as its card does. With a body to show, or
-/// for an issue, the click shows it. The newest run's thread first.
+/// whose answer is that thread; Gui, Dec 18): the click opens the thread, as its card does. With a body to show, a
+/// folded run (its days to show, "rodou N×") or an issue, the click shows what it says; the cards still open threads.
 pub fn notice_click(row: &Row, epics: &[crate::api::Epic]) -> NoticeClick {
     let m = row.m();
-    if kind(m) != Kind::Reminder || !reminder_parts(&m.text).2.trim().is_empty() {
+    if row.group.len() > 1 || kind(m) != Kind::Reminder || !reminder_parts(&m.text).2.trim().is_empty() {
         return NoticeClick::Toggle;
     }
-    let thread = row.group.iter().rev().find_map(|g| epics.iter().find(|e| e.from_message_id == Some(g.id)));
-    thread.map_or(NoticeClick::Toggle, |e| NoticeClick::Thread(e.id.clone()))
+    epics.iter().find(|e| e.from_message_id == Some(m.id)).map_or(NoticeClick::Toggle, |e| NoticeClick::Thread(e.id.clone()))
 }
 
 /// An issue's head (its first paragraph, without the ⚠) and body (web issueParts).
@@ -499,12 +498,11 @@ mod tests {
         assert_eq!(notice_click(&rows(&body, |_| false)[0], &[epic("e1", 2)]), NoticeClick::Toggle, "a body to show");
         let issue = [msg(3, ana, "⚠ Caiu", Some("issue"))];
         assert_eq!(notice_click(&rows(&issue, |_| false)[0], &[epic("e1", 3)]), NoticeClick::Toggle);
-        // a folded run opens the newest fire's thread
+        // a folded run shows its days (web "rodou N×"): its cards open the threads
         let run = [msg(4, ana, "Revisão do dia", Some("reminder")), msg(5, ana, "Revisão do dia", Some("reminder"))];
         let row = &rows(&run, |_| false)[0];
         assert_eq!(row.group.len(), 2);
-        assert_eq!(notice_click(row, &[epic("old", 4), epic("new", 5)]), NoticeClick::Thread("new".into()));
-        assert_eq!(notice_click(row, &[epic("old", 4)]), NoticeClick::Thread("old".into()));
+        assert_eq!(notice_click(row, &[epic("old", 4), epic("new", 5)]), NoticeClick::Toggle);
     }
 
     /// The same line's mention link reads as the @name its chip shows, not as Markdown (md::plain_mentions).
